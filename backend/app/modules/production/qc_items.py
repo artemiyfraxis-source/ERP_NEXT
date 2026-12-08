@@ -969,21 +969,18 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
     return None
 
 
-# Замеры изделия, которые ЭТК может требовать по каждому изделию (строка чек-листа `required`), — ключи колонок окна.
-PER_ITEM_MEASUREMENTS = ("vswr", "continuity", "insulation")
-
-
-def missing_measurements(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None) -> tuple[str, ...]:
-    """Замеры, которых ЭТК требует от этого изделия (обязательная строка чек-листа; у КСВН — с учётом выборки ЭТК),
-    а их нет: КСВН — нет замера текущей попытки (`attempt_measurement`), прозвонка и изоляция — строка не записана.
+def missing_measurements(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None, *,
+                         vswr_required: bool, in_sample: bool) -> tuple[str, ...]:
+    """Замеры, которых ЭТК требует от этого изделия, а их нет — ключи колонок окна «Принять партию»:
+    КСВН — по правилу ЭТК «Контроль КСВН» (`vswr_required`, `etk_builder.vswr_required`: требует и при «Контроль ОТК —
+    без проверки»), нет замера текущей попытки (`attempt_measurement`); прозвонка и изоляция — пункты ОТК, только у
+    изделия, которое ОТК проверяет само (`in_sample`: «каждое», образец выборки, сплошной контроль), строка не записана.
     Приёмку партией это не останавливает (владелец 07.12.2026: принять можно, в паспорт идут только выполненные
     замеры) — окно предупреждает, журнал помнит."""
-    missing = []
-    for check in checks:
-        if not check.required or check.kind not in PER_ITEM_MEASUREMENTS or check.kind in missing:
-            continue
-        if (measurement is None) if check.kind == "vswr" else (check.result is None):
-            missing.append(check.kind)
+    missing = ["vswr"] if vswr_required and measurement is None else []
+    if in_sample:
+        missing += [kind for kind in ("continuity", "insulation")
+                    if any(check.kind == kind and check.required and check.result is None for check in checks)]
     return tuple(missing)
 
 
@@ -1024,6 +1021,9 @@ class AcceptBatchCommand:
     now: datetime
     # Изделия, которые контролёр видел в окне; None — без проверки. Другой набор — партия изменилась (409).
     expected_items: frozenset[UUID] | None = None
+    # Чего из требуемого ЭТК не мерили у принимаемого изделия (`missing_measurements` с правилом задания) — в журнал.
+    missing_of: Callable[[SerialUnit, Sequence[ReviewCheck], VswrMeasurement | None], tuple[str, ...]] = (
+        lambda _serial, _checks, _measurement: ())
 
 
 @dataclass(frozen=True)
@@ -1171,7 +1171,7 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             measurement = attempt_measurement(serial, review, reviews, last.get(serial.id))
             if measurement is not None and measurement.outcome is not VswrVerdict.PASS:
                 measurement = None   # «ждёт подтверждения» / «на границе» — не годный замер: в паспорт не идёт
-            missing = missing_measurements(review.checks, measurement)
+            missing = command.missing_of(serial, review.checks, measurement)
             if missing:
                 unmeasured.append(serial.id)
             updated = replace(review, state=ReviewState.ACCEPTED, reason=reason,

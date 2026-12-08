@@ -52,7 +52,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState
+from .otk_sample import OtkState, vswr_requirement
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -140,6 +140,16 @@ def _handed(boxes: Sequence[Any], order: Sequence[SerialUnit]) -> dict[UUID, dat
     return {serial.id: slots[index] for index, serial in enumerate(order) if index < len(slots)}
 
 
+def _missing_of(context: Mapping[str, Any]):
+    """`missing_measurements` с правилом задания: КСВН — «Контроль КСВН» ЭТК (как паспорт, `vswr_requirement`),
+    прозвонка/изоляция — только у изделия, которое ОТК проверяет само (`OtkState.in_sample`)."""
+    otk: OtkState = context["otk"]
+    required = vswr_requirement(context.get("control") if context["coax"] else None, context["document"])
+    return lambda serial, checks, measurement: missing_measurements(
+        checks, measurement, vswr_required=bool(required is not None and required(serial)),
+        in_sample=otk.in_sample(serial.position))
+
+
 def _check_value(check) -> dict[str, Any]:
     text = str(check.value or "").strip() or ("годно" if check.result == "ok" else "не годно")
     return {"text": text, "bad": check.result == "fail"}
@@ -176,6 +186,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     codes = {row["code"] for row in catalogue}
     kinds: set[str] = set()
     items = []
+    missing_of = _missing_of(context)
     for serial in candidates:
         latest = queue.latest.get(serial.id)
         review = latest if latest is not None and latest.state is ReviewState.OPEN else None
@@ -192,7 +203,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         block = batch_block(latest, measurement)
         moment = handed.get(serial.id)
         # Отсеянное автоматически не принимается — «нет замера» у него не предупреждение.
-        missing = list(missing_measurements(checks, measurement)) if block is None else []
+        missing = list(missing_of(serial, checks, measurement)) if block is None else []
         kinds |= set(missing)
         items.append({
             "serial_id": str(serial.id), "number": serial.factory_number or serial.serial_number,
@@ -281,7 +292,8 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
     result = _execution(lambda: accept_batch(AcceptBatchCommand(
         task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
-        expected_items=frozenset(payload.items) if payload.items is not None else None), factory()))
+        expected_items=frozenset(payload.items) if payload.items is not None else None,
+        missing_of=_missing_of(context)), factory()))
     passport = ""
     if result.accepted:
         otk: OtkState = context["otk"]

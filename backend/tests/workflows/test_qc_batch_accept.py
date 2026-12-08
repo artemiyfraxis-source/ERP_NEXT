@@ -20,10 +20,11 @@ from app.shared.persistence import AuditEventRow
 from app.workflows.batch_passport import BY_BATCH_LINE
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import production_api  # noqa: F401
-from tests.production.test_qc_items import QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
+from tests.production.test_qc_items import COAX, QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
+from tests.workflows.test_qc_plan_api import _coax_card
 from tests.production.test_qc_items_migration import _config
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET
-from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _hold, _instrument, _launch
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _hold, _instrument, _launch
 from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_otk_sample import _harness, _task_card
@@ -425,3 +426,47 @@ def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_meas
     assert response.status_code == 200 and response.json()["accepted"] == 1, response.text
     assert _reviews(item["serial_id"])[-1][0] == "accepted"
     assert _card(client, item["serial_id"])["item"]["vswr_missing"] is False
+
+
+@pytest.mark.parametrize("control, expected", [
+    ({"mode": "sample", "every": 3}, [["continuity"], [], []]),   # прозвонку ОТК делает только у образца
+    ({"mode": "batch"}, [["continuity"], [], []]),                # 1 шт. на партию — первое изделие
+    ({"mode": "none"}, [[], [], []]),                             # без проверки — прозвонку ОТК не требует ни у кого
+])
+def test_a_harness_warns_about_continuity_only_for_items_otk_checks_itself(production_api, control, expected):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness(control, index=f"КБ{3 + len(str(control))}"), key=f"batch-h-{control['mode']}", quantity=3)
+    _hand(task, 3)
+    window = _window(client, task)
+    assert [item["missing"] for item in window["items"]] == expected
+    response = _post(client, task, window["task"]["version"], items=[item["serial_id"] for item in window["items"]])
+    assert response.status_code == 200 and response.json()["unmeasured"] == sum(1 for row in expected if row), response.text
+    journal = {serial_id: details["unmeasured"] for serial_id, details in _audit("production.qc_item_accepted_by_batch")}
+    assert [journal[item["serial_id"]] for item in window["items"]] == expected
+
+
+@pytest.mark.parametrize("otk_control, expected", [
+    ({"mode": "none"}, [False, True, True]),              # без проверки ОТК — ЭТК всё равно требует КСВН каждого
+    ({"mode": "sample", "every": 2}, [False, False, True]),  # выборка 1 из 2 — меряются образцы (1-е и 3-е)
+    ({"mode": "batch"}, [False, False, False]),           # 1 шт. на партию — меряется первое
+])
+def test_a_coax_batch_warns_about_vswr_by_the_etk_rule_whatever_the_otk_mode(otk, otk_control, expected):  # noqa: F811
+    """«нет замера» КСВН — по правилу ЭТК (`etk_builder.vswr_required`), тому же, что держит паспорт (`vswr_missing`
+    карточки изделия), а не по обязательности строки чек-листа: при «без проверки» замер требуется у каждого."""
+    client, sessions, warehouse = otk
+    _as(QUALITY)
+    card = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}}, "otkControl": otk_control},
+                      index=f"КБ{20 + len(str(otk_control))}")
+    task = _launch(client, card, key=f"batch-c-{otk_control['mode']}", quantity=3)
+    _hand(task, 3)
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    window = _window(client, task)
+    vswr_missing = [("vswr" in item["missing"]) for item in window["items"]]
+    assert vswr_missing == [_card(client, item["serial_id"])["item"]["vswr_missing"] for item in window["items"]]
+    assert vswr_missing == expected
+    assert {"key": "vswr", "title": "КСВН"} in window["columns"]
+    response = _post(client, task, window["task"]["version"], items=[item["serial_id"] for item in window["items"]])
+    assert response.status_code == 200, response.text
+    assert response.json()["unmeasured"] == sum(1 for item in window["items"] if item["missing"])
