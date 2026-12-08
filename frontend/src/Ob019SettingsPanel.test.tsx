@@ -628,7 +628,7 @@ it("«Запомнить для провода» is explicit: nothing is saved b
 }, 15000);
 
 it("queues machine length correction in one batch and never writes a recalculated D32 even if a stale plan has an ERP offset", async () => {
-  const { posts, state } = server();
+  const { posts, state } = server({ control: { ...CONTROL, length_correction: { value: "0,40", register: "D54", legacy_offset: "0,00" } } });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await pickJob();
   await waitFor(() => expect(posts).toHaveLength(1));
@@ -636,7 +636,7 @@ it("queues machine length correction in one batch and never writes a recalculate
   fireEvent.change(await screen.findByLabelText("Длина: получилось, мм"), { target: { value: "320" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
   await waitFor(() => expect(posts.map((post) => post.url.split("/").pop())).toEqual(["run", "corrections"]));
-  expect(posts[1].body).toEqual({ items: [{ parameter: "length_mm", case: "machine", measured: "320", seen: "325,00" }] });
+  expect(posts[1].body).toEqual({ items: [{ parameter: "length_mm", case: "machine", measured: "320", seen: "325,00", seen_correction: "0,40" }] });
   expect(await screen.findByText("Поправка длины: отправлено…")).toBeInTheDocument();
   expect(screen.getByLabelText("Длина провода")).toHaveValue("325,00");
   expect(posts.filter((post) => post.url.endsWith("/write"))).toHaveLength(0);
@@ -665,6 +665,33 @@ it("a strip correction stands the new strip on the drawing as a draft that waits
   await writeBatch();
   await waitFor(() => expect(posts.filter((post) => post.url.endsWith("/write"))).toHaveLength(1));
   expect(posts.find((post) => post.url.endsWith("/write"))!.body.values).toEqual({ strip_front_mm: "5,80" });
+});
+
+it("a strip measured equal to the machine drops the older draft with the offset: 5,40 is never written over the reset", async () => {
+  const { posts, state } = server();
+  render(<Ob019SettingsPanel inventory="ОБ.019" />);
+  await pickJob(false);  // picked, not written: the plan stands 5,00 + 0,40 = 5,40 as a draft
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Загрузить в станок" })).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.getByLabelText("Зачистка начала")).toHaveValue("5,40"));
+  const answers = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (init?.method === "POST" && String(input).endsWith("/corrections")) {
+      posts.push({ url: String(input), body: JSON.parse(String(init.body)) });
+      return json({ items: [{ offset: "0,00", etk: [], written: "5,00", measured: "5,00" }] });
+    }
+    return answers(input, init);
+  });
+  // The server's plan after the offset went back to 0: ETK 5,00 — what the machine holds.
+  state.plan = { ...PLAN, rows: PLAN.rows.map((row) => row.key === "strip_front_mm" ? { ...row, offset: "0,00", value: "5,00" } : row) };
+  fireEvent.change(await screen.findByLabelText("Зачистка начала: получилось, мм"), { target: { value: "5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  expect(await screen.findByText("Зачистка начала: поправка 0,00 мм")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByLabelText("Зачистка начала")).toHaveValue("5,00"));
+  expect(writeBar()).not.toHaveTextContent("5,40");
+  fireEvent.click(screen.getByRole("button", { name: "Записать в станок…" }));
+  await confirmLoad();
+  await waitFor(() => expect(posts.filter((post) => post.url.endsWith("/run"))).toHaveLength(1));
+  expect(JSON.stringify(posts.find((post) => post.url.endsWith("/run"))!.body)).not.toContain("5,40");
 });
 
 it("after «Завершить» the finished job is not offered again: nothing stays picked and the queue is read again", async () => {
