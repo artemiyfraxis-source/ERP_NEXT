@@ -59,3 +59,17 @@ it("works from the plan defects while the catalogue has not arrived", () => {
   expect(screen.getByRole("button", { name: "Записать брак" })).toBeDisabled();
   expect(document.querySelectorAll("#qcr-sto option")).toHaveLength(1);
 });
+
+it("rework mode needs at least one defect with a place, shows no class and says «На доработку»", async () => {
+  vi.spyOn(qualityApi, "defectCatalogue").mockResolvedValue({ defects: catalogue });
+  const submit = vi.fn();
+  render(<QcRejectWindow mode="rework" serialId="s3" number={NUMBER} defects={planDefects} sto={sto} busy={false} error="" close={vi.fn()} submit={submit} />);
+  expect(screen.getByRole("dialog", { name: `На доработку · ${NUMBER}` })).toBeInTheDocument();
+  const send = screen.getByRole("button", { name: "Отправить на доработку" });
+  expect(send).toBeDisabled();
+  fireEvent.click(await screen.findByRole("button", { name: /5\.2\.3/ }));
+  expect(screen.queryByText("Значительный")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText(`Где дефект 1: ${NUMBER}`), { target: { value: "конец А" } });
+  fireEvent.click(send);
+  expect(submit).toHaveBeenCalledWith([{ code: "5.2.3", location: "конец А" }]);
+});

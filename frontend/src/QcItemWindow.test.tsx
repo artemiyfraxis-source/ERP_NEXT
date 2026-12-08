@@ -133,10 +133,13 @@ it("sends an item to rework with a reason and records a reject prefilled from a 
   const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "rework", state_name: "На доработке", defect_number: null, attempt: 1 });
   open(card({ vswr: { ...vswr, verdict: "fail", verdict_name: "Не годно", max_vswr: 2.31, max_vswr_mhz: 9400 } }, { version: 2, state: "open" }));
   fireEvent.click(await screen.findByRole("button", { name: "На доработку…" }));
-  expect(screen.getByRole("button", { name: "Вернуть на доработку" })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Причина доработки FRX.831К.КБ1.3"), { target: { value: "усадка ТУТ с пузырём" } });
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть на доработку" }));
-  await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 2, decision: "rework", reason: "усадка ТУТ с пузырём" }));
+  const rework = await screen.findByRole("dialog", { name: "На доработку · FRX.831К.КБ1.3" });
+  expect(within(rework).getByText("5.8.1 КСВН вне нормы")).toBeInTheDocument();
+  expect(within(rework).getByLabelText("Где дефект 1: FRX.831К.КБ1.3")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
+  fireEvent.click(within(rework).getByRole("button", { name: "Отправить на доработку" }));
+  await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 2, decision: "rework",
+    defects: [{ code: "5.8.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }] }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "На доработку · FRX.831К.КБ1.3" })).not.toBeInTheDocument());
 
   fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
   const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });

@@ -29,7 +29,9 @@ export const sectionLabel = (defects: DefectRow[], section: string, fallback: st
 
 /** «Брак…» изделия (08.12.2026): те же дефекты, что в «Принять партию» — быстрые кнопки вида изделия, все дефекты СТО,
  *  своя причина, до 10 дефектов; у каждого обязательно «где и что именно». */
-export function QcRejectWindow({ serialId, number, defects, sto, prefill, busy, error, close, submit }: {
+export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto, prefill, busy, error, close, submit }: {
+  /** «На доработку» — те же дефекты, что у брака; изделие уходит монтажнику. */
+  mode?: "reject" | "rework";
   serialId: string;
   number: string;
   defects: QcItemCard["defects"];
@@ -58,19 +60,21 @@ export function QcRejectWindow({ serialId, number, defects, sto, prefill, busy, 
       : { code: null, name: "КСВН выше нормы", cls: "", location: prefill.description }];
   });
   const ready = value.length > 0 && value.every((defect) => defect.name.trim() && defect.location.trim());
-  return <PageWindow label={`Брак · ${number}`} width={760} close={close}>
+  const rework = mode === "rework";
+  const heading = `${rework ? "На доработку" : "Брак"} · ${number}`;
+  return <PageWindow label={heading} width={760} close={close}>
     <form className="panel qc-reject" onSubmit={(event) => {
       event.preventDefault();
       if (ready && !busy) submit(value.map((defect) => (defect.code
         ? { code: defect.code, location: defect.location.trim() } : { code: null, name: defect.name, location: defect.location.trim() })));
     }}>
-      <div className="manual-stock-head"><h2>Брак · {number}</h2></div>
+      <div className="manual-stock-head"><h2>{heading}</h2></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <QcDefectPicker catalogue={catalogue} value={value} onChange={(next) => setValue(next)} subject={number} listId="qcr-sto" showClass
-        title={`Дефект по ${defectStandards(defects, sto.designation)} — выберите или найдите в СТО:`} />
+      <QcDefectPicker catalogue={catalogue} value={value} onChange={(next) => setValue(next)} subject={number} listId="qcr-sto" showClass={!rework}
+        title={`${rework ? "Что доработать: дефект" : "Дефект"} по ${defectStandards(defects, sto.designation)} — выберите или найдите в СТО:`} />
       <div className="form-actions">
         <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
-        <button type="submit" className="primary small" disabled={busy || !ready}>{busy ? "Сохраняю…" : "Записать брак"}</button>
+        <button type="submit" className="primary small" disabled={busy || !ready}>{busy ? "Сохраняю…" : rework ? "Отправить на доработку" : "Записать брак"}</button>
       </div>
     </form>
   </PageWindow>;
