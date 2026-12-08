@@ -310,6 +310,12 @@ class TerminalRecordRow(_ReferenceRecordRow):
                      for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
 
 
+class CoaxConnectorRecordRow(_ReferenceRecordRow):
+    """«Коаксиальные разъёмы» (migration 0254): no card CHECKs of their own — the shared table held none for them."""
+    __tablename__ = "coax_connector_records"
+    RECORD_TAB = "coax"
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -379,7 +385,8 @@ class CoveringRecordRow(_MaterialRecordRow):
 MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 # A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
 # `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
-RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow}
+RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow,
+                                                     "coax": CoaxConnectorRecordRow}
 
 
 def _registry_owner(tab: str) -> type:
