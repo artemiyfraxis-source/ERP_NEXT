@@ -87,4 +87,38 @@ describe("PageWindow", () => {
     expect(upper).toHaveBeenCalledTimes(1);
     expect(lower).not.toHaveBeenCalled();
   });
+
+  it("палитра перед оверлеем в документе, фокус в её поле: Esc окно не закрывает", () => {
+    const close = vi.fn();
+    const palette = document.createElement("div");
+    palette.className = "palette-scrim";
+    palette.innerHTML = '<div class="palette" role="dialog"><input aria-label="Поиск" /></div>';
+    document.body.appendChild(palette);
+    render(<PageWindow label="Карточка" close={close}>a</PageWindow>);
+    document.body.insertBefore(palette, document.body.firstChild);
+    const input = palette.querySelector("input")!;
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+    palette.remove();
+  });
+
+  it("фокус на body, попап role=dialog внутри окна: окно остаётся, попап цел", () => {
+    const close = vi.fn();
+    render(<PageWindow label="Карточка" close={close}><div role="dialog" aria-label="Попап">p</div></PageWindow>);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Попап" })).toBeInTheDocument();
+  });
+
+  it("слой внутри нижнего окна верхнее не удерживает", () => {
+    const lower = vi.fn(); const upper = vi.fn();
+    const tree = (open: boolean) => <PageWindow label="Нижнее" close={lower}><div role="listbox">l</div>
+      {open && <PageWindow label="Верхнее" close={upper}>b</PageWindow>}</PageWindow>;
+    const view = render(tree(false));
+    view.rerender(tree(true));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(upper).toHaveBeenCalledTimes(1);
+  });
 });

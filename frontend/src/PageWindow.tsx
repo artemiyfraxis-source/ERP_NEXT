@@ -1,17 +1,24 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-/* Esc. Окно закрывается по Esc и тогда, когда фокус упал на <body> (поле на месте исчезло): слушаем документ.
-   Закрывается только верхнее окно — то, чей оверлей ПОСЛЕДНИЙ в порядке документа в момент нажатия.
-   Выпадашка или окно, которые сами ловят Esc, носят `data-esc-layer`; PageWindow под таким слоем не закрывается
-   (один Esc закрывает слой, второй — окно). Уже покрыто без метки: `[role=menu]` (ProjectStatus, ProcurementRowMenu),
+/* Esc. Окно закрывается по Esc и тогда, когда фокус упал в никуда (поле на месте исчезло): документ слушаем только
+   если цель Esc — `<body>`/`<html>`/ничто. Сфокусированный элемент вне окна (палитра Ctrl+K, чужой попап) сам
+   владеет своим Esc, окно под ним не закрывается.
+   Закрывается только верхнее окно — чей оверлей ПОСЛЕДНИЙ в порядке документа в момент нажатия.
+   Слой над окном (первый Esc закрывает его, второй — окно): `[data-esc-layer]` (соглашение: всплывашка, которая
+   сама ловит Esc, несёт этот атрибут), `[role=menu]` (ProjectStatus, ProcurementRowMenu), `[role=listbox]` и
+   `[role=dialog]` кроме самих окон (палитра, pin-color-pop, zg-pop, offbook-pop, lot-picker, список ComboBox),
    `.route-edge-pop` (RouteDiagram), чужой `.dialog-overlay` без `data-page-window` (NewOperationDialog,
-   PurchasingOrderCard x2, ProcurementStages). Идущий ввод (IME, `isComposing`) Esc не закрывает. */
-const FOREIGN_LAYER = "[data-esc-layer], [role=menu], .route-edge-pop, .dialog-overlay:not([data-page-window])";
+   PurchasingOrderCard x2, ProcurementStages). Слой считается, если он внутри оверлея этого окна, позже него в
+   документе или вообще не внутри оверлея какого-либо окна (палитра в дереве приложения стоит РАНЬШЕ портала, но
+   выше на экране); слой внутри НИЖНЕГО окна не считается. Идущий ввод (IME, `isComposing`) Esc не закрывает. */
+const FOREIGN_LAYER = "[data-esc-layer], [role=menu], [role=listbox], [role=dialog]:not(.page-window), .route-edge-pop, "
+  + ".dialog-overlay:not([data-page-window])";
 
 function foreignLayerOver(overlay: HTMLElement): boolean {
   return Array.from(document.querySelectorAll(FOREIGN_LAYER)).some((layer) => overlay.contains(layer)
-    || Boolean(overlay.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING));
+    || Boolean(overlay.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING)
+    || !layer.closest("[data-page-window]"));
 }
 
 function topmostOverlay(): Element | undefined {
@@ -39,7 +46,8 @@ export function PageWindow({ label, close, width = 1040, dismissable = false, ch
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
       const own = overlay.current;
       if (!own || topmostOverlay() !== own || foreignLayerOver(own)) return;
-      if (event.target instanceof Node && own.contains(event.target)) return; // обработано на оверлее
+      const target = event.target;
+      if (target && target !== document.body && target !== document.documentElement) return; // у сфокусированного свой Esc
       closeRef.current();
     };
     document.addEventListener("keydown", onKey, true);
