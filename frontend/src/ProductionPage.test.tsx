@@ -464,7 +464,7 @@ it("corrects one output of a returned box and shows that it waits for the master
   render(<ProductionPage principal={operatorPrincipal} mine />);
   fireEvent.click(await screen.findByRole("button", { name: "Исправить" }));
   const good = await screen.findByLabelText("Годные в коробке 000002-6");
-  await waitFor(() => expect(good).toHaveValue(10));
+  await waitFor(() => expect(good).toHaveValue("10"));
   fireEvent.change(good, { target: { value: "8" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать исправление" }));
   await waitFor(() => expect(requests).toEqual([
@@ -942,7 +942,7 @@ it("starts by tapping ready box chips and keeps typed numbers as a fallback", as
   await waitFor(() => expect(payload).toEqual({ inputs: ["000011-1", "000012-9", "000099-4"], materials: [] }));
 });
 
-it("prefills «Годные» with the remainder of the fitter's share when work is running", async () => {
+it("offers the remainder of the fitter's share as one tap, the field itself starts empty", async () => {
   const session = {
     id: "76000000-0000-0000-0000-000000000002", task_id: task.id, operation_id: task.operations[0].id,
     operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
@@ -955,7 +955,9 @@ it("prefills «Годные» with the remainder of the fitter's share when work
   render(<ProductionPage principal={fitter} mine />);
   fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
   const input = await screen.findByLabelText("Годные изделия");
-  await waitFor(() => expect(input).toHaveValue(7));
+  expect(input).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Вписать 7 шт" }));
+  expect(input).toHaveValue("7");
 });
 
 it("opens the operation's ETK read-only on that operation through the production endpoint", async () => {
@@ -1155,7 +1157,9 @@ it("limits the «Годные» prefill by the taken input boxes", async () => {
   render(<ProductionPage principal={fitter} mine />);
   fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
   const input = await screen.findByLabelText("Годные изделия");
-  await waitFor(() => expect(input).toHaveValue(4));
+  expect(input).toHaveValue("");
+  fireEvent.click(screen.getByRole("button", { name: "Вписать 4 шт" }));
+  expect(input).toHaveValue("4");
 });
 
 it("titles an overdue operation that was never started «Просрочено · план», a started one «Начато ранее»", async () => {

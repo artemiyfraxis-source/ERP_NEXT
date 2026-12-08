@@ -74,12 +74,14 @@ export function buildBoxLabelHtml(label: BoxLabelData): string {
 }
 
 /** Панель после «Сдать»: «Подпишите коробку» с кодом крупно, количество, «Копировать» и «Печать этикетки». */
-export function BoxLabelPanel({ number, box, stage = "", fixed = false, close }: {
+export function BoxLabelPanel({ number, box, stage = "", fixed = false, final = false, close }: {
   /** Номер учёта из ответа сдачи — коробка в списке может появиться после перезагрузки. */
   number: string;
   box?: ProductionBox;
   stage?: string;
   fixed?: boolean;
+  /** Сдан последний этап: коробка дальше идёт в ОТК, а не на следующий этап. */
+  final?: boolean;
   close: () => void;
 }) {
   const [copied, setCopied] = useState("");
@@ -115,7 +117,7 @@ export function BoxLabelPanel({ number, box, stage = "", fixed = false, close }:
       {box && <span>{[box.item, stage || `этап ${box.operation_position}`].join(" · ")}</span>}
       <span className="box-label-no">№ учёта {number}</span>
     </div>
-    <p className="box-label-hint">{fixed ? "Коробка исправлена и снова сдана." : "Коробка сдана. Без подписи её не возьмут дальше."}</p>
+    <p className="box-label-hint">{fixed ? "Коробка исправлена и снова сдана." : final ? <><b>Последний этап: отнесите коробку в ОТК.</b> Без подписи её не примут.</> : "Коробка сдана. Без подписи её не возьмут дальше."}</p>
     <div className="box-label-actions">
       <button type="button" className="secondary" disabled={!box} onClick={() => void copy()}>Копировать код</button>
       <button type="button" className="secondary" disabled={!box} onClick={print}>Печать этикетки</button>
