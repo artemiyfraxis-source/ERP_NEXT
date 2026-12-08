@@ -262,3 +262,56 @@
   .qca-sum { grid-template-columns: repeat(4, 1fr); }
   .qca-tile.wide { grid-column: 1 / -1; }
 }
+
+/* Окно проверки изделия ОТК по макету 07.12.2026 (docs/design/otk-item-2026-12-07): шапка, полоса замера, таблица
+   «что смотрит ОТК», контроль исполнителя справочно, подвал всегда на виду. */
+.qci { gap: 12px; }
+.qci-head { flex-wrap: nowrap; }
+.qci-head h2, .qci-head h3 { margin: 0; font-size: 19px; font-weight: 700; white-space: nowrap; }
+.qci-head .qci-close { margin-left: 0; }
+.qci-tag { display: inline-block; padding: 1px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 18px; white-space: nowrap;
+  background: var(--panel-soft); color: var(--seg-fg); border: 1px solid var(--border); }
+.qci-tag.state-accepted { background: var(--bg-green-2); color: var(--tone-ok); border-color: transparent; }
+.qci-tag.state-rework { color: var(--tone-warn); }
+.qci-tag.state-rejected, .qci-tag.state-scrapped { color: var(--tone-danger); }
+.qci-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--muted-foreground); }
+.qci-nav { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
+.qci-strip { display: grid; grid-template-columns: 1fr 1fr auto; gap: 12px; align-items: stretch; }
+.qci-tile, .qci-vna { display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.qci-tile.ok { border-color: var(--chip-success-bg); background: var(--bg-green-2); }
+.qci-tile.need { border-color: var(--warn-border); background: var(--warn-soft); }
+.qci-tile.bad { border-color: var(--bg-red-9); background: var(--bg-red-5); }
+.qci-label { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.qci-value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.qci-note { font-size: 13px; color: var(--muted-foreground); }
+.qci-vna { min-width: 300px; gap: 6px; }
+.qci-vna-actions, .qci-passport { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.qci-checks { table-layout: fixed; width: 100%; }
+.qci-checks th:nth-child(1) { width: 36px; }
+.qci-checks th:nth-child(2) { width: 150px; }
+.qci-checks th:nth-child(4) { width: 230px; }
+.qci-checks th:nth-child(5) { width: 270px; }
+.qci-checks th[scope="row"] { white-space: normal; font-weight: 700; }
+.qci-checks td { overflow-wrap: anywhere; }
+.qci-points { margin: 0; padding-left: 18px; display: grid; gap: 3px; line-height: 1.35; }
+.qci-basis { margin-top: 6px; font-size: 12px; color: var(--muted-foreground); }
+.qci-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.qci-chip { padding: 1px 8px; border-radius: 999px; background: var(--panel-soft); border: 1px solid var(--border); font-size: 12px; }
+.qci-seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.qci-seg button { border: 0; border-radius: 0; background: var(--card); padding: 6px 14px; font-weight: 600; font-size: 13px; cursor: pointer; color: inherit; }
+.qci-seg button + button { border-left: 1px solid var(--border); }
+.qci-seg button.on-ok { background: var(--bg-green-2); color: var(--tone-ok); }
+.qci-seg button.on-bad { background: var(--bg-red-5); color: var(--tone-danger); }
+.qci-exec { border: 1px dashed var(--border); border-radius: 10px; padding: 10px 14px; background: var(--sheet-edit); }
+.qci-exec h3 { margin: 0 0 6px; font-size: 13px; }
+.qci-exec h3 .muted { font-weight: 400; }
+.qci-exec-cols { columns: 2; column-gap: 28px; font-size: 12px; color: var(--muted-foreground); }
+.qci-exec-cols > div { break-inside: avoid; margin-bottom: 4px; }
+.qci-hint { font-size: 13px; color: var(--muted-foreground); }
+.qci-spacer { flex: 1; }
+/* Подвал окна не уходит под прокрутку (в карточке задания — обычный ряд кнопок). */
+.qci:not(.qc-item-embedded) .qci-foot { position: sticky; bottom: 0; z-index: 2; margin: 0 -18px -18px; padding: 12px 18px; background: var(--card);
+  border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; align-items: center; }
+.qci .qci-foot.qc-return-form { align-items: stretch; }
+.qci .qci-foot.qc-return-form label { display: flex; flex-direction: column; gap: 4px; }
+@media (max-width: 1100px) { .qci-strip { grid-template-columns: 1fr 1fr; } .qci-vna { grid-column: 1 / -1; } }
