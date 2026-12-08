@@ -263,6 +263,26 @@ def test_0254_declares_the_coax_rows_moved():
     assert MIGRATIONS["0254_coax_connector_records"].moved == (("tech_operation_records", ("coax_connector_records",)),)
 
 
+def test_0255_declares_the_wire_and_cable_rows_moved():
+    assert MIGRATIONS["0255_cable_records"].moved == (("tech_operation_records", (
+        "wire_records", "coax_cable_records", "multi_cable_records", "lan_cable_records")),)
+
+
+def test_rows_moved_into_several_tables_are_summed(tmp_path):
+    _write(tmp_path, "0001_a.py", 'revision = "0001_a"\ndown_revision = None\n')
+    _write(tmp_path, "0002_b.py", 'revision = "0002_b"\ndown_revision = "0001_a"\nDESTRUCTIVE = False\n'
+                                  'MOVED_ROWS = {"shared": ("one", "two")}\n')
+    before = {"revision": "0001_a", "tables": {"shared": 5}, "counts": {}, "sums": {}}
+
+    def after(shared, one, two):
+        return {"revision": "0002_b", "tables": {"shared": shared, "one": one, "two": two}, "counts": {}, "sums": {}}
+
+    assert compare(before, after(1, 3, 1), tmp_path) == []  # four left, three and one arrived
+    assert compare(before, after(1, 3, 0), tmp_path) == [
+        "Таблица shared потеряла строки: было 5, стало 1 (−4), а в one, two перенесено +3 — не сходится, "
+        "а миграция 0002_b не объявляет DESTRUCTIVE = True."]
+
+
 def test_equipment_catalog_ownership_detects_lost_payload(database):
     command.upgrade(_config(database), "head")
     before = _snapshot(database)

@@ -316,6 +316,33 @@ class CoaxConnectorRecordRow(_ReferenceRecordRow):
     RECORD_TAB = "coax"
 
 
+# Wires and cables (migration 0255): one table per cable base; no card CHECKs of their own (the shared table held none
+# for them — the stored `cable_kind` went in 0165, the kind follows the base). Unrelated to the structured
+# `hookup_wires` / `coax_cables` / `wire_gauges` (0089).
+class WireRecordRow(_ReferenceRecordRow):
+    """«Монтажные провода» — one row per colour."""
+    __tablename__ = "wire_records"
+    RECORD_TAB = "prov"
+
+
+class CoaxCableRecordRow(_ReferenceRecordRow):
+    """«Коаксиальные кабели» — the mark names are link keys of БД.КОАКС."""
+    __tablename__ = "coax_cable_records"
+    RECORD_TAB = "cab_coax"
+
+
+class MultiCableRecordRow(_ReferenceRecordRow):
+    """«Многожильные кабели»."""
+    __tablename__ = "multi_cable_records"
+    RECORD_TAB = "cab_multi"
+
+
+class LanCableRecordRow(_ReferenceRecordRow):
+    """«Кабели Ethernet»."""
+    __tablename__ = "lan_cable_records"
+    RECORD_TAB = "cab_lan"
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -386,7 +413,9 @@ MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 # A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
 # `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
 RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow,
-                                                     "coax": CoaxConnectorRecordRow}
+                                                     "coax": CoaxConnectorRecordRow, "prov": WireRecordRow,
+                                                     "cab_coax": CoaxCableRecordRow, "cab_multi": MultiCableRecordRow,
+                                                     "cab_lan": LanCableRecordRow}
 
 
 def _registry_owner(tab: str) -> type:
