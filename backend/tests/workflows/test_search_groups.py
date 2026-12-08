@@ -9,7 +9,7 @@ from sqlalchemy import event
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.infrastructure import ProductionTaskRow
-from app.modules.references.infrastructure import EquipmentModelRow, EquipmentMachineRow, EquipmentUnitRow, ReferenceEntryRow, TechOperationRecordRow, WireGaugeRow
+from app.modules.references.infrastructure import EquipmentModelRow, EquipmentMachineRow, EquipmentUnitRow, ReferenceEntryRow, RECORD_ROWS, TechOperationRecordRow, WireGaugeRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow
 from app.modules.purchasing.infrastructure import InvoiceRow, UpdDocumentRow
 from app.modules.techcards.infrastructure import ProjectTechcardRow
@@ -23,7 +23,8 @@ def record(tab, text, *, cable_kind=None, ter_kind=None, fields=None):
     # every base is its own tab since migration 0165: the kind names the base
     tab = {"lug": "lug"}.get(ter_kind, tab) if tab == "ter" else tab
     tab = {"coax": "cab_coax", "multi": "cab_multi", "lan": "cab_lan"}.get(cable_kind, tab) if tab == "prov" else tab
-    return fill(TechOperationRecordRow, tab=tab, display_text=text,
+    # a base with a table of its own («Наконечники» since 0252) is written there
+    return fill(RECORD_ROWS.get(tab, TechOperationRecordRow), tab=tab, display_text=text,
                 normalized_search=text.casefold(), sort_key=text, fields=fields or {}, mirror_key="")
 
 

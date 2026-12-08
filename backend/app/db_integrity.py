@@ -7,6 +7,8 @@
 
 `compare` exits 0 when nothing got worse and 1 with one Russian line per violation:
 - a table lost rows, unless every migration between the two revisions declares a module-level `DESTRUCTIVE = True`;
+  rows a migration declares moved (`MOVED_ROWS = {"source": ("target", …)}`) are no loss when the targets gained
+  exactly as many;
 - the stock sum (ПРИХОД − СПИСАНО of warehouse_lots, in total and per warehouse) or the РЕЗЕРВ sum changed, under
   the same exception;
 - a counted defect grew: negative quantities, РЕЗЕРВ over the lot balance, holders (kit lines, techcard reserves,
@@ -361,10 +363,13 @@ class Migration:
     down_revisions: tuple[str, ...]
     destructive: bool
     file: str
+    # `MOVED_ROWS = {"source": ("target", …)}`: rows the migration moves to other tables (not a loss when they arrive).
+    moved: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def read_migrations(directory: Path) -> dict[str, Migration]:
-    """revision → its file's `revision`, `down_revision` and module-level `DESTRUCTIVE`, read without importing."""
+    """revision → its file's `revision`, `down_revision` and module-level `DESTRUCTIVE` and `MOVED_ROWS`, read without
+    importing."""
     found: dict[str, Migration] = {}
     for path in sorted(Path(directory).glob("*.py")):
         values: dict[str, Any] = {}
@@ -376,7 +381,7 @@ def read_migrations(directory: Path) -> dict[str, Migration]:
             else:
                 continue
             for target in targets:
-                if isinstance(target, ast.Name) and target.id in {"revision", "down_revision", "DESTRUCTIVE"}:
+                if isinstance(target, ast.Name) and target.id in {"revision", "down_revision", "DESTRUCTIVE", "MOVED_ROWS"}:
                     try:
                         values[target.id] = ast.literal_eval(value)
                     except ValueError:
@@ -386,8 +391,16 @@ def read_migrations(directory: Path) -> dict[str, Migration]:
             continue
         down = values.get("down_revision")
         downs = tuple(down) if isinstance(down, (tuple, list)) else ((down,) if isinstance(down, str) else ())
-        found[revision] = Migration(revision, downs, values.get("DESTRUCTIVE") is True, path.name)
+        found[revision] = Migration(revision, downs, values.get("DESTRUCTIVE") is True, path.name,
+                                    _moved(values.get("MOVED_ROWS")))
     return found
+
+
+def _moved(value: Any) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    if not isinstance(value, dict):
+        return ()
+    return tuple((source, tuple(targets) if isinstance(targets, (tuple, list)) else (targets,))
+                 for source, targets in value.items() if isinstance(source, str))
 
 
 def heads(migrations: dict[str, Migration]) -> list[str]:
@@ -455,10 +468,26 @@ def compare(before: dict[str, Any], after: dict[str, Any], migrations_dir: Path 
     destructive = bool(chain) and all(migration.destructive for migration in chain)
     why = _why_not_destructive(old, new, chain)
 
-    for table, rows_before in sorted(before.get("tables", {}).items()):
-        rows_after = after.get("tables", {}).get(table)
+    # Rows a migration of the range declares moved (`MOVED_ROWS`) are not lost when their target tables gained exactly
+    # as many rows; any other difference is a loss as before.
+    moves: dict[str, set[str]] = {}
+    for migration in chain or ():
+        for source, targets in migration.moved:
+            moves.setdefault(source, set()).update(targets)
+    tables_before, tables_after = before.get("tables", {}), after.get("tables", {})
+    for table, rows_before in sorted(tables_before.items()):
+        rows_after = tables_after.get(table)
         lost = rows_before - (rows_after or 0)
         if lost <= 0 or destructive:
+            continue
+        if rows_after is not None and table in moves:
+            targets = sorted(moves[table])
+            gained = sum(tables_after.get(name, 0) - tables_before.get(name, 0) for name in targets)
+            if gained == lost and all(tables_after.get(name, 0) >= tables_before.get(name, 0) for name in targets):
+                continue
+            violations.append(
+                f"Таблица {table} потеряла строки: было {rows_before}, стало {rows_after} (−{lost}), а в "
+                f"{', '.join(targets)} перенесено {gained:+d} — не сходится, {why}.")
             continue
         if rows_after is None:
             violations.append(f"Таблица {table} удалена вместе с {rows_before} строками, {why}.")

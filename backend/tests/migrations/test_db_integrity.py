@@ -231,6 +231,29 @@ def test_range_is_destructive_only_when_every_migration_declares_it(tmp_path):
     assert compare(before, after, tmp_path) == []
 
 
+
+def test_rows_a_migration_declares_moved_are_no_loss_only_when_they_all_arrive(tmp_path):
+    _write(tmp_path, "0001_a.py", 'revision = "0001_a"\ndown_revision = None\n')
+    _write(tmp_path, "0002_b.py", 'revision = "0002_b"\ndown_revision = "0001_a"\nDESTRUCTIVE = False\n'
+                                  'MOVED_ROWS = {"shared": ("own",)}\n')
+    assert read_migrations(tmp_path)["0002_b"].moved == (("shared", ("own",)),)
+    before = {"revision": "0001_a", "tables": {"shared": 5, "other": 2}, "counts": {}, "sums": {}}
+
+    def after(shared, own, other=2):
+        return {"revision": "0002_b", "tables": {"shared": shared, "own": own, "other": other}, "counts": {}, "sums": {}}
+
+    assert compare(before, after(2, 3), tmp_path) == []  # three rows moved, three arrived
+    assert compare(before, after(2, 2), tmp_path) == [
+        "Таблица shared потеряла строки: было 5, стало 2 (−3), а в own перенесено +2 — не сходится, "
+        "а миграция 0002_b не объявляет DESTRUCTIVE = True."]
+    assert compare(before, after(2, 3, other=1), tmp_path) == [
+        "Таблица other потеряла строки: было 2, стало 1 (−1), а миграция 0002_b не объявляет DESTRUCTIVE = True."]
+    assert compare(before, after(2, 3), tmp_path / "none") != []  # no migrations read — nothing declared moved
+
+
+def test_0252_declares_the_lug_rows_moved():
+    assert MIGRATIONS["0252_lug_records"].moved == (("tech_operation_records", ("lug_records",)),)
+
 def test_equipment_catalog_ownership_detects_lost_payload(database):
     command.upgrade(_config(database), "head")
     before = _snapshot(database)
