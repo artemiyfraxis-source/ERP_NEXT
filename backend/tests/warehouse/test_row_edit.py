@@ -132,7 +132,7 @@ def test_edit_journals_was_and_became_per_changed_field():
 
     updated, changes = edit_lot_row(EditLotRowCommand(
         lot_id=initial.id, expected_version=initial.version, actor=ACTOR, now=NOW,
-        changes={"article": "CON-002", "manufacturer": "Molex", "written_off": Decimal("0"), "series": ""},
+        changes={"article": "CON-002", "manufacturer": "Molex", "series": ""},
     ), uow)
 
     assert uow.warehouse.get(initial.id) == updated
@@ -151,22 +151,18 @@ def test_edit_journals_was_and_became_per_changed_field():
 
 @pytest.mark.parametrize("changes", [
     {"inbound": Decimal("12")}, {"written_off": Decimal("3")}, {"reserved": Decimal("1")},
-    {"name": "Разъём питания", "written_off": Decimal("3")},
+    {"inbound": Decimal("10")}, {"name": "Разъём питания", "written_off": Decimal("3")},
 ])
-def test_a_quantity_is_edited_by_hand_and_journaled(changes):
-    # Owner 23.10.2026: quantities are edited by hand again (the «only by movements» rule is cut out).
+def test_a_quantity_is_never_edited_by_hand(changes):
+    # Warehouse audit (owner 23.11.2026, supersedes 23.10.2026): quantities move only by operations.
     initial = lot()
     uow = _uow_with(initial)
 
-    updated, _ = edit_lot_row(EditLotRowCommand(
-        lot_id=initial.id, expected_version=initial.version, actor=ACTOR, now=NOW, changes=changes,
-    ), uow)
-    for field, value in changes.items():
-        assert getattr(updated, field) == value
-    [event] = uow.audit.items
-    quantity = next(field for field in ("inbound", "written_off", "reserved") if field in changes)
-    assert event.event_type == "warehouse.row_edited" and f"{quantity}_from" in event.details
-    assert uow.commits == 1
+    with pytest.raises(WarehouseValidationError, match="^Количество правкой строки не меняется: ПРИХОД, СПИСАНО и РЕЗЕРВ"):
+        edit_lot_row(EditLotRowCommand(
+            lot_id=initial.id, expected_version=initial.version, actor=ACTOR, now=NOW, changes=changes,
+        ), uow)
+    assert (uow.warehouse.get(initial.id), uow.audit.items, uow.commits) == (initial, [], 0)
 
 
 def test_edit_without_changes_writes_nothing():

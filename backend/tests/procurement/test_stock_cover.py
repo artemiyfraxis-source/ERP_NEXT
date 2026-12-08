@@ -421,8 +421,9 @@ def test_warehouse_list_shows_who_holds_the_reserve_and_row_edit_cannot_go_under
     )
     stored = get_lot(sessions, lot.id)
     refused = client.put(f"/api/stock/batches/{lot.id}/row", json={"version": stored.version, "reserved": "10"})
-    assert refused.status_code == 422
-    assert "Со склада" in refused.json()["detail"]
+    assert refused.status_code == 422  # the row edit never touches РЕЗЕРВ (warehouse audit, owner 23.11.2026)
+    assert refused.json()["detail"].startswith("Количество правкой строки не меняется")
+    assert get_lot(sessions, lot.id).reserved == Decimal("80")
 
 
 # --- consumption by a kit request of the same project --------------------------------------------------
