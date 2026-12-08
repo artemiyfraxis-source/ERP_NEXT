@@ -181,3 +181,18 @@ it("a card with several КБ: the window switches between them and the post goes
   fireEvent.click(within(dialog).getByRole("tab", { name: "КБ2" }));
   expect((within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement).value).toBe("40");
 });
+
+it("portion window: the blocked-lot error shows the GRN as a link to the warehouse", async () => {
+  serve([kit("КБ1", "Укомплектован")]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
+  failWith = json({ detail: "Партия FRX.26.0000001 заблокирована: требуется решение ОТК" }, 422);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("Партия FRX.26.0000001 заблокирована: требуется решение ОТК");
+  expect(within(alert).getByRole("link", { name: "FRX.26.0000001" })).toHaveAttribute("href", "?section=stock&q=FRX.26.0000001");
+});

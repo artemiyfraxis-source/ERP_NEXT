@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
@@ -450,7 +451,7 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       </div>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
-    {bindError && <div className="fb-scan-err" role="alert">{bindError}</div>}
+    {bindError && <div className="fb-scan-err" role="alert"><FulfillmentErrorText text={bindError} /></div>}
     {!loaded ? <div className="empty">Загружаю…</div>
       : <div className="board-columns fb-columns" style={{ "--fb-cols": columns.length } as React.CSSProperties}>
         {columns.map((info) => <Column key={info.id} info={info} cards={board[info.id as ColumnId]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle} />)}

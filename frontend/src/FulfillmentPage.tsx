@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { usePurposeLabel } from "./purposeLabels";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
@@ -410,7 +411,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         {canEdit && mode !== "give" && !archive && <button className="secondary small" onClick={() => { setFromCalc((value) => !value); setCreating(false); }}>Заявка по расчёту</button>}
         </div>
       </header>
-      {!projectWindow && error && <div className="error-banner" role="alert">{error}</div>}
+      {!projectWindow && error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
       {!projectWindow && notice && <div className="fb-toast" role="status"><span aria-hidden="true">✓</span> {notice}</div>}
       {fromCalc && <CalcRequestForm onClose={() => setFromCalc(false)} onCreated={async () => { setFromCalc(false); await reload(); }} />}
       {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async () => { setCreating(false); await reload(); }} />}
@@ -443,7 +444,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
             {winProject.length > 1 && <span className="muted">КБ {winProject.length}</span>}</span>}
           <button type="button" className="secondary small" onClick={() => setWin(null)}>Закрыть</button>
         </div>
-        {error && <div className="error-banner" role="alert">{error}</div>}
+        {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {win.project
           ? <ProjectPanel project={win.project} requests={winProject} cancelled={cancelledOf(win.project)} onClose={() => setWin(null)} inWindow
@@ -1182,7 +1183,7 @@ function CreateRequestForm({ lots, onClose, onCreated }: { lots: FulfillmentLot[
       </tr>)}
     </tbody></table></div>
     {shorts.length > 0 && <p className="fulfillment-progress">Недобор (на складе меньше запрошенного): {shorts.join("; ")}</p>}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fulfillment-actions">
       <button type="button" className="primary" disabled={saving || !added.length} onClick={() => void submit()}>Оформить заявку</button>
       <button type="button" className="secondary" onClick={onClose}>Отмена</button>
@@ -1274,7 +1275,7 @@ function CalcRequestForm({ onClose, onCreated }: { onClose: () => void; onCreate
         </tr>)}
       </tbody></table></div>
     </>}
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
     <div className="fulfillment-actions">
       <button type="button" className="primary" disabled={busy || !lines?.some((line) => line.picks.length)} onClick={() => void send()}>Оформить заявку</button>
       <button type="button" className="secondary" onClick={onClose}>Отмена</button>
