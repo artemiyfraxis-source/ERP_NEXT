@@ -1,12 +1,14 @@
 import { useMemo, useState, type ReactNode } from "react";
+import { failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
 import { formatDay, formatDayMonth } from "./format";
-import { issuable } from "./FulfillmentPage";
+import { issuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
   absentPositions, buildBoard, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, isOverdue, kbList, kbName, kbRow, lastAbsentDay,
-  overReportOf, PAGE_SIZE, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
+  overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
+import { ScanGrnField, useFoundCounts, versionsOf, type FoundCounts } from "./FulfillmentPick";
 import "./productionIntake.css";
 import "./fulfillmentBoard.css";
 
@@ -49,7 +51,11 @@ export interface BoardActions {
   confirmOver: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   archive: () => void;
 }
-interface Ctx extends BoardActions { mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean }
+interface Ctx extends BoardActions {
+  mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean;
+  /** «На складе найдено» по проектам и «Набрать найденное» (резерв найденных позиций проекта). */
+  found: Record<string, FoundCounts>; bindFound: (card: BoardCard) => void;
+}
 
 function Bar({ done, absent, total }: { done: number; absent: number; total: number }) {
   const pct = (value: number) => `${total ? Math.min(100, (value / total) * 100) : 0}%`;
@@ -113,6 +119,17 @@ function PickRows({ card }: { card: BoardCard }) {
     pills={<>{row.waiting > 0 && <Pill tone="warn">ждут ГРН {row.waiting}</Pill>}{row.absent > 0 && <Pill tone="danger">нет {row.absent}</Pill>}</>} />)}</Rows>;
 }
 
+/** «цех с 08.12» и «на складе найдено 12 из 14 поз.» с кнопкой «Набрать найденное · 12» у карточки набора. */
+function FoundLine({ card, ctx, more = false }: { card: BoardCard; ctx: Ctx; more?: boolean }) {
+  const start = workshopStartOf(card.requests);
+  const counts = ctx.found[card.project];
+  return <>
+    {start && <div className="fb-start">цех с <b>{formatDayMonth(start)}</b></div>}
+    {counts && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? counts.found : `${counts.found} из ${counts.total}`}</b> поз.</div>}
+    {ctx.canEdit && counts && counts.found > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.bindFound(card)}>Набрать найденное · {counts.found}</Act>}
+  </>;
+}
+
 function Act({ ctx, tone, onClick, children }: { ctx: Ctx; tone: "primary" | "secondary"; onClick: () => void; children: ReactNode }) {
   return <div className="card-act"><button type="button" className={`board-card-act ${tone}`} disabled={ctx.busy}
     onClick={(event) => { event.stopPropagation(); onClick(); }}>{children}</button></div>;
@@ -148,6 +165,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     case "notStarted":
       return <>
         <div className="board-card-kb">{card.requests.length} КБ · {positions} поз.</div>
+        {ctx.mode === "pick" && <FoundLine card={card} ctx={ctx} />}
         {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Набрать…</Act>}
       </>;
     case "picking": {
@@ -159,6 +177,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
         <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
         <Bar {...progress} />
         {ctx.mode === "pick" && <>
+          <FoundLine card={card} ctx={ctx} more />
           <PickRows card={card} />
           {complete.length > 0 && <div className="kb-more">{complete.length > 4 ? `набраны ${complete.length} КБ` : `${kbList(complete.map((row) => row.kb), 4)} ${complete.length > 1 ? "набраны" : "набран"} полностью`}</div>}
           {ctx.canEdit && finishable.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.complete(card, finishable)}>Укомплектован {names(finishable)}</Act>}
@@ -310,8 +329,10 @@ function Column({ info, cards, ctx, filtered, folded, toggle }: {
   </section>;
 }
 
-export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHandout, initialQuery, ...actions }: BoardActions & {
+export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHandout, initialQuery, reload, ...actions }: BoardActions & {
   mode: BoardMode; requests: FulfillmentRequest[]; loaded: boolean; busy: boolean; canEdit: boolean; canHandout: boolean; initialQuery: string;
+  /** Перечитать заявки после «Скан ГРН» и «Набрать найденное». */
+  reload?: () => void | Promise<void>;
 }) {
   const [query, setQuery] = useState(initialQuery);
   const [late, setLate] = useState(false);
@@ -324,7 +345,26 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
     [matched, mode, now]);
   const board = useMemo(() => buildBoard(mode, late ? matched.filter((request) => isOverdue(request, now)) : matched, now), [mode, matched, late, now]);
   const filtered = Boolean(query.trim() || late);
-  const ctx: Ctx = { ...actions, mode, now, busy, canEdit, canHandout };
+  // Проекты карточек набора: по ним читается «найдено на складе» (по запросу на проект, не на карточку) и выбирается проект для «Скан ГРН».
+  const pickProjects = useMemo(() => mode !== "pick" ? [] : [...new Set(["notStarted", "picking", "waiting"].flatMap((id) => board[id as ColumnId].map((card) => card.project)).filter(Boolean))].slice(0, 80), [board, mode]);
+  const found = useFoundCounts(pickProjects, mode === "pick" && loaded, requests);
+  const [scanProject, setScanProject] = useState("");
+  const [bindError, setBindError] = useState("");
+  const [bindBusy, setBindBusy] = useState(false);
+  const [bindNote, setBindNote] = useState("");
+  const projectRequests = (project: string) => requests.filter((request) => projectOf(request) === project);
+  async function bindFound(card: BoardCard) {
+    if (bindBusy || !card.project) return;
+    setBindBusy(true); setBindError(""); setBindNote("");
+    try {
+      const done = await fulfillmentApi.bindFound(card.project, undefined, versionsOf(card.requests));
+      setBindNote(`${card.title}: назначено поз. ${done.reserved_positions}`);
+      await reload?.();
+    } catch (reason) {
+      setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
+    } finally { setBindBusy(false); }
+  }
+  const ctx: Ctx = { ...actions, mode, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
   const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !(current[id] ?? id.endsWith(":idle")) }));
   const columns = COLUMNS[mode];
 
@@ -333,7 +373,14 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />
       <button type="button" className={`board-chip${late ? " on" : ""}`} aria-pressed={late} onClick={() => setLate(!late)}>Просрочено {overdue}</button>
       {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setLate(false); }}>Сбросить</button>}
+      {mode === "pick" && canEdit && <div className="fb-scan-bar">
+        <select aria-label="Проект для скана ГРН" value={scanProject} onChange={(event) => setScanProject(event.target.value)}>
+          <option value="">Проект…</option>{pickProjects.map((project) => <option key={project} value={project}>{project}</option>)}</select>
+        <ScanGrnField project={scanProject} requests={projectRequests(scanProject)} onChanged={async () => { await reload?.(); }} compact />
+      </div>}
     </div>
+    {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
+    {bindError && <div className="fb-scan-err" role="alert">{bindError}</div>}
     {!loaded ? <div className="empty">Загружаю…</div>
       : <div className="board-columns fb-columns" style={{ "--fb-cols": columns.length } as React.CSSProperties}>
         {columns.map((info) => <Column key={info.id} info={info} cards={board[info.id as ColumnId]} ctx={ctx} filtered={filtered} folded={folded} toggle={toggle} />)}

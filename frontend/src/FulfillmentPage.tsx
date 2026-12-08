@@ -23,6 +23,7 @@ import { StatusChip } from "./StatusChip";
 import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
 import { CloseRemainderWindow, OverReportWindow, PortionIssueWindow } from "./FulfillmentPortion";
 import { columnOf } from "./fulfillmentBoardModel";
+import { PickSections, ScanGrnField, useFound, versionsOf } from "./FulfillmentPick";
 import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates. */
@@ -271,6 +272,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     showPick: !mode || mode === "pick",
     showGive: !mode || mode === "give",
     mutate,
+    reload,
   };
 
   // issFilterRender_: the table keeps the stage presets with their counts; the archive splits into its two closings.
@@ -381,7 +383,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       {creating && <CreateRequestForm lots={lots} onClose={() => setCreating(false)} onCreated={async () => { setCreating(false); await reload(); }} />}
       {project && <ProjectPanel project={project} requests={activeOf(project)} cancelled={cancelledOf(project)} onClose={() => setProject(null)} busyId={busy} {...cardProps} />}
       {!project && boardOn && mode && <FulfillmentBoard mode={mode} requests={requests} loaded={loaded} busy={Boolean(busy)} canEdit={canEdit} canHandout={canHandout}
-        initialQuery={query} {...boardActions} />}
+        initialQuery={query} reload={reload} {...boardActions} />}
       {!project && !boardOn && <DataTable
         key={archive ? "archive" : "active"}
         rows={shown}
@@ -425,11 +427,13 @@ type CardProps = {
   showPick: boolean;
   showGive: boolean;
   mutate: Mutate;
+  /** Перечитать заявки (после «Скан ГРН» в окне проекта). */
+  reload?: () => void | Promise<void>;
 };
 
 /* portalIssueProject: requests are created one per КБ; the project card glues them on reading — «Весь заказ» (every
    position across the КБ, picked / needed per КБ) and a tab per КБ with the ordinary request card. */
-function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWindow = false, initialTab, openIssue = false, ...cardProps }: CardProps & {
+function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWindow = false, initialTab, openIssue = false, reload, ...cardProps }: CardProps & {
   project: string;
   requests: FulfillmentRequest[];
   cancelled?: FulfillmentRequest[];
@@ -497,6 +501,8 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   }, [project, versionKey, canBulk]);
   // «Нет на складе» is offered while some КБ line of the position is still unmarked (a marked one is lifted per КБ).
   const absentable = (position: (typeof positions)[number]) => absentTargets(bulkOf(position)).length > 0;
+  // Окно набора (владелец 08.12.2026): «Скан ГРН» и разделы «найдено / похожее / нет на складе» над общей таблицей позиций.
+  const found = useFound(project, versionKey, canBulk);
   // Both actions go through the page's mutate: one busy lock, the banner, the reload; a 409 reloads and says so.
   const runBulk = (operation: () => Promise<{ message: string }>) => void cardProps.mutate(`project:${project}`, operation);
   // «Выдать…» (owner 06.10.2026): the whole order or the КБ ticked, in one call; the chooser closes once it went through.
@@ -555,6 +561,12 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
     {current
       ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} busy={busyId === current.id} {...cardProps} />
       : <>
+      {canBulk && <ScanGrnField project={project} requests={requests} onChanged={async () => { await reload?.(); }} />}
+      {canBulk && found && <PickSections requests={requests} found={found} busy={Boolean(busyId)} canEdit={canBulk}
+        onBind={(lineIds) => runBulk(async () => {
+          const done = await fulfillmentApi.bindFound(project, lineIds, versionsOf(requests));
+          return { message: `Назначено поз.: ${done.reserved_positions}` };
+        })} />}
       {canBulk && <div className="cand-legend" aria-label="Цвета строк">
         <span>Возможно есть на складе:</span>
         {CANDIDATE_LEGEND.map((item) => <span key={item.tone} className={`cand-key cand-${item.tone}`}>{item.text}</span>)}
