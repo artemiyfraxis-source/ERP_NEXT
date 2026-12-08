@@ -96,6 +96,15 @@ class VnaCheckRepository:
     def by_source(self, source: str) -> VnaCheckRow | None:
         return self.session.scalar(select(VnaCheckRow).where(VnaCheckRow.source == source))
 
+    def calibration_profile(self, check_id: str) -> str:
+        """The sweep profile text of a passed calibration row («…, 1601 т., ПЧ 1000 Гц, -5 дБм»); "" when unknown."""
+        try:
+            key = UUID(check_id)
+        except (TypeError, ValueError):
+            return ""
+        row = self.session.get(VnaCheckRow, key)
+        return row.profile if row is not None and row.kind == "session" and row.passed else ""
+
     def add(self, row: VnaCheckRow) -> VnaCheckRow:
         self.session.add(row)
         self.session.flush()
