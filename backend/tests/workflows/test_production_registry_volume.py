@@ -104,6 +104,9 @@ def test_registry_lists_pages_and_finds_a_350k_order(tmp_path, monkeypatch):
     # «КБ1.12345»: архив — 12345 и 123450–123459, изделия задания — 12345 (их всего 50 000).
     assert {group["project"]: group["items"] for group in part["groups"]} == {"900К.1": 11, "901К.1": 1}
     assert part_card["shown"] == 11 and [row["position"] for row in part_card["rows"]][:2] == [12_345, 123_450]
-    assert part_time < 1 and part_card_time < 1
-    assert list_time < 2 and page_time < 1 and serial_page_time < 1 and search_time < 0.5 and serial_search_time < 1   # serial search sums a 50k group: 0.3 s idle, ~0.7 s on a loaded PC
+    # Пороги — с запасом ×3 к замерам на загруженном ПК (поиск по номеру изделия задания: 0,3 с без нагрузки, до 1,6 с
+    # на занятом раннере CI): ловят построчный обход в Python (секунды и десятки секунд), а не шум раннера. Главная
+    # защита от чтения строк в Python — потолок памяти ниже, он от нагрузки не зависит.
+    assert part_time < 3 and part_card_time < 3
+    assert list_time < 6 and page_time < 3 and serial_page_time < 3 and search_time < 1.5 and serial_search_time < 3
     assert peak < 32 * 2**20   # строки изделий в Python не читаются
