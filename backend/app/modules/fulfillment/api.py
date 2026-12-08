@@ -41,6 +41,7 @@ from .application import (
     CreateFulfillmentCommand,
     DeleteFulfillmentCommand,
     IssueBatchCommand,
+    IssueCommand,
     IssuePortionCommand,
     MarkReadyCommand,
     MarkReturnedCommand,
@@ -83,7 +84,7 @@ from .application import (
 )
 from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
-    project_of,
+    Receiver, project_of,
 )
 
 
@@ -116,6 +117,19 @@ class CalcPreviewPayload(BaseModel):
 
 class VersionPayload(BaseModel):
     version: int = Field(ge=1)
+
+
+class ReceiverPayload(BaseModel):
+    """«Получил»: who takes the handout — the staff id when picked from the list, the name always (blank → 422)."""
+    staff_id: UUID | None = None
+    name: str = Field(max_length=255)
+
+    def receiver(self) -> Receiver:
+        return Receiver.of(self.name, self.staff_id)
+
+
+class IssuePayload(VersionPayload):
+    received_by: ReceiverPayload
 
 
 class ExtraLinePayload(BaseModel):
@@ -235,6 +249,21 @@ def _result(request: FulfillmentRequest) -> dict:
         "pieces_waived": request.pieces_waived,
         "pieces_covered": request.pieces_covered,
         "pieces_left": request.pieces_left,
+        # «Получил»: every handout with its receiver (migration 0249); none for requests issued before it.
+        "handouts": [
+            {
+                "seq": handout.seq,
+                "kind": handout.kind.value,
+                "pieces": handout.pieces,
+                "issued_at": _stamp(handout.issued_at),
+                "issued_by": handout.issued_by,
+                "receiver": {
+                    "staff_id": str(handout.receiver.staff_id) if handout.receiver.staff_id else None,
+                    "name": handout.receiver.name,
+                },
+            }
+            for handout in request.handouts
+        ],
         "lines": [
             {
                 "id": str(line.id),
@@ -821,23 +850,25 @@ def _version_command(request_id: UUID, payload: VersionPayload, principal: Princ
     return VersionedFulfillmentCommand(request_id, payload.version, principal.actor, now)
 
 
+def _issue_command(request_id: UUID, payload: IssuePayload, principal: Principal, now: datetime) -> IssueCommand:
+    return IssueCommand(request_id, payload.version, principal.actor, now, payload.received_by.receiver())
+
+
 @router.post("/{request_id}/issue")
 def issue(
     request_id: UUID,
-    payload: VersionPayload,
+    payload: IssuePayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
-    return _run(lambda: issue_fulfillment(
-        _version_command(request_id, payload, principal, now), uow_factory()
-    ))
+    return _run(lambda: issue_fulfillment(_issue_command(request_id, payload, principal, now), uow_factory()))
 
 
 @router.post("/{request_id}/issue-picked")
 def issue_picked_route(
     request_id: UUID,
-    payload: VersionPayload,
+    payload: IssuePayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
@@ -847,7 +878,7 @@ def issue_picked_route(
     holder: dict = {}
 
     def operation() -> FulfillmentRequest:
-        holder["result"] = issue_picked(_version_command(request_id, payload, principal, now), uow_factory())
+        holder["result"] = issue_picked(_issue_command(request_id, payload, principal, now), uow_factory())
         return holder["result"].issued
 
     body = _run(operation)
@@ -863,6 +894,10 @@ def issue_picked_route(
 
 class PiecesPayload(VersionPayload):
     pieces: int = Field(ge=1, le=100000)
+
+
+class IssuePortionPayload(PiecesPayload):
+    received_by: ReceiverPayload
 
 
 @router.get("/{request_id}/portion-preview")
@@ -907,7 +942,7 @@ def portion_preview_route(
 @router.post("/{request_id}/issue-portion")
 def issue_portion_route(
     request_id: UUID,
-    payload: PiecesPayload,
+    payload: IssuePortionPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
@@ -916,7 +951,7 @@ def issue_portion_route(
     out, the rest stays reserved. A version that moved on (a double click) → 409, nothing written."""
     body = _run(lambda: issue_portion(IssuePortionCommand(
         request_id=request_id, expected_version=payload.version, pieces=payload.pieces,
-        actor=principal.actor, now=now,
+        actor=principal.actor, now=now, received_by=payload.received_by.receiver(),
     ), uow_factory()))
     issued = body["request"]
     body["message"] = f"Выдано на {payload.pieces} шт: всего {issued['pieces_issued']} из {issued['kb_quantity']}."
@@ -1017,6 +1052,7 @@ class IssueBatchItem(BaseModel):
 class IssueBatchPayload(BaseModel):
     """«Выдать выбранные»: the kits ticked on the order (or one КБ), with the versions the screen showed."""
     requests: list[IssueBatchItem] = Field(min_length=1, max_length=200)
+    received_by: ReceiverPayload  # one receiver takes every kit of the batch
 
 
 @router.post("/issue-batch")
@@ -1033,6 +1069,7 @@ def issue_selected(
             versions=tuple((item.id, item.version) for item in payload.requests),
             actor=principal.actor,
             now=now,
+            received_by=payload.received_by.receiver(),
         ), uow_factory())
     except (FulfillmentValidationError, WarehouseValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

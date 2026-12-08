@@ -23,6 +23,9 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 NOW = datetime(2026, 12, 7, 10, 0)
 ACTOR = Actor(name="Кладовщик", department="Склад")
 HANDOUT = {"fulfillment": "edit", "handout": "edit"}
@@ -97,20 +100,20 @@ def test_preview_then_portion_then_a_replay_is_409_and_posts_nothing(shop):
     ]
     assert preview.json()["pieces_after"] == 2
 
-    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 2})
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 2, **RECEIVED})
     assert issued.status_code == 200, issued.text
     body = issued.json()["request"]
     assert (body["status"], body["pieces_issued"], body["pieces_left"]) == ("Выдана частично", 2, 2)
     assert _writeoffs(factory) == 2
 
-    replay = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 2})
+    replay = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 2, **RECEIVED})
     assert replay.status_code == 409
     assert _writeoffs(factory) == 2
 
 
 def test_refusals_are_russian_422(shop):
     client, request, _ = shop
-    too_many = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 5})
+    too_many = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 5, **RECEIVED})
     assert too_many.status_code == 422 and "Осталось выдать 4 шт из 4" in too_many.json()["detail"]
     preview = client.get(f"/api/issues/{request.id}/portion-preview", params={"pieces": 5})
     assert preview.status_code == 422
@@ -119,20 +122,20 @@ def test_refusals_are_russian_422(shop):
         "lines": [{"article": "КД-1", "name": "Клемма", "unit": "шт", "requirement": "2"}],
     }).json()["request"]
     assert manual["kb_quantity"] is None and manual["pieces_covered"] is None
-    refused = client.post(f"/api/issues/{manual['id']}/issue-portion", json={"version": manual["version"], "pieces": 1})
+    refused = client.post(f"/api/issues/{manual['id']}/issue-portion", json={"version": manual["version"], "pieces": 1, **RECEIVED})
     assert refused.status_code == 422 and "не указано количество КБ" in refused.json()["detail"]
 
 
 def test_the_portion_takes_the_handout_right(shop):
     client, request, _ = shop
     app.dependency_overrides[authenticated_principal] = lambda: _principal({"fulfillment": "edit"})
-    refused = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    refused = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1, **RECEIVED})
     assert refused.status_code == 403
 
 
 def test_over_report_confirmation_reads_delivered_pieces_and_releases_reserve(shop):
     client, request, _ = shop
-    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1, **RECEIVED})
     version = issued.json()["request"]["version"]
 
     unwired = client.post(f"/api/issues/{request.id}/confirm-over-report", json={"version": version, "pieces": 1})
@@ -157,7 +160,7 @@ def test_a_second_confirmation_is_refused_and_the_list_shows_nothing_left(shop, 
 
     monkeypatch.setattr(fulfillment_api, "delivered_pieces_for", delivered)
     app.state.kit_delivered_reader = lambda kit: 3
-    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1, **RECEIVED})
     version = issued.json()["request"]["version"]
     listed = _listed(client)
     assert (listed["ready_pieces"], listed["over_reported"]) == (3, 2)
@@ -191,7 +194,7 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
     refused = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": request.version})
     assert refused.status_code == 422 and "Закрыть остаток можно только" in refused.json()["detail"]
 
-    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1})
+    issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1, **RECEIVED})
     version = issued.json()["request"]["version"]
     app.dependency_overrides[authenticated_principal] = lambda: _principal({"fulfillment": "edit"})
     assert client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version}).status_code == 403

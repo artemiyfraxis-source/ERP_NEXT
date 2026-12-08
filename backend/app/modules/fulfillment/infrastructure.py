@@ -8,8 +8,8 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, Uuid, false, func,
-    select, text, update,
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, Uuid,
+    false, func, select, text, update,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
@@ -22,8 +22,8 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 
 from .application import ConcurrentFulfillmentUpdate, kit_key, next_request_number, request_sequence
 from .domain import (
-    FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, KitReserve,
-    LotSnapshot, kb_of,
+    FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, Handout,
+    HandoutKind, KitReserve, LotSnapshot, Receiver, kb_of,
 )
 
 # The partial UNIQUE of migration 0089: one live (not «Отменена») MAIN request per project + КБ; «Довыдача» is free.
@@ -151,6 +151,55 @@ class FulfillmentLineRow(Base):
     # «нет на складе»: when and who confirmed the part is physically absent (migration 0106).
     absent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     absent_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+# «Получил» (migration 0249): a portion and only a portion carries its pieces; the receiver and the issuer are never blank
+# (trim — btrim on PostgreSQL; SQLite has no btrim).
+HANDOUT_KIND_CHECK = "kind IN ('whole', 'picked', 'portion', 'extra')"
+HANDOUT_PIECES_CHECK = (
+    "(kind = 'portion' AND pieces IS NOT NULL AND pieces >= 1) OR (kind <> 'portion' AND pieces IS NULL)"
+)
+
+
+class FulfillmentHandoutRow(Base):
+    """One handout of a request with its receiver (migration 0249); append-only, written with the issue."""
+
+    __tablename__ = "fulfillment_handouts"
+    __table_args__ = (
+        UniqueConstraint("request_id", "seq", name="uq_fulfillment_handouts_request_seq"),
+        CheckConstraint(HANDOUT_KIND_CHECK, name="ck_fulfillment_handouts_kind"),
+        CheckConstraint(HANDOUT_PIECES_CHECK, name="ck_fulfillment_handouts_pieces"),
+        CheckConstraint("seq >= 1", name="ck_fulfillment_handouts_seq"),
+        CheckConstraint("trim(receiver_name) <> ''", name="ck_fulfillment_handouts_receiver"),
+        CheckConstraint("trim(issued_by) <> ''", name="ck_fulfillment_handouts_issued_by"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    request_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        ForeignKey("fulfillment_requests.id", ondelete="CASCADE", name="fk_fulfillment_handouts_request"),
+        nullable=False,
+    )
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    pieces: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    issued_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    receiver_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    # No FK: identity is another module (like fulfillment_requests.requester_id).
+    receiver_staff_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), nullable=True)
+
+
+def _handout(row: FulfillmentHandoutRow) -> Handout:
+    return Handout(
+        id=row.id,
+        seq=row.seq,
+        kind=HandoutKind(row.kind),
+        pieces=row.pieces,
+        issued_at=row.issued_at,
+        issued_by=row.issued_by,
+        receiver=Receiver(name=row.receiver_name, staff_id=row.receiver_staff_id),
+    )
 
 
 class ArticleSplitLineLogRow(Base):
@@ -296,12 +345,22 @@ def _line(row: FulfillmentLineRow) -> FulfillmentLine:
 class SqlAlchemyFulfillmentRepository:
     def __init__(self, session: Session):
         self.session = session
+        # Rows read in this unit of work, held strongly: the session's identity map is weak, so a row no one referenced
+        # was dropped and `add` re-read it — under READ COMMITTED that picks up a concurrent commit and the version
+        # check passed on the newer version. Held, the UPDATE … WHERE version = <the version read> refuses it.
+        self._read: dict[UUID, FulfillmentRequestRow] = {}
 
     def _domain(self, row: FulfillmentRequestRow) -> FulfillmentRequest:
+        self._read[row.id] = row
         lines = self.session.scalars(
             select(FulfillmentLineRow)
             .where(FulfillmentLineRow.request_id == row.id)
             .order_by(FulfillmentLineRow.position)
+        )
+        handouts = self.session.scalars(
+            select(FulfillmentHandoutRow)
+            .where(FulfillmentHandoutRow.request_id == row.id)
+            .order_by(FulfillmentHandoutRow.seq)
         )
         return FulfillmentRequest(
             id=row.id,
@@ -328,6 +387,7 @@ class SqlAlchemyFulfillmentRepository:
             kb_quantity=row.kb_quantity,
             pieces_issued=row.pieces_issued or 0,
             pieces_waived=row.pieces_waived or 0,
+            handouts=tuple(_handout(handout) for handout in handouts),
         )
 
     def get(self, request_id: UUID) -> FulfillmentRequest | None:
@@ -538,6 +598,32 @@ class SqlAlchemyFulfillmentRepository:
             line_row.absent_by = line.absent_by if line.absent_at is not None else None
         for stale in existing.values():
             self.session.delete(stale)
+        self._add_handouts(request)
+
+    def _add_handouts(self, request: FulfillmentRequest) -> None:
+        """Handouts are append-only: a seq not stored yet is inserted, a stored one is never rewritten. The request row
+        was flushed above under its version check, so a stale request fails before any handout is written; two
+        transactions racing for one seq meet the UNIQUE(request_id, seq)."""
+        if not request.handouts:
+            return
+        stored = set(self.session.scalars(
+            select(FulfillmentHandoutRow.seq).where(FulfillmentHandoutRow.request_id == request.id)
+        ))
+        for handout in request.handouts:
+            if handout.seq in stored:
+                continue
+            self.session.add(FulfillmentHandoutRow(
+                id=handout.id,
+                request_id=request.id,
+                seq=handout.seq,
+                kind=handout.kind.value,
+                pieces=handout.pieces,
+                issued_at=handout.issued_at,
+                issued_by=handout.issued_by,
+                receiver_name=handout.receiver.name,
+                receiver_staff_id=handout.receiver.staff_id,
+            ))
+        self.session.flush()
 
     def move_lines(self, line_ids: Sequence[UUID], from_request_id: UUID, to_request_id: UUID) -> None:
         """«Выдать набранное»: the open lines of a kit go over to its new «Довыдача» as they are — same rows, same ids
@@ -556,6 +642,10 @@ class SqlAlchemyFulfillmentRepository:
 
 
     def delete(self, request_id: UUID) -> None:
+        for handout in self.session.scalars(
+            select(FulfillmentHandoutRow).where(FulfillmentHandoutRow.request_id == request_id)
+        ):
+            self.session.delete(handout)
         for line in self.session.scalars(
             select(FulfillmentLineRow).where(FulfillmentLineRow.request_id == request_id)
         ):

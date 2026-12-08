@@ -16,6 +16,9 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from tests.factories import Actor
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 
 def test_list_enriches_existing_requests_by_page_for_view_only_without_changing_commands(fulfillment_api, monkeypatch):
     from contextlib import contextmanager
@@ -133,7 +136,7 @@ def test_receiver_binds_a_human_selected_lot_and_issues_only_the_complete_kit(fu
     ready_body = ready.json()["request"]
     issued = client.post(
         f"/api/issues/{body['id']}/issue",
-        json={"version": ready_body["version"]},
+        json={"version": ready_body["version"], **RECEIVED},
     )
     issued_body = issued.json()["request"]
     returned = client.post(
@@ -218,7 +221,7 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     ready_body = ready.json()["request"]
     issued = client.post(
         f"/api/issues/{body['id']}/issue",
-        json={"version": ready_body["version"]},
+        json={"version": ready_body["version"], **RECEIVED},
     )
     issued_body = issued.json()["request"]
 
@@ -249,7 +252,7 @@ def test_handout_requires_handout_edit(fulfillment_api):
 
     response = client.post(
         "/api/issues/10000000-0000-0000-0000-000000000001/issue",
-        json={"version": 1},
+        json={"version": 1, **RECEIVED},
     )
 
     assert response.status_code == 403
@@ -342,7 +345,7 @@ def test_handout_closes_an_issued_request_without_return(fulfillment_api):
         f"/api/issues/{body['id']}/lines/{body['lines'][0]['id']}/bind",
         json={"version": body["version"], "lot_id": str(lot.id)},
     ).json()["request"]
-    for path, extra in (("complete", {}), ("ready", {"handout_location": "1A1"}), ("issue", {})):
+    for path, extra in (("complete", {}), ("ready", {"handout_location": "1A1"}), ("issue", RECEIVED)):
         request = client.post(f"/api/issues/{body['id']}/{path}", json={"version": request["version"], **extra}).json()["request"]
 
     closed = client.post(f"/api/issues/{body['id']}/close", json={"version": request["version"]})
@@ -382,7 +385,7 @@ def test_issued_request_cannot_be_deleted(fulfillment_api):
         f"/api/issues/{body['id']}/lines/{body['lines'][0]['id']}/bind",
         json={"version": body["version"], "lot_id": str(lot.id)},
     ).json()["request"]
-    for path, extra in (("complete", {}), ("ready", {"handout_location": "1A1"}), ("issue", {})):
+    for path, extra in (("complete", {}), ("ready", {"handout_location": "1A1"}), ("issue", RECEIVED)):
         request = client.post(f"/api/issues/{body['id']}/{path}", json={"version": request["version"], **extra}).json()["request"]
     _as({"admin"}, {"fulfillment": "edit"})
 

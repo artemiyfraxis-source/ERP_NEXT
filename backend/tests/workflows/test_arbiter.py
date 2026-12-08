@@ -16,6 +16,7 @@ from app.modules.fulfillment.application import (
     BindLotCommand,
     CreateFulfillmentCommand,
     MarkReadyCommand,
+    IssueCommand,
     VersionedFulfillmentCommand,
     bind_lot,
     complete_kit,
@@ -23,7 +24,7 @@ from app.modules.fulfillment.application import (
     issue_fulfillment,
     mark_ready,
 )
-from app.modules.fulfillment.domain import FulfillmentLine
+from app.modules.fulfillment.domain import FulfillmentLine, Receiver
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.operations.application import CloseProjectTaskCommand, close_project_task
 from app.modules.operations.domain import ProjectTask, ProjectTaskStatus
@@ -129,7 +130,7 @@ def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now
     kit = mark_ready(MarkReadyCommand(
         request_id=kit.id, expected_version=kit.version, handout_location="Полка 1", actor=ACTOR, now=now,
     ), erp.fulfillment())
-    return issue_fulfillment(VersionedFulfillmentCommand(kit.id, kit.version, ACTOR, now), erp.fulfillment())
+    return issue_fulfillment(IssueCommand(kit.id, kit.version, ACTOR, now, Receiver.of("Мастер")), erp.fulfillment())
 
 
 def register(erp, index="КБ1"):
