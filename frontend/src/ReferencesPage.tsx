@@ -29,6 +29,7 @@ import { cleanHeader, fieldTitle, headerKey, headerLabel, terFieldHint, valueLab
 import {
   cableTab,
   failureText,
+  onVisitCleared,
   openReadVisit,
   referencesApi,
   techcardsApi,
@@ -44,6 +45,7 @@ import {
   type TechOperationResult,
   type TechOperationTab,
 } from "./api";
+import { preloadReferenceBase } from "./referencePreload";
 import { LUG_SORT_HINT, lugFamily, lugRows, mergeLugColumns } from "./lugList";
 
 /* «База данных» (owner, 29.09.2026): one section with sheet-like tabs instead of «Справочник» + «Шаблоны техкарт».
@@ -66,6 +68,7 @@ const MAP_TABS: Record<MapTab, { title: string; keyLabel: string; valueLabel: st
 // СПР.КАБ — только просмотр (как в портале SUPPLYMAP): таблица как на листе, без правки и «+ Запись».
 const VIEW_ONLY_TABS: DbTab[] = ["kab_coax"];
 const TAB_STORAGE = "erp-db-tab";
+const REPRELOAD_MS = 400;
 // Record fields are SUPPLYMAP DB_SCHEMA keys (TcOpsDb.gs, backend technology._TECH_SCHEMA); the sheet's own header
 // is what people know, so the column shows that. Unknown keys (БД.ПРОВ, БД.МАТ, СПР.КАБ) are headers already.
 
@@ -229,6 +232,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [coveringRevision, setCoveringRevision] = useState(0);
   const [matCounts, setMatCounts] = useState<Record<MaterialTab, number> | null>(null);
   const [busy, setBusy] = useState(false);
+  // The whole base is asked for when the screen opens (referencePreload.ts), so a tab switch finds its lists already read.
+  const [preloading, setPreloading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [stockLog, setStockLog] = useState(false);
@@ -267,8 +272,24 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     setSavedMaps(JSON.stringify({ suppliers: next.suppliers, countries: next.countries, gost_awg: next.gost_awg }));
   }
 
+  /** The tab's lists the screen's open already read (`visitPeek`): set at once, so a switch paints rows, not «Загрузка…». */
+  function showPeeked(next: TechOperationTab) {
+    const records = referencesApi.peekTechOperations(next, "", 5000);
+    if (!records) return;
+    const series = next === "ter" ? techcardsApi.peekConnectorSeries() : null;
+    const family = isEquipmentTab(next) ? referencesApi.peekTechOperations("ob", "", 5000, true) : null;
+    const coax = next === "coax" ? referencesApi.peekTechOperations("kab_coax", "", 5000) : null;
+    if ((next === "ter" && !series) || (isEquipmentTab(next) && !family) || (next === "coax" && !coax)) return;
+    setTech(records);
+    if (series) setTerSeries(series.series);
+    if (family) { setEquipmentFamily(family.records); setEquipmentReady(true); }
+    if (coax) setCableDia(Object.fromEntries(coax.records.map((record) => [cableKey(Object.values(record.fields)[0] ?? ""), record.fields])));
+    setTechReady(next);
+  }
+
   async function loadTech(next: TechOperationTab) {
     if (activeTechTab.current !== next) return;
+    showPeeked(next);
     const request = ++techRequest.current;
     setError("");
     try {
@@ -341,6 +362,36 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }
 
   useEffect(() => {
+    let live = true;
+    void preloadReferenceBase({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }).then(async () => {
+      // Every tab chip gets its final text at once (as a visited tab shows it), so a switch reflows nothing.
+      if (canRefs) {
+        const [family, shrink, shell] = await Promise.all([
+          referencesApi.techOperations("ob", "", 5000, true).catch(() => null),
+          referencesApi.coverings("heat_shrink").catch(() => null), referencesApi.coverings("cov").catch(() => null)]);
+        if (!live) return;
+        if (Array.isArray(family?.records)) { setEquipmentFamily((current) => current.length ? current : family.records); setEquipmentReady(true); }
+        // A list that did not come whole (a failed or partial answer) leaves its chip to the tab's own count.
+        setCoveringCounts((current) => ({ ...(Array.isArray(shrink?.rows) ? { heat_shrink: shrink.rows.length } : {}), ...(Array.isArray(shell?.rows) ? { cov: shell.rows.length } : {}), ...current }));
+      }
+      if (canRefs || canMeasuring) {
+        const result = await referencesApi.instruments().catch(() => null);
+        if (live && result && typeof result.count === "number") setInstrumentCount((current) => current ?? { count: result.count, quantity: Number(result.quantity) });
+      }
+    }).finally(() => { if (live) setPreloading(false); });
+    // A write forgets the visit's reads: once per burst of writes the other tabs' lists are read again in the background,
+    // so they stay instant (the open tab reloads itself as before and shares the same reads).
+    let timer: number | undefined;
+    // Only the base's own writes (references, techcards) — a write on another screen's API does not re-read the base.
+    const stopWatching = onVisitCleared((path) => {
+      if (!/^\/api\/(references|techcards)\//.test(path)) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { if (live) void preloadReferenceBase({ refs: canRefs, templates: canTemplates, measuring: canMeasuring }); }, REPRELOAD_MS);
+    });
+    return () => { live = false; window.clearTimeout(timer); stopWatching(); };
+  }, [canRefs, canTemplates, canMeasuring]);
+
+  useEffect(() => {
     if (canRefs) {
       referencesApi.maps().then(applyMaps).catch((reason) => { setMapsFailed(true); setError(reason instanceof Error ? reason.message : "Не удалось загрузить справочники"); });
       loadBases();
@@ -361,7 +412,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     setEditing(null);
     setNotice("");
     if (techTab) void loadTech(techTab);
-    if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) void loadCables();
+    if ((cableKind || tab === "gauges" || tab === "coax") && cables === null) {
+      const peeked = referencesApi.peekCables();
+      if (peeked) setCables(peeked); else void loadCables();
+    }
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function count(def: TabDef): number | string | null {
@@ -586,6 +640,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
   return <SearchSeedContext.Provider value={seed}><section className="page references-page">
     <header className="page-head"><h1>База данных</h1>{!stockLog && current && count(current) !== null && <span className="page-count">{count(current)}</span>}
+      {preloading && <span className="page-count" role="status">Загрузка базы…</span>}
       <div className="page-actions">
         {!stockLog && <ReferenceRoundtrip tab={tab} principal={principal} onApplied={() => { if (techTab) void loadTech(techTab); if (tab === "ob_measuring") setInstrumentRevision((value) => value + 1); if (tab === "cov" || tab === "heat_shrink") { setCoveringRevision((value) => value + 1); setCoveringCounts({}); } if (cables !== null) void loadCables(); referencesApi.maps().then(applyMaps).catch(() => undefined); loadBases(); }} />}
         {canRefs && <button type="button" className={stockLog ? "secondary small active" : "secondary small"} aria-pressed={stockLog} onClick={() => setStockLog((value) => !value)}>Журнал «Склад → база»</button>}
@@ -684,6 +739,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           {canRemove && <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
         </> : undefined}
       /> : <div className="eq-split"><div className="eq-list"><DataTable
+        renderAll
         key={tab}
         label={current?.label ?? "База"}
         rows={techRows}
@@ -773,6 +829,7 @@ function MapTable({ tab, rows, disabled, onChange, toolbar }: {
   ];
   return <>
     <DataTable
+      renderAll
       label={title}
       rows={indexed}
       columns={columns}

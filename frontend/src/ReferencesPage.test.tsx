@@ -64,7 +64,7 @@ it("loads the measuring tab from the canonical registry and resolves a legacy eq
   expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("1 записей · 1 шт.");
   expect(requests).toContain("/api/references/instruments");
   expect(requests).toContain("/api/references/instruments/old-equipment-unit");
-  expect(requests.some((path) => path.includes("tab=ob_measuring") || path.includes("family=true") || path.startsWith("/api/production"))).toBe(false);
+  expect(requests.some((path) => path.includes("tab=ob_measuring") || path.startsWith("/api/production"))).toBe(false);
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   expect(screen.getByText("СИ.118")).toBeInTheDocument();
 });

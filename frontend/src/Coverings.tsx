@@ -180,8 +180,9 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
   tab?: CoveringTab; revision?: number; canEdit: boolean; onCount?: (count: number) => void; onChanged?: () => void;
 }) {
   const label = COVERING_LABELS[tab];
-  const [data, setData] = useState<CoveringsResult | null>(null);
-  const [catalog, setCatalog] = useState<TechOperationResult>({ metadata: null, records: [] });
+  // Lists already read on the screen's open (referencePreload.ts) show at once, with no «Загрузка…».
+  const [data, setData] = useState<CoveringsResult | null>(() => referencesApi.peekCoverings(tab) ?? null);
+  const [catalog, setCatalog] = useState<TechOperationResult>(() => referencesApi.peekTechOperations(tab, "", 5000) ?? { metadata: null, records: [] });
   const records = useMemo(() => new Map(catalog.records.map((record) => [record.id, record])), [catalog]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -344,6 +345,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner" role="status">{notice}</div>}
     <DataTable
+      renderAll
       label={label}
       rows={order.rows}
       columns={[...parsedColumns, ...extraColumns]}
