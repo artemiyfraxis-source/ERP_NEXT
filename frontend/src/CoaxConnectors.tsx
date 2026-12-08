@@ -260,6 +260,7 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
   return <div className="coax-db">
     <div className="coax-db-table">
       <DataTable
+        renderAll
         label="Коаксиальные разъёмы"
         rows={rows}
         columns={columns}

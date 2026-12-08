@@ -127,6 +127,7 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
       <GaugeEditor gauge={null} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} />
     </div>}
     <DataTable
+      renderAll
       label="Сечения AWG ↔ мм²"
       rows={ordered}
       columns={columns}
@@ -339,6 +340,7 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       <HookupEditor row={null} columns={kindCols} gauges={gauges} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} kindSelect={kindSelect} seriesColors={seriesColors} makerNames={makerNames} hookupOf={hookupOf} />
     </div>}
     <DataTable
+      renderAll
       label="Монтажные провода"
       rows={rows}
       columns={columns}
