@@ -139,17 +139,13 @@ def test_receiver_binds_a_human_selected_lot_and_issues_only_the_complete_kit(fu
         json={"version": ready_body["version"], **RECEIVED},
     )
     issued_body = issued.json()["request"]
-    returned = client.post(
-        f"/api/issues/{body['id']}/returned",
-        json={"version": issued_body["version"], "return_location": "Стеллаж возврата"},
-    )
-    returned_body = returned.json()["request"]
+    # a full issue closes the kit (owner 08.12.2026); a return is the one-step «Вернуть на склад»
     completed = client.post(
-        f"/api/issues/{body['id']}/complete-return",
+        f"/api/issues/{body['id']}/return-to-stock",
         json={
-            "version": returned_body["version"],
+            "version": issued_body["version"],
             "lines": [{
-                "line_id": returned_body["lines"][0]["id"],
+                "line_id": issued_body["lines"][0]["id"],
                 "returned_good": "2",
                 "defective_returned": "1",
                 "defective_missing": "0.5",
@@ -170,9 +166,8 @@ def test_receiver_binds_a_human_selected_lot_and_issues_only_the_complete_kit(fu
     assert "handout_place" not in client.get("/api/issues").json()["requests"][0]
     assert ready.status_code == 200, ready.text
     assert issued.status_code == 200, issued.text
-    assert issued_body["status"] == "КБ Выдана"
-    assert returned.status_code == 200, returned.text
-    assert returned_body["status"] == "КБ Возвращена"
+    assert issued_body["status"] == "Готово"
+    assert issued_body["at_issued"] == issued_body["at_closed"] is not None
     assert completed.status_code == 200, completed.text
     assert completed.json()["request"]["status"] == "Готово"
     assert completed.json()["request"]["lines"][0]["consumed"] == "2.5"
@@ -234,7 +229,7 @@ def test_print_and_return_sheet_endpoints(fulfillment_api):
     return_body = return_sheet.json()["sheet"]
     assert return_body["title"] == f"ЛИСТ ВОЗВРАТА ПО ЗАЯВКЕ {body['number']}"
     assert return_body["rows"][0][4] == "6"
-    assert issued_body["status"] == "КБ Выдана"
+    assert issued_body["status"] == "Готово"
 
     missing = client.get("/api/issues/10000000-0000-0000-0000-000000000001/print")
     assert missing.status_code == 404
@@ -338,7 +333,9 @@ def test_picker_sends_to_handout_with_a_rack_address(fulfillment_api):
     assert ready.json()["request"]["at_picked"] == "2026-09-22T12:00:00"
 
 
-def test_handout_closes_an_issued_request_without_return(fulfillment_api):
+def test_a_full_issue_closes_the_request_by_itself(fulfillment_api):
+    """Owner 08.12.2026 («мы выдали и всё»): the issue itself is «Готово» with ВЫДАНА = ЗАКРЫТА; «Закрыть» has nothing
+    left to close (it stays for legacy «КБ Выдана» rows)."""
     client, lot, _ = fulfillment_api
     body = _create(client, "close-issued")
     request = client.post(
@@ -350,9 +347,9 @@ def test_handout_closes_an_issued_request_without_return(fulfillment_api):
 
     closed = client.post(f"/api/issues/{body['id']}/close", json={"version": request["version"]})
 
-    assert closed.status_code == 200, closed.text
-    assert closed.json()["request"]["status"] == "Готово"
-    assert closed.json()["request"]["at_issued"] == closed.json()["request"]["at_closed"] == "2026-09-22T12:00:00"
+    assert request["status"] == "Готово"
+    assert request["at_issued"] == request["at_closed"] == "2026-09-22T12:00:00"
+    assert closed.status_code == 422
 
 
 def test_only_admin_deletes_and_the_reserve_goes_back(fulfillment_api):

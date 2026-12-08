@@ -124,7 +124,7 @@ def test_the_whole_order_is_issued_at_once_including_kits_not_sent_to_the_handou
     body = issued.json()
     # КБ in natural order, whatever order the screen sent them in.
     assert [request["purpose"].split(" · ")[1] for request in body["requests"]] == ["КБ1", "КБ2", "КБ3"]
-    assert {request["status"] for request in body["requests"]} == {"КБ Выдана"}
+    assert {request["status"] for request in body["requests"]} == {"Готово"}
     assert body["message"].startswith("Выдано: КБ1 (")
     assert "Списано со склада позиций: 4." in body["message"]
     by_kb = {request["purpose"].split(" · ")[1]: request for request in body["requests"]}
@@ -202,7 +202,7 @@ def test_a_repeated_call_never_writes_off_twice(shop):
     assert again.status_code == 409
     assert again.json()["detail"].startswith("КБ1 (")
     assert "Ничего не выдано." in again.json()["detail"]
-    # The screen reloaded meanwhile and shows «КБ Выдана»: a call with the fresh versions is refused by the status.
+    # The screen reloaded meanwhile and shows «Готово»: a call with the fresh versions is refused by the status.
     fresh = {request["id"]: request for request in first.json()["requests"]}
     refused = _batch(client, fresh[kb1["id"]], fresh[kb2["id"]])
     assert refused.status_code == 422
@@ -220,7 +220,7 @@ def test_a_single_complete_kit_is_issued_in_one_click(shop):
 
     assert issued.status_code == 200, issued.text
     request = issued.json()["requests"][0]
-    assert request["status"] == "КБ Выдана"
+    assert request["status"] == "Готово"
     assert request["handout_location"] is None
     assert [line["issued"] for line in request["lines"]] == ["3", "1"]
     stock, writeoffs = _state(factory, lots)

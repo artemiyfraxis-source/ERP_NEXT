@@ -20,7 +20,8 @@ from app.modules.fulfillment.application import (
     CreateFulfillmentCommand,
     DeleteFulfillmentCommand,
     IssuePortionCommand,
-    MarkReturnedCommand,
+    ReturnDisposition,
+    ReturnToStockCommand,
     OffBookCommand,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
@@ -33,7 +34,7 @@ from app.modules.fulfillment.application import (
     create_fulfillment,
     delete_fulfillment,
     issue_portion,
-    mark_returned,
+    return_to_stock,
     portion_preview,
     set_absent,
     set_off_book,
@@ -102,7 +103,7 @@ def test_pieces_round_up_cumulatively_and_the_last_portion_is_the_exact_remainde
     assert [item["Клемма"] for item in seen] == [Decimal("3"), Decimal("5"), Decimal("7")]
     assert [item["Провод"] for item in seen] == [Decimal("3.34"), Decimal("6.67"), Decimal("10")]
     assert [item["Лента"] for item in seen] == [Decimal("0.419"), Decimal("0.837"), Decimal("1.255")]
-    assert request.status is FulfillmentStatus.ISSUED
+    assert request.status is FulfillmentStatus.DONE
     assert request.pieces_issued == 3 and request.pieces_left == 0
     assert all(line.issued == line.requirement and line.reserved == 0 for line in request.lines)
 
@@ -115,7 +116,7 @@ def test_a_multi_piece_portion_and_the_remainder_sum_to_the_requirement():
     request, takes = request.issue_portion(3)
     assert [take.quantity for take in takes] == [Decimal("6")]
     assert sum(line.issued for line in request.lines) == Decimal("11")
-    assert request.status is FulfillmentStatus.ISSUED
+    assert request.status is FulfillmentStatus.DONE
 
 
 def test_issued_and_reserved_never_share_a_line_and_the_rest_keeps_the_line_id():
@@ -151,7 +152,7 @@ def test_lots_are_taken_fifo_by_grn_across_split_lines_and_off_book_last():
     assert [(take.line.lot.grn if take.line.lot else "off", take.quantity) for take in takes] == [
         ("FRX.26.0000010", Decimal("2")), ("off", Decimal("2")),
     ]
-    assert request.status is FulfillmentStatus.ISSUED
+    assert request.status is FulfillmentStatus.DONE
 
 
 def test_covered_pieces_follow_the_shortest_position_and_limit_the_portion():
@@ -229,7 +230,7 @@ def test_partly_issued_survives_unbind_off_book_and_absent_marks():
 def test_a_whole_kit_issue_counts_every_piece():
     request = _bind_all(_request(_line("Клемма", "6")))
     request = request.mark_complete().mark_ready("1B3").mark_issued()
-    assert request.pieces_issued == 3 and request.status is FulfillmentStatus.ISSUED
+    assert request.pieces_issued == 3 and request.status is FulfillmentStatus.DONE
 
 
 def test_a_run_change_sets_the_kb_quantity_with_the_new_needs():
@@ -263,7 +264,7 @@ def test_over_report_cuts_waiting_first_then_the_newest_grn_and_shrinks_the_kb()
     assert sum(item.requirement for item in request.lines) == Decimal("4")
     assert request.status is FulfillmentStatus.PARTLY_ISSUED
     request, _ = request.issue_portion(1)
-    assert request.status is FulfillmentStatus.ISSUED
+    assert request.status is FulfillmentStatus.DONE
     assert all(item.issued == item.requirement for item in request.lines)
 
 
@@ -273,7 +274,7 @@ def test_over_report_down_to_the_issued_pieces_closes_the_handout_and_never_to_z
         request.confirm_over_report(3, delivered=5)
     request, _ = request.issue_portion(1)
     request, cut = request.confirm_over_report(2, delivered=3)
-    assert request.status is FulfillmentStatus.ISSUED and request.kb_quantity == 1
+    assert request.status is FulfillmentStatus.DONE and request.kb_quantity == 1
     assert [item.quantity for item in cut.released] == [Decimal("4")]
     assert [(line.requirement, line.issued) for line in request.lines] == [(Decimal("2"), Decimal("2"))]
 
@@ -313,7 +314,7 @@ def test_a_portion_from_the_handout_keeps_the_place_while_pieces_are_left():
     request, _ = request.issue_portion(1)
     assert request.status is FulfillmentStatus.PARTLY_ISSUED and request.handout_location == "1B3"
     request, _ = request.issue_portion(2)
-    assert request.status is FulfillmentStatus.ISSUED and request.handout_location is None
+    assert request.status is FulfillmentStatus.DONE and request.handout_location is None
 
 
 # ── «Закрыть остаток» (domain) ────────────────────────────────────────────────────────────────────────────────────
@@ -333,7 +334,7 @@ def test_close_remainder_drops_every_line_not_issued_and_makes_the_kb_the_issued
 
     closed, cut = request.close_remainder()
 
-    assert closed.status is FulfillmentStatus.ISSUED and closed.version == request.version + 1
+    assert closed.status is FulfillmentStatus.DONE and closed.version == request.version + 1
     assert (closed.kb_quantity, closed.pieces_issued, closed.pieces_waived, closed.pieces_left) == (2, 2, 0, 0)
     assert closed.lines == tuple(issued_before)
     assert [(item.line.lot.grn, item.quantity) for item in cut.released] == [("FRX.26.0000002", Decimal("4"))]
@@ -437,7 +438,7 @@ def test_portions_post_stock_and_one_writeoff_per_issued_line_that_reconcile(sho
     assert request.status is FulfillmentStatus.PARTLY_ISSUED and request.at_issued == NOW
     request = _portion(factory, request, 1)  # the last 3 from …02
 
-    assert request.status is FulfillmentStatus.ISSUED
+    assert request.status is FulfillmentStatus.DONE
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("0"), Decimal("5")), "FRX.26.0000002": (Decimal("0"), Decimal("7"))}
     journal = _writeoffs(factory)
     issued_lines = [line for line in request.lines if line.issued > 0]
@@ -525,7 +526,7 @@ def test_over_report_confirmation_releases_the_newest_grn_reserve(shop):
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("2"), Decimal("3")), "FRX.26.0000002": (Decimal("1"), Decimal("0"))}
     assert len(_writeoffs(factory)) == 1  # issued lines and their write-off untouched
     finished = _portion(factory, result.request, 1)
-    assert finished.status is FulfillmentStatus.ISSUED
+    assert finished.status is FulfillmentStatus.DONE
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("0"), Decimal("5")), "FRX.26.0000002": (Decimal("0"), Decimal("1"))}
 
 
@@ -546,14 +547,14 @@ def test_a_second_confirmation_with_the_same_delivered_changes_no_reserve(shop):
     assert (stored.kb_quantity, stored.pieces_waived, stored.version) == (2, 2, first.version)
 
 
-def test_close_remainder_releases_every_reserve_and_the_kit_returns_or_closes_as_usual(shop):
+def test_close_remainder_releases_every_reserve_and_the_kit_is_done_and_returnable(shop):
     factory, lots = shop
     request = _portion(factory, _kit(factory, lots), 1)  # 3 from …01; reserve left: …01 2, …02 7
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("2"), Decimal("3")), "FRX.26.0000002": (Decimal("7"), Decimal("0"))}
 
     result = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
 
-    assert result.request.status is FulfillmentStatus.ISSUED
+    assert result.request.status is FulfillmentStatus.DONE
     assert (result.request.kb_quantity, result.request.pieces_issued) == (1, 1)
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("0"), Decimal("3")), "FRX.26.0000002": (Decimal("0"), Decimal("0"))}
     assert len(_writeoffs(factory)) == 1  # the issued line's write-off stays, nothing new is posted
@@ -568,15 +569,19 @@ def test_close_remainder_releases_every_reserve_and_the_kit_returns_or_closes_as
         close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
     assert _stock(factory, lots)["FRX.26.0000002"] == (Decimal("0"), Decimal("0"))
 
-    returned = mark_returned(MarkReturnedCommand(
-        request_id=stored.id, expected_version=stored.version, actor=ACTOR, now=NOW, return_location="1A1",
+    returned = return_to_stock(ReturnToStockCommand(
+        request_id=stored.id, expected_version=stored.version, actor=ACTOR, now=NOW,
+        lines=(ReturnDisposition(stored.lines[0].id, Decimal("1"), Decimal("0"), Decimal("0")),),
     ), factory())
-    assert returned.status is FulfillmentStatus.RETURNED
+    assert returned.status is FulfillmentStatus.DONE and returned.lines[0].returned_good == Decimal("1")
+    assert _stock(factory, lots)["FRX.26.0000001"] == (Decimal("0"), Decimal("2"))
 
 
-def test_a_closed_remainder_can_be_closed_without_a_return(shop):
+def test_a_closed_remainder_is_done_with_no_extra_close(shop):
     factory, lots = shop
     request = _portion(factory, _kit(factory, lots), 2)
     closed = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory()).request
-    done = close_issued(VersionedFulfillmentCommand(closed.id, closed.version, ACTOR, NOW), factory())
-    assert done.status is FulfillmentStatus.DONE and done.pieces_issued == done.kb_quantity == 2
+    assert closed.status is FulfillmentStatus.DONE and closed.pieces_issued == closed.kb_quantity == 2
+    assert closed.at_issued == closed.at_closed == NOW
+    with pytest.raises(FulfillmentValidationError, match="выданный"):  # «Закрыть» is for legacy «КБ Выдана» only
+        close_issued(VersionedFulfillmentCommand(closed.id, closed.version, ACTOR, NOW), factory())

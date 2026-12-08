@@ -6,13 +6,12 @@ import pytest
 
 from app.modules.fulfillment.application import (
     BindLotCommand,
-    CompleteReturnCommand,
     CreateFulfillmentCommand,
     IssueCommand,
     MarkReadyCommand,
-    MarkReturnedCommand,
     OffBookCommand,
     ReturnDisposition,
+    ReturnToStockCommand,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
     bind_lot,
@@ -23,15 +22,14 @@ from app.modules.fulfillment.application import (
     build_issue_return_sheet,
     cancel_fulfillment,
     complete_kit,
-    complete_return,
     create_fulfillment,
     issue_fulfillment,
     kit_key,
     mark_ready,
-    mark_returned,
     next_request_number,
     request_sequence,
     return_to_kitting,
+    return_to_stock,
 )
 from app.modules.fulfillment.domain import (
     FulfillmentLine,
@@ -226,20 +224,12 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
         ),
         uow,
     )
-    returned = mark_returned(
-        MarkReturnedCommand(
+    # the full issue closed the kit; a return is the one-step «Вернуть на склад»
+    returned = issued
+    completed = return_to_stock(
+        ReturnToStockCommand(
             request_id=issued.id,
             expected_version=issued.version,
-            actor=actor,
-            now=now,
-            return_location="Стеллаж возврата",
-        ),
-        uow,
-    )
-    completed = complete_return(
-        CompleteReturnCommand(
-            request_id=returned.id,
-            expected_version=returned.version,
             actor=actor,
             now=now,
             lines=(
@@ -264,7 +254,7 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
     assert retry == created
     assert partial.status is FulfillmentStatus.UNDERFILLED
     assert complete.status is FulfillmentStatus.COMPLETE
-    assert issued.status is FulfillmentStatus.ISSUED
+    assert issued.status is FulfillmentStatus.DONE and issued.at_issued == issued.at_closed == now
     assert completed.status is FulfillmentStatus.DONE
     assert uow.warehouse.get(first_lot.id).balance == Decimal("2")
     assert uow.warehouse.get(first_lot.id).storage_location == "2A1"
@@ -277,8 +267,14 @@ def test_human_lot_binding_and_whole_kit_issue_are_one_stock_transaction():
         "fulfillment.completed",
         "fulfillment.ready",
         "fulfillment.issued",
-        "fulfillment.returned",
-        "fulfillment.return_completed",
+        "fulfillment.closed",
+        "fulfillment.returned_to_stock",
+    ]
+    assert [(row.kind, row.quantity, row.reason) for row in uow.writeoffs.items] == [
+        ("issue", Decimal("6"), f"Выдача {issued.number}"),
+        ("issue", Decimal("4"), f"Выдача {issued.number}"),
+        ("return", Decimal("2"), f"Возврат {issued.number}"),
+        ("return", Decimal("1"), f"Возврат {issued.number}"),
     ]
 
 

@@ -55,6 +55,12 @@ class _KeepKb:
 # `resized(kb_quantity=KEEP_KB)`: the КБ quantity stays as it is (a caller that does not know the run).
 KEEP_KB = _KeepKb()
 
+# «Вернуть на склад» (owner 08.12.2026: «мы выдали и всё» — a return is a rare action, not a stage) is taken from a kit
+# closed by its issue, a partly issued one, and a legacy «КБ Выдана» row; the status never changes.
+RETURN_TO_STOCK_FROM = frozenset({
+    FulfillmentStatus.DONE, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED,
+})
+
 # Statuses a portion «выдать на N шт» is issued from (owner 07.12.2026): picked or still being picked, or partly out.
 PORTION_FROM = frozenset({
     FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED, FulfillmentStatus.COMPLETE, FulfillmentStatus.READY,
@@ -414,6 +420,40 @@ class FulfillmentLine:
             defective_missing=defect_missing,
         )
 
+    def add_return(
+        self,
+        returned_good: Decimal,
+        defective_returned: Decimal,
+        defective_missing: Decimal,
+    ) -> FulfillmentLine:
+        """«Вернуть на склад» of this issued line: the entered quantities ADD to the ones recorded before (one step per
+        return, several returns add up); good + defect back + defect missing never exceed the issued quantity
+        (CHECK ck_fulfillment_lines_settled). All zero → the line as it is."""
+        if self.issued <= 0:
+            raise FulfillmentValidationError(f"«{self.name}» не выдавалась — возвращать нечего")
+        good = _nonnegative(returned_good, "Возвращённое количество")
+        defect_back = _nonnegative(defective_returned, "Возвращённый брак")
+        defect_missing = _nonnegative(defective_missing, "Невозвращённый брак")
+        if self.off_book and good > 0:
+            raise FulfillmentValidationError(
+                f"«{self.name}» выдана как «есть, не заведено» — без партии годное на склад не вернуть; "
+                "заведи приход отдельно"
+            )
+        if good + defect_back + defect_missing == 0:
+            return self
+        settled = self.returned_good + self.defective_returned + self.defective_missing
+        if settled + good + defect_back + defect_missing > self.issued:
+            raise FulfillmentValidationError(
+                f"«{self.name}»: выдано {_shown(self.issued)}, уже возвращено и списано в брак {_shown(settled)} — "
+                f"вернуть ещё {_shown(good + defect_back + defect_missing)} нельзя"
+            )
+        return replace(
+            self,
+            returned_good=self.returned_good + good,
+            defective_returned=self.defective_returned + defect_back,
+            defective_missing=self.defective_missing + defect_missing,
+        )
+
     @property
     def consumed(self) -> Decimal:
         return self.issued - self.returned_good - self.defective_returned - self.defective_missing
@@ -754,8 +794,12 @@ class FulfillmentRequest:
                 changes["at_work"] = now
         if status is FulfillmentStatus.READY and self.at_picked is None:
             changes["at_picked"] = now
-        # ВЫДАНА at the first portion too: the shop got the kit's first pieces then.
-        if status in {FulfillmentStatus.ISSUED, FulfillmentStatus.PARTLY_ISSUED} and self.at_issued is None:
+        # ВЫДАНА at the first portion too: the shop got the kit's first pieces then. A full issue closes the kit
+        # (owner 08.12.2026): «Готово» with issued lines gets ВЫДАНА and ЗАКРЫТА at the same instant.
+        issued_now = status in {FulfillmentStatus.ISSUED, FulfillmentStatus.PARTLY_ISSUED} or (
+            status is FulfillmentStatus.DONE and any(line.issued > 0 for line in self.lines)
+        )
+        if issued_now and self.at_issued is None:
             changes["at_issued"] = now
         if status is FulfillmentStatus.RETURNED and self.at_returned is None:
             changes["at_returned"] = now
@@ -884,11 +928,13 @@ class FulfillmentRequest:
         return replace(self, status=status, handout_location=None, at_picked=None, version=self.version + 1)
 
     def mark_issued(self) -> FulfillmentRequest:
+        """The whole kit goes to the shop and the request is done (owner 08.12.2026: «мы выдали и всё»): «Готово»
+        straight away; a later return is «Вернуть на склад» (`return_to_stock`), not a stage."""
         if self.status is not FulfillmentStatus.READY or not self.fully_reserved:
             raise FulfillmentValidationError("К выдаче допускается только полный готовый комплект")
         return replace(
             self,
-            status=FulfillmentStatus.ISSUED,
+            status=FulfillmentStatus.DONE,
             lines=tuple(line.mark_issued() for line in self.lines),
             handout_location=None,
             # the whole kit is every piece of the КБ (also after «Выдать набранное»: the rest comes as «Довыдача»)
@@ -1008,6 +1054,31 @@ class FulfillmentRequest:
             lines=tuple(line.settle_return(*dispositions[line.id]) for line in self.lines),
             version=self.version + 1,
         )
+
+    def return_to_stock(
+        self,
+        dispositions: dict[UUID, tuple[Decimal, Decimal, Decimal]],
+    ) -> FulfillmentRequest:
+        """«Вернуть на склад» (owner 08.12.2026): a rare action — a defect, a cancellation, a wrong issue — on a kit
+        closed by its issue («Готово»), a partly issued one or a legacy «КБ Выдана». `dispositions` — line id → (good,
+        defect back, defect missing) entered now; they ADD to earlier returns (`FulfillmentLine.add_return`); only the
+        lines sent change. The status stays; the reserve of what a partial issue has not handed out stays too (only
+        issued lines are returned). Nothing entered → refused."""
+        if self.status not in RETURN_TO_STOCK_FROM:
+            raise FulfillmentValidationError(
+                f"Вернуть на склад можно только выданное, а заявка {self.number} — «{self.status.value}»"
+            )
+        if not dispositions:
+            raise FulfillmentValidationError("Укажи, что возвращается на склад")
+        known = {line.id for line in self.lines}
+        if any(line_id not in known for line_id in dispositions):
+            raise FulfillmentValidationError("Позиция заявки не найдена")
+        lines = tuple(
+            line.add_return(*dispositions[line.id]) if line.id in dispositions else line for line in self.lines
+        )
+        if lines == self.lines:
+            raise FulfillmentValidationError("Укажи количество возврата хотя бы по одной позиции")
+        return replace(self, lines=lines, version=self.version + 1)
 
     def cancel(self) -> FulfillmentRequest:
         if any(line.issued > 0 for line in self.lines):
@@ -1270,7 +1341,7 @@ class FulfillmentRequest:
     def issue_portion(self, pieces: int) -> tuple[FulfillmentRequest, tuple[PortionTake, ...]]:
         """«Выдать на N шт»: the takes of `portion_plan` become issued lines (`FulfillmentLine.issue_part`), the rest of
         each line stays reserved under its id; waiting lines are untouched and picking goes on. «Выдана частично», or
-        «КБ Выдана» when the last pieces went (then every line is issued). The handout place stays while pieces are
+        «Готово» when the last pieces went (then every line is issued). The handout place stays while pieces are
         left — the remainder of a kit sent to the handout still lies there — and is forgotten once the КБ is out.
         → (request, takes with the issued line ids)."""
         takes = self.portion_plan(pieces)
@@ -1294,7 +1365,7 @@ class FulfillmentRequest:
         return replace(
             self,
             lines=tuple(lines),
-            status=FulfillmentStatus.ISSUED if whole else FulfillmentStatus.PARTLY_ISSUED,
+            status=FulfillmentStatus.DONE if whole else FulfillmentStatus.PARTLY_ISSUED,
             pieces_issued=issued_pieces,
             handout_location=None if whole else self.handout_location,
             shortfall_note=None,
@@ -1307,7 +1378,7 @@ class FulfillmentRequest:
         on the current basis (never below what was issued); the cut is taken from waiting lines first (no stock moves),
         then from reserved lot lines newest ГРН first (their reserve is released — the caller moves the lots), then
         from «есть, но не заведено»; a line cut to 0 is dropped. Issued lines and their write-offs stay as they are.
-        КБ quantity −= pieces, pieces_waived += pieces; nothing left to hand out → «КБ Выдана»."""
+        КБ quantity −= pieces, pieces_waived += pieces; nothing left to hand out → «Готово»."""
         kb = self._require_portioned("Подтверждение перевыпуска")
         if self.status not in PORTION_FROM:
             raise FulfillmentValidationError(
@@ -1382,7 +1453,7 @@ class FulfillmentRequest:
         whole = reduced == self.pieces_issued
         kept = tuple(lines)
         if whole:
-            status = FulfillmentStatus.ISSUED
+            status = FulfillmentStatus.DONE
         elif all(line.covered for line in kept):
             # the cut took the last waiting need: a kit still being picked is complete now (as after the last pick)
             status = self._picked_status(kept, touch=True)
@@ -1407,8 +1478,8 @@ class FulfillmentRequest:
         """«Закрыть остаток» (owner 07.12.2026): production of a partly issued КБ stopped — what is not handed out is
         not needed. Every line not issued goes: a lot line's reserve is released (the caller moves the lots, newest
         ГРН first like the over-report cut), waiting / «нет на складе» and «есть, но не заведено» need is dropped.
-        The КБ becomes the pieces issued (pieces_waived unchanged) and the kit «КБ Выдана», so the usual return / close
-        follows. Issued lines and their write-offs stay as they are. Only from «Выдана частично»."""
+        The КБ becomes the pieces issued (pieces_waived unchanged) and the kit «Готово» — everything it has is out; a
+        return is «Вернуть на склад». Issued lines and their write-offs stay as they are. Only from «Выдана частично»."""
         if self.status is not FulfillmentStatus.PARTLY_ISSUED:
             raise FulfillmentValidationError(
                 f"Закрыть остаток можно только у заявки «{FulfillmentStatus.PARTLY_ISSUED.value}», "
@@ -1429,7 +1500,7 @@ class FulfillmentRequest:
             self,
             lines=kept,
             kb_quantity=self.pieces_issued,
-            status=FulfillmentStatus.ISSUED,
+            status=FulfillmentStatus.DONE,
             handout_location=None,
             shortfall_note=None,
             version=self.version + 1,

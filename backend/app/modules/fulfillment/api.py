@@ -51,6 +51,7 @@ from .application import (
     OffBookCommand,
     ProjectBinding,
     ReturnDisposition,
+    ReturnToStockCommand,
     UnitOfWork,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
@@ -84,6 +85,7 @@ from .application import (
     mark_ready,
     mark_returned,
     return_to_kitting,
+    return_to_stock,
     unbind_lot,
 )
 from .domain import (
@@ -1394,6 +1396,32 @@ def complete_return_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     return _run(lambda: complete_return(CompleteReturnCommand(
+        request_id=request_id,
+        expected_version=payload.version,
+        actor=principal.actor,
+        now=now,
+        lines=tuple(ReturnDisposition(
+            line_id=line.line_id,
+            returned_good=line.returned_good,
+            defective_returned=line.defective_returned,
+            defective_missing=line.defective_missing,
+            storage_location=line.storage_location,
+        ) for line in payload.lines),
+    ), uow_factory()))
+
+
+@router.post("/{request_id}/return-to-stock")
+def return_to_stock_route(
+    request_id: UUID,
+    payload: CompleteReturnPayload,
+    principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Вернуть на склад» (owner 08.12.2026) from «Готово», «Выдана частично» or a legacy «КБ Выдана»: one step, the
+    entered quantities add to earlier returns per line, good goes back into its lot, the status stays. More than
+    issued → 422, nothing written; stale version → 409."""
+    return _run(lambda: return_to_stock(ReturnToStockCommand(
         request_id=request_id,
         expected_version=payload.version,
         actor=principal.actor,
