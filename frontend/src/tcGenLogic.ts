@@ -3274,9 +3274,11 @@ export function makeGen(D: GenData, S: GenState) {
         const crimpB = piece.ends && epCrimpAtCut_(piece.ends.B) ? piece.ends.B! : null;
         const tin = (!!crimpA || !!crimpB) && tinAtCut.has(w.idx);
         const rot = rotor && isJacketedCable_(w);
-        // Ротор: станок по наружному Ø кабеля из БД.ПРОВ (как у коаксиала); Ø неизвестен — без выбора, в ЭТК оба станка.
-        const machine = rot ? rotaryMachineByDia(cableRecOf_(getCompById(w.compId))?.od || 0) : "";
         const tail = !!piece.tail && !crimpA && !crimpB;
+        // Ротор: станок по наружному Ø кабеля из БД.ПРОВ (как у коаксиала) — только у резки с разделкой (без обжима и хвоста),
+        // иначе станок в операцию не попадает и делить партию незачем; Ø неизвестен — без выбора, в ЭТК оба станка.
+        const machine = rot && !crimpA && !crimpB && !tail && (s.a !== "" || s.b !== "")
+          ? rotaryMachineByDia(cableRecOf_(getCompById(w.compId))?.od || 0) : "";
         // Резку с обжимом и хвосты режет BZW — лазера там нет, партии по надписям не делятся.
         const mark = !crimpA && !crimpB && !tail ? markOf(piece) : undefined;
         const sig = `${s.a}|${s.b}|${crimpA ? "A" : ""}${crimpB ? "B" : ""}${tin ? "T" : ""}|${termOf(crimpA)}/${termOf(crimpB)}|${rot ? "R" : ""}${tail ? "|L" : ""}`
