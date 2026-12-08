@@ -244,6 +244,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "На простое" : "В работе"} · время {clock(workedSeconds(session, now))}
       {group.downtime && <> · {group.downtime.reason_name}{group.downtime.comment ? ` · ${group.downtime.comment}` : ""}</>}</div>}
     {group.partial_view && <div className="warning-inline">Показаны только назначенные вам КБ. Этикетки — для показанных КБ.</div>}
+    {(group.machine_warnings ?? []).map((warning) => <div key={warning} className="warning-inline" role="status">{warning}</div>)}
     {error && !["submit", "downtime"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
     {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
     {view === "submit" && <GroupSubmit group={group} busy={disabled} error={error} close={() => setView("")}
@@ -253,7 +254,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {view === "labels" && <GroupLabels key={`${group.id}:${group.version}`} group={group} close={() => setView("")} />}
     {view === "remaining" && <MarkingPrintWindow source={{ group_id: group.id, version: group.version }} remaining title={`${group.project} · ${group.number}`}
       close={() => { setView(""); setProgressTick((tick) => tick + 1); }} />}
-    {view === "assign" && <CuttingAssignWindow group={group} close={() => setView("")} onAssigned={setGroup}
+    {view === "assign" && <CuttingAssignWindow group={group} close={() => setView("")}
+      onAssigned={setGroup}
       summary={`${group.project} · ${lines.length} строк · ${rows.length} КБ · ${formatNumber(group.progress?.pieces_total ?? 0)} шт`} />}
     {view === "outside" && <MarkingOutsideWindow group={group} close={() => setView("")} onChange={() => setProgressTick((tick) => tick + 1)} />}
     {view === "instruction" && instruction && <PageWindow label={summary ? "Подробно по КБ" : "Инструкция группы резки"} width={1400} close={() => setView("")}>

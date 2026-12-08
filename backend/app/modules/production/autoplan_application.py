@@ -157,6 +157,8 @@ class AppliedAutoplan:
     preview: AutoplanPreview
     # Окна долей, что применение изменило, как были до (тело для /board/restore).
     before: tuple[WindowBefore, ...] = ()
+    # «ПЗ-0123: Операция ЭТК №1: на площадке … нет действующего станка … — назначено без станка».
+    warnings: tuple[str, ...] = ()
 
 
 def _round_up(moment: datetime) -> datetime:
@@ -561,12 +563,15 @@ def apply_autoplan(
             assignments.append((result, own, own_choices))
             updated.append(result)
         # Launch every selected KB before assigning any of them, so compatible new cuts can join atomically.
+        warnings: list[str] = []
         for result, own, own_choices in assignments:
             uow.production.add(result)
             resources = getattr(uow, "resources", None)
             if resources is not None:
                 for operation_id, placement in own.items():
-                    resources.ensure_assignment(result, operation_id, (placement.operator_id,), own_choices.get(operation_id))
+                    resources.ensure_assignment(result, operation_id, (placement.operator_id,), own_choices.get(operation_id),
+                                                allow_missing=True)
+                    warnings.extend(f"{result.number}: {text}" for text in resources.take_warnings())
         applied = [placement for own in chosen.values() for placement in own.values()]
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=actor.id, event_type="production.autoplan_applied",
@@ -586,7 +591,8 @@ def apply_autoplan(
         ))
         uow.commit()
         after = {**live_before, **{item.id: localize(item, now) for item in (*created, *updated)}}
-        return AppliedAutoplan(tuple(updated), tuple(created), len(applied), preview, _changed(windows, after))
+        return AppliedAutoplan(tuple(updated), tuple(created), len(applied), preview, _changed(windows, after),
+                               tuple(dict.fromkeys(warnings)))
 
 
 def _merged(intervals: Sequence[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:

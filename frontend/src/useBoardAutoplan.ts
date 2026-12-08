@@ -156,7 +156,9 @@ export function useBoardAutoplan(options: {
       pending.current = null;
       setDraft(null);
       const created = applied.created?.length ?? 0;
-      live.current.onApplied(undo, `Назначено ${applied.applied} ПФ${created ? `, создано заданий: ${created}` : ""}`);
+      // Предупреждения применения («… — назначено без станка», заводские номера) — в том же тосте.
+      const warned = applied.warnings?.length ? ` · ${applied.warnings.join("; ")}` : "";
+      live.current.onApplied(undo, `Назначено ${applied.applied} ПФ${created ? `, создано заданий: ${created}` : ""}${warned}`);
     } catch (reason) {
       if (reason instanceof ApiError && reason.status === 409) { pending.current = null; setDraft(null); setError(STALE_BOARD_TEXT); }
       else setError(failureText(reason, "План не применён"));
