@@ -49,6 +49,7 @@ function page(calls: { url: string; init?: RequestInit }[]) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
     calls.push({ url, init });
+    if (url.includes("/labels/templates/") && url.includes("/samples")) return json({ samples: [], builtin: { id: "", number: "PPM.26.000002", text: "", note: "", group: "builtin", values: {}, stamp: "" } });
     if (url.includes("/labels/templates/") && !init?.method) {
       const format={template:{elements:[]},version:null,is_default:true,form:null};
       return json({kind:"lot",fields:[],current_format:"100x50",formats:{"58x30":format,"58x40":format,"100x50":format}});
@@ -175,21 +176,29 @@ it("MFP: an old agent says what to update, and no link stops both actions", () =
   expect(screen.getByText("Сканировать нельзя: нет связи с ПК")).toBeTruthy();
 });
 
-it("the old printer-template link opens the TSC equipment card and guards its drafts",async()=>{
-  window.history.replaceState({},"","/?section=machines&printer=labels&templates=1");
-  const calls:{url:string;init?:RequestInit}[]=[];page(calls);
-  render(<MachinesPage/>);
-  const card=within(await screen.findByRole("dialog",{name:"Принтер этикеток TSC MB341"}));
-  await card.findByRole("region",{name:"Шаблоны этикеток"});
-  const category=await card.findByLabelText("Категория ГРН",{exact:true});
-  expect(category).toHaveValue("PPM");
-  await waitFor(()=>expect(calls.some(call=>call.url.includes("category=PPM")&&call.url.includes("printer_name=TSC+MB341"))).toBe(true));
-  fireEvent.click(await card.findByRole("button",{name:"+ Текст"}));
-  fireEvent.click(card.getByRole("button",{name:"Закрыть"}));
-  expect(await screen.findByRole("dialog",{name:"Несохранённый шаблон"})).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button",{name:"Вернуться к шаблонам"}));
-  expect(card.getByRole("button",{name:"Текст: Текст"})).toBeInTheDocument();
-  window.history.replaceState({},"","/");
+it("the printer card shows what it prints; a tile or the old template link opens «Шаблоны этикеток», which guards its drafts", async () => {
+  window.history.replaceState({}, "", "/?section=machines&printer=labels&templates=1&label_kind=intake");
+  const calls: { url: string; init?: RequestInit }[] = []; page(calls);
+  render(<MachinesPage />);
+  const card = within(await screen.findByRole("dialog", { name: "Принтер этикеток TSC MB341" }));
+  const tiles = within(await card.findByRole("region", { name: "Печатает по шаблонам" }));
+  expect(tiles.getByRole("button", { name: "Партия склада (ГРН) — открыть в редакторе" }).querySelector("img"))
+    .toHaveAttribute("src", "/api/stock/labels/templates/lot/58x30/sample.png?category=PPM&printer_name=TSC+MB341");
+  expect(tiles.getByRole("button", { name: "СИ и принадлежности — открыть в редакторе" }).querySelector("img"))
+    .toHaveAttribute("src", "/api/stock/labels/templates/instrument/58x30/sample.png");
+  expect(card.getByLabelText("Подключение")).toHaveTextContent("Подключение: ПК DESKTOP-F40DLD9 · очередь Windows «TSC MB341»");
+  // The old link «…&templates=1&label_kind=intake» opens the editor on the ГП label, FRX, of the printer's profile.
+  const editor = within(await screen.findByRole("dialog", { name: "Шаблоны этикеток" }));
+  await waitFor(() => expect(calls.some((call) => call.url.includes("/labels/templates/intake?category=FRX&printer_name=TSC+MB341"))).toBe(true));
+  fireEvent.click(await editor.findByRole("button", { name: "Текст" }));
+  fireEvent.click(editor.getByRole("button", { name: "Закрыть" }));
+  expect(await screen.findByRole("dialog", { name: "Несохранённый шаблон" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Шаблоны этикеток" })).toBeNull());
+  fireEvent.click(tiles.getByRole("button", { name: "СИ и принадлежности — открыть в редакторе" }));
+  await screen.findByRole("dialog", { name: "Шаблоны этикеток" });
+  await waitFor(() => expect(calls.some((call) => call.url.endsWith("/labels/templates/instrument"))).toBe(true));
+  window.history.replaceState({}, "", "/");
 });
 
 it("MFP: the printer is chosen for the ОТК passports and to print them right after the measurement", async () => {

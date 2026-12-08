@@ -149,8 +149,10 @@ def samples_view(uow_factory, kind: str, category: str = "") -> dict:
         seen.add(item["id"])
         samples.append({**item, **sample_values(content)})
     builtin = designer_sample(kind, category)
+    text = (builtin.value("project_item") or builtin.value("type_model_line")
+            or " · ".join(part for part in (builtin.value("article"), builtin.value("name")) if part))
     return {"samples": samples, "builtin": {"id": "", "number": builtin.value("grn") or builtin.value("inventory_number")
-                                            or builtin.code, "text": "образец ERP", "note": "", "group": "builtin",
+                                            or builtin.code, "text": text, "note": "образец ERP", "group": "builtin",
                                             **sample_values(builtin)}}
 
 
