@@ -4,9 +4,9 @@ The shop's production ERP, on its own server since 05.10.2026. Modular monolith:
 backend, React/TypeScript (Vite) frontend, PostgreSQL in production, SQLite for tests and preview.
 
 ## Where things are
-- Module ownership: `module-map.json`. Design: `ARCHITECTURE.md` (≈300 KB) and `README.md` (commands, env vars) —
-  grep their `## ` headings and read only your module's section. Out of scope: the legacy Projects registry and
-  «Расчёт и КП» (another programmer).
+- Module ownership: `module-map.json`. Design: `ARCHITECTURE.md` is the index; read only
+  `docs/architecture/<your module>.md` (commands, env vars: `<module>-notes.md`, `docs/development.md`).
+  Out of scope: the legacy Projects registry and «Расчёт и КП» (another programmer).
 - Project memory: `.claude/knowledge/memory/` (in git; `MEMORY.md` is the index — read only the relevant note; save
   only what the repo doesn't say). `autoMemoryDirectory` in the gitignored `.claude/settings.local.json` points there.
 - SUPPLYMAP is legacy (owner 05.10.2026): never consult `../SUPPLYMAP` or brief anyone to; the ERP's code, data and
