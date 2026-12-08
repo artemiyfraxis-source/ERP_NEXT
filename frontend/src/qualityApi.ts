@@ -94,6 +94,8 @@ export interface QcItemCheck {
   kind: QcCheckKind;
   title: string;
   criterion: string;
+  /** Что смотрит ОТК — по пункту на шаг ЭТК (контроля исполнителя здесь нет); нет — критерий по «; ». */
+  points?: string[];
   source: string;
   tools: string;
   required: boolean;
@@ -109,6 +111,8 @@ export interface QcVswr {
   id: string; attempt: number; max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null;
   verdict: "pass" | "fail" | "border" | "held"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
 }
+
+export interface QcItemLink { serial_id: string; short: string }
 
 export interface QcItemCard {
   item: QcBoardItem & {
@@ -130,6 +134,10 @@ export interface QcItemCard {
     otk_control?: QcOtkControl;
   };
   checks: QcItemCheck[];
+  /** Контроль исполнителя в операциях ЭТК — ОТК не повторяет, окно показывает справочно. */
+  executor_points?: string[];
+  /** Соседние изделия задания по позиции и ближайшее ждущее ОТК (после «Годно» окно открывает его). */
+  nav?: { prev: QcItemLink | null; next: QcItemLink | null; index: number; total: number; next_waiting: QcItemLink | null };
   vswr: QcVswr | null;
   /** Строка «Затухание» сразу за «КСВН» (02.12): норма вносимых потерь и решение замера; КСВН не меряется — null. */
   loss?: QcLoss | null;

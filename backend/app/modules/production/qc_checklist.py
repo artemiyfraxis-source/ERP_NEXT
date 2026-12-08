@@ -19,6 +19,9 @@ from .qc_items import ReviewCheck
 NO_NORM = "норма не установлена"
 _INSULATION = re.compile(r"изоляц", re.IGNORECASE)
 _OPERATION_NUMBER = re.compile(r"^\s*(\d+)\.")
+# Контроль самого исполнителя в операции (пробные образцы, «исполнителем — 100 %», «через каждые 50 шт.», первая сборка
+# партии): ОТК его не повторяет на готовом изделии — в чек-лист он не входит, окно показывает его справочно.
+_EXECUTOR = re.compile(r"исполнител|пробн|тестов\w*\s+рез|через\s+кажд|на\s+первой\s+сборке", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -69,9 +72,20 @@ def _source(*parts: str) -> str:
     return "; ".join(part for part in parts if part)
 
 
-def _joined(items: Sequence[Mapping[str, Any]]) -> str:
-    """Тексты пунктов через «; » без повторов: одинаковый контроль двух концов сборки (оп. 3 и оп. 7) — одной строкой."""
-    return "; ".join(dict.fromkeys(text for text in (_item_text(item) for item in items) if text))
+def _points(items: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Пункты ОТК: один шаг ЭТК — один пункт (по «;» не режется), одинаковый контроль двух концов сборки — один раз."""
+    return list(dict.fromkeys(text for text in (_item_text(item) for item in items) if text))
+
+
+def is_executor_control(text: str) -> bool:
+    return bool(_EXECUTOR.search(text))
+
+
+def _split(items: Sequence[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], list[str]]:
+    """Шаги ЭТК → (шаги для ОТК, пункты контроля исполнителя)."""
+    otk = [item for item in items if not is_executor_control(_item_text(item))]
+    executor = [item for item in items if is_executor_control(_item_text(item))]
+    return otk, _points(executor)
 
 
 def _item_text(item: Mapping[str, Any]) -> str:
@@ -108,30 +122,56 @@ def _vswr_row(facts: ChecklistFacts, plan: Mapping[str, Any] | None) -> dict[str
     return dict(kind="vswr", title="КСВН", criterion=criterion, source=source, tools=tools or "ВАЦ", required=True)
 
 
+@dataclass(frozen=True)
+class ChecklistPoints:
+    """Пункты проверок для окна ОТК: `by_kind` — что смотрит ОТК (по виду проверки), `executor` — контроль исполнителя
+    в операциях ЭТК (ОТК не повторяет, окно показывает справочно)."""
+    by_kind: Mapping[str, list[str]]
+    executor: list[str]
+
+
 def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
     """Строки ОТК изделия по порядку: осмотр, размеры, маркировка, КСВН, прозвонка, изоляция, паспорт."""
+    rows, _executor = _rows(facts)
+    return tuple(ReviewCheck(position=index, **{key: value for key, value in row.items() if key != "points"})
+                 for index, row in enumerate(rows, 1))
+
+
+def checklist_points(facts: ChecklistFacts) -> ChecklistPoints:
+    """Пункты для карточки изделия: те же, из которых собран критерий строки (`criterion` = пункты через «; »)."""
+    rows, executor = _rows(facts)
+    return ChecklistPoints({row["kind"]: list(row.get("points") or [row["criterion"]]) for row in rows}, executor)
+
+
+def _rows(facts: ChecklistFacts) -> tuple[list[dict[str, Any]], list[str]]:
     plans = {str(check.get("kind")): check for check in facts.checks if isinstance(check, Mapping)}
     rows: list[dict[str, Any]] = []
+    executor: list[str] = []
+
+    def otk_items(items: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+        kept, own = _split(items)
+        executor.extend(own)
+        return kept
 
     visual = plans.get("visual")
     if visual is not None:
-        items = list(visual.get("items") or ())
-        rows.append(dict(kind="visual", title="Внешний осмотр",
-                         criterion=_joined(items) or "без типовых дефектов операций по СТО",
+        items = otk_items(list(visual.get("items") or ()))
+        points = _points(items) or ["без типовых дефектов операций по СТО"]
+        rows.append(dict(kind="visual", title="Внешний осмотр", criterion="; ".join(points), points=points,
                          source=_source(_operations(items), str(visual.get("method") or "")),
                          tools=", ".join(visual.get("tools") or ()) or "визуально", required=True))
 
     dimensions = plans.get("dimensions")
     if dimensions is not None or facts.length_mm:
-        items = list((dimensions or {}).get("items") or ())
+        items = otk_items(list((dimensions or {}).get("items") or ()))
         measured = [item for item in items if str(item.get("tolerance") or "").strip()]
         if measured:
-            criterion = _joined(measured)
+            points = _points(measured)
         elif facts.length_mm:
-            criterion = f"длина {number_text(facts.length_mm, 0)} мм, допуск по КД"
+            points = [f"длина {number_text(facts.length_mm, 0)} мм, допуск по КД"]
         else:
-            criterion = NO_NORM
-        rows.append(dict(kind="dimensions", title="Размеры", criterion=criterion,
+            points = [NO_NORM]
+        rows.append(dict(kind="dimensions", title="Размеры", criterion="; ".join(points), points=points,
                          source=_source("КД", _operations(items), str((dimensions or {}).get("method") or "")),
                          tools=", ".join((dimensions or {}).get("tools") or ()) or "рулетка, линейка, штангенциркуль",
                          required=True))
@@ -140,7 +180,8 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
         texts = [str(mark.get("text") or "").strip() for mark in facts.marks if str(mark.get("text") or "").strip()]
         parts = ([f"заводской номер {facts.factory_number} на этикетке, читается"] if facts.factory_number else [])
         parts += [text for text in dict.fromkeys(texts) if "{№" not in text]
-        rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts) or "метки по ЭТК, читаются",
+        parts = parts or ["метки по ЭТК, читаются"]
+        rows.append(dict(kind="marking", title="Маркировка", criterion="; ".join(parts), points=parts,
                          source=_operations(facts.marks) or "ЭТК",
                          tools="скан QR этикетки" if facts.factory_number else "визуально", required=True))
 
@@ -150,25 +191,26 @@ def build_checklist(facts: ChecklistFacts) -> tuple[ReviewCheck, ...]:
 
     continuity = plans.get("continuity")
     if continuity is not None:
-        items = list(continuity.get("items") or ())
+        items = otk_items(list(continuity.get("items") or ()))
         circuits = [item for item in items if not _INSULATION.search(_item_text(item))]
         insulation = [item for item in items if _INSULATION.search(_item_text(item))]
         measures_vswr = vswr is not None and vswr["required"]
         if not facts.coax or not measures_vswr:
             default = ("центр и экран без обрыва и замыкания" if facts.coax
                        else "все цепи по таблице соединений КД, без обрывов и замыканий")
+            points = _points(circuits) or [default]
             rows.append(dict(kind="continuity", title="Прозвонка" if facts.coax else "Прозвонка цепей",
-                             criterion=_joined(circuits) or default,
+                             criterion="; ".join(points), points=points,
                              source=_source("КД (Э4)" if not facts.coax else "", _operations(circuits),
                                             str(continuity.get("method") or "")),
                              tools="мультиметр", required=True))
         if insulation:
             rows.append(dict(kind="insulation", title="Сопротивление изоляции",
-                             criterion=_joined(insulation),
+                             criterion="; ".join(_points(insulation)), points=_points(insulation),
                              source=_source("КД", _operations(insulation)), tools="мегаомметр", required=True))
 
     if facts.passport:
         rows.append(dict(kind="passport", title="Паспорт", criterion="PDF по ВАЦ на изделие",
                          source="ЭТК «Паспорт по ВАЦ»", tools="—", required=False))
 
-    return tuple(ReviewCheck(position=index, **row) for index, row in enumerate(rows, 1))
+    return rows, list(dict.fromkeys(executor))
