@@ -140,6 +140,9 @@ class CorrectionPayload(Payload):
     # The machine value the card's preview showed («На станке 325,00…»): the server refuses when the machine holds
     # another one now, so the offset is never computed from a value the person did not see (review 19.11.2026).
     seen: str | None = Field(default=None, max_length=20)
+    # Length only: the machine's own length correction D54 the card showed when the piece was measured; the server
+    # refuses when D54 is another one now (the same measurement must not correct twice).
+    seen_correction: str | None = Field(default=None, max_length=20)
     note: str = Field(default="", max_length=200)
 
 
@@ -837,7 +840,9 @@ def _apply_correction(uow, link: rules.MachineLinkRow, payload: CorrectionPayloa
         try:
             row, expired = commands.enqueue_length_correction(
                 session, equipment_id=equipment_id, measured=got, seen=_decimal(payload.seen, "На станке"),
-                actor_id=principal.actor.id, actor_name=principal.actor.name, now=now)
+                actor_id=principal.actor.id, actor_name=principal.actor.name, now=now,
+                seen_correction=None if payload.seen_correction in (None, "")
+                else _decimal(payload.seen_correction, "Поправка длины станка"))
         except rules.MachineWriteInvalid as error:
             raise HTTPException(422, str(error)) from error
         except commands.MachineCommandRefused as error:
@@ -880,7 +885,9 @@ def correction(inventory: str, payload: CorrectionPayload, request: Request, pri
     what the machine holds now: it cuts with a constant error e = M − W, the wanted value is W' = N − e = N + (W − M),
     and W' = N + offset' → offset' = W − M — independent of the nominal and of the old offset, so a hand edit on the
     panel or a repeated trial without a new transfer give the right offset, not a doubled one. An explicit `offset`
-    (manual entry) wins."""
+    (manual entry) wins. The ETK size and the job's cards are checked before anything is committed, as in the batch:
+    a refused ETK never leaves the machine's offset changed on its own."""
+    _check_etk(request, factory, [payload])
     with factory() as uow:
         link = _link(uow.session, inventory)
         result, card_ids = _apply_correction(uow, link, payload, principal, now)

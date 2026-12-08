@@ -2,19 +2,24 @@
 the machine's site is offered; one trial's corrections go in one all-or-nothing request; the card keeps the agent's raw
 error for the engineer and says when the PLC last answered."""
 
+from dataclasses import replace
 from datetime import timedelta
 
 from fastapi.testclient import TestClient
 
 from app.main import app
 from app.modules.production import machine_runs as runs
+from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production.cutting_infrastructure import CuttingGroupRow
 from app.modules.references.infrastructure import EquipmentMachineRow
+from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
+from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus
 from app.workflows import machine_writes_api
 from tests.identity.test_api_tokens import tokens_api  # noqa: F401
 from tests.workflows.test_machine_runs_api import RUN, START, Machine, _counter, _post
-from tests.workflows.test_machine_writes_api import (AGENT, CARD, NEXT, _events, _issued_card, _job, _offsets)
+from tests.workflows.test_machine_writes_api import (AGENT, CARD, NEXT, _events, _issued_card, _job, _offsets,
+                                                     machine_writes_api_now)
 from tests.workflows.test_machines_api import LIST, WORDS, _bridge, _report, machines_api  # noqa: F401
 
 BATCH = CARD + "/corrections"
@@ -111,9 +116,11 @@ def test_a_job_without_a_site_is_offered_to_a_machine_with_a_named_site(machines
     assert {number for number, _ in _choices(admin)} == {"ГР-0007", "ГР-0021"}
 
 
-def test_a_continued_run_is_not_counted_again_even_when_its_successor_is_void(machines_api):
-    """«Сделано» is display only: a continued run has no frozen count, and its live counter would grow with the
-    next job's pieces — so it is never counted by itself (an undercount, not someone else's pieces)."""
+def test_a_continued_run_is_not_counted_again_and_a_void_successor_keeps_its_pieces(machines_api):
+    """«Передано на станок ещё раз» closes the first run as continued (it counts nothing by itself: its live counter
+    would grow with the next job's pieces); the successor counts from the same start. When the successor's write turns
+    void, the pieces cut before it were still cut: «Сделано» keeps them, the next transfer of the job asks only for
+    the rest (not the whole job again: 5 + 12 pieces instead of 12), and another job freezes the count."""
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions)
@@ -129,7 +136,40 @@ def test_a_continued_run_is_not_counted_again_even_when_its_successor_is_void(ma
     clock.now += runs.PENDING_WAIT  # no report after the write: the successor turns void
     assert admin.get(CARD + "/control").status_code == 200
     machine.report(_counter(START + 5, state=102))
-    assert _choices(admin)[("ГР-0007", "325")]["done"] == 0  # the void successor and the continued run count nothing
+    assert admin.get(RUN).json()["run"]["stage"] == "moved"
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5  # the void successor still counts from the first start
+    plan = admin.get(CARD + "/transfer", params={"group_id": str(group_id), "length_mm": "325"}).json()
+    assert (plan["planned"], plan["done"], plan["quantity"]) == (12, 5, 7)
+    third = _post(admin, RUN, body)
+    assert third.status_code == 200, third.text
+    machine.written(third.json()["id"])
+    run = admin.get(RUN).json()["run"]
+    assert (run["counter_start"], run["done"], run["quantity"], run["total_set"]) == (START, 5, 12, START + 5 + 7)
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5  # counted once: by the third run only
+
+
+def test_another_job_freezes_the_count_of_a_void_continuation(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    other = _job(sessions, number="ГР-0008")
+    body = {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102}
+    machine.written(_post(admin, RUN, body).json()["id"])
+    machine.report(_counter(START + 5, state=102))
+    second = _post(admin, RUN, body).json()["id"]
+    clock.now += timedelta(seconds=1)
+    machine.written(second, fresh=False)
+    clock.now += runs.PENDING_WAIT
+    assert admin.get(CARD + "/control").status_code == 200  # the successor turns void
+    machine.report(_counter(START + 5, state=102))
+    sent = _post(admin, RUN, {**body, "group_id": str(other)})
+    assert sent.status_code == 200, sent.text
+    machine.written(sent.json()["id"])
+    machine.report(_counter(START + 8, state=102))  # three pieces of ГР-0008
+    choices = _choices(admin)
+    assert (choices[("ГР-0007", "325")]["done"], choices[("ГР-0008", "325")]["done"]) == (5, 3)
+    plan = admin.get(CARD + "/transfer", params={"group_id": str(group_id), "length_mm": "325"}).json()
+    assert plan["done"] == 0  # not on the machine any more: the next transfer of ГР-0007 is a new job
 
 
 # --- 2. batch corrections ---
@@ -212,6 +252,66 @@ def test_a_batch_corrects_the_etk_after_the_machine_and_refuses_a_bad_size_first
     first, second = answer.json()["items"]
     assert first["offset"] == "0,40" and first["etk"] == []
     assert second["offset"] == "-0,20" and second["etk"][0]["revision"] == 2
+
+
+def _one_sided_card(sessions):
+    """An issued ETK whose wire is stripped at the front only: its back strip cannot take a setter's size."""
+    card_id = _issued_card(sessions)
+    with sessions.begin() as session:
+        repository = SqlAlchemyTechcardRepository(session)
+        card = repository.get(card_id)
+        operation = card.document["operations"][0]
+        strip = {**operation["fields"]["strip"], "b": False, "lenB": ""}
+        repository.save(replace(card, document={"operations": [{**operation, "fields": {**operation["fields"], "strip": strip}}]},
+                                updated_at=machine_writes_api_now()))
+    return card_id
+
+
+def test_an_etk_the_cards_cannot_take_is_refused_before_the_machine_offset_in_both_routes(machines_api, monkeypatch):
+    """«И станок, и ЭТК» with a bad ETK size or a card that does not strip that side: refused before anything is
+    saved — the single route as the batch (it used to save the machine offset first and fail on the ETK after)."""
+    sessions, clock, admin, ob019, _ = machines_api
+    _report(_bridge(admin))
+    group_id = _job(sessions)
+    card_id = _one_sided_card(sessions)
+    monkeypatch.setattr(machine_writes_api, "_etk_cards", lambda session, group: [card_id])
+    both = {"parameter": "strip_back_mm", "case": "both", "offset": "-0,2", "etk_value": "7", "group_id": str(group_id)}
+    single = admin.post(CARD + "/correction", json={**both, "etk_value": "7,005"}, headers=_csrf(admin))
+    assert single.status_code == 422 and set(_offsets(admin).values()) == {"0,00"}
+    side = admin.post(CARD + "/correction", json=both, headers=_csrf(admin))
+    assert side.status_code == 409 and "не разделывается" in side.json()["detail"]
+    batch = _batch(admin, {"parameter": "strip_front_mm", "case": "machine", "offset": "0,4"}, both)
+    assert batch.status_code == 409 and "не разделывается" in batch.json()["detail"]
+    assert set(_offsets(admin).values()) == {"0,00"}
+    assert "production.machine_offset_set" not in [kind for kind, _ in _events(sessions, ob019)]
+
+
+def test_a_length_measurement_taken_over_another_plc_correction_is_refused(machines_api):
+    """The PLC accumulates its length correction D54: the card sends the D54 it showed with the measurement, and a
+    repeat after a lost answer (D54 already changed by the first pulse) is refused instead of correcting twice."""
+    sessions, clock, admin, ob019, _ = machines_api
+    bridge = _bridge(admin)
+    assert _report(bridge, registers={**WORDS, **SEEN}).status_code == 200  # D54 = 1,00
+    length = {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325"}
+    changed = _batch(admin, {**length, "seen_correction": "0,40"})
+    assert changed.status_code == 409 and changed.json()["detail"] == commands.LENGTH_CORRECTION_CHANGED
+    assert _claim(bridge) is None
+    single = admin.post(CARD + "/correction", json={**length, "seen_correction": "0,4"}, headers=_csrf(admin))
+    assert single.status_code == 409 and single.json()["detail"] == commands.LENGTH_CORRECTION_CHANGED
+    same = _batch(admin, {**length, "seen_correction": "1,00"})
+    assert same.status_code == 200, same.text
+    assert _claim(bridge)["kind"] == "length_correction"
+
+
+def test_an_unknown_agent_line_is_replaced_only_on_the_ob019_card():
+    """ОБ.019 shows the agent's raw line in «Подключение» and the operator a plain text; the ОБ.099 presses have no
+    such place and keep the line as it came."""
+    from app.modules.production import ob099
+    assert rules.agent_error("mbd: unexpected frame 0x83") == rules.AGENT_ERROR_UNKNOWN
+    assert rules.agent_error("mbd: unexpected frame 0x83", rules.KIND_OB019) == rules.AGENT_ERROR_UNKNOWN
+    assert rules.agent_error("press: unexpected  frame 0x83", ob099.KIND) == "press: unexpected frame 0x83"
+    assert rules.agent_error("no reply from PLC", ob099.KIND) == "ПЛК не отвечает"
+    assert rules.agent_error("", ob099.KIND) == ""
 
 
 def test_viewers_cannot_send_a_batch(machines_api):
