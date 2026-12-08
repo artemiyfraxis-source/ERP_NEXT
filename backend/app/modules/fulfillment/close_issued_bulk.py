@@ -81,6 +81,7 @@ class RunResult:
     checksum_before: dict[str, tuple[str, ...]] = field(default_factory=dict)
     checksum_after: dict[str, tuple[str, ...]] = field(default_factory=dict)
     audit_written: int = 0
+    dates_ok: int = 0  # read back from the table: closed → ЗАКРЫТА = ВЫДАНА; reverted → «КБ Выдана» without ЗАКРЫТА
 
 
 def reasons_of(request: FulfillmentRequest) -> tuple[str, ...]:
@@ -229,9 +230,25 @@ def run(uow_factory, now: datetime, *, apply: bool, revert: bool = False,
             raise BulkCloseRefused("Склад или позиции заявок изменились за прогон — ничего не записано")
         if _audit_count(session) - audit_before != result.audit_written:
             raise BulkCloseRefused("Число записанных событий журнала не сходится — ничего не записано")
+        result.dates_ok = _dates_ok(session, result)
+        if result.dates_ok != len(result.done):
+            raise BulkCloseRefused("Даты в таблице не сходятся с ожидаемыми — ничего не записано")
         if apply:
             uow.commit()
     return result
+
+
+def _dates_ok(session: Session, result: RunResult) -> int:
+    """Count, from the table itself, the processed rows whose dates are as intended (not from the objects in memory)."""
+    ids = [request.id for request in result.done]
+    if not ids:
+        return 0
+    row = FulfillmentRequestRow
+    if result.mode == "close":
+        wanted = (row.status == FulfillmentStatus.DONE.value) & (row.at_closed == row.at_issued)
+    else:
+        wanted = (row.status == FulfillmentStatus.ISSUED.value) & row.at_closed.is_(None)
+    return int(session.scalar(select(func.count()).select_from(row).where(row.id.in_(ids), wanted)) or 0)
 
 
 def format_result(result: RunResult) -> str:
@@ -248,6 +265,8 @@ def format_result(result: RunResult) -> str:
     for status in sorted(set(result.before) | set(result.after)):
         lines.append(f"  {status}: {result.before.get(status, 0)} → {result.after.get(status, 0)}")
     lines.append(f"Событий журнала {'записано' if result.apply else 'было бы записано'}: {result.audit_written}")
+    check = "ЗАКРЫТА = ВЫДАНА, статус «Готово»" if result.mode == "close" else "статус «КБ Выдана», ЗАКРЫТА пусто"
+    lines.append(f"Проверка по таблице ({check}): {result.dates_ok} из {len(result.done)}")
     same = result.checksum_before == result.checksum_after
     lines.append(f"Контрольная сумма склада и позиций {'не изменилась' if same else 'ИЗМЕНИЛАСЬ'}:")
     for name, values in result.checksum_before.items():

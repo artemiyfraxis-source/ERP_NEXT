@@ -119,6 +119,7 @@ def test_dry_run_lists_and_writes_nothing(sessions, world):
     }
     assert result.before["КБ Выдана"] == 5 and result.after["КБ Выдана"] == 3 and result.after["Готово"] == 3
     assert result.audit_written == 2
+    assert result.dates_ok == 2  # read back from the table: ЗАКРЫТА = ВЫДАНА, «Готово»
     for key in ("ok", "extra", "reserved_left"):
         stored = _get(sessions, world[key].id)
         assert stored.status is FulfillmentStatus.ISSUED and stored.version == 3 and stored.at_closed is None
@@ -207,6 +208,7 @@ def test_revert_restores_bulk_closed_and_skips_others(sessions, world, tmp_path)
         by_hand.id: ("not_bulk_closed",), world["not_issued"].id: ("status",),
     }
     assert result.checksum_before == result.checksum_after and result.audit_written == 2
+    assert result.dates_ok == 2  # reverted rows: «КБ Выдана», ЗАКРЫТА пусто
     for key in ("ok", "extra"):
         stored = _get(sessions, world[key].id)
         assert stored.status is FulfillmentStatus.ISSUED and stored.at_closed is None and stored.version == 5
