@@ -1,6 +1,8 @@
-"""«Производство» → «Реестр изделий» v2: группы «проект → КБ», отменённые задания скрыты, карточка КБ с планом ОТК из
-ЭТК и колонками по типу сборки."""
+"""«Производство» → «Реестр изделий»: группы «проект → КБ», отменённые задания скрыты, карточка КБ с планом ОТК из
+ЭТК и колонками по типу сборки; статусы склада ГП, архивные номера после изделий заданий, поиск по номеру, страницы
+карточки."""
 
+from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import update
@@ -180,6 +182,7 @@ def _goods(project, item, *, ordered=5, accepted=0, packed=0, sent=0, name="Ск
                 quantity=Decimal(quantity), from_state=source, to_state=target, actor="Склад",
                 occurred_at=datetime.fromisoformat(when).replace(tzinfo=timezone.utc), reason=""))
         uow.commit()
+    return good_id
 
 
 def test_shipped_status_is_derived_from_warehouse_goods_accepted_serials_first(production_api):  # noqa: F811
@@ -266,3 +269,243 @@ def test_goods_without_serials_form_a_group_in_pieces_with_filters_and_a_card(pr
     assert detail["no_serials"] is True and detail["rows"] == [] and detail["plan"] is None
     assert detail["goods"]["sent"] == 1500 and detail["goods"]["accepted"] == 2000
     assert client.get("/api/production/registry/kb", params={"project": "700К.1", "item": "КБ8"}).status_code == 404
+
+
+def _archive(project, item, good_id, pieces, *, first=1, shipped=0, shipped_tail=()):
+    """Архивные номера КБ, как их выдала миграция 0246 (первые `shipped` по k — «Отгружено»); `shipped_tail` — k, чей
+    записанный статус «Отгружено» вне начала (снимок миграции не обязан совпасть со складом)."""
+    from sqlalchemy import text
+
+    from tests.production.test_archive_numbers import CREATED, migration
+
+    with app.state.production_uow_factory() as uow:
+        connection = uow.session.connection()
+        migration.fill_items(connection, good_id=good_id, project=project, item_index=item,
+                             designation=migration.kb_designation(item), first=first, pieces=pieces, shipped=shipped,
+                             now=CREATED)
+        for k in shipped_tail:
+            connection.execute(text("UPDATE production_archive_items SET status = 'Отгружено' WHERE finished_good_id = :id"
+                                    " AND item_serial = :k"), {"id": good_id.hex, "k": k})
+        uow.commit()
+
+
+def _card_rows(client, project, item, **params):
+    card = client.get("/api/production/registry/kb", params={"project": project, "item": item, **params})
+    assert card.status_code == 200, card.text
+    return card.json()
+
+
+def test_archive_numbers_form_a_kb_group_with_derived_statuses_unnumbered_and_pages(production_api):  # noqa: F811
+    client, _ = production_api
+    _measured(client)
+    _as({"production": "view"})
+    good = _goods("700К.1", "КБ7", ordered=12, accepted=12, packed=8, sent=8, name="Шлейф архивный", moves=[
+        ("accept", "production", "accepted", 12, "2026-10-02T09:00:00"), ("ship", "packed", "shipped", 8, "2026-10-09T08:00:00")])
+    _archive("700К.1", "КБ7", good, 10, shipped=6)   # склад: 8 отгружено, 4 сдано — архиву хватает на 10
+
+    body = client.get("/api/production/registry").json()
+    group = next(entry for entry in body["groups"] if entry["item"] == "КБ7")
+    assert group["no_serials"] is False and group["archive"] == 10 and group["numbered"] == 10 and group["items"] == 10
+    assert group["tasks"] == [] and group["quantity"] == 12 and group["measured"] == 0 and group["passports"] == 0
+    assert group["counts"]["Отгружено"] == 8 and group["counts"]["Сдано на ГП"] == 4 and group["unnumbered"] == 2
+    assert group["no_qc"] == 8 and group["passed"] == 0 and group["name"] == "Шлейф архивный"
+    assert group["date_from"] == "2026-10-02" and group["date_to"] == "2026-10-09"
+    assert body["counts"]["Отгружено"] == 8 and body["counts"]["Сдано на ГП"] == 4 and "700К.1" in body["projects"]
+    shipped_tab = client.get("/api/production/registry", params={"status": "Отгружено"}).json()
+    assert [entry["item"] for entry in shipped_tab["groups"]] == ["КБ7"] and shipped_tab["items"] == 8
+    assert client.get("/api/production/registry", params={"date_from": "2026-10-08"}).json()["counts"]["Отгружено"] == 8
+
+    card = _card_rows(client, "700К.1", "КБ7", limit=4)
+    assert card["shown"] == 10 and card["archive"] == 10 and card["offset"] == 0 and card["limit"] == 4
+    assert card["plan"] is None and card["columns"] == [] and card["unnumbered"] == 2
+    assert [row["factory_number"] for row in card["rows"]] == [f"FRX.700К.1.КБ7.{k}" for k in (1, 2, 3, 4)]
+    first = card["rows"][0]
+    assert first["archive"] is True and first["task_id"] == "" and first["status"] == "Отгружено" and first["no_qc"] is True
+    assert first["date"] == "2026-10-09" and first["vswr"] is None and first["checks"] == {} and first["position"] == 1
+    assert first["goods"]["state"] == "Частично отгружено" and first["etk_revision"] is None
+    tail = _card_rows(client, "700К.1", "КБ7", offset=6, limit=4)["rows"]
+    assert [(row["position"], row["status"], row["stored_status"], row["derived"]) for row in tail] == [
+        (7, "Отгружено", "Сдано на ГП", True), (8, "Отгружено", "Сдано на ГП", True),
+        (9, "Сдано на ГП", "Сдано на ГП", True), (10, "Сдано на ГП", "Сдано на ГП", True)]
+    handed = _card_rows(client, "700К.1", "КБ7", status="Сдано на ГП")
+    assert handed["shown"] == 2 and [row["position"] for row in handed["rows"]] == [9, 10]
+    assert handed["rows"][0]["date"] == "2026-10-02" and handed["rows"][0]["no_qc"] is False
+
+    # Поиск по архивному номеру — точное совпадение: в списке только эта КБ, в карточке — только это изделие.
+    found = client.get("/api/production/registry", params={"q": "frx.700k.1.кб7.009"}).json()
+    assert [entry["item"] for entry in found["groups"]] == ["КБ7"]
+    only = _card_rows(client, "700К.1", "КБ7", q="FRX.700К.1.КБ7.9")
+    assert only["shown"] == 1 and [row["position"] for row in only["rows"]] == [9]
+    assert client.get("/api/production/registry", params={"q": "FRX.700К.1.КБ7.99"}).json()["total"] == 0
+
+
+def test_archive_items_follow_the_kb_serials_in_counts_card_order_and_search(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, passport, _pdf, _instrument = _measured(client)
+    _harness(client)
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    good = _goods(project, "КБ1", accepted=8, packed=6, sent=6)
+    # k 101–106: изделия задания забирают 3 отгрузки, архив — 3 отгрузки и 2 сдачи; 106 записан «Отгружено» (хвост).
+    _archive(project, "КБ1", good, 6, first=101, shipped_tail=(106,))
+
+    body = client.get("/api/production/registry").json()
+    group = next(entry for entry in body["groups"] if entry["item"] == "КБ1")
+    assert group["archive"] == 6 and group["items"] == 9 and group["unnumbered"] == 0
+    assert group["counts"]["Отгружено"] == 7 and group["counts"]["Сдано на ГП"] == 2 and group["counts"]["В работе"] == 0
+    assert group["no_qc"] == 2 + 4 and group["passed"] == 1 and group["passports"] == 1
+
+    card = _card_rows(client, project, "КБ1", limit=4)
+    assert card["shown"] == 9 and card["archive"] == 6
+    assert [(row["archive"], row["position"]) for row in card["rows"]] == [(False, 1), (False, 2), (False, 3), (True, 101)]
+    assert all(row["status"] == "Отгружено" for row in card["rows"])
+    assert [row["position"] for row in _card_rows(client, project, "КБ1", offset=4, limit=2)["rows"]] == [102, 103]
+    shipped = _card_rows(client, project, "КБ1", status="Отгружено")
+    assert shipped["shown"] == 7 and [row["position"] for row in shipped["rows"]] == [1, 2, 3, 101, 102, 103, 106]
+    last = shipped["rows"][-1]
+    assert last["derived"] is False and last["stored_status"] == "Отгружено"
+    handed = _card_rows(client, project, "КБ1", status="Сдано на ГП")
+    assert [(row["position"], row["derived"]) for row in handed["rows"]] == [(104, True), (105, True)]
+
+    # Поиск по номеру изделия задания и по архивному — только КБ1 (не КБ2), в карточке — одно изделие.
+    number = passport["product"]["factory_number"]
+    exact = client.get("/api/production/registry", params={"q": number}).json()["groups"]
+    assert [(entry["item"], entry["archive"]) for entry in exact] == [("КБ1", 0)]
+    by_serial = _card_rows(client, project, "КБ1", q=number)
+    assert by_serial["shown"] == 1 and by_serial["rows"][0]["factory_number"] == number
+    assert by_serial["rows"][0]["archive"] is False
+    archived = f"FRX.{number.split('.')[1]}.{number.split('.')[2]}.КБ1.105"
+    assert [entry["item"] for entry in client.get("/api/production/registry", params={"q": archived}).json()["groups"]] == ["КБ1"]
+    by_archive = _card_rows(client, project, "КБ1", q=archived)
+    assert by_archive["shown"] == 1 and by_archive["rows"][0]["position"] == 105
+    assert by_archive["rows"][0]["status"] == "Сдано на ГП"
+    assert _card_rows(client, project, "КБ1", q="нет-такого")["shown"] == 0
+
+
+def _respell(task, project, created):
+    """Второе написание проекта КБ (латинская «K» против кириллической «К» — одна КБ по `kit_stage_key`), запуск позже."""
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(
+            project=project, created_at=created))
+        uow.commit()
+
+
+def test_word_search_by_task_number_keeps_list_and_card_in_step_with_archive_items(production_api):  # noqa: F811
+    client, _ = production_api
+    task, _passport, _pdf, _instrument = _measured(client)
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    good = _goods(project, "КБ1", accepted=8, packed=6, sent=6, name="Кабель архивный")
+    _archive(project, "КБ1", good, 6, first=101)
+
+    # Номер задания есть только у изделий задания: архивные изделия (без задания) — ни в списке, ни в карточке.
+    listed = next(entry for entry in client.get("/api/production/registry", params={"q": task["number"]}).json()["groups"]
+                  if entry["item"] == "КБ1")
+    card = _card_rows(client, project, "КБ1", q=task["number"])
+    assert listed["items"] == 3 and listed["archive"] == 0 and card["shown"] == 3
+    assert {row["archive"] for row in card["rows"]} == {False}
+    # Слово из наименования строки склада — и архивные изделия, в обоих местах одинаково.
+    listed = next(entry for entry in client.get("/api/production/registry", params={"q": "архивный"}).json()["groups"]
+                  if entry["item"] == "КБ1")
+    card = _card_rows(client, project, "КБ1", q="архивный")
+    assert listed["archive"] == 6 and listed["items"] == card["shown"] == 6
+
+
+def test_archive_and_unnumbered_pieces_go_to_the_same_spelling_in_list_and_card(production_api):  # noqa: F811
+    client, _ = production_api
+    task, _passport, _pdf, _instrument = _measured(client)
+    _as({"production": "edit", "quality": "edit"})
+    launched = client.post("/api/production/tasks", headers={"Idempotency-Key": "registry-respelled"},
+                           json={"techcard_id": task["techcard_id"], "quantity": 2})
+    assert launched.status_code == 200, launched.text
+    _respell(launched.json()["task"], "591К.3", datetime(2026, 10, 2, 9))   # кириллица; первое — «591K.3» латиницей
+    _as({"production": "view"})
+    good = _goods("591К.3", "КБ1", accepted=12, packed=10, sent=10, name="Кабель")
+    _archive("591К.3", "КБ1", good, 4, first=101)
+
+    # Без отбора архив и штуки без номеров — у первого написания («591K.3» латиницей), в списке и в карточке.
+    body = client.get("/api/production/registry").json()
+    latin = next(entry for entry in body["groups"] if entry["project"] == "591K.3")
+    cyrillic = next(entry for entry in body["groups"] if entry["project"] == "591К.3")
+    assert latin["archive"] == 4 and latin["unnumbered"] == 3 and cyrillic["archive"] == 0 and cyrillic["unnumbered"] == 0
+    assert _card_rows(client, "591K.3", "КБ1")["shown"] == 3 + 4 and _card_rows(client, "591К.3", "КБ1")["shown"] == 2
+    # Владелец от отбора не зависит: период, в который попали только изделия кириллического написания, оставляет
+    # архив у латинского — оно видно группой одного архива (заданий нет, количество — заказ склада).
+    found = client.get("/api/production/registry", params={"date_from": "2026-10-01"}).json()
+    assert sorted((entry["project"], entry["archive"], entry["items"], entry["unnumbered"]) for entry in found["groups"]) == [
+        ("591K.3", 4, 4, 3), ("591К.3", 0, 2, 0)]
+    alone = next(entry for entry in found["groups"] if entry["project"] == "591K.3")
+    assert alone["tasks"] == [] and alone["quantity"] == 5   # заказ строки склада
+    card = _card_rows(client, "591K.3", "КБ1", date_from="2026-10-01")
+    assert card["shown"] == 4 and [row["position"] for row in card["rows"]] == [101, 102, 103, 104]
+    assert _card_rows(client, "591К.3", "КБ1", date_from="2026-10-01")["shown"] == 2
+    # Точный архивный номер: в списке — КБ (архив у латинского), в карточке латинского — это изделие, у кириллического — нет.
+    exact = client.get("/api/production/registry", params={"q": "FRX.591К.3.КБ1.102"}).json()
+    assert {(entry["project"], entry["archive"]) for entry in exact["groups"]} == {("591K.3", 4), ("591К.3", 0)}
+    card = _card_rows(client, "591K.3", "КБ1", q="FRX.591К.3.КБ1.102")
+    assert card["shown"] == 1 and [row["position"] for row in card["rows"]] == [102]
+    assert _card_rows(client, "591К.3", "КБ1", q="FRX.591К.3.КБ1.102")["shown"] == 0
+
+
+def test_a_first_spelling_without_items_does_not_own_the_archive(production_api):  # noqa: F811
+    from sqlalchemy import text
+
+    client, _ = production_api
+    task, _passport, _pdf, _instrument = _measured(client)
+    _as({"production": "edit", "quality": "edit"})
+    launched = client.post("/api/production/tasks", headers={"Idempotency-Key": "registry-empty-spelling"},
+                           json={"techcard_id": task["techcard_id"], "quantity": 1})
+    assert launched.status_code == 200, launched.text
+    empty = launched.json()["task"]
+    with app.state.production_uow_factory() as uow:   # « КБ1» с пробелом — та же КБ, по порядку раньше «КБ1»; изделий нет
+        uow.session.execute(text("DELETE FROM production_serials WHERE task_id = :id"), {"id": UUID(empty["id"]).hex})
+        uow.session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(empty["id"])).values(item=" КБ1"))
+        uow.commit()
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    good = _goods(project, "КБ1", accepted=5, packed=5, sent=5)
+    _archive(project, "КБ1", good, 2, first=101)
+
+    body = client.get("/api/production/registry").json()
+    assert [(entry["item"], entry["archive"], entry["items"]) for entry in body["groups"]] == [("КБ1", 2, 5)]
+    assert _card_rows(client, project, "КБ1")["shown"] == 5
+    assert client.get("/api/production/registry/kb", params={"project": project, "item": " КБ1"}).status_code == 404
+
+
+def test_a_period_that_matches_only_the_archive_shows_the_kb_like_an_archive_only_group(production_api):  # noqa: F811
+    client, _ = production_api
+    _measured(client)   # изделия задания — 22.09
+    _as({"production": "view"})
+    project = client.get("/api/production/registry").json()["groups"][0]["project"]
+    good = _goods(project, "КБ1", ordered=10, accepted=10, packed=8, sent=8, moves=[
+        ("accept", "production", "accepted", 10, "2026-10-02T09:00:00"), ("ship", "packed", "shipped", 8, "2026-10-09T08:00:00")])
+    _archive(project, "КБ1", good, 4, first=101)   # 3 отгрузки — изделиям задания, 4 — архиву, 1 + 2 — без номеров
+
+    body = client.get("/api/production/registry", params={"date_from": "2026-10-08"}).json()
+    group = next(entry for entry in body["groups"] if entry["item"] == "КБ1")
+    assert group["tasks"] == [] and group["quantity"] == 10 and group["archive"] == 4 and group["items"] == 4
+    assert group["unnumbered"] == 3 and group["counts"]["Отгружено"] == 4 + 1 and group["counts"]["В работе"] == 0
+    card = _card_rows(client, project, "КБ1", date_from="2026-10-08")
+    assert card["shown"] == 4 and [row["position"] for row in card["rows"]] == [101, 102, 103, 104]
+
+
+def test_search_by_part_of_a_factory_number(production_api):  # noqa: F811
+    client, _ = production_api
+    _task, passport, _pdf, _instrument = _measured(client)
+    _as({"production": "view"})
+    good = _goods("700К.1", "КБ7", ordered=12, accepted=12, packed=8, sent=8, name="Шлейф")
+    _archive("700К.1", "КБ7", good, 12)
+
+    for typed in ("КБ7.1", "кб7.1", "kb7.1"):   # регистр и латинские двойники — как набирают у станка
+        found = client.get("/api/production/registry", params={"q": typed}).json()
+        assert [(entry["item"], entry["archive"]) for entry in found["groups"]] == [("КБ7", 4)], typed   # 1, 10, 11, 12
+        card = _card_rows(client, "700К.1", "КБ7", q=typed)
+        assert card["shown"] == 4 and [row["position"] for row in card["rows"]] == [1, 10, 11, 12]
+    assert _card_rows(client, "700К.1", "КБ7", q="КБ7.1", status="Сдано на ГП")["shown"] == 3   # 10–12 после 8 отгрузок
+    number = passport["product"]["factory_number"]   # FRX.591К.3.КБ1.1
+    tail = number.split(".", 3)[-1]   # «КБ1.1»
+    serial = client.get("/api/production/registry", params={"q": tail.lower()}).json()
+    assert [entry["item"] for entry in serial["groups"]] == ["КБ1"]
+    card = _card_rows(client, serial["groups"][0]["project"], "КБ1", q=tail.lower())
+    assert card["shown"] == serial["groups"][0]["items"] and number in [row["factory_number"] for row in card["rows"]]
+    assert client.get("/api/production/registry", params={"q": "КБ9.9"}).json()["total"] == 0

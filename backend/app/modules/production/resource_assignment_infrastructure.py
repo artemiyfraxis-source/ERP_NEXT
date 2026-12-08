@@ -107,12 +107,21 @@ class SqlAlchemyProductionResources:
             required = self.resolver.requirements(task, operation)
             site = self.resolver.site(task, tuple(operator_ids) if operator_ids is not None else operation.operator_ids)
             catalog = self.resolver.catalog()
-            choices = [{"etk_position": position, "equipment_model_id": str(model),
-                "family": self.resolver.family_label(model, catalog),
-                "machines": [{"id": str(machine.id), "inventory_number": machine.inventory_number, "name": machine.name,
-                              "model": machine.model, "site": machine.site}
-                    for machine in catalog if self.resolver.matches(machine, model, site)]}
-                for position, model in required.items() if model]
+            # Several models of one position are alternatives (one unit of any of them); `equipment_model_id` stays
+            # for a single-model position.
+            choices = []
+            for position, models in required.items():
+                if not models:
+                    continue
+                ordered = sorted(models, key=str)
+                choices.append({"etk_position": position,
+                    "equipment_model_id": str(ordered[0]) if len(ordered) == 1 else None,
+                    "equipment_model_ids": [str(model) for model in ordered],
+                    "family": " / ".join(sorted({label for model in ordered
+                                                 if (label := self.resolver.family_label(model, catalog))})),
+                    "machines": [{"id": str(machine.id), "inventory_number": machine.inventory_number, "name": machine.name,
+                                  "model": machine.model, "site": machine.site}
+                        for machine in catalog if any(self.resolver.matches(machine, model, site) for model in ordered)]})
             error = None
         except ResourceConflict as failure:
             choices, site, error = [], None, str(failure)

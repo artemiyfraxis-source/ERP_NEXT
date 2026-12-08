@@ -170,7 +170,7 @@ jobs:
           python -m pytest tests/procurement/test_stock_cover_postgres.py tests/procurement/test_stock_versions_postgres.py \
             tests/test_api_workers.py tests/production/test_resource_claims_postgres.py \
             tests/warehouse/test_grn_allocator.py tests/production/test_factory_number_postgres.py \
-            tests/production/test_read_uow_postgres.py \
+            tests/production/test_read_uow_postgres.py tests/workflows/test_production_registry_postgres.py \
             -q --junitxml="$SNAPSHOTS/stock-pg.xml"
       - name: Empty database up to head
         run: |
