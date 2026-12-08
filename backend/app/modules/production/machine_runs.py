@@ -346,32 +346,18 @@ def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datet
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
     counts: dict[tuple[str, str], int | None] = {}
-    rows = list(session.scalars(select(queue.MachineWriteRow).where(
-        queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
-        queue.MachineWriteRow.created_at >= since).order_by(queue.MachineWriteRow.created_at)))
-
-    def dead(row: queue.MachineWriteRow, run: dict) -> bool:
-        return row.status in FAILED or run.get("check") in VOID_CHECKS
-
-    for index, row in enumerate(rows):
+    for row in session.scalars(select(queue.MachineWriteRow).where(
+            queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
+            queue.MachineWriteRow.created_at >= since)):
         run = info(row)
-        if run is None or run["kind"] != "cutting" or dead(row, run):
+        if run is None or run["kind"] != "cutting" or row.status in FAILED or run.get("check") in VOID_CHECKS                 or run.get("continued"):
             continue
-        key = (str(run.get("group_id")), length_key(run.get("length_mm")))
-        if run.get("continued"):
-            # The next run of the job counts both; when that one failed or is void, the pieces are still this run's.
-            later = next(((item, info(item)) for item in rows[index + 1:] if info(item) is not None
-                          and info(item)["kind"] == "cutting"
-                          and (str(info(item).get("group_id")), length_key(info(item).get("length_mm"))) == key), None)
-            if later is None or not dead(later[0], later[1]):
-                continue
-            seen = progress(row, words, link_ok)
-            count = None if seen["done"] is None else seen["done"]
-        elif run.get("closed_at"):
+        if run.get("closed_at"):
             count = run.get("machine_count")
         else:
             seen = progress(row, words, link_ok)
             count = 0 if seen["stage"] == "writing" and seen["done"] is None else seen["done"]
+        key = (str(run.get("group_id")), length_key(run.get("length_mm")))
         before = counts.get(key, 0)
         counts[key] = None if before is None or count is None else before + count
     return counts
