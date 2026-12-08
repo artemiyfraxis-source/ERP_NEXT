@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
 import { productionApi, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -99,13 +99,22 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
   const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
   const ready = card({ vswr, checks: card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok })) }, { version: 4, state: "open" });
   expect(acceptProblems(card())).toEqual(["«Внешний осмотр» — не проверено", "«Размеры» — не проверено", "«Маркировка» — не проверено", "КСВН не померен"]);
-  expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual(["КСВН на границе допуска — нужен повтор"]);
+  expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual([LEGACY_BORDER]);
+  expect(LEGACY_BORDER).toBe("КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер");
+  expect(remainingText({ ...ready, vswr: { ...vswr, verdict: "border" } })).toBe("осталось: КСВН (старый замер — перемерить)");
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "held" } })).toEqual(["КСВН ждёт подтверждения ОТК"]);
   expect(vswrLine(vswr)).toBe("1,27 при 11 820 МГц · годно");
   expect(remainingText(card())).toBe("осталось: осмотр, размеры, маркировка, КСВН");
   expect(remainingText(ready)).toBe("");
-  open(ready);
-  fireEvent.click(await screen.findByRole("button", { name: "Годно — следующее изделие" }));
+  open({ ...ready, vswr: { ...vswr, max_vswr: 1.6 }, loss: { verdict: "pass", verdict_name: "годно", peak_db: 1.4, peak_mhz: 5997, norm_db: 1.5, reason: "", source: "" } } as QcItemCard);
+  // Как в макете: значения плиток — два знака, результат строки — решение и ниже кто/когда, у готового — «все проверки годны».
+  expect(await screen.findByText("1,60")).toHaveClass("qci-value");
+  expect(screen.getByText("1,40 дБ")).toBeInTheDocument();
+  const visual = screen.getByRole("row", { name: /Внешний осмотр/ });
+  expect(within(visual).getByText("годно").tagName).toBe("B");
+  expect(within(visual).getByText(/^Контролёр · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
+  expect(screen.getByText("все проверки годны")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Годно — следующее изделие" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 4, decision: "accept" }));
 });
 

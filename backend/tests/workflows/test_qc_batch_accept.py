@@ -84,6 +84,8 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     assert window["not_handed"] == 1 and [item["position"] for item in window["items"]] == [1, 2, 3, 4, 5]
     assert window["columns"] == [{"key": "continuity", "title": "Прозвонка"}]
     assert all(item["values"] == {} and item["blocked"] is None and item["handed_at"] for item in window["items"])
+    # ЭТК велит прозвонку каждого жгута, а она не записана — предупреждение по изделию, не запрет.
+    assert all(item["missing"] == ["continuity"] for item in window["items"])
     defects = {row["code"]: row for row in window["defects"]}
     # Раздел 4.13 — всегда; решение по умолчанию — из действия СТО; быстрые — частые дефекты жгута.
     assert defects["4.13.1"]["name"] == "Обрыв, КЗ, ошибка таблицы соединений" and defects["4.13.1"]["class"] == "Критический"
@@ -102,7 +104,7 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     window = _window(client, task)
     second = window["items"][1]
     assert second["values"] == {"continuity": {"text": "КЗ Х1:3–Х1:4", "bad": True}}
-    assert "не годно" in second["blocked"]
+    assert "не годно" in second["blocked"] and second["missing"] == []
     assert second["suggest"] == {"code": "4.13.1", "location": "КЗ Х1:3–Х1:4"}
     version = window["task"]["version"]
 
@@ -222,8 +224,17 @@ def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
     task = _launch(client, _harness({"mode": "all"}), key="batch-3", quantity=3)
     box = _hand(task, 3)
     window = _window(client, task)
-    response = _post(client, task, window["task"]["version"])
+    seen = [item["serial_id"] for item in window["items"]]
+    response = _post(client, task, window["task"]["version"], items=seen)
     assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+    # Прозвонку каждого ЭТК требует, записей нет: принято (владелец 07.12.2026), счёт без замера — в ответе и журнале.
+    assert response.json()["unmeasured"] == 3
+    assert {tuple(details["unmeasured"]) for _, details in _audit("production.qc_item_accepted_by_batch")} == {("continuity",)}
+    # Повтор того же запроса (двойной клик, повтор сети) ничего не принимает второй раз.
+    for again in (_post(client, task, window["task"]["version"], items=seen), _post(client, task, window["task"]["version"])):
+        assert again.status_code in (409, 422), again.text
+    assert len(_audit("production.qc_item_accepted_by_batch")) == 3
+    assert all(len(_reviews(serial_id)) == 1 for serial_id in seen)
     with app.state.production_uow_factory() as uow:
         inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
         assert (inspection.accepted, inspection.rejected) == (3, 0)
@@ -246,6 +257,8 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     assert second["blocked"] == "последний замер КСВН негоден"
     assert second["suggest"] == {"code": "5.8.1", "location": "1,42 при 1 800 МГц > 1,35"}
     assert third["values"] == {} and third["blocked"] is None
+    # ЭТК меряет каждое: у третьего замера нет — предупреждение; у замеренного и у отсеянного — нет.
+    assert (first["missing"], second["missing"], third["missing"]) == ([], [], ["vswr"])
     defects = {row["code"]: row for row in window["defects"]}
     assert defects["5.8.1"]["quick"] and "4.13.1" in defects and window["control_text"].startswith("КСВН ≤ 1,35")
     refused = _post(client, task, window["task"]["version"])
@@ -254,7 +267,7 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     response = _post(client, task, window["task"]["version"],
                      [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})])
     assert response.status_code == 200, response.text
-    assert (response.json()["accepted"], response.json()["rejected"]) == (2, 1)
+    assert (response.json()["accepted"], response.json()["rejected"], response.json()["unmeasured"]) == (2, 1, 1)
     with app.state.production_uow_factory() as uow:
         rows = {row.serial_id: row for row in uow.session.scalars(select(ProductionQcReviewRow))}
         vswr_first = next(check for check in rows[UUID(first["serial_id"])].checks if check.kind == "vswr")
@@ -374,7 +387,7 @@ def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(pr
     window = _window(client, task)
     held, border, failed = window["items"]
     assert (held["blocked"], held["suggest"]) == ("замер КСВН ждёт подтверждения ОТК", None)
-    assert (border["blocked"], border["suggest"]) == ("КСВН на границе — нужен повторный замер", None)
+    assert (border["blocked"], border["suggest"]) == ("КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер", None)
     assert failed["suggest"] == {"code": None, "location": "1,42 при 1 800 МГц > 1,35"}
     refused = _post(client, task, window["task"]["version"],
                     [_sift(failed, "reject", {"code": None, "name": "КСВН", "location": "1,42"})])

@@ -11,6 +11,16 @@ interface Sifted { decision: Decision; defects: DefectRow[] }
 /** Ключ сравнения номеров: двойники латиницы/кириллицы (scanKey) и «KB» латиницей = «КБ» (В и Б сведены к одной букве с обеих сторон). */
 const numberKey = (text: string) => scanKey(text).replace(/В/g, "Б");
 
+/** «FRX.831К.КБ4.2, .3, .11 и ещё 4» — номера списком: первый полностью, следующие с тем же началом — хвостом после точки. */
+export function shortNumbers(numbers: string[], limit = 6): string {
+  if (!numbers.length) return "";
+  const head = numbers[0];
+  const prefix = head.includes(".") ? head.slice(0, head.lastIndexOf(".") + 1) : "";
+  const shown = numbers.slice(0, limit).map((number, index) =>
+    (index > 0 && prefix && number.startsWith(prefix) && !number.slice(prefix.length).includes(".") ? `.${number.slice(prefix.length)}` : number));
+  return shown.join(", ") + (numbers.length > limit ? ` и ещё ${numbers.length - limit}` : "");
+}
+
 /** «Принять партию» (владелец 07.12.2026): все сданные в ОТК изделия КБ принимаются одним действием, кроме отсеянных —
  *  у отсеянного дефект по СТО (или своя причина), место дефекта и решение «доработка / брак». */
 export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: string; close: () => void; onAccepted?: () => void }) {
@@ -58,6 +68,12 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   const reject = siftedItems.length - rework;
   const accept = items.length - siftedItems.length;
   const activeItem = items.find((item) => item.serial_id === active && sifted[item.serial_id]);
+  // Замер, которого ЭТК требует от изделия, не сделан: принять можно, но контролёр видит, у кого и какого (владелец 07.12.2026).
+  const unmeasured = items.filter((item) => !sifted[item.serial_id] && item.missing?.length);
+  const missingLines = (card?.columns ?? []).map((column) => ({
+    title: column.title, numbers: unmeasured.filter((item) => item.missing.includes(column.key)).map((item) => item.number),
+  })).filter((line) => line.numbers.length);
+  const autoSifted = items.filter((item) => item.blocked != null);
 
   function sift(serialId: string) {
     setSifted((prev) => (prev[serialId] ? prev : { ...prev, [serialId]: { decision: "rework", defects: [] } }));
@@ -147,6 +163,11 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
               {card.not_handed > 0 && <> · ещё не сданы цехом: <b className="tabular">{card.not_handed}</b> шт.</>}</span>
           </div>
           {scanError && <p className="error-banner qca-msg" role="alert">{scanError}</p>}
+          {(missingLines.length > 0 || autoSifted.length > 0) && <div className="qca-warn" role="status">
+            {missingLines.length > 0 && <p>ЭТК требует замер изделия, замера нет у <b className="tabular">{unmeasured.length}</b> шт.:{" "}
+              {missingLines.map((line) => `${line.title} — ${shortNumbers(line.numbers)}`).join("; ")}. Принять можно — в паспорт идут только выполненные замеры.</p>}
+            {autoSifted.length > 0 && <p>Отсеяно автоматически, принять нельзя: {autoSifted.map((item) => `${item.number} — ${item.blocked}`).join("; ")}.</p>}
+          </div>}
           {activeItem
             ? <QcDefectPicker key={activeItem.serial_id} catalogue={catalogue} value={sifted[activeItem.serial_id].defects}
               subject={activeItem.number} title={`Дефект изделия ${activeItem.number} — выберите или найдите в СТО:`} listId="qca-sto" firstLocation={false}
@@ -175,7 +196,9 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
                   <td className="tabular">{formatMoment(item.handed_at) || "—"}</td>
                   {card.columns.map((column) => {
                     const value = item.values[column.key];
-                    return <td key={column.key} className={`tabular${value?.bad ? " tone-danger" : ""}`}>{value ? (value.bad ? <b>{value.text}</b> : value.text) : <span className="qcb-zero">—</span>}</td>;
+                    const due = !value && !row && item.missing?.includes(column.key);
+                    return <td key={column.key} className={`tabular${value?.bad ? " tone-danger" : ""}`}>{value ? (value.bad ? <b>{value.text}</b> : value.text)
+                      : due ? <span className="tone-warn" title="ЭТК требует замер этого изделия">нет замера</span> : <span className="qcb-zero">—</span>}</td>;
                   })}
                   <td className="qca-def" title={first ? defectLabel(first) : undefined}>{first ? defectLabel(first) : ""}{rest > 0 && <b className="qca-more"> +{rest}</b>}</td>
                   <td>{row && <label><span className="visually-hidden-text">{`Где и что именно: ${item.number}`}</span>
@@ -211,7 +234,8 @@ function ResultView({ result, at, close }: { result: QcBatchAcceptResult; at: st
   return <>
     <div className="qca-body qca-done" role="status">
       <h3>Партия принята {formatMoment(at)}</h3>
-      <p>Принято: <b className="tone-ok tabular">{result.accepted}</b> шт.</p>
+      <p>Принято: <b className="tone-ok tabular">{result.accepted}</b> шт.
+        {result.unmeasured > 0 && <span className="tone-warn"> · без замера по ЭТК: <b className="tabular">{result.unmeasured}</b> шт. — в паспорте только выполненные замеры</span>}</p>
       {result.rework > 0 && <p>На доработку: <b className="tone-warn tabular">{result.rework}</b> шт. — монтажнику в «Мои задания»</p>}
       {result.rejected > 0 && <p>Брак: <b className="tone-danger tabular">{result.rejected}</b> шт.{result.defect_numbers.length > 0 && <> · {result.defect_numbers.join(", ")}</>}</p>}
       <p className="muted">{result.passport === "printed" ? "Паспорт на партию отправлен на принтер ОТК" : "Паспорт на партию не печатался"}</p>

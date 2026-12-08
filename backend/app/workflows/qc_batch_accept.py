@@ -40,6 +40,7 @@ from app.modules.production.qc_items import (
     batch_candidates,
     final_boxes,
     latest_measurements,
+    missing_measurements,
     not_handed,
     task_queue,
 )
@@ -162,8 +163,9 @@ def _prepared(task_id: UUID, now: datetime, factory, techcards, refs):
 def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends(production_overview_principal)],
                          now: Now, factory: ReadFactory, techcards: Techcards, refs: Refs) -> dict:
     """Окно «Принять партию»: задание, контроль, сколько ещё не сдано, колонки замеров по чек-листу (КСВН, прозвонка,
-    изоляция), сданные и не решённые изделия (последнее значение по колонке; негодное — `blocked` и подсказка дефекта)
-    и дефекты СТО задания с решением по умолчанию и быстрыми кнопками."""
+    изоляция), сданные и не решённые изделия (последнее значение по колонке; негодное — `blocked` и подсказка дефекта;
+    `missing` — ключи колонок, чей замер ЭТК требует от изделия, а его нет: предупреждение, не запрет) и дефекты СТО
+    задания с решением по умолчанию и быстрыми кнопками."""
     task, plan, context, serials, reviews, boxes, measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
     queue = task_queue(boxes, serials, reviews)
@@ -189,10 +191,13 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
                 values[check.kind] = _check_value(check)
         block = batch_block(latest, measurement)
         moment = handed.get(serial.id)
+        # Отсеянное автоматически не принимается — «нет замера» у него не предупреждение.
+        missing = list(missing_measurements(checks, measurement)) if block is None else []
+        kinds |= set(missing)
         items.append({
             "serial_id": str(serial.id), "number": serial.factory_number or serial.serial_number,
             "position": serial.position, "handed_at": moment.isoformat() if moment is not None else None,
-            "values": values, "blocked": block.reason if block is not None else None,
+            "values": values, "blocked": block.reason if block is not None else None, "missing": missing,
             # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
@@ -284,4 +289,4 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
                                            by_batch=not otk.sampled)
         passport = "printed" if status == "printed" else ""
     return {"accepted": len(result.accepted), "rework": len(result.rework), "rejected": len(result.rejected),
-            "defect_numbers": list(result.defect_numbers), "passport": passport}
+            "unmeasured": len(result.unmeasured), "defect_numbers": list(result.defect_numbers), "passport": passport}

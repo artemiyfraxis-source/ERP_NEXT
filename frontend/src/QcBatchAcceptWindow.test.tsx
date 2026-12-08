@@ -15,10 +15,10 @@ function makeCard(extra: Partial<QcBatchAcceptCard> = {}): QcBatchAcceptCard {
     task: { id: "t4", number: "ПЗ-0412", version: 7, project: "831К.", kb: "КБ4", name: "Кабельная сборка SMA" },
     control_text: "КСВН ≤ 1,70 — 1 из 10", not_handed: 0, columns: [{ key: "vswr", title: "КСВН" }],
     items: [
-      { serial_id: "s1", number: "FRX.831К.КБ4.1", position: 1, handed_at: "2026-12-05T12:25:00+03:00", values: { vswr: { text: "1,41", bad: false } }, blocked: null, suggest: null },
-      { serial_id: "s2", number: "FRX.831К.КБ4.2", position: 2, handed_at: "2026-12-05T12:30:00+03:00", values: {}, blocked: null, suggest: null },
+      { serial_id: "s1", number: "FRX.831К.КБ4.1", position: 1, handed_at: "2026-12-05T12:25:00+03:00", values: { vswr: { text: "1,41", bad: false } }, blocked: null, suggest: null, missing: [] },
+      { serial_id: "s2", number: "FRX.831К.КБ4.2", position: 2, handed_at: "2026-12-05T12:30:00+03:00", values: {}, blocked: null, suggest: null, missing: [] },
       { serial_id: "s3", number: "FRX.831К.КБ4.3", position: 3, handed_at: "2026-12-05T12:35:00+03:00", values: { vswr: { text: "1,82", bad: true } },
-        blocked: "последний замер КСВН негоден", suggest: { code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" } },
+        blocked: "последний замер КСВН негоден", suggest: { code: "5.8.1", location: "1,82 при 5 940 МГц > 1,70" }, missing: [] },
     ],
     defects, ...extra,
   };
@@ -50,7 +50,8 @@ it("pre-sifts a blocked item with the suggested defect and location and keeps it
 it("sifts by scan, reports an unknown number and requires a location before the submit is enabled", async () => {
   show();
   const scan = await screen.findByLabelText("Номер изделия для отсева");
-  expect(scan).toHaveFocus();
+  // Фокус ставит эффект после загрузки партии — ждём его, а не полагаемся на порядок рендера (флак в CI).
+  await waitFor(() => expect(scan).toHaveFocus());
   fireEvent.change(scan, { target: { value: "FRX.831К.КБ4.9" } });
   fireEvent.keyDown(scan, { key: "Enter" });
   expect(await screen.findByText("Нет среди сданных в ОТК: FRX.831К.КБ4.9")).toBeInTheDocument();
@@ -69,7 +70,7 @@ it("sifts by scan, reports an unknown number and requires a location before the 
 
 it("posts the sifted payload with the task version and shows the done state", async () => {
   const { onAccepted } = show();
-  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 1, defect_numbers: ["Б-12"], passport: "printed" });
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 1, unmeasured: 0, defect_numbers: ["Б-12"], passport: "printed" });
   fireEvent.click(await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" }));
   fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
@@ -87,7 +88,7 @@ it("posts the sifted payload with the task version and shows the done state", as
 
 it("accepts the whole batch when nothing is sifted and sends a free-text defect with a null code", async () => {
   show(makeCard({ items: makeCard().items.slice(0, 2) }));
-  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, defect_numbers: [], passport: "" });
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "" });
   expect(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" })).toBeEnabled();
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" }));
   fireEvent.click(screen.getByRole("button", { name: "Другая причина…" }));
@@ -136,4 +137,31 @@ it("makes a blocked row without a suggestion active from the keyboard and drops 
   fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
   expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("место из замера");
   expect(screen.queryByText(/не выбран дефект/)).not.toBeInTheDocument();
+});
+
+it("warns, without blocking, about items the ETK asks to measure that have no measurement, and reports them after accepting", async () => {
+  const card = makeCard();
+  card.items = [card.items[0], ...[2, 4, 11].map((position) => ({ ...card.items[1], serial_id: `m${position}`, number: `FRX.831К.КБ4.${position}`, position, missing: ["vswr"] })), card.items[2]];
+  show(card);
+  const warning = await screen.findByText(/ЭТК требует замер изделия/);
+  expect(warning).toHaveTextContent("ЭТК требует замер изделия, замера нет у 3 шт.: КСВН — FRX.831К.КБ4.2, .4, .11. Принять можно — в паспорт идут только выполненные замеры.");
+  expect(screen.getByText(/Отсеяно автоматически/)).toHaveTextContent("FRX.831К.КБ4.3 — последний замер КСВН негоден");
+  expect(within(screen.getByRole("row", { name: /КБ4\.4/ })).getByText("нет замера")).toHaveClass("tone-warn");
+  // Отсеянное с «нет замера» уходит из предупреждения: его не принимают.
+  fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.11" }));
+  expect(warning).toHaveTextContent("замера нет у 2 шт.: КСВН — FRX.831К.КБ4.2, .4.");
+  fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.11" }));
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 4, rework: 1, rejected: 0, unmeasured: 3, defect_numbers: [], passport: "" });
+  const submit = screen.getByRole("button", { name: "Принять 4 шт. · доработка 1 · брак 0" });
+  expect(submit).toBeEnabled();
+  fireEvent.click(submit);
+  await waitFor(() => expect(post).toHaveBeenCalled());
+  expect(await screen.findByText(/без замера по ЭТК/)).toHaveTextContent("без замера по ЭТК: 3 шт. — в паспорте только выполненные замеры");
+});
+
+it("shortens a list of factory numbers after the first one", async () => {
+  const { shortNumbers } = await import("./QcBatchAcceptWindow");
+  expect(shortNumbers(["FRX.831К.КБ4.2", "FRX.831К.КБ4.3", "FRX.844Ж.КБ2.1"])).toBe("FRX.831К.КБ4.2, .3, FRX.844Ж.КБ2.1");
+  expect(shortNumbers(["A.1", "A.2", "A.3"], 2)).toBe("A.1, .2 и ещё 1");
+  expect(shortNumbers([])).toBe("");
 });

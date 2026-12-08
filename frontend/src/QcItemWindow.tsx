@@ -8,6 +8,11 @@ import { VswrUploadWindow } from "./VswrSection";
 import { useCanPrint } from "./rights";
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
+/** Значение плитки замера — всегда два знака, как в паспорте и на приборе: «1,60», «1,40 дБ». */
+const fixed2 = (value: number) => formatNumber(value, { digits: 2, minDigits: 2 });
+/** С 04.12.2026 решает один замер (≤ норма + U — годно, СТО ФРАК-002-2026 п. 13.3); «на границе» бывает только у замера,
+ *  записанного раньше, — его решает новый замер изделия. */
+export const LEGACY_BORDER = "КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер";
 const NEEDS_INSTRUMENT = new Set(["dimensions", "continuity", "insulation"]);
 
 /** «1,27 при 11 820 МГц · годно» — строка КСВН карточки изделия. */
@@ -30,7 +35,7 @@ export function lossLine(loss: QcLoss): string {
 /** Что ответить после «Годен»: паспорт ушёл на принтер ОТК сам (`printed`) — так и сказать. */
 export const acceptedText = (passport?: string) => passport === "printed" ? "Годен · паспорт отправлен на принтер ОТК" : "";
 
-/** Почему «Годен» нельзя — как на сервере: обязательная строка не «годно», КСВН не померен / не годен / на границе. */
+/** Почему «Годен» нельзя — как на сервере: обязательная строка не «годно», КСВН не померен / не годен / старый «на границе». */
 export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): string[] {
   const problems: string[] = [];
   for (const check of card.checks) {
@@ -38,7 +43,7 @@ export function acceptProblems(card: Pick<QcItemCard, "checks" | "vswr">): strin
     if (check.kind === "vswr") {
       if (!card.vswr) problems.push("КСВН не померен");
       else if (card.vswr.verdict === "held") problems.push("КСВН ждёт подтверждения ОТК");
-      else if (card.vswr.verdict === "border") problems.push("КСВН на границе допуска — нужен повтор");
+      else if (card.vswr.verdict === "border") problems.push(LEGACY_BORDER);
       else if (card.vswr.verdict !== "pass") problems.push("КСВН не годен");
     } else if (check.result !== "ok") problems.push(`«${check.title}» — ${check.result === "fail" ? "не годно" : "не проверено"}`);
   }
@@ -67,7 +72,7 @@ export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string
       const verdict = card.vswr?.verdict;
       if (!card.vswr) left.push(name);
       else if (verdict === "held") left.push(`${name} (ждёт подтверждения)`);
-      else if (verdict === "border") left.push(`${name} (на границе — повтор)`);
+      else if (verdict === "border") left.push(`${name} (старый замер — перемерить)`);
       else if (verdict !== "pass") left.push(`${name} (не годен)`);
     } else if (check.result !== "ok") left.push(check.result === "fail" ? `${name} (не годно)` : name);
   }
@@ -78,11 +83,14 @@ export function remainingText(card: Pick<QcItemCard, "checks" | "vswr">): string
 export const checkPoints = (check: QcItemCheck): string[] =>
   check.points?.length ? check.points : criterionText(check.criterion).split(/;\s+/).filter(Boolean);
 
+/** Результат строки, как в макете: решение (и значение) — первой строкой, кто и когда — второй, серым. */
 function ResultText({ check }: { check: QcItemCheck }) {
   if (!check.result) return null;
-  return <small className={check.result === "ok" ? "tone-ok" : "tone-danger"}>
-    {check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${resultValue(check.value)}` : ""} · {check.checked_by} {formatMoment(check.checked_at)}
-  </small>;
+  const who = [check.checked_by, formatMoment(check.checked_at)].filter(Boolean).join(" · ");
+  return <span className="qci-result">
+    <b className={check.result === "ok" ? "tone-ok" : "tone-danger"}>{check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${resultValue(check.value)}` : ""}</b>
+    {who && <small className="muted">{who}</small>}
+  </span>;
 }
 
 /** Подпись изделия на экранах ОТК: заводской номер, без него — «№ 3» (номер задания ПЗ на экран не выводится). */
@@ -338,7 +346,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
             {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0} onClick={() => void accept()}>Годно — следующее изделие</button>}
             {editable && <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
             {editable && <button type="button" className="secondary small danger-text" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
-            {editable && !outside && problems.length > 0 && <small className="muted qci-hint" role="status">{remainingText(card)}</small>}
+            {editable && !outside && <small className="muted qci-hint" role="status">{problems.length > 0 ? remainingText(card) : "все проверки годны"}</small>}
           </>}
           <span className="qci-spacer" />
           {passportShown && !(vswrCheck && !outside) && passportActions}
@@ -386,7 +394,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
     <div className={`qci-tile ${check.required ? tone : ""}`} title={check.source || undefined}>
       <span className="qci-label">КСВН{normText}</span>
       {check.required ? vswr
-        ? <span className={`qci-value ${tone === "ok" ? "tone-ok" : tone === "bad" ? "tone-danger" : "tone-warn"}`} title={vswrLine(vswr)}>{num(vswr.max_vswr)}</span>
+        ? <span className={`qci-value ${tone === "ok" ? "tone-ok" : tone === "bad" ? "tone-danger" : "tone-warn"}`} title={vswrLine(vswr)}>{fixed2(vswr.max_vswr)}</span>
         : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
       <span className="qci-note">{check.required ? vswr
         ? `${vswr.verdict_name.toLocaleLowerCase("ru")} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
@@ -394,7 +402,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
     </div>
     {loss && <div className={`qci-tile ${lossTone}`} title={loss.source || undefined}>
       <span className="qci-label">Затухание · {lossCriterion(loss).startsWith("≤") ? `норма ${lossCriterion(loss)}` : lossCriterion(loss)}</span>
-      <span className={`qci-value ${lossTone === "ok" ? "tone-ok" : lossTone === "bad" ? "tone-danger" : "muted"}`}>{loss.verdict && loss.peak_db != null ? `${num(loss.peak_db)} дБ` : "—"}</span>
+      <span className={`qci-value ${lossTone === "ok" ? "tone-ok" : lossTone === "bad" ? "tone-danger" : "muted"}`}>{loss.verdict && loss.peak_db != null ? `${fixed2(loss.peak_db)} дБ` : "—"}</span>
       <span className="qci-note">{loss.verdict ? lossLine(loss).replace(/^[\d,]+ дБ /, "") : "из того же замера"}</span>
     </div>}
     <div className="qci-vna">
