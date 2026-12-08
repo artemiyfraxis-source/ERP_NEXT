@@ -114,12 +114,12 @@ it.each([
 const renumbered = { ...instrument, inventory_number: "ВО.012", name: "Переход ADP1A", previous_numbers: ["СИ.045"] } as ProductionInstrument;
 const other = { ...instrument, id: "other", legacy_unit_id: null, inventory_number: "СИ.002", name: "ВАЦ Planar" };
 
-it("shows «ранее СИ.045» next to the new number in the row and the card, and finds the row by the old number", async () => {
+it("shows the previous number «СИ.045» in its own column and «ранее СИ.045» in the card, and finds the row by the old number", async () => {
   setup({ instruments: [renumbered, other], count: 2, quantity: 2 });
   const row = (await screen.findByText("ВО.012")).closest("tr")!;
-  expect(within(row).getByText("ранее СИ.045")).toBeInTheDocument();
-  // Без прежних номеров (или без поля до бэкенда) — ничего лишнего.
-  expect(within(screen.getByText("СИ.002").closest("tr")!).queryByText(/ранее/)).not.toBeInTheDocument();
+  expect(within(row).getByText("СИ.045")).toBeInTheDocument();
+  expect(within(row).queryByText(/ранее/)).not.toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /Прежний номер/ })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Найти средство измерений"), { target: { value: "СИ.045" } });
   await waitFor(() => expect(screen.queryByText("ВАЦ Planar")).not.toBeInTheDocument());
   expect(screen.getByText("ВО.012")).toBeInTheDocument();

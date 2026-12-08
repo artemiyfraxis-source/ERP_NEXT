@@ -30,7 +30,9 @@ const HEADERS: Record<string, string> = {
   "series": "Серия",
   "наменование": "Наименование",
   "cрок окупаемости, мес.": "Срок окупаемости, мес.",
-  "максисмальная сила тока, а": "Максимальная сила тока, А",
+  "максисмальная сила тока, а": "Макс. ток, А",
+  "шаг разьема": "Шаг разъёма, мм",
+  "шаг разъема": "Шаг разъёма, мм",
   "ссылка на datasheet на сайте производителя": "Даташит на сайте производителя",
   "ссылка на datasheet": "Ссылка на даташит",
 };
@@ -59,6 +61,7 @@ export function headerLabel(header: string): string {
 
 // Значения «Тип контакта» на листе БД.ТЕР — по-английски; на экране — как говорит цех.
 const CONTACT_SEX: Array<[RegExp, string]> = [
+  [/^male\s*\(tab\)$/i, "штырь (плоский)"],
   [/^female(\s*\(socket\))?$/i, "гнездо"],
   [/^male(\s*\(pin\))?$/i, "штырь"],
 ];
@@ -70,6 +73,8 @@ const SITES: Record<string, string> = { "цар": "ЦАР", "жук": "ЖУК" }
 export function valueLabel(header: string, value: string): string {
   const text = String(value ?? "");
   const key = headerKey(header);
+  // Да/нет листа («С зачисткой», «ОТР», «Пневма Автомат») — словами, не TRUE/FALSE.
+  if (/^(true|false)$/i.test(text.trim())) return text.trim().toLowerCase() === "true" ? "да" : "нет";
   if (key === "тип контакта") {
     for (const [pattern, to] of CONTACT_SEX) if (pattern.test(text.trim())) return to;
   }
