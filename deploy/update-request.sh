@@ -28,8 +28,10 @@ echo "запрос обновления $req"
 # update-request branch commit itself; a request without it clears any earlier approval.
 approved=""
 tmp=$(mktemp -d)
-if git init -q --bare "$tmp" 2>/dev/null; then
-  timeout -k 10 120 git -C "$tmp" fetch -q --depth=1 "$REPO" refs/heads/update-request 2>/dev/null; rc=$?
+# Only the commit object is needed: a partial fetch without trees (08.12.2026: at ~20-50 KB/s the full depth-1 tree,
+# ~8 MB, never fit in 120 s and the button hung 45 min; the commit alone is ~70 KB).
+if git init -q --bare "$tmp" 2>/dev/null && git -C "$tmp" remote add origin "$REPO"   && git -C "$tmp" config remote.origin.promisor true && git -C "$tmp" config extensions.partialClone origin; then
+  timeout -k 10 120 git -C "$tmp" fetch -q --depth=1 --filter=tree:0 --no-tags origin refs/heads/update-request 2>/dev/null; rc=$?
   if [ "$rc" -ne 0 ]; then
     rm -rf "$tmp"
     if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then echo "загрузка запроса с GitHub не уложилась в 120 с, повтор через 2 минуты"
