@@ -110,6 +110,14 @@ export interface TransferChoice {
   wire: string;
   length_mm: string;
   quantity: string;
+  /** Сколько штук этой группы и длины уже отрезано на этом станке (прогоны, считая открытый); null — неизвестно. */
+  done?: number | null;
+  /** Маркировка из ЭТК: режим и текст (null — неизвестно). */
+  marking_mode?: "none" | "edges" | "full" | null;
+  marking_text?: string | null;
+  /** Зачистка начала и конца по ЭТК, мм (null — не задана). */
+  strip_front_mm?: number | null;
+  strip_back_mm?: number | null;
 }
 
 /** Монтажный провод для «Провод вручную»: Ø жилы из базы проводов, есть ли записанная настройка на этом станке. */
@@ -312,6 +320,9 @@ export const machineControlApi = {
   cuttingRuns: (groupId: string, signal?: AbortSignal) =>
     api<{ runs: CuttingMachineRun[] }>(`/api/production/machines/runs/cutting/${encodeURIComponent(groupId)}`, { signal }),
   correct: (inventory: string, body: CorrectionBody) => api<CorrectionResult>(`${card(inventory)}/correction`, post(body)),
+  /** Пачка поправок одним запросом: всё или ничего; строки зачистки первыми, длина (импульс ПЛК) последней. */
+  correctBatch: (inventory: string, items: CorrectionBody[]) =>
+    api<{ items: CorrectionResult[] }>(`${card(inventory)}/corrections`, post({ items })),
 };
 
 /** Состояния, в которых служба станка пишет настройки и ролики (сервер: machine_writes.IDLE_STATES). */

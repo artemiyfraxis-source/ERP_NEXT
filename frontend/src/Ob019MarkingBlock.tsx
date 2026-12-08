@@ -97,21 +97,20 @@ export function etkText(plan: MarkingPlan): string {
 
 type Note = { tone: string; text: string } | null;
 
-/** Блок «Маркировка»: переключатель режима (с регистров станка) и маркировка задания из ЭТК. */
+/** Лазерная маркировка в середине чертежа (макет владельца 08.12.2026): переключатель режима с регистров станка («Без /
+ *  По краям / По всей длине»), метка «из ЭТК», когда её задаёт задание, и слова ЭТК, если они есть. */
 export function Ob019MarkingBlock({ mode, disabled, old, note, plan, onPick }: {
   mode: MarkMode | null; disabled: boolean; old: boolean; note: Note; plan: MarkingPlan | null; onPick: (mode: MarkMode) => void;
 }) {
-  return <section className={`machine-block machine-marking${old ? " is-old" : ""}`} aria-label="Маркировка">
-    <div className="machine-marking-head">
-      <h3>Маркировка</h3>
-      <span className="machine-pull-modes machine-mark-modes" role="radiogroup" aria-label="Режим маркировки">
-        {MARK_MODES.map(([code, text]) => <button key={code} type="button" role="radio" aria-checked={mode === code}
-          className={mode === code ? "on" : undefined} disabled={disabled}
-          onClick={() => { if (mode !== code) onPick(code); }}>{text}</button>)}
-      </span>
-      {note ? <span className={`tone-${note.tone}`} role="status">{note.text}</span>
-        : mode === null ? <span className="machine-muted">станок не прислал режим маркировки</span> : null}
-    </div>
+  return <section className={`machine-marking${old ? " is-old" : ""}`} aria-label="Маркировка">
+    <span className="fl">Лазерная маркировка{plan && <> <span className="chip">из ЭТК</span></>}</span>
+    <span className="machine-pull-modes machine-mark-modes" role="radiogroup" aria-label="Режим маркировки">
+      {MARK_MODES.map(([code, text]) => <button key={code} type="button" role="radio" aria-checked={mode === code}
+        className={mode === code ? "on" : undefined} disabled={disabled}
+        onClick={() => { if (mode !== code) onPick(code); }}>{text}</button>)}
+    </span>
+    {note ? <span className={`tone-${note.tone}`} role="status">{note.text}</span>
+      : mode === null ? <span className="machine-muted">станок не прислал режим маркировки</span> : null}
     {plan && <p className="machine-marking-etk">{etkText(plan)}</p>}
     {plan && plan.warnings.length > 0 && <ul className="machine-marking-warnings">
       {plan.warnings.map((text) => <li key={text} className="tone-warn">{text}</li>)}
@@ -153,16 +152,21 @@ export function MarkText({ id, label, name, value, dirty, disabled, old, note, o
   </div>;
 }
 
-/** Поля маркировки под проводом: «По краям» — текст и отступ у каждого торца, «По всей длине» — текст и шаг. */
-export function Ob019MarkingRow({ mode, text, number }: {
+/** Поля маркировки под проводом, три колонки как у чертежа: слева метка у начала, посередине режим (`segment`), справа
+ *  метка у конца; «По всей длине» — текст слева, шаг справа. */
+export function Ob019MarkingRow({ mode, text, number, segment }: {
   mode: MarkMode | null; text: (key: string, label: string) => ReactNode; number: (key: string, label: string) => ReactNode;
+  segment: ReactNode;
 }) {
-  if (mode === "ends") return <div className="wire-cell wire-mark-row is-ends" role="group" aria-label="Метки по краям">
-    <div className="wire-mark-group">{text("mark_front", "Текст у начала")}{number("mark_pos_front_mm", "от торца")}</div>
-    <div className="wire-mark-group">{text("mark_back", "Текст у конца")}{number("mark_pos_back_mm", "от торца")}</div>
+  return <div className="wire-cell wire-mark-row" role="group" aria-label={mode === "full" ? "Метки по всей длине" : "Метки по краям"}>
+    <div className="wire-mark-group">
+      {mode === "ends" && <>{text("mark_front", "Метка у начала")}{number("mark_pos_front_mm", "от торца")}</>}
+      {mode === "full" && text("mark_middle", "Текст по длине")}
+    </div>
+    <div className="wire-mark-mid">{segment}</div>
+    <div className="wire-mark-group is-end">
+      {mode === "ends" && <>{text("mark_back", "Метка у конца")}{number("mark_pos_back_mm", "от торца")}</>}
+      {mode === "full" && number("mark_step_mm", "Шаг меток")}
+    </div>
   </div>;
-  if (mode === "full") return <div className="wire-cell wire-mark-row is-full" role="group" aria-label="Метки по всей длине">
-    <div className="wire-mark-group">{text("mark_middle", "Текст по длине")}{number("mark_step_mm", "Шаг меток")}</div>
-  </div>;
-  return null;
 }
