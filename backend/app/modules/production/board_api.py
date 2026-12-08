@@ -40,7 +40,7 @@ from .board import (
     unassign_board,
     unlaunched_cards,
 )
-from .domain import ProductionStatus, ProductionTask
+from .domain import ProductionStatus, ProductionTask, delivered_total
 from .equipment_catalog import EquipmentCatalog, load_catalog
 from .machine_load import conflict_text, conflicts, operation_occupancies
 from .machine_load_api import _snapshot
@@ -169,9 +169,11 @@ def board(
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
     project: Annotated[str, Query(max_length=200)] = "",
 ) -> dict:
-    """Запущенные задания (не отданные площадке) и будущие задания КБ с выданной техкартой на остаток тиража (quantity;
+    """Запущенные задания и будущие задания КБ с выданной техкартой на остаток тиража (quantity;
     launched — уже запущено по КБ) — из выданной сейчас ревизии; у каждой операции группа оборудования. КБ без тиража или с маршрутом, который не собрался, —
-    в skipped с причиной. project — номер проекта; пусто — все."""
+    в skipped с причиной. project — номер проекта; пусто — все.
+    Отданное площадке целиком (handed_to, «Отдать в ЖУК») остаётся в tasks — проект показывает его с отметкой и
+    «Вернуть на распределение» (walk 08.12); delivered — сданное площадкой (с ним вернуть нельзя), у остальных null."""
     cards, ready = _techcards(techcards_factory, closed)
     wanted = normalize_project_number(project) if project.strip() else ""
 
@@ -181,10 +183,15 @@ def board(
     with uow_factory() as uow:
         stored = tuple(uow.production.with_status(ProductionStatus.RUNNING))
         open_cards = [card for card in unlaunched_cards(uow, stored, ready, cards) if mine(card.project)]
+        deliveries = getattr(uow, "deliveries", None)
+        delivered = {
+            task.id: delivered_total(deliveries.for_task(task.id)) if deliveries is not None else 0
+            for task in stored if task.handed_to and mine(task.project)
+        }
     # Будущее задание строит тот же запуск, что и первое назначение; кто запустит — не важно для показа.
     news, skipped = future_tasks(open_cards, principal.actor, now)
     tasks = sorted(
-        (task for task in stored if not task.handed_to and mine(task.project)),
+        (task for task in stored if mine(task.project)),
         key=lambda task: (task.deadline is None, task.deadline, task.number),
     )
     machines = _references(references_factory)
@@ -208,7 +215,8 @@ def board(
     return {
         "project": project.strip(),
         "tasks": [
-            _with_equipment({**_result(task), "pending": False}, task, equipment_of(task, document(task), machines, categories))
+            _with_equipment({**_result(task, delivered=delivered.get(task.id)), "pending": False}, task,
+                            equipment_of(task, document(task), machines, categories))
             for task in tasks
         ],
         "future": future,

@@ -4,6 +4,7 @@ import type {
 import { formatDayMonth } from "./format";
 import { operationName } from "./PfTaskBlocks";
 import { taskItemLabel, upstreamIds, windowText } from "./productionGraph";
+import { parseServerTime } from "./serverTime";
 
 // Чистая модель доски «Ресурсное планирование»: окна долей, свободное время людей, правила назначения и снятия.
 // Раньше жила в MasterBoard.tsx; считает ровно то же, что сервер (dispatch.place / overrun_window).
@@ -31,6 +32,66 @@ export function isoDay(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+// ── Часы цеха (walk 08.12, PB-A). Смена, дни Ганта и наивные времена плана с сервера — московские (+03:00, без перехода
+// на летнее). Модель считает в настоящих моментах: окно плана — момент из parseServerTime, день и смена — моменты цеха,
+// «сейчас» — Date.now(). Показ — по часам смотрящего (Берлин видит свои 07:00–15:30 той же смены 09:00–17:30 МСК).
+const SHOP_OFFSET_MS = 3 * 3_600_000;
+const SHOP_ZONE = "+03:00";
+
+/** Момент из времени сервера (наивное — время цеха); пусто или не разобралось — null. */
+export function serverMoment(value: string | null | undefined): number | null {
+  const date = parseServerTime(value);
+  return date ? date.getTime() : null;
+}
+
+/** Календарный день цеха, в который попадает момент. */
+export function shopDay(moment: number) {
+  return new Date(moment + SHOP_OFFSET_MS).toISOString().slice(0, 10);
+}
+
+/** Минуты от полуночи цеха для момента. */
+export function shopMinutes(moment: number) {
+  const date = new Date(moment + SHOP_OFFSET_MS);
+  return date.getUTCHours() * 60 + date.getUTCMinutes();
+}
+
+// Подписи — по часам смотрящего (timeZone не задан — пояс браузера; задан — для проверки другого пояса).
+const viewerFormats = new Map<string, Intl.DateTimeFormat>();
+function viewerParts(moment: number, timeZone?: string) {
+  let format = viewerFormats.get(timeZone ?? "");
+  if (!format) {
+    format = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone });
+    viewerFormats.set(timeZone ?? "", format);
+  }
+  return Object.fromEntries(format.formatToParts(moment).map((part) => [part.type, part.value])) as Record<string, string>;
+}
+
+/** Время момента по часам смотрящего: «14:30». */
+export function localClock(moment: number, timeZone?: string) {
+  const parts = viewerParts(moment, timeZone);
+  return `${parts.hour}:${parts.minute}`;
+}
+
+/** Момент по часам смотрящего: «08.12 14:30». */
+export function localMoment(moment: number, timeZone?: string) {
+  const parts = viewerParts(moment, timeZone);
+  return `${parts.day}.${parts.month} ${parts.hour}:${parts.minute}`;
+}
+
+/** Окно плана с сервера по часам смотрящего: «08.12 09:00–12:00», «08.12 15:00 – 09.12 11:00». */
+export function planWindowText(from: string | null | undefined, to: string | null | undefined, timeZone?: string) {
+  return momentsText(serverMoment(from), serverMoment(to), timeZone);
+}
+
+/** То же для моментов. */
+export function momentsText(start: number | null, finish: number | null, timeZone?: string) {
+  const a = start == null ? "" : localMoment(start, timeZone);
+  const b = finish == null ? "" : localMoment(finish, timeZone);
+  if (!a || !b) return a || b;
+  if (a === b) return a;
+  return a.slice(0, 5) === b.slice(0, 5) ? `${a}–${b.slice(6)}` : `${a} – ${b}`;
+}
+
 export const done = (operation: ProductionOperation) => operation.state === "выполнена";
 
 // Прогресс операции для мастера (владелец, 05.10: «мастер видит, что сдано и что просрочено»). Всё считается из полей,
@@ -47,7 +108,7 @@ export function opProgress(task: ProductionTask, operation: ProductionOperation,
   const flags: OpFlag[] = [];
   if (!done(operation)) {
     const started = Number(operation.fact?.processed ?? 0) > 0 || (operation.shares ?? []).some((share) => share.started_at);
-    if (!started && operation.planned_start && new Date(operation.planned_start).getTime() < now) flags.push("late");
+    if (!started && (serverMoment(operation.planned_start) ?? Infinity) < now) flags.push("late");
     if (waiting > 0) flags.push("wait");
     if (task.deadline && operation.planned_finish && operation.planned_finish.slice(0, 10) > task.deadline.slice(0, 10)) flags.push("over");
   }
@@ -184,13 +245,16 @@ export type LoadWindow = { start: number; finish: number; overrun: boolean };
 export function loadWindow(task: ProductionTask, operation: ProductionOperation, share: ProductionShare,
   shift: ProductionShift, load?: LoadClock): LoadWindow | null {
   if (!share.planned_start || !share.planned_finish) return null;
-  const planned = { start: new Date(share.planned_start).getTime(), finish: new Date(share.planned_finish).getTime(), overrun: false };
+  const plannedStart = serverMoment(share.planned_start);
+  const plannedFinish = serverMoment(share.planned_finish);
+  if (plannedStart == null || plannedFinish == null) return null;
+  const planned = { start: plannedStart, finish: plannedFinish, overrun: false };
   if (!load || task.status === "Отменено" || task.handed_to || done(operation)) return planned;
   const group = share.quantity == null
     ? (operation.shares ?? [share]).filter((item) => item.quantity == null && item.planned_start && item.planned_finish)
     : [share];
   if (!group.some((item) => item.started_at && !item.finished_at)) return planned;
-  if (Math.max(...group.map((item) => new Date(item.planned_finish!).getTime())) >= load.now) return planned;
+  if (Math.max(...group.map((item) => serverMoment(item.planned_finish) ?? 0)) >= load.now) return planned;
   const required = Number(operation.required_quantity ?? task.quantity) || 0;
   const processed = Number(operation.fact?.processed ?? 0) || 0;
   if (processed >= required) return planned;
@@ -201,12 +265,12 @@ export function loadWindow(task: ProductionTask, operation: ProductionOperation,
   const rate = group.reduce((sum, item) => sum + rateOf(load.skills ?? [], operation.code, item.operator_id), 0) || 1;
   const seconds = Math.max(OVERRUN_FLOOR_SECONDS, Math.ceil((Number(operation.seconds_per_unit) || 0) * pieces / rate));
   const people = new Set(group.map((item) => item.operator_id));
-  const dayAfter = (day: string) => new Date(`${addDays(day, 1)}T00:00:00`).getTime();
+  const dayAfter = (day: string) => dayMoment(addDays(day, 1), 0);
   let start = workFinish(load.now, 0, shift, load.holidays);
   for (let guard = 0; guard < 200; guard += 1) {
     const finish = workFinish(start, seconds, shift, load.holidays);
     const away = load.absences.filter((item) => people.has(item.operator_id)
-      && new Date(`${item.from_date}T00:00:00`).getTime() < finish && start < dayAfter(item.to_date));
+      && dayMoment(item.from_date, 0) < finish && start < dayAfter(item.to_date));
     if (!away.length) return { start, finish, overrun: true };
     start = workFinish(Math.max(...away.map((item) => dayAfter(item.to_date))), 0, shift, load.holidays);
   }
@@ -265,14 +329,15 @@ export function earliestStart(operatorId: string, task: ProductionTask, operatio
   for (const item of task.operations) {
     if (upstream ? !upstream.has(item.id) : item.position >= operation.position) continue;
     for (const share of sharesOf(item, operatorId)) {
-      if (!shareDone(item, share) && share.planned_finish) result = Math.max(result, new Date(share.planned_finish).getTime());
+      if (!shareDone(item, share) && share.planned_finish) result = Math.max(result, serverMoment(share.planned_finish) ?? result);
     }
   }
   return result;
 }
 
+/** Момент цеха: день и минуты от полуночи по часам цеха. */
 export function dayMoment(day: string, value: number) {
-  return new Date(`${day}T${clock(value)}:00`).getTime();
+  return Date.parse(`${day}T${clock(value)}:00${SHOP_ZONE}`);
 }
 
 // Рабочий момент не раньше time в этот день: из перерыва — на его конец; после смены — null.
@@ -302,7 +367,7 @@ export function appendStart(operatorId: string, day: string, tasks: ProductionTa
 export function workFinish(start: number, seconds: number, shift: ProductionShift, holidays: string[]) {
   const rate = workRate(shift);
   let rest = rate < 1 ? Math.ceil(seconds / rate / 60) * 60_000 : seconds * 1000;
-  let day = isoDay(new Date(start));
+  let day = shopDay(start);
   let time = start;
   for (let guard = 0; guard < 400; guard += 1) {
     if (workingDay(day, shift, holidays)) {
@@ -392,8 +457,8 @@ export function daySlots(operatorId: string, day: string, tasks: ProductionTask[
   const mine = skip ? windowsOf(operatorId, tasks, shift, "", load).filter((window) => window.operation.id === skip) : [];
   for (let from = minutes(shift.start); from < end; from += 60) {
     const to = Math.min(end, from + 60);
-    const a = new Date(`${day}T${clock(from)}:00`).getTime();
-    const b = new Date(`${day}T${clock(to)}:00`).getTime();
+    const a = dayMoment(day, from);
+    const b = dayMoment(day, to);
     const busy = windows.filter((window) => window.start < b && a < window.finish)
       .map((window) => `${window.overrun ? "затянулось: " : ""}${operationName(window.operation)} · ${taskItemLabel(window.task)}${pieceLabel(window.task, window.operation, window.share)}`);
     const rest = (shift.breaks ?? []).some(([x, y]) => minutes(x) <= from && to <= minutes(y));
@@ -461,9 +526,9 @@ function dayBounds(day: string, shift: ProductionShift) {
 /** Доля ширины Ганта (0..1) для момента: внутри дня — по часам смены, до окна — 0, после — 1. */
 export function timeToFraction(moment: number, days: string[], shift: ProductionShift): number {
   if (!days.length) return 0;
-  const day = isoDay(new Date(moment));
+  const day = shopDay(moment);
   const index = days.indexOf(day);
-  if (index < 0) return moment < new Date(`${days[0]}T00:00:00`).getTime() ? 0 : 1;
+  if (index < 0) return moment < dayMoment(days[0], 0) ? 0 : 1;
   const { from, to } = dayBounds(day, shift);
   const inside = to > from ? Math.min(1, Math.max(0, (moment - from) / (to - from))) : 0;
   return (index + inside) / days.length;
@@ -472,7 +537,7 @@ export function timeToFraction(moment: number, days: string[], shift: Production
 /** Пересекает ли отрезок окно Ганта. */
 export function inRange(start: number, finish: number, days: string[]) {
   if (!days.length) return false;
-  return finish > new Date(`${days[0]}T00:00:00`).getTime() && start < new Date(`${addDays(days[days.length - 1], 1)}T00:00:00`).getTime();
+  return finish > dayMoment(days[0], 0) && start < dayMoment(addDays(days[days.length - 1], 1), 0);
 }
 
 /** Момент для доли ширины (клик или бросок на строку человека): рабочий момент смены, округлённый до 15 минут. */
@@ -485,10 +550,9 @@ export function fractionToMoment(fraction: number, days: string[], shift: Produc
   return Math.round(raw / quarter) * quarter;
 }
 
-/** «Сейчас» как время для строки запроса сервера: 2026-12-07T14:30. */
+/** Момент как время для строки запроса сервера — по часам цеха, без пояса (так сервер читает наивное): 2026-12-07T14:30. */
 export function requestedAt(moment: number) {
-  const date = new Date(moment);
-  return `${isoDay(date)}T${clock(date.getHours() * 60 + date.getMinutes())}`;
+  return `${shopDay(moment)}T${clock(shopMinutes(moment))}`;
 }
 
 /** Период словами: «Неделя 07.12–13.12», «День 07.12 пн». */
@@ -526,4 +590,78 @@ export function typedRun(full: number, text: string | undefined) {
 export function freeOperations(task: ProductionTask) {
   if (task.handed_to || task.status === "Отменено" || task.status === "Выполнено") return [];
   return task.operations.filter((op) => !done(op) && !op.operator_ids.length);
+}
+
+// ── Гант по людям (walk 08.12, PB-A): подстроки для пересекающихся полос, отсутствие под работой, часы смены, «Отдать в ЖУК».
+
+/** Пересекающиеся по времени полосы одного человека — по подстрокам (жадно, по началу): каждая видна и нажимается.
+ *  items — отрезки в долях ширины, уже с минимальной шириной полосы. */
+export function subLanes(items: Array<{ start: number; finish: number }>): { lane: number[]; count: number } {
+  const order = items.map((_, index) => index).sort((a, b) => items[a].start - items[b].start || items[a].finish - items[b].finish);
+  const ends: number[] = [];
+  const lane = items.map(() => 0);
+  for (const index of order) {
+    let free = ends.findIndex((end) => end <= items[index].start + 1e-9);
+    if (free < 0) { free = ends.length; ends.push(0); }
+    ends[free] = items[index].finish;
+    lane[index] = free;
+  }
+  return { lane, count: Math.max(1, ends.length) };
+}
+
+/** Отсутствие человека, на дни которого попадает окно работы (нулевое окно — его момент). */
+export function absenceOver(personId: string, start: number, finish: number, absences: ProductionAbsence[]): ProductionAbsence | undefined {
+  return absences.find((item) => item.operator_id === personId
+    && dayMoment(item.from_date, 0) < Math.max(finish, start + 1) && start < dayMoment(addDays(item.to_date, 1), 0));
+}
+
+/** Целые часы смены цеха в день — отметки шкалы «День», подписанные по часам смотрящего. */
+export function shiftHours(day: string, shift: ProductionShift, timeZone?: string): Array<{ moment: number; label: string }> {
+  const from = Math.ceil(minutes(shift.start) / 60);
+  const to = Math.floor(minutes(shift.finish) / 60);
+  const result: Array<{ moment: number; label: string }> = [];
+  for (let hour = from; hour <= to; hour += 1) {
+    const moment = dayMoment(day, hour * 60);
+    result.push({ moment, label: localClock(moment, timeZone) });
+  }
+  return result;
+}
+
+export type HandOverLoss = {
+  /** Назначений (долей) снимется и у кого. */
+  shares: number;
+  people: string[];
+  /** Период плана по часам, который сотрётся. */
+  from: number | null;
+  to: number | null;
+  /** Взято в работу и не сдано: «Волков — этап 3 «Опрессовка»». */
+  taken: string[];
+  /** Сданное по этапам остаётся в задании: «этап 1 — 100 из 100». */
+  made: string[];
+};
+
+/** Что снимет «Отдать в ЖУК» (сервер: ProductionTask.hand_over — доли и план по часам всех этапов; сданное остаётся). */
+export function handOverLoss(task: ProductionTask, operators: ProductionOperator[]): HandOverLoss {
+  const nameOf = (id: string) => operators.find((item) => item.id === id)?.name ?? "Монтажник";
+  const people = new Set<string>();
+  const taken: string[] = [];
+  const made: string[] = [];
+  let shares = 0;
+  let from: number | null = null;
+  let to: number | null = null;
+  for (const operation of task.operations) {
+    const list = operation.shares ?? operation.operator_ids.flatMap((id) => sharesOf(operation, id));
+    for (const share of list) {
+      shares += 1;
+      people.add(nameOf(share.operator_id));
+      const start = serverMoment(share.planned_start);
+      const finish = serverMoment(share.planned_finish);
+      if (start != null) from = from == null ? start : Math.min(from, start);
+      if (finish != null) to = to == null ? finish : Math.max(to, finish);
+      if (share.started_at && !share.finished_at && !done(operation)) taken.push(`${nameOf(share.operator_id)} — этап ${operation.position} «${operationName(operation)}»`);
+    }
+    const good = Number(operation.fact?.good ?? 0) || 0;
+    if (good > 0) made.push(`этап ${operation.position} — ${good} из ${Number(operation.required_quantity ?? task.quantity) || task.quantity}`);
+  }
+  return { shares, people: Array.from(people), from, to, taken, made };
 }

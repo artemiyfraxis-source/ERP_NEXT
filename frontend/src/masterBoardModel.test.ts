@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ProductionOperation, ProductionShift, ProductionTask } from "./api";
 import {
-  appendStart, dayHours, opProgress, daySlots, defaultPieces, earliestStart, overrunsOn, remainderOf, workFinish, type LoadClock,
+  absenceOver, appendStart, dayHours, opProgress, daySlots, defaultPieces, earliestStart, handOverLoss, loadWindow, localClock, overrunsOn, planWindowText,
+  remainderOf, requestedAt, shiftHours, shopDay, subLanes, timeToFraction, workFinish, type LoadClock,
 } from "./masterBoardModel";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30", breaks: [["13:00", "13:30"]], effective_hours: "7" };
@@ -204,3 +205,80 @@ describe("opProgress", () => {
   });
 });
 
+
+describe("часы цеха на Ганте (walk 08.12: Берлин видел «сейчас» левее сделанной работы)", () => {
+  const days = ["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13"];
+  const finishedOp = { ...operation, id: "op-9", state: "выполнена", planned_start: "2026-12-08T17:19:00", planned_finish: "2026-12-08T17:19:00",
+    shares: [{ ...operation.shares[0], planned_start: "2026-12-08T17:19:00", planned_finish: "2026-12-08T17:19:00", finished_at: "2026-12-08T17:19:00" }] };
+  const doneTask = { ...task, operations: [finishedOp] } as unknown as ProductionTask;
+  // Цех 18:01 МСК = 16:01 в Берлине.
+  const now = Date.parse("2026-12-08T18:01:00+03:00");
+
+  // Положение на оси не зависит от пояса браузера: план — момент с +03:00, день и смена — моменты цеха (расчёт в UTC).
+  it("сделанное в 17:19 МСК — левее «сейчас» 18:01 МСК; день цеха — по московскому календарю", () => {
+    const window = loadWindow(doneTask, finishedOp as never, finishedOp.shares[0] as never, shift)!;
+    expect(window.start).toBe(Date.parse("2026-12-08T17:19:00+03:00"));
+    expect(timeToFraction(window.start, days, shift)).toBeLessThan(timeToFraction(now, days, shift));
+    expect(timeToFraction(Date.parse("2026-12-08T09:00:00+03:00"), days, shift)).toBeCloseTo(1 / 7);
+    expect(shopDay(now)).toBe("2026-12-08");
+    // 23:30 в Берлине 08.12 — уже 09.12 в цеху.
+    expect(shopDay(Date.parse("2026-12-08T23:30:00+01:00"))).toBe("2026-12-09");
+  });
+
+  it("в Берлине подписи — по часам смотрящего, а запрос серверу — по часам цеха", () => {
+    const berlin = "Europe/Berlin";
+    expect(localClock(now, berlin)).toBe("16:01");
+    expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00", berlin)).toBe("08.12 07:00–10:00");
+    expect(shiftHours("2026-12-08", shift, berlin).map((hour) => hour.label)).toEqual(["07:00", "08:00", "09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00"]);
+    // Бросок на «09:00 смены» — это 09:00 цеха, какой бы ни был пояс браузера.
+    expect(requestedAt(Date.parse("2026-12-08T09:00:00+03:00"))).toBe("2026-12-08T09:00");
+    expect(requestedAt(Date.parse("2026-12-08T23:30:00+01:00"))).toBe("2026-12-09T01:30");
+  });
+
+  it("в Москве всё как было: 09:00–12:00, часы смены 09–17", () => {
+    expect(planWindowText("2026-12-08T09:00:00", "2026-12-08T12:00:00")).toBe("08.12 09:00–12:00");
+    expect(planWindowText("2026-12-08T15:00:00", "2026-12-09T11:00:00")).toBe("08.12 15:00 – 09.12 11:00");
+    expect(shiftHours("2026-12-08", shift)[0].label).toBe("09:00");
+  });
+});
+
+describe("подстроки Ганта и отсутствие под работой", () => {
+  it("пересекающиеся полосы — по разным подстрокам, соседние — в одной", () => {
+    expect(subLanes([{ start: 0.1, finish: 0.2 }, { start: 0.15, finish: 0.3 }, { start: 0.2, finish: 0.25 }, { start: 0.3, finish: 0.4 }]))
+      .toEqual({ lane: [0, 1, 0, 0], count: 2 });
+    // Шесть сделанных в один момент — шесть подстрок, каждая видна.
+    expect(subLanes(Array.from({ length: 6 }, () => ({ start: 0.5, finish: 0.51 }))).count).toBe(6);
+    expect(subLanes([]).count).toBe(1);
+  });
+
+  it("работа в дни отгула находится, соседние дни — нет", () => {
+    const absences = [{ operator_id: installer, from_date: "2026-12-09", to_date: "2026-12-09", kind: "Отгул" }];
+    expect(absenceOver(installer, Date.parse("2026-12-09T09:07:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00"), absences)?.kind).toBe("Отгул");
+    expect(absenceOver(installer, Date.parse("2026-12-08T09:00:00+03:00"), Date.parse("2026-12-08T17:00:00+03:00"), absences)).toBeUndefined();
+    expect(absenceOver(installer, Date.parse("2026-12-10T09:00:00+03:00"), Date.parse("2026-12-10T09:00:00+03:00"), absences)).toBeUndefined();
+    expect(absenceOver("other", Date.parse("2026-12-09T09:07:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00"), absences)).toBeUndefined();
+  });
+});
+
+describe("«Отдать в ЖУК»: что снимется", () => {
+  it("все доли всех этапов, период плана, взятое в работу и сданное", () => {
+    const other = "10000000-0000-0000-0000-000000000003";
+    const handed = {
+      ...task, quantity: 100,
+      operations: [
+        { ...operation, required_quantity: "100", fact: { good: "100", defect: "0", processed: "100" }, state: "выполнена",
+          shares: [{ ...operation.shares[0], planned_start: "2026-12-08T09:00:00", planned_finish: "2026-12-08T11:00:00", finished_at: "2026-12-08T11:00:00" }] },
+        { ...operation, id: "op-2", position: 2, stage: "Опрессовка терминалов (В)", required_quantity: "100", fact: { good: "60", defect: "0", processed: "60" },
+          operator_ids: [installer, other], shares: [
+            { operator_id: installer, quantity: 60, planned_start: "2026-12-08T11:00:00", planned_finish: "2026-12-09T10:00:00", started_at: "2026-12-08T11:05:00", finished_at: null },
+            { operator_id: other, quantity: 40, planned_start: "2026-12-09T09:07:00", planned_finish: "2026-12-09T10:03:00", started_at: null, finished_at: null },
+          ] },
+      ],
+    } as unknown as ProductionTask;
+    const loss = handOverLoss(handed, [{ id: installer, name: "Волков", site: "ЦАР" }, { id: other, name: "Смирнова", site: "ЦАР" }]);
+    expect(loss).toMatchObject({ shares: 3, people: ["Волков", "Смирнова"], taken: ["Волков — этап 2 «Опрессовка терминалов (В)»"],
+      made: ["этап 1 — 100 из 100", "этап 2 — 60 из 100"] });
+    expect([loss.from, loss.to]).toEqual([Date.parse("2026-12-08T09:00:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00")]);
+    expect(handOverLoss({ ...task, operations: [] } as unknown as ProductionTask, [])).toMatchObject({ shares: 0, from: null, made: [] });
+  });
+});
