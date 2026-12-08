@@ -1,0 +1,23 @@
+/* Сдача работы и исправление коробки монтажником (планшет у рабочего места): лимит виден до «Сдать», отказ — рядом с
+   кнопкой внутри окна, подтверждение отмены начала — в самом окне, а не системным окном браузера. */
+.mo-submit .mw-num { width: 125px; font-variant-numeric: tabular-nums; }
+.mo-submit .defect-text input { width: 100%; }
+.mw-actions .mw-go { min-width: 200px; }
+.box-label-hint b { color: var(--foreground); }
+.mo-submit .mw-limits, .mo-submit .mw-alert, .mo-submit .mw-actions, .mo-submit .mw-confirm { grid-column: 1 / -1; }
+.mw-limits { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.mw-limits b { color: var(--foreground); font-weight: 600; }
+.mw-limits .secondary { padding: 4px 12px; }
+.mw-alert { margin: 0; }
+.mw-alert.error-banner { margin-bottom: 0; }
+.mw-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.mw-actions .danger-link { margin-left: auto; padding: 0; }
+.mw-why { font-size: 12px; color: var(--muted-foreground); }
+.mw-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.mw-confirm > span { flex: 1 1 100%; font-weight: 600; }
+.mw-confirm .danger { color: var(--fg-red-2); }
+/* «Исправить» коробку — то же окно, что «Сдать работу». */
+.mw-correct .mo-submit select { width: 100%; }
+@media (pointer: coarse) {
+  .mw-limits .secondary, .mw-confirm button, .mw-actions .danger-link { min-height: 44px; }
+}

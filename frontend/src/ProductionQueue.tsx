@@ -31,8 +31,10 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], master = false, 
   onSubmitted: (number: string, box?: ProductionBox) => void;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
 }) {
+  // Раскрытая форма старта — карточки и сотрудника, за которого работают; окно «Сдать работу» — только той сессии, где
+  // нажали «Сдать…»: ни то ни другое не открывается само после отмены, сдачи или работы, законченной в другом месте.
   const [starting, setStarting] = useState("");
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState("");
   const [etkOpen, setEtkOpen] = useState("");
   const now = useNow(30_000);
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
@@ -65,6 +67,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], master = false, 
     const done = isDone(task);
     const late = Boolean(finishAt && finishAt < now && !done);
     const key = `${task.id}:${operation.id}`;
+    const startKey = `${onBehalfOf}|${key}`;
     const pf = isPfOperation(operation);
     const stage = operationName(operation);
     const state = cardState(operation, running, done, now);
@@ -91,28 +94,28 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], master = false, 
     const startedNote = etkCardsNote(operation.etk_cards?.started ?? []);
     // Одна главная кнопка по состоянию (Начать → Сдать…) — первой; «Пауза» и «ЭТК/Инструкция» второстепенные.
     const actions = <>
-            {!readOnly && !running && !done && <button className="primary" aria-expanded={starting === key} aria-describedby={blocked && state ? stateId : undefined}
+            {!readOnly && !running && !done && <button className="primary" aria-expanded={starting === startKey} aria-describedby={blocked && state ? stateId : undefined}
               disabled={Boolean(session) || Boolean(busy) || blocked} title={session ? "Сначала сдайте начатую работу" : blocked ? state?.text : undefined}
-              onClick={() => setStarting(starting === key ? "" : key)}>Начать</button>}
+              onClick={() => setStarting(starting === startKey ? "" : startKey)}>Начать</button>}
             {!readOnly && running && (paused
               ? <button className="primary" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") }))}>Продолжить</button>
-              : <button className="primary" aria-haspopup="dialog" onClick={() => setSubmitting(true)}>Сдать…</button>)}
+              : <button className="primary" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>)}
             {!readOnly && running && (paused
-              ? <button className="secondary" aria-haspopup="dialog" onClick={() => setSubmitting(true)}>Сдать…</button>
+              ? <button className="secondary" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>
               : <button className="secondary" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "pause", { ...work, key: stepKey(running, "pause") }))}>Пауза</button>)}
             <button className="secondary" aria-haspopup="dialog" onClick={() => setEtkOpen(key)}>{pf ? "Инструкция" : "ЭТК"}</button>
     </>;
     const details = <>
         {!done && <DowntimeControl taskId={task.id} operationId={operation.id} primary={firstOfTask.has(key)} performerId={onBehalfOf || principal.user.id} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
         {/* «Сдать…» — одно нажатие и окно подтверждения (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-        {!readOnly && running && submitting && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting(false)}>
+        {!readOnly && running && submitting === running.id && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting("")}>
           <div className="panel mo-submit-window">
             <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{task.number} · {pf ? `ПФ-${operation.position}` : `этап ${operation.position}`} · {stage}</small></div></div>
-            <SubmitWorkForm session={running} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting(false)}
-              onSubmitted={(number, box) => { setSubmitting(false); onSubmitted(number, box); }} />
+            <SubmitWorkForm session={running} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")}
+              onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
           </div>
         </PageWindow>}
-        {!readOnly && !running && !done && !session && !blocked && starting === key && <StartWorkForm task={task} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} />}
+        {!readOnly && !running && !done && !session && !blocked && starting === startKey && <StartWorkForm task={task} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onStarted={() => setStarting("")} />}
         {etkOpen === key && <PageWindow label={`${pf ? "Инструкция" : "ЭТК"}: ${stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
           <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={task} operation={operation} title={`${task.number} · ${pf ? `ПФ-${operation.position}` : `этап ${operation.position}`} · ${stage}`} close={() => setEtkOpen("")} />
         </PageWindow>}

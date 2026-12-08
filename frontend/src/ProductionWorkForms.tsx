@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { productionApi, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
+import { ApiError, productionApi, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import type { MarkSerialRange } from "./markSerial";
 import { formatMoment } from "./format";
@@ -8,6 +8,9 @@ import { StatusChip } from "./StatusChip";
 import { BoxLabelPanel, BoxName, boxTitle } from "./BoxLabel";
 import { feedsText, isFirst, previousStage, taskItemLabel } from "./productionGraph";
 import { stepKey } from "./productionShared";
+import { parseDecimal } from "./decimalInput";
+import { PageWindow } from "./PageWindow";
+import "./productionWork.css";
 
 // ЭТК операции для монтажника: выданная карта проекта и изделия, только чтение, открыта на этой операции — в окне поверх
 // списка (владелец 16.10: раскрытая в списке ЭТК сдвигала карточки; правило «правка и карточки — окнами»).
@@ -60,9 +63,71 @@ export function goodPrefill(remaining: string | undefined, inputLimit: string | 
   return limit < left ? String(limit) : remaining;
 }
 
-// Сдача начатой работы: годные (остаток доли, не больше, чем во взятых входных коробках) и брак с характером.
+const pcs = (value: number) => String(value).replace(".", ",");
+
+/** Целые штуки ≥ 0 из поля («12», «1 000»); пусто — `empty`, иначе null, если это не целое неотрицательное число. */
+function wholePieces(text: string, empty: number | null): number | null {
+  if (!text.trim()) return empty;
+  const value = parseDecimal(text);
+  return value !== null && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+/** Проверка сдачи до запроса (сервер проверяет то же сам): `block` — «Сдать» серая с причиной, `warn` — сдать можно.
+ *  `limit` — сколько можно сдать из взятых коробок, `left` — сколько осталось по этапу, `share` — сколько осталось от доли. */
+export function handInCheck(good: string, defect: string, { limit = null, left = null, share = null }: { limit?: number | null; left?: number | null; share?: number | null }): { block: string; warn: string } {
+  if (!good.trim()) return { block: "Введите годные", warn: "" };
+  const goodValue = wholePieces(good, null);
+  if (goodValue === null) return { block: "Годные — целое число штук, 0 или больше", warn: "" };
+  const defectValue = wholePieces(defect, 0);
+  if (defectValue === null) return { block: "Брак — целое число штук, 0 или больше", warn: "" };
+  const sum = goodValue + defectValue;
+  if (sum <= 0) return { block: "Годные и брак вместе должны быть больше 0", warn: "" };
+  if (limit !== null && sum > limit) return { block: `Во взятых коробках ${pcs(limit)} шт, а сдаёте ${pcs(sum)} (годные + брак)`, warn: "" };
+  if (left !== null && sum > left) return { block: `Больше, чем осталось по этапу: ${pcs(left)} шт`, warn: "" };
+  // Своя доля — ориентир, а не запрет (владелец 29.10: пока цех пробует, лишнее предупреждает).
+  if (share !== null && sum > share) return { block: "", warn: `Больше вашей доли: вам осталось ${pcs(share)} шт` };
+  return { block: "", warn: "" };
+}
+
+const finite = (value: string | number | null | undefined): number | null => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+/** Лимиты сдачи из ответа сервера: во взятых коробках, остаток этапа, остаток своей доли. */
+function handInLimits(session: ProductionWorkSession, operation: ProductionOperation | undefined) {
+  const limit = finite(session.input_limit);
+  const required = finite(operation?.required_quantity), processed = finite(operation?.fact?.processed);
+  const hasShare = operation?.my_share?.quantity != null;
+  const remaining = finite(operation?.remaining);
+  const left = required !== null && processed !== null ? Math.max(0, required - processed) : hasShare ? null : remaining;
+  return { limit, left, share: hasShare ? remaining : null };
+}
+
+/** Ошибка действия — в самой форме: окно не закрывается, а баннер страницы за затемнением оператор не видит. 409
+ *  (сессию закончили в другом месте) уходит и на страницу — она перечитается, и окно сдачи этой сессии закроется. */
+function useFormError(mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>) {
+  const [error, setError] = useState("");
+  const run = (key: string, operation: () => Promise<unknown>) => mutate(key, async () => {
+    setError("");
+    try {
+      return await operation();
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) throw reason;
+      setError(reason instanceof Error ? reason.message : "Не сохранилось — попробуйте ещё раз");
+      return undefined;
+    }
+  });
+  return { error, setError, run };
+}
+
+// Сдача начатой работы: годные и брак — целые штуки; сколько можно сдать, видно до «Сдать» (во взятых коробках, остаток
+// этапа). Поле «Годные» пустое: окно сдачи не должно сдавать работу одним случайным касанием (walk 08.12) — «Вписать N»
+// подставляет известное число отдельным касанием.
 export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = "", onSubmitted, onCancel }: {
   session: ProductionWorkSession;
+  /** Закрыть окно сдачи: «Отмена» и успешное «Отменить начало». */
   onCancel?: () => void;
   operation: ProductionOperation | undefined;
   busy: boolean;
@@ -74,24 +139,60 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const [defect, setDefect] = useState("0");
   const [defectCharacter, setDefectCharacter] = useState("");
   const [defectDescription, setDefectDescription] = useState("");
-  // «Годные» — остаток его доли, но не больше, чем есть во взятых входных коробках: не печатать то, что уже известно.
-  const prefill = goodPrefill(operation?.remaining, session.input_limit);
-  useEffect(() => {
-    if (prefill) setGood((current) => current === "" ? prefill : current);
-  }, [session.id, operation?.id, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const { error, setError, run } = useFormError(mutate);
+  const limits = handInLimits(session, operation);
+  const fill = goodPrefill(operation?.remaining, session.input_limit);
+  const check = handInCheck(good, defect, limits);
+  const withDefect = (wholePieces(defect, 0) ?? 0) > 0;
+  const missingDefect = withDefect && (!defectCharacter.trim() || !defectDescription.trim());
+  const why = check.block || (missingDefect ? "Опишите брак: характер и описание" : "");
+  const edit = (set: (value: string) => void) => (value: string) => { set(value); setError(""); };
   const work = { onBehalfOf };
+  const facts = [
+    limits.limit !== null ? ["во взятых коробках", limits.limit] as const : null,
+    limits.left !== null ? ["осталось по этапу", limits.left] as const : null,
+    limits.share !== null ? ["ваша доля: осталось", limits.share] as const : null,
+  ].filter((fact) => fact !== null);
+  const fillable = wholePieces(fill, null);
+  const submit = () => void run(session.id, async () => {
+    // Брак 0 — поля брака скрыты и не уходят на сервер, даже если в них что-то набрали раньше.
+    const goodValue = String(wholePieces(good, null) ?? good), defectValue = String(wholePieces(defect, 0) ?? defect);
+    const result = await productionApi.submitWork(session.id, goodValue, defectValue,
+      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit` });
+    onSubmitted(result.box.number ?? "", result.box);
+    setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription("");
+    return result;
+  });
+  const cancelStart = () => void run(session.id, async () => {
+    const result = await productionApi.workAction(session.id, "cancel", { ...work, key: `${session.id}:cancel` });
+    setConfirmCancel(false);
+    onCancel?.();
+    return result;
+  });
   return <div className="execution-actions mo-submit">
-    <label>Годные<input aria-label="Годные изделия" type="number" min="0" step="any" value={good} onChange={(event) => setGood(event.target.value)} /></label>
-    <label>Брак<input aria-label="Брак" type="number" min="0" step="any" value={defect} onChange={(event) => setDefect(event.target.value)} /></label>
-    {Number(defect) > 0 && <><label>Характер брака<input aria-label="Характер брака" value={defectCharacter} onChange={(event) => setDefectCharacter(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline value={defectDescription} onChange={setDefectDescription} /></label></>}
-    <button className="primary" disabled={busy || !good || (Number(defect) > 0 && (!defectCharacter.trim() || !defectDescription.trim()))} onClick={() => void mutate(session.id, async () => {
-      const result = await productionApi.submitWork(session.id, good, defect || "0", defectCharacter, defectDescription, { ...work, key: `${session.id}:submit` });
-      onSubmitted(result.box.number ?? "", result.box);
-      setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription("");
-      return result;
-    })}>Сдать</button>
-    {onCancel && <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>}
-    <button className="link-button danger-link" disabled={busy} onClick={() => { if (window.confirm("Отменить начало? Время не запишется.")) void mutate(session.id, () => productionApi.workAction(session.id, "cancel", { ...work, key: `${session.id}:cancel` })); }}>Отменить начало</button>
+    <label>Годные<input className="mw-num" aria-label="Годные изделия" type="text" inputMode="numeric" autoComplete="off" value={good} onChange={(event) => edit(setGood)(event.target.value)} /></label>
+    <label>Брак<input className="mw-num" aria-label="Брак" type="text" inputMode="numeric" autoComplete="off" value={defect} onChange={(event) => edit(setDefect)(event.target.value)} /></label>
+    {(facts.length > 0 || fillable) && <div className="mw-limits">
+      {facts.length > 0 && <span>{facts.map(([text, value], index) => <span key={text}>{index > 0 ? " · " : ""}{text} <b>{pcs(value)} шт</b></span>)}</span>}
+      {fillable ? <button type="button" className="secondary" disabled={busy} onClick={() => edit(setGood)(String(fillable))}>Вписать {pcs(fillable)} шт</button> : null}
+    </div>}
+    {withDefect && <><label className="defect-text">Характер брака<input aria-label="Характер брака" maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} /></label></>}
+    {(error || (check.block && good.trim())) && <div className="error-banner mw-alert" role="alert">{error || check.block}</div>}
+    {!error && check.warn && <div className="warning-inline mw-alert" role="status">{check.warn}</div>}
+    {confirmCancel
+      ? <div className="mw-confirm" role="group" aria-label="Отменить начало" data-esc-layer=""
+          onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setConfirmCancel(false); } }}>
+        <span>Отменить начало? Время не запишется, работа вернётся в очередь.</span>
+        <button type="button" className="secondary danger" disabled={busy} onClick={cancelStart}>Да, отменить начало</button>
+        <button type="button" className="primary" autoFocus disabled={busy} onClick={() => setConfirmCancel(false)}>Нет, вернуться</button>
+      </div>
+      : <div className="mw-actions">
+        <button className="primary mw-go" disabled={busy || Boolean(why)} onClick={submit}>Сдать</button>
+        {onCancel && <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>}
+        {why && !(check.block && good.trim()) && <small className="mw-why">{why}</small>}
+        <button type="button" className="link-button danger-link" disabled={busy} onClick={() => { setError(""); setConfirmCancel(true); }}>Отменить начало</button>
+      </div>}
   </div>;
 }
 
@@ -115,13 +216,14 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
   const operation = task?.operations.find((item) => item.id === session?.operation_id);
   const work = { onBehalfOf };
   const returnedBoxes = execution.boxes.filter((box) => box.status === "Возвращена");
+  const correctingBox = returnedBoxes.find((box) => box.id === correcting);
   return <>
     {session && !session.cutting_group_id && !queued && <div className="panel execution-current">
       <div className="manual-stock-head"><div><h2>Идёт работа{operation?.stage ? `: ${operation.stage}` : ""}</h2><small>{task?.number ?? "Задание"}{operation ? ` · этап ${operation.position}` : ""}{task ? ` · ${taskItemLabel(task)}` : ""} · с {formatMoment(session.started_at)}{session.pause_seconds ? ` · пауз ${Math.round(session.pause_seconds / 60)} мин` : ""}</small></div><StatusChip status={session.status} /></div>
       {!readOnly && <div className="execution-actions">
         {session.status === "В работе" && <button className="secondary" disabled={busy} onClick={() => void mutate(session.id, () => productionApi.workAction(session.id, "pause", { ...work, key: stepKey(session, "pause") }))}>Пауза</button>}
         {session.status === "Пауза" && <button className="secondary" disabled={busy} onClick={() => void mutate(session.id, () => productionApi.workAction(session.id, "resume", { ...work, key: stepKey(session, "resume") }))}>Продолжить</button>}
-        <SubmitWorkForm session={session} operation={operation} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf} onSubmitted={onSubmitted} />
+        <SubmitWorkForm key={session.id} session={session} operation={operation} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf} onSubmitted={onSubmitted} />
       </div>}
     </div>}
     {returnedBoxes.length > 0 && <div className="panel execution-boxes">
@@ -132,10 +234,14 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
         <span>{box.quantity} шт · доступно {box.available}</span>
         <StatusChip status={box.status} />
         {box.return_reason && <small className="danger-text">{box.return_reason}</small>}
-        {!readOnly && box.status === "Возвращена" && <button className="secondary small" disabled={busy} onClick={() => setCorrecting(correcting === box.id ? "" : box.id)}>Исправить</button>}
-        {!readOnly && box.status === "Возвращена" && correcting === box.id && <BoxCorrection box={box} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf} onDone={onCorrected} />}
+        {!readOnly && box.status === "Возвращена" && <button className="secondary small" aria-haspopup="dialog" disabled={busy} onClick={() => setCorrecting(box.id)}>Исправить</button>}
       </div>)}</div>
     </div>}
+    {/* Исправление — окном, как «Сдать работу» (владелец 14.10: формы правки — окнами), с «Отмена» и своим отказом. */}
+    {!readOnly && correctingBox && <PageWindow label="Исправить коробку" width={560} close={() => { if (!busy) setCorrecting(""); }}>
+      <BoxCorrection key={`${correctingBox.id}:${correctingBox.version}`} box={correctingBox} stage={stageOf(tasks, correctingBox)} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf}
+        onCancel={() => setCorrecting("")} onDone={(number, box) => { setCorrecting(""); onCorrected(number, box); }} />
+    </PageWindow>}
   </>;
 }
 
@@ -147,18 +253,28 @@ export function ShownBox({ shown, boxes, tasks, close }: {
   close: () => void;
 }) {
   const box = boxes.find((item) => item.id === shown.box?.id) ?? shown.box;
-  // В «Моих заданиях» одно задание приходит несколькими карточками (по операции на карточку) — ищем по всем.
-  const stage = box ? tasks.flatMap((task) => task.id === box.task_id ? task.operations : []).find((item) => item.id === box.operation_id)?.stage ?? "" : "";
-  return <BoxLabelPanel number={shown.number} box={box} stage={stage} fixed={shown.fixed} close={close} />;
+  const operation = box ? operationOf(tasks, box) : undefined;
+  // Последний этап: коробка идёт в «Очередь ОТК» (кроме КБ, которая уже уехала целиком).
+  const final = operation?.final === true && !box?.kb_shipped;
+  return <BoxLabelPanel number={shown.number} box={box} stage={operation?.stage ?? ""} fixed={shown.fixed} final={final} close={close} />;
 }
 
+// В «Моих заданиях» одно задание приходит несколькими карточками (по операции на карточку) — ищем по всем.
+function operationOf(tasks: ProductionTask[], box: ProductionBox): ProductionOperation | undefined {
+  return tasks.flatMap((task) => task.id === box.task_id ? task.operations : []).find((item) => item.id === box.operation_id);
+}
+
+const stageOf = (tasks: ProductionTask[], box: ProductionBox) => operationOf(tasks, box)?.stage || `этап ${box.operation_position}`;
+
 // Correction replaces one output of a returned box (SUPPLYMAP `prodWorkFix_`); the box goes back to the master.
-function BoxCorrection({ box, busy, mutate, onDone, onBehalfOf = "" }: {
+function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, onBehalfOf = "" }: {
   box: ProductionBox;
+  stage: string;
   busy: boolean;
   onBehalfOf?: string;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
-  onDone?: (number: string, box?: ProductionBox) => void;
+  onDone: (number: string, box?: ProductionBox) => void;
+  onCancel: () => void;
 }) {
   const [outputs, setOutputs] = useState<ProductionOutput[]>([]);
   const [outputId, setOutputId] = useState("");
@@ -166,37 +282,52 @@ function BoxCorrection({ box, busy, mutate, onDone, onBehalfOf = "" }: {
   const [defect, setDefect] = useState("0");
   const [defectCharacter, setDefectCharacter] = useState("");
   const [defectDescription, setDefectDescription] = useState("");
-  const [error, setError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const { error, setError, run } = useFormError(mutate);
+  const shown = (value: string | undefined) => { const number = parseDecimal(value ?? ""); return number === null ? value ?? "" : pcs(number); };
   function pick(output: ProductionOutput | undefined) {
     setOutputId(output?.id ?? "");
-    setGood(output?.good_quantity ?? "");
-    setDefect(output?.defect_quantity ?? "0");
+    setGood(shown(output?.good_quantity));
+    setDefect(shown(output?.defect_quantity ?? "0"));
+    setError("");
   }
   useEffect(() => {
     productionApi.boxOutputs(box.id)
       .then((result) => { setOutputs(result.outputs); pick(result.outputs[0]); })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "Записи коробки не загружены"));
-  }, [box.id]);
+      .catch((reason) => setLoadError(reason instanceof Error ? reason.message : "Записи коробки не загружены"));
+  }, [box.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const selected = outputs.find((output) => output.id === outputId);
-  const newDefect = Boolean(selected) && Number(defect) > 0 && Number(defect) !== Number(selected?.defect_quantity);
-  const invalid = !selected || good === "" || Number(good) + Number(defect || 0) <= 0
-    || (newDefect && (!defectCharacter.trim() || !defectDescription.trim()));
-  return <div className="start-work">
-    {error && <small className="danger-text">{error}</small>}
-    {outputs.length > 1 && <label>Запись выработки<select aria-label="Запись выработки" value={outputId} onChange={(event) => pick(outputs.find((output) => output.id === event.target.value))}>
-      {outputs.map((output) => <option key={output.id} value={output.id}>{new Date(output.finished_at).toLocaleString("ru-RU")} · {output.good_quantity} годных · {output.defect_quantity} брак</option>)}
-    </select></label>}
-    <label>Годные<input aria-label={`Годные в коробке ${box.number}`} type="number" min="0" step="any" value={good} onChange={(event) => setGood(event.target.value)} /></label>
-    <label>Брак<input aria-label={`Брак в коробке ${box.number}`} type="number" min="0" step="any" value={defect} onChange={(event) => setDefect(event.target.value)} /></label>
-    {newDefect && <><label>Характер брака<input aria-label={`Характер брака в коробке ${box.number}`} value={defectCharacter} onChange={(event) => setDefectCharacter(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label={`Описание брака в коробке ${box.number}`} multiline value={defectDescription} onChange={setDefectDescription} /></label></>}
-    <button className="primary small" disabled={busy || invalid} onClick={() => void mutate(box.id, async () => {
-      const result = await productionApi.correctBox(box.id, box.version, {
-        output_id: outputId, good_quantity: good, defect_quantity: defect || "0",
-        defect_character: defectCharacter, defect_description: defectDescription,
-      }, onBehalfOf);
-      onDone?.(result.box.number ?? box.number ?? "", result.box);
-      return result;
-    })}>Записать исправление</button>
+  const check = handInCheck(good, defect, {});
+  const defectValue = wholePieces(defect, 0);
+  // Брак изменился — нужен его характер; брак прежний или 0 — поля скрыты и не уходят на сервер.
+  const newDefect = Boolean(selected) && (defectValue ?? 0) > 0 && defectValue !== parseDecimal(selected?.defect_quantity ?? "0");
+  const why = !selected ? "Нет записи выработки" : check.block || (newDefect && (!defectCharacter.trim() || !defectDescription.trim()) ? "Опишите новый брак: характер и описание" : "");
+  const edit = (set: (value: string) => void) => (value: string) => { set(value); setError(""); };
+  const refused = Boolean(check.block && good.trim());
+  return <div className="panel mo-submit-window mw-correct">
+    <div className="manual-stock-head"><div><h2>Исправить коробку {boxTitle(box)}</h2><small>{box.item} · {stage}{selected ? ` · было: ${shown(selected.good_quantity)} годных, ${shown(selected.defect_quantity)} брак` : ""}</small></div></div>
+    {box.return_reason && <p className="warning-inline mw-alert" role="status">Вернули: {box.return_reason}</p>}
+    <div className="execution-actions mo-submit">
+      {outputs.length > 1 && <label className="defect-text">Запись выработки<select aria-label="Запись выработки" value={outputId} onChange={(event) => pick(outputs.find((output) => output.id === event.target.value))}>
+        {outputs.map((output) => <option key={output.id} value={output.id}>{formatMoment(output.finished_at)} · {shown(output.good_quantity)} годных · {shown(output.defect_quantity)} брак</option>)}
+      </select></label>}
+      <label>Годные<input className="mw-num" aria-label={`Годные в коробке ${box.number}`} type="text" inputMode="numeric" autoComplete="off" value={good} onChange={(event) => edit(setGood)(event.target.value)} /></label>
+      <label>Брак<input className="mw-num" aria-label={`Брак в коробке ${box.number}`} type="text" inputMode="numeric" autoComplete="off" value={defect} onChange={(event) => edit(setDefect)(event.target.value)} /></label>
+      {newDefect && <><label className="defect-text">Характер брака<input aria-label={`Характер брака в коробке ${box.number}`} maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label={`Описание брака в коробке ${box.number}`} multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} /></label></>}
+      {(loadError || error || refused) && <div className="error-banner mw-alert" role="alert">{loadError || error || check.block}</div>}
+      <div className="mw-actions">
+        <button className="primary mw-go" disabled={busy || Boolean(why)} onClick={() => void run(box.id, async () => {
+          const result = await productionApi.correctBox(box.id, box.version, {
+            output_id: outputId, good_quantity: String(wholePieces(good, null) ?? good), defect_quantity: String(defectValue ?? defect),
+            defect_character: newDefect ? defectCharacter.trim() : "", defect_description: newDefect ? defectDescription.trim() : "",
+          }, onBehalfOf);
+          onDone(result.box.number ?? box.number ?? "", result.box);
+          return result;
+        })}>Записать исправление</button>
+        <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>
+        {why && !refused && <small className="mw-why">{why}</small>}
+      </div>
+    </div>
   </div>;
 }
 
@@ -204,11 +335,13 @@ function BoxCorrection({ box, busy, mutate, onDone, onBehalfOf = "" }: {
 // входных коробок с предыдущего этапа — сданных (подтверждения мастером нет с 13.10); штуки из них берутся при сдаче.
 // Владелец 20.10 («как-то сложно»): заголовок говорит, что это шаг перед началом; без «×0,142857» и «сданные» — этап
 // написан на самой коробке; с каждого этапа одна готовая коробка — она отмечена сразу, остаётся «Начать работу».
-export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "" }: {
+export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", onStarted }: {
   task: ProductionTask;
   operation: ProductionOperation;
   busy: boolean;
   onBehalfOf?: string;
+  /** Работа началась: карточка закрывает форму старта, чтобы после сдачи или отмены она не открылась сама. */
+  onStarted?: () => void;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
 }) {
   const [boxes, setBoxes] = useState<ProductionBox[]>([]);
@@ -258,7 +391,11 @@ export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "" }
         ? <button type="button" className="link-button sw-manual-toggle" onClick={() => setManual(true)}>Ввести код вручную</button>
         : <label className="sw-manual">Ввести код вручную<textarea aria-label="Номера коробок" rows={2} placeholder="код с коробки или номер 000001-8; несколько — через запятую" value={numbers} onChange={(event) => setNumbers(event.target.value)} /></label>}
     </>}
-    <button className="primary sw-go" disabled={busy || needBox || wrongMaterial} onClick={() => void mutate(operation.id, () => productionApi.startWork(task.id, operation.id, inputs, materialInputs, { onBehalfOf, key: key.current }))}>Начать работу</button>
+    <button className="primary sw-go" disabled={busy || needBox || wrongMaterial} onClick={() => void mutate(operation.id, async () => {
+      const result = await productionApi.startWork(task.id, operation.id, inputs, materialInputs, { onBehalfOf, key: key.current });
+      onStarted?.();
+      return result;
+    })}>Начать работу</button>
     {why && <small className="sw-why">{why}</small>}
   </div>;
 }

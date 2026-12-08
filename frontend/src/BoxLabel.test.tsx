@@ -63,3 +63,12 @@ it("a box without a code (before 13.10) shows its number", () => {
   render(<BoxLabelPanel number="000001-8" box={{ ...box, code: null, number: "000001-8" }} close={() => undefined} />);
   expect(screen.getByLabelText("Код коробки")).toHaveTextContent("000001-8");
 });
+
+it("after the last stage says the box goes to ОТК; an intermediate one says the next stage takes it", () => {
+  const { unmount } = render(<BoxLabelPanel number="000007-5" box={box} stage="Монтаж" final close={() => undefined} />);
+  expect(screen.getByRole("dialog", { name: "Подпишите коробку" })).toHaveTextContent("Последний этап: отнесите коробку в ОТК.");
+  unmount();
+  render(<BoxLabelPanel number="000007-5" box={box} stage="Опрессовка" close={() => undefined} />);
+  expect(screen.getByRole("dialog", { name: "Подпишите коробку" })).toHaveTextContent("Коробка сдана. Без подписи её не возьмут дальше.");
+  expect(screen.queryByText(/ОТК/)).not.toBeInTheDocument();
+});
