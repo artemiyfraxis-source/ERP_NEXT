@@ -170,3 +170,23 @@ def test_the_source_is_refused_when_unknown_or_not_workable(production_api):
         uow.commit()
     assert _start(client, unit, good).status_code == 200
     assert client.get(JOBS).json()["rows"][0]["source"]["etk_position"] == 4
+
+
+def test_a_crimp_step_row_carries_the_crimp_spec_and_plan_date_and_the_version_follows(production_api):
+    client, _ = production_api
+    ids = seed_units()
+    doc = mixed()
+    doc["operations"][3]["fields"]["crimpEnds"] = [
+        {"ends": ["A"], "art": "T-1", "name": "Контакт", "wire": "НВ4 0,2", "section": "0,2", "applicator": "A-1",
+         "crimpHeight": "0,8", "pullForce": "", "strip": "3"}]
+    batch(client, [issue("708К.", "КБ1", doc)])
+    rows = {row["etk_position"]: row for row in queue(client, ids["ОБ.100.2"])["rows"]}
+    assert rows[4]["crimp"] == [{"terminal": "T-1", "wire": "НВ4 0,2", "section": "0,2", "applicator": "A-1",
+                                 "crimp_height": "0,8", "pull_force": None}]
+    assert rows[4]["planned_start"] is None
+    assert "crimp" not in rows[2] and "planned_start" not in rows[2]
+    from app.modules.production.machine_queue import queue_version
+    plain = {key: value for key, value in rows[4].items() if key not in ("crimp", "planned_start")}
+    assert queue_version([plain]) != queue_version([rows[4]])
+    assert queue_version([rows[4]]) != queue_version([{**rows[4], "planned_start": "2026-12-08T09:00:00"}])
+    assert queue_version([plain]) == queue_version([dict(plain)])
