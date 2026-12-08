@@ -343,6 +343,21 @@ class LanCableRecordRow(_ReferenceRecordRow):
     RECORD_TAB = "cab_lan"
 
 
+# The СПР.КАБ diameter tables (migration 0256): «Диаметры коаксиальных кабелей» (D1–D3 by cable mark, read by the ETK
+# generator) and «AWG» (AWG → Ø жилы / изоляции by mark, the wire-diameter fallback). No card CHECKs of their own.
+# Unrelated to the structured `wire_gauges` (0089).
+class CoaxDiaRecordRow(_ReferenceRecordRow):
+    """«СПР.КАБ · коаксиал» — D1–D3 by cable mark."""
+    __tablename__ = "coax_dia_records"
+    RECORD_TAB = "kab_coax"
+
+
+class AwgDiaRecordRow(_ReferenceRecordRow):
+    """«СПР.КАБ · AWG» — AWG → Ø жилы and Ø изоляции by mark."""
+    __tablename__ = "awg_dia_records"
+    RECORD_TAB = "kab_awg"
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -415,7 +430,8 @@ MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow,
                                                      "coax": CoaxConnectorRecordRow, "prov": WireRecordRow,
                                                      "cab_coax": CoaxCableRecordRow, "cab_multi": MultiCableRecordRow,
-                                                     "cab_lan": LanCableRecordRow}
+                                                     "cab_lan": LanCableRecordRow, "kab_coax": CoaxDiaRecordRow,
+                                                     "kab_awg": AwgDiaRecordRow}
 
 
 def _registry_owner(tab: str) -> type:
