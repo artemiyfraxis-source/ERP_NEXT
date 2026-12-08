@@ -1,0 +1,130 @@
+/* ОБ.099.1: карточка пресса по макету владельца 08.12.2026 (docs/design/machine-cards-2026-12-08/ob099.html).
+   Каркас строки состояния — ob019Shell.css; здесь: шапка, счётчики, «Что обжимаем», таблица наладки, команда, свёрнутые группы. */
+.machine-card:has(.ob099-head-bar) { gap: 0; }
+.ob099-head-bar { padding: 12px 20px; border-bottom: 1px solid var(--border); }
+.ob099-head-bar { flex-wrap: nowrap; }
+.ob099-head-bar h2 { flex: 1 1 auto; font-size: 17px; font-weight: 700; }
+.ob099-head-bar button { flex: none; }
+.ob099-alarms { padding: 8px 20px; border-bottom: 1px solid var(--border); }
+
+/* Счётчики: одна строка под состоянием */
+.ob099-counters { display: flex; flex-wrap: wrap; gap: 6px 28px; align-items: baseline; padding: 9px 20px; border-bottom: 1px solid var(--border);
+  background: var(--panel-soft); font-size: 13.5px; }
+.ob099-counters .c { display: inline-flex; align-items: baseline; gap: 7px; white-space: nowrap; }
+.ob099-counters .c > span:first-child { color: var(--muted-foreground); }
+.ob099-counters .c .c { gap: 5px; }
+.ob099-counters b { font-size: 15px; font-weight: 700; }
+.ob099-counters .mini { display: inline-block; width: 90px; height: 6px; background: var(--seg-bg); border-radius: 3px; overflow: hidden; align-self: center; }
+.ob099-counters .mini i { display: block; height: 100%; background: var(--primary); }
+.ob099-counters.old, .ob099-counters.old b { color: #8a9896; }
+.ob099-counters.old .mini i { background: #b5c0be; }
+.ob099-counters .at { margin-left: auto; color: #8a9896; }
+
+/* Секции карточки */
+.ob099-sec { padding: 16px 20px 0; display: block; }
+.ob099-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0 0 8px; }
+.ob099-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.ob099-head .machine-muted { font-size: 13px; }
+.ob099-sec .warning-inline { margin: 8px 0 0; }
+.ob099-sec .machine-pick { margin-top: 10px; }
+
+/* Что обжимаем */
+.ob099-jobs { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.ob099-job { display: grid; grid-template-columns: 22px minmax(0, 1fr) 200px; gap: 12px; align-items: center; padding: 9px 14px; min-height: 52px;
+  border-bottom: 1px solid var(--sheet-line); cursor: pointer; }
+.ob099-jobs > :last-child { border-bottom: 0; }
+.ob099-job.on { background: var(--sheet-selected); box-shadow: inset 3px 0 0 var(--primary); }
+.ob099-job .qr-radio { appearance: none; width: 18px; min-width: 18px; max-width: 18px; height: 18px; padding: 0; margin: 0; border-radius: 50%;
+  border: 2px solid var(--chip-box); background: var(--card); }
+.ob099-job .qr-radio:checked { border: 5px solid var(--primary); }
+.ob099-job .qr-radio:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ob099-job .qr-radio:disabled { opacity: .55; }
+.ob099-job-text { display: grid; gap: 2px; min-width: 0; }
+.ob099-job .t { font-weight: 700; font-size: 14.5px; }
+.ob099-job.manual .t { font-weight: 600; }
+.ob099-job .plan { margin-left: 8px; font-weight: 400; font-size: 13px; color: var(--muted-foreground); }
+.ob099-job .d { color: var(--muted-foreground); font-size: 13px; }
+.ob099-job .d b { color: var(--foreground); font-weight: 600; }
+.ob099-warn { color: var(--tone-warn); }
+.ob099-job-left { display: flex; flex-direction: column; gap: 4px; text-align: right; font-size: 13.5px; }
+.ob099-job-left b { font-size: 15px; }
+.ob099-job-left .qbar { display: block; height: 6px; background: var(--seg-bg); border-radius: 3px; overflow: hidden; }
+.ob099-job-left .qbar i { display: block; height: 100%; background: var(--primary); }
+.ob099-job-left .plc { font-size: 12px; white-space: nowrap; }
+.ob099-empty { padding: 12px 14px; border-bottom: 1px solid var(--sheet-line); color: var(--muted-foreground); font-size: 13.5px; }
+.ob099-reason { display: flex; padding: 0 14px 12px 48px; background: var(--sheet-selected); border-bottom: 1px solid var(--sheet-line); }
+.ob099-reason label { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; }
+.ob099-reason label > span { font-weight: 600; font-size: 13.5px; color: var(--foreground); }
+.ob099-reason input { flex: 0 1 460px; height: 40px; border-radius: 8px; padding: 0 12px; font-size: 14px; }
+.ob099-reason input.need { border-color: var(--warn-border); box-shadow: 0 0 0 3px rgba(240, 180, 76, .18); }
+
+/* Наладка: Параметр | Требуется | На прессе | Настроено */
+.ob099-params { width: 100%; border-collapse: collapse; border: 1px solid var(--border); table-layout: fixed; font-size: 14px; }
+.ob099-params th, .ob099-params td { text-align: left; vertical-align: middle; border-bottom: 1px solid var(--sheet-line); }
+.ob099-params thead th { background: var(--table-head); font-size: 12.5px; font-weight: 600; color: var(--table-head-fg); padding: 7px 12px; }
+.ob099-params tbody th, .ob099-params td { padding: 6px 12px; height: 50px; }
+.ob099-params tbody th { font-weight: 600; }
+.ob099-params tbody th small { display: block; margin-top: 1px; font-weight: 400; font-size: 12px; color: var(--muted-foreground); }
+.ob099-params tbody tr:last-child > * { border-bottom: 0; }
+.ob099-params tbody tr:nth-child(even) > * { background: var(--table-zebra); }
+.ob099-params tbody tr.is-diff > * { background: var(--warn-soft); }
+.ob099-params thead th:nth-child(1) { width: 20%; }
+.ob099-params thead th:nth-child(2) { width: 22%; }
+.ob099-params thead th:nth-child(3) { width: 20%; }
+.ob099-src { display: block; margin-top: 1px; font-size: 12px; color: var(--muted-foreground); }
+.ob099-live.no { color: #8a9896; font-size: 13px; }
+.ob099-live .bad, .ob099-params .need-note { color: var(--tone-warn); font-weight: 600; }
+.ob099-ok { color: var(--tone-ok); font-weight: 700; }
+.ob099-set { display: flex; align-items: center; gap: 10px; }
+.ob099-set input { height: 38px; padding: 0 10px; border-radius: 8px; font-size: 15px; }
+.ob099-set input.num { width: 96px; text-align: right; }
+.ob099-set input.rng { width: 140px; }
+.ob099-set input.txt { width: 170px; max-width: 100%; text-align: left; }
+.ob099-set input.need { border-color: var(--warn-border); background: var(--warn-soft); }
+.ob099-set input::placeholder { color: #b5c0be; font-style: italic; }
+.ob099-set input:disabled { background: var(--accent); color: var(--seg-fg); }
+.ob099-set .u { color: var(--muted-foreground); font-size: 13px; }
+.ob099-set .from { font-size: 12px; color: var(--muted-foreground); }
+.ob099-written { margin: 6px 2px 0; font-size: 12.5px; }
+.ob099-confirm { margin: 12px 20px 0; }
+
+/* Команда внизу */
+.ob099-act { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px; padding: 14px 20px; margin-top: 16px; border-top: 1px solid var(--border);
+  background: var(--panel-soft); }
+.ob099-act .sum { font-size: 15px; }
+.ob099-act .sum b { font-size: 17px; }
+.ob099-act .sp { flex: 1; }
+.ob099-act .why { flex: 0 1 auto; min-width: 0; max-width: 46%; font-size: 14px; font-weight: 600; text-align: right; }
+.ob099-act .why.amber { color: var(--tone-warn); }
+.ob099-act .why.grey { color: var(--muted-foreground); }
+.ob099-act .why.tone-ok { color: var(--tone-ok); }
+.ob099-act .why.tone-danger { color: var(--tone-danger); }
+.ob099-act .res { font-size: 13.5px; font-weight: 600; color: var(--tone-ok); }
+.ob099-act button.big { flex: none; white-space: nowrap; min-height: 48px; padding: 0 22px; font-size: 16px; border-radius: 10px; }
+
+/* Свёрнутые группы */
+.ob099-folds { padding: 6px 20px 14px; }
+.ob099-fold { padding: 0; }
+.ob099-fold > summary { font-weight: 600; color: var(--seg-fg); }
+.ob099-fold > summary .fold-sum { margin-left: 6px; font-weight: 400; font-size: 13px; color: var(--muted-foreground); }
+.ob099-fold > :not(summary) { margin-bottom: 10px; }
+.ob099-raw { margin: 0 0 12px; font-size: 13px; overflow-wrap: anywhere; }
+.ob099-raw code { font-size: 12px; }
+
+/* Планшет 12,7": тот же порядок, уже */
+@media (max-width: 1400px) {
+  .ob099-set input.rng { width: 140px; }
+.ob099-set input.txt { width: 130px; }
+  .ob099-counters { gap: 6px 18px; }
+}
+@media (max-width: 1100px) {
+  .ob099-sec { padding-left: 14px; padding-right: 14px; }
+  .ob099-head-bar, .ob099-counters, .ob099-act, .ob099-alarms { padding-left: 14px; padding-right: 14px; }
+  .ob099-folds { padding-left: 14px; padding-right: 14px; }
+  .ob099-job { grid-template-columns: 22px minmax(0, 1fr); }
+  .ob099-job-left { grid-column: 2; text-align: left; }
+  .ob099-params { display: block; overflow-x: auto; }
+  .ob099-reason { padding-left: 14px; }
+  .ob099-act { flex-wrap: wrap; }
+  .ob099-act .why { text-align: left; flex-basis: 100%; max-width: none; }
+}

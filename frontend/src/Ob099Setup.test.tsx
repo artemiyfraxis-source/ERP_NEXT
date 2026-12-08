@@ -82,20 +82,19 @@ it("compares the ETK with the live press, highlights only the difference and con
   const calls = serve();
   const { reload, hint } = mount();
   expect(screen.getByText(PRESS_READ_ONLY)).toBeTruthy();
-  expect(screen.getByText(/На прессе: клемма 61117-4 · аппликатор A-12 · провод A · высота 1,250 мм/)).toBeTruthy();
   expect((screen.getByRole("radio", { name: /Опрессовка терминалов · ЭТК 3/ }) as HTMLInputElement).checked).toBe(true);
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
   expect(row("Высота обжима жилы").className).toBe("is-diff");
   expect(within(row("Высота обжима жилы")).getByText("1,250 мм ± 0,050")).toBeTruthy();
-  expect(within(row("Высота обжима жилы")).getByText("мм · пределы пресса 0,500–4,000")).toBeTruthy();
+  expect(within(row("Высота обжима жилы")).getByText("пределы пресса 0,500–4,000 мм")).toBeTruthy();
   expect(row("Аппликатор").className).toBe("");
   expect(row("Клемма").className).toBe("");
   // Not in the ETK: the newest эталон of the same terminal says it, with its date.
-  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,9 · эталон 18.11");
+  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,9из эталона 18.11");
   // The press differs from the ETK: its value is not copied into «Настроено».
   expect((within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement).value).toBe("");
-  await waitFor(() => expect(hint).toHaveBeenLastCalledWith(
-    "Пресс не как требуется: высота обжима жилы — выставьте на пульте пресса и нажмите «Подтвердить наладку»"));
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "высота жилы не по ЭТК",
+    hint: "Выставьте 1,10–1,20 мм на пульте и нажмите «Подтвердить наладку»" }));
 
   fireEvent.change(within(row("Высота обжима жилы")).getByRole("textbox"), { target: { value: "1,15" } });
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить наладку" }));
@@ -108,7 +107,7 @@ it("compares the ETK with the live press, highlights only the difference and con
   const posted = calls.filter((call) => call.method !== "GET");
   expect(posted).toEqual([{ url: "/api/production/setup-model/ОБ.099.1/configuration", method: "POST", body: {
     expected_version: 4, task_id: "s1", task_version: 1, values: { applicator: "A-12", crimp_height_mm: "1,15", ins_crimp_height_mm: "1,9" },
-    wire: "A", contact: "61117-4", reason: "" } }]);
+    wire: "", contact: "61117-4", reason: "" } }]);
   expect(calls.some((call) => /\/machines\/card\/|\/command|\/write|\/run/.test(call.url))).toBe(false);
   expect(reload).toHaveBeenCalled();
 });
@@ -181,7 +180,7 @@ it("several эталоны of one terminal, wire and applicator are never picked
   expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("—");
   expect((within(row("Высота обжима изоляции")).getByRole("textbox") as HTMLInputElement).value).toBe("");
   fireEvent.change(pick, { target: { value: "r2" } });
-  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,8 · эталон 20.11");
+  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,8из эталона 20.11");
   // An эталон of another applicator is not a candidate at all.
   expect(within(pick).getAllByRole("option").map((option) => option.textContent)).toEqual(["не брать эталон", "20.11 · МГТФ 0,35", "18.11 · МГТФ 0,35"]);
 });
@@ -218,7 +217,7 @@ it("a single-number norm without any tolerance is neutral: no highlight, no «в
   const { hint } = mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, tolerance_mm: null } } });
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,15")).toBeTruthy());
   expect(row("Высота обжима жилы").className).toBe("");
-  await waitFor(() => expect(hint).toHaveBeenLastCalledWith("Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»"));
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»" }));
 });
 
 it("matches a wire size by whole tokens: a number by value, AWG by its own token", () => {
@@ -264,4 +263,38 @@ it("the confirmation closes by itself once nothing differs any more (the press w
   // A new difference later does not bring the old «yes» back.
   rerender(<Ob099Setup {...props} live={LIVE} />);
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("says in words what the press holds: ✓ on a match, how far outside the tolerance, a stub wire and values it cannot report", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "A-12", crimpHeight: "2,50 ± 0,05" }] } }] } } }) });
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 2.58 } } });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("2,50 ± 0,05")).toBeTruthy());
+  const height = within(row("Высота обжима жилы"));
+  expect(height.getByText("из ЭТК · допуск 2,45–2,55")).toBeTruthy();
+  expect(height.getByText("выше допуска на 0,03 мм")).toBeTruthy();
+  expect(height.queryByLabelText("как требуется")).toBeNull();
+  expect(within(row("Клемма")).getByLabelText("как требуется")).toBeTruthy();
+  expect(within(row("Аппликатор")).getByLabelText("как требуется")).toBeTruthy();
+  // The stub «A» is not a wire; the press cannot report the insulation height.
+  expect(within(row("Провод")).getByText("не задан на пульте")).toBeTruthy();
+  expect(within(row("Высота обжима изоляции")).getByText("пресс не сообщает")).toBeTruthy();
+  const bar = screen.getByLabelText("Команда наладки");
+  expect(bar.textContent).toContain("2 из 3 проверяемых как требуется");
+  expect(bar.textContent).toContain("Высота жилы 2,580 мм вне допуска — поправьте на пульте");
+});
+
+it("offline: «Настроено» stays empty with grey samples from the ETK and the command says to type it from the press panel", async () => {
+  serve();
+  mount({ fresh: false });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
+  const input = within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement;
+  expect(input.value).toBe("");
+  expect(input.placeholder).toBe("1,10–1,20");
+  expect(within(row("Аппликатор")).getByText("введите с пульта")).toBeTruthy();
+  const button = screen.getByRole("button", { name: "Подтвердить наладку" });
+  expect(button).toBeDisabled();
+  expect(screen.getByText("Нет связи — введите «Настроено» с пульта пресса")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "1,15" } });
+  expect(button).not.toBeDisabled();
 });

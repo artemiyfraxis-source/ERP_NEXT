@@ -3,7 +3,9 @@ import { failureText, productionApi } from "./api";
 import { etkDocOperations } from "./etkDocOps";
 import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
+import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
+import { Ob099Queue, pressOptions, rowKeyOf } from "./Ob099Queue";
 
 /** Наладка пресса ОБ.099 (владелец 23.11.2026: «тут не готов всё ещё экран настройки»; навык erp-machine-hmi):
  *  одна главная команда — «Подтвердить наладку» с результатом рядом, «Что обжимаем» (задание наладки, операция из
@@ -12,7 +14,7 @@ import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } 
  *  читает (FINS 01 01): ERP не пишет в пресс, значения выставляются на пульте пресса, а «Подтвердить наладку» —
  *  запись наладчика в ERP (журнал наладки, задание наладки → «Готова»). */
 
-export const PRESS_READ_ONLY = "Запись в пресс из ERP не поддерживается — значения выставляются на пульте пресса";
+export const PRESS_READ_ONLY = "значения ставятся на пульте пресса, ERP их не пишет — «Настроено» записывается в журнал наладки";
 
 /** Что требует операция ЭТК пресса: клеммы, провод, аппликатор и высота обжима по записям обжима (`fields.crimpEnds`). */
 export interface PressRequired { terminal: string; wire: string; sections: string[]; applicator: string; crimpHeight: string }
@@ -32,12 +34,15 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
   return {
     terminal: distinct(entries.map((entry) => entry.art)).join(", "),
     wire: distinct(entries.map((entry) => entry.section && !(entry.wire ?? "").includes(entry.section)
-      ? [entry.wire, `(${entry.section})`].filter(Boolean).join(" ") : entry.wire)).join(", "),
+      ? [entry.wire, `${entry.section} мм²`].filter(Boolean).join(" ") : entry.wire)).join(", "),
     sections: distinct(entries.map((entry) => entry.section)),
     applicator: bySection((entry) => entry.applicator),
     crimpHeight: bySection((entry) => (entry.crimpHeight ? crimpText(entry.crimpHeight) : "")),
   };
 }
+
+/** Заглушка пульта пресса вместо провода: «A» или пусто — это не провод. */
+const stubWire = (text: string | null | undefined) => !(text ?? "").trim() || /^A$/i.test((text ?? "").trim());
 
 const plainKey = (text: string) => text.toUpperCase().replace(/[\s_\-–.]/g, "");
 
@@ -52,16 +57,25 @@ const decimal = (text: string) => Number(text.replace(",", "."));
 /** Высота в норме: «1,10–1,20», «1,15 ± 0,05»; одно число «1,15» — только с допуском (`tolerance`, допуск пресса), без
  *  допуска не сравнивается; другой вид (по сечениям) — тоже. */
 export function heightFits(required: string, live: number | null, tolerance: number | null = null): boolean | null {
-  if (!required || live === null) return null;
+  const bounds = heightBounds(required, tolerance);
+  if (!bounds || live === null) return null;
+  return live >= bounds[0] - EPS && live <= bounds[1] + EPS;
+}
+
+const EPS = 0.0005;
+
+/** Допуск высоты числами: «1,10–1,20» → [1,10; 1,20]; «1,15 ± 0,05» → [1,10; 1,20]; «1,15» — только с допуском пресса;
+ *  другой вид (по сечениям) — null. */
+export function heightBounds(required: string, tolerance: number | null = null): [number, number] | null {
+  if (!required) return null;
   const text = required.replace(/\s*мм\s*$/, "").trim();
   const number = "(\\d+(?:[.,]\\d+)?)";
-  const eps = 0.0005;
   let match = new RegExp(`^${number}\\s*[–-]\\s*${number}$`).exec(text);
-  if (match) return live >= decimal(match[1]) - eps && live <= decimal(match[2]) + eps;
+  if (match) return [decimal(match[1]), decimal(match[2])];
   match = new RegExp(`^${number}\\s*±\\s*${number}$`).exec(text);
-  if (match) return Math.abs(live - decimal(match[1])) <= decimal(match[2]) + eps;
+  if (match) return [decimal(match[1]) - decimal(match[2]), decimal(match[1]) + decimal(match[2])];
   match = new RegExp(`^${number}$`).exec(text);
-  return match && tolerance !== null ? Math.abs(live - decimal(match[1])) <= tolerance + eps : null;
+  return match && tolerance !== null ? [decimal(match[1]) - tolerance, decimal(match[1]) + tolerance] : null;
 }
 
 const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? "параметр"
@@ -132,23 +146,33 @@ const referenceLabel = (item: Reference) => [formatMoment(item.created_at).slice
 interface EtkSource { taskId: string; operationId: string; position: number }
 type EtkState = { key: string; done: boolean; required: PressRequired | null; error: string } | null;
 
-function firstChoice(setup: UnitSetup, incoming?: MachineTaskContext): Choice {
-  if (incoming) {
-    const same = setup.open_tasks.find((item) => item.source?.task_id === incoming.taskId
-      && item.source.operation_id === incoming.operationId && item.source.etk_position === incoming.action.etk_position);
-    return same ? `task:${same.id}` : INSTRUCTION;
-  }
-  const task = setup.open_tasks.find((item) => item.mine && item.can_confirm) ?? setup.open_tasks.find((item) => item.can_confirm);
-  return task ? `task:${task.id}` : MANUAL;
-}
+/** Что наладка говорит строке состояния карточки: что не так (в заголовок после «Готов ·») и что делать (справа). */
+export interface SetupHint { note: string; hint: string }
 
-export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming, setup, error: loadError, reload, onHint }: {
+const SHORT_LABEL: Record<string, string> = { crimp_height_mm: "высота жилы", ins_crimp_height_mm: "высота изоляции" };
+
+const hhmm = (value: string | null | undefined) => (value ? formatMoment(value).slice(-5) : "");
+const deviation = (value: number) => formatNumber(value, { digits: 3, minDigits: 2 });
+const needSource = (from: string) => (from === "ЭТК" ? "из ЭТК" : from.replace(/^эталон/, "из эталона"));
+/** Проверяемые наладкой строки: только то, что можно сравнить с ЭТК. */
+const COMPARABLE = ["contact", "applicator", "crimp_height_mm"];
+const NOT_SET = "не задан на пульте";
+
+interface PressValue { shown: string; raw: string; fits: boolean | null; muted?: boolean; note?: string }
+
+export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming, setup, error: loadError, reload, onHint, queue = null,
+  queueError = "", seenAt = null }: {
   inventory: string; live: Ob099Live | null; fresh: boolean; canWrite?: boolean; incoming?: MachineTaskContext;
-  setup: UnitSetup | null; error: string; reload: () => Promise<void>; onHint?: (hint: string) => void;
+  setup: UnitSetup | null; error: string; reload: () => Promise<void>; onHint?: (hint: SetupHint) => void;
+  /** Очередь пресса (`machine-queue`); null — ещё не загружена. */
+  queue?: MachineQueue | null; queueError?: string;
+  /** Когда пресс отвечал в последний раз (ISO): подпись столбца «На прессе», пока он не на связи. */
+  seenAt?: string | null;
 }) {
   const [choice, setChoice] = useState<Choice | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
-  const [reason, setReason] = useState("");
+  // null — поле не трогали: причина подставляется из выбранной строки очереди.
+  const [reason, setReason] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
   const [etk, setEtk] = useState<EtkState>(null);
@@ -157,10 +181,26 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   // A second click while the first request is pending: `busy` is not rendered yet, the ref stops it at once.
   const sending = useRef(false);
 
-  const chosen = setup && (choice ?? firstChoice(setup, incoming));
-  const task = chosen?.startsWith("task:") ? setup?.open_tasks.find((item) => `task:${item.id}` === chosen) ?? null : null;
+  const queueRows = queue?.rows ?? [];
+  const incomingKey = incoming ? `${incoming.taskId}:${incoming.operationId}:${incoming.action.etk_position}` : "";
+  const incomingTask = incoming ? setup?.open_tasks.find((item) => item.source && rowKeyOf(item.source) === incomingKey) : undefined;
+  const incomingInQueue = queueRows.some((item) => item.key === incomingKey);
+  const options = setup ? pressOptions({ rows: queueRows, tasks: setup.open_tasks, live, fresh,
+    instruction: incoming && !incomingTask && !incomingInQueue ? { position: incoming.action.etk_position } : null }) : [];
+  const chosen = ((): Choice => {
+    if (!setup) return "";
+    if (choice && options.some((item) => item.value === choice)) return choice;
+    if (incoming) return incomingTask ? `task:${incomingTask.id}` : incomingInQueue ? `row:${incomingKey}` : INSTRUCTION;
+    const mine = setup.open_tasks.find((item) => item.mine && item.can_confirm) ?? setup.open_tasks.find((item) => item.can_confirm);
+    return mine ? `task:${mine.id}` : options.find((item) => item.row)?.value ?? MANUAL;
+  })();
+  const option = options.find((item) => item.value === chosen);
+  const task = option?.task ?? null;
+  const row = option?.row ?? null;
+  const rowPosition = row ? Number(row.etk_position) : Number.NaN;
   const source: EtkSource | null = task?.source ? { taskId: task.source.task_id, operationId: task.source.operation_id, position: task.source.etk_position }
-    : chosen === INSTRUCTION && incoming ? { taskId: incoming.taskId, operationId: incoming.operationId, position: incoming.action.etk_position } : null;
+    : row && Number.isFinite(rowPosition) ? { taskId: row.task_id, operationId: row.operation_id, position: rowPosition }
+      : chosen === INSTRUCTION && incoming ? { taskId: incoming.taskId, operationId: incoming.operationId, position: incoming.action.etk_position } : null;
   const sourceKey = source ? `${source.taskId}:${source.operationId}:${source.position}` : "";
   useEffect(() => {
     if (!source) { setEtk(null); return; }
@@ -179,32 +219,40 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const model = setup?.parameters ?? [];
   const rows: PressRow[] = model.length
     ? model.map((item) => ({ id: item.key, key: item.key, label: item.label, unit: item.unit, numeric: Boolean(item.unit) }))
-    : PRESS_ROWS.map((row) => ({ ...row, key: row.unit ? `${row.label}, ${row.unit}` : row.label }));
+    : PRESS_ROWS.map((item) => ({ ...item, key: item.unit ? `${item.label}, ${item.unit}` : item.label }));
   const configuration = setup?.configuration ?? null;
+  const running = fresh && live?.state.text === "Работа";
 
-  /** Что прочитано с пресса: показ (с единицами) и сырое значение для «Настроено». */
-  const pressValue = (key: string): { shown: string; raw: string; fits: boolean | null } | null => {
+  /** Что прочитано с пресса: показ (с единицами), сырое значение для «Настроено» и сравнение с требуемым (только на связи). */
+  const pressValue = (key: string): PressValue | null => {
     if (!live) return null;
-    const text = (value: string | null) => ({ shown: value || EMPTY, raw: value ?? "" });
+    const text = (value: string | null, stub = false) => (value && !stub ? { shown: value, raw: value }
+      : { shown: NOT_SET, raw: "", muted: true });
+    const compared = (fits: boolean | null) => (fresh ? fits : null);
     switch (key) {
-      case "contact": return { ...text(live.job.terminal), fits: sameName(required?.terminal ?? "", live.job.terminal) };
-      case "wire": return { ...text(live.job.wire), fits: null };
-      case "applicator": return { ...text(live.job.applicator), fits: sameName(requiredOf("applicator").value, live.job.applicator) };
+      case "contact": return { ...text(live.job.terminal), fits: compared(sameName(required?.terminal ?? "", live.job.terminal)) };
+      case "wire": return { ...text(live.job.wire, stubWire(live.job.wire)), fits: null };
+      case "applicator": return { ...text(live.job.applicator), fits: compared(sameName(requiredOf("applicator").value, live.job.applicator)) };
       case "program": return { ...text(live.job.product), fits: null };
       case "crimp_height_mm": {
         const height = live.crimp.height_mm;
-        if (height === null) return { shown: EMPTY, raw: "", fits: null };
+        if (height === null) return { shown: EMPTY, raw: "", fits: null, muted: true };
         const tolerance = live.crimp.tolerance_mm === null ? "" : ` ± ${mm3(live.crimp.tolerance_mm)}`;
-        return { shown: `${mm3(height)} мм${tolerance}`, raw: mm3(height), fits: heightFits(requiredOf(key).value, height, live.crimp.tolerance_mm) };
+        const need = requiredOf(key).value;
+        const fits = compared(heightFits(need, height, live.crimp.tolerance_mm));
+        const bounds = heightBounds(need, live.crimp.tolerance_mm);
+        const note = fits === false && bounds
+          ? height > bounds[1] ? `выше допуска на ${deviation(height - bounds[1])} мм` : `ниже допуска на ${deviation(bounds[0] - height)} мм` : undefined;
+        return { shown: `${mm3(height)} мм${tolerance}`, raw: mm3(height), fits, note };
       }
-      default: return null;
+      default: return { shown: "пресс не сообщает", raw: "", fits: null, muted: true };
     }
   };
 
   // Эталон той же клеммы, провода и аппликатора: требуемое, когда в ЭТК его нет или наладка без задания. Несколько
   // подходящих — не выбираем молча: «Несколько эталонов — выберите».
   const contactNow = values.contact ?? (required?.terminal || (fresh ? live?.job.terminal : "") || configuration?.contact || "");
-  const liveWire = fresh ? live?.job.wire ?? "" : "", liveApplicator = fresh ? live?.job.applicator ?? "" : "";
+  const liveWire = fresh && !stubWire(live?.job.wire) ? live?.job.wire ?? "" : "", liveApplicator = fresh ? live?.job.applicator ?? "" : "";
   const wiresNow = useMemo(() => values.wire ? [values.wire] : required ? [...required.sections, required.wire].filter(Boolean)
     : liveWire ? [liveWire] : [], [values.wire, required, liveWire]);
   const applicatorNow = values.applicator ?? (required?.applicator && !/[;:]/.test(required.applicator) ? required.applicator : liveApplicator);
@@ -217,53 +265,76 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       : key === "applicator" ? required?.applicator : key === "crimp_height_mm" ? required?.crimpHeight : "";
     if (fromEtk) return { value: fromEtk, from: "ЭТК" };
     const stored = reference && key !== "contact" ? key === "wire" ? reference.wire : reference.values[key] : "";
-    const numeric = rows.some((row) => row.id === key && row.numeric);
+    const numeric = rows.some((item) => item.id === key && item.numeric);
     return stored ? { value: numeric ? stored.replace(".", ",") : stored, from: `эталон ${formatMoment(reference!.created_at).slice(0, 5)}` }
       : { value: "", from: "" };
   }
 
-  /** «Настроено»: введённое, иначе с пресса (свежее и не расходится с требуемым), иначе одно число/имя из требуемого,
-   *  иначе как было записано. Пресс расходится с требуемым — пусто: наладчик вводит, что выставил. */
-  const draftOf = (row: PressRow): { value: string; from: string } => {
-    if (values[row.key] !== undefined) return { value: values[row.key], from: "" };
-    const press = fresh ? pressValue(row.id) : null;
+  const recorded = (item: PressRow) => (item.key === "contact" ? configuration?.contact : item.key === "wire" ? configuration?.wire
+    : configuration?.values[item.key]) ?? "";
+  /** «Настроено»: введённое; пресс работает — записанное в ERP; пресс не на связи — пусто (устаревшие слова не подставляем);
+   *  иначе с пресса (свежее и не расходится с требуемым), иначе одно число/имя из требуемого, иначе как было записано.
+   *  Пресс расходится с требуемым — пусто: наладчик вводит, что выставил. */
+  const draftOf = (item: PressRow): { value: string; from: string } => {
+    if (values[item.key] !== undefined) return { value: values[item.key], from: "" };
+    if (running) {
+      const stored = recorded(item);
+      return stored ? { value: item.numeric ? stored.replace(".", ",") : stored, from: `записано ${hhmm(configuration?.set_at)}` } : { value: "", from: "" };
+    }
+    if (!fresh) return { value: "", from: "" };
+    const press = pressValue(item.id);
     if (press?.fits === false) return { value: "", from: "" };
     if (press?.raw) return { value: press.raw, from: "с пресса" };
-    const need = requiredOf(row.id).value;
-    if (need && (row.numeric ? /^\d+(?:,\d+)?$/.test(need) : !/[,;:]/.test(need))) return { value: need, from: requiredOf(row.id).from };
-    const before = row.key === "contact" ? configuration?.contact : row.key === "wire" ? configuration?.wire : configuration?.values[row.key];
-    return before ? { value: row.numeric ? before.replace(".", ",") : before, from: "как записано" } : { value: "", from: "" };
+    const need = requiredOf(item.id);
+    if (need.value && (item.numeric ? /^\d+(?:,\d+)?$/.test(need.value) : !/[,;:]/.test(need.value))) return { value: need.value, from: needSource(need.from).replace(/^из эталона.*/, "из эталона") };
+    const before = recorded(item);
+    return before ? { value: item.numeric ? before.replace(".", ",") : before, from: "как записано" } : { value: "", from: "" };
   };
 
-  const differs = [...IDENTITY_ROWS, ...rows].filter((row) => pressValue(row.id)?.fits === false).map((row) => row.label);
+  const allRows = [...IDENTITY_ROWS, ...rows];
+  const differsRows = allRows.filter((item) => pressValue(item.id)?.fits === false);
   /** «Настроено» не как требуется (там, где это можно сравнить). */
-  const draftFits = (row: PressRow): boolean | null => {
-    const value = draftOf(row).value.trim(), need = requiredOf(row.id).value;
+  const draftFits = (item: PressRow): boolean | null => {
+    const value = draftOf(item).value.trim(), need = requiredOf(item.id).value;
     if (!value || !need) return null;
-    if (row.id === "crimp_height_mm") return heightFits(need, decimal(value), live?.crimp.tolerance_mm ?? null);
-    return row.id === "contact" || row.id === "applicator" ? sameName(need, value) : null;
+    if (item.id === "crimp_height_mm") return heightFits(need, decimal(value), live?.crimp.tolerance_mm ?? null);
+    return item.id === "contact" || item.id === "applicator" ? sameName(need, value) : null;
   };
-  const mismatchedRows = [...IDENTITY_ROWS, ...rows].filter((row) => pressValue(row.id)?.fits === false || draftFits(row) === false);
-  const mismatched = mismatchedRows.map((row) => row.label);
+  const mismatchedRows = allRows.filter((item) => pressValue(item.id)?.fits === false || draftFits(item) === false);
+  const mismatched = mismatchedRows.map((item) => item.label);
   /** «Как есть»: строка, где пресс расходится с требуемым, а «Настроено» пусто, — записывается значение пресса. */
-  const asIs = (row: PressRow) => {
-    const press = fresh ? pressValue(row.id) : null;
-    return press?.fits === false && !draftOf(row).value.trim() ? press.raw.trim() : "";
+  const asIs = (item: PressRow) => {
+    const press = fresh ? pressValue(item.id) : null;
+    return press?.fits === false && !draftOf(item).value.trim() ? press.raw.trim() : "";
   };
   // The dialog lists the differences; with none left it closes by itself.
   useEffect(() => { if (!mismatched.length) setConfirming(false); }, [mismatched.length]);
   const byTask = Boolean(task);
-  const draft = Object.fromEntries(rows.map((row) => [row.key, draftOf(row).value.trim()]).filter(([, text]) => text));
+  const defaultReason = row && !task ? `по заданию ${row.task_number} · операция ЭТК ${row.etk_position}` : "";
+  const reasonText = reason ?? defaultReason;
+  const draft = Object.fromEntries(rows.map((item) => [item.key, draftOf(item).value.trim()]).filter(([, text]) => text));
   const contact = draftOf(IDENTITY_ROWS[0]).value.trim(), wire = draftOf(IDENTITY_ROWS[1]).value.trim();
   const why = !setup ? "" : !canWrite ? "Нет права записывать наладку"
     : task && !task.can_confirm ? "Задание наладки назначено другому наладчику"
-      : !Object.keys(draft).length ? "Заполните «Настроено»"
-        : !byTask && !reason.trim() ? "Укажите причину наладки без задания" : "";
+      : running ? "Пока пресс обжимает, наладку не меняют"
+        : !Object.keys(draft).length ? (fresh ? "Заполните «Настроено»" : "Нет связи — введите «Настроено» с пульта пресса")
+          : !byTask && !reasonText.trim() ? "Укажите причину наладки без задания" : "";
 
-  const hint = !setup || !live ? "" : differs.length
-    ? `Пресс не как требуется: ${differs.join(", ").toLocaleLowerCase("ru")} — выставьте на пульте пресса и нажмите «${byTask ? "Подтвердить наладку" : "Записать наладку"}»`
-    : byTask && task?.can_confirm ? "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»" : "";
-  useEffect(() => { onHint?.(hint); }, [hint, onHint]);
+  const action = byTask ? "Подтвердить наладку" : "Записать наладку";
+  const shortOf = (item: PressRow) => SHORT_LABEL[item.id] ?? item.label.toLocaleLowerCase("ru");
+  /** Что выставить: «2,50 мм» из «2,50 ± 0,05», диапазон и имена — как в требуемом. */
+  const target = (item: PressRow, labeled: boolean) => {
+    const need = requiredOf(item.id).value;
+    const nominal = /^(\d+(?:[.,]\d+)?)\s*±/.exec(need)?.[1] ?? need;
+    return `${labeled ? `${shortOf(item)} ` : ""}${nominal}${item.unit && /\d$/.test(nominal) ? ` ${item.unit}` : ""}`;
+  };
+  const note = !setup || !live || !differsRows.length ? ""
+    : `${differsRows.map(shortOf).join(", ")} не ${differsRows.every((item) => requiredOf(item.id).from === "ЭТК") ? "по ЭТК" : "как требуется"}`;
+  const hint = !setup || !live ? "" : differsRows.length === 1 ? `Выставьте ${target(differsRows[0], false)} на пульте и нажмите «${action}»`
+    : differsRows.length ? `Выставьте на пульте: ${differsRows.map((item) => target(item, true)).join(", ")} — и нажмите «${action}»`
+      : byTask && task?.can_confirm ? "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»"
+        : !byTask && !running ? reasonText.trim() ? "Сверьте значения и нажмите «Записать наладку»" : "Укажите причину и запишите наладку" : "";
+  useEffect(() => { onHint?.({ note, hint }); }, [note, hint, onHint]);
 
   /** First press with differences — a confirmation listing them; «Подтвердить, как есть» records. */
   function press() {
@@ -279,95 +350,87 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     try {
       const answer = await machinesApi.configure(inventory, {
         expected_version: setup.configuration?.version ?? 0, task_id: task ? task.id : null,
-        ...(task ? { task_version: task.version } : {}), reason: reason.trim(),
+        ...(task ? { task_version: task.version } : {}), reason: reasonText.trim(),
         ...(confirmedAsIs ? {
-          values: { ...draft, ...Object.fromEntries(rows.map((row) => [row.key, asIs(row)]).filter(([, text]) => text)) },
+          values: { ...draft, ...Object.fromEntries(rows.map((item) => [item.key, asIs(item)]).filter(([, text]) => text)) },
           wire: wire || asIs(IDENTITY_ROWS[1]), contact: contact || asIs(IDENTITY_ROWS[0]),
         } : { values: draft, wire, contact }) });
       const at = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
       setResult({ tone: "ok", text: `Записано в ERP ${at}${answer.task_status === "Ready" ? " · задание наладки готово" : ""}` });
-      setValues({}); setReason(""); setChoice(null); setPicked("");
+      setValues({}); setReason(null); setChoice(null); setPicked("");
       await reload();
     } catch (reason) { setResult({ tone: "danger", text: `Отказ: ${failureText(reason, "не удалось записать наладку")}` }); }
     finally { sending.current = false; setBusy(false); }
   }
 
-  if (!setup) return <section className="machine-block" aria-label="Наладка пресса">
+  if (!setup) return <section className="ob099-sec" aria-label="Наладка пресса">
     {loadError ? <p className="error-banner" role="alert">{loadError}</p> : <p className="empty">Загрузка наладки…</p>}
   </section>;
 
-  const action = byTask ? "Подтвердить наладку" : "Записать наладку";
+  const pick = (value: Choice) => { setChoice(value); setValues({}); setResult(null); setReason(null); setConfirming(false); };
   const showPress = Boolean(live);
-  const instruction = chosen === INSTRUCTION || (incoming && !setup.open_tasks.some((item) => item.source?.task_id === incoming.taskId
-    && item.source.operation_id === incoming.operationId && item.source.etk_position === incoming.action.etk_position));
-  const liveLine = live ? [live.job.terminal && `клемма ${live.job.terminal}`, live.job.applicator && `аппликатор ${live.job.applicator}`,
-    live.job.wire && `провод ${live.job.wire}`, live.crimp.height_mm !== null && `высота ${mm3(live.crimp.height_mm)} мм`].filter(Boolean).join(" · ") : "";
-  const cell = (row: PressRow) => {
-    const draftValue = draftOf(row);
-    return <td><span className={`machine-param-input${row.numeric ? "" : " is-text"}`}>
-      <input name={`press_${row.key}`} autoComplete="off" spellCheck={false} aria-label={`${row.label}, настроено`}
-        value={draftValue.value} disabled={!canWrite || busy} inputMode={row.numeric ? "decimal" : "text"}
-        onChange={(event) => { setValues({ ...values, [row.key]: event.target.value }); setConfirming(false); }} />
-      {draftValue.from && <span className="machine-muted machine-hint">{draftValue.from}</span>}
+  const plc = live ? { set: live.counters.batch_set, done: live.counters.batch_done } : null;
+  const cell = (item: PressRow) => {
+    const own = draftOf(item), need = requiredOf(item.id).value;
+    const wrong = pressValue(item.id)?.fits === false && !own.value;
+    return <td><span className="ob099-set">
+      <input name={`press_${item.key}`} autoComplete="off" spellCheck={false} aria-label={`${item.label}, настроено`}
+        className={`${item.numeric ? "num tnum" : "txt"}${(own.value || need).length > 7 ? " rng" : ""}${wrong ? " need" : ""}`} placeholder={need || (item.id === "program" ? "№ программы" : "")} value={own.value}
+        disabled={!canWrite || busy || running} inputMode={item.numeric ? "decimal" : "text"}
+        onChange={(event) => { setValues({ ...values, [item.key]: event.target.value }); setConfirming(false); }} />
+      {item.unit && <span className="u">{item.unit}</span>}
+      <span className="from">{own.value ? own.from : !fresh && !running ? "введите с пульта" : ""}</span>
     </span></td>;
   };
-  const line = (row: PressRow, extra?: string) => {
-    const need = requiredOf(row.id), press = pressValue(row.id);
-    return <tr key={row.key} className={press?.fits === false ? "is-diff" : ""}>
-      <th scope="row">{row.label}{(row.unit || extra) && <small>{[row.unit, extra].filter(Boolean).join(" · ")}</small>}</th>
-      <td>{need.value || <span className="machine-muted">{etkLoading && row.id !== "program" ? "…" : EMPTY}</span>}
-        {need.from && <span className="machine-muted machine-hint"> · {need.from}</span>}</td>
-      {showPress && <td className={`machine-param-live machine-mono${fresh ? "" : " machine-muted"}`}>{press?.shown ?? EMPTY}</td>}
-      {cell(row)}
+  const line = (item: PressRow, extra?: string) => {
+    const need = requiredOf(item.id), pressNow = pressValue(item.id);
+    const bounds = item.id === "crimp_height_mm" ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
+    const words = bounds && !/^\d+(?:[.,]\d+)?\s*[–-]\s*\d/.test(need.value) ? `допуск ${deviation(bounds[0])}–${deviation(bounds[1])}` : "";
+    const src = [need.from ? needSource(need.from) : "", words].filter(Boolean).join(" · ");
+    return <tr key={item.key} className={pressNow?.fits === false ? "is-diff" : ""}>
+      <th scope="row">{item.label}{extra && <small>{extra}</small>}</th>
+      <td>{need.value ? <><span className="ob099-val tnum">{need.value}</span>{src && <span className="ob099-src">{src}</span>}</>
+        : <span className="machine-muted">{etkLoading && item.id !== "program" ? "…" : EMPTY}</span>}</td>
+      {showPress && <td className={`ob099-live${pressNow?.muted ? " no" : ""}`}>
+        <span className={`machine-mono${fresh ? "" : " machine-muted"}${pressNow?.fits === false ? " bad" : ""}`}>{pressNow?.shown ?? EMPTY}</span>
+        {pressNow?.fits === true && <span className="ob099-ok" aria-label="как требуется"> ✓</span>}
+        {pressNow?.note && <span className="ob099-src need-note">{pressNow.note}</span>}
+      </td>}
+      {cell(item)}
     </tr>;
   };
   const limits = live && live.crimp.height_min_mm !== null && live.crimp.height_max_mm !== null
-    ? `пределы пресса ${mm3(live.crimp.height_min_mm)}–${mm3(live.crimp.height_max_mm)}` : "";
+    ? `пределы пресса ${mm3(live.crimp.height_min_mm)}–${mm3(live.crimp.height_max_mm)} мм` : "";
+  const reasonField = !byTask ? <div className="ob099-reason">
+    <label><span>Причина</span>
+      <input name="press_reason" autoComplete="off" value={reasonText} maxLength={500} disabled={!canWrite || busy}
+        className={reasonText.trim() ? "" : "need"}
+        placeholder={chosen === INSTRUCTION ? "например, обжим по инструкции" : "например, смена аппликатора, проба на образцах"}
+        onChange={(event) => setReason(event.target.value)} /></label>
+  </div> : null;
+
+  // Сколько из проверяемых строк (клемма, аппликатор, высота жилы) пресс держит как требуется.
+  const compared = COMPARABLE.map((id) => pressValue(id)?.fits).filter((fits): fits is boolean => typeof fits === "boolean");
+  const sum = compared.length ? `${compared.filter(Boolean).length} из ${compared.length} проверяемых как требуется` : "";
+  const subject = row ? <>По заданию <b>{[row.task_number, row.item].filter(Boolean).join(" · ")}</b></>
+    : task ? <>По заданию <b>{task.operation}</b></>
+      : chosen === INSTRUCTION && incoming ? <>По операции <b>ЭТК {incoming.action.etk_position}</b></> : <>Без задания</>;
+  const height = live?.crimp.height_mm;
+  const diffWords = differsRows.map((item) => item.id === "crimp_height_mm" && height !== null && height !== undefined
+    ? `Высота жилы ${mm3(height)} мм вне допуска`
+    : `${item.label}: на прессе ${pressValue(item.id)?.raw || EMPTY}, нужно ${requiredOf(item.id).value || EMPTY}`).join("; ");
+  const message = result?.text ?? (why || (diffWords ? `${diffWords} — поправьте на пульте` : ""));
+  const messageTone = result ? `tone-${result.tone}` : why ? "grey" : "amber";
+  const by = setup.history[0]?.operation ? "по ЭТК" : "без задания";
 
   return <>
-    <div className="machine-controls-bar" aria-label="Команда наладки">
-      <div className="machine-cmd">
-        <button type="button" className="primary" disabled={busy || Boolean(why)} onClick={press}>{busy ? "Записываю…" : action}</button>
-        <span className={`machine-cmd-note${result ? ` tone-${result.tone}` : " machine-muted"}`} role="status">{result?.text ?? why}</span>
-      </div>
-      <span className="machine-muted machine-setup-note">{PRESS_READ_ONLY}</span>
-    </div>
-    {confirming && !why && <div className="warning-inline machine-setup-actions" role="alertdialog" aria-label="Не как требуется">
-      <span>Подтвердить, как есть: {mismatched.length} {plural(mismatched.length)} не как требуется — {mismatchedRows.map((row) => {
-        const kept = asIs(row);
-        return `${row.label.toLocaleLowerCase("ru")}${kept ? ` (запишется как на прессе: ${kept})` : ""}`;
-      }).join(", ")}</span>
-      <button type="button" className="primary" disabled={busy} onClick={() => void save(true)}>Подтвердить, как есть</button>
-      <button type="button" className="secondary" disabled={busy} onClick={() => setConfirming(false)}>Отмена</button>
-    </div>}
-
-    <section className="machine-block machine-what" aria-label="Что обжимаем">
-      <h3>Что обжимаем</h3>
-      {liveLine && <p className={`machine-preview${fresh ? "" : " machine-muted"}`}>На прессе: {liveLine}</p>}
-      <div className="machine-setup-tasks" role="radiogroup" aria-label="Для чего наладка">
-        {setup.open_tasks.map((item) => <label key={item.id} className={chosen === `task:${item.id}` ? "is-on" : ""}>
-          <input type="radio" name={`press-source-${inventory}`} checked={chosen === `task:${item.id}`} disabled={busy}
-            onChange={() => { setChoice(`task:${item.id}`); setValues({}); setResult(null); }} />
-          <span><strong>{item.operation}</strong>
-            <span className="machine-muted"> · {item.status}{item.planned_start ? ` · ${formatMoment(item.planned_start)}` : ""}
-              {item.can_confirm ? " · ждёт наладки" : " · назначено другому наладчику"}</span></span>
-        </label>)}
-        {incoming && instruction && <label className={chosen === INSTRUCTION ? "is-on" : ""}>
-          <input type="radio" name={`press-source-${inventory}`} checked={chosen === INSTRUCTION} disabled={busy}
-            onChange={() => { setChoice(INSTRUCTION); setValues({}); setResult(null); }} />
-          <span><strong>Операция ЭТК {incoming.action.etk_position} · из инструкции</strong>
-            <span className="machine-muted"> · без задания наладки, нужна причина</span></span>
-        </label>}
-        <label className={chosen === MANUAL ? "is-on" : ""}>
-          <input type="radio" name={`press-source-${inventory}`} checked={chosen === MANUAL} disabled={busy}
-            onChange={() => { setChoice(MANUAL); setValues({}); setResult(null); }} />
-          <span><strong>Без задания</strong><span className="machine-muted"> · клемма, провод и аппликатор вручную, нужна причина</span></span>
-        </label>
-      </div>
-      {!byTask && <label className="machine-setup-reason"><span>Причина</span>
-        <input name="press_reason" autoComplete="off" value={reason} maxLength={500} disabled={!canWrite || busy}
-          placeholder={chosen === INSTRUCTION ? "например, обжим по инструкции" : "например, смена аппликатора"}
-          onChange={(event) => setReason(event.target.value)} /></label>}
+    <section className="ob099-sec" aria-label="Что обжимаем">
+      <div className="ob099-head"><h3>Что обжимаем</h3>
+        <span className="machine-muted">операции опрессовки из ЭТК запущенных заданий</span></div>
+      {queueError && <p className="warning-inline">Очередь пресса не загрузилась: {queueError}</p>}
+      <Ob099Queue options={options} choice={chosen} onPick={pick} disabled={busy} plc={plc} reasonField={reasonField}
+        empty={queue && !queueRows.length && !setup.open_tasks.length
+          ? "Заданий на пресс нет: в запущенных заданиях нет операций опрессовки для этого пресса." : ""} />
       {candidates.length > 1 && <label className="machine-pick"><span>{choose ? "Несколько эталонов — выберите" : "Эталон"}</span>
         <select name="press_reference" value={reference?.id ?? ""} disabled={busy} onChange={(event) => { setPicked(event.target.value); setConfirming(false); }}>
           <option value="">не брать эталон</option>
@@ -378,19 +441,44 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         && <p className="warning-inline">В операции ЭТК {source.position} нет клеммы и высоты обжима</p>}
     </section>
 
-    <table className="machine-table machine-setup-table machine-params" aria-label="Параметры пресса">
-      <thead><tr>
-        <th scope="col">Параметр</th>
-        <th scope="col">Требуется</th>
-        {showPress && <th scope="col">На прессе{fresh ? "" : " · последние"}</th>}
-        <th scope="col">Настроено</th>
-      </tr></thead>
-      <tbody>
-        {IDENTITY_ROWS.map((row) => line(row))}
-        {rows.map((row) => line(row, row.id === "crimp_height_mm" ? limits : undefined))}
-      </tbody>
-    </table>
-    {configuration && <p className="machine-muted machine-setup-note">
-      Записано в ERP: {configuration.set_by || EMPTY}{configuration.set_at ? `, ${formatMoment(configuration.set_at)}` : ""}</p>}
+    <section className="ob099-sec" aria-label="Наладка пресса">
+      <div className="ob099-head"><h3>Наладка</h3>
+        <span className="machine-muted">{PRESS_READ_ONLY}</span>
+        <span className="machine-muted">Аварийная остановка — кнопкой на прессе</span></div>
+      <table className="ob099-params" aria-label="Параметры пресса">
+        <thead><tr>
+          <th scope="col">Параметр</th>
+          <th scope="col">Требуется</th>
+          {showPress && <th scope="col">На прессе · {fresh ? "сейчас" : seenAt ? formatMoment(seenAt) : "последние"}</th>}
+          <th scope="col">Настроено</th>
+        </tr></thead>
+        <tbody>
+          {IDENTITY_ROWS.map((item) => line(item))}
+          {rows.map((item) => line(item, item.id === "crimp_height_mm" ? limits : undefined))}
+        </tbody>
+      </table>
+      {configuration && <p className="machine-muted ob099-written">
+        Записано в ERP: {configuration.set_by || EMPTY}{configuration.set_at ? `, ${formatMoment(configuration.set_at)}` : ""}</p>}
+    </section>
+
+    {confirming && !why && <div className="warning-inline machine-setup-actions ob099-confirm" role="alertdialog" aria-label="Не как требуется">
+      <span>Подтвердить, как есть: {mismatched.length} {plural(mismatched.length)} не как требуется — {mismatchedRows.map((item) => {
+        const kept = asIs(item);
+        return `${item.label.toLocaleLowerCase("ru")}${kept ? ` (запишется как на прессе: ${kept})` : ""}`;
+      }).join(", ")}</span>
+      <button type="button" className="primary" disabled={busy} onClick={() => void save(true)}>Подтвердить, как есть</button>
+      <button type="button" className="secondary" disabled={busy} onClick={() => setConfirming(false)}>Отмена</button>
+    </div>}
+    {running ? <div className="ob099-act" aria-label="Команда наладки">
+      <span className="res">{configuration ? `Наладка подтверждена ${hhmm(configuration.set_at)} · ${by}` : "Наладка в ERP не записана"}</span>
+      <span className="sp" />
+      <span className="why grey" role="status">{why}</span>
+      <button type="button" className="secondary big" disabled>Изменить наладку</button>
+    </div> : <div className="ob099-act" aria-label="Команда наладки">
+      <span className="sum">{subject}{sum && fresh && <> · <span className="tnum">{sum}</span></>}</span>
+      <span className="sp" />
+      <span className={`why ${messageTone}`} role="status">{message}</span>
+      <button type="button" className="primary big" disabled={busy || Boolean(why)} onClick={press}>{busy ? "Записываю…" : action}</button>
+    </div>}
   </>;
 }
