@@ -107,7 +107,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
       if (!live) return;
       setOptions(answer);
       setOperator(current.length === 1 && answer.operators.some((item) => item.id === current[0]) ? current[0] : "");
-      setMachine(answer.default_machine_id ?? (answer.machines.length === 1 ? answer.machines[0].id : ""));
+      // The server already defaults the only unit of a single model; with alternatives it leaves the choice to the master.
+      setMachine(answer.default_machine_id ?? "");
     }).catch((reason) => { if (live) setError(failureText(reason, "Список операторов и станков не загружен")); });
     return () => { live = false; };
   }, [group.id]); // eslint-disable-line react-hooks/exhaustive-deps

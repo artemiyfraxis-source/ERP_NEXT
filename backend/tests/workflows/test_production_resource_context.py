@@ -189,3 +189,13 @@ def test_legacy_active_work_without_plan_still_blocks_resources_after_plan_end()
                     context.assert_legacy_available(resource, ResourceWindow(begin, begin + timedelta(hours=1)))
     finally:
         engine.dispose()
+
+
+def test_cable_range_reads_the_diameter_not_other_sizes():
+    from decimal import Decimal
+    from app.workflows.production_resource_context import cable_range
+
+    assert cable_range("длина реза до 9999 мм, кабель Ø до 5,5 мм") == ("до", Decimal("5.5"))
+    assert cable_range("сечение до 6 мм2, Ø свыше 5,5") == ("свыше", Decimal("5.5"))
+    assert cable_range("кабель свыше 5,5 мм") == ("свыше", Decimal("5.5"))
+    assert cable_range("поворот 90 мм") is None

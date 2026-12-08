@@ -59,17 +59,18 @@ def _same(value) -> str:
 
 
 # «кабель Ø до 5,5 мм» / «Ø свыше 5,5 мм» in an «Оборудование» row: the cable range of that machine model.
-_RANGE = re.compile(r"Ø\s*(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)|(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)\s*мм",
-                    re.IGNORECASE)
+_RANGE_DIA = re.compile(r"Ø\s*(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+# Without «Ø» only a whole word before the number and a bare «мм» after it («до 6 мм2», «поворот 90 мм» don't count).
+_RANGE_MM = re.compile(r"(?<!\w)(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)\s*мм(?!\w)", re.IGNORECASE)
 
 
 def cable_range(text) -> tuple[str, Decimal] | None:
     """(«до»|«свыше»|«от», N) of a row's cable-Ø range («Ø до 5,5», «свыше 5,5 мм»); None — the row names no range."""
-    found = _RANGE.search(str(text or ""))
+    text = str(text or "")
+    found = _RANGE_DIA.search(text) or _RANGE_MM.search(text)
     if found is None:
         return None
-    word, number = (found.group(1), found.group(2)) if found.group(1) else (found.group(3), found.group(4))
-    word = word.casefold()
+    word, number = found.group(1).casefold(), found.group(2)
     return ("свыше" if word == "более" else word), Decimal(number.replace(",", "."))
 
 

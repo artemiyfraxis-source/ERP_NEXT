@@ -390,7 +390,10 @@ def assign_options(group, uow):
                 allowed = [item for item in resolver.requirements(task, operation).values() if item]
                 choices = [item for item in allowed if len(item) > 1]
                 fit = resolver.fitting_models(task, operation) if choices and hasattr(resolver, "fitting_models") else {}
-            except (ResourceConflict, ValueError, KeyError) as error:
+            except KeyError:
+                errors.append(f"{task.item}: операция задания не найдена")
+                continue
+            except (ResourceConflict, ValueError) as error:
                 errors.append(f"{task.item}: {error}")
                 continue
             if choices:
