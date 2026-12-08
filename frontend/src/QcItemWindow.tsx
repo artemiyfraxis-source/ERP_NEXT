@@ -334,7 +334,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
           <table className="grid" aria-label="Замеры КСВН изделия"><thead><tr><th scope="col">Дата</th><th scope="col">СИ</th>
             <th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">Частота, МГц</th><th scope="col">Вердикт</th><th scope="col">Контролёр</th><th scope="col">Файл</th></tr></thead>
           <tbody>{card.measurements.map((entry) => <tr key={entry.id}><td>{formatMoment(entry.measured_at)}</td><td>{entry.instrument || "—"}</td>
-            <td className="num">{num(entry.max_vswr)}</td><td className="num">{num(entry.max_vswr_mhz, 0)}</td><td>{entry.verdict_name}</td><td>{entry.inspector}</td>
+            <td className="num">{num(entry.max_vswr)}</td><td className="num">{num(entry.max_vswr_mhz, 0)}</td><td>{entry.verdict_name}{entry.stand_note ? ` (${entry.stand_note})` : ""}</td><td>{entry.inspector}</td>
             <td><a className="link-button" href={productionApi.vswrFileUrl(entry.id)} download aria-label={`Файл замера ${formatMoment(entry.measured_at)}`}>Файл</a></td></tr>)}</tbody></table>
         </details>}
         {card.attempts.length > 1 && <details className="qc-history">
@@ -400,7 +400,7 @@ function MeasureStrip({ card, check, accepted, editable, busy, onMeasure, openUp
         ? <span className={`qci-value ${tone === "ok" ? "tone-ok" : tone === "bad" ? "tone-danger" : "tone-warn"}`} title={vswrLine(vswr)}>{fixed2(vswr.max_vswr)}</span>
         : <span className="qci-value tone-warn">не померено</span> : <span className="qci-value muted">—</span>}
       <span className="qci-note">{check.required ? vswr
-        ? `${vswr.verdict_name.toLocaleLowerCase("ru")} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
+        ? `${vswr.verdict_name.toLocaleLowerCase("ru")}${vswr.stand_note ? ` (${vswr.stand_note})` : ""} · ${vswr.instrument} · ${formatMoment(vswr.measured_at)}${vswr.max_vswr_mhz != null ? ` · при ${num(vswr.max_vswr_mhz, 0)} МГц` : ""}`
         : "замер на ВАЦ обязателен" : norm}</span>
     </div>
     {loss && <div className={`qci-tile ${lossTone}`} title={loss.source || undefined}>

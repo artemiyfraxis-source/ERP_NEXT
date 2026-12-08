@@ -1707,7 +1707,9 @@ export interface CableAssemblyPassport {
   checks: PassportCheck[];
   control?: VswrControl;
   /** Изделие вне выборки «1 из N» без своего замера: выборка партии с последними вердиктами. */
-  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; factory_number?: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null }> } | null;
+  vswr_sample?: { every: number; units: Array<{ position: number; serial_number: string | null; factory_number?: string | null; verdict: string | null; verdict_name: string | null; max_vswr: number | null;
+    /** 03.12.2026: образец измерен до предела стенда — «Выше 18 ГГц не проверяется — предел стенда». */
+    stand_note?: string }> } | null;
   verdict: string | null;
   inspector: { id: string; name: string } | null;
   inspected_at: string | null;

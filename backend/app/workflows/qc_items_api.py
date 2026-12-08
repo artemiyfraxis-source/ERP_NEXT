@@ -51,6 +51,7 @@ from app.modules.production.qc_items import (
     vswr_withheld,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
+from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
@@ -292,6 +293,8 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
         "loss_verdict": item.loss_verdict.value,
         "inspector": item.inspector_name,
         "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
+        # 03.12.2026: measured up to the stand's top — ОТК sees it next to the verdict (ревью #1261).
+        "stand_note": stand_note_of(item.file_meta),
     }
 
 

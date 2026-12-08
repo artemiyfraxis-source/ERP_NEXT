@@ -20,7 +20,7 @@ from app.modules.production.vna_bench import VNA_MODEL
 from app.modules.production.vna_planner import RfAsset, band_judgement, plan_connections, rf_data_unconfirmed
 from app.modules.production.vna_profiles import derive_profile
 from app.modules.production.vna_characterization import characterization_band
-from app.modules.references.coax_vswr import cable_card, components_of, parse_number
+from app.modules.references.coax_vswr import cable_card, components_of, customer_of, parse_number, table_covers
 from app.shared.clock import MOSCOW, as_utc, moscow_now
 from app.shared.http_auth import Principal, production_overview_principal
 from .coax_vswr_api import CoaxRefs, _task_etk, coax_config, task_norm
@@ -94,6 +94,21 @@ def _calibration_kit_ids(chains) -> list[UUID]:
     return list(dict.fromkeys(UUID(entry["kit_id"]) for entry in entries if entry.get("kit_id")))
 
 
+STAND_LOSS_UNDEFINED = "Норма затухания на 18 ГГц не определена — перевыпустите ЭТК изделия"
+
+
+def stand_loss_defined(norm, top_mhz: float) -> bool:
+    """A loss norm at the stand's top (03.12.2026): the customer's `lossMaxDb`, or the cable's maximum-loss table
+    (`cable.attenuationMax`, ETK since 02.12) covering that frequency. Older snapshots carry only the loss at the top of
+    the components' band — judging by it would be looser than the passport's norm at 18 ГГц."""
+    if parse_number((customer_of(norm) or {}).get("lossMaxDb")):
+        return True
+    cable = norm.get("cable") if isinstance(norm.get("cable"), dict) else {}
+    curve = tuple(sorted((float(freq), float(loss)) for freq, loss in cable.get("attenuationMax") or ()
+                         if parse_number(freq) and parse_number(loss)))
+    return bool(curve) and table_covers(curve, top_mhz)
+
+
 @router.get("/vna-plan")
 def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
              _principal: Annotated[Principal, Depends(production_overview_principal)],
@@ -139,6 +154,10 @@ def vna_plan(task_id: UUID, operation_id: UUID, instrument_id: UUID,
                              # Р-4 (прил. А.2): the VNA's maximum, but no more than a sweep file ERP can store (6 МиБ).
                              max_points=min(rf.max_points, FILE_POINTS_MAX) if rf.confirmed and rf.max_points else None,
                              instrument_band_ghz=band)
+    if profile.get("stand_top_mhz") and not stand_loss_defined(norm, float(profile["stand_top_mhz"])):
+        # Координатор 08.12.2026 (ревью #1261): без таблицы потерь кабеля норма затухания на 18 ГГц не определена —
+        # судить по норме верха полосы (26,5 ГГц, мягче) нельзя; клип отказывает.
+        profile = {**profile, "status": "blocked", "problems": [*profile["problems"], STAND_LOSS_UNDEFINED]}
     dut, problems = _dut_interfaces(coax, rows)
     if card is None or card.params.get("impedance_ohm") != 50:
         problems.append("Не подтверждено волновое сопротивление кабеля 50 Ом")

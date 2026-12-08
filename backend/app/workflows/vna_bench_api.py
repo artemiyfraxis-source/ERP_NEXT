@@ -61,6 +61,7 @@ from app.modules.production.rf_kit_characterization import CHARACTERIZED_DEFINIT
 from app.modules.production.rf_kit_characterization_infrastructure import (RfKitRepository, RfKitStandardRow,
                                                                            RfStandardCharacterizationRow)
 from app.modules.production.rf_interfaces import RfDetails, parse_interfaces
+from app.modules.production.vna_profiles import stand_limit_note
 from app.modules.production.vna_port_adapters import outer_interface, port_adapter_sides, select_port_adapters
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.vna_planner import frequency_limit_note, rf_data_unconfirmed
@@ -1818,7 +1819,7 @@ def open_session(principal: Person, now: Now, factory: Factory, techcards_factor
                     adapters = _stand_adapters(uow, chains, profile, plan["profile"]["band_mhz"], now, model)
             assembly = dict(task_id=str(payload.assembly.task_id), operation_id=str(operation_id), adapters=adapters,
                             task_number=task.number, norm=plan["profile"]["norm"], band_mhz=plan["profile"]["band_mhz"],
-                            vswr_max=plan["profile"]["limit_line"]["vswr_max"],
+                            vswr_max=plan["profile"]["limit_line"]["vswr_max"], **_stand_limit(plan["profile"]),
                             norm_source=(plan["profile"]["norm"].get("source") or plan["profile"]["norm"].get("label")
                                          or "норма ЭТК"))
         with factory() as uow:
@@ -3107,7 +3108,8 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
         raise ValueError("На рабочем месте — двухпортовый замер КБ с калибровкой АКМ")
     norm = dict(kb_plan["profile"]["norm"])
     measured_band = [float(band[0]), float(band[1])]
-    norm.update(bandMhz=measured_band)
+    # The norm keeps its own band; above the stand's top (03.12.2026) only the sweep and the judged band stop there.
+    norm.update(bandMhz=[float(v) for v in source.get("norm_band_mhz") or measured_band])
     if mismatch := _port_adapter_mismatch(row.snapshot, chains.get("measurement_connections")):
         raise ValueError(mismatch)
     adapters = (_stand_adapters(uow, chains, profile, measured_band, now, row.snapshot.get("vna_model") or bench.VNA_MODEL)
@@ -3116,7 +3118,14 @@ def _grid_assembly(uow, row, target: Target, kb_plan: dict, now) -> dict:
     return dict(task_id=str(target.task_id), operation_id=kb_plan["operation_id"], task_number=task.number, norm=norm,
                 band_mhz=measured_band, vswr_max=source["limit_line"]["vswr_max"],
                 norm_source=(source["norm"].get("source") or source["norm"].get("label") or "норма ЭТК"),
-                adapters=adapters, grid="СИ")
+                adapters=adapters, grid="СИ", **_stand_limit(source))
+
+
+def _stand_limit(profile: dict) -> dict:
+    """Owner 03.12.2026 (70К.26.20): a КБ band above the stand's top is measured up to it — the top and the note go with
+    the assembly into the plan hint and the record (`vna_profiles.derive_profile`)."""
+    top = profile.get("stand_top_mhz")
+    return dict(stand_top_mhz=float(top), band_note=stand_limit_note(float(top))) if top else {}
 
 
 def _run_assembly(row, item: dict) -> dict:
@@ -4598,9 +4607,11 @@ def _assembly(uow, repository, row, command, artifact, item, data, now):
     measurement = record_vswr(RecordVswrCommand(
         task_id=UUID(item["task_id"]), position=item["product_position"], instrument_id=row.instrument_id, file_name="",
         content=b"", files=files, port_mapping={"1": "A", "2": "B"}, norm=assembly["norm"],
-        loss_norm_db=measured_loss_norm(assembly["norm"]),
+        # Above the stand's top (03.12.2026) the loss is judged against its norm at the top measured, as the passport.
+        loss_norm_db=measured_loss_norm(assembly["norm"], top_mhz=assembly.get("stand_top_mhz")),
         extra_uncertainty=widening, extra_uncertainty_reason=widening_reason,
         reason=assembly.get("band_note") or "", confirmation_required=held,
+        stand_top_mhz=Decimal(str(assembly["stand_top_mhz"])) if assembly.get("stand_top_mhz") else None,
         actor=_actor(row.snapshot), now=now, continue_series=not item.get("fresh_series")), uow, manage_transaction=False)
     # Результат изделия на стенде — худшее из КСВН и затухания (0226); «Годно», ждущее контролёра, остаётся «Годно» на
     # стенде с пометкой (его `outcome` для приёмки — не годен, пока контролёр не подтвердит).

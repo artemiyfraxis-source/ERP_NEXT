@@ -49,3 +49,24 @@ def test_missing_or_incompatible_inputs_block(changes):
     {"status": "ok", "vswrMax": float('nan'), "bandMhz": [1, 2]}])
 def test_incomplete_norm_is_visible(norm):
     assert derive_profile(norm)["status"] == "blocked"
+
+
+def test_a_band_above_the_stand_top_is_swept_up_to_it_with_the_note():
+    """Owner 03.12.2026 (70К.26.20): a КБ to 26,5 ГГц on the 18 ГГц stand — measured to 18 ГГц, the rest stated."""
+    result = derive_profile({**NORM, "bandMhz": [1, 26500]}, length_m=.6, velocity_factor=.7, max_points=100001,
+                            instrument_band_ghz=(.0001, 18))
+    assert result["status"] == "ready" and not result["problems"]
+    assert result["band_mhz"] == [1, 18000] and result["norm_band_mhz"] == [1, 26500] and result["stand_top_mhz"] == 18000
+    assert result["limit_line"]["band_mhz"] == [1, 18000]
+    assert result["notes"] == ["Выше 18 ГГц не проверяется — предел стенда"]
+    # The А.2 grid is counted on the swept band, not on the norm's.
+    assert result["required_points"] == profile()["required_points"]
+    assert profile()["stand_top_mhz"] is None and profile()["norm_band_mhz"] == [1, 18000]
+
+
+@pytest.mark.parametrize("vna", [(.001, 6), (.1, 18)])
+def test_a_narrower_vna_or_a_band_below_the_vna_start_still_refuses(vna):
+    """Only the shop's widest stand is a stand limit; a 6 ГГц VNA or a VNA starting above the band refuses as before."""
+    result = derive_profile({**NORM, "bandMhz": [1, 26500]}, length_m=.6, velocity_factor=.7, max_points=100001,
+                            instrument_band_ghz=vna)
+    assert result["status"] == "blocked" and "Полоса нормы выходит за рабочую полосу ВАЦ" in result["problems"]

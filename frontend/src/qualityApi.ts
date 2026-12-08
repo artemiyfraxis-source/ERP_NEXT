@@ -110,6 +110,8 @@ export interface QcItemCheck {
 export interface QcVswr {
   id: string; attempt: number; max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null;
   verdict: "pass" | "fail" | "border" | "held"; verdict_name: string; measured_at: string; inspector: string; instrument: string;
+  /** 03.12.2026: замер до предела стенда — «выше 18 ГГц не проверяется — предел стенда» (строчными); "" — вся полоса нормы. */
+  stand_note?: string;
 }
 
 export interface QcItemLink { serial_id: string; short: string }

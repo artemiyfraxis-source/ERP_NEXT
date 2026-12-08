@@ -756,9 +756,10 @@ def assembly_loss_norm(norm: Mapping[str, Any], top_mhz: float | None = None) ->
                                connector_specs=[insertion_loss_spec(end.get("insertionLoss")) for end in ends])
 
 
-def measured_loss_norm(norm: Mapping[str, Any], band_to_mhz: object = None) -> Decimal | None:
+def measured_loss_norm(norm: Mapping[str, Any], band_to_mhz: object = None, *, top_mhz: float | None = None) -> Decimal | None:
     """Норма затухания для записи замера: `assembly_loss_norm` на верхней частоте полосы замера — полосы нормы, а без
-    её верха — полосы, указанной при замере (`band_to_mhz`); нормы нет — None."""
-    top = _band_top(norm.get("bandMhz")) or parse_number(band_to_mhz)
+    её верха — полосы, указанной при замере (`band_to_mhz`); `top_mhz` — предел стенда (03.12.2026: полоса нормы выше
+    18 ГГц меряется до него, и затухание судится по норме на этой частоте, как в паспорте); нормы нет — None."""
+    top = top_mhz or _band_top(norm.get("bandMhz")) or parse_number(band_to_mhz)
     found = assembly_loss_norm(norm, top)
     return Decimal(str(found["lossMaxDb"])) if found["status"] == STATUS_OK and found["lossMaxDb"] is not None else None

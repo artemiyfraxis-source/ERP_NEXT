@@ -382,6 +382,24 @@ def test_an_item_on_the_border_gets_only_a_draft_and_is_never_archived():
     assert passport_basis(passport) is None and passport_status("FRX.831К.КБ2.3", passport) == "на границе — требуется перемер"
 
 
+def test_a_band_above_the_stand_top_is_stated_on_the_passport():
+    """Owner 03.12.2026 (70К.26.20): measured up to the stand's 18 ГГц — the passport line says the rest is not checked."""
+    from app.workflows.coax_passport_pdf import coax_passport_pdf
+
+    check = {"kind": "vswr", "title": "КСВН по ВАЦ", "verdict": "pass", "verdict_name": "Годно",
+             "inspected_at": "2026-12-08T12:00:00+03:00",
+             "measurement": {"id": "m1", "attempt": 1, "max_vswr": 1.31, "max_vswr_mhz": 17200,
+                             "band_mhz": [10, 18000], "decision": {"status": "pass", "uncertainty": 0.03},
+                             "file_meta": {"stand_top_mhz": 18000, "norm_band_to_mhz": 26500,
+                                           "stand_note": "Выше 18 ГГц не проверяется — предел стенда"},
+                             "trace": [{"mhz": 10, "vswr": 1.01}, {"mhz": 17200, "vswr": 1.31}, {"mhz": 18000, "vswr": 1.2}]}}
+    passport = {"product": {"name": "Кабельная сборка", "factory_number": "FRX.70К.26.20.1", "project": "70К.26"},
+                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 26500]}, "checks": [check],
+                "inspected_at": "2026-12-08T12:00:00+03:00", "certificate": {"made_on": "2026-12-08"}}
+    text = " ".join(_text(coax_passport_pdf(passport)).split())
+    assert "выше 18 ГГц не проверяется — предел стенда" in text
+
+
 def test_the_passport_prints_the_norm_as_the_calculator_gave_it():
     """Норму до ближайших 0,05 округляет расчёт нормы (`coax_vswr.norm_step`); норма заказчика — как написана; паспорт
     сам не округляет."""
@@ -800,3 +818,41 @@ def test_a_pass_above_the_norm_shows_the_vna_uncertainty_and_a_held_pass_is_a_dr
     assert draft_reason({"checks": [{"verdict": "border"}]})[0] == "на границе — требуется перемер"
     assert not is_draft(passport)
     assert passport_status("1", {"checks": [{"verdict": "held"}]}) == "ждёт подтверждения ОТК"
+
+
+def test_a_band_above_the_stand_top_is_stated_on_the_public_e_passport():
+    """Ревью #1261: электронный паспорт — заметка при вердикте и в строке «Диапазон частот»."""
+    from app.workflows.coax_public_passport import public_item_passport, public_item_passport_html
+
+    check = {"kind": "vswr", "title": "КСВН по ВАЦ", "verdict": "pass", "verdict_name": "Годно",
+             "inspected_at": "2026-12-08T12:00:00+03:00",
+             "measurement": {"id": "m1", "attempt": 1, "max_vswr": 1.31, "max_vswr_mhz": 17200, "band_mhz": [10, 18000],
+                             "file_meta": {"stand_top_mhz": 18000, "stand_note": "Выше 18 ГГц не проверяется — предел стенда"},
+                             "trace": [{"mhz": 10, "vswr": 1.01}, {"mhz": 17200, "vswr": 1.31}]}}
+    passport = {"product": {"name": "Кабельная сборка", "factory_number": "FRX.70К.26.20.1", "project": "70К.26"},
+                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 26500]}, "checks": [check],
+                "inspected_at": "2026-12-08T12:00:00+03:00", "certificate": {"made_on": "2026-12-08"}}
+    view = public_item_passport(passport)
+    assert view["stand_note"] == "выше 18 ГГц не проверяется — предел стенда"
+    html = public_item_passport_html(view, pdf_path="/p/x.pdf")
+    assert html.count("выше 18 ГГц не проверяется — предел стенда") == 2   # at the verdict and in the band row
+
+
+def test_an_item_outside_the_sample_states_the_stand_limit_of_its_sample():
+    """Ревью #1261, «1 из N»: у изделия вне выборки своего замера нет — оговорку о пределе стенда несут образцы выборки,
+    и её печатают паспорт PDF (раздел 5) и электронный паспорт."""
+    from app.workflows.coax_passport_pdf import coax_passport_pdf, sample_stand_note
+    from app.workflows.coax_public_passport import public_item_passport, public_item_passport_html
+
+    note = "выше 18 ГГц не проверяется — предел стенда"
+    sample = {"every": 3, "units": [
+        {"position": 1, "factory_number": "FRX.70К.26.20.1", "verdict": "pass", "verdict_name": "Годно", "max_vswr": 1.31, "stand_note": note},
+        {"position": 4, "factory_number": "FRX.70К.26.20.4", "verdict": "pass", "verdict_name": "Годно", "max_vswr": 1.29, "stand_note": note}]}
+    assert sample_stand_note(sample) == note and sample_stand_note({"every": 3, "units": [{"stand_note": ""}]}) == ""
+    passport = {"product": {"name": "Кабельная сборка", "factory_number": "FRX.70К.26.20.2", "project": "70К.26"},
+                "etk": {}, "norm": {"status": "ok", "vswr_max": 1.45, "band_mhz": [10, 26500]}, "checks": [],
+                "vswr_sample": sample, "inspected_at": "2026-12-08T12:00:00+03:00", "certificate": {"made_on": "2026-12-08"}}
+    assert note in " ".join(_text(coax_passport_pdf(passport)).split())
+    view = public_item_passport(passport)
+    assert view["stand_note"] == note and view["decision"].startswith("Годно по выборке партии")
+    assert note in public_item_passport_html(view, pdf_path="/p/x.pdf")

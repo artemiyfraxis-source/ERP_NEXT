@@ -20,6 +20,7 @@ import re
 from typing import Any
 
 from app.modules.production.instrument_norms import spread_text
+from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import repeat_spread
 from app.shared.clock import MOSCOW
 from app.shared.fraxis_document import COMPANY, FONT, INK, RULE, SOFT, FraxisPdf
@@ -725,6 +726,13 @@ def calibration_text(check: Mapping[str, Any]) -> str:
 VSWR_STATES = {"border": "На границе допуска"}
 
 
+def sample_stand_note(sample: Mapping[str, Any] | None) -> str:
+    """«выше 18 ГГц не проверяется — предел стенда» выборки партии (1 из N), если её образцы мерили до предела стенда
+    (03.12.2026); "" — образцы измерены на всей полосе нормы."""
+    notes = sorted({str(unit.get("stand_note") or "") for unit in (sample or {}).get("units") or ()} - {""})
+    return "; ".join(notes)
+
+
 def loss_outcome(check: Mapping[str, Any], norm: Mapping[str, Any]) -> dict[str, Any] | None:
     """Затухание замера: из паспорта (`check.loss` — записанное стендом или посчитанное сервером), иначе по трассам
     S21 / S12 и норме `norm.loss`. Трасс затухания нет — None."""
@@ -764,6 +772,9 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
             value += f", норма ≤ {number(norm_max)}"
         if not border:
             value += allowance_text(worst, norm_max, allowance)
+        # Owner 03.12.2026 (70К.26.20): a band above the stand's top was measured up to it — the passport says so.
+        if stand_note := stand_note_of(measurement.get("file_meta")):
+            value += "; " + stand_note
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
@@ -837,8 +848,9 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
         pdf.fields(plain, bold=False)
     sample = passport.get("vswr_sample")
     if not passport.get("checks") and sample:
-        pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило. "
-                      "Результаты выборки партии:")
+        stand = sample_stand_note(sample)
+        pdf.paragraph(f"КСВН: контроль выборочный 1 из {sample['every']} — изделие в выборку не входило"
+                      + (f"; образцы — {stand}" if stand else "") + ". Результаты выборки партии:")
         pdf.rows(("№ в партии", "Заводской №", "Результат", "Наибольший КСВН"), [
             (str(unit.get("position")), unit.get("factory_number") or "не выдан", unit.get("verdict_name") or "не измерено",
              number(unit.get("max_vswr"), 3) if unit.get("max_vswr") is not None else DASH)

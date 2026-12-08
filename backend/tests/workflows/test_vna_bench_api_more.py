@@ -1274,7 +1274,7 @@ def _with_loss_norm(monkeypatch):
     from decimal import Decimal
 
     from app.workflows import vna_bench_api as bench_api
-    monkeypatch.setattr(bench_api, "measured_loss_norm", lambda norm: Decimal("1.000"))
+    monkeypatch.setattr(bench_api, "measured_loss_norm", lambda norm, *_args, **_kw: Decimal("1.000"))
 
 
 def _latest_ready(env, task_id):

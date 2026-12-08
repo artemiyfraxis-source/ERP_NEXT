@@ -151,3 +151,21 @@ it("an answer without the certificate block (older server) still prints the para
   expect(html).not.toContain("ПЗ-");
   expect(html).not.toMatch(/null|undefined|Invalid Date|NaN/);
 });
+
+// Ревью #1261: КБ до 26,5 ГГц, измеренная до предела стенда 18 ГГц (03.12.2026), — заметка в таблице «Измерено» и в приёмке.
+it("states «выше 18 ГГц не проверяется — предел стенда» in the measured band and at the verdict", () => {
+  const stand: PassportCheck = { ...check, measurement: { ...check.measurement!, band_mhz: [10, 18000],
+    file_meta: { stand_top_mhz: 18000, stand_note: "Выше 18 ГГц не проверяется — предел стенда" } } };
+  const html = buildCoaxPassportHtml(passport([stand], { norm: { ...passport().norm, band_mhz: [10, 26500] } }));
+  expect(html.match(/выше 18 ГГц не проверяется — предел стенда/g)).toHaveLength(2);
+  expect(html).toContain("результат — Годно (выше 18 ГГц не проверяется — предел стенда)");
+  expect(buildCoaxPassportHtml(passport())).not.toContain("предел стенда");
+});
+
+// Ревью #1261, «1 из N»: изделие вне выборки — оговорку о пределе стенда несут образцы выборки.
+it("an item outside the sample states the stand limit of the sampled units", () => {
+  const note = "выше 18 ГГц не проверяется — предел стенда";
+  const html = buildCoaxPassportHtml(passport([], { vswr_sample: { every: 3, units: [
+    { position: 1, serial_number: "ПЗ-1-01", factory_number: "FRX.1", verdict: "pass", verdict_name: "Годно", max_vswr: 1.31, stand_note: note }] } }));
+  expect(html).toContain(`изделие в выборку не входило; образцы — ${note}`);
+});

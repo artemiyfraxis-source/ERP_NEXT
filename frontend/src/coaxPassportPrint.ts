@@ -71,6 +71,13 @@ function vswrCheckOf(passport: CableAssemblyPassport): PassportCheck | undefined
   return passport.checks.find((check) => check.kind === "vswr");
 }
 
+/** 03.12.2026 (70К.26.20): замер до предела стенда — «выше 18 ГГц не проверяется — предел стенда» строчными, чтобы
+ *  идти после «; » (те же слова, что сервер, `vna_profiles.stand_note_of`); "" — полоса нормы измерена целиком. */
+export function standNoteOf(measurement?: { file_meta?: Record<string, unknown> | null } | null): string {
+  const note = String(measurement?.file_meta?.stand_note ?? "");
+  return note ? note.charAt(0).toLowerCase() + note.slice(1) : "";
+}
+
 function electricalTable(passport: CableAssemblyPassport): string {
   const { norm } = passport;
   const check = vswrCheckOf(passport);
@@ -84,8 +91,8 @@ function electricalTable(passport: CableAssemblyPassport): string {
     measured = `выборочный контроль 1 из ${passport.vswr_sample.every}`;
   }
   const band = norm.band_mhz && norm.band_mhz[0] !== null && norm.band_mhz[1] !== null ? `${ghz(norm.band_mhz[0])} – ${ghz(norm.band_mhz[1])}` : "";
-  const measuredBand = measurement?.band_mhz && measurement.band_mhz[0] !== null && measurement.band_mhz[1] !== null
-    ? `${ghz(measurement.band_mhz[0])} – ${ghz(measurement.band_mhz[1])}` : "";
+  const measuredBand = [measurement?.band_mhz && measurement.band_mhz[0] !== null && measurement.band_mhz[1] !== null
+    ? `${ghz(measurement.band_mhz[0])} – ${ghz(measurement.band_mhz[1])}` : "", standNoteOf(measurement)].filter(Boolean).join("; ");
   const rows: [string, string, string][] = [["КСВН", normText, measured]];
   // Разброс повторных подключений — от двух подключений, на решение не влияет (СТО ФРАК-002-2026 изм. 1 к ред. 3, 12.4.3).
   const spread = measurement?.vswr_spread;
@@ -112,13 +119,16 @@ function acceptance(passport: CableAssemblyPassport): string {
   for (const check of passport.checks) {
     const measurement = check.measurement;
     const manual = measurement?.verdict_manual ? ` (вердикт назначен вручную: ${measurement.verdict_reason})` : "";
+    const stand = standNoteOf(measurement) ? ` (${standNoteOf(measurement)})` : "";
     lines.push(`${check.title}: запись замера от ${formatDay(check.inspected_at)}${measurement ? `, попытка ${measurement.attempt}` : ""}` +
-      `, результат — ${check.verdict_name}${manual}; ${instrumentText(check)}; контролёр ${check.inspector.name.replace(/\.+$/, "")}.`);
+      `, результат — ${check.verdict_name}${stand}${manual}; ${instrumentText(check)}; контролёр ${check.inspector.name.replace(/\.+$/, "")}.`);
   }
   const sample = passport.vswr_sample;
   let table = "";
   if (!passport.checks.length && sample) {
-    lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило. Результаты выборки партии:`);
+    // 03.12.2026: образцы, измеренные до предела стенда, — та же оговорка, что в паспорте образца.
+    const stand = [...new Set(sample.units.map((unit) => unit.stand_note ?? "").filter(Boolean))].sort().join("; ");
+    lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило${stand ? `; образцы — ${stand}` : ""}. Результаты выборки партии:`);
     const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.factory_number || "не выдан")}</td>` +
       `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
     table = `<table><thead><tr><th>№ в партии</th><th>Заводской №</th><th>Результат</th><th>Наибольший КСВН</th></tr></thead><tbody>${rows}</tbody></table>`;

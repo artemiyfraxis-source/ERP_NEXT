@@ -6,6 +6,21 @@ import math
 from collections.abc import Mapping
 
 C_M_S = 299_792_458
+# Owner 03.12.2026 (70К.26.20): a КБ whose band goes above the shop's widest stand (Planar S50180, 18 ГГц) is measured up to
+# the stand's top; the record and the passport say what was not checked. A narrower VNA is not a stand limit — it refuses.
+STAND_TOP_GHZ = 18.0
+
+
+def stand_limit_note(top_mhz: float) -> str:
+    """«Выше 18 ГГц не проверяется — предел стенда» (the record's reason, the plan's note, the passport line)."""
+    return f"Выше {top_mhz / 1000:g} ГГц не проверяется — предел стенда".replace(".", ",")
+
+
+def stand_note_of(file_meta) -> str:
+    """The note of a measurement taken up to the stand's top, ready to follow «; » in a document line («выше 18 ГГц не
+    проверяется — предел стенда»); "" — measured over the whole norm band."""
+    note = str((file_meta or {}).get("stand_note") or "") if isinstance(file_meta, dict) else ""
+    return note[:1].lower() + note[1:]
 
 
 def _number(value):
@@ -41,6 +56,22 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
         problems.append("Не подтверждено максимальное число точек ВАЦ")
     ripple = step = required = points = None
     notes = []
+    norm_band, stand_top = list(band), None
+    if instrument_band_ghz is None:
+        problems.append("Не подтверждена рабочая полоса ВАЦ")
+    elif valid_band:
+        low, high = (_number(v) for v in instrument_band_ghz)
+        if low is None or high is None or low > lower / 1000:
+            problems.append("Полоса нормы выходит за рабочую полосу ВАЦ")
+        elif high < upper / 1000:
+            if high + 1e-9 < STAND_TOP_GHZ or high * 1000 <= lower:
+                problems.append("Полоса нормы выходит за рабочую полосу ВАЦ")
+            else:
+                # The sweep, the А.2 grid and the judged band stop at the stand's top (the norm keeps its own band).
+                stand_top = high * 1000
+                upper = stand_top
+                band = [lower, upper]
+                notes.append(stand_limit_note(stand_top))
     if valid_band and length is not None and length > 0 and velocity is not None and 0 < velocity <= 1:
         ripple = C_M_S * velocity / (2 * length) / 1e6
         step = ripple / 10
@@ -56,13 +87,8 @@ def derive_profile(norm: Mapping, *, length_m=None, velocity_factor=None, max_po
                 need, got = (f"{value:.3f}".replace(".", ",") for value in (step, actual))
                 notes.append(f"По прил. А.2 нужно {required} точек (шаг ≤ {need} МГц), ВАЦ даёт {points} — замер на "
                              f"{points} точках, шаг {got} МГц")
-    if instrument_band_ghz is None:
-        problems.append("Не подтверждена рабочая полоса ВАЦ")
-    elif valid_band:
-        low, high = (_number(v) for v in instrument_band_ghz)
-        if low is None or high is None or low > lower / 1000 or high < upper / 1000:
-            problems.append("Полоса нормы выходит за рабочую полосу ВАЦ")
     return dict(status="blocked" if problems else "ready", problems=problems, notes=notes, band_mhz=band,
+                norm_band_mhz=norm_band, stand_top_mhz=stand_top,
                 sweep="LIN", points=points, required_points=required, ripple_mhz=ripple,
                 target_step_mhz=step, actual_step_mhz=(upper - lower) / (points - 1) if valid_band and points else None,
                 if_bandwidth_hz=1000, power_dbm=-5, impedance_ohm=50, format="SWR",
