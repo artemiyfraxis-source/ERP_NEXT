@@ -272,22 +272,48 @@ def close(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool, now:
     return run
 
 
+def lost_continuation(row: queue.MachineWriteRow | None) -> bool:
+    """A run that took over the counter start of its job's earlier run («Передано на станок ещё раз») and then failed or
+    turned void before it counted (write expired / refused, counter check moved or unknown): the pieces cut under the
+    earlier run are still counted from that start — by it, until another write continues it or freezes its count."""
+    run = info(row)
+    return (run is not None and bool(run.get("continues")) and not run.get("closed_at") and not run.get("continued")
+            and run.get("counter_start") is not None and "frozen_count" not in run
+            and (row.status in FAILED or run.get("check") in VOID_CHECKS))
+
+
+def _lost_done(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> int | None:
+    """Pieces made since the start a lost continuation holds; None — unknown (counter reset or not read)."""
+    seen = progress(row, words, link_ok)
+    return None if seen["reset"] else seen["done"]
+
+
 def supersede(session: Session, equipment_id: UUID, new: dict, now: datetime, actor_name: str) -> dict:
     """Before a new run is queued: the open run of the same job lends its counter start; an open run of another job
-    is closed with its count. → the new run (with the inherited start, if any)."""
+    is closed with its count. A lost continuation of the same job (`lost_continuation`) lends its start the same way;
+    of another job — its count is frozen now, so the next job's pieces never grow it. → the new run (with the
+    inherited start and `continues`, the run it continues, if any)."""
     row = current(session, equipment_id, for_update=True)
-    if not is_open(row):
-        return new
-    old = info(row) or {}
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     link_ok = rules.link_status(snapshot, now) == "ok"
     words = rules.snapshot_words(snapshot)
+    carried = lambda old: {"expect": old["expect"]} if "expect" not in new and old.get("expect") is not None else {}  # noqa: E731
+    if lost_continuation(row):
+        old = info(row) or {}
+        done = _lost_done(row, words, link_ok)
+        if same_job(old, new) and done is not None:
+            _set(row, {**old, "continued": True})
+            return {**new, "counter_start": old["counter_start"], "continues": str(row.id), **carried(old)}
+        _set(row, {**old, "frozen_count": done, "frozen_at": queue.moment(now)})
+        return new
+    if not is_open(row):
+        return new
+    old = info(row) or {}
     if same_job(old, new) and old.get("counter_start") is not None \
             and progress(row, words, link_ok)["stage"] not in ("reset", "nolink"):
         _set(row, {**old, "closed_at": queue.moment(now), "closed_by": actor_name[:200],
                    "closed_why": "Передано на станок ещё раз", "continued": True})
-        carried = {"expect": old["expect"]} if "expect" not in new and old.get("expect") is not None else {}
-        return {**new, "counter_start": old["counter_start"], **carried}
+        return {**new, "counter_start": old["counter_start"], "continues": str(row.id), **carried(old)}
     close(row, words, link_ok, now, actor_name, "Передано другое задание")
     return new
 
@@ -329,20 +355,28 @@ def tag(row: queue.MachineWriteRow, run: dict) -> None:
 
 
 def done_before(session: Session, equipment_id: UUID, new: dict, now: datetime) -> int:
-    """Pieces the open run of this same job has already made (a re-transfer writes only the rest); 0 — none."""
+    """Pieces the open run of this same job has already made (a re-transfer writes only the rest); 0 — none. A lost
+    continuation of the same job counts too: its re-transfer failed, the pieces cut before it were still cut."""
     row = current(session, equipment_id)
-    if not is_open(row) or not same_job(info(row) or {}, new):
+    if not same_job(info(row) or {}, new):
         return 0
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
-    seen = progress(row, rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok")
+    words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
+    if lost_continuation(row):
+        return (_lost_done(row, words, link_ok) or 0) if link_ok else 0
+    if not is_open(row):
+        return 0
+    seen = progress(row, words, link_ok)
     return seen["done"] or 0 if seen["stage"] not in ("reset", "nolink") else 0
 
 
 def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datetime) -> dict[tuple[str, str], int | None]:
     """Pieces each cutting job (group, cut length) has made on this machine: the counts of its closed runs and of the
-    open one, written since `since`. A failed or void run counts nothing; a run closed as «Передано на станок ещё раз»
-    lends its start to the next one, which counts both. None — a run whose count is unknown (counter reset or
-    unread, no fresh data)."""
+    open one, written since `since`. A run closed as «Передано на станок ещё раз» (`continued`) counts nothing by
+    itself: it lends its start to the next one, which counts the pieces of both from that start. A failed or void run
+    counts nothing — unless it is a lost continuation (`lost_continuation`): then it counts from the start it took
+    over, live, or its count frozen when another job was written. None — a run whose count is unknown (counter reset
+    or unread, no fresh data)."""
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
     counts: dict[tuple[str, str], int | None] = {}
@@ -350,9 +384,14 @@ def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datet
             queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
             queue.MachineWriteRow.created_at >= since)):
         run = info(row)
-        if run is None or run["kind"] != "cutting" or row.status in FAILED or run.get("check") in VOID_CHECKS                 or run.get("continued"):
+        if run is None or run["kind"] != "cutting" or run.get("continued"):
             continue
-        if run.get("closed_at"):
+        lost = (row.status in FAILED or run.get("check") in VOID_CHECKS)
+        if lost and not (run.get("continues") and run.get("counter_start") is not None and not run.get("closed_at")):
+            continue
+        if lost:
+            count = run["frozen_count"] if "frozen_count" in run else _lost_done(row, words, link_ok)
+        elif run.get("closed_at"):
             count = run.get("machine_count")
         else:
             seen = progress(row, words, link_ok)

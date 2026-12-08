@@ -663,7 +663,7 @@ def _journal_ob019(session, entry: dict, now: datetime) -> list[dict]:
             events.append({"at": _moment(snapshot.reported_at, now), "text": "Сейчас: " + alarm["text"],
                            "tone": alarm["tone"]})
         if snapshot.error:
-            events.append({"at": _moment(snapshot.reported_at, now), "text": rules.agent_error(snapshot.error), "tone": "warn"})
+            events.append({"at": _moment(snapshot.reported_at, now), "text": rules.agent_error(snapshot.error, entry["link"].kind if entry.get("link") is not None else ""), "tone": "warn"})
     if entry.get("equipment_id"):
         for event in session.scalars(select(AuditEventRow).where(
                 AuditEventRow.aggregate_id == UUID(entry["equipment_id"]),
@@ -701,7 +701,7 @@ def _connection(entry: dict, now: datetime) -> dict:
                 "version": link.bridge_version, "link": _tone(rules.link_status(entry["snapshot"], now)),
                 "last_seen": entry["last_seen"],
                 "extra": [["Служба Modbus", link.service_version]] if entry["kind"] == "ob019" else [],
-                "error": rules.agent_error(entry["snapshot"].error) if entry["snapshot"] else "",
+                "error": rules.agent_error(entry["snapshot"].error, link.kind) if entry["snapshot"] else "",
                 "error_raw": _raw_error(entry["snapshot"])}
     if entry["kind"] == "marking":
         agent = entry["agent"]
@@ -804,7 +804,7 @@ def machine_card(equipment_id: UUID, _principal: Reader, factory: Factory, now: 
             "service_version": link.service_version, "bridge_version": link.bridge_version,
             "link": _tone(code), "reported_at": _moment(reported, now),
             "age_seconds": None if reported is None else max(0, int(rules.since(reported, now).total_seconds())),
-            "error": rules.agent_error(snapshot.error) if snapshot else "",
+            "error": rules.agent_error(snapshot.error, link.kind) if snapshot else "",
             # The agent's own words for the engineer («Подключение»); the operator reads only `error`.
             "error_raw": _raw_error(snapshot),
             # The last time the PLC itself answered (a report with words), not just the agent.
