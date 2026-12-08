@@ -946,7 +946,9 @@ export interface FulfillmentFound {
 }
 /** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
 export interface FulfillmentScanResult {
-  message: string; lot_id: string; grn: string; package: string; article: string; kb: string; reserved: string | number;
+  message: string; lot_id: string; grn: string; package: string; article: string; name?: string; request_id?: string; line_id?: string;
+  /** Проект, куда встала партия: приходит от скана с доски (без выбранного проекта), нужен для «отменить скан». */
+  project?: string; kb: string; reserved: string | number;
   remaining: string | number; waiting_kb: string | null; waiting_kb_need: string | number | null; unit: string;
   bindings: unknown[]; versions: Record<string, number>;
 }
@@ -4297,6 +4299,9 @@ export const fulfillmentApi = {
   /** «Скан ГРН»: партия по коду этикетки встаёт в резерв позиции проекта, которой подходит. */
   scanGrn: (project: string, code: string, versions?: Record<string, number>) =>
     api<FulfillmentScanResult>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn`, { method: "POST", body: JSON.stringify({ code, versions }) }),
+  /** «Скан ГРН» с доски: сервер сам выбирает проект, где партию ждут; `project` в ответе — для отмены. */
+  scanGrnAny: (code: string, versions?: Record<string, number>) =>
+    api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code, versions }) }),
   undoScan: (project: string, bindings: unknown[], versions: Record<string, number>) =>
     api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ bindings, versions }) }),
   /** «Набрать найденное» / «Назначить отмеченные»: резерв найденных позиций; без line_ids — всех найденных проекта. */

@@ -43,16 +43,18 @@ const scanDone = {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
 let scanFails = false;
+let bindStatus = 200;
 let foundCalls = 0;
 function serve() {
-  posts.length = 0; foundCalls = 0; scanFails = false;
+  posts.length = 0; foundCalls = 0; scanFails = false; bindStatus = 200;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
-      if (path.endsWith("/scan-grn")) return scanFails ? json({ detail: "ГРН FRX.26.9999999 не найден на складе" }, 422) : json(scanDone);
+      if (path.endsWith("/scan-grn")) return scanFails ? json({ detail: "ГРН FRX.26.9999999 не найден на складе" }, 422) : json(path === "/api/issues/scan-grn" ? { ...scanDone, project: "663К.1" } : scanDone);
       if (path.endsWith("/scan-grn/undo")) return json({ requests });
+      if (path.endsWith("/bind-found") && bindStatus !== 200) return json({ detail: bindStatus === 409 ? "Заявка изменилась, обновите доску" : "Нечего набирать: найденных позиций нет" }, bindStatus);
       if (path.endsWith("/bind-found")) return json({ reserved_positions: 2, requests });
       return json({ request: requests[0], message: "ok", requests: [] });
     }
@@ -83,20 +85,20 @@ it("board card shows «цех с», found counts from one request per project, a
   await waitFor(() => expect(foundCalls).toBe(2));
 });
 
-it("board «Скан ГРН» needs a project, shows the result line, undoes it and shows the Russian error inline", async () => {
+it("board «Скан ГРН» has no project select: posts to /api/issues/scan-grn, shows the result line, undoes it and shows the Russian error inline", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="pick" />);
   await screen.findByRole("button", { name: "Открыть 663К.1" });
   const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
   fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
   fireEvent.submit(input.closest("form")!);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Сначала выберите проект");
-  fireEvent.change(screen.getByLabelText("Проект для скана ГРН"), { target: { value: "663К.1" } });
-  fireEvent.submit(input.closest("form")!);
+  expect(screen.queryByLabelText("Проект для скана ГРН")).not.toBeInTheDocument();
   expect(await screen.findByText(scanDone.message)).toBeInTheDocument();
+  expect(posts.find((post) => post.path.endsWith("/scan-grn"))!.path).toBe("/api/issues/scan-grn");
   expect(posts.find((post) => post.path.endsWith("/scan-grn"))!.body).toEqual({ code: "FRX.26.0000037", versions: { "1": 3, "2": 3 } });
   fireEvent.click(screen.getByRole("button", { name: "отменить" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))).toBeTruthy());
+  expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.path).toBe("/api/issues/projects/663%D0%9A.1/scan-grn/undo");
   expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.body).toEqual({ bindings: scanDone.bindings, versions: scanDone.versions });
   await waitFor(() => expect(screen.queryByText(scanDone.message)).not.toBeInTheDocument());
   scanFails = true;
@@ -123,4 +125,14 @@ it("project window: sections, checked found rows, «Назначить отме�
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/bind-found"))).toBeTruthy());
   expect(posts.find((post) => post.path.endsWith("/bind-found"))!.body).toEqual({ line_ids: ["1-1"], versions: { "1": 3, "2": 3 } });
   expect(await screen.findByText("Назначено поз.: 2")).toBeInTheDocument();
+});
+
+it.each([[409, "Заявка изменилась, обновите доску"], [422, "Нечего набирать: найденных позиций нет"]])("board «Набрать найденное»: %i shows the Russian detail inline", async (status, detail) => {
+  serve();
+  render(<FulfillmentPage principal={principal} mode="pick" />);
+  const card = (await screen.findByRole("button", { name: "Открыть 663К.1" })).closest("article") as HTMLElement;
+  const button = await within(card).findByRole("button", { name: "Набрать найденное · 2" });
+  bindStatus = status;
+  fireEvent.click(button);
+  expect(await screen.findByRole("alert")).toHaveTextContent(detail);
 });

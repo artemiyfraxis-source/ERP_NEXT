@@ -71,14 +71,13 @@
 .fb-receiver-row .warning-inline { flex-basis: 100%; margin: 0; }
 .fb-receiver select, .fb-receiver input { font-size: 13px; }
 @media (pointer: coarse) { .fb-receiver select, .fb-receiver input { min-height: 40px; } }
-.fb-handouts { display: grid; gap: 1px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-handouts { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; white-space: normal; overflow-wrap: anywhere; gap: 1px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-handouts .none { color: var(--muted-foreground); font-style: italic; }
 
 /* Набор по найденному: «цех с», «найдено на складе», «Скан ГРН» и разделы окна проекта (владелец 08.12.2026). */
 .fb-start, .fb-found { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-start b, .fb-found b { color: var(--foreground); font-weight: 600; }
 .fb-scan-bar { display: flex; align-items: flex-start; gap: 8px; margin-left: auto; }
-.fb-scan-bar select { min-height: 32px; font-size: 13px; max-width: 160px; }
 .fb-scan { display: grid; gap: 4px; margin: 8px 0; }
 .fb-scan.is-compact { margin: 0; }
 .fb-scan-form label { display: flex; align-items: center; gap: 8px; }
@@ -104,4 +103,4 @@
 .fb-grid .loc { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fb-grid small { display: block; color: var(--muted-foreground); font-size: 12px; }
 .fb-grid .kbq { display: inline-block; margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-@media (pointer: coarse) { .fb-scan input, .fb-scan-bar select { min-height: 40px; } }
+@media (pointer: coarse) { .fb-scan input { min-height: 40px; } }

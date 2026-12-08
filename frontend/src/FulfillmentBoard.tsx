@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { failureText, fulfillmentApi } from "./api";
+import { ApiError, failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
 import { formatDay, formatDayMonth } from "./format";
 import { issuable, projectOf } from "./FulfillmentPage";
@@ -348,11 +348,9 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
   // Проекты карточек набора: по ним читается «найдено на складе» (по запросу на проект, не на карточку) и выбирается проект для «Скан ГРН».
   const pickProjects = useMemo(() => mode !== "pick" ? [] : [...new Set(["notStarted", "picking", "waiting"].flatMap((id) => board[id as ColumnId].map((card) => card.project)).filter(Boolean))].slice(0, 80), [board, mode]);
   const found = useFoundCounts(pickProjects, mode === "pick" && loaded, requests);
-  const [scanProject, setScanProject] = useState("");
   const [bindError, setBindError] = useState("");
   const [bindBusy, setBindBusy] = useState(false);
   const [bindNote, setBindNote] = useState("");
-  const projectRequests = (project: string) => requests.filter((request) => projectOf(request) === project);
   async function bindFound(card: BoardCard) {
     if (bindBusy || !card.project) return;
     setBindBusy(true); setBindError(""); setBindNote("");
@@ -361,7 +359,9 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       setBindNote(`${card.title}: назначено поз. ${done.reserved_positions}`);
       await reload?.();
     } catch (reason) {
+      // 409 — заявку изменили: причина и перечитанная доска; 422 «нечего набирать» — строка рядом с кнопкой.
       setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
+      if (reason instanceof ApiError && reason.status === 409) await reload?.();
     } finally { setBindBusy(false); }
   }
   const ctx: Ctx = { ...actions, mode, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
@@ -374,9 +374,7 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       <button type="button" className={`board-chip${late ? " on" : ""}`} aria-pressed={late} onClick={() => setLate(!late)}>Просрочено {overdue}</button>
       {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setLate(false); }}>Сбросить</button>}
       {mode === "pick" && canEdit && <div className="fb-scan-bar">
-        <select aria-label="Проект для скана ГРН" value={scanProject} onChange={(event) => setScanProject(event.target.value)}>
-          <option value="">Проект…</option>{pickProjects.map((project) => <option key={project} value={project}>{project}</option>)}</select>
-        <ScanGrnField project={scanProject} requests={projectRequests(scanProject)} onChanged={async () => { await reload?.(); }} compact />
+        <ScanGrnField requests={requests} onChanged={async () => { await reload?.(); }} compact />
       </div>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}

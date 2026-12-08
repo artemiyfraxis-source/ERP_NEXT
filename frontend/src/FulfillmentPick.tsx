@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
+import { ApiError, failureText, fulfillmentApi, type FulfillmentFound, type FulfillmentFoundPosition, type FulfillmentRequest, type FulfillmentScanResult } from "./api";
 import { kbName } from "./fulfillmentBoardModel";
 import "./fulfillmentBoard.css";
 
@@ -43,7 +43,8 @@ export function useFoundCounts(projects: string[], enabled: boolean, stamp: unkn
 
 /** Поле «Скан ГРН»: код с этикетки → резерв; строка результата с «отменить», ошибка красным под полем. */
 export function ScanGrnField({ project, requests, onChanged, compact = false }: {
-  project: string; requests: FulfillmentRequest[]; onChanged: () => void | Promise<void>; compact?: boolean;
+  /** Пусто — скан с доски: проект выбирает сервер. */
+  project?: string; requests: FulfillmentRequest[]; onChanged: () => void | Promise<void>; compact?: boolean;
 }) {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
@@ -53,21 +54,21 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
     event.preventDefault();
     const value = code.trim();
     if (!value || busy) return;
-    if (!project) { setError("Сначала выберите проект"); return; }
     setBusy(true); setError("");
     try {
-      const done = await fulfillmentApi.scanGrn(project, value, versionsOf(requests));
+      const done = project ? await fulfillmentApi.scanGrn(project, value, versionsOf(requests)) : await fulfillmentApi.scanGrnAny(value, versionsOf(requests));
       setResult(done); setCode("");
       await onChanged();
     } catch (reason) {
       setResult(null); setError(failureText(reason, "Не удалось поставить ГРН в резерв"));
+      if (reason instanceof ApiError && reason.status === 409) await onChanged();
     } finally { setBusy(false); }
   }
   async function undo() {
     if (!result || busy) return;
     setBusy(true); setError("");
     try {
-      await fulfillmentApi.undoScan(project, result.bindings, result.versions);
+      await fulfillmentApi.undoScan(result.project || project || "", result.bindings, result.versions);
       setResult(null);
       await onChanged();
     } catch (reason) {
