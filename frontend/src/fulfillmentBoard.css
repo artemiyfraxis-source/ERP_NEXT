@@ -14,9 +14,6 @@
 .fb-bar { display: flex; height: 6px; overflow: hidden; border-radius: 3px; background: var(--border); }
 .fb-bar-done { background: var(--tone-ok); }
 .fb-bar-absent { background: var(--tone-danger); }
-.fb-place { font-size: 12px; color: var(--muted-foreground); }
-.fb-place b { color: var(--foreground); }
-.fb-place .link-button { padding: 0; font-size: 12px; }
 .fb-lack { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .fb-lack .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fb-lack .n { flex: none; }

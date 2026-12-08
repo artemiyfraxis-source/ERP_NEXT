@@ -8,7 +8,7 @@ import { openLines, PICKED_STAGES, projectOf, stageLabel, TO_PICK_STAGES } from 
    в одной колонке (заявки проекта, попавшие в колонку), заявка без проекта — отдельная карточка. Колонка заявки выводится
    из статуса и строк; ничего не хранится — перезагрузка списка перестраивает доску. */
 
-export type ColumnId = "notStarted" | "picking" | "waiting" | "toIssue" | "inShop" | "returned" | "closed";
+export type ColumnId = "notStarted" | "picking" | "waiting" | "toIssue" | "closed";
 export interface ColumnInfo { id: ColumnId; title: string; hint: string; empty: string; context?: boolean }
 
 /** Колонки одной доски «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08). */
@@ -16,9 +16,7 @@ export const COLUMNS: ColumnInfo[] = [
   { id: "notStarted", title: "Не начата", hint: "сначала — кому раньше в цех", empty: "Новых заявок, где ничего не набрано, нет." },
   { id: "picking", title: "Набирается", hint: "что-то набрано, что-то ещё нет", empty: "Заявок в наборе нет." },
   { id: "waiting", title: "Ждёт поставки", hint: "набрано всё, что есть", empty: "Здесь будут заявки, где всё оставшееся отмечено «нет на складе»." },
-  { id: "toIssue", title: "К выдаче", hint: "ничего ещё не выдано", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
-  { id: "inShop", title: "В цехе", hint: "выдано, возврат не оформлен", empty: "Здесь будут выданные в цех комплекты." },
-  { id: "returned", title: "Возвращено", hint: "разнести остатки", empty: "Здесь будут возвраты из цеха, которые надо разнести." },
+  { id: "toIssue", title: "К выдаче", hint: "ничего ещё не выдано или выдано частично", empty: "Здесь будут укомплектованные комплекты, готовые к выдаче." },
   { id: "closed", title: "Закрыто", hint: "за 30 дней", empty: "За 30 дней закрытых заявок нет.", context: true },
 ];
 
@@ -83,8 +81,9 @@ export function columnOf(request: FulfillmentRequest, now: Date): { column: Colu
     return { column: status === "Новая" && !touched(request) ? "notStarted" : "picking" };
   }
   if (PICKED_STAGES.includes(status)) return { column: "toIssue" };
-  if (status === "КБ Выдана" || status === PARTLY) return { column: "inShop" };
-  if (status === "КБ Возвращена") return { column: "returned" };
+  if (status === PARTLY) return { column: "toIssue" };
+  // Старые строки до массового закрытия: выданы целиком, но ещё «КБ Выдана» / «КБ Возвращена» — тоже в «Закрыто».
+  if (status === "КБ Выдана" || status === "КБ Возвращена") return { column: "closed" };
   if (status === "Готово") {
     const closed = dayOf(request.at_closed);
     return closed && daysBetween(closed, todayOf(now)) <= CLOSED_DAYS ? { column: "closed" } : null;
@@ -176,6 +175,9 @@ export function portionMax(request: FulfillmentRequest) {
   return Math.max(0, (request.pieces_covered ?? 0) - (request.pieces_issued ?? 0));
 }
 export const portionable = (request: FulfillmentRequest) => portionMax(request) > 0;
+/** «Вернуть на склад…»: заявка «Готово» или «Выдана частично» и есть выданные строки (старые «КБ Выдана» — прежним «Комплект вернулся…»). */
+export const returnable = (request: FulfillmentRequest) =>
+  ["Готово", PARTLY].includes(request.status) && (request.lines ?? []).some((line) => Number(line.issued) > 0);
 /** «Выдать на N шт…» главная кнопка у комплекта, готового к выдаче или уже выдававшегося частями. */
 export const portionPrimary = (request: FulfillmentRequest) => [...PICKED_STAGES, PARTLY].includes(request.status);
 /** «Сдано больше, чем выдано» ещё без подтверждения: штук. */

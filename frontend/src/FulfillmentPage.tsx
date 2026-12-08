@@ -22,8 +22,8 @@ import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
 import { FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
 import { CloseRemainderWindow, OverReportWindow, PortionIssueWindow } from "./FulfillmentPortion";
-import { ReturnPanel, ReturnWindow } from "./FulfillmentReturn";
-import { columnOf, COLUMNS, extraPositions, kbName, kbRow, openExtraFor, portionMax, type ColumnId } from "./fulfillmentBoardModel";
+import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentReturn";
+import { columnOf, COLUMNS, extraPositions, kbName, kbRow, openExtraFor, portionMax, returnable, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { PickSections, ScanGrnField, useFound, versionsOf } from "./FulfillmentPick";
 import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
@@ -187,6 +187,7 @@ type Win = { project: string; requestId: string; tab?: string; issue?: boolean }
 export function FulfillmentPage({ principal, mode }: { principal: Principal; mode?: "all" }) {
   const returnState = useState<{ ids: string[] } | null>(null);
   const [returnWin, setReturnWin] = returnState;
+  const [stockWin, setStockWin] = useState<{ ids: string[] } | null>(null);
   const purposeText = usePurposeLabel();
   const [archive, setArchive] = useState(() => urlParam("archive") === "1");
   const [byProject, setByProject] = useState(false);
@@ -267,6 +268,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     mutate,
     reload,
     giveBack: (request: FulfillmentRequest) => setReturnWin({ ids: [request.id] }),
+    returnToStock: (request: FulfillmentRequest) => setStockWin({ ids: [request.id] }),
   };
 
   // issFilterRender_: the table keeps the stage presets with their counts; the archive splits into its two closings.
@@ -352,7 +354,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     archive: () => { setWin(null); setArchive(true); },
     openRequest: (request) => setWin({ project: projectOf(request), requestId: request.id, tab: request.id }),
     giveBack: (_card, list) => setReturnWin({ ids: list.map((request) => request.id) }),
+    returnToStock: (_card, list) => setStockWin({ ids: list.map((request) => request.id) }),
   };
+  const stockRequests = stockWin ? stockWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
   const returnRequests = returnWin ? returnWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
   // Окна порций держат id заявок, свежие версии берутся из списка; исчезнувшая заявка из окна уходит сама.
   const portionRequests = portionWin ? portionWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
@@ -430,6 +434,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       {portionWin?.kind === "over" && portionRequests.length > 0 && <OverReportWindow {...portionProps} />}
       {returnWin && returnRequests.length > 0 && <ReturnWindow requests={returnRequests} close={() => setReturnWin(null)}
         done={(message) => { setError(""); setNotice(message); void reload(); }} stale={() => void reload()} />}
+      {stockWin && stockRequests.length > 0 && <ReturnToStockWindow requests={stockRequests} close={() => setStockWin(null)}
+        done={(message) => { setError(""); setNotice(message); void reload(); }} stale={() => void reload()} />}
       {issuing && <IssuePickedWindow request={issuing} place={issuing.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === issuing.id} close={() => setIssuingId(null)}
         onIssue={(to) => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version, to)); }} />}
     </section>
@@ -445,8 +451,10 @@ type CardProps = {
   mutate: Mutate;
   /** Перечитать заявки (после «Скан ГРН» в окне проекта). */
   reload?: () => void | Promise<void>;
-  /** Окно «Комплект вернулся» на одной КБ. */
+  /** Окно «Комплект вернулся» на одной КБ (старые «КБ Выдана»). */
   giveBack?: (request: FulfillmentRequest) => void;
+  /** Окно «Вернуть на склад» на одной КБ («Готово», «Выдана частично»). */
+  returnToStock?: (request: FulfillmentRequest) => void;
 };
 
 /* portalIssueProject: requests are created one per КБ; the project card glues them on reading — «Весь заказ» (every
@@ -692,7 +700,7 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
   </div>;
 }
 
-function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, busy, mutate, giveBack }: CardProps & {
+function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, busy, mutate, giveBack, returnToStock }: CardProps & {
   request: FulfillmentRequest;
   busy: boolean;
 }) {
@@ -759,6 +767,7 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
         </>}
         {canHandout && issuable(request) && <button className="primary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingWhole(true)}>Выдать комплект…</button>}
         {canHandout && partlyIssuable(request) && <button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingPicked(true)}>Выдать набранное…</button>}
+        {canHandout && returnable(request) && <button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => returnToStock?.(request)}>Вернуть на склад…</button>}
         {canHandout && request.status === "КБ Выдана" && <><button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => giveBack?.(request)}>Комплект вернулся…</button><button className="secondary" disabled={busy} onClick={() => move("Готово", "Заявка закроется и уйдёт в архив.", () => fulfillmentApi.close(request.id, request.version))}>Готово</button></>}
         {canEdit && request.status === "Готов к выдаче" && <button className="secondary" disabled={busy} title="Снять комплект с выдачи — это не возврат материала из цеха" onClick={() => move(returnTarget(request), `Комплект снимут с выдачи${request.handout_location ? ` (${request.handout_location})` : ""} и вернут в комплектацию. Это не возврат материала («КБ Возвращена»): со склада ничего не списано и ничего не двигается, резерв остаётся на партиях. Отменить заявку можно будет после этого.`, () => fulfillmentApi.returnToKitting(request.id, request.version))}>Вернуть в комплектацию</button>}
         {canEdit && request.kind !== "extra" && ["КБ Выдана", "КБ Возвращена", "Готово"].includes(request.status) && !adding && <button className="secondary" disabled={busy} onClick={() => setAdding(true)}>Довыдать</button>}

@@ -375,7 +375,7 @@ it("the table chips are the board's columns: «Все» first, no stage preselec
   render(<FulfillmentPage principal={principal} mode="all" />);
   const group = await screen.findByRole("group", { name: "Быстрый отбор" });
   expect(within(group).getByRole("button", { name: "Все · 4" })).toHaveAttribute("aria-pressed", "true");
-  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Все · 4", "Не начата · 1", "Набирается · 1", "Ждёт поставки · 0", "К выдаче · 2", "В цехе · 0", "Возвращено · 0"]);
+  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Все · 4", "Не начата · 1", "Набирается · 1", "Ждёт поставки · 0", "К выдаче · 2"]);
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^708К.4/ }).length).toBeGreaterThan(0);
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
@@ -1265,13 +1265,13 @@ it("gives no issue action without the handout right", async () => {
   expect(screen.queryByRole("button", { name: "Выдать комплект" })).not.toBeInTheDocument();
 });
 
-it("the handout board puts a kit at the handout point into «К выдаче» with its place, and an issued one into «В цехе»", async () => {
+it("the handout board puts a kit at the handout point into «К выдаче» with its place, and a legacy issued one into «Закрыто»", async () => {
   issueFetch(order([{ status: "Готов к выдаче", handout_location: "1B3" }, { status: "КБ Выдана", project: "40К.1", purpose: "40К.1 · КБ1 · Жгут" }]), []);
   window.localStorage.removeItem("erp.fulfillment.view");
   render(<FulfillmentPage principal={principal} mode="all" />);
   const toIssue = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(toIssue).findByText("1B3")).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "В цехе" })).getByRole("button", { name: "Открыть 40К.1" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть 40К.1" })).toBeInTheDocument();
   expect(screen.queryByText("Готов к выдаче")).not.toBeInTheDocument();
 });
 

@@ -44,11 +44,13 @@ it("«Ждёт поставки»: picking request whose every open line is mark
   expect(waitingForSupply(request("Укомплектован", [absent("1")]))).toBe(false);
 });
 
-it("«Укомплектован» and «Готов к выдаче» are «К выдаче»; «КБ Выдана» is «В цехе»; «КБ Возвращена» is «Возвращено»; «Отменена» is not on the board", () => {
+it("«Укомплектован» and «Готов к выдаче» are «К выдаче»; «Выдана частично» stays «К выдаче»; legacy «КБ Выдана» / «КБ Возвращена» are «Закрыто»; «Отменена» is not on the board", () => {
   expect(columnOf(request("Укомплектован", [bound("1")]), NOW)).toEqual({ column: "toIssue" });
   expect(column(request("Готов к выдаче", [bound("1")]))).toBe("toIssue");
-  expect(column(request("КБ Выдана", [bound("1")]))).toBe("inShop");
-  expect(column(request("КБ Возвращена", [bound("1")]))).toBe("returned");
+  expect(column(request("КБ Выдана", [bound("1")]))).toBe("closed");
+  expect(column(request("КБ Возвращена", [bound("1")]))).toBe("closed");
+  expect(column(request("Выдана частично", [bound("1")]))).toBe("toIssue");
+  expect(column(request("Готово", [bound("1")], { at_closed: "2026-12-07T10:00:00+03:00" }))).toBe("closed");
   expect(column(request("Отменена", [bound("1")]))).toBeNull();
   // picking sub-groups are gone: any request still being picked sits in its column
   expect(column(request("Недоукомплектован", [bound("1"), line("2")]))).toBe("picking");
@@ -115,12 +117,12 @@ it("search finds a request by number, КБ, requester, line article or name and 
 const portioned = (status: string, extra: Partial<FulfillmentRequest> = {}) =>
   request(status, [bound("1")], { kb_quantity: 60, pieces_issued: 20, pieces_waived: 0, pieces_covered: 40, pieces_left: 40, ready_pieces: 12, over_reported: 0, ...extra });
 
-it("«Выдана частично» sits in «В цехе»", () => {
+it("«Выдана частично» sits in «К выдаче»; the board has five columns", () => {
   const partly = portioned("Выдана частично");
-  expect(column(partly)).toBe("inShop");
+  expect(column(partly)).toBe("toIssue");
   const board = buildBoard([partly, portioned("Укомплектован")], NOW);
-  expect(board.inShop).toHaveLength(1);
   expect(board.toIssue).toHaveLength(1);
+  expect(Object.keys(board)).toEqual(["notStarted", "picking", "waiting", "toIssue", "closed"]);
 });
 
 it("portion: pieces to issue now = covered minus issued, only for a КБ with a quantity and a status the server takes", () => {

@@ -163,11 +163,12 @@ it("handout columns; «Выдать КБ…» opens the window with the chooser 
   expect(await within(await screen.findByRole("region", { name: "Набирается" })).findByRole("button", { name: "Открыть 663К.2" })).toBeInTheDocument();
   expect(within(column("К выдаче")).getByText("5F1A")).toBeInTheDocument();
   expect(within(column("К выдаче")).getByText("Зона выдачи · не отправлен")).toBeInTheDocument();
-  expect(within(column("В цехе")).getByText("выдана 05.12 · Иванов")).toBeInTheDocument();
-  // Довыдача без записей о выдаче: дата есть, получателя нет.
-  expect(within(column("В цехе")).getByText("выдана 06.12 · получатель не записан")).toBeInTheDocument();
-  expect(within(column("В цехе")).getAllByText("довыдача").length).toBeGreaterThan(0); // the extra is its own card on the merged board
-  expect(within(column("Возвращено")).getByText("вернулась 06.12")).toBeInTheDocument();
+  // «В цехе» и «Возвращено» на доске нет: старые «КБ Выдана» / «КБ Возвращена» лежат в «Закрыто».
+  expect(screen.queryByRole("region", { name: "В цехе" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Возвращено" })).not.toBeInTheDocument();
+  expect(within(column("Закрыто")).getByRole("button", { name: "Открыть 713К.4" })).toBeInTheDocument();
+  expect(within(column("Закрыто")).getByRole("button", { name: "Открыть 713К.4 · КБ2 · довыдача" })).toBeInTheDocument();
+  expect(within(column("Закрыто")).getByRole("button", { name: "Открыть 115К.4" })).toBeInTheDocument();
   expect(within(column("Закрыто")).getByRole("button", { name: "Открыть 503К.6" })).toBeInTheDocument();
   expect(within(column("Закрыто")).queryByRole("button", { name: "Открыть 100К.1" })).not.toBeInTheDocument();
 
@@ -182,12 +183,17 @@ it("handout columns; «Выдать КБ…» opens the window with the chooser 
   expect(await screen.findByRole("dialog", { name: `Выдать набранное · ${picking.number}` })).toBeInTheDocument();
 });
 
-it("«Комплект вернулся…» opens the return window, the archive link is at the bottom of «Закрыто»", async () => {
+it("legacy «КБ Выдана» sits in «Закрыто»: «Комплект вернулся…» is in «⋯»; the archive link is at the bottom", async () => {
   const inShop = kit("713К.4", "КБ3", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+03:00" });
   const other = kit("713К.4", "КБ4", "КБ Выдана", [bound("1")], { at_issued: "2026-12-05T10:00:00+03:00" });
   serve([inShop, other]);
   render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Комплект вернулся…" }));
+  await screen.findByRole("button", { name: "Открыть 713К.4" });
+  expect(screen.queryByRole("button", { name: "Комплект вернулся…" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
+  fireEvent.click(within(column("Закрыто")).getByRole("button", { name: /Ещё действия/ }));
+  expect(screen.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Комплект вернулся…" }));
   const dialog = await screen.findByRole("dialog", { name: /Комплект вернулся/ });
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(screen.getByRole("button", { name: "Старше 30 дней — в архиве" }));
@@ -220,12 +226,12 @@ it("a column shows the first 20 cards and «ещё N · показать» for t
   expect(within(column("Не начата")).getAllByRole("button", { name: /^Открыть П/ })).toHaveLength(40);
 });
 
-it("«В цехе»: a КБ with pieces lists each handout with its receiver, a portion with its pieces", async () => {
+it("«К выдаче»: a partly issued КБ with pieces lists each handout with its receiver, a portion with its pieces", async () => {
   serve([kit("846К.1", "КБ3", "Выдана частично", [bound("1")], { kb_quantity: 60, pieces_issued: 24, pieces_covered: 60, pieces_left: 36, handouts: [
     { seq: 1, kind: "portion", pieces: 4, issued_at: "2026-12-05T10:00:00+03:00", issued_by: "Кладовщик", receiver: { staff_id: "staff-1", name: "Иванов" } },
     { seq: 2, kind: "portion", pieces: 20, issued_at: "2026-12-06T10:00:00+03:00", issued_by: "Кладовщик", receiver: { staff_id: null, name: "Петров" } }] })]);
   render(<FulfillmentPage principal={principal} mode="all" />);
-  const shop = await screen.findByRole("region", { name: "В цехе" });
+  const shop = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(shop).findByText("выдана 05.12 · 4 шт · Иванов")).toBeInTheDocument();
   expect(within(shop).getByText("выдана 06.12 · 20 шт · Петров")).toBeInTheDocument();
 });

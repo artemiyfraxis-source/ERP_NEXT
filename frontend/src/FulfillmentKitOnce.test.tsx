@@ -116,7 +116,7 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
   expect(screen.getByText(/КБ: 2 · отменено: 1/)).toBeInTheDocument();
 });
 
-it("the merged screen opens on the board: a kit to hand out, one in the shop and one returned each in its own column; the table keeps the stage chips", async () => {
+it("the merged screen opens on the board: a kit to hand out, legacy issued and returned ones in «Закрыто»; the table keeps the stage chips", async () => {
   serve([
     kit("k1", "REQ.26.0000001", "Ручная 1", "Укомплектован"),
     kit("k2", "REQ.26.0000002", "Ручная 2", "КБ Выдана", { lines: [issuedLine] }),
@@ -126,8 +126,8 @@ it("the merged screen opens on the board: a kit to hand out, one in the shop and
 
   render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: "Открыть REQ.26.0000001" })).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "В цехе" })).getByRole("button", { name: "Открыть REQ.26.0000002" })).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Возвращено" })).getByRole("button", { name: "Открыть REQ.26.0000003" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть REQ.26.0000002" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть REQ.26.0000003" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
   expect(await screen.findByRole("button", { name: "К выдаче · 1" })).toBeInTheDocument();

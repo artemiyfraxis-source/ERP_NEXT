@@ -4406,6 +4406,21 @@ export const fulfillmentApi = {
     method: "POST",
     body: JSON.stringify({ version, lines }),
   }),
+  /** «Вернуть на склад…»: что вернулось СЕЙЧАС (добавляется к прежним возвратам строки); статус заявки не меняется. */
+  returnToStock: (
+    requestId: string,
+    version: number,
+    lines: Array<{
+      line_id: string;
+      returned_good: string;
+      defective_returned: string;
+      defective_missing: string;
+      storage_location?: string | null;
+    }>,
+  ) => api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/return-to-stock`, {
+    method: "POST",
+    body: JSON.stringify({ version, lines }),
+  }),
   cancel: (requestId: string, version: number) =>
     api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/cancel`, {
       method: "POST",

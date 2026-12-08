@@ -45,6 +45,11 @@ function serve(requests: FulfillmentRequest[]) {
   });
 }
 const column = (title: string) => screen.getByRole("region", { name: title });
+/** Пункт меню «⋯» карточки в колонке «Закрыто». */
+const closedMenu = async (name: string) => {
+  fireEvent.click(await within(await screen.findByRole("region", { name: "Закрыто" })).findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name }));
+};
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -55,8 +60,8 @@ afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.lo
 
 const NOW = new Date(2026, 11, 8, 12, 0);
 
-it("merged board: seven columns, issued kits in «В цехе» (КБ Выдана and Выдана частично), picked ones in «К выдаче»", () => {
-  expect(COLUMNS.map((info) => info.title)).toEqual(["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "В цехе", "Возвращено", "Закрыто"]);
+it("merged board: five columns; «Выдана частично» is in «К выдаче», legacy issued and returned kits in «Закрыто»", () => {
+  expect(COLUMNS.map((info) => info.title)).toEqual(["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "Закрыто"]);
   const bound = (id: string) => line(id, { reserved: "4", lot });
   const board = buildBoard([
     kit("P1", "КБ1", "Новая", [line("1")]), kit("P2", "КБ1", "Недоукомплектован", [bound("2"), line("3")]),
@@ -65,7 +70,7 @@ it("merged board: seven columns, issued kits in «В цехе» (КБ Выдан
     kit("P7", "КБ1", "КБ Возвращена", [bound("8")]),
   ], NOW);
   expect(Object.fromEntries(Object.entries(board).map(([id, cards]) => [id, cards.map((card) => card.project)]))).toMatchObject({
-    notStarted: ["P1"], picking: ["P2"], toIssue: ["P3", "P4"], inShop: ["P5", "P6"], returned: ["P7"],
+    notStarted: ["P1"], picking: ["P2"], toIssue: ["P3", "P4", "P6"], closed: ["P5", "P7"],
   });
 });
 
@@ -83,31 +88,31 @@ it("a viewer of picking only sees the hint instead of silently missing buttons",
   expect(screen.queryByRole("button", { name: /^Выдать/ })).not.toBeInTheDocument();
 });
 
-it("a partly issued КБ in «В цехе»: «выдано X из Q», primary «Выдать ещё…», visible «Закрыть остаток…»; the extra shows amber and links both ways", async () => {
+it("a partly issued КБ in «К выдаче»: «выдано X из Q», primary «Выдать ещё…», visible «Закрыть остаток…»; the extra shows amber and links both ways", async () => {
   const bound = (id: string) => line(id, { reserved: "4", lot });
   const main = kit("801К.1", "КБ2", "Выдана частично", [bound("1")], { kb_quantity: 30, pieces_issued: 20, pieces_covered: 30, deadline: "2026-12-10", handouts: [] });
   const done = kit("801К.1", "КБ3", "КБ Выдана", [bound("2")], { kb_quantity: 30, pieces_issued: 30, pieces_covered: 30 });
-  const extra = kit("801К.1", "КБ3", "Новая", [line("3"), line("4")], { kind: "extra", purpose: "801К.1 · КБ3 · Довыдача: брак при опрессовке" });
+  const extra = kit("801К.1", "КБ2", "Новая", [line("3"), line("4")], { kind: "extra", purpose: "801К.1 · КБ2 · Довыдача: брак при опрессовке" });
   serve([main, done, extra]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
-  const shop = await screen.findByRole("region", { name: "В цехе" });
+  const shop = await screen.findByRole("region", { name: "К выдаче" });
   expect(within(shop).getByText("20", { selector: "b" })).toBeInTheDocument();
   expect(within(shop).getByRole("button", { name: "Выдать ещё…" })).toBeInTheDocument();
   expect(within(shop).getByRole("button", { name: "Закрыть остаток…" })).toBeInTheDocument();
   expect(within(shop).queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
-  // КБ3 has an open extra: amber «довыдача: 2 поз.» instead of a full green bar.
+  // КБ2 has an open extra: amber «довыдача: 2 поз.» instead of a full green bar.
   expect(within(shop).getByText("довыдача: 2 поз.")).toBeInTheDocument();
   // The extra is its own card with the title «проект · КБ · довыдача» and the reason.
-  const card = (await screen.findByRole("button", { name: "Открыть 801К.1 · КБ3 · довыдача" })).closest("article") as HTMLElement;
+  const card = (await screen.findByRole("button", { name: "Открыть 801К.1 · КБ2 · довыдача" })).closest("article") as HTMLElement;
   expect(within(card).getByText("брак при опрессовке")).toBeInTheDocument();
-  expect(within(card).getByRole("button", { name: /КБ3 в «В цехе»/ })).toBeInTheDocument();
+  expect(within(card).getByRole("button", { name: /КБ2 в «К выдаче»/ })).toBeInTheDocument();
 });
 
 it("the return window: empty inputs, «Израсходовано в цехе» computed, summary before «Провести»; the post is the same two requests", async () => {
   const shipped = kit("35К.М.35", "КБ1", "КБ Выдана", [line("1", { article: "R", name: "Розетка", reserved: "4", issued: "10", lot }), line("2", { article: "C", name: "Кабель", unit: "м", reserved: "6", issued: "6", lot })]);
   serve([shipped]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Комплект вернулся…" }));
+  await closedMenu("Комплект вернулся…");
   const dialog = await screen.findByRole("dialog", { name: /Комплект вернулся/ });
   expect(within(dialog).getByLabelText("Годное Кабель")).toHaveValue(null);
   fireEvent.change(within(dialog).getByLabelText("Годное Кабель"), { target: { value: "0.5" } });
@@ -128,7 +133,7 @@ it("the return window: the place goes only to a line with good back into a lot w
   const shipped = kit("35К.М.35", "КБ1", "КБ Возвращена", [line("1", { article: "R", name: "Розетка", reserved: "0", issued: "10", lot: homeless }), line("2", { article: "C", name: "Кабель", unit: "м", reserved: "0", issued: "6", lot: homeless })], { return_location: "Р-1" });
   serve([shipped]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Разнести…" }));
+  await closedMenu("Разнести…");
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByRole("button", { name: "Провести: всё израсходовано (2 поз.)" })).toBeEnabled();
   expect(within(dialog).getByLabelText("Место возврата")).toHaveAttribute("maxLength", "16");
@@ -142,7 +147,7 @@ it("the return window: «Принять, разобрать позже» only ma
   const shipped = kit("35К.М.35", "КБ1", "КБ Выдана", [line("1", { article: "R", name: "Розетка", reserved: "0", issued: "10", lot })]);
   serve([shipped]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Комплект вернулся…" }));
+  await closedMenu("Комплект вернулся…");
   const dialog = await screen.findByRole("dialog", { name: /Комплект вернулся/ });
   const later = within(dialog).getByRole("button", { name: "Принять, разобрать позже" });
   expect(later).toBeDisabled();
@@ -150,4 +155,51 @@ it("the return window: «Принять, разобрать позже» only ma
   fireEvent.click(later);
   await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["returned"]));
   expect(posts[0].body).toMatchObject({ return_location: "Р-1" });
+});
+
+const issuedKit = (status: string, lines: FulfillmentLine[], extra: Partial<FulfillmentRequest> = {}) => kit("35К.М.35", "КБ1", status, lines, extra);
+const rose = (extra: Partial<FulfillmentLine> = {}) => line("1", { article: "R", name: "Розетка", reserved: "10", issued: "10", lot, ...extra });
+
+it("«Вернуть на склад…»: «Готово» and «Выдана частично» only; the post carries only what comes back now, capped by issued minus already returned", async () => {
+  serve([issuedKit("Готово", [rose({ returned_good: "3", defective_returned: "1" })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  await closedMenu("Вернуть на склад…");
+  const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
+  expect(within(dialog).queryByText(/Израсходовано|Списать в производство|разобрать позже/)).not.toBeInTheDocument();
+  expect(within(dialog).getByText("4 шт")).toBeInTheDocument(); // «Уже вернули»: 3 good + 1 defect
+  const good = within(dialog).getByLabelText("Вернуть годное Розетка");
+  const submit = within(dialog).getByRole("button", { name: "Вернуть на склад" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(good, { target: { value: "7" } }); // cap is 10 - 4 = 6
+  expect(submit).toBeDisabled();
+  fireEvent.change(good, { target: { value: "2" } });
+  expect(within(dialog).queryByLabelText("Место на складе")).not.toBeInTheDocument(); // the lot has its cell
+  expect(within(dialog).getByRole("group", { name: "Проверьте перед возвратом" })).toHaveTextContent("Вернуть на склад: 1 поз.");
+  fireEvent.click(submit);
+  await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["return-to-stock"]));
+  expect(posts[0].body).toMatchObject({ lines: [{ line_id: "1", returned_good: "2", defective_returned: "0", defective_missing: "0", storage_location: null }] });
+});
+
+it("«Вернуть на склад…»: a lot without a cell asks for a place; legacy «КБ Выдана» has no such action", async () => {
+  const homeless = { ...lot, id: "lot-2", storage_location: "" };
+  serve([issuedKit("Выдана частично", [rose({ lot: homeless })], { kb_quantity: 60, pieces_issued: 20, pieces_covered: 40 })]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  fireEvent.click(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Вернуть на склад…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
+  fireEvent.change(within(dialog).getByLabelText("Вернуть годное Розетка"), { target: { value: "3" } });
+  const submit = within(dialog).getByRole("button", { name: "Вернуть на склад" });
+  expect(submit).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Место на складе"), { target: { value: "Р-1" } });
+  fireEvent.click(submit);
+  await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["return-to-stock"]));
+  expect(posts[0].body).toMatchObject({ lines: [{ returned_good: "3", storage_location: "Р-1" }] });
+});
+
+it("legacy «КБ Выдана» in «Закрыто» offers «Комплект вернулся…» but not «Вернуть на склад…»", async () => {
+  serve([issuedKit("КБ Выдана", [rose()])]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  fireEvent.click(await within(await screen.findByRole("region", { name: "Закрыто" })).findByRole("button", { name: /Ещё действия/ }));
+  expect(await screen.findByRole("menuitem", { name: "Комплект вернулся…" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
 });
