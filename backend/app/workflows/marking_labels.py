@@ -121,8 +121,10 @@ def audit(uow, actor, now, identifier, action, **details):
 
 
 def calibration_times(session, rows):
-    """When each profile became calibrated: the save that started its current calibrated run (a rename that keeps
-    calibration, or a later save, does not move it). None while uncalibrated or when no save is journaled."""
+    """Since when each profile is calibrated: the save that started its current calibrated run. Later saves keep
+    calibrated=true only while the raster is unchanged (save_profile), so that first confirmation still holds — an
+    ordinary save or a rename does not move it; an uncalibrating save clears it. None while uncalibrated or when no
+    save is journaled."""
     ids = [row.id for row in rows if row.calibrated]
     result = {}
     if not ids:
@@ -740,40 +742,44 @@ OUT_OF_BOUNDS_ADVICE = "уменьшите зону текста в «Налад
 UNKNOWN_PRINT_ERROR = "Принтер не напечатал — подробности в журнале"
 # The one table of agent/driver errors in operator words; the ОБ.101 card and the print window both show its result.
 PRINT_ERROR_RULES = (
-    (r"printer.{0,20}not found|no such printer|printer.{0,20}(offline|not available|unavailable)|нет принтера|принтер не найден|принтер недоступен|не подключ",
+    (r"\bprinter\b.{0,20}\bnot found\b|\bno such printer\b|\bprinter\b.{0,20}\b(offline|not available|unavailable)\b",
      "Принтер не найден или выключен — проверьте питание и кабель"),
-    (r"paper.{0,10}(out|empty|end)|out of paper|no paper|нет бумаги|кончилась бумага|закончилась бумага|label.{0,10}(out|empty)",
+    (r"\bpaper\b.{0,10}\b(out|empty|end)\b|\bout of (paper|labels|media)\b|\bno (paper|media)\b|\bmedia (out|empty)\b|\blabels? (empty|ran out)\b",
      "В принтере закончились этикетки — вставьте рулон"),
-    (r"peel|sensor|gap|датчик|отделени|отклеива", "Этикетка не отделилась или датчик не сработал — проверьте рулон и режим отделения"),
-    (r"cover|lid|head.?open|крышк", "Крышка принтера открыта — закройте её"),
-    (r"driver|драйвер", "Драйвер принтера не найден на этом ПК — обратитесь к настройщику"),
-    (r"time.?out|timed out|таймаут|не ответил|истекло время", "Принтер не ответил вовремя — проверьте связь и повторите"),
+    (r"\bpeel(er|ing)?\b|\bsensor\b|\bgap\b", "Этикетка не отделилась или датчик не сработал — проверьте рулон и режим отделения"),
+    (r"\b(cover|lid)\b.{0,10}\bopen|\bhead\b.{0,5}\bopen", "Крышка принтера открыта — закройте её"),
+    (r"\bdriver\b", "Драйвер принтера не найден на этом ПК — обратитесь к настройщику"),
+    (r"\btime.?out\b|\btimed out\b", "Принтер не ответил вовремя — проверьте связь и повторите"),
 )
 
 
 def operator_print_error(raw):
-    """The agent's or driver's raw failure text in the operator's words ('' stays ''); unknown text becomes a generic line."""
+    """The agent's or driver's raw failure text in the operator's words ('' stays ''). Russian text (a Windows driver
+    message, the operator's own reason after «Разобрать», the late-answer note) is shown as written — only the
+    PowerShell wrapper is cut; English text is matched by whole words; unknown English becomes a generic line."""
     text = (raw or "").strip()
     if not text:
         return ""
-    if re.search(r"Raster ink outside printable bounds", text, re.I):
+    inner = re.sub(r'^Исключение при вызове\s+"[^"]*"\s+с\s+"?\d+"?\s+аргументами:\s*', "", text, flags=re.I).replace('"', "").strip()
+    if re.search(r"Raster ink outside printable bounds|\bout of (printable )?bounds\b", text, re.I):
         printable = re.search(rf"печатает по ширине\s*{_WIDTH}", text, re.I)
         ink = re.search(rf"краска по ширине\s*{_WIDTH}", text, re.I)
         if printable and ink:
             return f"{OUT_OF_BOUNDS}: принтер печатает по ширине {printable[1]}–{printable[2]} мм, текст до {ink[2]} мм — {OUT_OF_BOUNDS_ADVICE}"
         return f"{OUT_OF_BOUNDS} — {OUT_OF_BOUNDS_ADVICE}"
+    if re.search(r"[А-Яа-яЁё]", inner):
+        return inner
     for pattern, words in PRINT_ERROR_RULES:
         if re.search(pattern, text, re.I):
             return words
-    inner = re.sub(r'^Исключение при вызове\s+"[^"]*"\s+с\s+"?\d+"?\s+аргументами:\s*', "", text, flags=re.I).replace('"', "").strip()
-    return inner if re.search(r"[А-Яа-яЁё]", inner) else UNKNOWN_PRINT_ERROR
+    return UNKNOWN_PRINT_ERROR
 
 
 def job_message(job):
     receipt = job.receipt or {}
     if job.status == "unknown" and receipt.get("outcome") in ("spooled", "failed"):
         # The agent answered after its lease ran out: the operator decides, the agent's word is a hint.
-        late = STATUS_LABELS[receipt["outcome"]] + (f": {receipt['message']}" if receipt.get("message") else "")
+        late = STATUS_LABELS[receipt["outcome"]] + (f": {operator_print_error(receipt['message'])}" if receipt.get("message") else "")
         return f"{job.error or ''} Агент сообщил позже — {late}".strip()
     if job.status == "spooled" and receipt.get("print_state") in ("error", "cancelled") and receipt.get("print_message"):
         return receipt["print_message"]

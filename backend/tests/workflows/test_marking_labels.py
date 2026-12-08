@@ -728,3 +728,18 @@ def test_print_errors_reach_the_operator_in_words_and_calibration_date_follows_t
     assert again["calibrated_at"] == saved["calibrated_at"]  # a rename keeps the date of the confirmation
     dirty = client.put(path, json={"version": 3, "calibrated": True, "geometry": {**presets()[-1][2], "offset_x_mm": 0.1}}).json()
     assert dirty["calibrated"] is False and dirty["calibrated_at"] is None
+
+
+@pytest.mark.parametrize(("raw", "shown"), [
+    ("Win32 error 1801: printer name is invalid", "Принтер не напечатал — подробности в журнале"),
+    ("Error: recovery failed", "Принтер не напечатал — подробности в журнале"),
+    ("Label out of bounds", "Надпись выходит за край печати — уменьшите зону текста в «Наладке»"),
+    ("Paper out", "В принтере закончились этикетки — вставьте рулон"),
+    ("Printer is offline", "Принтер не найден или выключен — проверьте питание и кабель"),
+    ("Print head open", "Крышка принтера открыта — закройте её"),
+    ("Открыл крышку, этикетка помялась", "Открыл крышку, этикетка помялась"),
+])
+def test_print_error_rules_match_whole_words_and_keep_russian_text(raw, shown):
+    """«invalid» is not a lid, «out of bounds» is not out of paper, and the operator's own Russian reason is not rewritten."""
+    from app.workflows.marking_labels import operator_print_error
+    assert operator_print_error(raw) == shown

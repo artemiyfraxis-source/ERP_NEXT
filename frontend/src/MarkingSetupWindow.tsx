@@ -18,9 +18,12 @@ const clockNow = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit",
 
 /** «откалибрована 08.12» — день подтверждения калибровки (с годом, если он не текущий). */
 export function calibratedLabel(at: string | null | undefined, today = new Date()): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(at ?? "");
-  if (!match) return "откалибрована";
-  return `откалибрована ${match[3]}.${match[2]}${Number(match[1]) === today.getFullYear() ? "" : `.${match[1]}`}`;
+  // The server sends the journal time with its zone: the day is the operator's local one, not the UTC prefix.
+  const moment = at ? new Date(at) : null;
+  if (!moment || Number.isNaN(moment.getTime())) return "откалибрована";
+  const two = (value: number) => String(value).padStart(2, "0");
+  const year = moment.getFullYear();
+  return `откалибрована ${two(moment.getDate())}.${two(moment.getMonth() + 1)}${year === today.getFullYear() ? "" : `.${year}`}`;
 }
 
 export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, canWrite, pendingSetup, close, sampleText }: {
