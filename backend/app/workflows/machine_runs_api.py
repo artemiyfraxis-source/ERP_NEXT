@@ -459,9 +459,10 @@ def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
             counted = runs.job_count(session, row, {}, False)
             if counted is None or counted["live"]:
                 continue
-            # A frozen run's pieces were fixed when it froze: a hand-in after that took them, even if «Завершить»
-            # closes the run later (closed_at after the hand-in would offer them again).
-            moment = run.get("frozen_at") or run["closed_at"]
+            # A run frozen with a count had its pieces fixed when it froze: a hand-in after that took them, even if
+            # «Завершить» closes the run later. Frozen without a count, its pieces became known only at «Завершить».
+            known_at_close = run.get("frozen_count") is None and run.get("closed_at")
+            moment = run["closed_at"] if known_at_close else run.get("frozen_at") or run["closed_at"]
             closed = datetime.fromisoformat(moment)
             last = handed.get(run["length_mm"])
             if last is not None and (last.replace(tzinfo=closed.tzinfo) if last.tzinfo is None else last) >= closed:
