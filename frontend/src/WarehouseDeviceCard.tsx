@@ -16,6 +16,10 @@ import {
 
 type Note = { text: string; tone: Tone } | null;
 
+/** Сетевой МФУ цеха (владелец 08.12.2026: «кнопка установить в винду», «для идиотов»): файл ставит этот МФУ на любой ПК сети
+ *  цеха — порт 192.168.1.75:9100, драйвер Canon, если он есть, иначе встроенный в Windows PCL6; повторный запуск чинит адрес. */
+const NETWORK_MFP = { model: /C3326/i, url: "/mfp/install-canon-ir-c3326.cmd", file: "Подключить МФУ Canon.cmd" };
+
 const LABEL_STATUS: Record<string, [string, Tone]> = {
   pending: ["В очереди", "neutral"], taken: ["Печатает", "neutral"], printed: ["Напечатано", "ok"], spooled: ["Отправлено", "ok"],
   failed: ["Ошибка", "danger"], unknown: ["Не подтверждено", "warn"], cancelled: ["Отменено", "neutral"],
@@ -359,6 +363,10 @@ function PrintBlock({ view, reload, machineId, color, setColor }: {
           testRetry.done();
         }, "Пробная страница отправлена", setNote)}>
         Пробная страница</button>
+      {view.printers.some((item) => NETWORK_MFP.model.test(`${item.name} ${item.driver}`)) &&
+        <a className="secondary device-main device-link" href={NETWORK_MFP.url} download={NETWORK_MFP.file}
+          title="Для других компьютеров сети цеха: скачать, запустить, нажать «Да» — МФУ появится в принтерах и напечатает пробную страницу">
+          Подключить МФУ к Windows</a>}
     </div>
     {why && <p className="machine-cmd-note machine-muted">Печатать нельзя: {why}</p>}
     <NoteLine note={note} />
