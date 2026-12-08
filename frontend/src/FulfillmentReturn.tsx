@@ -265,6 +265,6 @@ export function ReturnToStockWindow({ requests, close, done, stale }: PortionWin
     {result ? <>
       <ResultBanner text={result} />
       <div className="fulfillment-actions"><button type="button" className="primary" onClick={close}>Готово</button></div>
-    </> : <ReturnToStockPanel key={`${request.id}:${request.version}`} request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
+    </> : <ReturnToStockPanel key={request.id} /* без версии: после 409/422 введённое остаётся, версия берётся из свежей заявки */ request={request} busy={busy} run={(op) => void run(op)} onCancel={close} />}
   </Shell>;
 }

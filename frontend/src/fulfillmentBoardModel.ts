@@ -87,7 +87,7 @@ export function columnOf(request: FulfillmentRequest, now: Date): { column: Colu
   // «КБ Выдана» уйдут в «Готово» при массовом закрытии (владелец 08.12.2026); до того по ним ещё возможен прежний возврат.
   if (status === "КБ Выдана" || status === "КБ Возвращена") return { column: "closed" };
   if (status === "Готово") {
-    const closed = dayOf(request.at_closed);
+    const closed = dayOf(request.at_closed ?? request.at_issued); // как подпись карточки: без даты закрытия — по дате выдачи
     return closed && daysBetween(closed, todayOf(now)) <= CLOSED_DAYS ? { column: "closed" } : null;
   }
   return null;
@@ -177,9 +177,11 @@ export function portionMax(request: FulfillmentRequest) {
   return Math.max(0, (request.pieces_covered ?? 0) - (request.pieces_issued ?? 0));
 }
 export const portionable = (request: FulfillmentRequest) => portionMax(request) > 0;
-/** «Вернуть на склад…»: заявка «Готово» или «Выдана частично» и есть выданные строки (старые «КБ Выдана» — прежним «Комплект вернулся…»). */
+/** «Вернуть на склад…»: заявка «Готово» или «Выдана частично» и есть строка, по которой ещё не всё выданное вернулось
+ *  (годное + брак возвращён + брак не возвращён); старые «КБ Выдана» — прежним «Комплект вернулся…». */
 export const returnable = (request: FulfillmentRequest) =>
-  ["Готово", PARTLY].includes(request.status) && (request.lines ?? []).some((line) => Number(line.issued) > 0);
+  ["Готово", PARTLY].includes(request.status) && (request.lines ?? []).some((line) =>
+    Number(line.issued) - Number(line.returned_good ?? 0) - Number(line.defective_returned ?? 0) - Number(line.defective_missing ?? 0) > 0.000001);
 /** «Выдать на N шт…» главная кнопка у комплекта, готового к выдаче или уже выдававшегося частями. */
 export const portionPrimary = (request: FulfillmentRequest) => [...PICKED_STAGES, PARTLY].includes(request.status);
 /** «Сдано больше, чем выдано» ещё без подтверждения: штук. */

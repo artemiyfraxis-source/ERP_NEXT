@@ -215,3 +215,49 @@ it("legacy «КБ Выдана» in «Закрыто» offers «Комплект
   expect(await screen.findByRole("menuitem", { name: "Комплект вернулся…" })).toBeInTheDocument();
   expect(screen.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
 });
+
+it("«Вернуть на склад…» is not offered once everything issued has come back", async () => {
+  serve([issuedKit("Готово", [rose({ returned_good: "8", defective_returned: "1", defective_missing: "1" })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  fireEvent.click(await within(await screen.findByRole("region", { name: "Закрыто" })).findByRole("button", { name: /Ещё действия/ }));
+  expect(await screen.findByRole("menuitem", { name: "Открыть" })).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
+});
+
+it("a «Готово» without a closing date stays in «Закрыто» by its issue date", async () => {
+  serve([issuedKit("Готово", [rose()], { at_closed: null, at_issued: "2026-12-07T10:00:00+03:00" })]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  expect(await within(await screen.findByRole("region", { name: "Закрыто" })).findByText("35К.М.35")).toBeInTheDocument();
+});
+
+it("«Вернуть на склад…»: after a 409 the typed numbers stay and the retry sends the fresh version", async () => {
+  let version = 5;
+  const sent: unknown[] = [];
+  const current = () => issuedKit("Готово", [rose()], { id: "r-stale", version, at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { version: number };
+      sent.push(body);
+      if (body.version !== version) return json({ detail: "Заявка изменилась — обнови экран" }, 409);
+      return json({ request: current(), message: "ok" });
+    }
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [current()], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.startsWith("/api/issues/found?")) return json({ projects: {} });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  await closedMenu("Вернуть на склад…");
+  const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
+  fireEvent.change(within(dialog).getByLabelText("Вернуть годное Розетка"), { target: { value: "2" } });
+  version = 6; // someone else changed the kit meanwhile
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть на склад" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("уже изменили");
+  await waitFor(() => expect(within(dialog).getByLabelText("Вернуть годное Розетка")).toHaveValue(2));
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Вернуть на склад" })).toBeEnabled());
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть на склад" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent[1]).toMatchObject({ version: 6, lines: [{ returned_good: "2" }] });
+});
