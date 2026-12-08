@@ -357,9 +357,8 @@ def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mod
         f", по связи {len(report.linked)}" if report.linked else "") + (
         f", из них по короткому номеру {len(short)}: {_list(short)}" if short else "") + (
         f"; связь при другом номере: {_list(linked)}" if linked else ""))
-    partner_only = [entry for entry in report.partner_only]
-    ready = [entry.partner or entry.key for entry in partner_only if not _awaits_invoice(feed, entry.key)]
-    waiting = [entry.partner or entry.key for entry in partner_only if _awaits_invoice(feed, entry.key)]
+    ready = [entry.partner or entry.key for entry in report.partner_only if not _awaits_invoice(feed, entry.key)]
+    waiting = [entry.partner or entry.key for entry in report.partner_only if _awaits_invoice(feed, entry.key)]
     lines.append(f"Только у партнёра (к заведению): {len(ready)}" + (f": {_list(ready)}" if ready else ""))
     if waiting:
         lines.append(f"{AWAITING_INVOICE}: {len(waiting)}: {_list(waiting)}")
@@ -681,9 +680,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     state, matched projects without a blocking flag adopted. full — also: an adopted project whose partner version
     moved gets the partner composition (`write_from_partner`, a person's values kept, saved like a calc refresh; an
     audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
-    issued ТК or a launched task); a partner-only project without a flag and with the partner's invoice (`invoiced_at`; owner 08.12.2026 — no invoice, not
-    ours yet) is created through `load_kitset`. The link
-    rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
+    issued ТК or a launched task); a partner-only project without a flag and with the partner's invoice (`invoiced_at`;
+    owner 08.12.2026 — no invoice, not ours yet) is created through `load_kitset`. The link rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
     before it (its project is adopted in that transaction, a failure there is healed by the next poll).
 
     A link wins over the number: a partner project whose link names our kitset (`our_project_key`) matches it after a
