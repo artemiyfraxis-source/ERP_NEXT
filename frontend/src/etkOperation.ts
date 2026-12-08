@@ -266,15 +266,40 @@ export function etkOperationName(cardName: string, type: unknown): string {
   return full.length > name.length && full.toLowerCase().startsWith(`${name.toLowerCase()} `) ? full : name;
 }
 
-/** Категория карточки по префиксу кода (SUPPLYMAP PortalApp.html TC_REC_CATS_ / tcRecCat_). */
+/** Разделы таблицы операций и префиксы кода, по которым раздел угадывается, когда «Раздел» шаблона пуст (SUPPLYMAP
+ *  PortalApp.html TC_REC_CATS_ / tcRecCat_). PLASM — плазменная обработка, не литьё: без «Раздела» она в «Прочем». */
 export const RECORD_CATEGORIES: Array<[string, string]> = [
   ["CUT", "Резка"], ["STRIP", "Разделка"], ["TWIST", "Свивка"], ["PRS", "Опрессовка"], ["SDR", "Пайка и лужение"],
-  ["INS", "Монтаж"], ["HEAT", "Усадка"], ["US", "УЗ-сварка"], ["MOLD", "Литьё"], ["PLASM", "Литьё"],
+  ["INS", "Монтаж"], ["HEAT", "Усадка"], ["US", "УЗ-сварка"], ["MOLD", "Литьё"],
 ];
 
-export function recordCategory(code: string): string {
+/** «Раздел» шаблона → раздел таблицы по первому слову: «Резка с разделкой» — «Резка», «Монтаж терминалов» — «Монтаж»,
+ *  «Лужение» — «Пайка и лужение». */
+const CATEGORY_WORDS: Array<[RegExp, string]> = [
+  [/^(автомат\s+)?резк/, "Резка"], [/^разделк/, "Разделка"], [/^свивк/, "Свивка"], [/^(опрессовк|обжим)/, "Опрессовка"],
+  [/^(пайк|лужени)/, "Пайка и лужение"], [/^монтаж/, "Монтаж"], [/^усадк/, "Усадка"], [/^уз[\s-]*сварк/, "УЗ-сварка"],
+  [/^лит[ьъ]?[её]/, "Литьё"],
+];
+
+/** Раздел операции в таблице: из «Раздела» её шаблона (его задают в «Новой операции» и в листе шаблона); раздел, которого
+ *  нет среди известных («Герметизация», «Контроль»), показывается как есть; пустой «Раздел» — по префиксу кода, иначе
+ *  «Прочее». */
+export function recordCategory(code: string, category = ""): string {
+  const stored = category.trim();
+  const folded = stored.toLocaleLowerCase("ru-RU");
+  const known = CATEGORY_WORDS.find(([pattern]) => pattern.test(folded))?.[1];
+  if (known) return known;
+  if (stored) return stored[0].toLocaleUpperCase("ru-RU") + stored.slice(1);
   const prefix = String(code).split("_")[0];
   return RECORD_CATEGORIES.find(([key]) => key === prefix)?.[1] ?? "Прочее";
+}
+
+/** Порядок чипов разделов: известные — как на бланке, свои — по алфавиту, «Прочее» — последним. */
+export function categoryOrder(names: Iterable<string>): string[] {
+  const present = new Set(names);
+  const known = RECORD_CATEGORIES.map(([, name]) => name).filter((name, index, all) => all.indexOf(name) === index);
+  const own = [...present].filter((name) => !known.includes(name) && name !== "Прочее").sort((a, b) => a.localeCompare(b, "ru"));
+  return [...known.filter((name) => present.has(name)), ...own, ...(present.has("Прочее") ? ["Прочее"] : [])];
 }
 
 /** Строка допуска шага: подпись («Сторона В», «Время», «Зазор») и значение («2–3 мм», «≤ 2,0 сек»). */

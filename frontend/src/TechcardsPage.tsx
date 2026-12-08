@@ -6,11 +6,11 @@ import { OperationCard } from "./OperationCard";
 import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialog";
 import { StatusChip } from "./StatusChip";
 import { pfPending } from "./pfPropose";
-import { RECORD_CATEGORIES, recordCategory } from "./etkOperation";
+import { categoryOrder, recordCategory } from "./etkOperation";
+import { operationCardApi, type VersionedOperationCard } from "./operationCardApi";
 import {
   referencesApi,
   techcardsApi,
-  type OperationCardDetail,
   type OperationCardSummary,
   type OperationRecordEdit,
   type Principal,
@@ -22,8 +22,8 @@ import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./Cust
 import { groupModels, operationField } from "./equipmentModel";
 import { CYCLE_COLUMNS, changedFields, cycleTimes, OP_TYPES, opFieldKey, timeByLength, withCycleTimes } from "./opFields";
 
-const CATEGORY_ORDER = [...new Set([...RECORD_CATEGORIES.map(([, name]) => name), "Прочее"])];
-
+/** Раздел строки операций: «Раздел» её шаблона, без него — по префиксу кода. */
+const entryCategory = (entry: { code: string; template?: { category?: string } }) => recordCategory(entry.code, entry.template?.category ?? "");
 
 
 function opCode(fields: Record<string, string>) { return (fields.opNumber || fields["Номер"] || "").trim(); }
@@ -116,9 +116,9 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     edit: can ? opCell((fields) => ("Машина" in fields ? "Машина" : undefined), machineChoices) : undefined,
   };
   const columns: DataColumn<OperationEntry>[] = [
-    { key: "name", title: "Операция", value: (entry) => entry.name || recordCategory(entry.code) },
+    { key: "name", title: "Операция", value: (entry) => entry.name || entryCategory(entry) },
     { key: "code", title: "Код", value: (entry) => entry.code, render: (entry) => <span className="tr-code">{entry.code}</span> },
-    { key: "category", title: "Категория", value: (entry) => recordCategory(entry.code), filter: true },
+    { key: "category", title: "Категория", value: (entry) => entryCategory(entry), filter: true },
     ...(own?.names ?? []).map((name): DataColumn<OperationEntry> => ({
       key: `own:${name}`, title: name, value: (entry) => entry.op?.[name] ?? "", wrap: true, maxWidth: 160,
       edit: own?.canEdit ? ownCellEdit<OperationEntry>(name, (entry) => entry.record) : undefined,
@@ -165,8 +165,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
     { key: "text", title: "Текст шагов", hidden: true, value: (entry) => [entry.template?.first_step, entry.template?.step_text, ...Object.values(entry.op ?? {})].filter(Boolean).join(" ") },
   ];
   const presets = useMemo(() => {
-    const names = new Set(entries.map((entry) => recordCategory(entry.code)));
-    return CATEGORY_ORDER.filter((name) => names.has(name)).map((name) => ({ label: name, test: (entry: OperationEntry) => recordCategory(entry.code) === name }));
+    return categoryOrder(entries.map(entryCategory)).map((name) => ({ label: name, test: (entry: OperationEntry) => entryCategory(entry) === name }));
   }, [entries]);
   return <DataTable
     rows={entries}
@@ -211,7 +210,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   const [libraryReady, setLibraryReady] = useState(false);
   const [opsReady, setOpsReady] = useState(false);
   const [selectedOpCode, setSelectedOpCode] = useState("");
-  const [templateDetail, setTemplateDetail] = useState<OperationCardDetail | null>(null);
+  const [templateDetail, setTemplateDetail] = useState<VersionedOperationCard | null>(null);
   const [sheetsOpen, setSheetsOpen] = useState(false);
   const [newOpOpen, setNewOpOpen] = useState(false);
   // Код только что созданной операции: её карточка открывается сразу в «Править».
@@ -323,17 +322,18 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   }, [showLibrary, principal.permissions.erpref]);
   useEffect(() => {
     if (!selectedTemplateId) { setTemplateDetail(null); return; }
-    void techcardsApi.template(selectedTemplateId).then(setTemplateDetail).catch(() => setTemplateDetail(null));
+    void operationCardApi.card(selectedTemplateId).then(setTemplateDetail).catch(() => setTemplateDetail(null));
   }, [selectedTemplateId]);
 
+  // Правка уходит с версией, на которой карточку открыли: правку поверх чужой сервер отклоняет (409), форма остаётся.
   async function saveTemplate(draft: OperationRecordEdit) {
     if (!templateDetail) return;
-    const saved = await techcardsApi.saveTemplate(templateDetail.id, draft);
+    const saved = await operationCardApi.save(templateDetail.id, draft, templateDetail.version);
     setTemplateDetail(saved);
-    setNotice(`Карточка ${saved.code} сохранена`);
     const library = await techcardsApi.templates();
     setTemplates(library.items);
   }
+  const cardSaved = (code: string) => { setError(""); setNotice(`Карточка ${code} сохранена`); };
 
   function replaceCard(updated: ProjectTechcard) {
     setCards((current) => current.map((card) => card.id === updated.id ? updated : card));
@@ -387,8 +387,10 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
       void techcardsApi.templates().then((library) => setTemplates(library.items)).catch(() => undefined);
     }} /> : selectedOp ? <OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
       canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={() => { setSelectedOpCode(""); setFreshCode(""); }} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
+      onSaved={cardSaved} equipment={equipment}
     /> : templateDetail && selectedTemplateId ? <OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
       canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={() => { setSelectedTemplateId(""); setFreshCode(""); setEditOnOpen(false); }} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
+      onSaved={cardSaved} equipment={equipment}
     /> : <>
     <OperationsTable entries={operationEntries} loading={!libraryReady || !opsReady}
       own={{ names: opOwn, canEdit: canEditOps, onEdited: () => loadOps().catch(() => undefined), removeOf: opRemoval.removeOf }}

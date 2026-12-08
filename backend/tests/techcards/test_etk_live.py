@@ -23,7 +23,7 @@ from app.modules.techcards.project_cards import operation_key
 from .test_etk_golden import CARDS, ERP_LIBRARY, LIBRARY, _cases
 from .test_etk_manual import CONFIG as MANUAL_CONFIG
 from .test_new_operation_api import _seed
-from .test_operation_card_api import EDIT, _template, operation_library_api  # noqa: F401
+from .test_operation_card_api import put_card, EDIT, _template, operation_library_api  # noqa: F401
 
 TEMPLATES = CARDS + parse_operation_library(ERP_LIBRARY["templates"])
 BUILT = datetime(2026, 10, 17, 9, 0)
@@ -200,7 +200,7 @@ def _draft(client, project: str = "P-402") -> dict[str, Any]:
 
 
 def _rename_step(client) -> Any:
-    return client.put("/api/techcards/templates/cut-wire", json={
+    return put_card(client, "/api/techcards/templates/cut-wire", {
         **EDIT, "steps": [{"kind": "Операция", "text": "Резать {{WIRE_NAME}} в размер", "tolerance": ""}],
     })
 
@@ -250,7 +250,7 @@ def test_a_hand_edited_operation_keeps_its_copy(operation_library_api):
     card = _issued(client)
     edited = _edit(client, card, "Отрезать по месту")
     assert edited.status_code == 200, edited.text
-    client.put("/api/techcards/templates/cut-wire", json=EDIT)
+    put_card(client, "/api/techcards/templates/cut-wire", EDIT)
 
     op = _read(client, card)["document"]["operations"][0]
 
@@ -291,7 +291,7 @@ def test_save_to_template_of_a_hand_edited_operation_makes_it_live_again(operati
     # the hand-edited step is left as it is in the form — it is the edit, so it goes into the template as typed
     saved = _edit(client, first, "Отрезать по месту", to_template=True).json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    later = client.put("/api/techcards/templates/cut-wire", json={
+    later = put_card(client, "/api/techcards/templates/cut-wire", {
         **EDIT, "steps": [{"kind": "Операция", "text": "Резать {{WIRE_NAME}}", "tolerance": ""}],
     })
 

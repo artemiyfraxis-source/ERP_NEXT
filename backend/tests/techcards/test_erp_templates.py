@@ -5,12 +5,13 @@ import json
 from pathlib import Path
 
 from app.main import app
+from app.shared.clock import moscow_now
 from app.modules.techcards.application import ERP_TEMPLATE_AUTHOR, SeedErpTemplatesCommand, seed_erp_templates
 from app.modules.techcards.operation_cards import parse_operation_library
 from app.modules.techcards.seed_library import ACTOR, seed_base, seed_erp
 
 from .library import load_library
-from .test_operation_card_api import _template, operation_library_api  # noqa: F401
+from .test_operation_card_api import put_card, _template, operation_library_api  # noqa: F401
 
 ERP_LIBRARY = json.loads((Path(__file__).resolve().parents[2] / "data" / "techcard-library-erp.json").read_text(encoding="utf-8"))
 TIN_ID = "cut-wire-1crimp-tin-автомат-резка-опрессовка-лужение"
@@ -137,6 +138,8 @@ def test_seed_updates_its_own_template_but_keeps_one_a_person_saved(operation_li
     with app.state.techcards_uow_factory() as uow:
         assert uow.operation_cards.sheet("erp-card").saved_by == ERP_TEMPLATE_AUTHOR
 
+    # The technologist opens the sheet after the seed wrote it (a draft opened before it would be refused as stale).
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 1, 12, 0)
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"template_id": "erp-card"}).json()
     rows = changed["rows"]
     rows[10] = ["Операция", "1", "Правка технолога", "", "", "", "КД"]
@@ -164,7 +167,7 @@ def test_base_library_goes_only_into_an_empty_database(operation_library_api):
         assert uow.operation_cards.metadata() == {"template_count": len(base["templates"])}
         assert not any(row.saved_at for row in uow.operation_cards.sheets())
     first = base["templates"][0]["id"]
-    assert operation_library_api.put(f"/api/techcards/templates/{first}", json={
+    assert put_card(operation_library_api, f"/api/techcards/templates/{first}", {
         "name": "Правка в ERP", "safety": "", "defects": "", "revision": "",
         "steps": [{"kind": "Операция", "text": "Свой шаг", "tolerance": ""}], "tooling": [],
     }).status_code == 200

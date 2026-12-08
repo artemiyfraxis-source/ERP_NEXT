@@ -79,12 +79,12 @@ def test_new_draft_edit_and_save_creates_a_template_the_library_reads(operation_
 def test_edit_through_draft_updates_the_same_template(operation_library_api):
     _import(operation_library_api, _template("cut-wire", "CUT_WIRE"))
     first = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"template_id": "cut-wire"}).json()
-    # Повторное «Редактировать» — свежий черновик вместо прежнего.
+    assert first["reopened"] is False
+    # Повторное «Редактировать» открывает тот же черновик, а не пересоздаёт его (TCT-1 M1).
     draft = operation_library_api.post("/api/techcards/template-sheets/drafts", json={"template_id": "cut-wire"}).json()
-    assert draft["id"] != first["id"]
+    assert draft["id"] == first["id"] and draft["reopened"] is True and draft["stale"] is False
     assert draft["existingTemplateId"] == "cut-wire" and draft["category"] == "Сборка"
     assert draft["rows"][10][2] == "Выполнить операцию"
-    assert operation_library_api.get(f"/api/techcards/template-sheets/drafts/{first['id']}").status_code == 404
 
     operation_library_api.put(f"/api/techcards/template-sheets/drafts/{draft['id']}", json={"rows": _grid("CUT_WIRE", "Отрезать провод")})
     saved = operation_library_api.post(f"/api/techcards/template-sheets/drafts/{draft['id']}/save", json={

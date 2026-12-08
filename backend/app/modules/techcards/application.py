@@ -5,6 +5,8 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import date, datetime
+import hashlib
+import json
 import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
@@ -30,7 +32,7 @@ from .project_cards import (
     operation_key, operation_aliases, resolved_operation_key, stale_manual_content, with_review_messages,
 )
 from .scheme_corrections import EVENT as SCHEME_CORRECTED, scheme_correction
-from .template_sheets import make_template_id
+from .template_sheets import TemplateDraftConflict, make_template_id
 
 
 class TechcardRepository(Protocol):
@@ -139,6 +141,8 @@ class EditOperationRecordCommand:
     record: dict[str, Any]
     actor: Actor
     now: datetime
+    # `version` of the card the form was opened on (`card_version`): another edit since then — 409, nothing written.
+    base_version: str = ""
 
 
 def _current(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
@@ -557,9 +561,22 @@ def save_project_route(command: SaveTechcardRouteCommand, uow: UnitOfWork) -> Pr
         return updated
 
 
+def card_version(card: OperationCardTemplate) -> str:
+    """The version of an operation card as its edit form saw it: a hash of everything the card puts out (steps,
+    tooling, texts, name, images). Timestamps stay out — they read back differently from SQLite and PostgreSQL."""
+    content = json.dumps(card.document(), ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(content.encode("utf-8")).hexdigest()[:16]
+
+
+class OperationCardChanged(TemplateDraftConflict):
+    """The card was changed after the form was opened (409): the form keeps what was typed."""
+
+
 def edit_operation_record(command: EditOperationRecordCommand, uow: UnitOfWork) -> OperationCardTemplate:
     """SUPPLYMAP TcRecordDb.gs tcRecordSave_: the record of one operation code is written whole; a new operation
-    cannot be started this way — only an existing record is edited. Stamps who/when edited."""
+    cannot be started this way — only an existing record is edited. Stamps who/when edited. The form's
+    `base_version` must be the card's current version: a card changed meanwhile (another window, a saved sheet,
+    «Сохранить также в шаблон» from an ETK) is refused, never overwritten."""
     try:
         edit = normalize_record_edit(command.record)
     except ValueError as error:
@@ -568,6 +585,11 @@ def edit_operation_record(command: EditOperationRecordCommand, uow: UnitOfWork) 
         current = uow.operation_cards.get(command.source_id)
         if current is None:
             raise KeyError(f"Operation card not found: {command.source_id}")
+        if command.base_version != card_version(current):
+            when = f" ({current.changed_at:%d.%m.%Y %H:%M}{', ' + current.changed_by if current.changed_by else ''})"                 if current.changed_at else ""
+            raise OperationCardChanged(
+                f"Карточку операции {current.code} изменили после того, как вы открыли правку{when}. Ваша правка не "
+                "записана и осталась в форме: скопируйте нужное, нажмите «Отмена» и откройте карточку заново.")
         uow.operation_cards.edit(current.code, edit, changed_at=command.now, changed_by=command.actor.name)
         uow.audit.add(AuditEvent(
             id=uuid4(),
@@ -575,10 +597,14 @@ def edit_operation_record(command: EditOperationRecordCommand, uow: UnitOfWork) 
             event_type="techcards.operation_record_edited",
             actor=command.actor,
             occurred_at=command.now,
-            details={"code": current.code, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling))},
+            details={"code": current.code, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling)),
+                     **({"name": f"{current.name} → {edit.name}"} if edit.name != current.name else {})},
         ))
+        # As a reread gives it (a rename also moves the sheet title): its `card_version` is what the next save sends.
+        saved = uow.operation_cards.get(command.source_id) or current.with_edit(
+            edit, changed_at=command.now, changed_by=command.actor.name)
         uow.commit()
-        return current.with_edit(edit, changed_at=command.now, changed_by=command.actor.name)
+        return saved
 
 
 # ── Новая операция: карточка-шаблон (БД.ТК) под новый код; строку БД.ОП пишет app/workflows/new_operation.py ──

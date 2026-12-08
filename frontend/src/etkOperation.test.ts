@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { etkLabelResult, etkMarkPhase, etkOperationName, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, toolingSections } from "./etkOperation";
+import { categoryOrder, etkLabelResult, etkMarkPhase, etkOperationName, etkToleranceLines, etkToleranceParts, parseDefects, recordCategory, solderMode, toolingSections } from "./etkOperation";
 
 it("counts printed label kinds and pieces for a task subrange, while installation keeps its own output", () => {
   const operation = {
@@ -171,4 +171,24 @@ describe("etkMarkPhase matrix", () => {
     const stale = { fields, code: "PRINT_MARK_LABEL", card: { name: "Печать этикеток", steps: [{ text: "Выполнить печать этикеток." }] } };
     expect(etkMarkPhase(stale)).toBe("print");
   });
+});
+
+it("tct-03: the table category follows the template's «Раздел», the code prefix only when it is empty", () => {
+  expect(recordCategory("ПРОБА_1", "Резка")).toBe("Резка");
+  expect(recordCategory("CUT_WIRE", "Резка с разделкой")).toBe("Резка");
+  expect(recordCategory("CUT_WIRE+2crimp", "Автомат резка + опрессовка")).toBe("Резка");
+  expect(recordCategory("INS_terminal_1.00", "Монтаж терминалов")).toBe("Монтаж");
+  expect(recordCategory("SDR_tin", "Лужение")).toBe("Пайка и лужение");
+  expect(recordCategory("US_weld", "УЗ сварка")).toBe("УЗ-сварка");
+  expect(recordCategory("MOLD_x", "Литье пластика")).toBe("Литьё");
+  expect(recordCategory("SEAL", "Герметизация")).toBe("Герметизация");
+  expect(recordCategory("CTRL_VSWR_coax", "контроль")).toBe("Контроль");
+  expect(recordCategory("STRIP_WIRE", "")).toBe("Разделка");
+  expect(recordCategory("PLASM", "")).toBe("Прочее"); // плазменная обработка — не литьё
+  expect(recordCategory("ПРОБА_2")).toBe("Прочее");
+});
+
+it("category chips: the known sections in sheet order, own ones alphabetically, «Прочее» last", () => {
+  expect(categoryOrder(["Прочее", "Контроль", "Монтаж", "Герметизация", "Резка", "Монтаж"]))
+    .toEqual(["Резка", "Монтаж", "Герметизация", "Контроль", "Прочее"]);
 });
