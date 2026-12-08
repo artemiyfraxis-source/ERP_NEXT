@@ -259,6 +259,10 @@ def test_0253_declares_the_ter_rows_moved():
     assert MIGRATIONS["0253_terminal_records"].moved == (("tech_operation_records", ("terminal_records",)),)
 
 
+def test_0254_declares_the_coax_rows_moved():
+    assert MIGRATIONS["0254_coax_connector_records"].moved == (("tech_operation_records", ("coax_connector_records",)),)
+
+
 def test_equipment_catalog_ownership_detects_lost_payload(database):
     command.upgrade(_config(database), "head")
     before = _snapshot(database)

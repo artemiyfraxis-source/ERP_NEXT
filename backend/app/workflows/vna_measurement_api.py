@@ -337,6 +337,10 @@ def claim_session_command(factory, machine_id, observed_serial, now):
             # even while a Planar session on the same PC waits for its own command.
             if (not (observed_serial or "").lower().startswith("arinst:") and repository.pending(machine_id) is not None
                     and uow.session.get(devices.VnaControlRow, (machine_id, observed_serial)) is None):
+                if not (observed_serial or "").strip():
+                    # 07.12.2026: the agent sent no serial — it does not see a VNA now (off, USB, S2VNA not ready).
+                    raise ScanJobClosed("Агент не видит ВАЦ: прибор выключен, не подключён по USB или S2VNA не готова — "
+                                        "команда сеанса ждёт прибор")
                 raise ScanJobClosed("Перед командой прочитайте серийный номер подключённого ВАЦ; он не совпадает с сессией")
             return None
         row = repository.get(command.session_id)

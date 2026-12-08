@@ -21,10 +21,12 @@ from app.modules.production.instrument_concession_infrastructure import concessi
 from app.modules.production.instrument_norms import (item_spec, loss_uncertainty_for, norm_for, resolve_vna,
                                                      uncertainty_for)
 from app.modules.production.instrument_passport import passport_pdf
+from app.modules.production.instrument_passport_sheet import calibration_check_id
 from app.modules.production.mating_infrastructure import MatingRepository, instrument_control
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name
 from app.modules.production.traceability import InstrumentKind
+from app.modules.production.vna_check_infrastructure import VnaCheckRepository
 from app.modules.production.vna_bench import verdict_of
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings
 from app.modules.warehouse.label_jobs import LabelAgentRow, add_job
@@ -327,6 +329,8 @@ def instrument_passport(
                                 matings_since=matings.matings_since(item.id, measured.measured_on) if measured else None,
                                 # the label's own control: «на 100-м сочленении», the round counter value
                                 control=instrument_control(session, item.id, now.date(), measured) if measured else None,
-                                matings_now=matings.counter(item.id))
+                                matings_now=matings.counter(item.id),
+                                calibration_profile=VnaCheckRepository(session).calibration_profile(
+                                    calibration_check_id(measured)))
     return Response(content=_rendered(build), media_type="application/pdf",
                     headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="instrument-passport.pdf"'})

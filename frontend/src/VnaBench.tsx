@@ -579,8 +579,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
   const canRecover = canEdit && Boolean(session) && (session?.owned !== false || Boolean(session?.can_recover));
   const notReady = !state.device.agent_online || state.device.vna_online === false
     || state.device.s2vna_ready !== true || Boolean(state.device.refusal) || Boolean(loadError) || Boolean(state.restore_fence);
-  // Остановленный сеанс ждёт выключенный ВАЦ: остановку и возврат настроек некому выполнить.
-  const waitsForVna = session?.state === "aborting" && session.command?.state === "queued" && state.device.vna_online === false;
+  // Остановка или закрытие сеанса ждёт выключенный ВАЦ (03.12, 07.12): текст — по отчёту агента с ПК сеанса.
+  const waitsForVna = Boolean(session?.vna_wait) && session?.command?.state === "queued";
   const fence = state.restore_fence ?? null;
   /** Открыть сеанс (для КБ — на полосе ЭТК задания); открытый сеанс сначала закрывается. */
   const open = (input?: VnaBenchSessionInput) => act(input?.assembly ? "open-kb" : input?.characterization ? "open-kit" : "open", async () => {
@@ -645,7 +645,8 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
     {session?.command && <div className="vna-bench-command" role="status">
       <span>{waitsForVna
         // Владелец 03.12: «всё ещё висит». Остановка вернёт настройки оператора — без включённого ВАЦ её не выполнить.
-        ? `Сеанс остановлен в ${clock(session.command.since)} и ждёт ВАЦ: включите ВАЦ и S2VNA — агент вернёт настройки прибора и закроет сеанс сам.`
+        ? `${session.vna_wait}, с ${clock(session.command.since)}. Включите ВАЦ и S2VNA — агент `
+          + `${session.state === "aborting" ? "вернёт настройки прибора и закроет сеанс" : "закроет сеанс"} сам.`
         : `Выполняется: ${session.command.label}${session.command.state === "queued" ? " — ждёт агента" : ""}, с ${clock(session.command.since)}`}</span>
       {/* 04.12.2026: ВАЦ так и не подключили — администратор закрывает сеанс без него; настройки вернёт агент позже. */}
       {waitsForVna && canEdit && session.can_close_without_vna && <button type="button" className="secondary small" disabled={Boolean(busy)}

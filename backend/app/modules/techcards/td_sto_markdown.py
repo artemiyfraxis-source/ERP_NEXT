@@ -135,7 +135,8 @@ def sto_markdown(data: dict[str, Any] | None = None) -> str:
                           [(item["change"], item["notice"], item["sections"], item["date"], item["signature"])
                            for item in data["changes"]])]
     details = data.get("changes_detail") or []
-    current = [item for item in details if str(item.get("change")).startswith("Ред.")]
+    # Текущая редакция и изменения к ней («Ред. 4», «Изм. 1»); «1», «2» — история изменений прежних редакций.
+    current = [item for item in details if str(item.get("change")).startswith(("Ред.", "Изм."))]
     earlier = [item for item in details if item not in current]
     # Содержание изменений текущей редакции входит в выпуск (PDF); история прежних — только на экране ERP.
     for title, items in (("## Содержание изменений", current), ("## История изменений редакций 1–3", earlier)):

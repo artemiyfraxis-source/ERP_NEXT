@@ -176,14 +176,15 @@ def test_a_mirror_reload_keeps_the_registry_equal_to_the_live_records(sessions, 
 def test_an_orm_writer_past_the_repository_is_registered_too(sessions):
     identifier = uuid4()
     with sessions() as session:
-        session.add(TechOperationRecordRow(id=identifier, tab="coax", display_text="SMA", normalized_search="sma",
+        # БД.ОП and БД.МАТ: bases still in the shared table («Коаксиальные разъёмы» have their own since 0254)
+        session.add(TechOperationRecordRow(id=identifier, tab="op", display_text="SMA", normalized_search="sma",
                                            source_sheet="", sort_key="SMA", fields={}))
         session.commit()
-    assert _registry(sessions) == {identifier: "coax"}
+    assert _registry(sessions) == {identifier: "op"}
     with sessions() as session:
-        session.get(TechOperationRecordRow, identifier).tab = "prov"  # a base still in the shared table
+        session.get(TechOperationRecordRow, identifier).tab = "mat"
         session.commit()
-    assert _registry(sessions) == {identifier: "prov"}
+    assert _registry(sessions) == {identifier: "mat"}
     with sessions() as session:
         session.delete(session.get(TechOperationRecordRow, identifier))
         session.commit()

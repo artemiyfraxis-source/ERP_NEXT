@@ -31,6 +31,7 @@ from app.workflows.fulfillment_links import links_for_requests
 from app.workflows.kit_pick_scan import pick_scan, pick_scan_any
 from app.workflows.kitset_reserve import spec_wants
 from app.workflows.kit_pieces import delivered_pieces_for, over_reported
+from app.workflows.kit_arrival import KitArrival, arrivals_for_requests
 from app.workflows.kit_start import KitStart, starts_for_requests
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
 
@@ -231,6 +232,13 @@ def _norm(value: Decimal | None) -> str | None:
 _NO_START = object()
 
 
+def _arrival_field(arrival: KitArrival | None) -> dict | None:
+    """Доска набора, «Ждёт поставки»: когда придёт недостающая позиция (`kit_arrival`); null — закупки по ней не нашли."""
+    if arrival is None:
+        return None
+    return {"date": arrival.day.isoformat(), "kind": arrival.kind, "source": arrival.source}
+
+
 def _start_fields(start: KitStart | None) -> dict:
     """Доска набора: когда КБ уходит в цех (самое раннее плановое начало живого задания) и кто начинает; null — у КБ
     нет живых заданий (или производство не подключено)."""
@@ -365,8 +373,8 @@ def requests(
     after: UUID | None = None,
     starts: bool = False,
 ) -> dict:
-    """`starts=1` (доски набора и выдачи) — заявки несут `workshop_start` и `executor`: одно чтение производства на
-    страницу; без него производство на «когда в цех» не читается и полей в ответе нет."""
+    """`starts=1` (доски набора и выдачи) — заявки несут `workshop_start` и `executor` (одно чтение производства на
+    проект) и позиции — `arrival` (когда придёт недостающее, `kit_arrival`); без него производство на «когда в цех» не читается и полей в ответе нет."""
     with uow_factory() as uow:
         if after is not None and uow.fulfillment.get(after) is None:
             raise HTTPException(status_code=404, detail="Курсор выдачи не найден")
@@ -390,11 +398,17 @@ def requests(
         starts_for_requests(confirmable, getattr(http_request.app.state, "production_read_uow_factory", None))
         if starts else None
     )
+    # «Ждёт поставки»: дата прихода недостающих позиций — одно чтение закупки на проект страницы, только с `starts=1`.
+    arrivals = (
+        arrivals_for_requests(page, getattr(http_request.app.state, "procurement_uow_factory", None)) if starts else None
+    )
     results = []
     for request in page:
         result = _result(request, kit_starts.get(request.id)) if kit_starts is not None else _result(request)
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
+            if arrivals is not None:
+                line["arrival"] = _arrival_field(arrivals.get(UUID(line["id"])))
         result["ready_pieces"] = ready.get(request.id)
         result["over_reported"] = over_reported(result["ready_pieces"], request.pieces_issued, request.pieces_waived)
         if request.id in places:
