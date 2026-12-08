@@ -9,7 +9,8 @@ import "./VnaJournal.css";
    итог — вердикт и наибольший КСВН в полосе, контролёр — тот, кто снял замер. */
 
 const VERDICT: Record<VnaHistoryRow["verdict"], { text: string; tone: string }> = {
-  pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" }, border: { text: "на границе", tone: "tone-warn" },
+  pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" }, // Замер «на границе» (до 04.12.2026) лежит в пределах нормы ± U ВАЦ, то есть ≤ норма + U — по СТО-002 изм. 2 это «годен» (#1198).
+  border: { text: "годен", tone: "tone-ok" },
   held: { text: "ждёт подтверждения контролёра", tone: "tone-warn" },
 };
 

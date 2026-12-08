@@ -82,12 +82,13 @@ const STATUS: Record<VnaBenchStatus, { label: string; tone: string }> = {
   refused: { label: "Отказ", tone: "warning" },
 };
 
-/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен; «на границе» — только у замеров до 04.12.2026. */
-const VERDICT_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "На границе", not_assessed: "Не оценивается" };
+/** Вердикт словами пульта стенда (шаги и плитки): годен / не годен. Замер «на границе» (до 04.12.2026) лежит в пределах
+ *  нормы ± U, то есть ≤ норма + U, — «Годен» (СТО-002 изм. 2, #1198); незаконченную старую серию ведёт «Нужен перемер» ниже. */
+const VERDICT_WORDS: Record<VnaBenchVerdict["code"], string> = { pass: "Годен", fail: "Не годен", border: "Годен", not_assessed: "Не оценивается" };
 
 export const VERDICTS: Record<VnaBenchVerdict["code"], { label: string; tone: string }> = {
   pass: { label: "Соответствует", tone: "success" },
-  border: { label: "На границе допуска", tone: "warning" },
+  border: { label: "Нужен перемер", tone: "warning" },
   fail: { label: "Не соответствует", tone: "danger" },
   not_assessed: { label: "Не оценивается", tone: "" },
 };

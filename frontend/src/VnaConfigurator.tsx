@@ -24,7 +24,8 @@ export const bandText = (low: number | null | undefined, high: number | null | u
   low === null || low === undefined || high === null || high === undefined ? "" : `${freqText(low)}–${freqText(high)}`;
 const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
-const VERDICT_WORDS: Record<string, string> = { pass: "годен", fail: "не годен", border: "на границе" };
+// Старый замер «на границе» (до 04.12.2026) ещё ждёт перемера — пишем, что нужно сделать, без старого термина.
+const VERDICT_WORDS: Record<string, string> = { pass: "годен", fail: "не годен", border: "нужен перемер" };
 const serialState = (serial: VswrSerialRow) => serial.latest
   ? `${VERDICT_WORDS[serial.latest.verdict] ?? "измерено"}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
   : "ждёт замера";
