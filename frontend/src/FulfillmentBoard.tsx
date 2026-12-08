@@ -5,7 +5,7 @@ import { formatDay, formatDayMonth } from "./format";
 import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
-  absentPositions, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
+  absentPositions, arrivalLabel, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
   mainOfExtra, openExtraFor, overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
   type ChipId, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
@@ -220,8 +220,8 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
         <div className="todo danger">
           <span className="todo-who">{all ? "Не хватает" : "Нет на складе"}{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
           {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
-            {/* Дата прихода у позиции заявки не приходит (поле «ожидаемая поставка» есть только у строки закупки): честно «срок не известен». */}
-            {all && <span className="fb-lack-eta">срок не известен</span>}</div>)}
+            {/* Приход — по закупке того же проекта и артикула (`arrival`, сервер); нет закупки — честно «срок не известен». */}
+            {all && (() => { const eta = arrivalLabel(item.arrival, ctx.now); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
           {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
         </div>
         {all && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card)}>Проверить приход…</Act>}
