@@ -234,7 +234,9 @@ def test_the_operator_panel_open_on_the_pc_is_said_in_plain_words(machines_api):
     assert admin.get(RUN).json()["problem"] == rules.HMI_OPEN
     assert rules.agent_error("Access to the port 'COM8' is denied.") == rules.HMI_OPEN
     assert rules.agent_error("PLC: no reply") == "ПЛК не отвечает"
-    assert rules.agent_error("что-то своё") == "что-то своё"
+    # An unknown line never reaches the operator as it came: the raw text is the engineer's detail («Подключение»).
+    assert rules.agent_error("что-то своё") == rules.AGENT_ERROR_UNKNOWN == "Станок не отвечает — подробности в «Подключении»"
+    assert card["error_raw"] == body_error
 
 
 def test_tirazh_is_pieces_in_this_job_written_as_a_target_over_the_machine_counter(machines_api):

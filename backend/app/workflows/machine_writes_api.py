@@ -21,6 +21,9 @@ The machine card («Настройки» part):
   showed: 409 when the machine holds another one now, 409 while a parameter write is open on the machine; response
   `{offset, etk, written, measured}`. Length instead requires measured + seen and queues D658 / D600.6, returning
   the queued `command`; signed D54 is exposed by control.length_correction and command read-back fields.
+- `POST /api/production/machines/card/{ОБ}/corrections` (edit) `{items: [<correction body>…]}` → `{items: [<correction
+  response>…]}` in the same order: one trial's corrections at once, all or nothing (one refusal saves none); offsets
+  first, the length pulse last.
 - `POST /api/production/machines/card/{ОБ}/counters/reset` (edit) `{confirm_state, seen_total, seen_batch}` →
   «Обнулить счётчики»: one queued command, D649..650 and D645..646 → 0 (runner 1.5.2), only while the machine stands
   (100 / 102 / 106 / 107), no write open, no ERP job run or manual job open, the counters still as confirmed.
@@ -68,7 +71,7 @@ from app.shared.http_auth import Principal, require_section, section_allowed
 from app.shared.identity import Actor
 from app.shared.notifications import TECHNOLOGIST_AUDIENCE, notification_requested
 
-from .machines_api import Bridge, Reader, _inventory
+from .machines_api import Bridge, Reader, _inventory, machine_site
 from .ob019_marking import group_laser_mark, marking_plan
 from .ob019_setup import GROUP_STATES, WIRE_CUTS, _conductor, _wires, group_choices, group_nominal, wire_label
 
@@ -599,12 +602,24 @@ def transfer_preview(inventory: str, _principal: Reader, factory: Factory, now: 
                     "expected_active_run_id": active_run_id(session, link.equipment_id)}
         if wire.strip():
             return _wire_plan(session, link, wire, length_mm)
-        groups = list(session.scalars(select(CuttingGroupRow).where(CuttingGroupRow.state.in_(GROUP_STATES))
-                                      .order_by(CuttingGroupRow.created_at.desc()).limit(100)))
-        members = list(session.scalars(select(CuttingMemberRow).where(
-            CuttingMemberRow.state == "active", CuttingMemberRow.group_id.in_([group.id for group in groups])))) \
-            if groups else []
-        return {"choices": group_choices(groups, members), "wires": _wire_choices(session, link)}
+        return {"choices": _job_choices(session, link, now), "wires": _wire_choices(session, link)}
+
+
+def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dict]:
+    """The cutting jobs of the machine's site (all sites while БД.ОБ does not name it), each with the pieces this
+    machine already cut of it (`done`, display only — the plan still asks `planned − done_before`)."""
+    site = machine_site(session, link.inventory_number)
+    query = select(CuttingGroupRow).where(CuttingGroupRow.state.in_(GROUP_STATES))
+    if site:
+        query = query.where(CuttingGroupRow.site == site)
+    groups = list(session.scalars(query.order_by(CuttingGroupRow.created_at.desc()).limit(100)))
+    if not groups:
+        return []
+    members = list(session.scalars(select(CuttingMemberRow).where(
+        CuttingMemberRow.state == "active", CuttingMemberRow.group_id.in_([group.id for group in groups]))))
+    counts = runs.cut_by_job(session, link.equipment_id, min(group.created_at for group in groups), now)
+    return group_choices(groups, members,
+                         lambda group_id, length: counts.get((str(group_id), runs.length_key(length)), 0))
 
 
 @router.post("/card/{inventory}/transfer")
@@ -690,14 +705,18 @@ def _strip_operation(document: dict) -> dict:
     return found[0]
 
 
-def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, value: Decimal, note: str,
-                 principal: Principal, inventory: str, equipment_id: UUID, now: datetime) -> list[dict]:
+def _etk_factory(request: Request):
     factory = getattr(request.app.state, "techcards_uow_factory", None)
     if not callable(factory):
         raise HTTPException(503, "База ЭТК не настроена")
+    return factory
+
+
+def _etk_targets(factory, card_ids: list[UUID], parameter: str) -> list[tuple]:
+    """The issued ETK of a job and its one wire-cut operation with this side stripped: [(card, operation)]; 409 when a
+    card cannot take the setter's size (the technologist corrects it)."""
     side = ETK_SIDES[parameter]
-    label = rules.OB019_FIELDS[parameter].label.lower()
-    done = []
+    found = []
     for card_id in card_ids:
         with factory() as uow:
             card = uow.techcards.get(card_id)
@@ -707,9 +726,20 @@ def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, valu
             operation = _strip_operation(card.document)
         except TechcardValidationError as error:
             raise HTTPException(409, f"ЭТК {card.project}: {error}") from error
-        strip = dict(operation["fields"]["strip"])
-        if not strip.get(side):
+        if not operation["fields"]["strip"].get(side):
             raise HTTPException(409, f"ЭТК {card.project}: эта сторона провода не разделывается")
+        found.append((card, operation))
+    return found
+
+
+def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, value: Decimal, note: str,
+                 principal: Principal, inventory: str, equipment_id: UUID, now: datetime) -> list[dict]:
+    factory = _etk_factory(request)
+    side = ETK_SIDES[parameter]
+    label = rules.OB019_FIELDS[parameter].label.lower()
+    done = []
+    for card, operation in _etk_targets(factory, card_ids, parameter):
+        strip = dict(operation["fields"]["strip"])
         old = str(strip.get("len" + side.upper()) or "")
         if Decimal(old.replace(",", ".") or "0") == value:
             continue
@@ -737,6 +767,7 @@ def _correct_etk(request: Request, *, card_ids: list[UUID], parameter: str, valu
 STALE_LIVE = "Нет свежих данных со станка — повторите, когда станок на связи"
 LIVE_CHANGED = "Значение на станке изменилось после пробы — проверьте и повторите"
 WRITE_OPEN = "Идёт запись на станок — подождите"
+ONE_PER_PARAMETER = "Одна правка на параметр — уберите повтор"
 
 
 def _live_value(session, link: rules.MachineLinkRow, key: str, now: datetime) -> Decimal | None:
@@ -748,6 +779,100 @@ def _live_value(session, link: rules.MachineLinkRow, key: str, now: datetime) ->
     return None if value is None else Decimal(str(value)).quantize(commands.STEP)
 
 
+def _measured(payload: CorrectionPayload) -> Decimal | None:
+    if payload.measured in (None, ""):
+        return None
+    got = _decimal(payload.measured, "Получилось")
+    if got < 0 or got != got.quantize(commands.STEP):
+        raise HTTPException(422, "Получилось: число ≥ 0 с точностью 0,01 мм")
+    return got.quantize(commands.STEP)
+
+
+def _note(payload: CorrectionPayload, got: Decimal | None) -> str:
+    """«станок режет не так, получилось 4,60 мм; проба 3 шт» — the ETK revision's note."""
+    note = " ".join(payload.note.split())
+    measured = f", получилось {_shown(got)} мм" if got is not None else ""
+    return f"{CASES[payload.case]}{measured}" + (f"; {note}" if note else "")
+
+
+def _etk_value(payload: CorrectionPayload) -> Decimal:
+    value = _decimal(payload.etk_value, "Размер ЭТК")
+    if value < 0 or value != value.quantize(commands.STEP):
+        raise HTTPException(422, "Размер ЭТК: число ≥ 0 с точностью 0,01 мм")
+    return value
+
+
+def _apply_correction(uow, link: rules.MachineLinkRow, payload: CorrectionPayload, principal: Principal,
+                      now: datetime) -> tuple[dict, list[UUID]]:
+    """One «Правка после пробы» inside the caller's unit of work, not committed: the machine's stored offset or the
+    queued length pulse, journaled. → (the response, the issued ETK of the job to correct after the commit). Every
+    refusal is an HTTPException raised before the caller commits, so nothing of it is saved."""
+    label = rules.OB019_FIELDS[payload.parameter].label
+    note = " ".join(payload.note.split())
+    got = _measured(payload)
+    measured = f", получилось {_shown(got)} мм" if got is not None else ""
+    result: dict = {"offset": None, "etk": [], "written": None, "measured": _shown(got)}
+    session = uow.session
+    equipment_id = link.equipment_id
+    written = _live_value(session, link, payload.parameter, now)
+    result["written"] = _shown(written)
+    card_ids: list[UUID] = []
+    if payload.case in ("etk", "both"):
+        if payload.parameter not in ETK_SIDES:
+            raise HTTPException(422, "С карточки станка в ЭТК правится только зачистка начала и конца; длину и "
+                                     "остальное правит технолог")
+        if payload.group_id is None or payload.etk_value in (None, ""):
+            raise HTTPException(422, "Укажите задание резки и верный размер ЭТК")
+        _group(session, payload.group_id)
+        card_ids = _etk_cards(session, payload.group_id)
+        if not card_ids:
+            raise HTTPException(409, "У задания нет выданной ЭТК")
+    if payload.case not in ("machine", "both"):
+        return result, card_ids
+    if payload.parameter == "length_mm":
+        if payload.offset not in (None, ""):
+            raise HTTPException(422, "Для поправки длины введите измеренную длину, а не поправку ERP")
+        if got is None or payload.seen in (None, ""):
+            raise HTTPException(422, "Укажите измеренную длину и показанную длину на станке")
+        try:
+            row, expired = commands.enqueue_length_correction(
+                session, equipment_id=equipment_id, measured=got, seen=_decimal(payload.seen, "На станке"),
+                actor_id=principal.actor.id, actor_name=principal.actor.name, now=now)
+        except rules.MachineWriteInvalid as error:
+            raise HTTPException(422, str(error)) from error
+        except commands.MachineCommandRefused as error:
+            raise HTTPException(409, str(error)) from error
+        _closed(uow, expired, principal.actor, now)
+        _journal(uow, equipment_id, "write_queued", principal.actor, now, row.summary, command_id=str(row.id))
+        result["command"] = commands.command_view(row)
+        return result, []
+    if payload.offset not in (None, ""):
+        offset = _decimal(payload.offset, "Поправка станка")
+        reason = f"{CASES[payload.case]}{measured}" + (f"; {note}" if note else "")
+    elif got is None:
+        raise HTTPException(422, "Укажите, сколько получилось, или поправку станка")
+    elif written is None:
+        raise HTTPException(422, STALE_LIVE)
+    elif commands.open_write(session, equipment_id, now) is not None:
+        raise HTTPException(409, WRITE_OPEN)
+    elif payload.seen not in (None, "") and _decimal(payload.seen, "На станке").quantize(commands.STEP) != written:
+        raise HTTPException(409, LIVE_CHANGED)
+    else:
+        offset = written - got
+        reason = f"{CASES[payload.case]}, на станке {_shown(written)}{measured}" + (f"; {note}" if note else "")
+    try:
+        old, new = commands.set_offset(session, equipment_id=equipment_id, parameter=payload.parameter,
+                                       offset=offset, reason=reason, actor_name=principal.actor.name, now=now)
+    except rules.MachineWriteInvalid as error:
+        raise HTTPException(422, str(error)) from error
+    except commands.MachineCommandRefused as error:
+        raise HTTPException(409, str(error)) from error
+    _journal(uow, equipment_id, "offset_set", principal.actor, now,
+             f"Поправка станка «{label}»: {_shown(old)} → {_shown(new)} мм — {reason}", parameter=payload.parameter)
+    result["offset"] = _shown(new)
+    return result, card_ids
+
+
 @router.post("/card/{inventory}/correction")
 def correction(inventory: str, payload: CorrectionPayload, request: Request, principal: Writer, factory: Factory,
                now: Now) -> dict:
@@ -756,87 +881,66 @@ def correction(inventory: str, payload: CorrectionPayload, request: Request, pri
     and W' = N + offset' → offset' = W − M — independent of the nominal and of the old offset, so a hand edit on the
     panel or a repeated trial without a new transfer give the right offset, not a doubled one. An explicit `offset`
     (manual entry) wins."""
-    label = rules.OB019_FIELDS[payload.parameter].label
-    note = " ".join(payload.note.split())
-    got: Decimal | None = None
-    if payload.measured not in (None, ""):
-        got = _decimal(payload.measured, "Получилось")
-        if got < 0 or got != got.quantize(commands.STEP):
-            raise HTTPException(422, "Получилось: число ≥ 0 с точностью 0,01 мм")
-        got = got.quantize(commands.STEP)
-    measured = f", получилось {_shown(got)} мм" if got is not None else ""
-    result: dict = {"offset": None, "etk": [], "written": None, "measured": _shown(got)}
     with factory() as uow:
-        session = uow.session
-        link = _link(session, inventory)
-        equipment_id = link.equipment_id
-        written = _live_value(session, link, payload.parameter, now)
-        result["written"] = _shown(written)
-        card_ids: list[UUID] = []
-        if payload.case in ("etk", "both"):
-            if payload.parameter not in ETK_SIDES:
-                raise HTTPException(422, "С карточки станка в ЭТК правится только зачистка начала и конца; длину и "
-                                         "остальное правит технолог")
-            if payload.group_id is None or payload.etk_value in (None, ""):
-                raise HTTPException(422, "Укажите задание резки и верный размер ЭТК")
-            _group(session, payload.group_id)
-            card_ids = _etk_cards(session, payload.group_id)
-            if not card_ids:
-                raise HTTPException(409, "У задания нет выданной ЭТК")
-        if payload.case in ("machine", "both"):
-            if payload.parameter == "length_mm":
-                if payload.offset not in (None, ""):
-                    raise HTTPException(422, "Для поправки длины введите измеренную длину, а не поправку ERP")
-                if got is None or payload.seen in (None, ""):
-                    raise HTTPException(422, "Укажите измеренную длину и показанную длину на станке")
-                try:
-                    row, expired = commands.enqueue_length_correction(
-                        session, equipment_id=equipment_id, measured=got, seen=_decimal(payload.seen, "На станке"),
-                        actor_id=principal.actor.id, actor_name=principal.actor.name, now=now)
-                except rules.MachineWriteInvalid as error:
-                    raise HTTPException(422, str(error)) from error
-                except commands.MachineCommandRefused as error:
-                    raise HTTPException(409, str(error)) from error
-                _closed(uow, expired, principal.actor, now)
-                _journal(uow, equipment_id, "write_queued", principal.actor, now, row.summary,
-                         command_id=str(row.id))
-                result["command"] = commands.command_view(row)
-                uow.commit()
-                return result
-            if payload.offset not in (None, ""):
-                offset = _decimal(payload.offset, "Поправка станка")
-                reason = f"{CASES[payload.case]}{measured}" + (f"; {note}" if note else "")
-            elif got is None:
-                raise HTTPException(422, "Укажите, сколько получилось, или поправку станка")
-            elif written is None:
-                raise HTTPException(422, STALE_LIVE)
-            elif commands.open_write(session, equipment_id, now) is not None:
-                raise HTTPException(409, WRITE_OPEN)
-            elif payload.seen not in (None, "") and _decimal(payload.seen, "На станке").quantize(commands.STEP) != written:
-                raise HTTPException(409, LIVE_CHANGED)
-            else:
-                offset = written - got
-                reason = f"{CASES[payload.case]}, на станке {_shown(written)}{measured}" + (f"; {note}" if note else "")
-            try:
-                old, new = commands.set_offset(session, equipment_id=equipment_id, parameter=payload.parameter,
-                                               offset=offset, reason=reason, actor_name=principal.actor.name, now=now)
-            except rules.MachineWriteInvalid as error:
-                raise HTTPException(422, str(error)) from error
-            except commands.MachineCommandRefused as error:
-                raise HTTPException(409, str(error)) from error
-            _journal(uow, equipment_id, "offset_set", principal.actor, now,
-                     f"Поправка станка «{label}»: {_shown(old)} → {_shown(new)} мм — {reason}", parameter=payload.parameter)
-            result["offset"] = _shown(new)
+        link = _link(uow.session, inventory)
+        result, card_ids = _apply_correction(uow, link, payload, principal, now)
         uow.commit()
     if card_ids:
-        value = _decimal(payload.etk_value, "Размер ЭТК")
-        if value < 0 or value != value.quantize(commands.STEP):
-            raise HTTPException(422, "Размер ЭТК: число ≥ 0 с точностью 0,01 мм")
-        result["etk"] = _correct_etk(request, card_ids=card_ids, parameter=payload.parameter, value=value,
-                                     note=f"{CASES[payload.case]}{measured}" + (f"; {note}" if note else ""),
-                                     principal=principal, inventory=link.inventory_number, equipment_id=equipment_id,
-                                     now=now)
+        result["etk"] = _correct_etk(request, card_ids=card_ids, parameter=payload.parameter,
+                                     value=_etk_value(payload), note=_note(payload, _measured(payload)),
+                                     principal=principal, inventory=link.inventory_number,
+                                     equipment_id=link.equipment_id, now=now)
     return result
+
+
+class CorrectionsPayload(Payload):
+    items: list[CorrectionPayload] = Field(min_length=1, max_length=len(WIRE_KEYS))
+
+
+def _check_etk(request: Request, factory, items: list[CorrectionPayload]) -> None:
+    """Before the batch touches the machine: every ETK size is a valid number and every issued card of the job can take
+    it — read in their own units of work, so the batch's one does not wait on the ETK base."""
+    wanted = [item for item in items if item.case in ("etk", "both") and item.parameter in ETK_SIDES
+              and item.group_id is not None and item.etk_value not in (None, "")]
+    if not wanted:
+        return
+    for item in wanted:
+        _etk_value(item)
+    with factory() as uow:
+        cards = {item.group_id: _etk_cards(uow.session, item.group_id) for item in wanted}
+    etk_factory = _etk_factory(request)
+    for item in wanted:
+        _etk_targets(etk_factory, cards[item.group_id], item.parameter)
+
+
+@router.post("/card/{inventory}/corrections")
+def corrections(inventory: str, payload: CorrectionsPayload, request: Request, principal: Writer, factory: Factory,
+                now: Now) -> dict:
+    """Several «Правка после пробы» of one trial at once (owner 08.12.2026): each item is exactly the single route's
+    body and gets exactly its response, in the request's order. All or nothing: every item is checked — the value the
+    card showed, fresh machine data, no open write, the ETK sizes and cards — inside one unit of work before anything
+    is committed; one refusal (the single route's code and text) saves none. Strip and other offsets first, the length
+    pulse last (a queued pulse is an open write the offsets would refuse); the ETK revisions follow the commit."""
+    items = payload.items
+    if len({item.parameter for item in items}) != len(items):
+        raise HTTPException(422, ONE_PER_PARAMETER)
+    _check_etk(request, factory, items)
+    order = sorted(range(len(items)), key=lambda index: items[index].parameter == "length_mm")
+    results: list[dict | None] = [None] * len(items)
+    etk: list[tuple[int, list[UUID], Decimal]] = []
+    with factory() as uow:
+        link = _link(uow.session, inventory)
+        for index in order:
+            results[index], card_ids = _apply_correction(uow, link, items[index], principal, now)
+            if card_ids:
+                etk.append((index, card_ids, _etk_value(items[index])))
+        uow.commit()
+    for index, card_ids, value in etk:
+        item = items[index]
+        results[index]["etk"] = _correct_etk(request, card_ids=card_ids, parameter=item.parameter, value=value,
+                                             note=_note(item, _measured(item)), principal=principal,
+                                             inventory=link.inventory_number, equipment_id=link.equipment_id, now=now)
+    return {"items": results}
 
 
 # --- the command runner on the machine PC ---
