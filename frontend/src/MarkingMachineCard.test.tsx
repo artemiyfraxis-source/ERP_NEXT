@@ -155,19 +155,17 @@ it("opens on the jobs with what is left, prints the chosen group in the print wi
   expect(screen.queryByRole("dialog", { name: "Печать надписей" })).not.toBeInTheDocument();
 });
 
-it("keeps «Наладка» a window behind its button: never opens by itself, even when setup is pending", async () => {
+it("keeps «Наладка» one window behind its button: never opens by itself; a pending ETK setup shows inside it", async () => {
   render(<MarkingMachineCard row={{ ...ROW, pending_setup: 2 }} canWrite close={() => undefined} />);
   await screen.findByText("Готов");
-  expect(screen.queryByRole("dialog", { name: "Наладка принтера" })).not.toBeInTheDocument();
-  expect(screen.queryByText("Размер этикетки")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /^Наладка/ })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("Причина")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Наладка · ждёт" }));
-  const setup = await screen.findByRole("dialog", { name: "Наладка принтера" });
-  expect(await within(setup).findByText("Размер этикетки")).toBeVisible();
-  expect(within(setup).getByRole("button", { name: "Профили и принтер" })).toBeVisible();
-  expect(within(setup).getByText("Причина")).toBeVisible();
-  fireEvent.click(within(setup).getByRole("button", { name: "Закрыть" }));
-  expect(screen.queryByRole("dialog", { name: "Наладка принтера" })).not.toBeInTheDocument();
+  const setup = await screen.findByRole("dialog", { name: /^Наладка/ });
+  expect(await within(setup).findByRole("region", { name: "Запрос на наладку из ЭТК" })).toBeVisible();
+  expect(within(setup).queryByRole("button", { name: "Профили и принтер" })).not.toBeInTheDocument();
+  fireEvent.click(within(setup).getAllByRole("button", { name: "Закрыть" })[0]);
+  expect(screen.queryByRole("dialog", { name: /^Наладка/ })).not.toBeInTheDocument();
 });
 
 it("prints own text: series expanded to plain lines, count on the button, big preview with pager, trial of one label", async () => {

@@ -2,11 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, failureText, productionApi } from "./api";
 import { cuttingLook, cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { EMPTY, formatMoment, formatNumber } from "./format";
-import { MachineSetupPart } from "./MachineSetup";
 import { usePolled, type MachineRow } from "./machinesApi";
 import { MarkingOutsideWindow } from "./MarkingOutsideWindow";
 import { MarkingBatchProgress, MarkingPrintWindow } from "./MarkingPrintWindow";
-import { MarkingProfilesWindow } from "./MarkingProfilesWindow";
+import { MarkingSetupWindow } from "./MarkingSetupWindow";
 import {
   boundPrinter, formatSize, markingApi, type MarkingBatch, type MarkingCatalog, type MarkingManualRequest,
   markingProblem, type MarkingOrder, type MarkingPreview, type MarkingRequest, type MarkingSource, type MarkingSourceProgress,
@@ -117,7 +116,6 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const [cancel, setCancel] = useState<{ reason: string } | null>(null), [cancelTick, setCancelTick] = useState(0);
   // «Наладка» — окно по кнопке; «· ждёт» на кнопке говорит о наладке, само окно не открывается (владелец 21.11).
   const [setupOpen, setSetupOpen] = useState(false);
-  const [profilesOpen, setProfilesOpen] = useState(false);
   const [outside, setOutside] = useState<CuttingGroup | null>(null);
   // «Из заданий»: порядок «Через КБ по проводу», причина отступления от ЭТК, предпросмотр оставшихся выбранного задания.
   const [interleave, setInterleave] = useState(false), [reason, setReason] = useState("");
@@ -638,17 +636,10 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
     </section>
     {printing && <MarkingPrintWindow source={printing.source} remaining equipmentId={equipmentId} profileId={profile?.id}
       title={`${printing.title} · ${row.inventory}`} close={() => { setPrinting(null); setReload(reload + 1); setJobTick((tick) => tick + 1); }} />}
-    {setupOpen && <PageWindow label="Наладка принтера" close={() => setSetupOpen(false)} width={1180}>
-      <section className="panel machine-card marking-card-setup">
-        <header className="machine-card-head"><h2>Наладка · {title}</h2>
-          <button type="button" className="secondary small machine-manual" onClick={() => setProfilesOpen(true)}>Профили и принтер</button>
-          <button type="button" className="secondary small" onClick={() => setSetupOpen(false)}>Закрыть</button></header>
-        {row.equipment_id && <MachineSetupPart inventory={row.inventory} canWrite={canWrite} saved={() => undefined} />}
-      </section>
-    </PageWindow>}
+    {setupOpen && <MarkingSetupWindow equipmentId={equipmentId} inventory={row.inventory} title={title} canEdit={canConfigure}
+      canWrite={canWrite} pendingSetup={Boolean(row.pending_setup)} sampleText={lines[0]?.text}
+      close={() => { setSetupOpen(false); setReload(reload + 1); }} />}
     {outside && <MarkingOutsideWindow group={outside} close={() => setOutside(null)} onChange={() => { if (job) void refreshJob(job); }} />}
-    {profilesOpen && <MarkingProfilesWindow equipmentIds={[equipmentId]} canEdit={canConfigure}
-      close={() => { setProfilesOpen(false); setReload(reload + 1); }} />}
   </PageWindow>;
 }
 
