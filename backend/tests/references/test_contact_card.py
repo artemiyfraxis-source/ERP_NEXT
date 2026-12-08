@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.modules.references.domain import TechOperationTab
 from app.modules.references.importers import TECHNOLOGIST_REASON, import_rows, technologist_field
-from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow
+from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork, TerminalRecordRow
 from app.modules.references.load_mirror import ACTOR, default_source, load_mirror, main, ter_import_rows
 from app.modules.references.technology import (
     TER_CARD_KEYS, TerminalRecord, contact_gender, matching_terminal_records, normalize_material, pull_force_newtons,
@@ -80,10 +80,10 @@ def test_a_bag_article_finds_the_same_terminal_record():
 
 # --- the load: POST /api/references/import/ter ---
 
-def _ter(sessions) -> dict[str, TechOperationRecordRow]:
+def _ter(sessions) -> dict[str, TerminalRecordRow]:
     with sessions() as session:
         return {row.fields.get("terArticle"): row for row in session.scalars(
-            select(TechOperationRecordRow).where(TechOperationRecordRow.tab == "ter"))}
+            select(TerminalRecordRow))}  # «Терминалы» have a table of their own (0253)
 
 
 def test_a_load_by_the_bag_article_updates_the_reel_row(loader):  # noqa: F811

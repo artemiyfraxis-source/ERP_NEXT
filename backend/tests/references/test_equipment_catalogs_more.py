@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.modules.references.domain import EQUIPMENT_TABS, TechOperationRecord, TechOperationTab
 from app.modules.references.equipment_catalogs import CATALOG_TABLES, CATALOG_TYPES
 from app.modules.references.equipment_identity import SqlAlchemyEquipmentRepository
-from app.modules.references.infrastructure import EquipmentUnitRow, LugRecordRow, ReferenceRecordRow, SqlAlchemyTechOperationRepository
+from app.modules.references.infrastructure import EquipmentUnitRow, RECORD_ROWS, ReferenceRecordRow, SqlAlchemyTechOperationRepository
 
 from tests.equipment_setup.test_unit_ids_migration import _unit
 from tests.references.test_api import references_api
@@ -131,7 +131,8 @@ def test_union_order_limit_move_identity_and_database_ownership(cutover_db):
     command.upgrade(config, "0216_equipment_screen_group")
     engine = create_engine(f"sqlite:///{path}")
     event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
-    LugRecordRow.__table__.create(engine)  # the live union reads «Наконечники» from their own table (0252)
+    for model in RECORD_ROWS.values():  # the live union reads «Наконечники» / «Терминалы» from their own tables
+        model.__table__.create(engine)
     with Session(engine) as session:
         repo = SqlAlchemyTechOperationRepository(session)
         all_rows = repo.list(tab=EQUIPMENT_TABS, query="Исходное", limit=100)
@@ -163,7 +164,8 @@ def test_mirror_reload_keeps_uuid_and_erp_classification(cutover_db):
     path, config, ids = cutover_db
     command.upgrade(config, "0216_equipment_screen_group")
     engine = create_engine(f"sqlite:///{path}")
-    LugRecordRow.__table__.create(engine)  # the live union reads «Наконечники» from their own table (0252)
+    for model in RECORD_ROWS.values():  # the live union reads «Наконечники» / «Терминалы» from their own tables
+        model.__table__.create(engine)
     with Session(engine) as session:
         repo = SqlAlchemyTechOperationRepository(session)
         original = repo.list(tab=EQUIPMENT_TABS, query="", limit=100)

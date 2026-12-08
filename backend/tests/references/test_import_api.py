@@ -23,7 +23,7 @@ from app.modules.references.domain import (
 )
 from app.modules.references.importers import IMPORT_TABLES
 from app.modules.references.infrastructure import (
-    ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow, EquipmentRecordRow, WireGaugeRow,
+    ReferenceEntryRow, SqlAlchemyReferencesUnitOfWork, TechOperationRecordRow, EquipmentRecordRow, RECORD_ROWS, TerminalRecordRow, WireGaugeRow,
 )
 from app.modules.references.technology import sync_schema_fields
 from app.shared import bulk_import
@@ -92,7 +92,8 @@ def _dump(sessions) -> dict:
     with sessions() as session:
         return {
             "records": sorted((row.tab, row.display_text, json.dumps(row.fields, ensure_ascii=False, sort_keys=True),
-                               row.edited_in_erp) for row in [*session.scalars(select(TechOperationRecordRow)), *session.scalars(select(EquipmentRecordRow))]),
+                               row.edited_in_erp) for row in [*session.scalars(select(TechOperationRecordRow)), *session.scalars(select(EquipmentRecordRow)),
+                                                    *(row for model in RECORD_ROWS.values() for row in session.scalars(select(model)))]),
             "entries": sorted((row.kind, row.key, row.value, row.position) for row in session.scalars(select(ReferenceEntryRow))),
             "gauges": sorted((row.awg or "", str(row.section_mm2), str(row.conductor_d_mm))
                              for row in session.scalars(select(WireGaugeRow))),
@@ -203,7 +204,7 @@ def test_rows_written_to_a_base_are_marked_edited_in_erp_and_the_schema_value_re
     assert report["refused"] == [], report
     with sessions() as session:
         rows = {row.fields.get("terArticle"): row for row in session.scalars(
-            select(TechOperationRecordRow).where(TechOperationRecordRow.tab == "ter"))}
+            select(TerminalRecordRow))}  # «Терминалы» have a table of their own (0253)
     zhr, phr = rows["ZHR-5"], rows["PHR-2"]
     assert zhr.edited_in_erp and phr.edited_in_erp and not rows["НВИ 1.5-3"].edited_in_erp
     # the generator reads terStep, «База данных» shows the sheet column: both moved, the stored article kept its spelling
