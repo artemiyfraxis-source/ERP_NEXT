@@ -79,12 +79,12 @@ it("previews the imported table and writes it only on the second button", async 
   fireEvent.change(screen.getByLabelText("Таблица склада"), { target: { value: "ГРН\tТип\nOLD.1\tтут\nНЕТ.1\tЛента" } });
   fireEvent.click(screen.getByRole("button", { name: "Проверить" }));
 
-  expect(await screen.findByText("Изменится 1 поле в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
+  expect(await screen.findByText("Изменится 1 поле в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
   expect(screen.getByText("Не найдены на складе (1): НЕТ.1")).toBeInTheDocument();
   expect(imports).toEqual([{ apply: false, edits: [{ grn: "OLD.1", item_type: "тут" }, { grn: "НЕТ.1", item_type: "Лента" }] }]);
 
   fireEvent.click(screen.getByRole("button", { name: "Записать 1 изменение" }));
-  expect(await screen.findByText("Записано: 1 поле в 1 строке. Каждая правка — в журнале склада.")).toBeInTheDocument();
+  expect(await screen.findByText("Записано: 1 поле в 1 строке. Каждая правка — в журнале склада.")).toBeInTheDocument();
   expect(imports[1].apply).toBe(true);
   expect(onApplied).toHaveBeenCalled();
 });
@@ -99,13 +99,12 @@ it("counts the changes of an import in Russian plurals (STK-13)", async () => {
   });
 
   render(<StockImportPanel onClose={() => undefined} onApplied={() => undefined} />);
-  fireEvent.change(screen.getByLabelText("Таблица склада"), { target: { value: "ГРН	Тип
-OLD.1	Лента" } });
+  fireEvent.change(screen.getByLabelText("Таблица склада"), { target: { value: "ГРН\tТип\nOLD.1\tЛента" } });
   fireEvent.click(screen.getByRole("button", { name: "Проверить" }));
 
-  expect(await screen.findByText("Изменится 2 поля в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
+  expect(await screen.findByText("Изменится 2 поля в 1 строке. Проверь и подтверди.")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Записать 2 изменения" }));
-  expect(await screen.findByText("Записано: 5 полей в 2 строках. Каждая правка — в журнале склада.")).toBeInTheDocument();
+  expect(await screen.findByText("Записано: 5 полей в 2 строках. Каждая правка — в журнале склада.")).toBeInTheDocument();
 });
 
 it("says why a table cannot be checked without asking the server", async () => {
@@ -158,4 +157,18 @@ it("«Раскладка»: edits racks, default shelves and a special rack and 
 
   expect(await screen.findByText("Стеллажей: 5, полок по умолчанию: 7, особых стеллажей: 1.")).toBeInTheDocument();
   expect(saved).toEqual({ racks: 5, shelves: 7, perRack: { "2": 3 } });
+});
+
+it("«Раскладка»: shows why the server refused a layout that leaves lots on removed places (STK-03)", async () => {
+  const refusal = "На стеллажах и полках, которых не будет в новой раскладке, лежит 1 партия: PPM.26.000009 — 4A1 (ЦАР). Сначала переместите их.";
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => init?.method === "PUT"
+    ? new Response(JSON.stringify({ detail: refusal }), { status: 422, headers: { "Content-Type": "application/json" } })
+    : json({ layout: { racks: 32, shelves: 26, perRack: {} } }));
+
+  render(<RackLayoutPanel onClose={() => undefined} />);
+  fireEvent.change(await screen.findByLabelText("Стеллажей"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить раскладку" }));
+
+  expect(await screen.findByRole("alert")).toHaveTextContent(refusal);
+  expect(screen.getByLabelText("Стеллажей")).toHaveValue(2);
 });

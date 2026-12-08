@@ -33,13 +33,25 @@ def test_row_edit_sets_fields_and_journals_the_diff(warehouse_api):  # noqa: F81
         "expiry_date": "2027-03-01", "manufacturer": "Molex", "inbound": "10", "written_off": "0",
         "reserved": "0", "balance": "10", "version": lot.version + 1, "grn": lot.grn,
     } == body["lot"]
-    assert body["message"] == "Строка FRX.26.0000001 обновлена: 5 поле(й)."
+    assert body["message"] == "Строка FRX.26.0000001 обновлена: 5 полей."
     assert [change["column"] for change in body["changes"]] == [
         "ТИП", "МЕСТО ХРАНЕНИЯ", "МАССА 1 ШТ, Г", "СРОК ГОДНОСТИ", "ПРОИЗВОДИТЕЛЬ",
     ]
     [(actor_name, details)] = _audit("warehouse.row_edited")
     assert details["changes"].startswith("ТИП: «Комплектующие» → «Соединитель»; МЕСТО ХРАНЕНИЯ: «1F4» → «Стеллаж у окна»")
     assert actor_name == "Кладовщик"
+
+
+@pytest.mark.parametrize(("fields", "said"), [
+    ({"manufacturer": "Molex"}, "1 поле"),
+    ({"manufacturer": "Molex", "description": "Без коробки"}, "2 поля"),
+])
+def test_row_edit_counts_the_fields_in_russian(warehouse_api, fields, said):  # noqa: F811
+    client, lot = warehouse_api
+
+    response = client.put(f"/api/stock/batches/{lot.id}/row", json={"version": lot.version, **fields})
+
+    assert response.json()["message"] == f"Строка FRX.26.0000001 обновлена: {said}."
 
 
 def test_empty_numbers_are_not_touched_and_same_values_change_nothing(warehouse_api):  # noqa: F811

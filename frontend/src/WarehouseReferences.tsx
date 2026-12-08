@@ -275,7 +275,6 @@ export function RackLayoutPanel({ onClose }: { onClose: () => void }) {
   return <section className="panel" aria-label="Раскладка стеллажей">
     <div className="manual-stock-head"><h2>Раскладка стеллажей</h2><button type="button" className="link-button" onClick={onClose}>Закрыть</button></div>
     <p className="page-sub">Сколько стеллажей и полок (буквы A…Z). Место вида 1F4 принимается, только если такой стеллаж и полка есть.</p>
-    {error && <p className="danger-text" role="alert">{error}</p>}
     {layout && <form className="inline-action" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <label>Стеллажей<input aria-label="Стеллажей" type="number" min="1" max="99" required value={layout.racks} onChange={(event) => setLayout({ ...layout, racks: Number(event.target.value) })} /></label>
       <label>Полок по умолчанию<input aria-label="Полок по умолчанию" type="number" min="1" max="26" required value={layout.shelves} onChange={(event) => setLayout({ ...layout, shelves: Number(event.target.value) })} /></label>
@@ -287,6 +286,7 @@ export function RackLayoutPanel({ onClose }: { onClose: () => void }) {
       <button type="button" className="secondary small" onClick={() => setSpecial((current) => [...current, { rack: "", shelves: String(layout.shelves) }])}>+ особый стеллаж</button>
       <button className="primary small" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить раскладку"}</button>
     </form>}
+    {error && <p className="danger-text" role="alert">{error}</p>}
     {message && <p className="page-sub" role="status">{message}</p>}
   </section>;
 }

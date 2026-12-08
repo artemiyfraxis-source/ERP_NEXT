@@ -1,6 +1,7 @@
 """«Раскладка» стеллажей с экрана склада (SUPPLYMAP portalStock05PlacesSave)."""
 
 from datetime import datetime
+from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +10,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.modules.warehouse.domain import StockLot
 from app.modules.warehouse.infrastructure import SqlAlchemyRackLayoutStore, SqlAlchemyWarehouseUnitOfWork
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
@@ -73,3 +75,45 @@ def test_save_is_journaled(client):
     with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
         page = warehouse_journal(uow, "раскладка")
     assert [row.event for row in page.rows] == ["Склад 0.5: раскладка стеллажей — Стеллажей: 5, полок по умолчанию: 7."]
+
+
+def _put_lots(sessions, *placed):
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        for grn, place, quantity in placed:
+            lot = StockLot.create(
+                warehouse="ЦАР", grn=grn, package="", name="Позиция", item_type="Комплектующие", purpose="Склад",
+                unit="шт", quantity=Decimal("5"), storage_location=place, source_receiving_ids=(f"r-{grn}",),
+            )
+            uow.warehouse.add(lot.write_off(Decimal("5")) if quantity == "0" else lot)
+        uow.commit()
+
+
+def test_a_layout_that_drops_places_with_lots_is_refused_with_the_lots(client):
+    """STK-03: 2 racks × 2 shelves while lots lie on 4A1 and 2C3 — refused, the layout stays as it was."""
+    http, sessions = client
+    _put_lots(sessions, ("PPM.26.000009", "4A1", "5"), ("PPM.26.000003", "2C3", "5"), ("PPM.26.000001", "1A1", "5"),
+              ("PPM.26.000007", "5A1", "0"))
+
+    refused = http.put("/api/stock/rack-layout", json={"racks": 2, "shelves": 2})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "На стеллажах и полках, которых не будет в новой раскладке, лежат 2 партии: "
+        "PPM.26.000003 — 2C3 (ЦАР); PPM.26.000009 — 4A1 (ЦАР). Сначала переместите их.")
+    assert http.get("/api/stock/rack-layout").json()["layout"] == {"racks": 32, "shelves": 26, "perRack": {}}
+    from app.modules.warehouse.journal import warehouse_journal
+
+    with SqlAlchemyWarehouseUnitOfWork(sessions) as uow:
+        assert not warehouse_journal(uow, "раскладка").rows
+
+
+def test_a_layout_that_keeps_every_occupied_place_is_saved(client):
+    http, sessions = client
+    _put_lots(sessions, ("PPM.26.000009", "4A1", "5"), ("PPM.26.000007", "9Z1", "0"))
+
+    shrunk = http.put("/api/stock/rack-layout", json={"racks": 4, "shelves": 1})
+    grown = http.put("/api/stock/rack-layout", json={"racks": 40, "shelves": 26})
+
+    assert shrunk.status_code == 200, shrunk.text
+    assert grown.status_code == 200, grown.text
+    assert http.get("/api/stock/rack-layout").json()["layout"] == {"racks": 40, "shelves": 26, "perRack": {}}

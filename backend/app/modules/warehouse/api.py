@@ -71,6 +71,7 @@ from .grn import GrnCategory, GrnContext, GrnConflict, GrnCapacityExceeded
 from .item_types import ITEM_TYPE_MAX_LENGTH, ITEM_TYPES_MAX
 from .journal import warehouse_journal
 from .material_owners import create_owner, list_owners
+from .rack_check import orphaned_lots, orphaned_text, plural
 from .receipts_application import article_facts, lot_receipts
 from .reference_fields import (
     BULK_EDIT_FIELDS,
@@ -601,13 +602,20 @@ def save_rack_layout(
     payload: RackLayoutPayload,
     principal: Annotated[Principal, Depends(warehouse_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)],
     store=Depends(rack_layout_store),
 ) -> dict:
-    """portalStock05PlacesSave / stock05PlacesSave_: те же проверки и то же сообщение; правка — в журнал."""
+    """portalStock05PlacesSave / stock05PlacesSave_: те же проверки и то же сообщение; правка — в журнал.
+    Раскладка, после которой партии с остатком окажутся на несуществующих местах, не сохраняется (STK-03)."""
     try:
         layout = rack_layout_from_config(payload.model_dump())
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    # STK-03: a layout that drops racks or shelves where lots still lie is refused, with the lots and their places.
+    with uow_factory() as uow:
+        orphans = orphaned_lots(uow.warehouse.every(), layout)
+    if orphans:
+        raise HTTPException(status_code=422, detail=orphaned_text(orphans))
     message = (
         f"Стеллажей: {layout.racks}, полок по умолчанию: {layout.shelves}"
         + (f", особых стеллажей: {len(layout.per_rack)}" if layout.per_rack else "")
@@ -973,7 +981,8 @@ def edit_row(
     return {
         "lot": _result(lot),
         "changes": [{"field": field, "column": column, "from": was, "to": to} for field, column, was, to in changes],
-        "message": f"Строка {label} обновлена: {len(changes)} поле(й)." if changes else "Изменений нет.",
+        "message": (f"Строка {label} обновлена: {len(changes)} {plural(len(changes), ('поле', 'поля', 'полей'))}."
+                    if changes else "Изменений нет."),
     }
 
 
