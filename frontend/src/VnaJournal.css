@@ -1,5 +1,7 @@
 .vna-journal-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 8px; }
 .vna-journal-filter label { display: inline-flex; align-items: center; gap: 6px; }
 .vna-journal-number { font-variant-numeric: tabular-nums slashed-zero; font-weight: 500; }
+/* Длинная причина повторного измерения — одной строкой с многоточием, целиком во всплывающей подсказке. */
+.vna-journal-reason { display: inline-block; max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .vna-journal-table td { white-space: nowrap; }
 .vna-journal-table td:nth-child(3) { white-space: normal; max-width: 420px; }

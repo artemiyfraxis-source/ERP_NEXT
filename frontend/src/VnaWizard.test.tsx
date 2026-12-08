@@ -427,3 +427,36 @@ it("shows the cross-check of the S2VNA adapter correction under the verdict: cal
   rerender(<VerdictBoard item={item} plan={plan} running={false} />);
   expect(screen.queryByText(/Сверка с поправкой ВАЦ/)).toBeNull();
 });
+
+// 0258, СТО ФРАК-002 п. 12.4.1 (ревью #1273): КБ, у изделия которой замер уже записан, — вместо «Измерить» форма причины;
+// пробелы — не причина; причина уходит с замером и не переходит на следующее изделие серии; «Отмена» снимает выбор изделия.
+it("asks the reason for a КБ item already on record, sends it, and starts the next item clean", async () => {
+  const onRecord: VswrTaskOverview = { ...overview, serials: [serial(1, true), serial(2, true), serial(3, true), serial(4, true)] };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(onRecord);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(state());
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
+  fireEvent.change(await screen.findByLabelText("Проект"), { target: { value: "831К." } });
+  fireEvent.change(screen.getByLabelText("КБ"), { target: { value: "t1" } });
+  await waitFor(() => expect(screen.getByLabelText("Изделие")).toBeEnabled());
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "3" } });
+  const action = await screen.findByRole("region", { name: "Действие" });
+  const form = await within(action).findByRole("form", { name: "Повторное измерение" });
+  expect(within(action).queryByRole("button", { name: "Измерить" })).not.toBeInTheDocument();
+  fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "   " } });
+  expect(within(form).getByRole("button", { name: "Измерить заново" })).toBeDisabled();
+  fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "загрязнение соединителей" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("s1", 7, { ...kb, item: "КБ1" }, "загрязнение соединителей"));
+  // The next item of the series starts with an empty reason.
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "4" } });
+  expect(await screen.findByLabelText("Причина повторного измерения")).toHaveValue("");
+  // «Отмена» on a КБ on record: the item is unselected, nothing is measured.
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
+  expect(measure).toHaveBeenCalledTimes(1);
+});

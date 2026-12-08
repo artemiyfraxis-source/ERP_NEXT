@@ -235,6 +235,8 @@ export interface VnaBenchPairHalf {
 export interface VnaBenchItem {
   id: string;
   version: number;
+  /** «Измерить заново» (12.4.1, 0258): причина контролёра, с которой объект измерен повторно. */
+  remeasure_reason?: string | null;
   target: VnaBenchTarget;
   plan: VnaBenchPlan;
   /** 1 — решает один замер; 2–3 — только старые серии «на границе» (до 04.12.2026). */
@@ -546,6 +548,8 @@ export interface VnaHistoryRow {
   /** «held» — «Годно» через переход без подтверждённых данных ждёт подтверждения контролёра. */
   verdict: "pass" | "fail" | "border" | "held";
   max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null; operator: string;
+  /** Причина повторного измерения (12.4.1, 0258); null — первая попытка. */
+  remeasure_reason?: string | null;
 }
 
 /** Разъём БД.КОАКС для «Собрать сборку из базы»: КСВ и «Частота до» — как их читает генератор ЭТК. */
@@ -588,8 +592,9 @@ export const vnaBenchApi = {
   /** План замера объекта в этом сеансе: экран, полоса, точки, ПЧ, мощность, графики, шкалы, норма. */
   plan: (sessionId: string, target: VnaBenchTarget) => post<VnaBenchPlan>(`/sessions/${id(sessionId)}/plan`, { target }),
   /** Начать замер объекта (подключение 1). */
-  measure: (sessionId: string, version: number, target: VnaBenchTarget) =>
-    post<VnaBenchState>(`/sessions/${id(sessionId)}/items`, { version, target }),
+  /** `reason` — причина «Измерить заново» (СТО ФРАК-002 п. 12.4.1): обязательна, если объект уже измерен. */
+  measure: (sessionId: string, version: number, target: VnaBenchTarget, reason = "") =>
+    post<VnaBenchState>(`/sessions/${id(sessionId)}/items`, { version, target, reason }),
   /** Следующее подключение старой серии «на границе» (поворот на 120°). */
   nextConnection: (sessionId: string, itemId: string, version: number) =>
     post<VnaBenchState>(`/sessions/${id(sessionId)}/items/${id(itemId)}/connections`, { version }),

@@ -825,6 +825,12 @@ VSWR_AUTO_VERDICT = (
 )
 
 
+VSWR_REMEASURE_TEXT = ("remeasure_reason IS NULL OR (length(trim(remeasure_reason)) BETWEEN 1 AND 500"
+                       " AND remeasure_reason = trim(remeasure_reason))")
+VSWR_REMEASURE_REQUIRED = ("attempt = 1 OR verdict_manual OR repeat_of IS NOT NULL"
+                           " OR (remeasure_reason IS NOT NULL AND length(trim(remeasure_reason)) > 0)")
+
+
 class ProductionVswrMeasurementRow(Base):
     """Замер КСВН изделия (0142): каждый замер хранится, действует последняя попытка по серийному номеру."""
     __tablename__ = "production_vswr_measurements"
@@ -853,6 +859,9 @@ class ProductionVswrMeasurementRow(Base):
         CheckConstraint("length(content) BETWEEN 1 AND 6291456", name="ck_production_vswr_file_size"),
         CheckConstraint("points >= 1", name="ck_production_vswr_points"),
         CheckConstraint(VSWR_LOSS_CHECK, name="ck_production_vswr_loss"),
+        # 0258 (СТО ФРАК-002 п. 12.4.1): причина повторного измерения; в PostgreSQL второе — NOT VALID (старые строки без причины).
+        CheckConstraint(VSWR_REMEASURE_TEXT, name="ck_production_vswr_remeasure_reason_text"),
+        CheckConstraint(VSWR_REMEASURE_REQUIRED, name="ck_production_vswr_remeasure_reason"),
     )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     serial_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_serials.id", ondelete="RESTRICT"), nullable=False)
@@ -889,6 +898,8 @@ class ProductionVswrMeasurementRow(Base):
     loss_peak_mhz: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
     loss_norm_db: Mapped[Decimal | None] = mapped_column(Numeric(9, 3), nullable=True)
     loss_verdict: Mapped[str] = mapped_column(String(16), nullable=False, default="undefined", server_default="undefined")
+    # Причина «Измерить заново» (0258, СТО ФРАК-002 п. 12.4.1); NULL — первая попытка, решение контролёра, перемер старой серии.
+    remeasure_reason: Mapped[str | None] = mapped_column(Text(), nullable=True)
     traces: Mapped[list[ProductionVswrTraceRow]] = relationship(lazy="selectin", order_by="ProductionVswrTraceRow.name")
     files: Mapped[list[ProductionVswrFileRow]] = relationship(lazy="selectin", order_by="ProductionVswrFileRow.end")
 
@@ -2742,7 +2753,7 @@ class SqlAlchemyVswrRepository:
             files=tuple(VswrFile(item.end, item.file_name, dict(item.file_meta)) for item in row.files),
             uncertainty=row.uncertainty, repeat_of=row.repeat_of, repeat_set=tuple(row.repeat_set or ()),
             loss_peak_db=row.loss_peak_db, loss_peak_mhz=row.loss_peak_mhz, loss_norm_db=row.loss_norm_db,
-            loss_verdict=LossVerdict(row.loss_verdict or "undefined"),
+            loss_verdict=LossVerdict(row.loss_verdict or "undefined"), remeasure_reason=row.remeasure_reason,
         )
 
     def _select(self):
@@ -2787,6 +2798,7 @@ class SqlAlchemyVswrRepository:
             repeat_set=list(measurement.repeat_set) or None,
             loss_peak_db=measurement.loss_peak_db, loss_peak_mhz=measurement.loss_peak_mhz,
             loss_norm_db=measurement.loss_norm_db, loss_verdict=measurement.loss_verdict.value,
+            remeasure_reason=measurement.remeasure_reason,
             traces=[ProductionVswrTraceRow(
                 name=item.name, quantity=item.quantity, points=item.points,
                 trace=[list(point) for point in item.trace], samples=[list(point) for point in item.samples],

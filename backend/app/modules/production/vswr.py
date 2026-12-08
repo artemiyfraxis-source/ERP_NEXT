@@ -172,6 +172,8 @@ class VswrMeasurement:
     loss_peak_mhz: Decimal | None = None
     loss_norm_db: Decimal | None = None
     loss_verdict: LossVerdict = field(default_factory=lambda: LossVerdict.UNDEFINED)
+    # Причина повторного измерения (0258, СТО ФРАК-002 п. 12.4.1); None — первая попытка или не измерение.
+    remeasure_reason: str | None = None
 
     @property
     def outcome(self) -> VswrVerdict:
@@ -496,6 +498,9 @@ class RecordVswrCommand:
     # Owner 03.12.2026 (70К.26.20): the stand's top, МГц, when the norm band goes above it — the bench only (the VNA's
     # confirmed band, `vna_profiles.STAND_TOP_GHZ`). The band is judged up to it; the record keeps the note.
     stand_top_mhz: Decimal | None = None
+    # СТО ФРАК-002 п. 12.4.1: the controller's reason for measuring the item again (`remeasure_reason`); required for every
+    # attempt after the first that is not a legacy «на границе» series' re-measure.
+    remeasure_reason: str = ""
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -769,6 +774,13 @@ def record_vswr(
         if stand_note:
             file_meta.update(stand_top_mhz=float(high), norm_band_to_mhz=float(norm_top), stand_note=stand_note)
         attempt = uow.vswr.next_attempt(serial.id)
+        # СТО ФРАК-002 п. 12.4.1 (0258): a re-measure is made only on the controller's decision and with its reason —
+        # also when the verdict is set by hand (no norm). Exempt: a legacy «на границе» series' re-measure (`repeat_of`).
+        # The controller's decision rows (`border_decision`, `confirm_pass`) never come here; the DB check exempts any
+        # `verdict_manual` row — wider than this rule, never contradicting it.
+        remeasure = remeasure_reason(command.remeasure_reason) if attempt > 1 else None
+        if attempt > 1 and repeat_of is None and not remeasure:
+            raise ProductionValidationError(REMEASURE_REQUIRED)
         measurement = VswrMeasurement(
             id=uuid4(), serial_id=serial.id, attempt=attempt,
             instrument_id=instrument.id, band_from_mhz=low, band_to_mhz=high,
@@ -782,6 +794,7 @@ def record_vswr(
             uncertainty=allowance, repeat_of=repeat_of,
             repeat_set=tuple({**entry, "attempt": entry["attempt"] or attempt} for entry in repeat_set),
             loss_peak_db=loss.peak_db, loss_peak_mhz=loss.peak_mhz, loss_norm_db=loss.norm_db, loss_verdict=loss.verdict,
+            remeasure_reason=remeasure,
         )
         uow.vswr.add(measurement, content)
         uow.audit.add(AuditEvent(
@@ -797,6 +810,7 @@ def record_vswr(
                 "loss_peak_db": str(loss.peak_db) if loss.peak_db is not None else None,
                 "loss_norm_db": str(loss.norm_db) if loss.norm_db is not None else None,
                 "loss_verdict": loss.verdict.value,
+                "remeasure_reason": measurement.remeasure_reason,
             },
         ))
         publish_passed(uow, measurement, task.id, command.position, command.actor, command.now)
@@ -886,6 +900,18 @@ def border_decision(
     ))
     publish_passed(uow, decision, task_id, position, actor, now)
     return decision
+
+
+REMEASURE_REQUIRED = ("Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с "
+                      "подключением — момент затяжки, загрязнение соединителей, не тот переход")
+
+
+def remeasure_reason(reason: str) -> str | None:
+    """Причина повторного измерения одной строкой, не длиннее 500 знаков; пусто — None."""
+    text = " ".join(str(reason or "").split())
+    if len(text) > CONFIRMATION_REASON_MAX:
+        raise ProductionValidationError(f"Причина повторного измерения — не длиннее {CONFIRMATION_REASON_MAX} символов")
+    return text or None
 
 
 CONFIRMATION_REASON_MAX = 500

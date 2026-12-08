@@ -476,3 +476,45 @@ it("opens at once with the analyser used last time but waits for «Снять т
   expect(screen.getByLabelText("Средство измерений")).toHaveValue("planar");
   expect(vnaCaptureApi.start).not.toHaveBeenCalled();
 });
+
+// 0258, СТО ФРАК-002 п. 12.4.1 (ревью #1273): окно замера ОТК — у изделия с попытками поле причины обязательно и уходит в
+// запрос; у первого замера поля нет; если замер появился уже после открытия окна, отказ сервера включает поле, текст цел.
+async function openRow(attempts: number) {
+  render(<VswrUploadWindow task={overview.task} norm={overview.norm} row={{ ...overview.serials[0], attempts }} instruments={instruments}
+    capture flow={false} close={() => {}} onSaved={async () => {}} nextLabel="" canReject={false} onReject={() => {}} />);
+  await screen.findByRole("dialog", { name: "Замер КСВН КС-1" });
+  fireEvent.change(screen.getByLabelText("Файл замера"), { target: { files: [new File([trace], "again.s1p")] } });
+}
+
+it("has no re-measure field for the first measurement of an item", async () => {
+  await openRow(0);
+  expect(screen.queryByLabelText("Причина повторного измерения")).not.toBeInTheDocument();
+  await waitFor(() => expect(uploadButton()).toBeEnabled());
+  fireEvent.click(uploadButton());
+  await waitFor(() => expect(productionApi.uploadVswr).toHaveBeenCalled());
+  expect(vi.mocked(productionApi.uploadVswr).mock.calls[0][0]).not.toHaveProperty("remeasure_reason");
+});
+
+it("requires the re-measure reason for an item with attempts and sends it", async () => {
+  await openRow(1);
+  const field = screen.getByLabelText("Причина повторного измерения");
+  expect(uploadButton()).toBeDisabled();
+  fireEvent.change(field, { target: { value: "  загрязнение соединителей " } });
+  await waitFor(() => expect(uploadButton()).toBeEnabled());
+  fireEvent.click(uploadButton());
+  await waitFor(() => expect(productionApi.uploadVswr).toHaveBeenCalledWith(expect.objectContaining({
+    remeasure_reason: "загрязнение соединителей" })));
+});
+
+it("switches the re-measure field on when the server refuses an upload without a reason, keeping the input", async () => {
+  vi.mocked(productionApi.uploadVswr).mockRejectedValueOnce(
+    new Error("Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1): укажите, что было не так с подключением"));
+  await openRow(0);
+  await waitFor(() => expect(uploadButton()).toBeEnabled());
+  fireEvent.click(uploadButton());
+  const field = await screen.findByLabelText("Причина повторного измерения");
+  expect(screen.getByText(/Выбран файл: again\.s1p/)).toBeInTheDocument();   // the chosen file stays
+  fireEvent.change(field, { target: { value: "не тот переход" } });
+  fireEvent.click(uploadButton());
+  await waitFor(() => expect(productionApi.uploadVswr).toHaveBeenLastCalledWith(expect.objectContaining({ remeasure_reason: "не тот переход" })));
+});

@@ -33,3 +33,23 @@ it("words a legacy «на границе» row by the state of its series and ne
   expect(result(4)).toHaveTextContent("на границе (до 04.12.2026)");
   expect(within(table).getAllByText("годен")).toHaveLength(1);
 });
+
+// 0258, СТО ФРАК-002 п. 12.4.1: причина повторного измерения видна в журнале рядом с попыткой.
+it("shows the re-measure reason next to the attempt", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [
+    row({ id: "a2", attempt: 2, remeasure_reason: "загрязнение соединителей" }), row({ id: "b1", factory_number: "FRX.Б" })] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  expect(within(table).getByText(/повторно: загрязнение соединителей/)).toBeInTheDocument();
+  expect(within(table).getAllByText(/повторно:/)).toHaveLength(1);
+});
+
+// Ревью #1273: пустая причина (null или «») ничего не показывает.
+it("shows nothing for an empty or missing re-measure reason", async () => {
+  vi.spyOn(vnaBenchApi, "history").mockResolvedValue({ truncated: false, rows: [
+    row({ id: "a2", attempt: 2, remeasure_reason: null }), row({ id: "b2", factory_number: "FRX.Б", attempt: 2, remeasure_reason: "" })] });
+  render(<VnaJournal />);
+  const table = await screen.findByRole("table", { name: "Замеры прибора" });
+  expect(within(table).getAllByText(/попытка 2/)).toHaveLength(2);
+  expect(within(table).queryByText(/повторно:/)).not.toBeInTheDocument();
+});

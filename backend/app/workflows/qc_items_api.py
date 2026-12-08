@@ -295,6 +295,8 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
         "instrument": f"{instrument.inventory_number} {instrument.name}" if instrument else "",
         # 03.12.2026: measured up to the stand's top — ОТК sees it next to the verdict (ревью #1261).
         "stand_note": stand_note_of(item.file_meta),
+        # СТО ФРАК-002 п. 12.4.1 (0258): причина повторного измерения — в таблице попыток окна изделия ОТК.
+        "remeasure_reason": item.remeasure_reason,
     }
 
 

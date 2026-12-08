@@ -12,6 +12,7 @@ import {
 } from "./api";
 import { useCanPrint } from "./rights";
 import { printCoaxPassport } from "./coaxPassportPrint";
+import { RemeasurePresets } from "./RemeasureReason";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -149,7 +150,9 @@ const rejectDescription = (serial: string, measurement: VswrMeasurement) =>
 const parseMhz = (text: string) => (text.trim() === "" ? null : Number(text.replace(",", ".")));
 
 /** Ошибки заполнения формы замера; пустой список — форму можно отправлять. */
-export function uploadProblems(input: { instrumentId: string; file: File | null; bandFrom: string; bandTo: string; norm: VswrNorm; verdict: string; reason: string }): string[] {
+export function uploadProblems(input: { instrumentId: string; file: File | null; bandFrom: string; bandTo: string; norm: VswrNorm; verdict: string; reason: string;
+  /** Изделие уже измерено: повторный замер — только с причиной (СТО ФРАК-002 п. 12.4.1, 0258). */
+  remeasure?: boolean; remeasureReason?: string }): string[] {
   const problems: string[] = [];
   if (!input.instrumentId) problems.push("Выберите прибор");
   if (!input.file) problems.push("Приложите файл замера");
@@ -161,6 +164,7 @@ export function uploadProblems(input: { instrumentId: string; file: File | null;
     if (!input.verdict) problems.push("Норма не определена — выберите вердикт");
     if (!input.reason.trim()) problems.push("Норма не определена — укажите причину вердикта");
   }
+  if (input.remeasure && !(input.remeasureReason ?? "").trim()) problems.push("Изделие уже измерено — укажите причину повторного измерения");
   return problems;
 }
 
@@ -197,6 +201,12 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   const [bandTo, setBandTo] = useState(norm.band_mhz?.[1] != null ? String(norm.band_mhz[1]) : "");
   const [verdict, setVerdict] = useState("");
   const [reason, setReason] = useState("");
+  // Изделие уже измерено (попытки есть): повторный замер — по решению контролёра и с причиной (12.4.1).
+  // Попытки известны на момент открытия окна; замер на стенде мог появиться позже — тогда сервер отказывает «только с
+  // причиной», и поле включается по этому отказу (введённое остаётся).
+  const [remeasureLater, setRemeasureLater] = useState(false);
+  const remeasure = (row.attempts ?? 0) > 0 || remeasureLater;
+  const [remeasureReason, setRemeasureReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<VswrMeasurement | null>(null);
@@ -204,7 +214,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   const savedCaptureSettings = result?.file_meta?.capture_settings ?? captureSettings;
   const savedCaptureWarnings = result?.file_meta?.capture_warnings ?? [];
   const refusals = captureSettings ? captureRefusals(captureSettings) : [];
-  const problems = uploadProblems({ instrumentId, file, bandFrom, bandTo, norm, verdict, reason });
+  const problems = uploadProblems({ instrumentId, file, bandFrom, bandTo, norm, verdict, reason, remeasure, remeasureReason });
   const undefinedNorm = norm.status !== "ok";
   const customer = norm.status === "ok" && norm.source === "customer";
 
@@ -219,13 +229,16 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
         ...(captureJobId ? { capture_job_id: captureJobId } : {}),
         band_from_mhz: parseMhz(bandFrom), band_to_mhz: parseMhz(bandTo),
         ...(undefinedNorm ? { verdict: verdict as "pass" | "fail", reason: reason.trim() } : {}),
+        ...(remeasure ? { remeasure_reason: remeasureReason.trim() } : {}),
       });
       setResult(saved.measurement);
       await onSaved();
       // Годное изделие — паспорт сразу (владелец 19.11); брак паспорта не получает, а идёт в брак ОТК.
       if (saved.measurement.verdict === "pass" && onPassport) await onPassport();
     } catch (reasonError) {
-      setError(reasonError instanceof Error ? reasonError.message : "Замер не загружен");
+      const message = reasonError instanceof Error ? reasonError.message : "Замер не загружен";
+      setError(message);
+      if (message.includes("только с причиной")) setRemeasureLater(true);
     } finally {
       setBusy(false);
     }
@@ -275,6 +288,11 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
           </label>
           <label className="wide">Причина вердикта<textarea value={reason} onChange={(event) => setReason(event.target.value)} /></label>
         </>}
+        {remeasure && <label className="wide">Причина повторного измерения
+          <input value={remeasureReason} maxLength={500} autoComplete="off" required
+            placeholder="Своими словами" onChange={(event) => setRemeasureReason(event.target.value)} />
+        </label>}
+        {remeasure && <div className="wide"><RemeasurePresets reason={remeasureReason} onPick={setRemeasureReason} /></div>}
       </div>
       {captureSettings && <VnaSettings settings={captureSettings} norm={norm} />}
       {problems.length > 0 && <small className="danger-text vswr-problems">{problems.join(". ")}.</small>}
@@ -290,6 +308,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
         <StatusChip status={tone.label} tone={tone.tone} title={tone.hint} /> Макс. КСВН <b>{num(result.max_vswr)}</b> на {num(result.max_vswr_mhz, 1)} МГц · попытка {result.attempt}
         {result.norm_vswr_max !== null && <> · норма ≤ {num(result.norm_vswr_max)}</>}
       </p>
+      {result.remeasure_reason && <p className="vswr-norm">Измерено повторно: {result.remeasure_reason}</p>}
       {result.verdict_manual && <p className="vswr-norm is-undefined">Вердикт назначен контролёром: {result.verdict_reason}</p>}
       {result.decision?.status === "border" && <p className="warning-inline" role="status">{result.decision.text}{result.decision.uncertainty != null ? ` (погрешность ВАЦ ±${num(result.decision.uncertainty, 3)})` : ""}.</p>}
       {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className="danger-text">{result.verdict_reason}</p>}

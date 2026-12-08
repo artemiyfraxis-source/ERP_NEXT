@@ -1,0 +1,72 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ApiError } from "./api";
+import { qualityApi } from "./qualityApi";
+import { QcVnaPanel } from "./QcVnaPanel";
+import { vnaBenchApi, type VnaBenchItem, type VnaBenchPlan, type VnaBenchState, type VnaBenchTarget } from "./vnaBenchApi";
+
+// 0258, СТО ФРАК-002 п. 12.4.1 (ревью #1273): панель ВАЦ в окне изделия ОТК — «Измерить заново» только с причиной, та же
+// форма, что на пульте; отказ сервера `remeasure_reason` открывает форму, а не оставляет тупик.
+
+const target: VnaBenchTarget = { kind: "assembly", task_id: "t1", task_number: "ПЗ-0412", position: 3, serial: "FRX.831К.КБ1.3",
+  name: "Кабельная сборка", item: "831К..КБ1" };
+const plan: VnaBenchPlan = { screen_name: "ОТК — кабельная сборка", band_mhz: [1, 12400], points: 1601, ifbw_hz: 1000, power_dbm: 0,
+  traces: [], norm_vswr: 1.99, norm_source: null, uncertainty: 0.02, connection_hint: null, refusal: null };
+const done = (): VnaBenchItem => ({
+  id: "i1", version: 4, target, plan, connections_total: 1,
+  connections: [{ no: 1, status: "failed", max_vswr: 2.3, max_mhz: 9000, measured_at: null }],
+  trace: [{ mhz: 10, vswr: 1.1 }, { mhz: 9000, vswr: 2.3 }],
+  verdict: { code: "fail", worst_vswr: 2.3, worst_mhz: 9000, norm_vswr: 1.99, uncertainty: 0.02, reason: null, final: true },
+  refusal: null, recorded_at: null, recorded_to: null,
+});
+const bench = (items: VnaBenchItem[]): VnaBenchState => ({
+  device: { pc_name: "ОТК-121", agent_online: true, agent_version: "2.15.2", instrument_number: "СИ.002", instrument_id: "si-002",
+    model: "Planar S50180", serial: "26030095", s2vna_ready: true, warmup_min: 95, temperatures: null, acm: null, refusal: null, read_at: null },
+  calibration: { valid: true, calibrated_at: "2026-12-08T10:00:00+03:00", valid_until: "2026-12-08T14:00:00+03:00", reason: null, temperatures: null },
+  due: [],
+  session: { id: "bench-1", version: 2, status: "open", state: "ready", owned: true, error: null, started_at: "2026-12-08T09:50:00+03:00",
+    operator: "Контролёр", steps: [{ key: "calibration", status: "passed", result_text: null, refusal: null, finished_at: "2026-12-08T10:00:00+03:00" }],
+    command: null, items, checks: [] },
+} as unknown as VnaBenchState);
+
+beforeEach(() => {
+  vi.spyOn(qualityApi, "taskVnaSessions").mockResolvedValue({ sessions: [{ id: "bench-1", mine: true, task_id: "t1", for_task: true, characterization: false }] });
+  vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [target] });
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+});
+afterEach(() => { vi.restoreAllMocks(); });
+
+const open = () => render(<QcVnaPanel taskId="t1" canEdit onMeasured={() => {}}
+  target={{ serialId: "s3", number: "FRX.831К.КБ1.3", label: "FRX.831К.КБ1.3" }} />);
+
+it("asks the reason before «Измерить заново» and sends it with the measurement", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([done()]));
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockResolvedValue(bench([done()]));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить заново: FRX.831К.КБ1.3" }));
+  expect(measure).not.toHaveBeenCalled();
+  const form = await screen.findByRole("form", { name: "Повторное измерение" });
+  fireEvent.click(within(form).getByRole("button", { name: "Загрязнение" }));
+  fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledWith("bench-1", 2, target, "Загрязнение соединителей"));
+  await waitFor(() => expect(screen.queryByRole("form", { name: "Повторное измерение" })).not.toBeInTheDocument());
+});
+
+it("opens the reason form on the server's «only with a reason» refusal and keeps the typed text", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench([]));
+  const refusal = new ApiError("Повторное измерение — только с причиной", 409,
+    { code: "remeasure_reason", message: "Повторное измерение — только с причиной (СТО ФРАК-002 п. 12.4.1)" });
+  const measure = vi.spyOn(vnaBenchApi, "measure").mockRejectedValueOnce(refusal).mockRejectedValueOnce(refusal)
+    .mockResolvedValue(bench([done()]));
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Измерить: FRX.831К.КБ1.3" }));
+  const form = await screen.findByRole("form", { name: "Повторное измерение" });
+  fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "не тот переход" } });
+  fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenCalledTimes(2));
+  // Refused again (a race): the form and the text stay; the next try sends the same reason.
+  expect(within(await screen.findByRole("form", { name: "Повторное измерение" })).getByLabelText("Причина повторного измерения"))
+    .toHaveValue("не тот переход");
+  fireEvent.click(screen.getByRole("button", { name: "Измерить заново" }));
+  await waitFor(() => expect(measure).toHaveBeenLastCalledWith("bench-1", 2, target, "не тот переход"));
+});

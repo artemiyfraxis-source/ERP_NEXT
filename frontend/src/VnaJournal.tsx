@@ -68,7 +68,10 @@ export function VnaJournal() {
         return <tr key={row.id}>
           <td className="num">{moscowMoment(row.measured_at)}</td>
           <td><span className="vna-journal-number">{row.factory_number ?? `${row.task_number} · № ${row.position}`}</span>
-            {row.attempt > 1 && <span className="machine-muted"> · попытка {row.attempt}</span>}</td>
+            {row.attempt > 1 && <span className="machine-muted"> · попытка {row.attempt}</span>}
+            {/* Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258) — с записью замера. */}
+            {row.remeasure_reason?.trim() && <span className="machine-muted vna-journal-reason" title={row.remeasure_reason}>
+              {" "}· повторно: {row.remeasure_reason}</span>}</td>
           <td>{[row.item, row.project].filter(Boolean).join(" · ") || EMPTY}<span className="machine-muted"> · {row.product}</span></td>
           <td className={verdict.tone}>{verdict.text}</td>
           <td className="num">{formatNumber(row.max_vswr, { digits: 2, minDigits: 2 })}<span className="machine-muted"> на {formatNumber(row.max_vswr_mhz, { digits: 0 })} МГц</span></td>

@@ -1,0 +1,11 @@
+/* «Измерить заново» с причиной (СТО ФРАК-002 п. 12.4.1): крупные кнопки частых причин — планшет у стенда, перчатки. */
+/* Компактно для планшета 1400×900: кнопки причин в один ряд, поле и обе кнопки — во втором ряду, всё видно без прокрутки. */
+.vna-remeasure { display: grid; gap: 8px; flex: 1 1 520px; min-width: 0; }
+.vna-remeasure-presets { display: flex; flex-wrap: wrap; gap: 8px; }
+.vna-remeasure-chip { min-height: 44px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 22px;
+  background: var(--card); color: var(--foreground); font-size: 15px; white-space: nowrap; cursor: pointer; }
+.vna-remeasure-chip[aria-pressed="true"] { border-color: var(--primary); background: var(--accent); font-weight: 600; }
+.vna-remeasure-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; }
+.vna-remeasure-row label { display: grid; gap: 4px; flex: 1 1 200px; min-width: 0; font-size: 13px; color: var(--muted-foreground); }
+.vna-remeasure input { min-height: 44px; font-size: 15px; color: var(--foreground); }
+.vna-remeasure-go, .vna-remeasure-cancel { min-height: 44px; padding: 0 18px; font-size: 15px; }
