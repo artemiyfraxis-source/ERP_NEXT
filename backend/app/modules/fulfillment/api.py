@@ -28,7 +28,9 @@ from app.modules.requests.domain import ValidationError as CalcValidationError
 from app.shared.print_sheet import PrintSheet
 from app.workflows import issue_calc
 from app.workflows.fulfillment_links import links_for_requests
+from app.workflows.kit_pick_scan import pick_scan, pick_scan_any
 from app.workflows.kit_pieces import delivered_pieces_for, over_reported
+from app.workflows.kit_start import KitStart, starts_for_requests
 from app.shared.warehouse_location import SHELF_LETTERS, configured_rack_layout, place_code
 
 from .application import (
@@ -46,6 +48,7 @@ from .application import (
     MarkReadyCommand,
     MarkReturnedCommand,
     OffBookCommand,
+    ProjectBinding,
     ReturnDisposition,
     UnitOfWork,
     UnbindLotCommand,
@@ -86,6 +89,8 @@ from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
     Receiver, project_of,
 )
+from .pick_found import BindFoundCommand, FoundPosition, bind_found, found_positions, group_counts
+from .pick_scan import PickScanResult, UndoPickCommand, undo_pick
 
 
 router = APIRouter(prefix="/api/issues", tags=["fulfillment"])
@@ -220,9 +225,29 @@ def _norm(value: Decimal | None) -> str | None:
     return format(value.quantize(Decimal("0.000001")).normalize(), "f")
 
 
-def _result(request: FulfillmentRequest) -> dict:
-    norms = request.line_norms()
+_NO_START = object()
+
+
+def _start_fields(start: KitStart | None) -> dict:
+    """Доска набора: когда КБ уходит в цех (самое раннее плановое начало живого задания) и кто начинает; null — у КБ
+    нет живых заданий (или производство не подключено)."""
+    if start is None:
+        return {"workshop_start": None, "executor": None}
     return {
+        "workshop_start": {
+            "planned_start": _stamp(start.planned_start), "task_id": str(start.task_id), "task_number": start.task_number,
+        },
+        "executor": None if start.executor_id is None and not start.executor_name else {
+            "staff_id": str(start.executor_id) if start.executor_id else None, "name": start.executor_name,
+        },
+    }
+
+
+def _result(request: FulfillmentRequest, start: KitStart | None | object = _NO_START) -> dict:
+    """`start` given (the list and the pick-board routes read production once per project) → the answer carries
+    `workshop_start` and `executor`; single-request writes leave both out, the screen keeps what the list showed."""
+    norms = request.line_norms()
+    body = {
         "id": str(request.id),
         "number": request.number,
         "version": request.version,
@@ -293,6 +318,16 @@ def _result(request: FulfillmentRequest) -> dict:
             for line in request.lines
         ],
     }
+    if start is not _NO_START:
+        body.update(_start_fields(start))
+    return body
+
+
+def _results(http_request: Request, requests) -> list[dict]:
+    """Request results with `workshop_start`/`executor`: one production read per project of the batch."""
+    requests = list(requests)
+    starts = starts_for_requests(requests, getattr(http_request.app.state, "production_read_uow_factory", None))
+    return [_result(request, starts.get(request.id)) for request in requests]
 
 
 def _conflict_detail(error: Exception) -> str:
@@ -343,9 +378,12 @@ def requests(
     # list never reads production for closed projects).
     confirmable = [request for request in page if request.status in PORTION_FROM]
     ready = delivered_pieces_for(confirmable, getattr(http_request.app.state, "production_read_uow_factory", None))
+    # «Когда в цех» on the kitting board: one production read per project, not per request — and, like the delivered
+    # pieces, only for kits not yet issued in full (null for the rest).
+    starts = starts_for_requests(confirmable, getattr(http_request.app.state, "production_read_uow_factory", None))
     results = []
     for request in page:
-        result = _result(request)
+        result = _result(request, starts.get(request.id))
         for line in result["lines"]:
             line["links"] = links.get(UUID(line["id"]), [])
         result["ready_pieces"] = ready.get(request.id)
@@ -767,6 +805,203 @@ def bind_lots_for_project(
         "message": message,
         "requests": [_result(request) for request in result.requests],
     }
+
+
+# ── Доска набора комплектов: найдено на складе, скан ГРН, набрать найденное ────
+
+
+def _guarded(operation):
+    """The write's own value; refusals mapped as every fulfillment write maps them (422 Russian text, 409 conflict)."""
+    try:
+        return operation()
+    except DuplicateKitRequest as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (FulfillmentValidationError, WarehouseValidationError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ConcurrentFulfillmentUpdate as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Партия или заявка не найдена — обнови экран") from error
+    except (IntegrityError, StaleDataError) as error:
+        raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
+
+
+Versions = dict[UUID, Annotated[int, Field(ge=1)]]
+
+
+class BindingPayload(BaseModel):
+    """One binding a scan made, sent back unchanged for «отменить скан»."""
+    request_id: UUID
+    number: str = Field(default="", max_length=64)
+    kb: str = Field(default="", max_length=64)
+    line_id: UUID
+    quantity: Decimal = Field(max_digits=18, decimal_places=6)
+    lot_id: UUID | None = None
+    grn: str | None = Field(default=None, max_length=255)
+    off_book: bool = False
+
+    def binding(self) -> ProjectBinding:
+        return ProjectBinding(
+            request_id=self.request_id, number=self.number, kb=self.kb, line_id=self.line_id, quantity=self.quantity,
+            lot_id=self.lot_id, grn=self.grn, off_book=self.off_book,
+        )
+
+
+class ScanGrnPayload(BaseModel):
+    code: str = Field(min_length=1, max_length=255)
+    # The request versions the board showed; omitted — the current ones (a scan straight from the gun).
+    versions: Versions | None = Field(default=None, max_length=500)
+
+
+class UndoScanPayload(BaseModel):
+    bindings: list[BindingPayload] = Field(min_length=1, max_length=500)
+    versions: Versions = Field(max_length=500)
+
+
+class BindFoundPayload(BaseModel):
+    line_ids: list[UUID] | None = Field(default=None, max_length=1000)  # None — every position in «найдено»
+    versions: Versions | None = Field(default=None, max_length=500)
+
+
+def _binding(item: ProjectBinding) -> dict:
+    return {
+        "request_id": str(item.request_id),
+        "number": item.number,
+        "kb": item.kb,
+        "line_id": str(item.line_id),
+        "lot_id": str(item.lot_id) if item.lot_id else None,
+        "grn": item.grn,
+        "quantity": _number(item.quantity),
+        "off_book": item.off_book,
+    }
+
+
+def _position(position: FoundPosition) -> dict:
+    return {
+        "line_id": str(position.line_id),
+        "request_id": str(position.request_id),
+        "kb": position.kb,
+        "article": position.article,
+        "name": position.name,
+        "unit": position.unit,
+        "need": _number(position.need),
+        "group": position.group,
+        "lots": [{
+            "lot_id": str(lot.lot_id), "grn": lot.grn, "package": lot.package, "free": _number(lot.free),
+            "place": lot.place,
+        } for lot in position.lots],
+    }
+
+
+@router.get("/projects/{project}/found")
+def project_found(
+    project: str,
+    _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """Доска набора: каждая позиция открытых заявок проекта (КБ по порядку) — «найдено» (точная партия покрывает
+    строку), «похоже» (короткая партия, другая единица, нечёткое совпадение), «нет», «набрано». Только чтение."""
+    project = project.strip()
+    with uow_factory() as uow:
+        positions = found_positions(uow, project)
+    return {
+        "project": project,
+        "positions": [_position(position) for position in positions],
+        "counts": group_counts(positions),
+    }
+
+
+@router.post("/projects/{project}/scan-grn")
+def scan_grn(
+    project: str,
+    payload: ScanGrnPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """Скан этикетки ГРН: партия → ждущая позиция проекта с тем же артикулом, КБ по порядку. Не ГРН, нет такой
+    позиции, несколько пакетов — 422 с подсказкой «подбери вручную»; заявки изменились — 409."""
+    result = _guarded(lambda: pick_scan(
+        project.strip(), payload.code, principal.actor, now, uow_factory,
+        dict(payload.versions) if payload.versions is not None else None,
+    ))
+    return _scan_body(result)
+
+
+@router.post("/scan-grn")
+def scan_grn_any_project(
+    http_request: Request,
+    payload: ScanGrnPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """Скан ГРН с доски без выбранного проекта: партия идёт в проект, где её точно ждут и чья КБ раньше всех уходит в
+    цех (без плана — в конце, при равенстве — по номеру проекта); дальше как проектный скан. `project` в ответе — для
+    «отменить скан» (`/projects/{project}/scan-grn/undo`). Нигде не ждут — 422 «подберите вручную»."""
+    project, result = _guarded(lambda: pick_scan_any(
+        payload.code, principal.actor, now, uow_factory,
+        getattr(http_request.app.state, "production_read_uow_factory", None),
+        dict(payload.versions) if payload.versions is not None else None,
+    ))
+    return {"project": project, **_scan_body(result)}
+
+
+def _scan_body(result: PickScanResult) -> dict:
+    return {
+        "message": result.message,
+        "lot_id": str(result.lot_id),
+        "grn": result.grn,
+        "package": result.package,
+        "article": result.article,
+        "name": result.name,
+        "request_id": str(result.request_id),
+        "line_id": str(result.line_id),
+        "kb": result.kb,
+        "reserved": _number(result.reserved),
+        "remaining": _number(result.remaining),
+        "waiting_kb": result.waiting_kb,
+        "waiting_kb_need": _number(result.waiting_kb_need),
+        "unit": result.unit,
+        "bindings": [_binding(item) for item in result.bindings],
+        "versions": {str(request_id): version for request_id, version in result.versions.items()},
+    }
+
+
+@router.post("/projects/{project}/scan-grn/undo")
+def undo_scan_grn(
+    http_request: Request,
+    project: str,
+    payload: UndoScanPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Отменить скан»: резерв каждой привязки скана снимается (`unbind_lot`); заявку изменили после скана — 409."""
+    requests = _guarded(lambda: undo_pick(UndoPickCommand(
+        bindings=tuple(item.binding() for item in payload.bindings), versions=dict(payload.versions),
+        actor=principal.actor, now=now,
+    ), uow_factory))
+    return {"requests": _results(http_request, requests)}
+
+
+@router.post("/projects/{project}/bind-found")
+def bind_found_route(
+    http_request: Request,
+    project: str,
+    payload: BindFoundPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Набрать найденное»: каждая позиция группы «найдено» (или выбранные `line_ids`) получает свои партии в одной
+    транзакции; заявка изменилась после загрузки или позиция уже не «найдено» — 409, не зарезервировано ничего."""
+    result = _guarded(lambda: bind_found(BindFoundCommand(
+        project=project.strip(), actor=principal.actor, now=now,
+        line_ids=frozenset(payload.line_ids) if payload.line_ids is not None else None,
+        versions=dict(payload.versions) if payload.versions is not None else None,
+    ), uow_factory()))
+    return {"reserved_positions": result.positions, "requests": _results(http_request, result.requests)}
 
 
 def _handout_location(payload: ReadyPayload) -> str:

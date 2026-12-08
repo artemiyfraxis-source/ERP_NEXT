@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from app.modules.fulfillment.application import kit_key
+from app.modules.fulfillment.domain import FulfillmentRequest
 from app.modules.production.domain import ProductionStatus, ProductionTask
 from app.modules.production.plan import kit_stage_key
 
@@ -76,3 +78,19 @@ def kit_starts(production_factory: Callable[[], object] | None, project: str) ->
             if operator is not None:
                 names[operator_id] = operator.name
         return earliest_starts(tasks, names)
+
+
+def starts_for_requests(
+    requests: Iterable[FulfillmentRequest], production_factory: Callable[[], object] | None,
+) -> dict[UUID, KitStart | None]:
+    """Заявка → когда её КБ уходит в цех; одно чтение `kit_starts` на проект страницы, не на заявку. Заявка без проекта
+    или КБ, КБ без живых заданий, нет фабрики производства — None."""
+    keys: dict[UUID, str | None] = {}
+    for request in requests:
+        key = kit_key(request.purpose)
+        keys[request.id] = kit_stage_key(*key) if key else None
+    projects = sorted({key.split("|", 1)[0] for key in keys.values() if key})
+    starts: dict[str, KitStart] = {}
+    for project in projects:
+        starts.update(kit_starts(production_factory, project))
+    return {request_id: starts.get(key) if key else None for request_id, key in keys.items()}

@@ -1,0 +1,425 @@
+"""HTTP доски набора комплектов: «когда в цех» и исполнитель в заявках, группы «найдено/похоже/нет/набрано», скан ГРН
+(короткая партия, отказ 422, отмена) и «набрать найденное» одной транзакцией (все, выбранные, 409 без частичного резерва)."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.main import app
+from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.application import LaunchProductionCommand, launch_production
+from app.modules.production.domain import PlanResult, ProductionOperation
+from app.modules.production.infrastructure import SqlAlchemyProductionReadUnitOfWork, SqlAlchemyProductionUnitOfWork
+from app.modules.warehouse.domain import StockLot
+from app.shared.clock import moscow_now
+from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.persistence import create_schema
+from tests.factories import Actor
+
+NOW = datetime(2026, 12, 8, 10, 0)
+KEEPER = Actor(name="Кладовщик", department="Склад")
+MASTER = Actor(name="Мастер", department="Производство")
+PROJECT = "728К.2"
+ARTICLE = "SHF-001T-0.8BS"
+
+
+@pytest.fixture()
+def env():
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    factory = lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)
+    saved = getattr(app.state, "production_read_uow_factory", None)
+    app.state.fulfillment_uow_factory = factory
+    app.state.production_read_uow_factory = lambda: SqlAlchemyProductionReadUnitOfWork(sessions)
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=KEEPER, email="receiver@example.test", roles=frozenset({"receiver"}),
+        permissions={"fulfillment": "edit", "handout": "edit"},
+    )
+    app.dependency_overrides[moscow_now] = lambda: NOW
+    yield TestClient(app), factory, sessions
+    app.dependency_overrides.pop(authenticated_principal, None)
+    app.dependency_overrides.pop(moscow_now, None)
+    del app.state.fulfillment_uow_factory
+    if saved is None:
+        del app.state.production_read_uow_factory
+    else:
+        app.state.production_read_uow_factory = saved
+    engine.dispose()
+
+
+def lot(factory, grn: str, quantity: str, *, article: str = ARTICLE, unit: str = "шт", name: str = "Контакт") -> StockLot:
+    item = StockLot.create(
+        warehouse="ЦАР", grn=grn, package="", name=name, item_type="Комплектующие", purpose="Склад",
+        unit=unit, quantity=Decimal(quantity), storage_location="1F4", source_receiving_ids=(f"r-{grn}",),
+        article=article,
+    )
+    with factory() as uow:
+        uow.warehouse.add(item)
+        uow.commit()
+    return item
+
+
+def kit(client, kb: str, *lines: tuple[str, str, str], project: str = PROJECT) -> dict:
+    """`lines`: (article, name, need)."""
+    response = client.post("/api/issues", headers={"Idempotency-Key": f"t-{uuid4()}"}, json={
+        "purpose": f"{project} · {kb} · Жгут", "deadline": "2026-12-20",
+        "lines": [{"article": article, "name": name, "unit": "шт", "requirement": need} for article, name, need in lines],
+    })
+    assert response.status_code == 200, response.text
+    return response.json()["request"]
+
+
+def reserved_on(factory, lot_id) -> Decimal:
+    with factory() as uow:
+        return uow.warehouse.get(UUID(str(lot_id))).reserved
+
+
+def lines_of(factory, request_id):
+    with factory() as uow:
+        return uow.fulfillment.get(UUID(str(request_id))).lines
+
+
+def found(client) -> dict:
+    response = client.get(f"/api/issues/projects/{PROJECT}/found")
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _user(sessions, name: str) -> UUID:
+    user_id = uuid4()
+    with sessions() as session:
+        session.add(IdentityUserRow(
+            id=user_id, login=f"u{user_id.hex[:8]}", email=f"{user_id.hex[:8]}@example.test", name=name,
+            department="Монтаж", role="staff", site="ЦАР", active=True, access_level="foreman",
+            shop_worker=True, site_master=False,
+        ))
+        session.commit()
+    return user_id
+
+
+def _launch(sessions, item: str, start: datetime | None, operator: UUID | None = None, *, project: str = PROJECT):
+    operation = ProductionOperation.create(
+        position=1, code="OP-01", stage="Сборка", description="", seconds_per_unit=Decimal("10"),
+        setup_seconds=Decimal("0"), quantity=5,
+    )
+    task = launch_production(LaunchProductionCommand(
+        idempotency_key=f"k-{uuid4()}", project=project, item=item, name="Жгут", quantity=5,
+        fulfillment_request_id=None, deadline=date(2026, 12, 20), operations=(operation,), actor=MASTER, now=NOW,
+    ), SqlAlchemyProductionUnitOfWork(sessions))
+    if start is not None:
+        with SqlAlchemyProductionUnitOfWork(sessions) as uow:
+            task = uow.production.get(task.id)
+            task = task.assign(task.operations[0].id, (operator,), PlanResult(start, start.replace(hour=17), ()), "Мастер")
+            uow.production.add(task)
+            uow.commit()
+    return task
+
+
+# ── «Когда в цех» и исполнитель ────
+
+
+def test_list_carries_workshop_start_and_executor_per_kb(env):
+    client, _factory, sessions = env
+    first, second = kit(client, "КБ1", (ARTICLE, "Контакт", "10")), kit(client, "КБ2", (ARTICLE, "Контакт", "10"))
+    third = kit(client, "КБ3", (ARTICLE, "Контакт", "10"))
+    anna = _user(sessions, "Анна Монтажник")
+    task = _launch(sessions, "КБ1", datetime(2026, 12, 10, 8), anna)
+    unplanned = _launch(sessions, "КБ2", None)
+
+    response = client.get("/api/issues")
+
+    assert response.status_code == 200, response.text
+    by_id = {item["id"]: item for item in response.json()["requests"]}
+    assert by_id[first["id"]]["workshop_start"] == {
+        "planned_start": "2026-12-10T08:00:00", "task_id": str(task.id), "task_number": task.number,
+    }
+    assert by_id[first["id"]]["executor"] == {"staff_id": str(anna), "name": "Анна Монтажник"}
+    assert by_id[second["id"]]["workshop_start"] == {
+        "planned_start": None, "task_id": str(unplanned.id), "task_number": unplanned.number,
+    }
+    assert by_id[second["id"]]["executor"] is None
+    assert (by_id[third["id"]]["workshop_start"], by_id[third["id"]]["executor"]) == (None, None)
+
+
+def test_list_without_production_has_null_start(env):
+    client, _factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    app.state.production_read_uow_factory = None
+
+    result = client.get("/api/issues").json()["requests"][0]
+
+    assert (result["workshop_start"], result["executor"]) == (None, None)
+
+
+# ── «Найдено / похоже / нет / набрано» ────
+
+
+def test_found_groups_positions_kb_in_order(env):
+    client, factory, _sessions = env
+    first = kit(client, "КБ1", (ARTICLE, "Контакт", "30"), ("PIN-22", "Пин", "10"), ("NONE-1", "Нечто", "5"))
+    second = kit(client, "КБ2", (ARTICLE, "Контакт", "30"))
+    third = kit(client, "КБ3", ("DONE-9", "Готово", "4"))
+    contact = lot(factory, "FRX.26.0000001", "50")
+    short = lot(factory, "FRX.26.0000002", "4", article="PIN-22", name="Пин")
+    lot(factory, "FRX.26.0000003", "10", article="DONE-9", name="Готово")
+    assert client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000003"}).status_code == 200
+
+    body = found(client)
+
+    assert body["project"] == PROJECT
+    groups = {(item["kb"], item["article"]): item for item in body["positions"]}
+    head = groups[("КБ1", ARTICLE)]
+    assert (head["group"], head["need"], head["line_id"], head["request_id"]) == (
+        "found", "30", first["lines"][0]["id"], first["id"],
+    )
+    assert head["lots"] == [{"lot_id": str(contact.id), "grn": "FRX.26.0000001", "package": "", "free": "50", "place": "1F4"}]
+    # КБ1 took 30 of 50: the 20 left are short for КБ2's 30 — «похоже», the storekeeper decides.
+    assert groups[("КБ2", ARTICLE)]["group"] == "similar"
+    assert groups[("КБ2", ARTICLE)]["request_id"] == second["id"]
+    assert groups[("КБ1", "PIN-22")]["group"] == "similar"
+    assert groups[("КБ1", "PIN-22")]["lots"][0]["lot_id"] == str(short.id)
+    assert (groups[("КБ1", "NONE-1")]["group"], groups[("КБ1", "NONE-1")]["lots"]) == ("absent", [])
+    picked = groups[("КБ3", "DONE-9")]
+    assert (picked["group"], picked["request_id"], picked["lots"][0]["grn"]) == ("picked", third["id"], "FRX.26.0000003")
+    assert body["counts"] == {"found": 1, "similar": 2, "absent": 1, "picked": 1, "total": 5}
+
+
+def test_found_needs_the_same_unit(env):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "3"))
+    lot(factory, "FRX.26.0000004", "100", unit="м")
+
+    assert [item["group"] for item in found(client)["positions"]] == ["similar"]
+
+
+# ── Скан ГРН ────
+
+
+def test_scan_reserves_and_returns_bindings_the_client_can_send_back(env):
+    client, factory, _sessions = env
+    first, second = kit(client, "КБ1", (ARTICLE, "Контакт", "30")), kit(client, "КБ2", (ARTICLE, "Контакт", "20"))
+    item = lot(factory, "FRX.26.0000011", "100")
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000011"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["message"] == "FRX.26.0000011 → КБ1, КБ2: зарезервировано 50 шт."
+    assert (body["lot_id"], body["grn"], body["package"], body["article"], body["kb"]) == (
+        str(item.id), "FRX.26.0000011", "", ARTICLE, "КБ1",
+    )
+    assert (body["reserved"], body["remaining"], body["waiting_kb"], body["waiting_kb_need"], body["unit"]) == (
+        "50", "0", "", "0", "шт",
+    )
+    assert [binding["kb"] for binding in body["bindings"]] == ["КБ1", "КБ2"]
+    assert set(body["bindings"][0]) == {"request_id", "number", "kb", "line_id", "lot_id", "grn", "quantity", "off_book"}
+    assert body["versions"] == {first["id"]: first["version"] + 1, second["id"]: second["version"] + 1}
+    assert reserved_on(factory, item.id) == Decimal("50")
+
+
+def test_scan_of_a_short_lot_says_what_still_waits(env):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "30"))
+    kit(client, "КБ5", (ARTICLE, "Контакт", "22"))
+    lot(factory, "FRX.26.0000012", "40")
+
+    body = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000012"}).json()
+
+    assert (body["reserved"], body["remaining"], body["waiting_kb"], body["waiting_kb_need"]) == ("40", "12", "КБ5", "12")
+    assert body["message"].endswith("КБ5 ждёт ещё 12 шт.")
+
+
+@pytest.mark.parametrize(("code", "text"), [
+    ("12C7B", "не этикетка ГРН"),
+    ("FRX.26.0000013", "нет ждущей позиции с этим артикулом — подбери позицию вручную"),
+])
+def test_scan_refusal_is_422_with_russian_text(env, code, text):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    other = lot(factory, "FRX.26.0000013", "10", article="OTHER-77", name="Другое")
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": code})
+
+    assert response.status_code == 422
+    assert text in response.json()["detail"]
+    assert reserved_on(factory, other.id) == Decimal("0")
+
+
+def test_scan_with_stale_versions_is_409(env):
+    client, factory, _sessions = env
+    request = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000014", "10")
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={
+        "code": "FRX.26.0000014", "versions": {request["id"]: request["version"] + 5},
+    })
+
+    assert response.status_code == 409
+    assert reserved_on(factory, item.id) == Decimal("0")
+
+
+def test_undo_scan_sends_bindings_back_and_frees_the_lot(env):
+    client, factory, _sessions = env
+    first, second = kit(client, "КБ1", (ARTICLE, "Контакт", "30")), kit(client, "КБ2", (ARTICLE, "Контакт", "20"))
+    item = lot(factory, "FRX.26.0000015", "40")
+    scan = client.post(f"/api/issues/projects/{PROJECT}/scan-grn", json={"code": "FRX.26.0000015"}).json()
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "bindings": scan["bindings"], "versions": scan["versions"],
+    })
+
+    assert response.status_code == 200, response.text
+    requests = response.json()["requests"]
+    assert {request["id"] for request in requests} == {first["id"], second["id"]}
+    assert all("workshop_start" in request and "executor" in request for request in requests)
+    assert reserved_on(factory, item.id) == Decimal("0")
+    for request in (first, second):
+        assert all(line.lot is None and line.reserved == 0 for line in lines_of(factory, request["id"]))
+    again = client.post(f"/api/issues/projects/{PROJECT}/scan-grn/undo", json={
+        "bindings": scan["bindings"], "versions": scan["versions"],
+    })
+    assert again.status_code == 409
+
+
+# ── Скан без выбранного проекта ────
+
+
+def test_scan_without_project_goes_to_the_project_whose_kb_starts_first(env):
+    client, factory, sessions = env
+    late = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    early = kit(client, "КБ2", (ARTICLE, "Контакт", "10"), project="900К.1")
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"), project="100К.1")  # no live task: goes last
+    anna = _user(sessions, "Анна Монтажник")
+    _launch(sessions, "КБ1", datetime(2026, 12, 14, 8), anna)
+    _launch(sessions, "КБ2", datetime(2026, 12, 9, 8), anna, project="900К.1")
+    item = lot(factory, "FRX.26.0000031", "10")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000031"})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert (body["project"], body["kb"], body["reserved"], body["grn"]) == ("900К.1", "КБ2", "10", "FRX.26.0000031")
+    assert body["bindings"][0]["request_id"] == early["id"]
+    assert set(body) >= {"message", "lot_id", "package", "article", "remaining", "waiting_kb", "waiting_kb_need", "unit",
+                         "bindings", "versions"}
+    assert lines_of(factory, late["id"])[0].reserved == 0
+    assert reserved_on(factory, item.id) == Decimal("10")
+
+    undo = client.post(f"/api/issues/projects/{body['project']}/scan-grn/undo", json={
+        "bindings": body["bindings"], "versions": body["versions"],
+    })
+    assert undo.status_code == 200, undo.text
+    assert reserved_on(factory, item.id) == Decimal("0")
+
+
+def test_scan_without_project_and_no_plan_anywhere_takes_the_lower_project_number(env):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"), project="180К.11")
+    lower = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), project="180К.2")
+    lot(factory, "FRX.26.0000032", "10")
+
+    body = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000032"}).json()
+
+    assert (body["project"], body["bindings"][0]["request_id"]) == ("180К.2", lower["id"])
+
+
+def test_scan_without_project_and_no_waiting_position_is_422(env):
+    client, factory, _sessions = env
+    kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    other = lot(factory, "FRX.26.0000033", "10", article="OTHER-77", name="Другое")
+
+    response = client.post("/api/issues/scan-grn", json={"code": "FRX.26.0000033"})
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Нет позиции под эту партию ни в одном наборе — подберите вручную"
+    assert reserved_on(factory, other.id) == Decimal("0")
+
+
+# ── «Набрать найденное» ────
+
+
+def _board(client):
+    response = client.get("/api/issues", params={"limit": 200}).json()["requests"]
+    return {request["id"]: request["version"] for request in response}
+
+
+def test_bind_found_reserves_every_found_position_in_one_go(env):
+    client, factory, _sessions = env
+    first = kit(client, "КБ1", (ARTICLE, "Контакт", "30"), ("PIN-22", "Пин", "10"))
+    second = kit(client, "КБ2", ("PIN-22", "Пин", "5"), ("NONE-1", "Нечто", "5"))
+    contact = lot(factory, "FRX.26.0000021", "30")
+    pin = lot(factory, "FRX.26.0000022", "20", article="PIN-22", name="Пин")
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={"versions": _board(client)})
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["reserved_positions"] == 3
+    assert {request["id"] for request in body["requests"]} == {first["id"], second["id"]}
+    assert all(request["version"] == 2 and "workshop_start" in request for request in body["requests"])
+    assert (reserved_on(factory, contact.id), reserved_on(factory, pin.id)) == (Decimal("30"), Decimal("15"))
+    assert found(client)["counts"] == {"found": 0, "similar": 0, "absent": 1, "picked": 3, "total": 4}
+
+
+def test_bind_found_takes_only_the_chosen_lines(env):
+    client, factory, _sessions = env
+    first = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    second = kit(client, "КБ2", (ARTICLE, "Контакт", "10"))
+    item = lot(factory, "FRX.26.0000023", "50")
+    chosen = second["lines"][0]["id"]
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={"line_ids": [chosen]})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["reserved_positions"] == 1
+    assert [request["id"] for request in response.json()["requests"]] == [second["id"]]
+    assert reserved_on(factory, item.id) == Decimal("10")
+    assert lines_of(factory, first["id"])[0].reserved == 0
+    assert lines_of(factory, second["id"])[0].reserved == Decimal("10")
+
+
+def test_bind_found_with_a_stale_version_is_409_and_reserves_nothing(env):
+    client, factory, _sessions = env
+    first = kit(client, "КБ1", (ARTICLE, "Контакт", "10"))
+    second = kit(client, "КБ2", ("PIN-22", "Пин", "5"))
+    contact = lot(factory, "FRX.26.0000024", "10")
+    pin = lot(factory, "FRX.26.0000025", "5", article="PIN-22", name="Пин")
+    versions = {first["id"]: first["version"], second["id"]: second["version"] + 1}  # КБ2 changed meanwhile
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={"versions": versions})
+
+    assert response.status_code == 409
+    assert "обнови экран" in response.json()["detail"]
+    assert (reserved_on(factory, contact.id), reserved_on(factory, pin.id)) == (Decimal("0"), Decimal("0"))
+    assert lines_of(factory, first["id"])[0].reserved == 0 and lines_of(factory, second["id"])[0].reserved == 0
+
+
+def test_bind_found_refuses_a_line_no_longer_found(env):
+    client, factory, _sessions = env
+    request = kit(client, "КБ1", (ARTICLE, "Контакт", "10"), ("NONE-1", "Нечто", "5"))
+    item = lot(factory, "FRX.26.0000026", "10")
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={
+        "line_ids": [line["id"] for line in request["lines"]],
+    })
+
+    assert response.status_code == 409
+    assert reserved_on(factory, item.id) == Decimal("0")
+
+
+def test_bind_found_with_nothing_found_is_422(env):
+    client, _factory, _sessions = env
+    kit(client, "КБ1", ("NONE-1", "Нечто", "5"))
+
+    response = client.post(f"/api/issues/projects/{PROJECT}/bind-found", json={})
+
+    assert response.status_code == 422
+    assert "набирать нечего" in response.json()["detail"]
