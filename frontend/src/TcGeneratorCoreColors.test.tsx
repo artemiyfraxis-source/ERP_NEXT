@@ -51,8 +51,8 @@ const fill = (pin: number) => document.querySelector(`.pin-links-table[data-end=
 
 it("UL2575 26AWG without a БД.ПРОВ record: 1 cable × 4 cores, uncoloured cores ask «?»", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("UL2575 26AWG")} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(4);
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(1);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("4");
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("1");
   await waitFor(() => expect(within(palette()).getAllByRole("button", { name: /Цвет жилы/ })).toHaveLength(4));
   expect(dot("1.3")).toHaveAttribute("title", "выбрать цвет жилы");
   expect(dot("1.3")).toHaveTextContent("?");
@@ -61,8 +61,8 @@ it("UL2575 26AWG without a БД.ПРОВ record: 1 cable × 4 cores, uncoloured 
 
 it("НВ4 0,2 stays a single wire ×4: no «Цвета жил»", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("НВ4 0,2")} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(1);
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(4);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("1");
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("4");
   expect(screen.queryByRole("button", { name: /^Цвета жил/ })).toBeNull();
 });
 
@@ -95,7 +95,7 @@ it("a БД.ПРОВ record with colours is the default; a pick overrides it, a r
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("UL2575 26AWG")} />);
   const open = await screen.findByRole("button", { name: "Цвета жил: кабель 1" });
   await waitFor(() => expect(open).toHaveTextContent(/1белый2коричневый3зелёный4жёлтый/));
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(1);
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("1");
   fireEvent.click(open);
   const pop = screen.getByRole("dialog", { name: "Цвета жил кабель 1" });
   fireEvent.click(within(pop).getByRole("button", { name: "Выбрать жилу 2" }));

@@ -111,7 +111,7 @@ it("сборка кладёт снимок формы в build_config, а отк
   mockApi("1,8");
   await open(config);
   expect(screen.getByRole("radio", { name: /От краёв разъёмов/ })).toHaveAttribute("aria-checked", "true");
-  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue(350);
+  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue("350");
   expect(norms("В1").getByLabelText(/^Зачистка/)).toHaveValue("3,5");
   expect(norms("А1").getByLabelText(/^Зачистка/)).toHaveValue("");
   expect(norms("А1").getByLabelText("L−")).toHaveValue("2");
@@ -127,7 +127,7 @@ it("состав набора изменился: убранное уходит,
   const changed = kit([{ id: "kit-3", type: "Провод", name: "МГТФ 0,12", art: "МГТФ 0,12", kd: "", qty: 0.5 }]);
   await open(config, changed);
   expect(screen.getByText("Состав изменился: добавлено 1, убрано 0 — проверьте")).toBeInTheDocument();
-  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue(350);
+  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue("350");
   expect(norms("В1").getByLabelText(/^Зачистка/)).toHaveValue("3,5");
 });
 

@@ -1,0 +1,171 @@
+import { describe, expect, it } from "vitest";
+import { LENGTH_MISSING_, canonNumber_, initState, makeGen, parseDecimal_, parseNumberInput_, type GenData, type GenState } from "./tcGenLogic";
+
+// Обход 08.12 (TC-GEN): «150,5» в «Длине по чертежу» становилось 1505 и ЭТК выдавалась с 10-кратной длиной реза; ЭТК 713К.4
+// выдавалась без опрессовки — 8 контактов SXH («Клемма» в составе) не попадали ни в одну операцию.
+
+const templates = [
+  { id: "cut", title: "CUT_WIRE_auto | Резка", category: "Резка" },
+  { id: "prs", title: "PRS_TERMINAL_2.50 | Опрессовка терминалов", category: "Опрессовка терминалов" },
+  { id: "ins", title: "INS_terminal_2.50 | Монтаж терминалов", category: "Монтаж терминалов" },
+];
+
+/** Состав демо-стенда 713К.4 КБ1 (scripts/demo/seed_kitset.py): контакт записан типом «Клемма». */
+const kit713 = [
+  { id: "c", type: "Корпус", name: "Корпус JST XHP-4", art: "XHP-4", qty: 2 },
+  { id: "t", type: "Клемма", name: "Клемма JST SXH-001T-P0.6", art: "SXH-001T-P0.6", qty: 8 },
+  { id: "w", type: "Провод", name: "Провод НВ4 0,5 мм²", art: "НВ4 0,5", qty: 1.2 },
+];
+
+function data(components: GenData["components"]): GenData {
+  return {
+    components, assemblyInfo: { "Индекс": "КБ1", "Наименование": "Жгут питания платы XHP-4" }, templates,
+    ops: [{ opNumber: "CUT_WIRE_auto", opName: "Резка", tOp: "3.50", tPrep: "60", tMachine: "" }],
+    terRecords: [{ article: "SXH-001T-P0.6", step: "2.50", strip: "2", lPlus: "5", lMinus: "0", applicator: "S12", awgFrom: "28", awgTo: "22", mm2From: "0,08", mm2To: "0,35" }],
+    coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [],
+  };
+}
+
+/** «Межплатная» 1+1: 4 провода НВ4 между двумя XHP-4 (как на шагах обхода). */
+const inter = (D: GenData): GenState => {
+  const S = initState(D);
+  return { ...S, tab: "inter", advancedLength: false, wires: S.wires.map((w) => ({ ...w, qty: 4 })) };
+};
+
+/** Ввод в «Длину по чертежу» — так же, как поле формы (TcGenerator: sharedLengthText + drawingLength). */
+const typeLength = (S: GenState, text: string): GenState => ({ ...S, sharedLengthText: text, drawingLength: parseNumberInput_(text).value || 0 });
+
+describe("parseNumberInput_ — числа полей генератора", () => {
+  it.each([
+    ["150,5", 150.5], ["150.5", 150.5], [" 150 ", 150], ["0", 0], ["1 000,5", 1000.5], ["1 000", 1000], ["12 345.25", 12345.25], ["3,50", 3.5],
+  ])("«%s» → %s", (text, value) => {
+    expect(parseNumberInput_(text)).toEqual({ value, error: "" });
+  });
+
+  it.each(["150,5,", "150,", ",5", "15,0,5", "1.000,5", "1,000.5", "150 мм", "abc", "-5", "1 00", "15 0", "1  000"])("«%s» — ошибка, не догадка", (text) => {
+    const parsed = parseNumberInput_(text);
+    expect(parsed.value).toBeNull();
+    expect(parsed.error).toContain("не число");
+    expect(parsed.error).toContain("150,5");
+  });
+
+  it("empty is no number and no error", () => {
+    expect(parseNumberInput_("")).toEqual({ value: null, error: "" });
+    expect(parseNumberInput_("   ")).toEqual({ value: null, error: "" });
+    expect(parseNumberInput_(undefined)).toEqual({ value: null, error: "" });
+  });
+
+  it("parseDecimal_ reads thousands spaces and keeps its old reading of non-numbers", () => {
+    expect(parseDecimal_("1 000,5")).toBe(1000.5);
+    expect(parseDecimal_("150,5")).toBe(150.5);
+    expect(parseDecimal_(150.5)).toBe(150.5);
+    expect(parseDecimal_("0,5 мм²")).toBe(0.5);
+    expect(parseDecimal_("-3")).toBe(-3);
+  });
+
+  it("canonNumber_ sends the server a dot number without spaces; a dot record stays as is", () => {
+    expect(canonNumber_("3,5")).toBe("3.5");
+    expect(canonNumber_("1 800")).toBe("1800");
+    expect(canonNumber_("3.50")).toBe("3.50");
+    expect(canonNumber_("")).toBe("");
+    expect(canonNumber_("3,5,0")).toBe("3,5,0");
+  });
+});
+
+describe("«Длина по чертежу» → длина реза и выдача ЭТК", () => {
+  it("«150,5» gives a 150,5 mm drawing length, not 1505: cut = 150,5 + L+ of both terminals", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "150,5");
+    const check = makeGen(D, S).validate();
+    expect(check.error).toBe("");
+    expect((check.cfg.wires as Array<{ length: number }>)[0].length).toBe(160.5);
+  });
+
+  it("«1 000,5» is 1000,5 mm", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "1 000,5");
+    expect(S.drawingLength).toBe(1000.5);
+    expect((makeGen(D, S).validate().cfg.wires as Array<{ length: number }>)[0].length).toBe(1010.5);
+  });
+
+  it.each(["150,5,", "15,0,5", "150мм"])("«%s» stops «Создать» with the field named — no ETK with a guessed length", (text) => {
+    const D = data(kit713);
+    const check = makeGen(D, typeLength(inter(D), text)).validate();
+    expect(check.error).toBe(`Поле «Длина по чертежу»: «${text}» — не число: введите число, например 150,5.`);
+    expect(check.field).toBe("Длина по чертежу");
+    expect(check.cfg).toEqual({});
+  });
+
+  it("an empty length names the real field «Длина по чертежу» with «ёлочки» and points at it", () => {
+    const D = data(kit713);
+    const check = makeGen(D, inter(D)).validate();
+    expect(check.error).toBe(LENGTH_MISSING_);
+    expect(check.error).toBe("Укажите длину кабелей — поле «Длина по чертежу» в блоке «Кабели».");
+    expect(check.error).not.toContain('"');
+    expect(check.field).toBe("Длина по чертежу");
+  });
+
+  it("a per-cable length that is missing names the cable row", () => {
+    const D = data(kit713);
+    const S: GenState = { ...inter(D), advancedLength: true };
+    const check = makeGen(D, { ...S, wires: S.wires.map((w) => ({ ...w, length: 0 })) }).validate();
+    expect(check.error).toBe("Укажите длину кабеля 1 — поле «Длина по чертежу» в строке кабеля, блок «Кабели».");
+    expect(check.field).toBe("Длина кабеля 1");
+  });
+
+  it("a time norm typed with a comma reaches the server as a number; a broken one stops «Создать»", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "150");
+    const cut = makeGen(D, S).getActiveOps().find((spec) => spec.type === "cutWire")!;
+    const timed = (tOp: string): GenState => ({ ...S, times: { [cut.opKey]: { tmpl: "cut", tPrep: "1 800", tOp, tMachine: "" } } });
+    const ok = makeGen(D, timed("3,5")).validate();
+    expect(ok.error).toBe("");
+    expect((ok.cfg.ops as Array<Record<string, unknown>>)[0]).toMatchObject({ tOp: "3.5", tPrep: "1800" });
+    const bad = makeGen(D, timed("3,5,0")).validate();
+    expect(bad.error).toContain("Поле «Операция, сек/шт:");
+    expect(bad.error).toContain("«3,5,0» — не число");
+  });
+
+  it("a broken number in a hidden option (toggle off) does not stop «Создать»", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "150");
+    expect(makeGen(D, { ...S, freeStrip: { enabled: false, len: "5,5," } }).validate().error).toBe("");
+    expect(makeGen(D, { ...S, twist: { ...S.twist, enabled: true, pitch: "1O" } }).validate().field).toBe("Шаг свивки");
+  });
+});
+
+describe("контакты состава вне операций", () => {
+  it("a kit contact typed «Клемма» is offered as the terminal and picked for both connectors", () => {
+    const D = data(kit713);
+    const opened = initState(D);
+    expect(makeGen(D, opened).bomLists().terms.map((c) => c.art)).toEqual(["SXH-001T-P0.6"]);
+    expect(opened.endpoints.map((ep) => [ep.side, ep.termId, ep.method])).toEqual([["A", "t", "crimp"], ["B", "t", "crimp"]]);
+    // 8 контактов при неизвестном числе проводов — «Сложная сборка», как у состава с типом «Контакт».
+    expect(opened.tab).toBe("complex");
+    const S = inter(D);
+    const check = makeGen(D, typeLength(S, "150")).validate();
+    expect(check.unusedContacts).toEqual([]);
+    expect((check.cfg.ops as Array<{ type: string }>).map((op) => op.type)).toContain("prsTerm");
+  });
+
+  it("contacts no operation uses are named for an explicit «Создать без них»", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "150");
+    const bare: GenState = { ...S, endpoints: S.endpoints.map((ep) => ({ ...ep, termId: "", termAuto: false })) };
+    const check = makeGen(D, bare).validate();
+    expect(check.error).toBe("");
+    expect(check.unusedContacts).toEqual(["SXH-001T-P0.6 × 8"]);
+  });
+
+  it("contacts used on one side only are not reported", () => {
+    const D = data(kit713);
+    const S = typeLength(inter(D), "150");
+    const oneSide: GenState = { ...S, endpoints: S.endpoints.map((ep) => (ep.side === "B" ? { ...ep, termId: "", termAuto: false } : ep)) };
+    expect(makeGen(D, oneSide).validate().unusedContacts).toEqual([]);
+  });
+
+  it("«Клеммник» is a connector, not a crimp contact", () => {
+    const D = data([...kit713, { id: "k", type: "Клеммник", name: "Клеммник винтовой 2P", art: "DG301-5.0-02P", qty: 1 }]);
+    expect(makeGen(D, initState(D)).bomLists().terms.map((c) => c.art)).toEqual(["SXH-001T-P0.6"]);
+  });
+});

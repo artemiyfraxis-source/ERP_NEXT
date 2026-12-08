@@ -1,5 +1,7 @@
-import type { InputHTMLAttributes, ReactNode } from "react";
-import { COAX_SHIELD_OPTIONS } from "./tcGenLogic";
+import { createContext, useContext, useEffect, useId, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { COAX_SHIELD_OPTIONS, parseNumberInput_ } from "./tcGenLogic";
+import "./genControls.css";
 
 /* Элементы формы генератора техкарт (владелец 04.10: «дизайн генератора топорный»): сегменты вместо радиокнопок
    браузера, переключатели и чипы вместо флажков, единица измерения внутри поля, выбор карточки операции — по-русски. */
@@ -41,9 +43,103 @@ export function Chip({ checked, onChange, children, title }: { checked: boolean;
   </label>;
 }
 
-/** Поле с единицей внутри («мм», «сек»). */
-export function UnitInput({ unit, ...props }: InputHTMLAttributes<HTMLInputElement> & { unit: string }) {
-  return <span className="gunit" data-unit={unit}><input {...props} /></span>;
+/** Поле с единицей внутри («мм», «сек»). `type="number"` — числовое поле генератора (NumInput): браузерное поле числа
+ *  с английским интерфейсом молча выкидывает запятую («150,5» → 1505, обход 08.12). */
+export function UnitInput({ unit, type, ...props }: InputHTMLAttributes<HTMLInputElement> & { unit: string }) {
+  if (type === "number") {
+    const { value, min, ...rest } = props;
+    return <NumInput {...rest} unit={unit} value={value as string | number | undefined} min={min === undefined ? undefined : Number(min)} />;
+  }
+  return <span className="gunit" data-unit={unit}><input type={type} {...props} /></span>;
+}
+
+/** Неверное число в поле формы генератора: подпись поля, текст ошибки и само поле (фокус при «Создать»). */
+export type NumFieldError = { label: string; error: string; input: HTMLInputElement | null };
+/** Неверные числа формы генератора по полям: пока здесь что-то есть, «Создать» ЭТК не собирает. */
+export const NumGuard = createContext<Map<string, NumFieldError> | null>(null);
+/** Подпись поля, на которое указала проверка «Создать» (пустая длина): оно с красной рамкой до правки формы. */
+export const NumNeed = createContext("");
+
+/** Ошибка числа в поле: не число («15,0,5», «150,», буквы), дробь в поле целого, меньше `min` у целого. Пусто — "". */
+export function numberInputError(text: string, integer?: boolean, min?: number): string {
+  const { value, error } = parseNumberInput_(text);
+  if (error) return integer ? `«${text.trim()}» — не число: введите целое число` : error;
+  if (value === null) return "";
+  if (integer && !Number.isInteger(value)) return `«${text.trim()}» — введите целое число`;
+  if (integer && min !== undefined && value < min) return `не меньше ${min}`;
+  return "";
+}
+
+/** Число с точкой из базы или из прошлой формы («3.50») — с русской запятой («3,50»). */
+const ruDecimal = (text: string) => (/^\d+\.\d+$/.test(text) ? text.replace(".", ",") : text);
+
+type NumInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "min" | "inputMode"> & {
+  value: string | number | undefined; unit?: string; integer?: boolean; min?: number;
+};
+
+/** Числовое поле генератора: текст с `inputMode` числа, «150,5» и «150.5» — 150,5, пробелы тысяч убираются при выходе из
+ *  поля. Неверное число не подменяется догадкой: поле красное с подсказкой, «Создать» стоит (NumGuard). Пока поле в
+ *  фокусе, в нём ровно то, что набрано (у полей с числом в форме — длина, кол-во — набранное «150,» не съедается). */
+export function NumInput({ value, unit, integer, min, onChange, onFocus, onBlur, className, ...props }: NumInputProps) {
+  const guard = useContext(NumGuard);
+  const need = useContext(NumNeed);
+  const key = useId();
+  const ref = useRef<HTMLInputElement>(null);
+  const outer = value === undefined || value === null ? "" : String(value);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [focused, setFocused] = useState(false);
+  // Текст на входе в поле: пока его не правили, подсказка об ошибке видна и в фокусе («Создать» ставит фокус сюда).
+  const [focusText, setFocusText] = useState<string | null>(null);
+  // Значение сменилось снаружи (подстановка, сброс формы), а поле не в фокусе: показываем новое значение.
+  useEffect(() => { if (!focused) setDraft(null); }, [outer]); // eslint-disable-line react-hooks/exhaustive-deps
+  const text = draft ?? ruDecimal(outer);
+  const error = numberInputError(text, integer, min);
+  const label = String(props["aria-label"] ?? "");
+  useEffect(() => {
+    if (!guard) return;
+    if (error) guard.set(key, { label, error, input: ref.current }); else guard.delete(key);
+  });
+  useEffect(() => () => { guard?.delete(key); }, [guard, key]);
+  const emit = (next: string) => onChange?.({ target: { value: next }, currentTarget: { value: next } } as unknown as ChangeEvent<HTMLInputElement>);
+  const shown = !!error && (!focused || draft === focusText);
+  const missing = !!need && need === label && !text.trim();
+  const input = <input {...props} ref={ref} type="text" inputMode={integer ? "numeric" : "decimal"} autoComplete="off" value={text}
+    className={className} aria-invalid={shown || missing || props["aria-invalid"] || undefined}
+    onFocus={(event) => { setFocused(true); setDraft(text); setFocusText(text); onFocus?.(event); }}
+    onChange={(event) => { setDraft(event.target.value); onChange?.(event); }}
+    onBlur={(event) => {
+      setFocused(false);
+      const typed = draft ?? text;
+      if (!numberInputError(typed, integer, min)) {
+        // «1 000,5» → «1000,5»: дальше по форме число читается без пробелов.
+        if (/\s/.test(typed.trim())) emit(typed.trim().replace(/[\s  ]/g, ""));
+        setDraft(null);
+      }
+      onBlur?.(event);
+    }} />;
+  const note = shown ? <small className="gnum-err" role="alert">{error}</small> : null;
+  return <span className={unit ? "gunit gnum" : "gnum"} data-unit={unit}>{input}{note}</span>;
+}
+
+/** «Создать» при контактах состава, которых нет ни в одной операции: явное «Создать без них» (обход 08.12, 713К.4 —
+ *  ЭТК выдавалась без опрессовки, 8 контактов SXH не попали ни в одну операцию). */
+export function ContactsAsk({ contacts, onCreate, onCancel }: { contacts: string[]; onCreate: () => void; onCancel: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onCancel(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onCancel]);
+  return createPortal(<div className="dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
+    <div className="panel move-dialog" role="dialog" aria-modal="true" aria-label="Контакты из состава не вошли в операции">
+      <h2>Контакты из состава не вошли в операции</h2>
+      <p className="muted">Этих контактов нет ни в одной операции ЭТК — опрессовки не будет. Выберите их в поле «Терминал» разъёма или создайте ЭТК без них.</p>
+      <ul className="contacts-ask-list">{contacts.map((item) => <li key={item}>{item}</li>)}</ul>
+      <div className="move-actions">
+        <button type="button" className="secondary" onClick={onCreate}>Создать без них</button>
+        <button type="button" className="primary" autoFocus onClick={onCancel}>Вернуться к форме</button>
+      </div>
+    </div>
+  </div>, document.body);
 }
 
 /** Подпись над полем. */

@@ -725,6 +725,9 @@ export const JACKET_SHRINK_LEN_MM_ = "25";
  *  пайки» у них включена по умолчанию. */
 const HOUSING_CONN_RE_ = /\bd[-\s]?sub\b|\bdb[-\s]?\d|\bde[-\s]?9\b|\bdh[-\s]?\d|\bdhr\b|снп|gx[\s-]*\d|\blp[\s-]*\d|\bsa\d{3,4}\s*\/|lemo|\bm(?:8|12|16)\b|2рм|онц|снц|(?<![а-яёa-z\d])рс[\s-]*\d|xlr|\bdin\b|кругл|circular|\bbnc\b|\bsma\b|\btnc\b|\bn[-\s]?type\b|\bfme\b|\buhf\b|pl[-\s]?259/i;
 export const DIODE_RE_ = /tvs|диод|\d[.,]\d\s*ke\d|\bsmbj\d/i;
+/** Тип строки состава — обжимной контакт: «Терминал», «Контакт», «Клемма» (расчёт пишет контакт JST SXH «Клеммой», обход
+ *  08.12: поле «Терминал» предлагало только «— нет —»). «Клеммник» и «клеммная колодка» сюда не попадают — это разъёмы. */
+export const TERMINAL_TYPES_ = ["терминал", "terminal", "контакт", "клемма"];
 export const LUG_RE_ = /^\s*(?:нки|нви|нвки|ншви|нши|рпи|тмл)(?![а-яa-z])/i;
 /** Наконечник по артикулу/наименованию; название из справочника («наконечник втулочный») — запасной ход. */
 /** Оплётка по артикулу/наименованию/названию: «XP-3», «XS-5», «Оплетка XS-3»; в названии — ещё слово «оплётка». */
@@ -902,7 +905,31 @@ export function opOrderFromConfig(config: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((key): key is string => typeof key === "string" && key !== "") : [];
 }
 
+/** Подсказка при неверном числе в поле генератора. */
+export const NUMBER_INPUT_HINT_ = "введите число, например 150,5";
+/** «Создать» без длины резки (обход 08.12: сообщение называло несуществующее поле «Длина, мм»). */
+export const LENGTH_MISSING_ = "Укажите длину кабелей — поле «Длина по чертежу» в блоке «Кабели».";
+/** Число, введённое в поле генератора: «150,5» и «150.5» — 150,5; пробелы и неразрывные пробелы между тысячами
+ *  убираются («1 000,5» — 1000,5). Всё остальное — два разделителя, буквы, запятая в конце, минус — ошибка, а не
+ *  догадка: 10-кратная длина реза уходит в брак провода (обход 08.12, «150,5» → 1505). Пусто — `value: null` без ошибки. */
+export function parseNumberInput_(text: unknown): { value: number | null; error: string } {
+  const raw = String(text ?? "").trim();
+  if (!raw) return { value: null, error: "" };
+  const grouped = /^\d{1,3}(?:[   ]\d{3})+(?:[.,]\d+)?$/.test(raw);
+  const clean = grouped ? raw.replace(/[   ]/g, "") : raw;
+  if (!/^\d+(?:[.,]\d+)?$/.test(clean)) return { value: null, error: `«${raw}» — не число: ${NUMBER_INPUT_HINT_}` };
+  return { value: Number(clean.replace(",", ".")), error: "" };
+}
+/** Число поля как строка для сервера: «1 000,5» → «1000.5», «3,5» → «3.5»; запись с точкой («3.50») остаётся как есть;
+ *  неверное или пустое — как есть (его останавливает validate). */
+export function canonNumber_(text: unknown): string {
+  const raw = String(text ?? "");
+  const { value } = parseNumberInput_(raw);
+  return value === null || !/[,\s]/.test(raw.trim()) ? raw : String(value);
+}
 export function parseDecimal_(s: unknown): number {
+  const strict = parseNumberInput_(s);
+  if (strict.value !== null) return strict.value;
   return parseFloat(String(s ?? "").replace(",", "."));
 }
 const num0 = (s: unknown) => parseDecimal_(s) || 0;
@@ -1265,7 +1292,7 @@ export function makeGen(D: GenData, S: GenState) {
 
   // ── Списки состава ──
   function bomLists() {
-    const terms = getByTypes(["терминал", "terminal", "контакт"]);
+    const terms = getByTypes(TERMINAL_TYPES_);
     const conns = getByTypes(["соед", "conn", "разъ", "корпус", "housing"]);
     comps().forEach((c) => {
       if (!conns.includes(c) && /banana|банан|^\s*(?:нк|пм)\s*\d|^\s*(?:плата|печатная плата|pcb)(?![a-zа-я])/i.test(`${c.art || ""} ${c.name || ""}`)) conns.push(c);
@@ -2321,7 +2348,7 @@ export function makeGen(D: GenData, S: GenState) {
     if (conns > 2) return true;
     if (comps().some((c) => isLugComp_(c) || /^\s*гс\s*\d/i.test(`${c.art || ""} ${c.name || ""}`) ||
       DIODE_RE_.test(txt(c)) || SEAL_RE_.test(txt(c)))) return true;
-    const terms = getByTypes(["терминал", "terminal", "контакт"]).reduce((n, c) => n + qty(c), 0);
+    const terms = getByTypes(TERMINAL_TYPES_).reduce((n, c) => n + qty(c), 0);
     const solder = S.endpoints.some((e) => e.method === "solder");
     // Двойной обжим в контакте — один терминал на два конца.
     const ends = activeWires_().reduce((n, w) => n + (Number(w.qty) || 1) * (wireCores_(w) || 1), 0) * 2
@@ -2968,7 +2995,7 @@ export function makeGen(D: GenData, S: GenState) {
       ops: reworkOps_().map((spec) => {
         const row = opRow(spec);
         return { type: spec.type, opKey: spec.opKey, label: spec.label, templateId: row.templateId, opNum: row.matched?.opNumber || "",
-          tPrep: row.times.tPrep, tOp: row.times.tOp, tMachine: row.times.tMachine,
+          tPrep: canonNumber_(row.times.tPrep), tOp: canonNumber_(row.times.tOp), tMachine: canonNumber_(row.times.tMachine),
           ...(spec.side ? { side: spec.side } : {}), ...(spec.strip ? { strip: spec.strip, tutCount: 1 } : {}),
           ...(spec.units ? { units: spec.units } : {}), ...(spec.marks ? { marks: spec.marks } : {}) };
       }),
@@ -4515,7 +4542,7 @@ export function makeGen(D: GenData, S: GenState) {
       const machine = spec.machine ? Object.values(COAX_MACHINES).find((m) => m.model === spec.machine) : null;
       return { type: spec.type, opKey: spec.opKey, side: spec.side || "", units: spec.units || 1, templateId: row.templateId,
         ...(spec.shrinkMaterials ? { shrinkMaterials: spec.shrinkMaterials } : {}),
-        opNum: row.matched ? (row.matched.opNumber || "") : "", tPrep: row.times.tPrep, tOp: row.times.tOp, tMachine: row.times.tMachine,
+        opNum: row.matched ? (row.matched.opNumber || "") : "", tPrep: canonNumber_(row.times.tPrep), tOp: canonNumber_(row.times.tOp), tMachine: canonNumber_(row.times.tMachine),
         ...(machine ? { machine: { model: machine.model, inventory: machine.inventory, name: machine.name } } : {}),
         ...(spec.coaxMarks ? { marks: spec.coaxMarks } : spec.marks ? { marks: spec.marks } : {}),
         ...(spec.markMaterial ? { markMaterial: spec.markMaterial } : {}),
@@ -4731,7 +4758,7 @@ export function makeGen(D: GenData, S: GenState) {
       const op: Record<string, unknown> = {
         type: spec.type, opKey: spec.opKey, templateId: row.templateId, opNum: row.matched ? (row.matched.opNumber || "") : "",
         ...(spec.shrinkMaterials ? { shrinkMaterials: spec.shrinkMaterials } : {}),
-        tPrep: row.times.tPrep, tOp: row.times.tOp, tMachine: row.times.tMachine,
+        tPrep: canonNumber_(row.times.tPrep), tOp: canonNumber_(row.times.tOp), tMachine: canonNumber_(row.times.tMachine),
         // Сложная сборка: своё название операции («Надеть ТТК X2 «I3» — ТТК 8/2») — в блоке схемы ПФ ЭТК вместо имени карты.
         ...(route && spec.label ? { label: spec.label } : {}),
         ...(topologyOn_() ? { dependsOn: spec.dependsOn || [], ...(spec.physicalEnds ? { physicalEnds: spec.physicalEnds } : {}),
@@ -4939,9 +4966,77 @@ export function makeGen(D: GenData, S: GenState) {
     const line = (names: string[], text: string) => (names.length ? ["• Свивка: " + names.map((n) => "«" + n + "»").join(", ") + " — " + text + " (поле «Ø провода»)"] : []);
     return line(twistDiaMissing_(), WIRE_DIA_MISSING_).concat(line(twistDiaOld_(), WIRE_DIA_OLD_));
   }
-  function validate() {
+  /** Числовые поля формы, которые сейчас идут в сборку: подпись поля (как на экране) и введённый текст. Скрытые
+   *  переключателем поля в сборку не идут и не проверяются. */
+  function numberFields_(): Array<{ label: string; text: unknown }> {
+    const f: Array<{ label: string; text: unknown }> = [];
+    const add = (label: string, text: unknown) => { if (String(text ?? "").trim()) f.push({ label, text }); };
+    if (S.tab === "rework") return f;
+    if (S.tab === "coax") {
+      add("Длина кабеля", S.coax.len); add("Длина готового изделия", S.coax.finishedLength);
+      add("L+ стороны А", S.coax.lPlusA); add("L+ стороны В", S.coax.lPlusB);
+      if (S.coax.tutEnabled) add("Длина ТУТ", S.coax.tutLen);
+    } else {
+      if (!isComplex_() && !S.advancedLength) add("Длина по чертежу", S.sharedLengthText);
+      S.wires.forEach((w, n) => {
+        if (!w.compId) return;
+        add(`Разделка кабеля ${n + 1}`, w.jacket);
+        if (w.jacketShrink && (w.jacketShrink.A || w.jacketShrink.B)) add(`Длина трубки на срез оболочки, кабель ${n + 1}`, w.jacketShrink.len);
+      });
+      S.endpoints.forEach((ep) => {
+        const name = endKey_(ep);
+        if (ep.method === "crimp") { if (ep.termId) add(`Зачистка ${name}`, ep.stripLen); }
+        else {
+          add(`Разделка оболочки ${name}`, ep.jacket); add(`Зачистка ${name}`, ep.solderStrip); add(`Припуск на пайку ${name}`, ep.solderAllow);
+          if (!ep.tutOff) add(`Длина ТУТ ${name}`, ep.tutLen);
+        }
+        if (ep.shrinkOn) add(`Длина термоусадки поверх разъёма ${name}`, ep.shrinkLen);
+        if (isComplex_()) { add(`Ветвь по КД ${name}`, ep.kdBranch); if (S.wrap.enabled) add(`Оплётка ветви ${name}`, ep.braidLen); }
+      });
+      if (S.freeStrip.enabled) add("Длина зачистки свободных концов", S.freeStrip.len);
+      if (S.tin.enabled) add("Зачистка под лужение", S.tin.stripLen);
+      if (isComplex_() && tailModeOf(S) === "cap") add("Отрезок трубки на свободный конец", S.cap.len);
+      if (isComplex_() && (tailModeOf(S) === "tin" || tailModeOf(S) === "lug")) add("Зачистка хвоста", S.tailTin?.strip);
+      if (isComplex_() && S.spl.enabled) { add("Трубка сростка, длина", S.spl.tut); add("Зачистка под сросток", S.spl.strip); add("Сростков на изделие", S.spl.count); }
+      if (S.twist.enabled) { add("Шаг свивки", S.twist.pitch); add("Z₀", S.twist.z0); add("Ø провода", S.twist.dia); }
+      if (S.hs.enabled) S.hs.rows.forEach((row) => { const c = getCompById(row.compId); const name = c ? c.art || c.name : row.compId; add(`${name}: отрезок`, row.len); add(`${name}: отрезков на изделие`, row.cnt); });
+    }
+    getActiveOps().forEach((spec) => {
+      const row = opRow(spec);
+      if (!row.templateId) return;
+      add(`Подготовка, сек: ${spec.label}`, row.times.tPrep); add(`Операция, сек/шт: ${spec.label}`, row.times.tOp); add(`Машинное, сек/шт: ${spec.label}`, row.times.tMachine);
+    });
+    return f;
+  }
+  /** Первое поле с неверным числом: «Поле «Длина по чертежу»: «150,5,» — не число…». */
+  function numberFieldProblem_(): { field: string; error: string } | null {
+    for (const { label, text } of numberFields_()) {
+      const { error } = parseNumberInput_(text);
+      if (error) return { field: label, error: `Поле «${label}»: ${error}.` };
+    }
+    return null;
+  }
+  /** Обжимные контакты состава (Терминал / Контакт / Клемма), которых нет ни в одной операции сборки: «SXH-001T-P0.6 × 8».
+   *  Гильзы сростков сюда не входят — у них своё предупреждение. Коакс и доработка не проверяются. */
+  function unusedKitContacts_(cfg: Record<string, unknown>): string[] {
+    if (S.tab !== "inter" && S.tab !== "complex") return [];
+    const used = new Set<string>();
+    const take = (art: unknown) => { if (art) used.add(normalizeArt_(String(art))); };
+    ((cfg.ops as Array<Record<string, unknown>>) || []).filter((op) => op.templateId).forEach((op) => {
+      take(op.termArt);
+      [op.ep, op.epB].forEach((ep) => take((ep as { termArt?: string } | undefined)?.termArt));
+      ((op.sleeves as Array<{ art?: string }>) || []).forEach((s) => take(s.art));
+    });
+    const sleeves = new Set(spliceSleeveComps_().map((c) => c.id));
+    return bomLists().terms.filter((c) => !sleeves.has(c.id) && !isZeroQty_(c.qty)
+      && !used.has(normalizeArt_(c.art || c.name)) && !used.has(normalizeArt_(c.name || "")))
+      .map((c) => `${c.art || c.name}${String(c.qty ?? "").trim() ? ` × ${String(c.qty).replace(".", ",")}` : ""}`);
+  }
+  function validate(): { cfg: Record<string, unknown>; error: string; warnings: string[]; field?: string; unusedContacts?: string[] } {
     const problems = topologyProblems_();
     if (problems.length) return { cfg: {} as Record<string, unknown>, error: problems.join("\n"), warnings: [] as string[] };
+    const numberProblem = numberFieldProblem_();
+    if (numberProblem) return { cfg: {}, error: numberProblem.error, field: numberProblem.field, warnings: [] };
     if (S.tab === "coax" && S.coax.connColor && S.coax.connColor.method !== "none" && !S.coax.connColor.color.trim()) {
       return { cfg: {} as Record<string, unknown>, error: coaxMarkDefaults(comps()).conflict
         ? "В составе несколько цветов маркера-краски — выберите цвет." : "Укажите цвет маркировки разъёмов.", warnings: [] as string[] };
@@ -4979,10 +5074,13 @@ export function makeGen(D: GenData, S: GenState) {
     if (twistCheck.error) return { cfg, error: twistCheck.error, warnings: [] };
     const hasCut = ops.some((o) => /^cutWire/.test(o.type));
     if (hasCut) {
-      if (!S.advancedLength && !sharedLength()) return { cfg, error: 'Укажите длину кабелей (поле "Длина, мм" вверху секции).', warnings: [] };
-      if (S.advancedLength && (cfg.wires as Array<{ length: number }>).some((w) => !w.length)) return { cfg, error: "Укажите длину для каждого кабеля.", warnings: [] };
+      if (!S.advancedLength && !isComplex_() && !sharedLength()) return { cfg, error: LENGTH_MISSING_, field: "Длина по чертежу", warnings: [] };
+      const noLength = (cfg.wires as Array<{ length: number }>).findIndex((w) => !w.length);
+      if ((S.advancedLength || isComplex_()) && noLength >= 0)
+        return { cfg, error: `Укажите длину кабеля ${noLength + 1} — поле «Длина по чертежу» в строке кабеля, блок «Кабели».`, field: `Длина кабеля ${noLength + 1}`, warnings: [] };
     }
-    return { cfg: { ...cfg, ops }, error: "", warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
+    const finalCfg = { ...cfg, ops };
+    return { cfg: finalCfg, error: "", unusedContacts: unusedKitContacts_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
       markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_()) };
   }
 
@@ -5007,7 +5105,7 @@ export function makeGen(D: GenData, S: GenState) {
       if (wires.length !== 1 || cableCoresFromName_(`${wires[0].name || ""} ${wires[0].art || ""}`) > 1 || (cableRecOf_(wires[0])?.cores || 0) > 1) return 0;
       const conns = bomLists().conns.filter((c) => !/корпус|housing/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
       if (!conns.length || conns.some((c) => detectSolderConn_(c.art || c.name, c.title))) return 0;
-      const terms = getByTypes(["терминал", "terminal", "контакт"]).reduce((n, c) => n + qtyNum(c), 0);
+      const terms = getByTypes(TERMINAL_TYPES_).reduce((n, c) => n + qtyNum(c), 0);
       const sides = conns.reduce((n, c) => n + (qtyNum(c) || 1), 0) >= 2 ? 2 : 1;
       const n = terms / sides;
       return terms > 0 && Number.isInteger(n) ? n : 0;

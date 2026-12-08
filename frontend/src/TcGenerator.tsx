@@ -45,6 +45,7 @@ import {
   opFromFields,
   opOrderFromConfig,
   parseDecimal_,
+  parseNumberInput_,
   restoreCoaxState,
   sideRu_,
   switchGenTab,
@@ -118,7 +119,7 @@ import {
 import { ComplexCables } from "./ComplexCables";
 import { KitComponentAdd } from "./KitComponentAdd";
 import { CableCoreColors } from "./CableCoreColors";
-import { CardSelect, CheckMark, Chip, Field, Seg, ShieldSelect, Toggle, UnitInput, type CardOption } from "./GenControls";
+import { CardSelect, CheckMark, Chip, ContactsAsk, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, type CardOption, type NumFieldError } from "./GenControls";
 import { TER_L_MINUS_HINT, TER_L_PLUS_HINT } from "./referenceLabels";
 import { lMinusMissing, lMinusSuggestion, terChanges, terEditProblem, terLost, terNewFields, terSaved, terSavedText, withTerRecord } from "./terDbSave";
 import { MarkTable, markTotal } from "./GenMarkTable";
@@ -275,6 +276,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Распиновка: раскрытые после проверки панели разъёмов и вопрос «не проверена» перед «Создать».
   const [pinOpen, setPinOpen] = useState<Record<string, boolean>>({});
   const [pinAsk, setPinAsk] = useState(false);
+  // Контакты состава, которых нет ни в одной операции: вопрос «Создать без них» перед «Создать».
+  const [contactsAsk, setContactsAsk] = useState<string[] | null>(null);
+  // Неверные числа в полях формы (NumInput): «Создать» не собирает ЭТК, пока они есть.
+  const numErrors = useRef(new Map<string, NumFieldError>()).current;
+  // Поле, на которое указала проверка «Создать» (пустая длина): красная рамка до первой правки формы.
+  const [needField, setNeedField] = useState("");
   const [pinFocus, setPinFocus] = useState("");
   useEffect(() => {
     if (!pinFocus) return;
@@ -686,8 +693,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   // Любая правка формы перерисовывает карточку операций (refresh → renderOpsCard): ручные времена сбрасываются
   // к БД.ОП. Правка самих времён — setTime, она карточку не перерисовывает.
-  const update = (patch: Partial<GenState> | ((current: GenState) => GenState)) =>
-    setS((current) => {
+  const update = (patch: Partial<GenState> | ((current: GenState) => GenState)) => {
+    if (needField) setNeedField("");
+    return setS((current) => {
       let next = ensureSeparateLengths(typeof patch === "function" ? patch(current) : { ...current, ...patch });
       if (next.topology) {
         const g = makeGen(D, next);
@@ -703,6 +711,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       }
       return { ...next, times: {} };
     });
+  };
   function switchMode(tab: Tab) {
     if (S.tab === "complex") setComplexTopology(S.topology);
     setRouteError("");
@@ -922,9 +931,25 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return routeOverride ? { ...withPinout, route: routePayload(routeOverride) } : withPinout;
   }
 
+  /** Ошибка проверки «Создать»: текст в полосе сверху, поле, о котором речь, — в фокусе и с красной рамкой. */
+  function showProblem(text: string, field?: string, input?: HTMLInputElement | null) {
+    setStatus({ text, error: true });
+    setNeedField(field || "");
+    const target = input ?? (field ? document.querySelector<HTMLInputElement>(`.tcgen input[aria-label="${CSS.escape(field)}"]`) : null);
+    if (target) requestAnimationFrame(() => { target.scrollIntoView?.({ block: "center" }); target.focus({ preventScroll: true }); });
+  }
+
+  /** Первое неверное число в полях формы — «Создать» стоит, пока его не исправят. */
+  function numberProblem(): boolean {
+    const bad = [...numErrors.values()].find((item) => item.input?.isConnected !== false);
+    if (!bad) return false;
+    showProblem(`Поле «${bad.label}»: ${bad.error}.`, bad.label, bad.input);
+    return true;
+  }
+
   function typicalPayload(): Record<string, unknown> | null {
-    const { cfg, error, warnings } = gen.validate();
-    if (error) { setStatus({ text: error, error: true }); return null; }
+    const { cfg, error, warnings, field } = gen.validate();
+    if (error) { showProblem(error, field); return null; }
     // Ручная схема уходит как build_config.route; без неё сервер выводит схему сам.
     const problem = !reworkTab && routeOverride ? routeProblem(routeOverride, routeOps, finalName) : null;
     if (routeOverride && problem) { setRouteError(`Схема полуфабрикатов: ${problem}`); return null; }
@@ -955,8 +980,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   /** «Поправить вручную»: текущая типовая сборка уходит на сервер как есть и возвращается блоками с операциями. */
   async function editByHand() {
-    const { cfg, error } = gen.validate();
-    if (error) { setStatus({ text: error, error: true }); return; }
+    if (numberProblem()) return;
+    const { cfg, error, field } = gen.validate();
+    if (error) { showProblem(error, field); return; }
     // Русское название операции — как её назвал генератор (в конфиге его нет); порядок тот же, что у операций с шаблоном.
     const ops = (cfg.ops as Array<Record<string, unknown>>).map((op, index) => (routeSpecs[index]?.label ? { ...op, label: routeSpecs[index].label } : op));
     setStatus({ text: "Открываю в ручной сборке…", error: false });
@@ -980,10 +1006,19 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setStatus({ text: "", error: false });
   }
 
-  /** pinoutSeen — «Создать всё равно» в вопросе о непроверенной распиновке. */
-  async function generate(pinoutSeen = false) {
-    if (!manualTab && !reworkTab && !pinoutSeen && pinOpenEnds.length) { setPinAsk(true); return; }
-    setPinAsk(false);
+  /** pinoutSeen — «Создать всё равно» в вопросе о непроверенной распиновке; contactsSeen — «Создать без них» в вопросе о
+   *  контактах состава вне операций. Сначала поля формы (неверное число, пустая длина), потом вопросы (обход 08.12: вопрос
+   *  о распиновке открывался раньше сообщения о пустой длине). */
+  async function generate(pinoutSeen = false, contactsSeen = false) {
+    if (!manualTab) {
+      if (numberProblem()) { setPinAsk(false); setContactsAsk(null); return; }
+      const check = gen.validate();
+      if (check.error) { setPinAsk(false); setContactsAsk(null); showProblem(check.error, check.field); return; }
+      if (!reworkTab && !pinoutSeen && pinOpenEnds.length) { setPinAsk(true); return; }
+      setPinAsk(false);
+      if (!contactsSeen && check.unusedContacts?.length) { setContactsAsk(check.unusedContacts); return; }
+    }
+    setPinAsk(false); setContactsAsk(null);
     const payload = manualTab ? manualPayload() : typicalPayload();
     if (!payload) return;
     const fromDraft = manualTab ? draftId : "";
@@ -1101,9 +1136,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
       {crimp && term && <div className="ep-ter" aria-label={`Нормы терминала ${name}`}>
         {([["lPlus", "L+", "мм"], ["lMinus", "L−", "мм"], ["step", "Шаг", "мм"]] as const).map(([key, label, unit]) =>
-          <Field key={key} label={label} title={TER_HINT[key]}><UnitInput unit={unit} value={terValues[key]} placeholder="—" onChange={(event) => setTer(key, event.target.value)} /></Field>)}
+          <Field key={key} label={label} title={TER_HINT[key]}><NumInput unit={unit} aria-label={`${label} ${name}`} value={terValues[key]} placeholder="—" onChange={(event) => setTer(key, event.target.value)} /></Field>)}
         <Field label="Зачистка" className="mid" hint={stripOwn ? undefined : stripDb ? "из БД" : stripNeeded ? <span className="tone-danger">нет в БД</span> : undefined}>
-          <UnitInput unit="мм" value={ep.stripLen || ""} placeholder={stripDb || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>
+          <NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.stripLen || ""} placeholder={stripDb || "—"} aria-invalid={stripNeeded || undefined} onChange={(event) => set({ stripLen: event.target.value })} /></Field>
         <Field label="Аппликатор" className="wide"><input value={terValues.applicator} placeholder="—" onChange={(event) => setTer("applicator", event.target.value)} /></Field>
         {terDirty && <button type="button" className="secondary small" disabled={terNote?.busy} onClick={() => void saveTer(ep)}>Записать в БД</button>}
         {terNote && <small className={terNote.error ? "tone-danger" : "tone-ok"} role={terNote.error ? "alert" : "status"}>{terNote.text}</small>}
@@ -1123,7 +1158,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <Chip checked={ep.otp} onChange={(on) => set({ otp: on })}>Без зачистки (OTP)<small>провод зачищен заранее</small></Chip>
         {complex ? <>
           <Chip checked={ep.double} onChange={(on) => set({ double: on })}>Групповой обжим<small>норма терминалов — по группам</small></Chip>
-          {ep.double && <label className="ep-per">по<input type="number" min={2} max={6} aria-label={`Проводов в терминал ${name}`} value={gen.epPer_(ep)}
+          {ep.double && <label className="ep-per">по<NumInput integer min={2} aria-label={`Проводов в терминал ${name}`} value={gen.epPer_(ep)}
             onChange={(event) => set({ perTerm: Math.max(2, parseInt(event.target.value, 10) || 2) })} />провода в терминал</label>}
           <Chip checked={!!ep.fold} onChange={(on) => set({ fold: on })}>Складывание жилы<small>зачистка {FOLD_STRIP_MM_} мм, сложить вдвое</small></Chip>
         </> : <Chip checked={ep.double} onChange={(on) => set({ double: on })}>Двойной обжим<small>2 провода в терминал</small></Chip>}
@@ -1133,10 +1168,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           : "Тип не распознан — карточку пайки выберите в операциях"}</div>
         <div className="ep-ter">
           {gen.activeWires_().some((w) => gen.isJacketedCable_(w) && gen.routedWireIdxs_(ep).includes(w.idx)) &&
-            <Field label="Разделка оболочки" className="mid"><UnitInput unit="мм" value={ep.jacket ?? ""} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>}
-          <Field label="Зачистка" className="mid"><UnitInput unit="мм" value={ep.solderStrip} placeholder="5" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>
-          <Field label="Припуск на пайку" className="mid"><UnitInput unit="мм" value={ep.solderAllow ?? ""} placeholder="0" onChange={(event) => set({ solderAllow: event.target.value })} /></Field>
-          {!ep.tutOff && <Field label="Длина ТУТ" className="mid"><UnitInput unit="мм" value={ep.tutLen} placeholder="20" onChange={(event) => set({ tutLen: event.target.value })} /></Field>}
+            <Field label="Разделка оболочки" className="mid"><NumInput unit="мм" aria-label={`Разделка оболочки ${name}`} value={ep.jacket ?? ""} placeholder={JACKET_STRIP_MM_} onChange={(event) => set({ jacket: event.target.value })} /></Field>}
+          <Field label="Зачистка" className="mid"><NumInput unit="мм" aria-label={`Зачистка ${name}`} value={ep.solderStrip} placeholder="5" onChange={(event) => set({ solderStrip: event.target.value })} /></Field>
+          <Field label="Припуск на пайку" className="mid"><NumInput unit="мм" aria-label={`Припуск на пайку ${name}`} value={ep.solderAllow ?? ""} placeholder="0" onChange={(event) => set({ solderAllow: event.target.value })} /></Field>
+          {!ep.tutOff && <Field label="Длина ТУТ" className="mid"><NumInput unit="мм" aria-label={`Длина ТУТ ${name}`} value={ep.tutLen} placeholder="20" onChange={(event) => set({ tutLen: event.target.value })} /></Field>}
           <Chip checked={!ep.tutOff} onChange={(on) => set({ tutOff: !on })}>ТУТ на каждый провод</Chip>
           <Chip checked={gen.housingOn_(ep)} onChange={(on) => set({ housingOn: on })}>Сборка корпуса после пайки<small>детали корпуса — на кабель до пайки</small></Chip>
         </div>
@@ -1145,13 +1180,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <Chip checked={!!ep.shrinkOn} onChange={(on) => set({ shrinkOn: on })}>Термоусадка поверх разъёма<small>на корпус и выход проводов</small></Chip>
         {ep.shrinkOn && <>
           <Field label="Термоусадка" className="lead">{selectComps(gen.shrinkCandidates_(), ep.shrinkMat || gen.defaultShrinkComp_()?.id || "", (id) => set({ shrinkMat: id }), `Термоусадка поверх разъёма ${name}`, "— нет ТУТ/ТТК в листе —")}</Field>
-          <Field label="Длина" className="mid"><UnitInput unit="мм" value={ep.shrinkLen ?? ""} placeholder={SHRINK_LEN_MM_} onChange={(event) => set({ shrinkLen: event.target.value })} /></Field>
+          <Field label="Длина" className="mid"><NumInput unit="мм" aria-label={`Длина термоусадки поверх разъёма ${name}`} value={ep.shrinkLen ?? ""} placeholder={SHRINK_LEN_MM_} onChange={(event) => set({ shrinkLen: event.target.value })} /></Field>
         </>}
       </div>}
       {/* Размер ветви на схеме жгута по КД (владелец 18.10): только чертёж, длины резки и операции не меняет. */}
       {complex && conn && <div className="ep-ter" aria-label={`Ветвь по КД ${name}`}>
         <Field label="Ветвь по КД" className="mid" hint={ep.kdBranch?.trim() ? undefined : "по длинам проводов"}>
-          <UnitInput unit="мм" aria-label={`Ветвь по КД ${name}, мм`} value={ep.kdBranch ?? ""} placeholder="по длинам"
+          <NumInput unit="мм" aria-label={`Ветвь по КД ${name}, мм`} value={ep.kdBranch ?? ""} placeholder="по длинам"
             onChange={(event) => set({ kdBranch: event.target.value })} /></Field>
       </div>}
       {cableLines.map((line) => <div className="ep-cable" key={line.key} aria-label={`Кабель ${line.name} на ${name}`}>
@@ -1198,7 +1233,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <Field label="Провод" className="span2"><input value={addValue("wire", gen.coaxBomCable_())} onChange={(event) => setAdd("wire", event.target.value)} /></Field>
           {/* D1–D3 — у кабеля (СПР.КАБ), у разъёма только длины разделки. */}
           {(["l1", "l2", "l3", "lPlus", "lMinus"] as const).map((key) => <Field key={key} label={{ l1: "L1", l2: "L2", l3: "L3", lPlus: "L+", lMinus: "L−" }[key]}>
-            <UnitInput unit="мм" aria-label={`${key} ${side}`} placeholder="—" value={addValue(key)} onChange={(event) => setAdd(key, event.target.value)} /></Field>)}
+            <NumInput unit="мм" aria-label={`${key} ${side}`} placeholder="—" value={addValue(key)} onChange={(event) => setAdd(key, event.target.value)} /></Field>)}
         </div>
         <button className="secondary small" disabled={busy} onClick={() => void saveCoaxToDb(side)}>Добавить в БД.КОАКС</button>
       </div>}
@@ -1221,12 +1256,22 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {row.matched ? <CheckMark title={`Нормы из БД.ОП: ${row.matched.opName}${row.matched.opNumber ? ` · ${row.matched.opNumber}` : ""}`} />
           : <small className="op-nodb">{row.templateId ? "нет в БД.ОП — время вручную" : reworkTab ? "выберите карточку" : "без карточки не войдёт в ТК"}</small>}
       </div>
-      {OP_TIMES.map(([key, , aria]) => <UnitInput key={key} unit="сек" type="number" min={0} placeholder="0" aria-label={`${aria}: ${spec.label}`}
+      {OP_TIMES.map(([key, , aria]) => <NumInput key={key} unit="сек" min={0} placeholder="0" aria-label={`${aria}: ${spec.label}`}
         value={row.times[key]} onChange={(event) => setTime(key, event.target.value)} />)}
     </div>;
   }
 
-  if (kitError) return <div className="tcgen"><div className="error-banner" role="alert">{kitError}</div></div>;
+  if (kitError) {
+    // «Карточка набора «614К.1» не найдена» (сервер, gone) — проект удалён: состав КБ не прочитать (обход 08.12, TC-23).
+    const gone = /^Карточка набора «(.+)» не найдена/.exec(kitError);
+    const text = gone ? `Проекта «${gone[1]}» больше нет — состав ${card.item_index} не прочитать, собрать или пересобрать ЭТК нельзя.` : kitError;
+    return <div className="tcgen">
+      <div className="error-banner" role="alert">{text}</div>
+      {card.document && card.status !== "Выдана" && <div className="gen-foot">
+        <button className="secondary danger" disabled={busy} onClick={() => void deleteGenerated()}>Удалить черновик ЭТК</button>
+      </div>}
+    </div>;
+  }
   if (!refs || !kit) return <div className="tcgen"><div className="empty">Читаю состав {card.item_index}…</div></div>;
 
   const wrapOpts = gen.wrapCandidates().list;
@@ -1352,9 +1397,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       return { ...current, twist: { ...current.twist, wires: now.includes(pos) ? now.filter((i) => i !== pos) : [...now, pos] } };
     })}>{compLabel(w.compId)}</Chip>)}</div>}
     <div className="opt-grid">
-      <Field label="Шаг свивки"><UnitInput unit="мм" aria-label="Шаг свивки" value={S.twist.pitch} placeholder="—" onChange={(event) => twistPitchInput(event.target.value)} /></Field>
-      <Field label="Z₀"><UnitInput unit="Ом" aria-label="Z0" value={S.twist.z0} placeholder="по шагу" onChange={(event) => twistZ0Input(event.target.value)} /></Field>
-      <Field label="Ø провода"><UnitInput unit="мм" aria-label="Ø провода" className={gen.twistDiaValue().trim() ? undefined : "is-warn"} value={gen.twistDiaValue()} placeholder="из базы монтажных"
+      <Field label="Шаг свивки"><NumInput unit="мм" aria-label="Шаг свивки" value={S.twist.pitch} placeholder="—" onChange={(event) => twistPitchInput(event.target.value)} /></Field>
+      <Field label="Z₀"><NumInput unit="Ом" aria-label="Z0" value={S.twist.z0} placeholder="по шагу" onChange={(event) => twistZ0Input(event.target.value)} /></Field>
+      <Field label="Ø провода"><NumInput unit="мм" aria-label="Ø провода" className={gen.twistDiaValue().trim() ? undefined : "is-warn"} value={gen.twistDiaValue()} placeholder="из базы монтажных"
         onChange={(event) => update((current) => ({ ...current, twist: { ...current.twist, dia: event.target.value, diaManual: !!event.target.value.trim() } }))} /></Field>
     </div>
     {diaMissing.length > 0 && <small className="opt-note tone-danger">⚠ {WIRE_DIA_MISSING_}: {diaMissing.map((name) => `«${name}»`).join(", ")}</small>}
@@ -1379,7 +1424,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {on && <>
         <Field label="Трубка" className="cable-js-tube">{selectComps(gen.shrinkCandidates_(), js?.mat || gen.defaultJacketShrinkComp_()?.id || "", (id) => set({ mat: id }),
           `Трубка на срез оболочки, кабель ${n + 1}`, "— нет ТУТ/ТТК в составе —")}</Field>
-        <Field label="Длина" className="cable-js-len"><UnitInput unit="мм" aria-label={`Длина трубки на срез оболочки, кабель ${n + 1}`} value={js?.len ?? ""}
+        <Field label="Длина" className="cable-js-len"><NumInput unit="мм" aria-label={`Длина трубки на срез оболочки, кабель ${n + 1}`} value={js?.len ?? ""}
           placeholder={JACKET_SHRINK_LEN_MM_} onChange={(event) => set({ len: event.target.value })} /></Field>
       </>}
     </div>;
@@ -1390,7 +1435,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // «Зачистка свободных концов» работает только без стороны В (как «Лужение»): при разъёмах В хвосты — в «Свободных концах».
     !hasB && <Toggle key="free" checked={S.freeStrip.enabled} title="Зачистка свободных концов" hint="без стороны В, без лужения"
       onChange={(on) => update((current) => ({ ...current, freeStrip: { ...current.freeStrip, enabled: on } }))}>
-      <Field label="Длина зачистки" className="short"><UnitInput unit="мм" value={S.freeStrip.len} placeholder="по КД" onChange={(event) => update((current) => ({ ...current, freeStrip: { ...current.freeStrip, len: event.target.value } }))} /></Field>
+      <Field label="Длина зачистки" className="short"><NumInput unit="мм" aria-label="Длина зачистки свободных концов" value={S.freeStrip.len} placeholder="по КД" onChange={(event) => update((current) => ({ ...current, freeStrip: { ...current.freeStrip, len: event.target.value } }))} /></Field>
     </Toggle>,
     !hasB && <Toggle key="tin" checked={S.tin.enabled} title="Лужение свободных концов" onChange={(on) => update((current) => ({ ...current, tin: { ...current.tin, enabled: on } }))}>
       <div className="gfield"><span className="gfield-label">Какие концы лудить<small>по умолчанию все</small></span>
@@ -1398,7 +1443,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const now = makeGen(D, current).tinWireIndices_();
           return { ...current, tin: { ...current.tin, wires: now.includes(pos) ? now.filter((i) => i !== pos) : [...now, pos] } };
         })}>{compLabel(w.compId)}</Chip>)}</div></div>
-      <Field label="Зачистка под лужение" className="short"><UnitInput unit="мм" value={S.tin.stripLen} placeholder="—" onChange={(event) => update((current) => ({ ...current, tin: { ...current.tin, stripLen: event.target.value } }))} /></Field>
+      <Field label="Зачистка под лужение" className="short"><NumInput unit="мм" aria-label="Зачистка под лужение" value={S.tin.stripLen} placeholder="—" onChange={(event) => update((current) => ({ ...current, tin: { ...current.tin, stripLen: event.target.value } }))} /></Field>
     </Toggle>,
     complex && <Toggle key="cap" checked={tailMode !== "none"} title="Свободные концы" hint="хвосты и жилы, не заведённые в разъём своей стороны"
       onChange={(on) => update((current) => setTailMode(current, on ? "cap" : "none"))}>
@@ -1406,14 +1451,14 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         onChange={(mode) => update((current) => setTailMode(current, mode))} />
       {tailMode === "cap" ? <div className="opt-grid">
         <Field label="Трубка из состава" className="span2">{selectComps(capTubes, S.cap.tut, (id) => update((current) => ({ ...current, cap: { ...current.cap, tut: id } })), "Трубка заделки")}</Field>
-        <Field label="Отрезок на конец"><UnitInput unit="мм" value={S.cap.len} placeholder="из нормы" onChange={(event) => update((current) => ({ ...current, cap: { ...current.cap, len: event.target.value } }))} /></Field>
+        <Field label="Отрезок на конец"><NumInput unit="мм" aria-label="Отрезок трубки на свободный конец" value={S.cap.len} placeholder="из нормы" onChange={(event) => update((current) => ({ ...current, cap: { ...current.cap, len: event.target.value } }))} /></Field>
       </div> : tailMode === "lug" ? <div className="opt-grid">
         <Field label="Тип наконечника">{lugTypeList.length
           ? <select aria-label="Тип наконечника" value={lugType} onChange={(event) => update((current) => ({ ...current,
               tailLug: { ...current.tailLug, enabled: true, type: event.target.value } }))}>
               {lugTypeList.map((type) => <option key={type} value={type}>{type}</option>)}</select>
           : <span className="opt-note tone-danger">В БД нет наконечников</span>}</Field>
-        <Field label="Зачистка, если нет в БД"><UnitInput unit="мм" aria-label="Зачистка хвоста" value={S.tailTin?.strip ?? TAIL_STRIP_MM_} placeholder={TAIL_STRIP_MM_}
+        <Field label="Зачистка, если нет в БД"><NumInput unit="мм" aria-label="Зачистка хвоста" value={S.tailTin?.strip ?? TAIL_STRIP_MM_} placeholder={TAIL_STRIP_MM_}
           onChange={(event) => update((current) => ({ ...current, tailTin: { enabled: !!current.tailTin?.enabled, strip: event.target.value } }))} /></Field>
         {tailCount > 0 ? <span className="opt-note">Хвостов на схеме: {tailCount}</span>
           : <span className="opt-note tone-warn">Хвостов на схеме нет — отметьте свободные концы на схеме соединений</span>}
@@ -1444,7 +1489,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
             </tr>;
           })}</tbody></table></div>}
       </div> : <div className="opt-grid">
-        <Field label="Зачистка хвоста" hint="2–3 мм"><UnitInput unit="мм" aria-label="Зачистка хвоста" value={S.tailTin?.strip ?? TAIL_STRIP_MM_} placeholder={TAIL_STRIP_MM_}
+        <Field label="Зачистка хвоста" hint="2–3 мм"><NumInput unit="мм" aria-label="Зачистка хвоста" value={S.tailTin?.strip ?? TAIL_STRIP_MM_} placeholder={TAIL_STRIP_MM_}
           onChange={(event) => update((current) => ({ ...current, tailTin: { enabled: true, strip: event.target.value } }))} /></Field>
         {tailCount > 0 ? <span className="opt-note">Хвостов на схеме: {tailCount}</span>
           : <span className="opt-note tone-warn">Хвостов на схеме нет — отметьте свободные концы на схеме соединений</span>}
@@ -1503,13 +1548,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {!spliceRows.length && <details className="spl-count" open={S.spl.count !== "1" || S.spl.wires !== "3"}>
         <summary>Задать числом, без привязки к проводам</summary>
         <div className="opt-grid">
-          <Field label="Сростков на изделие"><input type="number" min={1} value={S.spl.count} onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, count: event.target.value } }))} /></Field>
+          <Field label="Сростков на изделие"><NumInput integer min={1} aria-label="Сростков на изделие" value={S.spl.count} onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, count: event.target.value } }))} /></Field>
           <Field label="Проводов в каждом сростке" hint="разные — через запятую: 4, 2, 2" className="span2"><input value={S.spl.wires} placeholder="3 или 4, 2, 2" onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, wires: event.target.value } }))} /></Field>
         </div>
       </details>}
       <div className="opt-grid">
-        <Field label="Трубка сростка, длина"><UnitInput unit="мм" value={S.spl.tut} placeholder="40" onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, tut: event.target.value } }))} /></Field>
-        <Field label="Зачистка под сросток"><UnitInput unit="мм" aria-label="Зачистка под сросток" value={S.spl.strip} placeholder={SPLICE_STRIP_MM_} onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, strip: event.target.value } }))} /></Field>
+        <Field label="Трубка сростка, длина"><NumInput unit="мм" aria-label="Трубка сростка, длина" value={S.spl.tut} placeholder="40" onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, tut: event.target.value } }))} /></Field>
+        <Field label="Зачистка под сросток"><NumInput unit="мм" aria-label="Зачистка под сросток" value={S.spl.strip} placeholder={SPLICE_STRIP_MM_} onChange={(event) => update((current) => ({ ...current, spl: { ...current.spl, strip: event.target.value } }))} /></Field>
         <Field label="Трубка сростка из состава" className="span2">{selectComps(capTubes, S.spl.tutMat, (id) => update((current) => ({ ...current, spl: { ...current.spl, tutMat: id } })), "Трубка сростка")}</Field>
       </div>
       {splMethod === "sleeve" && <div className="chip-row"><Chip checked={S.spl.fold} onChange={(on) => update((current) => ({ ...current, spl: { ...current.spl, fold: on } }))}>Складывание жилы перед гильзой</Chip></div>}
@@ -1523,8 +1568,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           return <div className={skip ? "hs-row is-off" : "hs-row"} key={row.compId}>
             <span className="hs-name" title={name}>{name}{row.compId.startsWith(REF_TUBE_) && <small>из БД.МАТ, нет в составе</small>}</span>
             {skip ? <span className="hs-off">{skip}<button type="button" className="btn-link" onClick={() => update((current) => setHsRow(current, i, {}))}>Поставить и на жгут</button></span> : <>
-              <UnitInput unit="мм" aria-label={`${name}: отрезок`} value={row.len} placeholder="по КД" onChange={(event) => update((current) => setHsRow(current, i, { len: event.target.value }))} />
-              <input aria-label={`${name}: отрезков на изделие`} className="num" inputMode="numeric" value={row.cnt} onChange={(event) => update((current) => setHsRow(current, i, { cnt: event.target.value }))} />
+              <NumInput unit="мм" aria-label={`${name}: отрезок`} value={row.len} placeholder="по КД" onChange={(event) => update((current) => setHsRow(current, i, { len: event.target.value }))} />
+              <NumInput integer aria-label={`${name}: отрезков на изделие`} className="num" value={row.cnt} onChange={(event) => update((current) => setHsRow(current, i, { cnt: event.target.value }))} />
             </>}
             <button type="button" className="btn-remove" title="Убрать трубку с жгута" aria-label={`Убрать ${name} с жгута`} onClick={() => update((current) => removeHsRow(current, i))}>×</button>
           </div>;
@@ -1586,8 +1631,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
       <Seg label="Как задана длина" value={S.measureMode} options={MEASURE_MODES} onChange={(measureMode) => update({ measureMode })} />
       {!complex && !S.advancedLength && <div className="cut-row">
-        <Field label="Длина по чертежу" className="short"><UnitInput unit="мм" aria-label="Длина по чертежу" type="number" min={1} placeholder="—" value={S.sharedLengthText}
-          onChange={(event) => update({ sharedLengthText: event.target.value, drawingLength: parseDecimal_(event.target.value) || 0 })} /></Field>
+        <Field label="Длина по чертежу" className="short"><NumInput unit="мм" aria-label="Длина по чертежу" min={1} placeholder="—" value={S.sharedLengthText}
+          onChange={(event) => update({ sharedLengthText: event.target.value, drawingLength: parseNumberInput_(event.target.value).value || 0 })} /></Field>
         {cut.tone !== "none" && <div className={cut.tone === "warn" ? "cut-result warn" : "cut-result"}>
           <span>Длина реза <b>{cut.value}</b></span><small>{cut.formula}</small></div>}
       </div>}
@@ -1603,11 +1648,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const cores = gen.wireCores_(w);
           return <div className={wireCols} key={w.idx}>
             {selectComps(wireOptions, w.compId, (id) => update((current) => updateWire(current, w.idx, { compId: id })), `Кабель ${n + 1}`, "— выберите —")}
-            {S.advancedLength && <UnitInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} type="number" min={1} value={w.length || ""} onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseDecimal_(event.target.value) || 0 }))} />}
-            <input aria-label={`Кол-во кабеля ${n + 1}`} type="number" min={1} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
+            {S.advancedLength && <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} min={1} value={w.length || ""} onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseNumberInput_(event.target.value).value || 0 }))} />}
+            <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
             {anyCores && <>
-              <input aria-label={`Жил в кабеле ${n + 1}`} type="number" min={1} value={cores} onChange={(event) => update((current) => setWireCores(current, w.idx, parseDecimal_(event.target.value) || 1, cores))} />
-              {cores > 1 ? <UnitInput unit="мм" aria-label={`Разделка кабеля ${n + 1}`} type="number" min={1} value={w.jacket || JACKET_STRIP_MM_} onChange={(event) => update((current) => updateWire(current, w.idx, { jacket: event.target.value.trim() }))} /> : <span />}
+              <NumInput integer min={1} aria-label={`Жил в кабеле ${n + 1}`} value={cores} onChange={(event) => update((current) => setWireCores(current, w.idx, parseDecimal_(event.target.value) || 1, cores))} />
+              {cores > 1 ? <NumInput unit="мм" aria-label={`Разделка кабеля ${n + 1}`} min={1} value={w.jacket || JACKET_STRIP_MM_} onChange={(event) => update((current) => updateWire(current, w.idx, { jacket: event.target.value.trim() }))} /> : <span />}
             </>}
             <button type="button" className="btn-remove" title="Удалить кабель" aria-label={`Удалить кабель ${n + 1}`} onClick={() => update((current) => ({ ...current, wires: current.wires.filter((x) => x.idx !== w.idx) }))}>×</button>
             {cores > 1 && <CableCoreColors label={`кабель ${n + 1}`} colors={gen.coreColors_(w).slice(0, cores)}
@@ -1802,7 +1847,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {kitEdit && !kitAdding && <button type="button" className="btn-link" onClick={() => { setKitAdding(true); setKitNote({ text: "", error: false }); }}>+ Комплектующее</button>}</div>
     <div className="gtable-wrap is-full"><table className="gtable"><thead><tr><th>Тип</th><th>Название</th><th>Артикул</th><th className="num">Кол-во</th></tr></thead><tbody>
       {components.map((c) => <tr key={c.id}><td><span className={`gbadge ${badgeCls(c.type)}`}>{c.type}</span></td><td title={kitTitles.get(c.id)?.hint || undefined}>{kitTitles.get(c.id)?.title || c.name}{manualIds.has(c.id) && <small>добавил технолог</small>}</td><td className="muted">{c.art}{c.kd && <small>по КД: {c.kd}</small>}</td>
-        <td className="num nowrap">{String(c.qty)}{kitEdit && manualIds.has(c.id) && <button type="button" className="btn-remove" title="Убрать из комплектации" aria-label={`Убрать ${c.art} из комплектации`} onClick={() => void removeKitComponent(c.art)}>×</button>}</td></tr>)}
+        <td className="num nowrap">{formatNumber(c.qty)}{kitEdit && manualIds.has(c.id) && <button type="button" className="btn-remove" title="Убрать из комплектации" aria-label={`Убрать ${c.art} из комплектации`} onClick={() => void removeKitComponent(c.art)}>×</button>}</td></tr>)}
       {!components.length && <tr><td colSpan={4} className="gtable-empty">СПЯ не найдена</td></tr>}
     </tbody></table></div>
     {kitAdding && <KitComponentAdd types={components.map((c) => c.type)} onAdd={addKitComponent} onClose={() => setKitAdding(false)} />}
@@ -1816,7 +1861,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <DrawingButton busy={drawBusy} exists={drawingExists} problem={configDrawingProblem(config)} onBuild={() => void buildDrawing(config)} /></div>
       <DrawingNoteView note={drawNote} index={card.item_index} onOpen={onOpenDrawing} />
       <div className="opt-grid">
-        {S.coax.cables && S.coax.cables > 1 && <Field label="Кабелей" className="short"><input aria-label="Кабелей в сборке" type="number" min={1} value={S.coax.cables}
+        {S.coax.cables && S.coax.cables > 1 && <Field label="Кабелей" className="short"><NumInput integer min={1} aria-label="Кабелей в сборке" value={S.coax.cables}
           onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, cables: Math.max(1, parseInt(event.target.value, 10) || 1) } }))} /></Field>}
         <CoaxLength coax={S.coax} onChange={setCoax} />
         <CoaxCableCardField cards={D.coaxCards || []} cable={gen.coaxBomCableComp_()} chosen={S.coax.cableCard}
@@ -1846,7 +1891,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {S.coax.markMaterial === "tape" && !S.coax.serialMark ? (S.coax.markProtect && <div className="opt-note">
         Защитная ТУТ: концевые метки — {coaxCoverLengths(S.coax.labelProfile?.lengthMm).A} мм, центральная — {coaxCoverLengths(S.coax.labelProfile?.lengthMm).middle} мм.
       </div>) : <Toggle checked={S.coax.tutEnabled} title="ТУТ на концах" onChange={(on) => update((current) => ({ ...current, coax: { ...current.coax, tutEnabled: on } }))}>
-        <Field label="Длина ТУТ" className="short"><UnitInput unit="мм" type="number" min={1} value={S.coax.tutLen} placeholder="—" onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, tutLen: event.target.value } }))} /></Field>
+        <Field label="Длина ТУТ" className="short"><NumInput unit="мм" aria-label="Длина ТУТ" value={S.coax.tutLen} placeholder="—" onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, tutLen: event.target.value } }))} /></Field>
       </Toggle>}
     </section>
     <div className="coax-sides full">
@@ -1869,7 +1914,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
               options={S.coax.vswrPassport ? COAX_VSWR_OPTIONS.filter(([key]) => key === "all") : COAX_VSWR_OPTIONS}
               onChange={(vswrMode) => update((current) => ({ ...current, coax: { ...current.coax, vswrMode } }))} />
             {S.coax.vswrMode === "sample" && <label className="gvswr-every">1 из
-              <UnitInput unit="шт" aria-label="Выборка: одно изделие из" type="number" min={2} step={1} inputMode="numeric"
+              <NumInput unit="шт" integer aria-label="Выборка: одно изделие из" min={2}
                 value={S.coax.vswrEvery ?? String(COAX_VSWR_EVERY)}
                 onChange={(event) => update((current) => ({ ...current, coax: { ...current.coax, vswrEvery: event.target.value } }))} /></label>}
           </div></div>}
@@ -1880,16 +1925,16 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           <span className="gfield-label">Норма заказчика (КД)<small>пусто — норма по комплектующим</small></span>
           <div className="gvswr gvswr-cust">
             <label className="gvswr-every">КСВН ≤
-              <input className="gvswr-num" aria-label="Норма заказчика: КСВН не более" inputMode="decimal" placeholder="1,5"
+              <NumInput className="gvswr-num" aria-label="Норма заказчика: КСВН не более" placeholder="1,5"
                 value={custForm.max} onChange={(event) => setCust({ max: event.target.value })} /></label>
             <label className="gvswr-every">в полосе
-              <UnitInput unit="МГц" aria-label="Норма заказчика: полоса от, МГц" inputMode="decimal" placeholder="от"
+              <NumInput unit="МГц" aria-label="Норма заказчика: полоса от, МГц" placeholder="от"
                 value={custForm.from} onChange={(event) => setCust({ from: event.target.value })} /></label>
             <label className="gvswr-every">…
-              <UnitInput unit="МГц" aria-label="Норма заказчика: полоса до, МГц" inputMode="decimal" placeholder="до"
+              <NumInput unit="МГц" aria-label="Норма заказчика: полоса до, МГц" placeholder="до"
                 value={custForm.to} onChange={(event) => setCust({ to: event.target.value })} /></label>
             <label className="gvswr-every">затухание ≤
-              <UnitInput unit="дБ" aria-label="Норма заказчика: затухание не более, дБ" inputMode="decimal" placeholder="—"
+              <NumInput unit="дБ" aria-label="Норма заказчика: затухание не более, дБ" placeholder="—"
                 value={custForm.loss ?? ""} onChange={(event) => setCust({ loss: event.target.value })} /></label>
             <label className="gvswr-every gvswr-basis">Основание
               <input aria-label="Норма заказчика: основание" placeholder="ТУ …, п. … / КД … / заказ …"
@@ -1910,15 +1955,15 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <option value="">Выберите из состава</option>
         {components.map((c) => <option key={c.id} value={c.id}>{c.art || c.name}{c.art && c.name && c.art !== c.name ? ` — ${c.name}` : ""}</option>)}
       </select></Field>
-      <Field label="Длина реза"><UnitInput unit="мм" name="rework-length" autoComplete="off" inputMode="decimal" value={rework.length} onChange={(event) => setRework({ length: event.target.value })} /></Field>
-      <Field label="Готовых изделий"><UnitInput unit="шт" name="rework-quantity" autoComplete="off" inputMode="numeric" value={rework.quantity} onChange={(event) => setRework({ quantity: event.target.value })} /></Field>
+      <Field label="Длина реза"><NumInput unit="мм" aria-label="Длина реза" name="rework-length" value={rework.length} onChange={(event) => setRework({ length: event.target.value })} /></Field>
+      <Field label="Готовых изделий"><NumInput unit="шт" integer aria-label="Готовых изделий" name="rework-quantity" value={rework.quantity} onChange={(event) => setRework({ quantity: event.target.value })} /></Field>
       <Field label="Обработка концов" className="span2"><select name="rework-treatment" autoComplete="off" value={rework.treatment} onChange={(event) => setRework({ treatment: event.target.value as ReworkState["treatment"] })}>
         <option value="none">Без обработки</option><option value="strip">Зачистка</option><option value="tin">Зачистка и лужение</option>
       </select></Field>
       {rework.treatment !== "none" && <>
         <div className="gfield span-all"><span className="gfield-label">Обрабатываемые концы</span>
           <Seg label="Обрабатываемые концы" value={rework.ends} options={[["A", "Один конец · А"], ["B", "Один конец · В"], ["AB", "Оба конца"]]} onChange={(ends) => setRework({ ends })} /></div>
-        <Field label="Длина зачистки"><UnitInput unit="мм" name="rework-strip" autoComplete="off" inputMode="decimal" value={rework.stripLen} onChange={(event) => setRework({ stripLen: event.target.value })} /></Field>
+        <Field label="Длина зачистки"><NumInput unit="мм" aria-label="Длина зачистки" name="rework-strip" value={rework.stripLen} onChange={(event) => setRework({ stripLen: event.target.value })} /></Field>
       </>}
     </div>
     {Number(rework.length.replace(",", ".")) > 0 && Number(rework.quantity.replace(",", ".")) > 0 &&
@@ -1929,13 +1974,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       const material = markSpecs([{ ...row, target: "Изделие" }], components)[0]?.name || row.material;
       // The shared table recognizes tube names; an opaque kit article needs its own length control.
       return !markIsTube(row.material) && markIsTube(material) ? <Field key={index} label={`Длина трубки ${index + 1}`}>
-        <UnitInput unit="мм" name={`rework-mark-length-${index}`} autoComplete="off" inputMode="decimal" value={row.len || ""}
+        <NumInput unit="мм" aria-label={`Длина трубки ${index + 1}`} name={`rework-mark-length-${index}`} value={row.len || ""}
           onChange={(event) => setRework({ markRows: rework.markRows.map((mark, i) => i === index ? { ...mark, len: event.target.value } : mark) })} />
       </Field> : null;
     })}</div>}
   </section>;
 
-  return <div className="tcgen" {...draft.bind}>
+  return <NumGuard.Provider value={numErrors}><NumNeed.Provider value={needField}><div className="tcgen" {...draft.bind}>
     <div className="seg-tabs gen-modes" role="tablist" aria-label="Вид сборки">{TABS.map(([tab, label]) =>
       <button key={tab} type="button" role="tab" aria-selected={S.tab === tab} className={S.tab === tab ? "on" : ""}
         onClick={() => switchMode(tab)}>{label}</button>)}</div>
@@ -1944,6 +1989,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {topologyInvalid && <div className="error-banner" role="alert">{topologyProblems.map((text) => <div key={text}>{(S.topology?.tubes || []).reduce((message, tube, i) => message.replace(`Трубка ${tube.id}`, `Трубка ${i + 1}`), text)}</div>)}</div>}
     {pinAsk && <PinoutAsk ends={pinOpenEnds} onCancel={() => setPinAsk(false)} onCreate={() => void generate(true)}
       onCheck={(id) => { setPinAsk(false); setPinOpen((current) => ({ ...current, [id]: true })); setPinFocus(id); }} />}
+    {contactsAsk && <ContactsAsk contacts={contactsAsk} onCancel={() => setContactsAsk(null)} onCreate={() => void generate(true, true)} />}
 
     <div className="gen-layout">
       <div className="gen-main"><div className={S.tab === "coax" ? "gen-grid gen-coax" : "gen-grid"}>
@@ -1969,7 +2015,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
                 <Seg<OtkMode> label="Контроль ОТК" value={S.otkMode || "all"} options={OTK_OPTIONS}
                   onChange={(otkMode) => update((current) => ({ ...current, otkMode }))} />
                 {S.otkMode === "sample" && <label className="gvswr-every">1 из
-                  <UnitInput unit="шт" aria-label="Выборка ОТК: одно изделие из" type="number" min={2} step={1} inputMode="numeric"
+                  <NumInput unit="шт" integer aria-label="Выборка ОТК: одно изделие из" min={2}
                     value={S.otkEvery ?? String(OTK_SAMPLE_EVERY)}
                     onChange={(event) => update((current) => ({ ...current, otkEvery: event.target.value }))} /></label>}
               </div></div>
@@ -2011,5 +2057,5 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         </div>
       </aside>
     </div>
-  </div>;
+  </div></NumNeed.Provider></NumGuard.Provider>;
 }
