@@ -150,6 +150,8 @@ class DecideItemCommand:
     reason: str = ""
     defect_character: str = ""
     defect_description: str = ""
+    # Дефекты СТО / свои (1–10, `ReviewDefect`): у «Брак» вместо пары character+description, у «На доработку» — по желанию.
+    defects: tuple["ReviewDefect", ...] = ()
     # «Годен» без контролёра: годный окончательный замер ВАЦ, остальной чек-лист уже «годно» (owner 02.12.2026).
     # Контролёр записывается как AUTOMATIC_INSPECTOR (id — того, кто мерил: FK на пользователя), мерявший — в журнале.
     automatic: bool = False
@@ -433,13 +435,21 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
                 if command.operator is not None:
                     details.update(operator=command.operator.name, operator_id=str(command.operator.id))
         elif command.decision in ("rework", "reject"):
-            updated, found = _sift(uow, serial, review, command.decision, decided, reason=command.reason,
-                                   defect_character=command.defect_character,
-                                   defect_description=command.defect_description)
+            defects: tuple[ReviewDefect, ...] = ()
+            reason, character, description = command.reason, command.defect_character, command.defect_description
+            if command.defects:
+                defects = _validated_sift(SiftedItem(serial.id, command.decision, command.defects), serial)
+                reason, character, description = defect_texts(defects)
+            updated, found = _sift(uow, serial, review, command.decision, decided, reason=reason,
+                                   defect_character=character, defect_description=description)
             details.update(found)
+            if defects:
+                details["defects"] = defects_journal(defects)
         else:
             raise ProductionValidationError("Решение ОТК — «Годен», «На доработку» или «Брак»")
         uow.qc_reviews.save(updated, review.version)
+        if command.decision in ("rework", "reject") and command.defects:
+            uow.qc_reviews.add_defects(updated.id, defects)
         _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, details)
         if updated.final:
             finalize_task_boxes(uow, task, command.actor, command.now)
@@ -1031,6 +1041,17 @@ def _validated_sift(item: SiftedItem, serial: SerialUnit) -> tuple[ReviewDefect,
     return tuple(defects)
 
 
+def defect_texts(defects: Sequence[ReviewDefect]) -> tuple[str, str, str]:
+    """(причина доработки, характер брака, описание брака) из дефектов — одно правило для изделия и для партии."""
+    return ("; ".join(f"{defect.title}: {defect.location}" for defect in defects), defects[0].title[:DEFECT_NAME_MAX],
+            "; ".join(defect.location for defect in defects))
+
+
+def defects_journal(defects: Sequence[ReviewDefect]) -> list[dict]:
+    return [{"code": defect.code, "name": defect.name, "class": defect.defect_class, "location": defect.location}
+            for defect in defects]
+
+
 def _batch_checks(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None) -> tuple[ReviewCheck, ...]:
     """Чек-лист принятого партией: проверенное по изделию остаётся как есть; КСВН — годный замер текущей попытки, если
     он есть (ссылка на замер); остальное — «партией», не обязательно (в паспорт не идёт — значения не выдумываются)."""
@@ -1110,16 +1131,14 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
                 item, defects = sifted[serial.id]
                 if fresh_review:
                     uow.qc_reviews.add(review)
-                text = "; ".join(f"{defect.title}: {defect.location}" for defect in defects)
+                text, character, description = defect_texts(defects)
                 updated, found = _sift(uow, serial, review, item.decision, decided, reason=text,
-                                       defect_character=defects[0].title[:DEFECT_NAME_MAX],
-                                       defect_description="; ".join(defect.location for defect in defects))
+                                       defect_character=character, defect_description=description)
                 uow.qc_reviews.save(updated, review.version)
                 uow.qc_reviews.add_defects(updated.id, defects)
                 _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, {
                     "attempt": review.attempt, "decision": item.decision, "batch": True, **found,
-                    "defects": [{"code": defect.code, "name": defect.name, "class": defect.defect_class,
-                                 "location": defect.location} for defect in defects]})
+                    "defects": defects_journal(defects)})
                 (rework if item.decision == "rework" else rejected).append(serial.id)
                 if updated.defect_number:
                     numbers.append(updated.defect_number)

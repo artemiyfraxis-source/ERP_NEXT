@@ -64,7 +64,7 @@ it("loads the measuring tab from the canonical registry and resolves a legacy eq
   expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("1 записей · 1 шт.");
   expect(requests).toContain("/api/references/instruments");
   expect(requests).toContain("/api/references/instruments/old-equipment-unit");
-  expect(requests.some((path) => path.includes("tab=ob_measuring") || path.includes("family=true") || path.startsWith("/api/production"))).toBe(false);
+  expect(requests.some((path) => path.includes("tab=ob_measuring") || path.startsWith("/api/production"))).toBe(false);
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   expect(screen.getByText("СИ.118")).toBeInTheDocument();
 });
@@ -456,7 +456,7 @@ it("БД-1: terminals show Russian headers and «гнездо/штырь» inste
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   expect(await screen.findByText("T-DS1070-SC600")).toBeInTheDocument();
   const headers = screen.getAllByRole("columnheader").map((header) => header.textContent?.trim());
-  for (const russian of ["Наименование", "Серия", "Тип контакта", "Артикул контакта (катушка)", CRIMP_COLUMN_TITLE, "AWG", "Максимальная сила тока, А"]) expect(headers).toContain(russian);
+  for (const russian of ["Наименование", "Серия", "Тип контакта", "Артикул контакта (катушка)", CRIMP_COLUMN_TITLE, "AWG", "Макс. ток, А"]) expect(headers).toContain(russian);
   expect(headers.join("|")).not.toMatch(/Product|Series|REEL|DATASHEET|, N/);
   // Обжим: по строке на сечение, сечение один раз; пустой обжим — одно «—»; «От/До AWG» — одна колонка «30–26».
   const crimpRows = Array.from(document.querySelectorAll(".crimp-row")).map((row) => row.textContent);

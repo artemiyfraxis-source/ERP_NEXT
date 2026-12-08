@@ -21,6 +21,9 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, create_schema
 from tests.factories import Actor
 
+# «Получил» (migration 0249): every handout names its receiver.
+RECEIVED = {"received_by": {"name": "Мастер Иванов"}}
+
 PROJECT = "33МФ.2"
 
 
@@ -93,6 +96,7 @@ def _ready(client, request: dict) -> dict:
 def _batch(client, *requests: dict):
     return client.post("/api/issues/issue-batch", json={
         "requests": [{"id": request["id"], "version": request["version"]} for request in requests],
+        **RECEIVED,
     })
 
 
@@ -261,9 +265,9 @@ def test_the_same_request_twice_or_a_stale_version_is_refused(shop):
 
     twice = client.post("/api/issues/issue-batch", json={"requests": [
         {"id": kb1["id"], "version": kb1["version"]}, {"id": kb1["id"], "version": kb1["version"]},
-    ]})
+    ], **RECEIVED})
     stale = _batch(client, {**kb1, "version": kb1["version"] - 1})
-    empty = client.post("/api/issues/issue-batch", json={"requests": []})
+    empty = client.post("/api/issues/issue-batch", json={"requests": [], **RECEIVED})
 
     assert twice.status_code == 422 and twice.json()["detail"] == "Заявка указана в выдаче дважды"
     assert stale.status_code == 409

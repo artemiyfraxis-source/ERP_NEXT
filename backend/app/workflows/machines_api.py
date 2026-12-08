@@ -47,7 +47,7 @@ from app.modules.references.infrastructure import (
     EquipmentMachineRow, EquipmentModelRow, EquipmentUnitRow,
 )
 from app.modules.warehouse.agent_release import version_tuple
-from app.modules.warehouse.devices import DeviceRow, PrinterRow
+from app.modules.warehouse.devices import DeviceRow, PrinterRow, printer_online
 from app.modules.warehouse.label_jobs import OPEN_STATUSES as LABEL_OPEN, LabelAgentRow, LabelJobRow
 from app.modules.warehouse.marking_profiles import MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -585,12 +585,13 @@ def _marking_state(session, binding: MarkingBindingRow, now: datetime) -> dict:
     last = session.execute(select(LabelJobRow.status, LabelJobRow.finished_at, LabelJobRow.error).where(
         *target, LabelJobRow.finished_at.is_not(None)).order_by(LabelJobRow.finished_at.desc()).limit(1)).first()
     online = agent is not None and _fresh(agent.last_seen, now)
-    present = printer is not None and bool(printer.present) and _fresh(printer.last_seen, now)
+    # One rule with the print blocker (`/marking/machines`, `printer_online`): live gdi_png queue on a non-legacy agent.
+    present = printer_online(session, binding.machine_id, binding.printer, now) is not None
     queue = sum(waiting.values())
     if not online:
         state = {"text": "Нет связи с ПК", "tone": "danger"}
     elif not present:
-        state = {"text": "Принтер не найден", "tone": "warn"}
+        state = {"text": "Принтер не на связи", "tone": "warn"}
     elif waiting.get("taken"):
         state = {"text": "Печатает", "tone": "ok"}
     else:

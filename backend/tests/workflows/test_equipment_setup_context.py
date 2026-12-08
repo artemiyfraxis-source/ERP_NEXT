@@ -204,10 +204,16 @@ def test_model_id_of_the_etk_decides_eligibility_not_the_inventory_number(db):
 ])
 def test_supporting_equipment_is_never_the_machine_of_an_operation(db, rows):
     task, reference, document = tooling(*rows, {"inventory_number": "ОБ.027"})
-    assert Resolver(db, task, document).requirements(task, task.operations[0]) == {1: M27}
+    assert Resolver(db, task, document).requirements(task, task.operations[0]) == {1: frozenset({M27})}
     task, reference, document = tooling(*rows)
     with pytest.raises(SetupOperationUnavailable, match="нет оборудования"):
         Resolver(db, task, document).issued_operation(reference)
+
+
+def test_alternative_models_make_units_of_each_eligible(db):
+    task, reference, document = tooling({"inventory_number": "ОБ.027", "equipment_model_id": str(M27)},
+                                        {"inventory_number": "ОБ.098", "equipment_model_id": str(M98)})
+    assert Resolver(db, task, document).issued_operation(reference).eligible_machine_ids == (U2, U3, U98)
 
 
 def test_old_etk_family_of_several_models_asks_to_rebuild_the_etk(db):

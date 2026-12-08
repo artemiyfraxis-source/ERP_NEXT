@@ -5,6 +5,7 @@ import { filledIn, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
 import { CrimpLinks } from "./CrimpLinks";
 import { DataTable, type DataColumn } from "./DataTable";
+import { dropJunkColumns } from "./junkColumns";
 import {
   APPLICATOR_TYPE, CODE_KEY, CRIMP_TOOL_TYPE, CRIMP_TYPES, INV_KEY, MATRIX_TYPE, applicatorKindOf, codeOf, crimpTypeOfCode, NAME_KEYS, TARGETS_KEY, TOOL_KEY, crimpRecord, groupModels,
   ROLE_LABELS, crimpLines, instrumentFieldValue, inventoryRange, invOf, nameOf, operationsOfModel, pick, placeOf, servedBy, servedUnits, typeOf,
@@ -182,7 +183,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   useEffect(() => {
     if (tab !== "ob") return;
     let live = true;
-    api<{ ids: string[] }>("/api/references/equipment-shown").then((result) => { if (live) setShownIds(new Set(result?.ids ?? [])); })
+    referencesApi.equipmentShown().then((result) => { if (live) setShownIds(new Set(result?.ids ?? [])); })
       .catch(() => { if (live) setShownIds(null); });
     return () => { live = false; };
   }, [records, tab]);
@@ -196,7 +197,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   useEffect(() => {
     if (tab !== "ob") return;
     let live = true;
-    api<{ technician_ids: string[] }>("/api/references/equipment-setup-by").then((result) => { if (live) setTechnicianIds(new Set(result?.technician_ids ?? [])); })
+    referencesApi.equipmentSetupBy().then((result) => { if (live) setTechnicianIds(new Set(result?.technician_ids ?? [])); })
       .catch(() => { if (live) setTechnicianIds(null); });
     return () => { live = false; };
   }, [records, tab]);
@@ -364,8 +365,8 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   const columns: DataColumn<EquipmentModel>[] = [
     { key: "inv", title: "Инв. номер", value: (model) => model.items.map(invOf).filter(Boolean).join(" "),
       render: (model) => <span className="tnum" title={model.items.map(invOf).join(", ")}>{inventoryRange(model.items.map(invOf)) || "—"}</span> },
-    { key: "name", title: "Наименование", value: (model) => model.name, grow: true, wrap: true, minWidth: 230, maxWidth: 360 },
-    { key: "count", title: "Единиц", numeric: true, value: (model) => model.items.length, render: (model) => model.items.length > 1 ? `${model.items.length} шт.` : "1 шт." },
+    { key: "name", title: "Наименование", value: (model) => model.name, wrap: true, minWidth: 230, maxWidth: 360 },
+    { key: "count", title: "Единиц", numeric: true, width: 84, value: (model) => model.items.length, render: (model) => model.items.length > 1 ? `${model.items.length} шт.` : "1 шт." },
     { key: "type", title: "Подтип", value: (model) => pick(model.items[0].fields, "Подтип") || (model.type === CRIMP_TOOL_TYPE ? CRIMP_TOOL_TYPE : ""), filter: true },
     { key: "code", title: "Код", value: (model) => codeOf(model), render: (model) => <span className="tnum">{codeOf(model) || "—"}</span> },
     { key: "role", title: "Вид", value: (model) => ROLE_LABELS[model.role], filter: true },
@@ -402,6 +403,11 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
       save: async (model, value) => { for (const item of model.items) await referencesApi.editRecord(item.id,
         [{ field, old: item.fields[field] || "", value }]); onChanged(); } } : undefined,
   });
+  // Пустые и одинаковые во всей вкладке столбцы («Код», «Обжимает», «Подтип», «Расположение» = ЦАР у всех) в списке не нужны.
+  const shownColumns = dropJunkColumns(visibleColumns, models, {
+    storageKey: `db:${tab}:models`,
+    keep: ["inv", "name", "count", "article", "maker", "ops", "screenGroup", "shown", "setupBy", ...(withTargets && !targets && !targetsError ? [TARGETS_KEY] : [])],
+  });
   const missing = codes?.missing ?? [];
   return <div className="eq-split">
     <div className="eq-list">
@@ -421,7 +427,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
         confirm={(info) => guarded(() => referencesApi.setEquipmentRole(info.id, info.role), `${info.display || info.name}: вид подтверждён`)}
         openModel={(info) => { const unit = info.unit_ids[0]; if (unit) { setView("all"); select(unit); } }} /> : <DataTable
         rows={models}
-        columns={visibleColumns}
+        columns={shownColumns}
         rowKey={(model) => model.key}
         storageKey={`db:${tab}:models`}
         label={EQUIPMENT_TABS[tab]}

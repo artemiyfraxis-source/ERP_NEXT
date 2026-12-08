@@ -162,11 +162,16 @@ export interface DataTableProps<T> {
   exportName?: string;
   emptyText?: string;
   pageSize?: number;
+  /** Every row at once: no «Показать ещё» page cap and no block windowing (the lists of «База данных»: Ctrl+F finds any row). */
+  renderAll?: boolean;
   toolbar?: ReactNode;
   /** Поиск сразу по всем записям на сервере (строки на экране — только страница): «Найти» или Enter в том же поле. */
   onSearch?: (query: string) => void;
   /** Подпись кнопки `onSearch` (по умолчанию «Найти»): «Проверить артикул». */
   searchButton?: string;
+  /** Запрос, по которому сервер уже отобрал строки (`onSearch`): пока в поле он же, строки по словам не сужаются —
+   *  найденное сервером (заводской номер, проект) может не быть ни в одной колонке. */
+  searchedQuery?: string;
   /** Что ещё строки ищет поиск, кроме колонок: скрытые опознаватели записи (полное имя, артикул BAG, синонимы). */
   searchText?: (row: T) => CellValue[];
   searchLabel?: string;
@@ -480,10 +485,12 @@ export function DataTable<T>({
   exportName,
   emptyText = "Ничего не найдено.",
   pageSize = 200,
+  renderAll = false,
   toolbar,
   cards,
   onSearch,
   searchButton = "Найти",
+  searchedQuery,
   searchText,
   searchLabel,
   searchPlaceholder,
@@ -667,7 +674,8 @@ export function DataTable<T>({
       if (column && String(column.value(row) ?? "") !== wanted) return false;
     }
     return true;
-  }), (row) => [...columns.map((column) => column.value(row)), ...(searchText?.(row) ?? [])], query), [rows, columns, filters, query, searchText]);
+  }), (row) => [...columns.map((column) => column.value(row)), ...(searchText?.(row) ?? [])],
+  searchedQuery !== undefined && query.trim() === searchedQuery.trim() ? "" : query), [rows, columns, filters, query, searchText, searchedQuery]);
   const counted = presetCountsFollowSearch ? searched : rows;
   // the chips' counts: once per rows and chips, not on every render (a list in blocks renders as the window moves)
   const presetCounts = useMemo(() => presets.map((item) => counted.filter(item.test).length), [counted, presets]);
@@ -717,8 +725,8 @@ export function DataTable<T>({
 
   // Blocks put only the rows near the screen in the page (below), so they show the whole list — no pages, nothing cut.
   // Without IntersectionObserver (an old browser, tests) the list goes in pages as before.
-  const windowed = blocks && typeof IntersectionObserver !== "undefined";
-  const shown = windowed ? filtered : filtered.slice(0, limit);
+  const windowed = blocks && !renderAll && typeof IntersectionObserver !== "undefined";
+  const shown = windowed || renderAll ? filtered : filtered.slice(0, limit);
   const groups: Array<[string, T[]]> = [];
   const parentRows = new Map<string, T[]>();
   if (groupParent && !blocks && !cards) {

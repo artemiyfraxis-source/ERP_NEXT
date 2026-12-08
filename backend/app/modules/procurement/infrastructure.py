@@ -49,6 +49,7 @@ from .domain import (
     ReplacementDecision,
     StockCover,
     designation_key,
+    stock_cover_open,
 )
 from .money import FactMoney
 
@@ -925,6 +926,12 @@ class SqlAlchemyStockCoverRepository:
             )
             found.extend(_cover_domain(row) for row in rows)
         return found
+
+    def cover_open(self, line_id: UUID) -> bool:
+        """Whether the cover's procurement line still takes «Со склада» back (`stock_cover_open`): a cancelled, ordered
+        or bought line — no, and neither a line that is gone."""
+        row = self.session.get(ProcurementLineRow, line_id)
+        return row is not None and stock_cover_open(ProcurementStatus(row.status), row.paid_at)
 
     def reserved_on_lot(self, lot_id: UUID) -> Decimal:
         """What «Со склада» holds in reserve on one lot (the warehouse row edit may not go under it)."""

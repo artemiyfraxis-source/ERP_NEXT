@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
+import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 /* «Выдать на N шт», «Закрыть остаток», «Сдано больше, чем выдано»: доска «Выдача со списанием» и три окна. «Сегодня» — 7.12.2026. */
 
@@ -29,9 +30,10 @@ function serve(requests: FulfillmentRequest[]) {
   failWith = null;
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     const method = init?.method ?? "GET";
     calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.includes("/portion-preview")) {
       const pieces = Number(new URL(path, "http://x").searchParams.get("pieces"));
@@ -85,11 +87,30 @@ it("portion window: presets and max, preview per line, the button posts the piec
   expect(within(table).getByText("FRX.26.0000002")).toBeInTheDocument();
   expect(within(table).getByText("2")).toBeInTheDocument(); // norm on 1 pc: 120 / 60
   expect(calls.some((call) => call.path.includes("portion-preview?pieces=20"))).toBe(true);
+  // «Получил» обязателен: пока никто не выбран, кнопка выключена.
+  expect(within(dialog).getByRole("button", { name: "Выдать на 20 шт" })).toBeDisabled();
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 20 шт" }));
   await waitFor(() => expect(posts()).toHaveLength(1));
-  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20 } });
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/issue-portion", body: { version: 3, pieces: 20, received_by: { staff_id: "staff-1", name: "Иванов С." } } });
   expect(await screen.findByText("Готово: сделано")).toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
+});
+
+it("portion window: «Норма на 1 шт» is the whole position ÷ КБ — after a portion its issued part still counts", async () => {
+  // Деталь 1: 120 шт на КБ 60 → норма 2; после первой части позиция — выданная строка 40 + резерв 80.
+  serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 60, lines: [
+    line("1", { requirement: "80", reserved: "80" }),
+    line("1i", { article: "A-1", name: "Деталь 1", requirement: "40", reserved: "0", issued: "40" }),
+    line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "36" }),
+  ] })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  const table = await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  const row = (await within(table).findByText("Деталь 1")).closest("tr") as HTMLElement;
+  expect(within(row).getByText("2")).toBeInTheDocument();
+  expect(within(row).queryByText("1,33")).not.toBeInTheDocument();
 });
 
 it("portion window: a number above the maximum blocks the button and asks no preview", async () => {
@@ -111,11 +132,12 @@ it("portion window: a stale version (409) stays in the window as an error and th
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
   await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась");
-  await waitFor(() => expect(calls.filter((call) => call.path === "/api/issues").length).toBeGreaterThan(1));
+  await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 
 it("«Закрыть остаток…» is in the menu of a partly issued kit: the window lists what returns and posts the version", async () => {

@@ -923,7 +923,53 @@ export interface FulfillmentRequest {
   /** Сдано цехом (null — производство не прочитано) и «сдано больше, чем выдано» ещё без подтверждения. */
   ready_pieces?: number | null;
   over_reported?: number | null;
+  /** Исполнитель производственного задания по КБ (если заявка его несёт) — получатель по умолчанию в окнах выдачи. */
+  executor?: FulfillmentReceiver | null;
+  /** Когда цех начинает по этой КБ: плановый старт первого задания (null — задание без даты или без задания). */
+  workshop_start?: { planned_start: string | null; task_id: string; task_number: string } | null;
+  /** Каждая выдача заявки в цех: кто получил, когда и сколько штук (portion — частичная). */
+  handouts?: FulfillmentHandout[];
   lines: FulfillmentLine[];
+}
+
+/** Кто получил выданное: `staff_id` пуст, если сотрудника нет в справочнике. */
+/** «Найдено на складе»: позиция проекта по строке КБ — в какой группе и какие партии на полке. */
+export interface FulfillmentFoundLot { lot_id: string; grn: string; package: string; free: string | number; place: string }
+export interface FulfillmentFoundPosition {
+  line_id: string; request_id: string; kb: string; article: string; name: string; unit: string; need: string | number;
+  group: "found" | "similar" | "absent" | "picked"; lots: FulfillmentFoundLot[];
+}
+export interface FulfillmentFound {
+  project: string;
+  positions: FulfillmentFoundPosition[];
+  counts: { found: number; similar: number; absent: number; picked: number; total: number };
+}
+/** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
+export interface FulfillmentScanResult {
+  message: string; lot_id: string; grn: string; package: string; article: string; name?: string; request_id?: string; line_id?: string;
+  /** Проект, куда встала партия — для «отменить скан». */
+  project?: string; kb: string; reserved: string | number;
+  remaining: string | number; waiting_kb: string | null; waiting_kb_need: string | number | null; unit: string;
+  /** Привязки скана — для показа; «отменить» шлёт только `scan_id` и версии, взятое сервер читает из записи скана. */
+  bindings: unknown[]; versions: Record<string, number>;
+  /** Id записи скана на сервере — по нему идёт «отменить скан». */
+  scan_id?: string | null;
+}
+/** «На складе найдено» по проектам доски: счётчики групп и найденные строки (карточка считает свои). */
+export interface FulfillmentFoundBrief {
+  counts: FulfillmentFound["counts"];
+  found: Array<{ line_id: string; request_id: string }>;
+}
+
+export interface FulfillmentReceiver { staff_id?: string | null; name: string }
+
+export interface FulfillmentHandout {
+  seq: number;
+  kind: "whole" | "picked" | "portion" | "extra";
+  pieces: number | null;
+  issued_at: string;
+  issued_by: string;
+  receiver: { staff_id: string | null; name: string };
 }
 
 /** Что заберёт «Выдать на N шт»: по строке — количество, ГРН и партия (округляет сервер). */
@@ -3139,7 +3185,22 @@ const READ_METHODS = ["GET", "HEAD", "OPTIONS", "TRACE"];
    through `api` forgets them all, so the list a screen re-reads after an edit or an import comes fresh. Outside a visit
    `visitRead` is a plain read. */
 const visitReads = new Map<string, Promise<unknown>>();
+// The settled values of the visit's reads: `visitPeek` answers from here with no await (a tab switch paints at once).
+const visitValues = new Map<string, unknown>();
 let openVisits = 0;
+
+/** The value of a visit read that has already settled, or `undefined` (not asked, still loading, failed, no visit). */
+export function visitPeek<T>(path: string): T | undefined {
+  return openVisits > 0 ? visitValues.get(path) as T | undefined : undefined;
+}
+const visitClearedListeners = new Set<(path: string) => void>();
+/** Called after a write finished and the visit's reads were forgotten, with the write's path (the screen may read its
+ *  lists again). */
+export function onVisitCleared(listener: (path: string) => void): () => void {
+  visitClearedListeners.add(listener);
+  return () => { visitClearedListeners.delete(listener); };
+}
+function forgetVisitReads() { visitReads.clear(); visitValues.clear(); }
 
 /** Opens a visit (reads shared until it closes); the returned function closes it. */
 export function openReadVisit(): () => void {
@@ -3149,7 +3210,7 @@ export function openReadVisit(): () => void {
     if (!open) return;
     open = false;
     openVisits -= 1;
-    if (openVisits === 0) visitReads.clear();
+    if (openVisits === 0) forgetVisitReads();
   };
 }
 
@@ -3160,13 +3221,14 @@ export function visitRead<T>(path: string, load: () => Promise<T> = () => api<T>
   if (known) return known as Promise<T>;
   const pending = load();
   visitReads.set(path, pending);
-  pending.catch(() => { if (visitReads.get(path) === pending) visitReads.delete(path); });
+  pending.then((value) => { if (visitReads.get(path) === pending) visitValues.set(path, value); },
+    () => { if (visitReads.get(path) === pending) visitReads.delete(path); });
   return pending;
 }
 
 export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   const { timeoutMs, safe, blob, signal: outer, ...request } = init;
-  if (!(safe ?? READ_METHODS.includes((request.method ?? "GET").toUpperCase()))) visitReads.clear();
+  if (!(safe ?? READ_METHODS.includes((request.method ?? "GET").toUpperCase()))) forgetVisitReads();
   const headers = new Headers(request.headers);
   // FormData (a file upload) sets its own multipart boundary — the header is left to the browser.
   if (request.body && !(request.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -3223,7 +3285,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     if (timer !== undefined) clearTimeout(timer);
     if (outer && onAbort) outer.removeEventListener("abort", onAbort);
     // a read shared while the write ran may hold the old state
-    if (!reading) visitReads.clear();
+    if (!reading) { forgetVisitReads(); for (const listener of [...visitClearedListeners]) listener(path); }
   }
 }
 
@@ -4211,12 +4273,13 @@ export const warehouseApi = {
 export const fulfillmentApi = {
   // portalIssueList reads the whole sheet; the API pages by 100, so the screens walk every page (real projects give
   // hundreds of requests — the first page alone lost the rest).
-  list: async () => {
+  // `starts` (доски набора и выдачи): заявки несут «когда в цех» и исполнителя — сервер читает производство только тогда.
+  list: async ({ starts = false }: { starts?: boolean } = {}) => {
     type Page = { requests: FulfillmentRequest[]; next_cursor: string | null; places?: FulfillmentPlaces };
-    const first = await api<Page>("/api/issues");
+    const first = await api<Page>(starts ? "/api/issues?starts=1" : "/api/issues");
     const requests = [...first.requests];
     for (let cursor = first.next_cursor; cursor;) {
-      const page: Page = await api<Page>(`/api/issues?after=${encodeURIComponent(cursor)}`);
+      const page: Page = await api<Page>(`/api/issues?${starts ? "starts=1&" : ""}after=${encodeURIComponent(cursor)}`);
       requests.push(...page.requests);
       cursor = page.next_cursor;
     }
@@ -4256,6 +4319,25 @@ export const fulfillmentApi = {
     api<{ positions: FulfillmentPositionCandidates[] }>(`/api/issues/projects/${encodeURIComponent(project)}/candidates`, {
       method: "POST", body: JSON.stringify({ positions }),
     }),
+  /** «На складе найдено»: позиции проекта по группам (найдено / похожее / нет / набрано) с партиями на полке. */
+  found: (project: string) => api<FulfillmentFound>(`/api/issues/projects/${encodeURIComponent(project)}/found`),
+  /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
+  foundMany: (projects: string[], signal?: AbortSignal) =>
+    api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),
+  /** «Скан ГРН»: партия по коду этикетки встаёт в резерв позиции проекта, которой подходит. */
+  scanGrn: (project: string, code: string, versions?: Record<string, number>) =>
+    api<FulfillmentScanResult>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn`, { method: "POST", body: JSON.stringify({ code, versions }) }),
+  /** «Скан ГРН» с доски: сервер сам выбирает проект и берёт текущие версии заявок; `project` в ответе — для отмены. */
+  scanGrnAny: (code: string) =>
+    api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code }) }),
+  /** «Отменить скан»: id скана и версии заявок после него; что скан привязал и забрал, сервер читает сам. */
+  undoScan: (project: string, scanId: string, versions: Record<string, number>) =>
+    api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ scan_id: scanId, versions }) }),
+  /** «Набрать найденное» / «Назначить отмеченные»: резерв найденных позиций; без line_ids — всех найденных проекта. */
+  bindFound: (project: string, lineIds?: string[], versions?: Record<string, number>) =>
+    api<{ reserved_positions: number; partial_positions?: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/bind-found`, {
+      method: "POST", body: JSON.stringify({ line_ids: lineIds, versions }),
+    }),
   printSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/print`),
   returnSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/return-sheet`),
   bind: (requestId: string, lineId: string, version: number, lotId: string) =>
@@ -4276,24 +4358,24 @@ export const fulfillmentApi = {
     }),
   /** «Выдать комплект» / «Выдать выбранные»: one transaction for every kit given, all or nothing. A «Укомплектован»
       kit is sent to the handout point on the way (the place the server offers). */
-  issueBatch: (requests: Array<{ id: string; version: number }>) =>
+  issueBatch: (requests: Array<{ id: string; version: number }>, receivedBy: FulfillmentReceiver) =>
     api<{ requests: FulfillmentRequest[]; message: string }>("/api/issues/issue-batch", {
       method: "POST",
-      body: JSON.stringify({ requests }),
+      body: JSON.stringify({ requests, received_by: receivedBy }),
     }),
   /** «Выдать набранное» (owner 17.11.2026): the picked lines of a kit still being picked are issued, the rest moves
       into a new «Довыдача» (`extra`) unchanged. */
-  issuePicked: (requestId: string, version: number) =>
+  issuePicked: (requestId: string, version: number, receivedBy: FulfillmentReceiver) =>
     api<{ request: FulfillmentRequest; extra: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-picked`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, received_by: receivedBy }),
     }),
   /** «Выдать на N шт…»: что спишется на N изделий (предпросмотр, ничего не пишет). */
   portionPreview: (requestId: string, pieces: number) =>
     api<FulfillmentPortionPreview>(`/api/issues/${requestId}/portion-preview?pieces=${pieces}`),
-  issuePortion: (requestId: string, version: number, pieces: number) =>
+  issuePortion: (requestId: string, version: number, pieces: number, receivedBy: FulfillmentReceiver) =>
     api<{ request: FulfillmentRequest; message: string }>(`/api/issues/${requestId}/issue-portion`, {
-      method: "POST", body: JSON.stringify({ version, pieces }),
+      method: "POST", body: JSON.stringify({ version, pieces, received_by: receivedBy }),
     }),
   /** «Сдано больше, чем выдано»: КБ уменьшается на `pieces`, лишний резерв возвращается на склад. */
   confirmOverReport: (requestId: string, version: number, pieces: number) =>
@@ -4953,6 +5035,15 @@ export const shippingApi = {
   }),
 };
 
+const coveringsPath = (tab: CoveringTab) => `/api/references/coverings?${new URLSearchParams({ tab })}`;
+function techOperationsPath(tab: TechOperationTab, query = "", limit?: number, family = false) {
+  const params = new URLSearchParams({ tab });
+  if (query.trim()) params.set("q", query.trim());
+  if (limit) params.set("limit", String(limit));
+  if (family) params.set("family", "true");
+  return `/api/references/tech-operations?${params}`;
+}
+
 export const referencesApi = {
   instruments: () => visitRead<ReferenceInstrumentsResult>("/api/references/instruments"),
   instrument: (id: string) => api<{ instrument: ProductionInstrument }>(`/api/references/instruments/${encodeURIComponent(id)}`),
@@ -4965,7 +5056,7 @@ export const referencesApi = {
   // The lists of «База данных» are visit reads (`visitRead`): one download per visit, fresh after a write.
   bases: () => visitRead<BasesResult>("/api/references/bases"),
   cables: () => visitRead("/api/references/cables", () => api<CablesResult>("/api/references/cables").then(withConnectors)),
-  coverings: (tab: CoveringTab = "cov") => visitRead<CoveringsResult>(`/api/references/coverings?${new URLSearchParams({ tab })}`),
+  coverings: (tab: CoveringTab = "cov") => visitRead<CoveringsResult>(coveringsPath(tab)),
   setCoveringGroup: (recordId: string, group: string) =>
     api<TechOperationRecord>(`/api/references/coverings/${recordId}/group`, { method: "PUT", body: JSON.stringify({ group }) }),
   moveCable: (recordId: string, kind: CableKind) =>
@@ -4984,13 +5075,14 @@ export const referencesApi = {
   }),
   /** Строки одной базы и её столбцы (каждая база — своя таблица, миграция 0165); `family` — строки всего листа семьи
    *  (БД.ТЕР: «Терминалы» и «Наконечники»; БД.ПРОВ: четыре базы кабелей), столбцы остаются базы `tab`. */
-  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) => {
-    const params = new URLSearchParams({ tab });
-    if (query.trim()) params.set("q", query.trim());
-    if (limit) params.set("limit", String(limit));
-    if (family) params.set("family", "true");
-    return visitRead<TechOperationResult>(`/api/references/tech-operations?${params}`);
-  },
+  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
+    visitRead<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
+  /** The same lists as already settled visit reads, with no await (`visitPeek`); `undefined` until they came. */
+  peekTechOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
+    visitPeek<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
+  peekCables: () => visitPeek<CablesResult>("/api/references/cables"),
+  peekCoverings: (tab: CoveringTab = "cov") => visitPeek<CoveringsResult>(coveringsPath(tab)),
+  peekInstruments: () => visitPeek<ReferenceInstrumentsResult>("/api/references/instruments"),
   /** «Перенести в …»: строка в другую базу своей семьи («Терминалы» ↔ «Наконечники», монтажные ↔ виды кабелей);
    *  id и значения строки не меняются. */
   moveRecord: (recordId: string, tab: TechOperationTab) =>
@@ -5027,6 +5119,8 @@ export const referencesApi = {
   duplicateRecord: (id: string) =>
     api<TechOperationRecord>(`/api/references/tech-operations/${id}/duplicate`, { method: "POST" }),
   crimps: (id: string) => api<CrimpOverview>(`/api/references/tech-operations/${id}/crimps`),
+  equipmentShown: () => visitRead<{ ids: string[] }>("/api/references/equipment-shown"),
+  equipmentSetupBy: () => visitRead<{ technician_ids: string[] }>("/api/references/equipment-setup-by"),
   equipmentModels: () => visitRead<{ models: EquipmentModelInfo[]; screen_groups?: EquipmentScreenGroup[] }>("/api/references/equipment-models"),
   setEquipmentScreenGroup: (modelId: string, group: string | null) =>
     api<EquipmentModelInfo>(`/api/references/equipment-models/${modelId}/screen-group`, { method: "PUT", body: JSON.stringify({ group }) }),
@@ -5183,6 +5277,7 @@ export const techcardsApi = {
   /** База разъёмов: семейства корпусов с образцом артикула и раскладкой контактов. */
   connectorFamilies: (article = "") => visitRead<{ items: ConnectorFamily[]; match: ConnectorFamily["housing"] | null; series_count?: number }>(
     `/api/techcards/connector-families${article ? `?article=${encodeURIComponent(article)}` : ""}`),
+  peekConnectorSeries: () => visitPeek<{ series: ConnectorSeries[]; match: ConnectorSeriesMatch | null }>("/api/techcards/connector-series"),
   connectorSeries: (article = "") => visitRead<{ series: ConnectorSeries[]; match: ConnectorSeriesMatch | null }>(
     `/api/techcards/connector-series${article ? `?article=${encodeURIComponent(article)}` : ""}`),
   discardDraft: (cardId: string, version: number) =>

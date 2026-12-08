@@ -4,14 +4,14 @@ import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
-import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, PreviousNumbers, previousNumbers } from "./InstrumentWindow";
+import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, previousNumbers } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
 
 /* «База данных · Средства измерений» — единственный реестр СИ (ОТК-1, 27.11.2026): вкладка «ОТК → Средства измерения»
    влита сюда. Добавление прибора и общей принадлежности, этикетки, цвет «Поверка до». Один плоский список: вида
    «По приборам» нет (владелец 04.12.2026 — «прибор — странное понятие, тут просто список средств для ОТК»). */
 type InstrumentRow = ProductionInstrument & { parentLabel: string };
-const tableKey = "reference-instruments-v2";
+const tableKey = "reference-instruments-v3";
 
 const isShared = (item: ProductionInstrument) => item.kind === "Принадлежность" && item.parent_id === null;
 
@@ -28,10 +28,9 @@ function DueDate({ item }: { item: ProductionInstrument }) {
 }
 
 const columns: DataColumn<InstrumentRow>[] = ([
-  // После перенумерации (04.12.2026) рядом с номером — прежний: «ВО.012 ранее СИ.045».
-  { key: "inventory_number", title: "Инв. №", value: (item) => item.inventory_number, width: 168,
-    render: (item) => <>{item.inventory_number}<PreviousNumbers item={item} /></> },
-  { key: "previous_numbers", title: "Ранее №", hint: "Прежние инвентарные номера", value: (item) => previousNumbers(item).join(", "), hidden: true, export: true },
+  // После перенумерации (04.12.2026) прежний номер — своим столбцом («ВО.012» | «СИ.045»), не второй строкой под новым.
+  { key: "inventory_number", title: "Инв. №", value: (item) => item.inventory_number, width: 88 },
+  { key: "previous_numbers", title: "Прежний номер", hint: "Прежние инвентарные номера", value: (item) => previousNumbers(item).join(", "), width: 112, export: true },
   { key: "name", title: "Наименование", value: (item) => item.name, grow: true, minWidth: 160,
     render: (item) => <span className="instrument-name" title={`${item.name}${item.kind === "Принадлежность" ? ` · ${formatNumber(item.quantity)} шт` : ""}`} >
       {item.name}
@@ -53,7 +52,6 @@ const columns: DataColumn<InstrumentRow>[] = ([
     ? `${item.files.length}${item.files.some((file) => file.kind === "Паспорт") ? " · паспорт" : ""}` : "—", width: 112 },
   { key: "manufacturer", title: "Производитель", value: (item) => item.manufacturer, filter: true, hidden: true, export: true },
   { key: "article", title: "Артикул", value: (item) => item.article, filter: true, hidden: true, export: true },
-  { key: "measurement_category", title: "Категория измерений", value: (item) => item.measurement_category, filter: true, hidden: true, export: true },
   { key: "notes", title: "Примечание", value: (item) => item.notes, hidden: true, export: true },
   { key: "instrument_type", title: "Тип", value: (item) => item.instrument_type, filter: true, hidden: true, export: true },
 ] satisfies DataColumn<InstrumentRow>[]).map((column: DataColumn<InstrumentRow>) => ({ ...column,
@@ -71,9 +69,9 @@ const statusPresets = [
 type Opened = { record: ProductionInstrument | null; kind: InstrumentKind; parentId: string | null; category?: InstrumentCategory };
 
 export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: number, quantity: number) => void }) {
-  const [data, setData] = useState<ReferenceInstrumentsResult | null>(null);
+  const [data, setData] = useState<ReferenceInstrumentsResult | null>(() => referencesApi.peekInstruments() ?? null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => referencesApi.peekInstruments() === undefined);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [labels, setLabels] = useState<ProductionInstrument[] | null>(null);
   const countCallback = useRef(onCount);
@@ -167,9 +165,9 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
   } : {};
   const toolbar = data?.can_edit_custom ? <AddColumnButton tab="ob_measuring" onAdded={reload} />
     : <span title="Нужно право правки базы данных"><button type="button" className="secondary small" disabled>+ Столбец</button></span>;
-  // Колонка «Инв. №» шире, только когда в реестре есть прежние номера («ВО.012 ранее СИ.045»).
+  // «Прежний номер» — только когда в реестре есть перенумерованные средства (иначе столбец пуст у всех).
   const renamed = instruments.some((item) => previousNumbers(item).length > 0);
-  const baseColumns = renamed ? columns : columns.map((column) => column.key === "inventory_number" ? { ...column, width: 88 } : column);
+  const baseColumns = renamed ? columns : columns.filter((column) => column.key !== "previous_numbers");
 
   return <div className="panel instrument-registry">
     <div className="manual-stock-head"><h2>Средства измерений</h2>
@@ -188,7 +186,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
         rows={rows} {...labelActions}
         columns={[...baseColumns, ...ownColumns]}
         rowKey={(item) => item.id} rowLabel={(item) => item.inventory_number || item.name}
-        onRowClick={select} pageSize={200} loading={loading} presets={presets}
+        onRowClick={select} loading={loading} presets={presets}
         searchLabel="Найти средство измерений" searchPlaceholder="Инв. №, наименование, заводской №…"
         searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel, ...previousNumbers(item)]}
         exportName="Средства измерений"

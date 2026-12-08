@@ -4,6 +4,7 @@ import { FulfillmentPage } from "./FulfillmentPage";
 import { candidateTone, matchText } from "./FulfillmentBulkLots";
 import type { FulfillmentRequest, Principal } from "./api";
 import { capturePrintFrames } from "./testPrintFrames";
+import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
 const principal: Principal = {
   user: {
@@ -85,7 +86,8 @@ it("opens the lot search already filtered by the position name and binds the pic
   let bindPayload: unknown;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [
       { id: "40000000-0000-0000-0000-000000000003", warehouse: "ЖУК", grn: "FRX.26.0000003", package: "", article: "", name: "Болт", unit: "шт", storage_location: "2A1", available: "9" },
       { id: "40000000-0000-0000-0000-000000000001", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", article: "CON-001", name: "Разъём", unit: "шт", storage_location: "1F4", available: "10" },
@@ -150,8 +152,9 @@ it("lets a technical lead with edit on picking pick a kit for the storekeeper", 
   const posts: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { posts.push(path); return json({ request }); }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status: "Недоукомплектован", lines: [boundLine], at_work: "2026-09-22T11:00:00" }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status: "Недоукомплектован", lines: [boundLine], at_work: "2026-09-22T11:00:00" }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -171,8 +174,9 @@ it("lets a technical lead with edit on handout hand a kit out", async () => {
   const posts: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { posts.push(path); return json({ request }); }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -181,7 +185,10 @@ it("lets a technical lead with edit on handout hand a kit out", async () => {
   render(<FulfillmentPage principal={director} mode="give" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
+  const dialog = await screen.findByRole("dialog");
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -191,8 +198,9 @@ it("prints the issue sheet and, once something is issued, offers the return shee
   const printed = capturePrintFrames();
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     printedPaths.push(path);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.endsWith("/print")) return json({ sheet: {
       title: "ЗАЯВКА НА ВЫДАЧУ FRX-ISS-26-0001", subtitle: "", columns: [], rows: [], note: "", sign: "",
@@ -230,7 +238,8 @@ it("records good return and both defect quantities for every issued line", async
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [returnedRequest], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [returnedRequest], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.endsWith("/complete-return") && init?.method === "POST") {
       payload = JSON.parse(String(init.body));
@@ -267,11 +276,12 @@ it("creates a manual request from warehouse lots picked FIFO, as IssueForm", asy
   });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (path === "/api/issues" && init?.method === "POST") {
       posts.push({ body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
       return json({ request });
     }
-    if (path === "/api/issues") return json({ requests: [], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [
       lot("l3", "FRX.26.0000010", "5"),
       lot("l1", "OLD.25.0000500", "3"),
@@ -313,7 +323,8 @@ it("creates a manual request from warehouse lots picked FIFO, as IssueForm", asy
 it("searches by number, purpose, requester and status and counts every stage in its chip", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       request,
       { ...request, id: "r2", number: "FRX-ISS-26-0002", purpose: "708К.4 · КБ1 · Жгут", requester: "Петров", status: "Недоукомплектован" },
       { ...request, id: "r3", number: "FRX-ISS-26-0003", status: "Готов к выдаче" },
@@ -354,7 +365,8 @@ function kitRequests() {
 function mockKit() {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: kitRequests(), next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: kitRequests(), next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -391,7 +403,8 @@ it("«Все» and a stage chip widen or narrow the picking table", async () => 
 it("opens a project with every request of it and a whole-order view", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       { ...request, id: "k1", number: "REQ.26.0000001", purpose: "728К.2 · КБ1 · Жгут", project: "728К.2", status: "Недоукомплектован", lines: [boundLine] },
       { ...request, id: "k2", number: "REQ.26.0000002", purpose: "728К.2 · КБ2 · Жгут", project: "728К.2" },
       { ...request, id: "k3", number: "REQ.26.0000003", purpose: "Ручная", project: "" },
@@ -415,7 +428,8 @@ it("opens a project with every request of it and a whole-order view", async () =
 it("the board shows a manual request as its own card, opens its request card and remembers «Таблица»", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       { ...request, id: "k1", number: "REQ.26.0000001", purpose: "728К.2 · КБ1 · Жгут", requester: "Иванов", deadline: "2026-10-12" },
       { ...request, id: "k4", number: "REQ.26.0000004", purpose: "Ремонт стенда", requester: "Сидоров" },
     ], next_cursor: null });
@@ -439,7 +453,8 @@ it("the board shows a manual request as its own card, opens its request card and
 it("opens a project whose every request is closed from the «Закрыто» column", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
       { ...request, id: "c1", number: "REQ.26.0000011", purpose: "115К.4 · КБ1 · Жгут", status: "Готово", at_closed: new Date().toISOString() },
     ], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
@@ -459,12 +474,13 @@ it("marks the kit complete once every line is closed and sends it to handout wit
   let status = "Недоукомплектован";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") {
       calls.push({ path, body: JSON.parse(String(init.body)) });
       status = path.endsWith("/complete") ? "Укомплектован" : "Готов к выдаче";
       return json({ request });
     }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status, lines: [boundLine], at_work: "2026-09-22T11:00:00" }], next_cursor: null, places });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status, lines: [boundLine], at_work: "2026-09-22T11:00:00" }], next_cursor: null, places });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -497,8 +513,9 @@ it("sends a complete kit to handout in one click with the place the server offer
   const calls: Array<{ path: string; body: unknown }> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { calls.push({ path, body: JSON.parse(String(init.body)) }); return json({ request }); }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status: "Укомплектован", handout_place: "2B3", fully_reserved: true, lines: [boundLine] }], next_cursor: null, places });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status: "Укомплектован", handout_place: "2B3", fully_reserved: true, lines: [boundLine] }], next_cursor: null, places });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -528,8 +545,9 @@ it("closes an issued request without return on the handout screen", async () => 
   let closed = "";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { closed = path; return json({ request }); }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status: "КБ Выдана", lines: [{ ...boundLine, reserved: "0", issued: "4" }] }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status: "КБ Выдана", lines: [{ ...boundLine, reserved: "0", issued: "4" }] }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -552,8 +570,9 @@ it("warns that handing the kit out writes the stock off before it does", async (
   const posts: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { posts.push(path); return json({ request }); }
-    if (path === "/api/issues") return json({ requests: [{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -562,9 +581,14 @@ it("warns that handing the kit out writes the stock off before it does", async (
   render(<FulfillmentPage principal={principal} mode="give" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
 
-  expect(confirm.mock.calls[0][0]).toContain("Количество спишется со склада");
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(/Количество спишется со склада/)).toBeInTheDocument();
+  // Без получателя выдать нельзя.
+  expect(within(dialog).getByRole("button", { name: "Выдать комплект" })).toBeDisabled();
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -573,8 +597,9 @@ it("lets only the administrator delete a request", async () => {
   vi.spyOn(window, "confirm").mockReturnValue(true);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "DELETE") { deleted = path; return json({ message: "Заявка удалена: позиций 1." }); }
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -590,7 +615,8 @@ it("lets only the administrator delete a request", async () => {
 it("offers «Удалить заявку» to superadmin and admin alone, never by a grant on picking", async () => {
   const mocks = () => vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -613,6 +639,7 @@ it("creates a request from a calculation link: preview by warehouse, picks and �
   const posts: Array<{ path: string; body: unknown }> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") {
       posts.push({ path, body: JSON.parse(String(init.body)) });
       if (path === "/api/issues/calc-preview") return json({ project: "591К.3", lines: [
@@ -626,7 +653,7 @@ it("creates a request from a calculation link: preview by warehouse, picks and �
       ] });
       return json({ request });
     }
-    if (path === "/api/issues") return json({ requests: [], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -665,8 +692,9 @@ it("walks every page of requests, not only the first hundred", async () => {
   const paths: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     paths.push(path);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: request.id });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: request.id });
     if (path === `/api/issues?after=${request.id}`) return json({ requests: [second], next_cursor: null });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -696,7 +724,7 @@ it("shows the purchased name in bold and unique read-only links across КБ and 
   const first = "https://supplier.test/one";
   const second = "https://supplier.test/two";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    if (String(input) === "/api/issues") return json({ requests: [
+    if (/^\/api\/issues(\?starts=1)?$/.test(String(input))) return json({ requests: [
       { ...kb1, lines: [
         { ...kb1.lines[0], requirement: "2", links: [first] },
         { ...kb1.lines[0], id: "split", requirement: "2", links: [first] },
@@ -737,7 +765,8 @@ const candidateOf = (lot: (typeof projectLots)[number], kind: "exact" | "fuzzy",
 async function openWithCandidates(candidates: ReturnType<typeof candidateOf>[], more = 0) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [{ ...kb1, status: "Недоукомплектован" }, { ...kb2, status: "Недоукомплектован" }], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...kb1, status: "Недоукомплектован" }, { ...kb2, status: "Недоукомплектован" }], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: projectLots });
     if (path === "/api/issues/projects/728%D0%9A.2/candidates") return json({ positions: [{ article: "CON-001", name: "Разъём", unit: "шт", candidates, more }] });
     throw new Error(`Unexpected request: ${path}`);
@@ -800,8 +829,9 @@ it("«Возможно есть» is for those who can pick: the viewer gets nei
   const paths: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     paths.push(path);
-    if (path === "/api/issues") return json({ requests: [{ ...kb1, status: "Недоукомплектован" }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...kb1, status: "Недоукомплектован" }], next_cursor: null });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<FulfillmentPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { fulfillment: "view" } }} mode="pick" />);
@@ -816,7 +846,8 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
   const offKb1 = { ...kb1, status: "Укомплектован", lines: [{ ...kb1.lines[0], off_book: true }] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [offKb1, absentKb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [offKb1, absentKb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -835,7 +866,8 @@ it("picks several lots for every КБ at once, previews the FIFO split and repor
   let payload: any;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
     if (path === `/api/issues/projects/${encodeURIComponent("728К.2")}/bind-lots`) {
@@ -871,7 +903,8 @@ it("picks several lots for every КБ at once, previews the FIFO split and repor
 it("says how much is still missing when the chosen lots do not cover every КБ", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
     if (path.endsWith("/bind-lots")) return json({ bound: [{ request_id: "k1", number: "n", kb: "КБ1", line_id: "l", lot_id: "lot-1", grn: "FRX.26.0000001", quantity: "4" }, { request_id: "k2", number: "n", kb: "КБ2", line_id: "l2", lot_id: "lot-1", grn: "FRX.26.0000001", quantity: "1" }], short: "3" });
@@ -889,7 +922,8 @@ it("reloads the requests and says so when a КБ changed under the bulk pick (40
   let loads = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") { loads += 1; return json({ requests: [kb1, kb2], next_cursor: null }); }
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) { loads += 1; return json({ requests: [kb1, kb2], next_cursor: null }); }
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
     if (path.endsWith("/bind-lots")) return new Response(JSON.stringify({ detail: "Версия заявки устарела" }), { status: 409, headers: { "Content-Type": "application/json" } });
@@ -907,7 +941,8 @@ it("shows a failed lot load honestly and retries it", async () => {
   let lotCalls = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) {
       lotCalls += 1;
@@ -928,7 +963,8 @@ it("opens the whole-order lot picker with the position's name in the search; «�
   const named = (item: typeof kb1) => ({ ...item, status: "Недоукомплектован", lines: [{ ...item.lines[0], name: "XHP-4" }] });
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [named(kb1), named(kb2)], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [named(kb1), named(kb2)], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: [jst, other] });
     if (path.endsWith("/candidates")) return json({ positions: [{ article: "CON-001", name: "XHP-4", unit: "шт", candidates: [candidateOf(jst, "fuzzy")], more: 0 }] });
     throw new Error(`Unexpected request: ${path}`);
@@ -948,7 +984,8 @@ it("«Нет на складе» on the whole-order row marks every КБ line of
   const calls: Array<[string, unknown]> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: [] });
     if (path.endsWith("/absent")) { calls.push([`${init?.method} ${path}`, JSON.parse(String(init?.body))]); return json({ request: kb1 }); }
     throw new Error(`Unexpected request: ${path}`);
@@ -965,7 +1002,8 @@ it("«Нет на складе» on the whole-order row marks every КБ line of
 function mockOffBookBulk(sent: unknown[]) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.endsWith("/bind-lots")) { sent.push(JSON.parse(String(init?.body))); return json({ bound: [], short: 0, message: "Отмечено: КБ1, КБ2" }); }
     throw new Error(`Unexpected request: ${path}`);
@@ -1026,7 +1064,8 @@ it("marks one line «есть, не заведено», counts it as closed and 
   const url = `/api/issues/${request.id}/lines/${request.lines[0].id}/off-book`;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [{ ...request, version: marked ? 4 : 3, lines: [{ ...request.lines[0], off_book: marked }] }], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, version: marked ? 4 : 3, lines: [{ ...request.lines[0], off_book: marked }] }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path === url) {
       calls.push([init?.method ?? "GET", path, JSON.parse(String(init?.body))]);
@@ -1054,7 +1093,8 @@ it("marks only part of one line «есть, не заведено»: the quantit
   const url = `/api/issues/${request.id}/lines/${request.lines[0].id}/off-book`;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path === url) { calls.push(JSON.parse(String(init?.body))); return json({ request }); }
     throw new Error(`Unexpected request: ${path}`);
@@ -1081,8 +1121,9 @@ it("marks one line «нет на складе»: it stays open, shows who and wh
   const url = `/api/issues/${request.id}/lines/${request.lines[0].id}/absent`;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     const line = marked ? { ...request.lines[0], absent_at: "2026-10-12T09:30:00", absent_by: "Кладовщик" } : request.lines[0];
-    if (path === "/api/issues") return json({ requests: [{ ...request, version: marked ? 4 : 3, status: marked ? "Недоукомплектован" : "Новая", lines: [line] }], next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...request, version: marked ? 4 : 3, status: marked ? "Недоукомплектован" : "Новая", lines: [line] }], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path === url) {
       calls.push([init?.method ?? "GET", path, JSON.parse(String(init?.body))]);
@@ -1119,11 +1160,12 @@ const order = (overrides: Partial<FulfillmentRequest>[]): FulfillmentRequest[] =
 function issueFetch(requests: FulfillmentRequest[], bodies: unknown[]) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST" && path === "/api/issues/issue-batch") {
       bodies.push(JSON.parse(String(init.body)));
       return json({ requests: [], message: "Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1." });
     }
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1132,16 +1174,17 @@ function issueFetch(requests: FulfillmentRequest[], bodies: unknown[]) {
 it("offers «Выдать комплект» on a КБ that is only «Укомплектован» and issues it in one click", async () => {
   const bodies: unknown[] = [];
   issueFetch(order([{ status: "Укомплектован", handout_place: "1B3" }, { status: "Готов к выдаче", handout_location: "1B3" }]), bodies);
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
   render(<FulfillmentPage principal={principal} mode="give" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  fireEvent.click(screen.getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(screen.getByRole("button", { name: "Выдать комплект…" }));
 
-  expect(confirm.mock.calls[0][0]).toContain("Комплект уйдёт на выдачу (место: 1B3) и сразу будет выдан.");
-  expect(confirm.mock.calls[0][0]).toContain("Количество спишется со склада");
-  await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }] }]));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать комплект/ });
+  expect(within(dialog).getByText(/Комплект уйдёт на выдачу \(место: 1B3\) и сразу будет выдан\./)).toBeInTheDocument();
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   expect(await screen.findByText("Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1.")).toBeInTheDocument();
   // «Отправить на выдачу» stays the picker's step on «Запросы на комплектацию», not a second button here.
   expect(screen.queryByRole("button", { name: "Отправить на выдачу" })).not.toBeInTheDocument();
@@ -1173,17 +1216,20 @@ it("issues the ticked КБ of the whole order in one call; a КБ not picked is 
 
   fireEvent.click(within(chooser).getByLabelText("Выдать КБ2"));
   expect(within(chooser).getByText(/^Спишется со склада: 1 поз\. по 1 КБ/)).toBeInTheDocument();
+  expect(within(chooser).getByRole("button", { name: "Выдать выбранные (1)" })).toBeDisabled();
+  fireEvent.change(await within(chooser).findByLabelText("Получил"), { target: { value: "staff-1" } });
   fireEvent.click(within(chooser).getByRole("button", { name: "Выдать выбранные (1)" }));
 
-  await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }] }]));
+  await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   await waitFor(() => expect(screen.queryByRole("group", { name: "Выдать комплекты проекта 33МФ.2" })).not.toBeInTheDocument());
 });
 
 it("keeps the chooser open and names the КБ when the server refuses the batch", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") return new Response(JSON.stringify({ detail: "КБ2 (REQ.26.0000020): заявка изменилась после загрузки — обнови экран. Ничего не выдано." }), { status: 409, headers: { "Content-Type": "application/json" } });
-    if (path === "/api/issues") return json({ requests: order([{ status: "Укомплектован" }, { status: "Укомплектован" }]), next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: order([{ status: "Укомплектован" }, { status: "Укомплектован" }]), next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1191,6 +1237,7 @@ it("keeps the chooser open and names the КБ when the server refuses the batch"
   render(<FulfillmentPage principal={principal} mode="give" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ }));
+  fireEvent.change(await screen.findByLabelText("Получил"), { target: { value: "staff-1" } });
   fireEvent.click(screen.getByRole("button", { name: "Выдать выбранные (2)" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("КБ2 (REQ.26.0000020): заявка изменилась после загрузки");
@@ -1252,7 +1299,8 @@ it("shows a kit at the handout point as «Укомплектован» with its 
 it("draws «Отменить заявку» as a danger button and asks before cancelling (К-2)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [request], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1270,7 +1318,8 @@ it("draws «Отменить заявку» as a danger button and asks before c
 it("shows lots other projects hold in full greyed with who holds them, not to pick", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/issues") return json({ requests: [kb1, kb2], next_cursor: null });
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: [projectLots[1]], reserved_lots: [
       { id: "lot-9", warehouse: "ЦАР", grn: "FRX.26.0000009", package: "", article: "CON-001", name: "Разъём", unit: "шт",

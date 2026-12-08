@@ -47,6 +47,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentValidationError,
     ItemNeed,
     LotSnapshot,
+    Receiver,
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
@@ -420,7 +421,7 @@ def _writeoffs(factory) -> list[tuple[str, Decimal]]:
 def _portion(factory, request: FulfillmentRequest, pieces: int, version: int | None = None) -> FulfillmentRequest:
     return issue_portion(IssuePortionCommand(
         request_id=request.id, expected_version=request.version if version is None else version, pieces=pieces,
-        actor=ACTOR, now=NOW,
+        actor=ACTOR, now=NOW, received_by=Receiver.of("Мастер Иванов"),
     ), factory())
 
 

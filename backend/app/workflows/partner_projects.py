@@ -8,7 +8,7 @@ server env:
 - `PARTNER_PROJECTS_KEY` — the bearer key (never logged, never echoed in an error);
 - `PARTNER_PROJECTS_MODE` — `off` (default) | `report` (read and report only) | `link` (keep a link row per partner
   project, track missing ones, adopt matched unflagged projects; no kitset is written) | `full` (also apply the
-  partner composition to adopted projects and create the partner-only ones).
+  partner composition to adopted projects and create the partner-only ones the partner has invoiced).
 
 This module is the edge: configuration, the HTTP client, one poll (`partner_projects_tick`, the worker job group
 `partner_projects`), the CLI (`python -m app.workflows.partner_projects --dry-run [--from-file feed.json]`) and
@@ -335,6 +335,16 @@ def _split(feed: PartnerFeed, report: MatchReport, exclude: frozenset[str]) -> t
     return kept, MatchReport(entries), numbers
 
 
+AWAITING_INVOICE = "Только у партнёра, ждут счёта (не заводим)"
+
+
+def _awaits_invoice(feed: PartnerFeed, key: str) -> bool:
+    """A partner-only project enters our ERP once the partner has issued its invoice (owner 08.12.2026); a rejected
+    one (not parsed) is reported as before."""
+    project = feed.project(key)
+    return project is not None and project.invoiced_at is None
+
+
 def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mode: Mode, dry_run: bool,
                   excluded: list[str], listed: int) -> list[str]:
     lines = [f"проектов в ленте: {listed}, режим «{mode.value}»" + (", без записи" if dry_run else "")]
@@ -347,9 +357,11 @@ def _report_lines(feed: PartnerFeed, report: MatchReport, missing: _Missing, mod
         f", по связи {len(report.linked)}" if report.linked else "") + (
         f", из них по короткому номеру {len(short)}: {_list(short)}" if short else "") + (
         f"; связь при другом номере: {_list(linked)}" if linked else ""))
-    partner_only = [entry.partner or entry.key for entry in report.partner_only]
-    lines.append(f"Только у партнёра (к заведению): {len(partner_only)}" + (
-        f": {_list(partner_only)}" if partner_only else ""))
+    ready = [entry.partner or entry.key for entry in report.partner_only if not _awaits_invoice(feed, entry.key)]
+    waiting = [entry.partner or entry.key for entry in report.partner_only if _awaits_invoice(feed, entry.key)]
+    lines.append(f"Только у партнёра (к заведению): {len(ready)}" + (f": {_list(ready)}" if ready else ""))
+    if waiting:
+        lines.append(f"{AWAITING_INVOICE}: {len(waiting)}: {_list(waiting)}")
     ours_only = [entry.ours for entry in report.ours_only]
     lines.append(f"Только у нас (не трогаем): {len(ours_only)}" + (f": {_list(ours_only)}" if ours_only else ""))
     lines.append(f"С пометками: {len(report.flagged)}")
@@ -668,9 +680,9 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
     state, matched projects without a blocking flag adopted. full — also: an adopted project whose partner version
     moved gets the partner composition (`write_from_partner`, a person's values kept, saved like a calc refresh; an
     audit event when the composition changed, with «Состав изменён партнёром после выдачи ТК» when a changed КБ has an
-    issued ТК or a launched task); a partner-only project without a flag is created through `load_kitset`. The link
-    rows, the feed state and the merges are one techcards transaction; a creation commits through `load_kitset`
-    before it (its project is adopted in that transaction, a failure there is healed by the next poll).
+    issued ТК or a launched task); a partner-only project without a flag and with the partner's invoice (`invoiced_at`;
+    owner 08.12.2026 — no invoice, not ours yet) is created through `load_kitset`. The link rows, the feed state and
+    the merges are one techcards transaction; a creation commits through `load_kitset` before it (its project is adopted in that transaction, a failure there is healed by the next poll).
 
     A link wins over the number: a partner project whose link names our kitset (`our_project_key`) matches it after a
     rename too; adoption and creation store that key. The first merge of a project (`last_applied_version` None) never
@@ -707,6 +719,8 @@ def reconcile(feed_json: dict[str, Any], mode: Mode, now: datetime, sessions: se
             entry = entries[project.key]
             if entry.status != PARTNER_ONLY or _blockers(entry):
                 continue
+            if project.invoiced_at is None:
+                continue  # no invoice yet: reported under AWAITING_INVOICE, created by the poll that sees it
             if customer_is_placeholder(project.customer):
                 outcome.append(f"  {project.number}: не заведён — у партнёра не указан заказчик")
                 continue

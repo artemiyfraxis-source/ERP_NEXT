@@ -22,8 +22,9 @@ it("БД-1: English words of the sheet headers become Russian", () => {
   expect(headerLabel("Усилие обрыва контакта, N")).toBe("Усилие обрыва контакта, Н");
   expect(headerLabel("Ссылка на DATASHEET на сайте производителя")).toBe("Даташит на сайте производителя");
   expect(headerLabel("Ссылка на datasheet")).toBe("Ссылка на даташит");
-  expect(headerLabel("Максисмальная сила тока, А")).toBe("Максимальная сила тока, А");
-  expect(headerLabel("Шаг\nразьема")).toBe("Шаг разъёма");
+  expect(headerLabel("Максисмальная сила тока, А")).toBe("Макс. ток, А");
+  expect(headerLabel("Шаг\nразьема")).toBe("Шаг разъёма, мм");
+  expect(headerLabel("Высота обжима проводника , мм")).toBe("Высота обжима проводника, мм");
   expect(headerLabel("Наменование")).toBe("Наименование");
 });
 
@@ -32,6 +33,9 @@ it("БД-1/БД-5: contact sex and site names are shown the shop's way", () => {
   expect(valueLabel("Тип контакта", "Female (Socket)")).toBe("гнездо");
   expect(valueLabel("Тип контакта", "Male (Pin)")).toBe("штырь");
   expect(valueLabel("Тип контакта", "Male")).toBe("штырь");
+  expect(valueLabel("Тип контакта", "Male (tab)")).toBe("штырь (плоский)");
+  expect(valueLabel("С зачисткой", "TRUE")).toBe("да");
+  expect(valueLabel("ОТР", "false")).toBe("нет");
   expect(valueLabel("Производитель", "Female")).toBe("Female"); // только колонка «Тип контакта»
   expect(valueLabel("Расположение", "Цар")).toBe("ЦАР");
   expect(valueLabel("Расположение", "ЖУК")).toBe("ЖУК");

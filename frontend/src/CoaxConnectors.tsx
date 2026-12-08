@@ -208,7 +208,9 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
   // значения остаются в записях, генератор читает L+ / L− из своих полей.
   // Источник заглубления в таблице не нужен вовсе (владелец 19.10: «источник заглубления я всё ещё вижу») — только
   // подсказкой на значении; любой «свой» столбец «Заглубление контакта…» отсекается, как бы он ни был записан.
-  const own = ownColumns.filter((name) => !BUILT_IN.has(name.trim().toLowerCase()) && !/^заглублени/i.test(name.trim()));
+  // «Вносимые потери» и «КСВН по полосам» (с источниками): заполнены у 0,3–1,3 % разъёмов и хранят служебный JSON — в списке их
+  // нет (владелец 08.12.2026), значения остаются в записи; «КСВН по полосам» читается в карточке разъёма.
+  const own = ownColumns.filter((name) => !BUILT_IN.has(name.trim().toLowerCase()) && !/^заглублени|^вносимые потери|^ксвн по полосам/i.test(name.trim()));
   const columns: DataColumn<TechOperationRecord>[] = [
     // Длинные артикулы, типы и кабели («1/2″ SuperFlex (⌀13,5 мм)») переносятся, а не раздвигают таблицу за край ноутбука.
     { key: "article", title: "Артикул", value: (record) => coaxArticle(record.fields), render: (record) => <strong>{coaxArticle(record.fields) || "—"}</strong>, wrap: true, maxWidth: 170 },
@@ -230,13 +232,11 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
     // Частота, КСВ и волновое сопротивление из карточки — одной группой.
     { key: "ghz", title: "Частота, ГГц", hint: "Рабочая частота до, ГГц — из карточки разъёма", numeric: true, value: text("Частота до, ГГц"),
       render: (record) => pick(record.fields, "Частота до, ГГц") ? `до ${pick(record.fields, "Частота до, ГГц")}` : "—", edit: cardCell("Частота до, ГГц") },
-    { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ") },
-    { key: "vswrBands", title: "КСВН по полосам", hint: "КСВН ≤ по полосам частот — документ изготовителя или аналог АМЭЛ (источник — в подсказке)",
-      value: (record) => vswrBandsLabel(pick(record.fields, BANDS)), wrap: true, maxWidth: 170,
+    // «КСВН по полосам» не столбец списка (1,3 % разъёмов), но ошибка в его ступенях видна здесь, рядом с КСВ.
+    { key: "vswr", title: "КСВ", hint: "КСВН по карточке поставщика", value: text("КСВ"), wrap: true, maxWidth: 140, edit: cardCell("КСВ"),
       render: (record) => {
-        const cell = pick(record.fields, BANDS), problem = vswrBandsProblem(cell), label = vswrBandsLabel(cell);
-        return <>{label ? <span title={pick(record.fields, BANDS_SOURCE) || undefined}>{label}</span> : "—"}
-          {problem && <span className="tone-warn" role="note" title={problem}> · ступени с ошибкой: {problem}</span>}</>;
+        const problem = vswrBandsProblem(pick(record.fields, BANDS)), value = text("КСВ")(record);
+        return <>{value || "—"}{problem && <span className="tone-warn" role="note" title={problem}> · ступени КСВН по полосам с ошибкой</span>}</>;
       } },
     { key: "ohm", title: "Ом", hint: "Волновое сопротивление, Ом", value: text("Волновое сопротивление, Ом"), numeric: true, edit: cell("Волновое сопротивление, Ом") },
     { key: "mfr", title: "Производитель", value: (record) => coaxMaker(record.fields), render: (record) => coaxMaker(record.fields) || "—", wrap: true, maxWidth: 120, edit: cell("Производитель") },

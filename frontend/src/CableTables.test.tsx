@@ -137,10 +137,10 @@ it("groups the tabs by what the shop picks from and shows a count on every chip"
   const chip = (name: string) => within(nav).getByRole("button", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
   const expected: Array<[string, string]> = [
     ["Операции", "3"], // CUT_WIRE_auto (A/B — one card), STRIP_WIRE, SDR_PCB from БД.ОП
-    ["Оборудование операционное", "192"], ["Разъёмы", "2"], ["Коаксиальные разъёмы", "181"], ["Терминалы", "528"],
+    ["Оборудование операционное", "0 моделей · 0 шт."], ["Разъёмы", "2"], ["Коаксиальные разъёмы", "181"], ["Терминалы", "528"],
     ["Коаксиальные кабели", "47"], ["Монтажные провода", "52"], ["Сечения AWG ↔ мм²", "24"], ["Многожильные кабели", "9"],
     ["Домен → поставщик", "1"], ["Изготовитель → страна", "0"],
-    ["Термоусадка", "2"], ["Оболочки", "0"], ["Расходники", "0"],
+    ["Термоусадка", "0"], ["Оболочки", "0"], ["Расходники", "0"],
   ];
   for (const [name, n] of expected) await waitFor(() => expect(chip(name).querySelector(".db-tab-count")).toHaveTextContent(new RegExp(`^${n}$`)));
   expect(screen.queryByText("СПР.КАБ")).toBeNull();

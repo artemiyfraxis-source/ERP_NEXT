@@ -474,7 +474,7 @@ def _rehearse(shop: Shop, export_dir: Path, *, synthetic: bool) -> None:
     journal_before = _journal_net(shop)
     clock.tick()
     request = shop.storekeeper.ok("POST", f"/api/issues/{request['id']}/issue",
-                                  json={"version": request["version"]})["request"]
+                                  json={"version": request["version"], "received_by": {"name": "Мастер"}})["request"]
     assert request["status"] == "КБ Выдана"
 
     # После выдачи: остатки и журнал СПИСАНИЕ сходятся.

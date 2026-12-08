@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -24,13 +24,14 @@ from app.modules.production.api import _box_result, _execution, production_uow_f
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.domain import ProductionValidationError
 from app.modules.production.autoplan_api import references_uow_factory
-from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, number_text
+from app.modules.production.qc_checklist import ChecklistFacts, build_checklist, checklist_points, number_text
 from app.modules.production.qc_items import (
     STATE_NAMES,
     DecideItemCommand,
     DisposeItemCommand,
     QcReview,
     RecordCheckCommand,
+    ReviewDefect,
     ReviewState,
     current_vswr,
     decide_item,
@@ -71,6 +72,7 @@ from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
 from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
+from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
 
@@ -168,15 +170,32 @@ def vswr_progress(document: Mapping[str, Any], serials: list[SerialUnit], verdic
 
 
 def _checklist(plan: dict, context: dict, serial: SerialUnit):
+    return build_checklist(_facts(plan, context, serial))
+
+
+def _facts(plan: dict, context: dict, serial: SerialUnit) -> ChecklistFacts:
     document = context["document"]
     coax = coax_config(document)
     vswr = dict(plan["vswr"] or {}, basis=context.get("basis"), source=context.get("source")) if plan["vswr"] else None
-    return build_checklist(ChecklistFacts(
+    return ChecklistFacts(
         checks=plan["checks"], coax=context["coax"], vswr=vswr, position=serial.position, marks=_marks(document),
         factory_number=serial.factory_number if _serial_on_item(document) else None, passport=bool((context.get("control") or {}).get("passport")),
         length_mm=(coax.get("finishedLength") or coax.get("cableLength")) if coax else None,
         otk_sample=context["otk"].in_sample(serial.position) if context.get("otk") is not None else True,
-    ))
+    )
+
+
+def _nav(serials: list[SerialUnit], current: SerialUnit, waiting: list[SerialUnit], project: str) -> dict[str, Any]:
+    """Соседи изделия в задании по позиции для «‹ КБ1.2 · 3 из 4 · КБ1.4 ›» и ближайшее ждущее ОТК (после «Годно»):
+    список изделий задания карточка уже загрузила — лишних запросов нет."""
+    ordered = sorted(serials, key=lambda unit: unit.position)
+    index = next((at for at, unit in enumerate(ordered) if unit.id == current.id), 0)
+    link = lambda unit: None if unit is None else {"serial_id": str(unit.id), "short": short_number(unit, project)}  # noqa: E731
+    others = sorted((unit for unit in waiting if unit.id != current.id), key=lambda unit: unit.position)
+    following = next((unit for unit in others if unit.position > current.position), others[0] if others else None)
+    return {"prev": link(ordered[index - 1]) if index > 0 else None,
+            "next": link(ordered[index + 1]) if index + 1 < len(ordered) else None,
+            "index": index + 1, "total": len(ordered), "next_waiting": link(following)}
 
 
 # --- Ответы -----------------------------------------------------------------------------------------------------------
@@ -221,7 +240,13 @@ COLUMN_OF = {"waiting": "waiting", "open": "waiting", "rework": "rework", "rejec
              "accepted": "accepted", "scrapped": "accepted"}
 
 
-def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str, Any]:
+def defects_result(defects: Sequence[ReviewDefect]) -> list[dict[str, Any]]:
+    return [{"code": defect.code, "name": defect.name, "class": defect.defect_class, "location": defect.location}
+            for defect in defects]
+
+
+def _item(serial: SerialUnit, review: QcReview | None, project: str,
+          defects: Mapping[UUID, Sequence[ReviewDefect]] | None = None) -> dict[str, Any]:
     state = item_state(serial, review)
     attempt = (review.attempt + (1 if state == "waiting" else 0)) if review else 1
     return {
@@ -233,6 +258,8 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str) -> dict[str
         "reason": review.reason if review else "", "defect_number": review.defect_number if review else None,
         "defect_character": review.defect_character if review else "",
         "defect_description": review.defect_description if review else "",
+        # Дефекты СТО / свои последней попытки (брак, доработка): код, название, класс, где и что именно.
+        "defects": defects_result((defects or {}).get(review.id, ())) if review else [],
         "decided_at": _iso(review.decided_at) if review else None, "inspector": review.inspector_name if review else "",
         "disposition": review.disposition.value if review and review.disposition else None,
         "act_reference": review.act_reference if review else "",
@@ -326,6 +353,9 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                                     | {box.task_id for box in rejection_boxes.values() if box}))
         operators = {item.id: item.name for item in uow.operators.list()}
         registry = list(uow.instruments.list())
+        sifted_defects = uow.qc_reviews.defects([review.id for _b, _s, reviews, _v in per_task.values()
+                                                 for review in latest_reviews(reviews).values()
+                                                 if review.state in (ReviewState.REJECTED, ReviewState.REWORK)])
     expired = sum(1 for item in registry if item.kind.value == "Средство измерений" and item.status.value != "Не используется"
                   and item not in _usable([item], now))
 
@@ -359,7 +389,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         latest = queue.latest
         shown: list[dict[str, Any]] = []
         if task_id not in shipped:
-            shown += [_item(serial, latest.get(serial.id), task.project) for serial in (*queue.reviewed, *queue.waiting)]
+            shown += [_item(serial, latest.get(serial.id), task.project, sifted_defects) for serial in (*queue.reviewed, *queue.waiting)]
         seen = {item["serial_id"] for item in shown}
         for serial in serials:
             review = latest.get(serial.id)
@@ -367,7 +397,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                 continue
             moment = review.disposed_at or review.decided_at
             if moment is not None and _naive(moment) >= _naive(since):
-                shown.append(_item(serial, review, task.project))
+                shown.append(_item(serial, review, task.project, sifted_defects))
         by_column: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for item in shown:
             by_column[COLUMN_OF[item["state"]]].append(item)
@@ -548,11 +578,13 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     with factory() as uow:
         reviews = list(uow.qc_reviews.for_serial(serial.id))
         boxes = final_boxes(uow.qc_reviews.queue_boxes(task.id), task)
-        queue = task_queue(boxes, uow.serials.list_for_task(task.id), uow.qc_reviews.for_task(task.id))
+        task_serials = list(uow.serials.list_for_task(task.id))
+        queue = task_queue(boxes, task_serials, uow.qc_reviews.for_task(task.id))
         measurements = list(uow.vswr.list_for_serial(serial.id))
         registry = {item.id: item for item in uow.instruments.list()}
+        sifted_defects = uow.qc_reviews.defects([review.id for review in reviews])
     latest = latest_reviews(reviews).get(serial.id)
-    item = _item(serial, latest, task.project)
+    item = _item(serial, latest, task.project, sifted_defects)
     open_review = latest if latest is not None and latest.state is ReviewState.OPEN else None
     checks = open_review.checks if open_review else (latest.checks if latest is not None and item["state"] != "waiting" else checklist)
     attempt = item["attempt"]
@@ -575,14 +607,20 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     missing = serial.id in vswr_withheld([serial], {serial.id: latest} if latest is not None else {}, measurements, required)
     item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
                 otk_control=otk.as_json(), vswr_missing=missing)
+    fresh = checklist_points(_facts(plan, context, serial))
+    judged_note = _judged_note(vswr, plan, task)
     return {
+        "nav": _nav(task_serials, serial, list(queue.waiting), task.project),
+        "executor_points": fresh.executor,
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
                  "passport_available": passport_ready(serial, latest, bool(measurements), missing),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
-            "criterion": check.criterion + (_judged_note(vswr, plan, task) if check.kind == "vswr" else ""),
+            "criterion": check.criterion + (judged_note if check.kind == "vswr" else ""),
+            # Пункты ОТК: свежие из ЭТК (kind есть и в записанной попытке); у записанных раньше — по «; » из сохранённого критерия.
+            "points": _check_points(check, fresh.by_kind, judged_note),
             "source": check.source, "tools": check.tools, "required": check.required, "result": check.result,
             "value": check.value, "instrument_id": str(check.instrument_id) if check.instrument_id else None,
             "suggested_instrument_id": suggested.get({"dimensions": "Размеры", "continuity": "Прозвонка"}.get(check.kind, "")),
@@ -606,6 +644,15 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     }
 
 
+def _check_points(check, fresh: Mapping[str, list[str]], judged_note: str) -> list[str]:
+    """Пункты проверки для окна: свежие из ЭТК только пока критерий записанной попытки с ними совпадает (иначе ЭТК
+    поменялась — верим записанному), у записанных раньше — сохранённый критерий, разрезанный по «; »."""
+    points = fresh.get(check.kind)
+    if points and "; ".join(points) == check.criterion:
+        return list(points) + ([judged_note.removeprefix("; ")] if check.kind == "vswr" and judged_note else [])
+    return list(dict.fromkeys(part.strip() for part in check.criterion.split("; ") if part.strip()))
+
+
 class CheckInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: int = Field(ge=0)
@@ -621,6 +668,8 @@ class DecisionInput(BaseModel):
     reason: str = Field(default="", max_length=2000)
     defect_character: str = Field(default="", max_length=255)
     defect_description: str = Field(default="", max_length=4000)
+    # Дефекты СТО / свои (1–10; проверка — как в «Принять партию»): у «Брак» вместо пары character+description.
+    defects: list[BatchDefectInput] | None = Field(default=None, max_length=100)
 
 
 class DispositionInput(BaseModel):
@@ -647,10 +696,13 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
                      principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
                      factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
     serial, task, plan, _context, checklist = _prepared(serial_id, now, factory, techcards, refs)
+    defects = (catalogued_defects(payload.defects, catalogue_by_code(plan))
+               if payload.defects and payload.decision != "accept" else ())
     review = _execution(lambda: decide_item(DecideItemCommand(
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
-        defect_character=payload.defect_character, defect_description=payload.defect_description), factory()))
+        defect_character=payload.defect_character, defect_description=payload.defect_description,
+        defects=defects), factory()))
     covered: list[UUID] = []
     otk: OtkState = _context["otk"]
     if otk.sampled:
@@ -667,6 +719,15 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
                     if review.state is ReviewState.ACCEPTED and warehouse is not None else "")
     return {"state": review.state.value, "state_name": STATE_NAMES[review.state], "defect_number": review.defect_number,
             "attempt": review.attempt, "passport": passport, "accepted_by_sample": len(covered)}
+
+
+@router.get("/qc/items/{serial_id}/defect-catalogue")
+def qc_item_defect_catalogue(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_principal)], now: Now,
+                             factory: ReadFactory, techcards: Techcards, refs: Refs) -> dict:
+    """Дефекты СТО для окна «Брак» изделия — тот же список и быстрые кнопки, что в «Принять партию»."""
+    _serial_, _task_, plan, context, _checklist_ = _prepared(serial_id, now, factory, techcards, refs)
+    continuity = any(check["kind"] == "continuity" for check in plan["checks"])
+    return {"defects": catalogue_view(list(catalogue_by_code(plan).values()), quick_codes(plan, bool(context["coax"]), continuity))}
 
 
 def _accept_covered_quietly(task, actor, now: datetime, factory, techcards, refs) -> list[UUID]:

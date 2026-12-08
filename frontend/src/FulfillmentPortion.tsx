@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { failureText, fulfillmentApi, type FulfillmentLine, type FulfillmentPortionPreview, type FulfillmentRequest } from "./api";
 import { kbName, overReportOf, portionMax } from "./fulfillmentBoardModel";
 import { PageWindow } from "./PageWindow";
+import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import "./fulfillmentBoard.css";
 
 /* Окна доски «Выдача со списанием» для комплектов с количеством КБ (владелец 07.12.2026, макеты в
@@ -53,6 +54,18 @@ const projectOfRequest = (request: FulfillmentRequest) => request.project || Str
 
 // ---- «Выдать на N шт» ---------------------------------------------------------------------------------------------------
 
+/** Позиция комплекта — артикул + название + единица (как группирует сервер при выдаче частями). */
+export function positionKey(line: Pick<FulfillmentLine, "article" | "name" | "unit">): string {
+  return [line.article, line.name, line.unit].map((value) => String(value ?? "").trim().toLocaleLowerCase("ru")).join("|");
+}
+
+/** Потребность каждой позиции на всю КБ: сумма её строк (выданные части, партии, ожидание). */
+export function positionNeeds(lines: readonly FulfillmentLine[]): Map<string, number> {
+  const need = new Map<string, number>();
+  for (const line of lines) need.set(positionKey(line), (need.get(positionKey(line)) ?? 0) + Number(line.requirement));
+  return need;
+}
+
 export function PortionIssueWindow({ requests, close, done, stale }: PortionWindowProps) {
   const { request, pick } = useActive(requests);
   const max = request ? portionMax(request) : 0;
@@ -60,6 +73,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   const [preview, setPreview] = useState<FulfillmentPortionPreview | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const receiver = useReceiverChoice(request ? [request] : []);
   const pieces = /^\d+$/.test(text.trim()) ? Number(text) : 0;
   const valid = pieces >= 1 && pieces <= max;
   const id = request?.id ?? "";
@@ -81,14 +95,17 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
   if (!request) return null;
   const lines = new Map<string, FulfillmentLine>(request.lines.map((line) => [line.id, line]));
   const total = request.kb_quantity ?? 0;
+  // Норма — на позицию целиком (все её строки: выданные части и партии), как считает сервер, а не на одну строку.
+  const need = positionNeeds(request.lines);
   const issued = request.pieces_issued ?? 0;
   const presets = [10, 20].filter((value) => value < max);
 
   async function issue() {
+    if (!receiver.receiver) return;
     setBusy(true);
     setError("");
     try {
-      const result = await fulfillmentApi.issuePortion(id, version, pieces);
+      const result = await fulfillmentApi.issuePortion(id, version, pieces, receiver.receiver);
       done(result.message);
     } catch (reason) {
       setError(failureText(reason, "Не удалось выдать"));
@@ -116,6 +133,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       </div>
       <span className="fb-portion-left">{valid ? <>После выдачи в цехе <b>{issued + pieces}</b> из {total} шт, осталось выдать <b>{total - issued - pieces}</b></> : max < 1 ? "Выдавать нечего: всё набранное уже в цехе" : `Введите число от 1 до ${max}`}</span>
     </div>
+    <ReceiverSelect choice={receiver} />
     <h3>Спишется со склада <span className="muted">— норма × изделия, по партиям</span></h3>
     <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr>
       <th>Позиция</th><th className="num">Норма на 1 шт</th><th className="num">К выдаче</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
@@ -124,7 +142,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
       {valid && !preview && !error && <tr><td colSpan={5} className="muted">Считаю…</td></tr>}
       {preview?.lines.map((item) => {
         const source = lines.get(item.line_id);
-        const norm = source && total ? Number(source.requirement) / total : null;
+        const norm = source && total ? (need.get(positionKey(source)) ?? 0) / total : null;
         return <tr key={item.line_id}>
           <td>{item.name || item.article}{item.article && item.name ? <span className="muted"> · {item.article}</span> : null}</td>
           <td className="num">{norm === null ? "—" : number(norm)}</td>
@@ -135,7 +153,7 @@ export function PortionIssueWindow({ requests, close, done, stale }: PortionWind
     </tbody></table></div>
     <div className="fulfillment-actions">
       <button type="button" className="secondary" onClick={close}>Отмена</button>
-      <button type="button" className="primary" disabled={busy || !valid || !preview} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
+      <button type="button" className="primary" disabled={busy || !valid || !preview || !receiver.receiver} onClick={() => void issue()}>Выдать на {valid ? pieces : "…"} шт</button>
     </div>
   </Shell>;
 }

@@ -1535,6 +1535,17 @@ class SqlAlchemyOperatorRepository:
         row = self.session.get(IdentityUserRow, operator_id)
         return self._domain(row) if row is not None else None
 
+    def names(self, operator_ids) -> dict[UUID, str]:
+        """id → ФИО для многих сотрудников одним запросом (порциями по 500), неактивные тоже."""
+        ids = list(dict.fromkeys(operator_ids))
+        found: dict[UUID, str] = {}
+        for start in range(0, len(ids), 500):
+            rows = self.session.execute(
+                select(IdentityUserRow.id, IdentityUserRow.name).where(IdentityUserRow.id.in_(ids[start:start + 500]))
+            )
+            found.update({row_id: name for row_id, name in rows})
+        return found
+
     def list(self) -> list[Operator]:
         rows = self.session.scalars(select(IdentityUserRow).where(IdentityUserRow.active.is_(True)).order_by(IdentityUserRow.name))
         return [self._domain(row) for row in rows]
