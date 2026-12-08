@@ -12,6 +12,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, SessionTransaction,
 from sqlalchemy.orm.exc import StaleDataError
 
 from .events import AuditEvent, OutboxMessage
+from .identity import Actor
 
 
 class Base(DeclarativeBase):
@@ -121,6 +122,23 @@ class SqlAlchemyAuditRepository:
                 details=event.details,
             )
         )
+
+    def for_aggregate(self, aggregate_id: UUID, event_types: tuple[str, ...]) -> list[AuditEvent]:
+        """The events of one aggregate of these types, oldest first — read in the caller's transaction, so what this
+        unit of work wrote is seen too."""
+        rows = self.session.scalars(
+            select(AuditEventRow)
+            .where(AuditEventRow.aggregate_id == aggregate_id, AuditEventRow.event_type.in_(event_types))
+            .order_by(AuditEventRow.occurred_at, AuditEventRow.id)
+        )
+        return [
+            AuditEvent(
+                id=row.id, aggregate_id=row.aggregate_id, event_type=row.event_type,
+                actor=Actor(id=row.actor_id, name=row.actor_name, department=row.actor_department),
+                occurred_at=row.occurred_at, details=dict(row.details or {}),
+            )
+            for row in rows
+        ]
 
 
 class SqlAlchemyOutboxRepository:

@@ -301,6 +301,28 @@ def release_project(project: str, actor: Actor, now: datetime, fulfillment_uow: 
         return str(error)
 
 
+def spec_wants(project: str, techcards_uow: Callable[[], Any] | None) -> Callable[[KitReserve], bool] | None:
+    """«Отменить скан»: whether the spec row of a techcard reserve still asks for that reserve's lot — the row is
+    there, not customer material, its ГРН is that lot (by id, else ГРН + пакет). A row cleared or re-picked since the
+    scan → False: the reserve is not revived, its part goes to free stock. No techcards port → None (not known)."""
+    if techcards_uow is None:
+        return None
+    with techcards_uow() as uow:
+        kitset = uow.kitsets.get(project)
+    wants = row_wants(kitset)
+
+    def wanted(reserve: KitReserve) -> bool:
+        want = wants.get(row_key(reserve.item_index, reserve.article))
+        lot = want.lot if want is not None else None
+        if lot is None:
+            return False
+        if lot.lot_id is not None:
+            return lot.lot_id == reserve.lot_id
+        return bool(lot.grn) and lot.grn == reserve.grn and (lot.package or "") == (reserve.package or "")
+
+    return wanted
+
+
 def reserves_by_row(project: str, fulfillment_uow: Callable[[], Any] | None) -> dict[RowKey, list[KitReserve]]:
     """The card shows what each row holds: {(КБ, артикул): active reserves}."""
     if fulfillment_uow is None:

@@ -54,7 +54,7 @@ function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body:
         message: "Выдано позиций: 2 (КБ7 (REQ.26.0000100)). Остальное (2 поз.) — в довыдаче REQ.26.0000101.",
       });
     }
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.includes("/candidates")) return json({ positions: [] });
     throw new Error(`Unexpected request: ${path}`);

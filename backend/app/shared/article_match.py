@@ -22,6 +22,7 @@ the label next to the lot.
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from functools import lru_cache
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -207,3 +208,129 @@ def candidates(kd_article: object, kd_name: object, lots: Iterable) -> list[tupl
     if any(match.basis == "name" for match, _lot in found):
         found = [pair for pair in found if pair[0].basis == "name"]
     return sorted(found, key=lambda pair: rank(pair[0]))
+
+
+_RULE_MATCH = {rule: Match(EXACT if rule in ("name_article", "") else FUZZY, rule) for rule in _NAME_RULES + _ARTICLE_RULES}
+
+
+class LotIndex:
+    """`match_lot` of one position against MANY lots without comparing every pair: each lot's folded/compact article,
+    compact name and wire wording are computed once, equal-text rules are dictionary lookups, «stands inside» rules
+    search one joined text (or the position's own substrings), wire rules look only at the same series. The result is
+    the same as ``[(match_lot(...), lot) for lot in lots if match_lot(...)]`` — lots in their order, each with the
+    first rule `match_lot` would return (test_article_lot_index proves it on random data)."""
+
+    _SEP = "\x01"  # never in a compact text (letters and digits only)
+
+    def __init__(self, lots: Iterable) -> None:
+        self.lots = list(lots)
+        self._fa: dict[str, list[int]] = {}
+        self._ca: dict[str, list[int]] = {}
+        self._cn: dict[str, list[int]] = {}
+        self._wire: dict[tuple[str, str], list[tuple[int, _Wire]]] = {}
+        self._ca_of: list[str] = []
+        for index, lot in enumerate(self.lots):
+            fa, ca, cn = fold(lot.article), compact(lot.article), compact(lot.name)
+            self._ca_of.append(ca)
+            if fa:
+                self._fa.setdefault(fa, []).append(index)
+            if ca:
+                self._ca.setdefault(ca, []).append(index)
+            if cn:
+                self._cn.setdefault(cn, []).append(index)
+            offered = _wire_signature(lot.article, lot.name)
+            if offered:
+                self._wire.setdefault((offered[0], offered[4]), []).append((index, offered))
+        self._ca_blob, self._ca_starts, self._ca_keys = self._blob(self._ca)
+        self._cn_blob, self._cn_starts, self._cn_keys = self._blob(self._cn)
+        self._ca_codes = {text: ids for text, ids in self._ca.items() if len(text) >= _MIN_CODE and _has_digit(text)}
+        self._ca_longest = max((len(text) for text in self._ca_codes), default=0)
+
+    @classmethod
+    def _blob(cls, texts: dict[str, list[int]]) -> tuple[str, list[int], list[str]]:
+        keys = list(texts)
+        starts, at = [], 0
+        for key in keys:
+            starts.append(at)
+            at += len(key) + 1
+        return cls._SEP.join(keys), starts, keys
+
+    def _containing(self, part: str, blob: str, starts: list[int], keys: list[str], texts: dict[str, list[int]]):
+        """Lots whose text has `part` inside."""
+        found: list[int] = []
+        at = blob.find(part)
+        while at >= 0:
+            key = bisect_right(starts, at) - 1
+            found.extend(texts[keys[key]])
+            at = blob.find(part, starts[key] + len(keys[key]) + 1)  # next text
+        return found
+
+    def _inside(self, text: str) -> list[tuple[str, list[int]]]:
+        """Code-like lot articles that stand inside `text`."""
+        seen: dict[str, list[int]] = {}
+        for start in range(len(text)):
+            for end in range(start + _MIN_CODE, min(len(text), start + self._ca_longest) + 1):
+                part = text[start:end]
+                if part in self._ca_codes:
+                    seen[part] = self._ca_codes[part]
+        return list(seen.items())
+
+    def matches(self, kd_article: object, kd_name: object) -> list[tuple[Match, object]]:
+        """Every lot that may be the position, in lot order, with the rule `match_lot` gives it."""
+        best: dict[int, int] = {}
+        order = _NAME_RULES + _ARTICLE_RULES
+
+        def hit(ids, rule: str) -> None:
+            position = order.index(rule)
+            for index in ids:
+                if best.get(index, 99) > position:
+                    best[index] = position
+
+        name = fold(kd_name)
+        name_c = compact(kd_name)
+        if name:
+            hit(self._fa.get(name, ()), "name_article")
+            if name_c:
+                hit(self._ca.get(name_c, ()), "name_separators")
+            code = _code_like(kd_name)
+            if code:
+                hit(self._containing(code, self._ca_blob, self._ca_starts, self._ca_keys, self._ca), "name_in")
+                hit(self._containing(code, self._cn_blob, self._cn_starts, self._cn_keys, self._cn), "name_in")
+            if name_c:
+                for _text, ids in self._inside(name_c):
+                    hit(ids, "name_in")
+            wanted = _wire_signature(kd_name)
+            if wanted:
+                hit((index for index, offered in self._wire.get((wanted[0], wanted[4]), ())
+                     if _same_wire(wanted, offered)), "name_wire")
+        named = set(best)  # by the name first: the article rules only judge lots the name did not find
+        article_best: dict[int, int] = {}
+
+        def article_hit(ids, rule: str) -> None:
+            position = order.index(rule)
+            for index in ids:
+                if index not in named and article_best.get(index, 99) > position:
+                    article_best[index] = position
+
+        kd_art, kd_c = fold(kd_article), compact(kd_article)
+        if kd_art:
+            article_hit(self._fa.get(kd_art, ()), "")
+        if kd_c:
+            article_hit(self._ca.get(kd_c, ()), "separators")
+        if len(kd_c) >= _MIN_CODE and _has_digit(kd_c):
+            article_hit((index for index in self._containing(kd_c, self._ca_blob, self._ca_starts, self._ca_keys, self._ca)
+                         if self._ca_of[index] != kd_c), "in_name")
+            article_hit(self._containing(kd_c, self._cn_blob, self._cn_starts, self._cn_keys, self._cn), "in_name")
+        if kd_c:
+            for text, ids in self._inside(kd_c):
+                if text != kd_c:
+                    article_hit(ids, "in_name")
+        wanted = _wire_signature(kd_article)
+        if wanted:
+            article_hit((index for index, offered in self._wire.get((wanted[0], wanted[4]), ())
+                         if _same_wire(wanted, offered)), "wire")
+        names = compact(kd_name)
+        if len(names) >= _MIN_CODE:
+            article_hit(self._cn.get(names, ()), "name")
+        best.update(article_best)
+        return [(_RULE_MATCH[order[position]], self.lots[index]) for index, position in sorted(best.items())]
