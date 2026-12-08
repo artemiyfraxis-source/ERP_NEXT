@@ -353,7 +353,8 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                                                     | {box.task_id for box in rejection_boxes.values() if box}))
         operators = {item.id: item.name for item in uow.operators.list()}
         registry = list(uow.instruments.list())
-        sifted_defects = uow.qc_reviews.defects([review.id for _b, _s, reviews, _v in per_task.values() for review in reviews
+        sifted_defects = uow.qc_reviews.defects([review.id for _b, _s, reviews, _v in per_task.values()
+                                                 for review in latest_reviews(reviews).values()
                                                  if review.state in (ReviewState.REJECTED, ReviewState.REWORK)])
     expired = sum(1 for item in registry if item.kind.value == "Средство измерений" and item.status.value != "Не используется"
                   and item not in _usable([item], now))

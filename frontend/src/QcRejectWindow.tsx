@@ -10,19 +10,19 @@ const DISPOSITION_HINTS: Record<QcDisposition, string> = {
   "Использовать как есть": "изделие принято, в паспорте — «допущено решением», норма не меняется",
 };
 
-type DefectRow = { code: string; section: string; designation?: string };
+type PlanDefectRow = { code: string; section: string; designation?: string };
 
 /** Код типового дефекта «КСВН вне нормы»: строка плана раздела 5.8 (СТО-003; раньше 4.8.16 в СТО-001); плана нет — 5.8.1. */
-export const vswrDefectCode = (defects: DefectRow[]): string =>
+export const vswrDefectCode = (defects: PlanDefectRow[]): string =>
   (defects.find((row) => row.code === "5.8.1") ?? defects.find((row) => row.section === "5.8" || row.section.startsWith("5.8."))
     ?? defects.find((row) => row.code === "4.8.16"))?.code ?? "5.8.1";
 
 /** Обозначения СТО строк через «, »; у строк без обозначения (старый ответ) — запасное. */
-export const defectStandards = (defects: DefectRow[], fallback: string): string =>
+export const defectStandards = (defects: PlanDefectRow[], fallback: string): string =>
   [...new Set(defects.map((row) => row.designation || fallback))].join(", ") || fallback;
 
 /** Подпись группы разделов: «СТО ФРАК-003-2026, раздел 5.8» — когда в списке больше одного СТО, иначе «Раздел 5.8». */
-export const sectionLabel = (defects: DefectRow[], section: string, fallback: string): string => {
+export const sectionLabel = (defects: PlanDefectRow[], section: string, fallback: string): string => {
   const row = defects.find((item) => item.section === section);
   return new Set(defects.map((item) => item.designation || fallback)).size > 1 ? `${row?.designation || fallback}, раздел ${section}` : `Раздел ${section}`;
 };
@@ -93,7 +93,7 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
   const [act, setAct] = useState("");
   const number = item?.defect_number ?? group.defect?.number ?? group.rejection?.defect_number ?? "";
   const subject = item ? (item.factory_number || `№ ${item.position}`) : [group.task?.project, group.task?.item?.split(".").pop()].filter(Boolean).join(" · ");
-  const what = item ? (item.defects?.length ? item.defects.map((defect) => `${defectLabel(defect as DefectRow)} — ${defect.location}`).join("; ")
+  const what = item ? (item.defects?.length ? item.defects.map((defect) => `${defectLabel(defect)} — ${defect.location}`).join("; ")
     : `${item.defect_character} — ${item.defect_description}`)
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;
