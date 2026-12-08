@@ -69,9 +69,10 @@ export function QualityPage({ principal }: { principal: Principal }) {
   });
   /** Изделие (владелец 08.12, макет окна проверки) — окно изделия с переходом по изделиям задания; без изделия — карточка задания. */
   function openSerialOrTask(taskId: string, serialId?: string) {
-    if (serialId) setOpenItem(serialId);
-    else setOpenTask({ taskId, serialId: "" });
+    if (serialId) { setItemTask(taskId); setOpenItem(serialId); } else setOpenTask({ taskId, serialId: "" });
   }
+  // Задание открытого изделия: после решения в окне изделия таблица изделий карточки проекта перезапрашивается.
+  const [itemTask, setItemTask] = useState("");
   const [deciding, setDeciding] = useState<{ group: QcBoardGroup; item?: QcBoardItem } | null>(null);
   const [drafts, setDrafts] = useState<Record<string, QcDraft>>({});
   const [initialShowVswr] = useState(urlShowVswr);
@@ -181,7 +182,8 @@ export function QualityPage({ principal }: { principal: Principal }) {
       close={() => setOpenTask(null)}
       onChanged={() => { setTouched((last) => ({ taskId: openTask.taskId, n: (last?.n ?? 0) + 1 })); return reload(); }} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
     {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} flow={flow}
-      close={() => setOpenItem("")} onChanged={reload} />}
+      close={() => setOpenItem("")}
+      onChanged={() => { if (itemTask) setTouched((last) => ({ taskId: itemTask, n: (last?.n ?? 0) + 1 })); return reload(); }} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
       draft={drafts[batchBox.id] ?? emptyDraft()}
       setDraft={(patch) => setDrafts((current) => ({ ...current, [batchBox.id]: { ...(current[batchBox.id] ?? emptyDraft()), ...patch } }))}
