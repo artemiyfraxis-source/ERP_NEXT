@@ -7,6 +7,7 @@ from datetime import timedelta
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.modules.production import machine_runs as runs
 from app.modules.production import machines as rules
 from app.modules.production.cutting_infrastructure import CuttingGroupRow
 from app.modules.references.infrastructure import EquipmentMachineRow
@@ -95,6 +96,38 @@ def test_only_the_jobs_of_the_machine_site_are_offered(machines_api):
     assert {number for number, _ in _choices(admin)} == {"ГР-0020"}
     _site(sessions, ob019, "цар")
     assert {number for number, _ in _choices(admin)} == {"ГР-0007"}
+
+
+def test_a_job_without_a_site_is_offered_to_a_machine_with_a_named_site(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    _report(_bridge(admin))
+    _job(sessions)
+    nameless = _job(sessions, number="ГР-0021")
+    other = _job(sessions, number="ГР-0022")
+    with sessions.begin() as session:
+        session.get(CuttingGroupRow, nameless).site = ""
+        session.get(CuttingGroupRow, other).site = "ЖУК"
+    _site(sessions, ob019, "цар")
+    assert {number for number, _ in _choices(admin)} == {"ГР-0007", "ГР-0021"}
+
+
+def test_pieces_of_a_continued_run_stay_counted_when_its_successor_is_void(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    body = {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102}
+    first = _post(admin, RUN, body).json()["id"]
+    machine.written(first)
+    machine.report(_counter(START + 5, state=102))
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5
+    second = _post(admin, RUN, body).json()["id"]  # the first run is continued into this one
+    clock.now += timedelta(seconds=1)
+    machine.written(second, fresh=False)
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5  # the live successor counts both
+    clock.now += runs.PENDING_WAIT  # no report after the write: the successor turns void
+    assert admin.get(CARD + "/control").status_code == 200
+    machine.report(_counter(START + 5, state=102))
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5  # the pieces do not vanish with it
 
 
 # --- 2. batch corrections ---

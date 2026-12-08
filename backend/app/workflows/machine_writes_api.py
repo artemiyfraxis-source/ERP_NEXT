@@ -22,7 +22,7 @@ The machine card («Настройки» part):
   `{offset, etk, written, measured}`. Length instead requires measured + seen and queues D658 / D600.6, returning
   the queued `command`; signed D54 is exposed by control.length_correction and command read-back fields.
 - `POST /api/production/machines/card/{ОБ}/corrections` (edit) `{items: [<correction body>…]}` → `{items: [<correction
-  response>…]}` in the same order: one trial's corrections at once, all or nothing (one refusal saves none); offsets
+  response>…]}` in the same order: one trial's corrections at once, all or nothing for the machine part (one refusal saves none; the ETK revisions follow the commit); offsets
   first, the length pulse last.
 - `POST /api/production/machines/card/{ОБ}/counters/reset` (edit) `{confirm_state, seen_total, seen_batch}` →
   «Обнулить счётчики»: one queued command, D649..650 and D645..646 → 0 (runner 1.5.2), only while the machine stands
@@ -49,7 +49,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.equipment_setup.recipe_infrastructure import SqlAlchemyRecipes
@@ -606,12 +606,12 @@ def transfer_preview(inventory: str, _principal: Reader, factory: Factory, now: 
 
 
 def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dict]:
-    """The cutting jobs of the machine's site (all sites while БД.ОБ does not name it), each with the pieces this
+    """The cutting jobs of the machine's site and those without a site (all sites while БД.ОБ does not name it), each with the pieces this
     machine already cut of it (`done`, display only — the plan still asks `planned − done_before`)."""
     site = machine_site(session, link.inventory_number)
     query = select(CuttingGroupRow).where(CuttingGroupRow.state.in_(GROUP_STATES))
     if site:
-        query = query.where(CuttingGroupRow.site == site)
+        query = query.where(or_(CuttingGroupRow.site == site, CuttingGroupRow.site == "", CuttingGroupRow.site.is_(None)))
     groups = list(session.scalars(query.order_by(CuttingGroupRow.created_at.desc()).limit(100)))
     if not groups:
         return []
@@ -917,10 +917,11 @@ def _check_etk(request: Request, factory, items: list[CorrectionPayload]) -> Non
 def corrections(inventory: str, payload: CorrectionsPayload, request: Request, principal: Writer, factory: Factory,
                 now: Now) -> dict:
     """Several «Правка после пробы» of one trial at once (owner 08.12.2026): each item is exactly the single route's
-    body and gets exactly its response, in the request's order. All or nothing: every item is checked — the value the
+    body and gets exactly its response, in the request's order. All or nothing for the machine part: every item is checked — the value the
     card showed, fresh machine data, no open write, the ETK sizes and cards — inside one unit of work before anything
     is committed; one refusal (the single route's code and text) saves none. Strip and other offsets first, the length
-    pulse last (a queued pulse is an open write the offsets would refuse); the ETK revisions follow the commit."""
+    pulse last (a queued pulse is an open write the offsets would refuse); the ETK revisions are built after the commit and
+    can fail on their own without undoing the saved corrections."""
     items = payload.items
     if len({item.parameter for item in items}) != len(items):
         raise HTTPException(422, ONE_PER_PARAMETER)

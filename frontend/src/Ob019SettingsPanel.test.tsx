@@ -1142,3 +1142,50 @@ it("new-batch confirmation stays bound to the run shown when opened", async () =
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body.expected_active_run_id).toBe(originalId);
 });
+
+const IDLE = { ...LIVE, state: { code: 102, text: "Готов, ждёт пуска", tone: "ok" as const } };
+
+it("a «Тираж» change of an already open wire run goes as pieces (total − done), not as the total", async () => {
+  const wireRun: MachineRun = { ...OPEN_RUN, kind: "wire", wire: "ПВАМ 0,50", group_id: null, length_mm: "325", quantity: 120 };
+  const { posts } = server({ run: wireRun });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={IDLE} />);
+  const tirazh = await screen.findByLabelText("Тираж");
+  await waitFor(() => expect(tirazh).toHaveValue("120"));
+  type("Тираж", "150");
+  fireEvent.click(await screen.findByRole("button", { name: "Записать в станок…" }));
+  await confirmLoad();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ kind: "wire", wire: "ПВАМ 0,50" });
+  expect((posts[0].body.values as Record<string, string>).total_set).toBe("103");
+}, 10000);
+
+it("a plan value reverted to the machine's is sent as the machine's, not overridden by the plan", async () => {
+  const { posts } = server({ live: { strip_front_mm: 4 } });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={IDLE} />);
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
+  await waitFor(() => expect(screen.getByLabelText("Зачистка начала")).toHaveValue("5,40"), { timeout: 4000 });
+  type("Зачистка начала", "4");
+  await waitFor(() => expect(screen.getByLabelText("Зачистка начала")).toHaveValue("4"));
+  const write = screen.getByRole("button", { name: "Записать в станок…" });
+  await waitFor(() => expect(write).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(write);
+  const dialog = await screen.findByRole("dialog", { name: "Загрузить в станок" }, { timeout: 4000 });
+  expect(within(dialog).queryByText("Зачистка начала")).toBeNull();  // not a difference to show
+  await confirmLoad();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect((posts[0].body.values as Record<string, string>).strip_front_mm).toBe("4");
+}, 10000);
+
+it("once the open run holds the typed «Тираж», the draft is spent and does not hold «Пуск»", async () => {
+  const pending = vi.fn();
+  const { posts, state } = server({ run: OPEN_RUN });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={IDLE} onPending={pending} />);
+  const tirazh = await screen.findByLabelText("Тираж");
+  await waitFor(() => expect(tirazh).toHaveValue("120"));
+  type("Тираж", "150");
+  fireEvent.click(await screen.findByRole("button", { name: "Записать в станок…" }));
+  await confirmLoad();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  state.run = { ...OPEN_RUN, quantity: 150 };
+  await waitFor(() => expect(pending).toHaveBeenLastCalledWith(0), { timeout: 8000 });
+}, 15000);
