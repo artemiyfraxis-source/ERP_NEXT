@@ -1722,6 +1722,8 @@ export type PassportItemStatus = "issued" | "ready" | "rejected" | "border" | "u
 export interface PassportItem {
   factory_number: string | null; status: PassportItemStatus; reason: string; issued_at: string | null; version: number | null;
   measured_on: string | null; public_url: string; pdf_url: string;
+  /** Статус `border` (старый «на границе», до 04.12.2026): разрешён ли новый замер или перемер ждёт решения контролёра. */
+  border_state?: "open" | "awaiting_controller" | null;
   /** Можно перевыпустить: у пользователя право ОТК на правку, последняя версия архива — по нынешнему замеру. */
   reissuable?: boolean;
 }

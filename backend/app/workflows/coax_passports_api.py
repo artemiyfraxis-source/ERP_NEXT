@@ -42,6 +42,12 @@ BORDER = "border"   # «на границе допуска» (СТО ФРАК-00
 HELD = "held"
 ACCEPTED_OPEN_BOX = "accepted_open_box"   # принято по изделию, коробка ещё не принята: паспорт уже напечатан
 PASSPORT_STATUSES = (ISSUED, READY, ACCEPTED_OPEN_BOX)
+# Старый «на границе» (до 04.12.2026): состояние серии рядом со статусом `border` (ревью #1260) — реестр не называет
+# действие, которое сервер запретит. Перемер, который тоже на границе (`repeat_of`), ждёт решения контролёра
+# (`vswr.awaiting_controller`: готовность `border` уже значит, что затухание не брак); иначе разрешён новый замер.
+BORDER_OPEN, BORDER_AWAITING = "open", "awaiting_controller"
+BORDER_REASONS = {BORDER_OPEN: "старый замер «на границе» (до 04.12.2026) — нужен новый замер",
+                  BORDER_AWAITING: "старый замер «на границе» (до 04.12.2026), перемер тоже на границе — ждёт решения контролёра"}
 REASONS = {REJECTED: "не принято ОТК", NOT_ACCEPTED: "не принято ОТК", ACCEPTED_OPEN_BOX: "Принято, коробка не закрыта", BORDER: "на границе — требуется перемер", HELD: HELD_NAME, UNMEASURED: "не измерено",
            NO_NUMBER: "номер не выдан"}
 
@@ -114,6 +120,13 @@ def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[Reg
     if control is not None and control.get("mode") != "none":
         return UNMEASURED
     return NOT_ACCEPTED
+
+
+def _border_state(item: RegisterItem, sample: list[RegisterItem]) -> str:
+    """Состояние старой серии «на границе» строки реестра: своя последняя запись или (паспорт по выборке) — записи
+    образцов: есть открытая серия — новый замер разрешён, иначе все ждут контролёра."""
+    units = [item] if item.verdict == BORDER else [unit for unit in sample if unit.verdict == BORDER]
+    return BORDER_OPEN if not units or any(not unit.repeat for unit in units) else BORDER_AWAITING
 
 
 def _rows(items: list[RegisterItem], controls: Mapping[Any, dict[str, Any] | None],
@@ -256,8 +269,12 @@ def passport_project(
                 kb["batch"] = shown
             continue
         has_pdf = status in PASSPORT_STATUSES
+        border_state = _border_state(item, [unit for unit in items if unit.task_id == item.task_id
+                                            and controls[item.task_id] is not None
+                                            and vswr_in_sample(controls[item.task_id], unit.position)]) if status == BORDER else None
         kb["items"].append({
-            "factory_number": item.factory_number, "status": status, "reason": REASONS.get(status, ""),
+            "factory_number": item.factory_number, "status": status,
+            "reason": BORDER_REASONS[border_state] if border_state else REASONS.get(status, ""), "border_state": border_state,
             "issued_at": item.document.issued_at.isoformat() if item.document else None,
             "version": item.document.version if item.document else None,
             "measured_on": _day(item.measured_at),
