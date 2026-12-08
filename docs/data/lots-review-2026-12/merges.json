@@ -1,0 +1,134 @@
+[
+ {
+  "id": "5cec8697-2a8a-4d70-91b7-d64cdabb8659",
+  "grn": "OLD.26.0000088",
+  "group": "ГС 2,5",
+  "from": "гильзы соединительные ГС 2.5",
+  "article": "ГС 2,5",
+  "version": 6,
+  "name": "Контакт ГС 2,5",
+  "rest": 298.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "8e2ac462-16cc-46b2-b476-202ca427b273",
+  "grn": "OLD.26.0000640",
+  "group": "ГС 2,5",
+  "from": "гильзы соединительные ГС 2.5",
+  "article": "ГС 2,5",
+  "version": 7,
+  "name": "Контакт ГС 2,5",
+  "rest": 0.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "acc3bb98-293c-4b84-8e2c-4ce2a0f6a56a",
+  "grn": "OLD.26.0000941",
+  "group": "U.FL",
+  "from": "U.FL-2LPHF6-088N2T-A-(35",
+  "article": "U.FL-2LPHF6-088N2T-A-(35)",
+  "version": 1,
+  "name": "Сборка кабельная U.FL-2LPHF6-088N2T-A-(35) с защелкой",
+  "rest": 92000.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "cf390403-fc25-468e-b743-3dae2a2855bc",
+  "grn": "OLD.26.0000587",
+  "group": "USB-C",
+  "from": "USB3.1-TYPE-C-24PM-035",
+  "article": "USB3.1 TYPE-C 24PM-035",
+  "version": 9,
+  "name": "USB Type-C 24pin (двухрядный)",
+  "rest": 319.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "02abfd82-d1d3-4f86-9aad-a89f58a1e0aa",
+  "grn": "OLD.26.0000968",
+  "group": "ПМ",
+  "from": "ПМ 16-6 42414",
+  "article": "ПМ 16-6",
+  "version": 6,
+  "name": "Наконечник ПМ 16–6",
+  "rest": 93.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "95e660b2-742f-424b-9ffc-200b85db2978",
+  "grn": "OLD.26.0000986",
+  "group": "ПМ",
+  "from": "42414",
+  "article": "ПМ 16-6",
+  "version": 2,
+  "name": "Наконечник ПМ 16–6",
+  "rest": 0.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "2f4936df-0ffb-44e3-8ece-8c956513aa6a",
+  "grn": "OLD.26.0000660",
+  "group": "косметика",
+  "from": "1,5KE24CA",
+  "article": "1.5KE24CA",
+  "version": 7,
+  "name": "",
+  "rest": 20.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "a8d05cca-f68b-4245-9461-225ceda81086",
+  "grn": "OLD.26.0000463",
+  "group": "косметика",
+  "from": "DS1071-1x2-FCB",
+  "article": "DS1071-1X2-FCB",
+  "version": 4,
+  "name": "DS1071 2pin (однорядный)",
+  "rest": 418.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "dca50e2f-63f0-4c55-b420-8789030ec8eb",
+  "grn": "OLD.26.0000653",
+  "group": "косметика",
+  "from": "I-DS1071-SCB01x3",
+  "article": "I-DS1071-SCB01X3",
+  "version": 9,
+  "name": "BLS розетка (мама) 3pin (однорядный)",
+  "rest": 240.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "8715b91b-4aec-4bac-bcf0-dd41dee869d8",
+  "grn": "OLD.26.0000731",
+  "group": "косметика",
+  "from": "I-DS1071-SCB01x3",
+  "article": "I-DS1071-SCB01X3",
+  "version": 7,
+  "name": "BLS розетка (мама) 3pin (однорядный)",
+  "rest": 400.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "b202e547-2f79-4ab3-bd8e-2408cabe5940",
+  "grn": "OLD.26.0000804",
+  "group": "косметика",
+  "from": "I-DS1071-SCB01x3",
+  "article": "I-DS1071-SCB01X3",
+  "version": 3,
+  "name": "BLS розетка (мама) 3pin (однорядный)",
+  "rest": 43.0,
+  "reserved": 0.0
+ },
+ {
+  "id": "484b254b-9861-43af-9810-5b20329f2f11",
+  "grn": "OLD.26.0000523",
+  "group": "косметика",
+  "from": "НВ4 600 0,12 белый",
+  "article": "НВ-4 600 0,12 белый",
+  "version": 2,
+  "name": "Провод НВ4 0,12 мм² белый",
+  "rest": 600.0,
+  "reserved": 0.0
+ }
+]
