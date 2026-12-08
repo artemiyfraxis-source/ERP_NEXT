@@ -268,6 +268,10 @@ def test_0255_declares_the_wire_and_cable_rows_moved():
         "wire_records", "coax_cable_records", "multi_cable_records", "lan_cable_records")),)
 
 
+def test_0256_declares_the_diameter_rows_moved():
+    assert MIGRATIONS["0256_dia_records"].moved == (("tech_operation_records", ("coax_dia_records", "awg_dia_records")),)
+
+
 def test_rows_moved_into_several_tables_are_summed(tmp_path):
     _write(tmp_path, "0001_a.py", 'revision = "0001_a"\ndown_revision = None\n')
     _write(tmp_path, "0002_b.py", 'revision = "0002_b"\ndown_revision = "0001_a"\nDESTRUCTIVE = False\n'

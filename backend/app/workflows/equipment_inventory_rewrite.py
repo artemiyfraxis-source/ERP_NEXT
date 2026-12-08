@@ -66,7 +66,7 @@ LIVE_COLUMNS = (
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in EQUIPMENT_ROWS.values()),
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in MATERIAL_ROWS.values()),
     # The bases with a table of their own (RECORD_ROWS: «Наконечники» 0252, «Терминалы» 0253,
-    # «Коаксиальные разъёмы» 0254, провода и кабели 0255).
+    # «Коаксиальные разъёмы» 0254, провода и кабели 0255, диаметры СПР.КАБ 0256).
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in RECORD_ROWS.values()),
     (EquipmentModelRow, ("name", "article", "maker")),
     (EquipmentTemplateToolRow, ("tool_name", "inventory_number")),
