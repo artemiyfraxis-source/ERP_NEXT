@@ -14,8 +14,8 @@ git (`git log`, `git show`, `git diff`, `git grep`) in this repo. Never delegate
 The owner's request, as the coordinator passed it, plus anything the coordinator already knows.
 
 ## Do
-1. Read only what the plan needs: the modules the request touches (`module-map.json`, `ARCHITECTURE.md`
-   section, the relevant `.claude/knowledge/memory/module-*.md` note) and code at the seams. The ERP's
+1. Read only what the plan needs: the modules the request touches (`module-map.json`, the `ARCHITECTURE.md`
+   index and `docs/architecture/<module>.md`, the relevant `.claude/knowledge/memory/module-*.md` note) and code at the seams. The ERP's
    own code, data and owner's words decide; SUPPLYMAP is legacy, never a behavior reference.
    `SOURCE.json` is frozen provenance, not something to repin or sync. Do not survey the whole repo.
 2. Split the request into tasks a worker can finish alone in one worktree. A good task has one zone (a

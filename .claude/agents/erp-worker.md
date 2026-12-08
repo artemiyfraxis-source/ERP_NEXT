@@ -22,7 +22,7 @@ the brief, and do not ask for it.
    and stop, never reset, rebase or checkout to repair it.
 3. Missing `backend/.venv` or `frontend/node_modules` → `node scripts/setup-env.mjs` in `<wt>` (it never moves Git).
 4. Claim check: `gh pr list --state open --json number,title,headRefName,files`; an open PR on your files → report.
-5. Read the brief's files and only your module's section of `ARCHITECTURE.md`. Screens: load `erp-screens` (plus
+5. Read the brief's files and only your module's `docs/architecture/<module>.md` (index: `ARCHITECTURE.md`). Screens: load `erp-screens` (plus
    `erp-dense-ui` / `erp-machine-hmi` where it says so). SUPPLYMAP is legacy — never read it.
 
 ## Work
