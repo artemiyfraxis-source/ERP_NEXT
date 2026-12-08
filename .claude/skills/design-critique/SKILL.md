@@ -1,6 +1,6 @@
 ---
 name: design-critique
-description: Get structured design feedback on usability, hierarchy, and consistency. Trigger with "review this design", "critique this mockup", "what do you think of this screen?", or when sharing a Figma link or screenshot for feedback at any stage from exploration to final polish.
+description: Structured design feedback (usability, hierarchy, consistency) on a screenshot or mockup; run on erp-screens after-shots.
 argument-hint: "<Figma URL, screenshot, or description>"
 ---
 

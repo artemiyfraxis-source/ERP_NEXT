@@ -23,6 +23,9 @@ frontend/vite.config.d.ts
 .claude/settings.local.json
 .claude/worktrees/
 .claude/migrate.lock
+# Coordinator name for the SessionStart line and the takeover lock (main checkout only)
+/.claude/coordinator.txt
+/.claude/coordinator.lock
 data/import/
 backend/names-fill*.log
 frontend/dist-tools/
@@ -30,7 +33,7 @@ backend/google-key.path
 backend/techcards-report.txt
 CLAUDE.local.md
 
-# Local Claude/Codex hand-off queue
+# Local session queue (coordinator)
 /TASKS.md
 # Local plans and screenshots (customer data; public repo)
 .claude/plans/

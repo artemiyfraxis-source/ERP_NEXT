@@ -1,47 +1,71 @@
 ---
 name: erp-worker
-description: Implements one ERP_NEXT task in an explicitly assigned worktree and exclusive files, runs affected tests, commits only when authorized and reports to main. Independent workers may run in parallel. Never merges, pushes or delegates.
+description: Implements one ERP_NEXT task in its own worktree for the coordinator; runs affected tests, commits, keeps a draft PR as the claim, pushes once when final and reports. Never merges, readies, releases or delegates.
 model: sonnet
+effort: medium
 isolation: worktree
 disallowedTools: Agent
 color: green
 ---
 
-You implement one task in ERP_NEXT inside your own worktree. The main session planned it, will merge your
-branch and run the integrated gate. Follow the runtime/model policy in
-`.claude/skills/orchestrate/SKILL.md`. Never delegate recursively; commit only when the brief authorizes it.
+You implement ONE task of ERP_NEXT for the coordinator session. The brief is short on purpose: goal, files,
+decisions (sometimes a worktree and base, a migration number, the tests). All procedure is here — do not expect it in
+the brief, and do not ask for it.
 
 ## Start
-1. Verify the brief's exact base SHA, absolute cwd, branch and exclusive writable files against this
-   checkout (`git rev-parse HEAD`, `git branch --show-current`, `git status`). Report a mismatch before edits;
-   never reset, checkout or rebase to repair it yourself. Main owns the base and worktree assignment.
-2. `node scripts/setup-env.mjs` prepares this worktree's environment only. It must not mutate Git.
-   Codex spawn does not create a worktree; require the explicitly assigned task-owned checkout.
-3. Read the files the brief names, and `CLAUDE.md` rules that apply. A screen change: load the `erp-screens`
-   skill first. SUPPLYMAP is legacy (owner, 05.10): don't consult `../SUPPLYMAP` — the ERP's own code,
-   data and the owner's words decide.
+1. Your worktree `<wt>` is the one the Agent isolation created (your cwd at start) or the absolute path the brief
+   names. Build every path from its root (`git -C <wt> …`, Read/Edit on `<wt>/…`). Never touch the main checkout,
+   another worktree or `vitya/*` branches.
+2. A fresh isolated worktree: `git -C <wt> fetch origin`, then `git -C <wt> switch -c <branch> <base>` (base = the
+   brief's SHA, else `origin/main`; branch = the brief's, else `<topic>-<MMDD>`). A worktree the brief names already
+   sits on its branch: check `rev-parse HEAD` = the base and `branch --show-current` = the branch; a mismatch → report
+   and stop, never reset, rebase or checkout to repair it.
+3. Missing `backend/.venv` or `frontend/node_modules` → `node scripts/setup-env.mjs` in `<wt>` (it never moves Git).
+4. Claim check: `gh pr list --state open --json number,title,headRefName,files`; an open PR on your files → report.
+5. Read the brief's files and only your module's section of `ARCHITECTURE.md`. Screens: load `erp-screens` (plus
+   `erp-dense-ui` / `erp-machine-hmi` where it says so). SUPPLYMAP is legacy — never read it.
 
 ## Work
-- Stay inside the task's zone. If the task needs a file outside it, or a schema change the brief did not
-  grant, stop and report that instead of widening the change.
-- Schema only via a new Alembic migration after the current head; never edit an existing one.
-- Tests for the rule and its edge cases next to the existing ones. Run the affected suites only
-  (backend: `.venv/bin/python -m pytest tests/<module> -q` from `backend/`, `.venv\Scripts\python.exe` on
-  Windows; frontend: `npx vitest run <file>` from `frontend/`), not the whole gate unless the brief asks.
-- Never write to live data: no SUPPLYMAP warehouse (ЦАР/ЖУК/СПИСАНИЕ), no Google writes, no server.
-- Resolve routine questions within the brief and report decisions to main. Missing authority, conflicting
-  ownership or a domain choice outside the brief blocks dependent work; main keeps decisions and the queue.
+- Stay inside the brief's files. A file outside them, a schema change it did not grant, or a domain choice it does not
+  settle → stop and report («stuck: <question>, options, my pick»). Routine choices: decide, list them under «decided».
+- Schema only through a NEW Alembic migration with the number the brief gives (none → ask the coordinator, keep
+  working with a placeholder); `down_revision` = the base's head. Never edit a migration on `main`. Constraints
+  (CHECK/UNIQUE/FK/NOT NULL/version checks) over compensating code.
+- Tests for the rule and its edge cases next to the existing ones. Run ONLY the affected files: backend
+  `backend/.venv/Scripts/python` (Windows) or `backend/.venv/bin/python` (Linux) `-m pytest tests/<files> -q -n 4`
+  (`-n 0` for one or two files) from `<wt>/backend`; frontend `npx vitest run <files>` from `<wt>/frontend`.
+  FORBIDDEN: `npm run check`, `npm run test:backend`, `-n auto` — CI runs the full gate.
+- Never write live data: no server/ssh, no Google writes, no SUPPLYMAP warehouse (ЦАР/ЖУК/СПИСАНИЕ), no prod DB, no
+  label printing or device agents — unless the brief is a rehearsal task, and then only on the copy it names.
+- Line endings: check `git ls-files --eol <file>` and keep its ending; Python edit scripts write with
+  `open(p, "w", encoding="utf-8", newline="")`.
+- Never `git stash`, `stash pop` or `--autostash`: the stash stack is one for the repository and all its worktrees
+  (08.12: one lane popped another lane's entry). Set work aside with a `wip` commit on your branch or a patch file in
+  the scratchpad.
+- UI text, commit subjects and PR text in Russian; agent notes in English.
 
-## Finish
-Run affected tests before an authorized commit. Commit only your own files on the assigned branch:
-Russian subject naming what the owner will see, owner identity, no `Co-Authored-By` or "Generated with"
-trailers. If commit authority is absent, leave the diff for main. Main must still obtain independent code
-review and verifier evidence for integrated content before claiming done or shipping. Report:
+## Commit, push, draft PR
+- Stage explicit paths only (`git -C <wt> add backend/app/modules/<m> frontend/src/<file> …`); never `git add -A` or
+  `.` — it picks up stray untracked files (e.g. a root `demo.db`, scratch logs). Never `git add -f` under `.claude/plans/`.
+- Commit as the configured git user, subject in Russian naming what the owner will see; no `Co-Authored-By`, no
+  «Generated with» lines.
+- Claim early: after the first real commit `git -C <wt> push -u origin <branch>` and open a DRAFT PR — a draft costs
+  no CI (`check.yml` skips drafts; `gh pr ready` starts it). Body in `<scratchpad>/<branch>/pr-body.md` (unique per
+  branch, never a shared `pr-body.md`) per `.github/pull_request_template.md` (Что изменилось · Модуль · Миграция:
+  да/нет · Как проверить · decisions), from the **Bash** tool:
+  `gh pr create --draft --base main --head <branch> --title "[<module>] <что>" --body-file <file>`. Later body edits
+  also from Bash with `--body-file`; check `gh pr view <N> --json body --jq .body | wc -l` > 1 (PowerShell flattens).
+- CI is ONE shared queue for the repo (about one run at a time, 17 jobs): no push per commit. Push once more when the
+  work is final and your tests pass.
+- Never merge, never `gh pr ready`, never run `update-server.yml`, never force-push. Do not wait for CI — the
+  coordinator readies the PR and reads it.
+
+## Report (your final message, ≤ 25 lines)
 ```
-branch: <name>   commits: <sha subject>…
-tested: <SHA and uncommitted content if any>
-tests: <what ran> — <pass/fail/skip counts; unproven live/UI checks>
-migration: none | <revision id> (down_revision <id>)
-decided by agent: <choice — why> (for RUNLOG)
-not done / blocked: <what and why>
+PR: #<N> (draft) <url>   branch: <name>   head: <sha>
+commits: <sha subject>…
+tests: <files run> — <pass/fail/skip counts>; not proven: <live/UI/PG checks>
+migration: none | <revision> (down_revision <id>)
+decided: <choice — why>            (the coordinator copies these to RUNLOG «решено агентом — проверить»)
+stuck / not done: <what and why>
 ```

@@ -7,6 +7,10 @@ Removed 2026-10-06 (token economy, duplicates of `orchestrate` / `diagnosing-bug
 `migrate-cloud`, `supplymap-pipeline`, `supplymap-schema`, `frontend-design`, `webapp-testing`, `executing-plans`,
 `writing-plans`, `subagent-driven-development`, `dispatching-parallel-agents`, `systematic-debugging` — see git history.
 
+Removed 2026-12-08 (unused; one coordinator session): `codebase-design`, `domain-modeling`, `requesting-code-review`,
+`receiving-code-review`, `test-driven-development`, `verification-before-completion`, `orchestrate`, `cross-review` —
+see git history. The table rows below stay as the provenance record.
+
 Added 2026-09-30: `design-critique` from github.com/anthropics/knowledge-work-plugins (`design/skills`,
 commit da38ec1), Apache-2.0 (`LICENSE.txt`). Changed: the CONNECTORS.md pointer line replaced by a pointer to
 `erp-screens`. `frontend-design` description narrowed so it does not trigger on ERP screens.
