@@ -29,6 +29,7 @@ from sqlalchemy import select
 
 from app.modules.production.api import production_uow_factory, shipped_task_ids, techcards_uow_factory
 from app.modules.production.domain import ProductionValidationError
+from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import (
     CONFIRMATION_KEY,
     CONFIRMATION_NAME,
@@ -527,6 +528,8 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
                 "verdict": item.outcome.value if item else None,
                 "verdict_name": verdict_name(item) if item else None,
                 "max_vswr": _num(item.max_vswr) if item else None,
+                # 03.12.2026: a sample unit measured up to the stand's top — its note goes into every passport of the batch.
+                "stand_note": stand_note_of(item.file_meta) if item else "",
             })
     return {"every": control["every"], "units": units}
 

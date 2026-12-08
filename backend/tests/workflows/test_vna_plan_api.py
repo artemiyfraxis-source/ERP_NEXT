@@ -417,3 +417,17 @@ def test_gamma_basis_follows_the_bench_rule_and_never_takes_a_pooled_file():
     own = replace(mil, rf=RfDetails(sides, "adapter", False), file_band_ghz=(0.001, 18))
     assert _gamma_basis(own, set(), (0.001, 6)) == "файл"
     assert _gamma_basis(replace(own, quantity=2), set(), (0.001, 6)) == ""
+
+
+def test_the_stand_clip_needs_a_loss_norm_at_the_stand_top():
+    """Координатор 08.12.2026 (ревью #1261): без таблицы потерь кабеля норма затухания на 18 ГГц не определена — замер до
+    предела стенда не планируется (нельзя судить по норме верха полосы 26,5 ГГц); норма заказчика или таблица — можно."""
+    from app.workflows.vna_plan_api import STAND_LOSS_UNDEFINED, stand_loss_defined
+
+    curve = {"cable": {"attenuationMax": [[1000, 0.5], [18000, 2.0], [26500, 2.5]]}}
+    assert stand_loss_defined(curve, 18000)
+    assert not stand_loss_defined({"cable": {"lossDbM": 2.5}}, 18000)
+    assert not stand_loss_defined({}, 18000)
+    from app.modules.references.coax_vswr import SOURCE_CUSTOMER
+    assert stand_loss_defined({"source": SOURCE_CUSTOMER, "customer": {"lossMaxDb": 3.0}}, 18000)
+    assert STAND_LOSS_UNDEFINED == "Норма затухания на 18 ГГц не определена — перевыпустите ЭТК изделия"

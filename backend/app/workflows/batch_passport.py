@@ -218,9 +218,10 @@ def _vswr_rows(number_text: str, measurement, instruments: Mapping[UUID, Any]) -
     if measurement.norm_vswr_max is not None:
         value += f", норма ≤ {number(measurement.norm_vswr_max)}"
     value += allowance_text(measurement.max_vswr, measurement.norm_vswr_max, measurement.uncertainty)
-    if stand_note := stand_note_of(measurement.file_meta):   # 03.12.2026: measured up to the stand's top
-        value += "; " + stand_note
-    rows = [{"kind": "vswr", "title": number_text, "criterion": f"КСВН: {value}",
+    # 03.12.2026: measured up to the stand's top — right after «КСВН», so `short_norm` (cut at «; », ~120 знаков) keeps it.
+    stand_note = stand_note_of(measurement.file_meta)
+    label = f"КСВН ({stand_note})" if stand_note else "КСВН"
+    rows = [{"kind": "vswr", "title": number_text, "criterion": f"{label}: {value}",
              "result": {VswrVerdict.PASS: "pass", VswrVerdict.FAIL: "fail"}.get(measurement.verdict),
              "tool": f"{tool}, {when}" if when else tool}]
     if measurement.loss_peak_db is not None:

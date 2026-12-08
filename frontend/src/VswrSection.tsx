@@ -11,7 +11,7 @@ import {
   type VnaCaptureSettings,
 } from "./api";
 import { useCanPrint } from "./rights";
-import { printCoaxPassport, standNoteOf } from "./coaxPassportPrint";
+import { printCoaxPassport } from "./coaxPassportPrint";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDate, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -290,8 +290,6 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
         <StatusChip status={tone.label} tone={tone.tone} title={tone.hint} /> Макс. КСВН <b>{num(result.max_vswr)}</b> на {num(result.max_vswr_mhz, 1)} МГц · попытка {result.attempt}
         {result.norm_vswr_max !== null && <> · норма ≤ {num(result.norm_vswr_max)}</>}
       </p>
-      {/* 03.12.2026: замер до предела стенда — своей строкой, её не вытесняет текст решения. */}
-      {standNoteOf(result) && <p className="warning-inline" role="note">{standNoteOf(result).charAt(0).toUpperCase() + standNoteOf(result).slice(1)}</p>}
       {result.verdict_manual && <p className="vswr-norm is-undefined">Вердикт назначен контролёром: {result.verdict_reason}</p>}
       {result.decision?.status === "border" && <p className="warning-inline" role="status">{result.decision.text}{result.decision.uncertainty != null ? ` (погрешность ВАЦ ±${num(result.decision.uncertainty, 3)})` : ""}.</p>}
       {!result.verdict_manual && result.verdict === "fail" && result.verdict_reason && result.decision?.status !== "border" && <p className="danger-text">{result.verdict_reason}</p>}

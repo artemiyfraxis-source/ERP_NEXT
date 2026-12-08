@@ -476,5 +476,12 @@ def test_the_stand_limit_note_stays_in_the_controllers_decision_and_the_batch_pa
     confirmed = confirm_pass(uuid4(), 1, "проверен по паспорту", Actor(id=uuid4(), name="Контролёр", department="ОТК"),
                              datetime(2026, 12, 8, tzinfo=timezone.utc), uow)
     assert confirmed.verdict_reason.endswith("; выше 18 ГГц не проверяется — предел стенда")
+    from app.workflows.passport_sheet import short_norm
+
     [row] = [item for item in _vswr_rows("FRX.70К.26.20.1", confirmed, {}) if item["kind"] == "vswr"]
-    assert row["criterion"].endswith("; выше 18 ГГц не проверяется — предел стенда") and row["result"] == "pass"
+    assert row["criterion"].startswith("КСВН (выше 18 ГГц не проверяется — предел стенда): пик") and row["result"] == "pass"
+    # Both renderers of the batch passport (PDF and the public page) shorten the criterion — the note survives it.
+    assert "выше 18 ГГц не проверяется — предел стенда" in short_norm(row["criterion"])
+    # ОТК (окно изделия и задания) читает замер через `_vswr_result` — оговорка идёт вместе с вердиктом.
+    from app.workflows.qc_items_api import _vswr_result
+    assert _vswr_result(confirmed, {})["stand_note"] == "выше 18 ГГц не проверяется — предел стенда"

@@ -257,6 +257,8 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
                 <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+                {/* 03.12.2026: замер до предела стенда — оговорка рядом с КСВН (ревью #1261). */}
+                {item.vswr?.stand_note && <small className="muted">{item.vswr.stand_note}</small>}
               </button>
               {/* Партия: замер изделия из выборки — с ВАЦ или из файла, прямо из плитки (решения по изделию нет). */}
               {!card.items_mode && measures && canQuality && item.in_sample && <span className="qc-tile-actions">

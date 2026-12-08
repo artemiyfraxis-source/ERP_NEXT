@@ -256,3 +256,13 @@ it("«без проверки» words the accept button, the escalation shows it
   expect(await screen.findByText("Выборка не прошла — сплошной контроль: образец FRX.831К.КБ1.1 забракован")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Принять по выборке|Принять партию/ })).toBeNull();
 });
+
+// Ревью #1261: замер до предела стенда (03.12.2026) — оговорка на плитке изделия рядом с КСВН.
+it("shows the stand-limit note on the item tile next to its VSWR", async () => {
+  vi.mocked(qualityApi.task).mockResolvedValue({ ...card, items: card.items.map((item, index) => index === 0 && item.vswr
+    ? { ...item, vswr: { ...item.vswr, stand_note: "выше 18 ГГц не проверяется — предел стенда" } } : item) });
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: session() }));
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).getByRole("button", { name: "FRX.831К.КБ1.1 — годен" })).toHaveTextContent("выше 18 ГГц не проверяется — предел стенда");
+});

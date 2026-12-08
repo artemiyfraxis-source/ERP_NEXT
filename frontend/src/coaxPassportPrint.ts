@@ -126,7 +126,9 @@ function acceptance(passport: CableAssemblyPassport): string {
   const sample = passport.vswr_sample;
   let table = "";
   if (!passport.checks.length && sample) {
-    lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило. Результаты выборки партии:`);
+    // 03.12.2026: образцы, измеренные до предела стенда, — та же оговорка, что в паспорте образца.
+    const stand = [...new Set(sample.units.map((unit) => unit.stand_note ?? "").filter(Boolean))].sort().join("; ");
+    lines.push(`КСВН: контроль выборочный 1 из ${sample.every} — изделие в выборку не входило${stand ? `; образцы — ${stand}` : ""}. Результаты выборки партии:`);
     const rows = sample.units.map((unit) => `<tr><td>${unit.position}</td><td>${escapeHtml(unit.factory_number || "не выдан")}</td>` +
       `<td>${escapeHtml(unit.verdict_name ?? "не измерено")}</td><td>${unit.max_vswr !== null ? num(unit.max_vswr) : DASH}</td></tr>`).join("");
     table = `<table><thead><tr><th>№ в партии</th><th>Заводской №</th><th>Результат</th><th>Наибольший КСВН</th></tr></thead><tbody>${rows}</tbody></table>`;

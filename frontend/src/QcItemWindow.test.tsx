@@ -295,3 +295,9 @@ it("shows a decided row of a read-only item as the verdict and then who and when
   expect(within(row).getByText("годно · 500").tagName).toBe("B");
   expect(within(row).getByText(/^Васильев Артемий · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
 });
+
+// Ревью #1261: замер до предела стенда (03.12.2026) — ОТК видит оговорку рядом с вердиктом КСВН.
+it("shows «выше 18 ГГц не проверяется — предел стенда» next to the VSWR verdict", async () => {
+  open(card({ vswr: { ...vswr, stand_note: "выше 18 ГГц не проверяется — предел стенда" } }, { version: 2, state: "open" }));
+  expect(await screen.findByText(/годно \(выше 18 ГГц не проверяется — предел стенда\) ·/)).toBeInTheDocument();
+});

@@ -161,3 +161,11 @@ it("states «выше 18 ГГц не проверяется — предел с�
   expect(html).toContain("результат — Годно (выше 18 ГГц не проверяется — предел стенда)");
   expect(buildCoaxPassportHtml(passport())).not.toContain("предел стенда");
 });
+
+// Ревью #1261, «1 из N»: изделие вне выборки — оговорку о пределе стенда несут образцы выборки.
+it("an item outside the sample states the stand limit of the sampled units", () => {
+  const note = "выше 18 ГГц не проверяется — предел стенда";
+  const html = buildCoaxPassportHtml(passport([], { vswr_sample: { every: 3, units: [
+    { position: 1, serial_number: "ПЗ-1-01", factory_number: "FRX.1", verdict: "pass", verdict_name: "Годно", max_vswr: 1.31, stand_note: note }] } }));
+  expect(html).toContain(`изделие в выборку не входило; образцы — ${note}`);
+});

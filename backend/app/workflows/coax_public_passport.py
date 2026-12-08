@@ -37,7 +37,7 @@ from app.shared.public_url import item_passport_path, public_settings, verify_it
 from app.workflows.coax_passport_archive import ITEM, accepted_by_otk, issued_pdf
 from app.workflows.coax_passport_pdf import (
     day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
-    vswr_series,
+    sample_stand_note, vswr_series,
 )
 from app.workflows.item_passport import serial_passport
 from app.workflows.passport_sheet import short_norm
@@ -201,7 +201,7 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         "measured": measured_text(passport) if (check or sample_measured) else "",
         "measured_band": _band(measurement.get("band_mhz")),
         # 03.12.2026: measured up to the stand's top — said next to the verdict and the measured band.
-        "stand_note": stand_note_of(measurement.get("file_meta")) if check else "",
+        "stand_note": stand_note_of(measurement.get("file_meta")) if check else sample_stand_note(sample),
         "decision": decision, "date": date, "passed": bool(check and check.get("verdict") == "pass")
         or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
         "instrument": instrument_text(check.get("instrument")) if check else "",
