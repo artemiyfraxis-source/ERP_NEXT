@@ -137,6 +137,36 @@ it("picks an ОТК item by project, КБ and factory number in one row; then sh
   expect(within(action).getByText(/Калибровка 10:00 покрывает 10–6 000 МГц · действует до 14:00/)).toBeInTheDocument();
 });
 
+// 08.12.2026 (ревью #1260): одна запись — одни слова. Старый «на границе» (до 04.12.2026) в выборе изделия, на плитках КБ и в
+// «Прошлый замер» — по состоянию серии (`vswrLegacyBorder`): открыта — «нужен новый замер», перемер тоже на границе — «ждёт
+// решения контролёра»; «годен» и «на границе» для такой серии не пишутся.
+it("words a legacy border item by the state of its series in the item picker, the КБ tiles and «Прошлый замер»", async () => {
+  const legacy = (position: number, repeat: boolean) => ({ ...serial(position, true), attempts: repeat ? 2 : 1,
+    latest: { id: `m${position}`, verdict: "border", max_vswr: 1.46, max_vswr_mhz: 4890, repeat_of: repeat ? "m0" : null,
+      measured_at: "2026-12-01T10:00:00+03:00" } as unknown as VswrTaskOverview["serials"][number]["latest"] });
+  const withLegacy: VswrTaskOverview = { ...overview, serials: [serial(1, true), legacy(2, true), legacy(3, false), serial(4, false)] };
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state());
+  vi.spyOn(productionApi, "vswrTasks").mockResolvedValue({ tasks: [task] });
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue(withLegacy);
+  vi.spyOn(vnaBenchApi, "plan").mockResolvedValue(plan);
+  render(<VnaBench canEdit />);
+  fireEvent.click(await screen.findByRole("button", { name: "выбрать без скана" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Из ОТК" }));
+  fireEvent.change(await screen.findByLabelText("Проект"), { target: { value: "831К." } });
+  fireEvent.change(screen.getByLabelText("КБ"), { target: { value: "t1" } });
+  await waitFor(() => expect(screen.getByLabelText("Изделие")).toBeEnabled());
+  const options = within(screen.getByLabelText("Изделие")).getAllByRole("option").map((option) => option.textContent ?? "");
+  expect(options.find((text) => text.includes("КБ1.2"))).toMatch(/ждёт решения контролёра, КСВН 1,46/);
+  expect(options.find((text) => text.includes("КБ1.3"))).toMatch(/нужен новый замер, КСВН 1,46/);
+  fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "3" } });
+  const tiles = await screen.findByRole("region", { name: "Изделия КБ1" });
+  expect(within(tiles).getByText("Нужен новый замер")).toHaveAttribute("data-tone", "warning");
+  expect(within(tiles).getByText("Ждёт решения контролёра")).toHaveAttribute("data-tone", "warning");
+  expect(within(tiles).getAllByText("Годен")).toHaveLength(1);   // only the pass of position 1
+  expect(await screen.findByText("Нужен новый замер", { selector: "b" })).toBeInTheDocument();   // «Прошлый замер»
+  expect(screen.queryByText(/на границе/i)).not.toBeInTheDocument();
+});
+
 it("preselects «Из ОТК» from the ОТК link with the profile by the ETK and offers the calibration", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ steps: pending }), calibration: noCalibration }));
   vi.spyOn(vnaBenchApi, "resolve").mockResolvedValue({ candidates: [kb] });
@@ -181,7 +211,9 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   const read = vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({ session: session({ items: [border(false)] }) }));
   const next = vi.spyOn(vnaBenchApi, "nextConnection").mockResolvedValue(state({ session: session({ items: [border(true)] }) }));
   const { unmount } = render(<VnaBench canEdit />);
-  expect(await screen.findByText("НА ГРАНИЦЕ")).toBeInTheDocument();
+  // 08.12.2026: слова старой серии — по её состоянию (`vswrLegacyBorder`), не «НА ГРАНИЦЕ».
+  expect(await screen.findByText("НУЖЕН НОВЫЙ ЗАМЕР")).toBeInTheDocument();
+  expect(screen.queryByText(/^на границе$/i)).not.toBeInTheDocument();
   expect(screen.getByText("Перемерьте: отключите изделие, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Принять" })).not.toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Перемерить" }));
@@ -196,6 +228,7 @@ it("on «на границе» asks to re-measure first; a second «на гра�
   const decide = vi.spyOn(vnaBenchApi, "decide").mockImplementation(async () => { read.mockResolvedValue(decided); return decided; });
   render(<VnaBench canEdit />);
   expect(await screen.findByText("Перемер тоже на границе допуска — решите: принять или брак.")).toBeInTheDocument();
+  expect(screen.getByText("ЖДЁТ РЕШЕНИЯ КОНТРОЛЁРА")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Перемерить" })).not.toBeInTheDocument();
   // The item's screen goes onto the VNA first (preview); the decision waits until that action is over.
   await waitFor(() => expect(vnaBenchApi.preview).toHaveBeenCalled());

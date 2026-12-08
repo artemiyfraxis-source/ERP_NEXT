@@ -2,17 +2,29 @@ import { useEffect, useState } from "react";
 import { failureText } from "./api";
 import { EMPTY, formatNumber } from "./format";
 import { vnaBenchApi, type VnaHistoryRow } from "./vnaBenchApi";
+import { LEGACY_BORDER, legacyBorderState } from "./vswrLegacyBorder";
 import "./VnaJournal.css";
 
 /* «Журнал замеров» карточки ВАЦ (ОТК-4): все замеры КСВН изделий этим прибором, новые сверху. Только чтение:
    изделие — заводской номер с этикетки (до печати — номер задания и позиция), КБ и проект — из задания,
    итог — вердикт и наибольший КСВН в полосе, контролёр — тот, кто снял замер. */
 
-const VERDICT: Record<VnaHistoryRow["verdict"], { text: string; tone: string }> = {
-  pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" }, // Замер «на границе» (до 04.12.2026) лежит в пределах нормы ± U ВАЦ, то есть ≤ норма + U — по СТО-002 изм. 2 это «годен» (#1198).
-  border: { text: "годен", tone: "tone-ok" },
+const VERDICT: Record<Exclude<VnaHistoryRow["verdict"], "border">, { text: string; tone: string }> = {
+  pass: { text: "годен", tone: "tone-ok" }, fail: { text: "не годен", tone: "tone-danger" },
   held: { text: "ждёт подтверждения контролёра", tone: "tone-warn" },
 };
+
+/** Итог строки. Старый «на границе» (до 04.12.2026) — слова `vswrLegacyBorder` по состоянию серии, как на пульте и
+ *  плитках. Строка журнала не несёт `repeat_of`, состояние — по строкам того же изделия в журнале: есть более поздняя
+ *  попытка — история; перед ней уже был «на границе» — это перемер, ждёт решения контролёра; иначе — нужен новый замер. */
+function rowVerdict(row: VnaHistoryRow, rows: VnaHistoryRow[]): { text: string; tone: string } {
+  if (row.verdict !== "border") return VERDICT[row.verdict];
+  const same = rows.filter((other) => other.serial_number === row.serial_number && other.id !== row.id);
+  const repeat = same.some((other) => other.attempt < row.attempt && other.verdict === "border");
+  const state = legacyBorderState({ verdict: "border", repeat_of: repeat ? "перемер" : null },
+    !same.some((other) => other.attempt > row.attempt)) ?? "open";
+  return { text: LEGACY_BORDER[state].word, tone: state === "closed" ? "muted-text" : "tone-warn" };
+}
 
 /** Момент замера по Москве (сервер отдаёт UTC): «27.11 12:10». */
 export function moscowMoment(value: string): string {
@@ -52,7 +64,7 @@ export function VnaJournal() {
       <thead><tr><th scope="col">Дата</th><th scope="col">Изделие / заводской номер</th><th scope="col">КБ / проект</th>
         <th scope="col">Результат</th><th scope="col" className="num">КСВН макс.</th><th scope="col">Контролёр</th></tr></thead>
       <tbody>{data.rows.map((row) => {
-        const verdict = VERDICT[row.verdict];
+        const verdict = rowVerdict(row, data.rows);
         return <tr key={row.id}>
           <td className="num">{moscowMoment(row.measured_at)}</td>
           <td><span className="vna-journal-number">{row.factory_number ?? `${row.task_number} · № ${row.position}`}</span>

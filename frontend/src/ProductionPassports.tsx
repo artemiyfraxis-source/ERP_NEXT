@@ -9,9 +9,13 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay } from "./format";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
+import { LEGACY_BORDER, capitalized } from "./vswrLegacyBorder";
 
+/* Старый «на границе» (до 04.12.2026): статус сервера `border` — серия не закрыта; одна фраза на строку — слова
+   `vswrLegacyBorder` в статусе, без повтора серверной причины «на границе — требуется перемер» рядом. Ждёт ли перемер
+   решения контролёра, статус паспорта не говорит — это видно на пульте и в плитках КБ. */
 const STATUS_TEXT: Record<PassportItem["status"], string> = {
-  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: "Нужен перемер", unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК", accepted_open_box: "Принято, коробка не закрыта", held: "Ждёт подтверждения контролёра",
+  issued: "Выдан", ready: "Готов к выдаче", rejected: "Не принято ОТК", border: capitalized(LEGACY_BORDER.open.word), unmeasured: "Не измерено", no_number: "Номер не выдан", not_accepted: "Не принято ОТК", accepted_open_box: "Принято, коробка не закрыта", held: "Ждёт подтверждения контролёра",
 };
 const STATUS_TONE: Record<PassportItem["status"], "success" | "info" | "danger" | "neutral" | "warning"> = {
   issued: "success", ready: "info", rejected: "danger", border: "warning", unmeasured: "neutral", no_number: "warning", not_accepted: "neutral", accepted_open_box: "info", held: "warning",
@@ -163,7 +167,7 @@ function PassportProjectBody({ card, print, reissue }: { card: PassportProjectCa
             <a className="link-button" href={item.pdf_url} target="_blank" rel="noopener">PDF</a>
             <button type="button" className="link-button" onClick={() => print(item)}>Печать</button>
             {item.reissuable && <button type="button" className="link-button" aria-label={`Перевыпустить ${item.factory_number ?? ""}`} onClick={() => void reissue(item, item.factory_number ?? "")}>Перевыпустить</button>}
-          </span> : <span className="muted">{item.reason}</span>}</td>
+          </span> : <span className="muted">{item.status === "border" ? "" : item.reason}</span>}</td>
         </tr>)}</tbody>
       </table>}
     </section>)}
