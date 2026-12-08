@@ -70,6 +70,17 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
 
   const stored = (key: string) => control.offsets.find((item) => item.key === key);
   const lengthNow = linkUp ? decimal(control.length_correction?.value) : null;
+  // D54 as it was when the length was measured — captured with the first keystroke of the measurement (or, if the
+  // machine had not sent it yet, as soon as it does — nothing can be sent before), cleared with the measurement. The
+  // panel re-polls every 1–3 s: the live value at the click would already hold a pulse whose answer was lost, and the
+  // server's «поправка станка изменилась» guard would let the same measurement correct the length twice.
+  const [lengthSeen, setLengthSeen] = useState<string | null>(null);
+  const lengthEntered = (measured.length_mm ?? "").trim() !== "";
+  const liveCorrection = lengthNow !== null ? control.length_correction?.value || null : null;
+  useEffect(() => {
+    if (!lengthEntered) setLengthSeen(null);
+    else if (lengthSeen === null && liveCorrection !== null) setLengthSeen(liveCorrection);
+  }, [lengthEntered, lengthSeen, liveCorrection]);
   const etkKeys = MEASURABLE.filter(([key]) => !!stored(key)?.etk && key !== "length_mm");
   const etkAllowed = !!plan?.group_id && etkKeys.length > 0;
 
@@ -120,6 +131,7 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     : lengthSending && control.problem ? control.problem.startsWith("Записывать можно, когда")
       ? "Поправка — после остановки и готовности станка" : operatorText(control.problem)
     : rows.some((row) => row.problem) ? rows.find((row) => row.problem)!.problem
+    : lengthSending && lengthSeen === null ? "Станок не прислал поправку длины — дождитесь данных"
     : !toSend.length ? "Введите, сколько получилось" : "";
 
   const save = async () => {
@@ -128,8 +140,8 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
     try {
       const items: CorrectionBody[] = toSend.map((row) => ({ parameter: row.key, case: "machine" as const,
         measured: measured[row.key].trim(), seen: mm(row.written!),
-        // The PLC correction shown with the measurement: the server refuses a repeat over a changed one.
-        ...(row.length && lengthNow !== null && control.length_correction?.value ? { seen_correction: control.length_correction.value } : {}) }));
+        // The PLC correction as it was when the piece was measured: the server refuses a repeat over a changed one.
+        ...(row.length && lengthSeen !== null ? { seen_correction: lengthSeen } : {}) }));
       const answer = await machineControlApi.correctBatch(inventory, items);
       const out: { tone: "ok" | "danger"; text: string }[] = [];
       for (const [index, item] of items.entries()) {
