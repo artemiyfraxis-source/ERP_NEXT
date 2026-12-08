@@ -796,6 +796,25 @@ def test_a_p_number_is_flagged_and_never_created(sessions):
     assert "П2599-1.1: номер «П2599-1.1» не формата проекта ERP" in text
 
 
+def test_a_partner_only_project_without_an_invoice_waits_and_is_created_once_invoiced(sessions):
+    # Owner 08.12.2026: a partner project enters our ERP once its invoice is issued.
+    _seed(sessions)
+    waiting = {**_project("820К.1", "i1", [_kb("КБ1", _row("A", 1))], customer="АО «Новый»"), "invoiced_at": None}
+    text = _reconcile(sessions, _feed(extra=(waiting,)), pp.Mode.FULL)
+    kitsets, links, _ = _state(sessions)
+    assert "820К.1" not in kitsets and links["820К.1"].adopted_at is None
+    assert "800К.1" in kitsets  # an invoiced partner-only project is still created
+    assert f"{pp.AWAITING_INVOICE}: 1: 820К.1" in text and "Заведены из ленты: 1 (800К.1)" in text
+    report = _reconcile(sessions, _feed(extra=(waiting,)), pp.Mode.REPORT, now=LATER, dry_run=True)
+    assert f"{pp.AWAITING_INVOICE}: 1: 820К.1" in report
+
+    invoiced = {**waiting, "invoiced_at": "2026-12-08"}
+    text = _reconcile(sessions, _feed(extra=(invoiced,)), pp.Mode.FULL, now=LATER)
+    kitsets, links, _ = _state(sessions)
+    assert "820К.1" in kitsets and links["820К.1"].adopted_at == LATER
+    assert "Заведены из ленты: 1 (820К.1)" in text and pp.AWAITING_INVOICE not in text
+
+
 def test_the_partner_deadline_fills_only_an_empty_one_and_in_kp_dash_is_customer_material(sessions):
     from datetime import date
 
