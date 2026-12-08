@@ -24,7 +24,8 @@ test("every module has one explicit owner", () => {
   const ids = moduleMap.modules.map(({ id }) => id);
   assert.equal(new Set(ids).size, ids.length);
   for (const module of moduleMap.modules) {
-    assert.equal(module.owner, "supplymap");
+    // supplymap — ported from SUPPLYMAP (frozen SOURCE.json); erp — written in the ERP itself or ported from elsewhere.
+    assert.ok(["supplymap", "erp"].includes(module.owner), `${module.id}: owner ${module.owner}`);
   }
 });
 
