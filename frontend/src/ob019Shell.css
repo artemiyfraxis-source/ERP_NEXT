@@ -11,7 +11,8 @@
 .ob019-strip > .machine-pult.is-open { flex-basis: auto; }
 .ob019-cmds button.machine-stop { min-width: 120px; min-height: 44px; font-size: 14px; font-weight: 600; letter-spacing: 0; }
 
-.ob019-cmds { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 12px 20px 10px; border-bottom: 1px solid var(--border); }
+/* Two classes: machines.css (later in the «Оборудование» chunk) sets .machine-controls to a grid. */
+.machine-controls.ob019-cmds { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 12px; padding: 12px 20px 10px; border-bottom: 1px solid var(--border); }
 .ob019-cmds .machine-cmd { max-width: 240px; }
 .ob019-cmds .ob019-estop { margin-left: auto; align-self: center; text-align: right; font-size: 13px; color: var(--muted-foreground);
   line-height: 1.4; max-width: 300px; }
@@ -23,7 +24,7 @@
 .ob019-raw { margin: 0 0 12px; font-size: 13px; overflow-wrap: anywhere; }
 .ob019-raw code { font-size: 12px; }
 @media (max-width: 1100px) {
-  .ob019-strip, .ob019-cmds, .machine-controls.ob019-cmds-off { display: block; padding-left: 14px; padding-right: 14px; }
+  .ob019-strip, .machine-controls.ob019-cmds, .machine-controls.ob019-cmds-off { display: block; padding-left: 14px; padding-right: 14px; }
   .ob019-cmds .ob019-estop { margin-left: 0; text-align: left; max-width: none; flex-basis: 100%; }
 }
 .ob019-strip .machine-status-link .fact + .fact::before { content: "·"; margin: 0 7px; }
