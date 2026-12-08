@@ -456,7 +456,7 @@ it("БД-1: terminals show Russian headers and «гнездо/штырь» inste
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   expect(await screen.findByText("T-DS1070-SC600")).toBeInTheDocument();
   const headers = screen.getAllByRole("columnheader").map((header) => header.textContent?.trim());
-  for (const russian of ["Наименование", "Серия", "Тип контакта", "Артикул контакта (катушка)", CRIMP_COLUMN_TITLE, "AWG", "Максимальная сила тока, А"]) expect(headers).toContain(russian);
+  for (const russian of ["Наименование", "Серия", "Тип контакта", "Артикул контакта (катушка)", CRIMP_COLUMN_TITLE, "AWG", "Макс. ток, А"]) expect(headers).toContain(russian);
   expect(headers.join("|")).not.toMatch(/Product|Series|REEL|DATASHEET|, N/);
   // Обжим: по строке на сечение, сечение один раз; пустой обжим — одно «—»; «От/До AWG» — одна колонка «30–26».
   const crimpRows = Array.from(document.querySelectorAll(".crimp-row")).map((row) => row.textContent);

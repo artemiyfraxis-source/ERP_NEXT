@@ -169,6 +169,9 @@ export interface DataTableProps<T> {
   onSearch?: (query: string) => void;
   /** Подпись кнопки `onSearch` (по умолчанию «Найти»): «Проверить артикул». */
   searchButton?: string;
+  /** Запрос, по которому сервер уже отобрал строки (`onSearch`): пока в поле он же, строки по словам не сужаются —
+   *  найденное сервером (заводской номер, проект) может не быть ни в одной колонке. */
+  searchedQuery?: string;
   /** Что ещё строки ищет поиск, кроме колонок: скрытые опознаватели записи (полное имя, артикул BAG, синонимы). */
   searchText?: (row: T) => CellValue[];
   searchLabel?: string;
@@ -487,6 +490,7 @@ export function DataTable<T>({
   cards,
   onSearch,
   searchButton = "Найти",
+  searchedQuery,
   searchText,
   searchLabel,
   searchPlaceholder,
@@ -670,7 +674,8 @@ export function DataTable<T>({
       if (column && String(column.value(row) ?? "") !== wanted) return false;
     }
     return true;
-  }), (row) => [...columns.map((column) => column.value(row)), ...(searchText?.(row) ?? [])], query), [rows, columns, filters, query, searchText]);
+  }), (row) => [...columns.map((column) => column.value(row)), ...(searchText?.(row) ?? [])],
+  searchedQuery !== undefined && query.trim() === searchedQuery.trim() ? "" : query), [rows, columns, filters, query, searchText, searchedQuery]);
   const counted = presetCountsFollowSearch ? searched : rows;
   // the chips' counts: once per rows and chips, not on every render (a list in blocks renders as the window moves)
   const presetCounts = useMemo(() => presets.map((item) => counted.filter(item.test).length), [counted, presets]);

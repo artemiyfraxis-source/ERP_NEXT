@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import { autoConfig, generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
-import { initState, makeGen, updateEndpoint } from "./tcGenLogic";
+import { initState, makeGen, rotaryMachineByDia, updateEndpoint } from "./tcGenLogic";
 
 // Прогон 25.10 по 95 производственным сборкам без техкарт (tcGenBatch.autoConfig — то же, что «Создать»): состав
 // приходит как GET /api/techcards/kitsets/{project}/bom/{index}, со справочным названием `title` у каждой позиции.
@@ -370,5 +370,43 @@ describe("кабель или провод — по списку БД.ПРОВ, 
       comp("k2", "Провод", "USB 3.0 кабель 4C", "0.2")]);
     const { ops } = opsOf(b, withProv({ cable_kind: "multi", fields: { "Марка": "USB 3.0 кабель 4C", "Число жил": "4" } }));
     expect(ops.find((o) => o.opKey === "stripCoresA1")!.tmplHint).toBe("STRIP_CABLE_usb_3.2");
+  });
+});
+
+describe("станок резки на роторе — по Ø кабеля из БД.ПРОВ для любого кабеля (08.12, 663К.2 КБ9/12/15)", () => {
+  // Кабель в оболочке на CUT_COAX+2strip: малый BZW-886+Q2 (ОБ.094) — «Ø до 5,5 мм» включительно, большой BZW-50X (ОБ.095) — свыше.
+  const lan = (od?: string) => ({ cable_kind: "lan", fields: { "Марка": "ParLan Patch U/UTP Cat5e 4x2x0,60", "Число жил": "8", "Экран": "нет",
+    ...(od ? { "Наружный диаметр, мм": od } : {}) } });
+  const kb = () => bom("Кабельная сборка LAN", [comp("k0", "Соед", "DS1107-W", 1, "USB-A вилка под пайку"),
+    comp("k1", "Соед", "USB-FA", 1, "Корпус USB-A 2.0 4 конт."), comp("k2", "Провод", "ParLan Patch U/UTP Cat5e 4x2x0,60", "0.5")]);
+  const withLan = (od?: string): BatchRefs => ({ ...REFS, prov: [lan(od)] });
+  const cutOf = (od?: string) => {
+    const { D, S } = run(kb(), withLan(od));
+    const g = makeGen(D, S), cut = g.getActiveOps()[0], cfg = g.buildConfig();
+    return { cut, cfgCut: (cfg.ops as Array<Record<string, unknown>>)[0], warnings: g.rotaryMachineWarnings_() };
+  };
+
+  it("Ø 5,6 — большой ОБ.095, в конфиге станок с инв. номером", () => {
+    const { cut, cfgCut, warnings } = cutOf("5,6");
+    expect(cut).toMatchObject({ type: "cutWireStrip", tmplHint: "CUT_COAX+2strip", machine: "BZW-50X" });
+    expect(cfgCut.machine).toEqual({ model: "BZW-50X", inventory: "ОБ.095", name: "Станок резки провода с роторной зачисткой больш." });
+    expect(warnings).toEqual([]);
+  });
+
+  it("Ø 5,5 — ещё малый (граница «до 5,5» включительно), Ø 4 — малый ОБ.094", () => {
+    expect(cutOf("5,5").cut.machine).toBe("BZW-886+Q2");
+    expect((cutOf("4").cfgCut.machine as { inventory: string }).inventory).toBe("ОБ.094");
+  });
+
+  it("Ø неизвестен — станка нет (в ЭТК оба), мягкое предупреждение", () => {
+    const { cut, cfgCut, warnings } = cutOf();
+    expect(cut.tmplHint).toBe("CUT_COAX+2strip");
+    expect(cut.machine).toBeUndefined();
+    expect(cfgCut).not.toHaveProperty("machine");
+    expect(warnings).toEqual([`${cut.label}: Ø кабеля неизвестен — станок резки выберет мастер`]);
+  });
+
+  it("одна функция для коаксиала и кабеля: 5,5 — малый, свыше — большой, 0 — нет выбора", () => {
+    expect([0, 3, 5.5, 5.51, 9].map(rotaryMachineByDia)).toEqual(["", "small", "small", "big", "big"]);
   });
 });

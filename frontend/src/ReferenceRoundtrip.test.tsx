@@ -72,7 +72,7 @@ it("downloads the tab with the screen's Russian titles", async () => {
   await waitFor(() => expect(click).toHaveBeenCalled());
   const exported = calls.find((call) => call.path.endsWith("/file/export"));
   // «Терминалы» — своя база ter (наконечники — lug, свой файл)
-  expect(exported?.body).toEqual({ titles: { terStep: "Шаг", "Шаг разьема": "Шаг разъёма" }, kind: "" });
+  expect(exported?.body).toEqual({ titles: { terStep: "Шаг", "Шаг разьема": "Шаг разъёма, мм" }, kind: "" });
   expect(created).toHaveBeenCalled();
 });
 

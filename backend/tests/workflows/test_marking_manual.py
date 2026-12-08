@@ -147,7 +147,7 @@ def test_two_halves_text_on_a_one_zone_profile_is_a_422(marking):
     request = body(marking, [{"text": "ЛЕВО | ПРАВО", "quantity": 1}])
     assert client.post(BASE + "/manual/preview", json=request).status_code == 200  # the two-zone flag takes it
     with factory() as uow:
-        uow.session.get(MarkingProfileRow, UUID(request["profile_id"])).geometry = presets()[0][2]
+        uow.session.get(MarkingProfileRow, UUID(request["profile_id"])).geometry = {**presets()[0][2], "width_mm": 30, "zones": [{"x": 1, "y": 1, "width": 20, "height": 13}], "blank_zones": [{"x": 0, "y": 15, "width": 30, "height": 45}]}
         uow.commit()
     response = client.post(BASE + "/manual/preview", json=request)
     assert response.status_code == 422, response.text

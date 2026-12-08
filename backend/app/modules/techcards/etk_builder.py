@@ -2330,12 +2330,17 @@ def _hex_phrase(items: list[Mapping[str, str]]) -> str:
                      for item in items)
 
 
+# Operations that may carry the chosen rotary machine (`machine`): coax and any cable cut with stripping on the rotor.
+ROTARY_CUTS = frozenset({"coaxCut", "cutWireStrip"})
+
+
 def _coax_machine(op: Mapping[str, Any]) -> dict[str, str]:
     """The rotary machine the technologist chose for cutting coax with stripping (generator, owner 14.10): model,
     inventory number and name from БД.ОБ, and the id of its equipment model when the references know it
-    (workflows/techcard_build.enrich_equipment); {} — no choice (the card's equipment stays as it is)."""
+    (workflows/techcard_build.enrich_equipment); {} — no choice (the card's equipment stays as it is). A cable cut with
+    stripping on the rotor (`cutWireStrip`, card CUT_COAX+…strip) carries it too: the generator picks it by cable Ø."""
     machine = op.get("machine")
-    if op.get("type") != "coaxCut" or not isinstance(machine, Mapping) or not str(machine.get("model") or "").strip():
+    if op.get("type") not in ROTARY_CUTS or not isinstance(machine, Mapping) or not str(machine.get("model") or "").strip():
         return {}
     chosen = {key: str(machine.get(key) or "").strip() for key in ("model", "inventory", "name")}
     if str(machine.get(EQUIPMENT_ID) or "").strip():

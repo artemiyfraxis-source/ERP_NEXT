@@ -66,100 +66,130 @@
   .marking-selection summary { display: flex; align-items: center; }
 }
 
-/* Карточка принтера маркировки (MarkingMachineCard.tsx): состояние → «Что печатаем» → ход партии → свёрнутое. */
+/* Карточка принтера маркировки (MarkingMachineCard.tsx, макет 08.12.2026): полоса состояния → «Что печатаем» | «Этикетка»
+   → панель действий → свёрнутое. */
 .marking-card h3 { margin: 0; font-size: 15px; font-weight: 600; }
-.marking-card-what { display: grid; gap: 12px; min-width: 0; padding: 12px 16px; border: 1px solid var(--border); border-radius: 8px; }
-.marking-card-what-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.marking-card :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.marking-card :is(button, input, textarea) { touch-action: manipulation; }
+.marking-strip { flex-wrap: nowrap; align-items: center; }
+.marking-strip .machine-status-hint { flex: 1 1 auto; flex-basis: auto; min-width: 0; text-align: right; font-size: 13px; }
+.marking-strip .machine-status-link { min-width: 0; overflow-wrap: anywhere; }
+.marking-card-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(360px, 460px); align-items: start; gap: 16px 20px; }
+.marking-card-what { display: grid; gap: 12px; min-width: 0; }
+.marking-card-what-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .marking-card-what-head .seg-tabs { margin: 0; }
-.marking-card-profile { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
-.marking-card-profile select { min-width: 200px; color: var(--foreground); }
-.marking-card-geometry { font-size: 13px; }
-.marking-card-jobs { display: grid; gap: 12px; min-width: 0; }
-.marking-card-jobs tr.is-selected td { background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
-.marking-card-text { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px 24px; align-items: start; }
-.marking-card-text label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-.marking-card-order { display: grid; gap: 4px; font-size: 13px; }
-.marking-card-order .check-inline, .marking-card-text .check-inline { flex-direction: row; align-items: center; gap: 8px; }
-.marking-card-numbers { display: flex; align-items: center; gap: 8px; }
-.marking-card-preview { display: grid; gap: 8px; min-width: 0; }
-.marking-card-preview-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; }
-.marking-card-preview .empty { margin: 0; }
-.marking-card-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none;
-  max-height: 320px; overflow: auto; overscroll-behavior: contain; }
-.marking-card-strip li, .marking-card-strip li span { display: grid; gap: 4px; justify-items: center; min-width: 0; font-size: 13px; text-align: center; overflow-wrap: anywhere; }
-.marking-card-strip img { display: block; max-width: 100%; height: auto; max-height: 72px; border: 1px solid var(--border); background: white; image-rendering: pixelated; }
-.marking-card-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }
-.marking-card-actions button { min-height: 44px; }
-.marking-card-actions .primary { min-width: 220px; font-size: 15px; }
-.marking-card-actions > span { font-size: 13px; }
+.marking-card-jobs { display: grid; gap: 10px; min-width: 0; }
+/* Задания строками: что, сколько осталось, тонкая полоска. */
+.marking-jobs { margin: 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.marking-job { display: grid; grid-template-columns: 24px minmax(0, 1fr) 170px; align-items: center; gap: 12px; padding: 10px 14px; cursor: pointer;
+  border-bottom: 1px solid var(--sheet-line); }
+.marking-job:last-child { border-bottom: 0; }
+.marking-job:hover { background: var(--panel-soft); }
+.marking-job.is-selected { background: color-mix(in srgb, var(--primary) 9%, var(--card)); box-shadow: inset 3px 0 0 var(--primary); }
+.marking-job.is-disabled { cursor: not-allowed; opacity: 0.6; }
+.marking-job-main { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.marking-job-main strong { font-size: 15px; }
+.marking-job-main span { font-size: 13px; }
+.marking-job-left { display: grid; gap: 4px; justify-items: end; font-size: 13px; text-align: right; }
+.marking-job-left b { font-size: 15px; }
+.marking-job-left progress, .marking-run progress { width: 100%; height: 6px; border: 0; border-radius: 3px; overflow: hidden; appearance: none; background: var(--border); }
+.marking-job-left progress::-webkit-progress-bar, .marking-run progress::-webkit-progress-bar { background: var(--border); border-radius: 3px; }
+.marking-job-left progress::-webkit-progress-value, .marking-run progress::-webkit-progress-value { background: var(--primary); border-radius: 3px; }
+.marking-job-left progress::-moz-progress-bar, .marking-run progress::-moz-progress-bar { background: var(--primary); border-radius: 3px; }
+.marking-job-note { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.marking-job-tools { display: flex; flex-wrap: wrap; gap: 8px; }
+.marking-card-reason, .marking-window .marking-reason { display: flex; flex-direction: column; gap: 4px; max-width: 720px; font-size: 13px; }
+.marking-card-reason input { width: 100%; }
+/* Ход печати над списком: «37 из 120», полоса, что печатается сейчас. */
+.marking-run { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid color-mix(in srgb, var(--primary) 40%, var(--border)); border-radius: 10px;
+  background: color-mix(in srgb, var(--primary) 7%, var(--card)); }
+.marking-run-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.marking-run-big { font-size: 22px; font-weight: 700; }
+.marking-run progress { height: 10px; border-radius: 5px; }
+.marking-failed { display: grid; gap: 2px; margin: 0; overflow-wrap: anywhere; }
+/* «Свой текст»: лист без горизонтальной прокрутки — № | Надпись | по № | Копий | Этикеток | ×. */
+.marking-text-editor { display: grid; gap: 10px; min-width: 0; }
+.marking-text-list { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.marking-text-list table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.marking-text-list col.c-n { width: 44px; } .marking-text-list col.c-to { width: 86px; } .marking-text-list col.c-q { width: 92px; }
+.marking-text-list col.c-tot { width: 84px; } .marking-text-list col.c-x { width: 52px; }
+.marking-text-list th { padding: 7px 10px; background: var(--sheet-head); font-size: 12.5px; font-weight: 600; text-align: left; border-bottom: 1px solid var(--border); }
+.marking-text-list td { padding: 0; border-bottom: 1px solid var(--sheet-line); vertical-align: top; }
+.marking-text-list tbody tr:last-child td { border-bottom: 0; }
+.marking-text-list tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--panel-soft) 55%, var(--card)); }
+.marking-text-list .r { text-align: right; }
+.marking-text-list td.n { padding: 11px 10px 0 0; color: var(--muted-foreground); font-size: 13px; }
+.marking-text-list td.tot { padding: 11px 14px 0 0; font-weight: 600; }
+.marking-text-list td.txt { padding-bottom: 4px; }
+.marking-text-list input { width: 100%; min-width: 0; height: 40px; padding: 0 10px; border: 0; border-radius: 0; background: transparent; font-size: 15px; box-shadow: none; }
+.marking-text-list input:focus { outline: 2px solid var(--primary); outline-offset: -2px; background: var(--card); box-shadow: none; }
+.marking-text-list td.r input { text-align: right; padding-right: 14px; font-variant-numeric: tabular-nums; }
+.marking-text-list input[aria-invalid="true"] { color: var(--tone-danger); }
+.marking-text-cell { position: relative; }
+/* Меняющееся число подсвечено: зеркало текста под полем, видна только плашка под числом. */
+.marking-text-mirror { position: absolute; inset: 0; display: flex; align-items: center; padding: 0 10px; overflow: hidden; white-space: pre; pointer-events: none;
+  color: transparent; font: inherit; font-size: 15px; }
+.marking-text-mirror mark { color: transparent; background: color-mix(in srgb, var(--primary) 26%, transparent); border-bottom: 2px solid var(--primary); border-radius: 3px; }
+.marking-text-cell input { position: relative; }
+.marking-text-ser { padding: 0 10px 4px; font-size: 12.5px; color: var(--primary); overflow-wrap: anywhere; }
+.marking-text-ser.is-error { color: var(--tone-danger); }
+.marking-text-remove { width: 36px; min-height: 36px; margin: 2px 8px; padding: 0; }
+.marking-text-remove:hover:not(:disabled) { color: var(--tone-danger); border-color: var(--tone-danger); }
+.marking-text-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 13px; }
+.marking-text-foot > span { flex: 1 1 200px; }
+.marking-text-editor .warning-inline { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+/* Справа: размер этикетки, «откалибрована», одна крупная этикетка, следующие. */
+.marking-label-box { display: grid; gap: 12px; min-width: 0; padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-soft); }
+.marking-label-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 10px; }
+.marking-label-pick { display: grid; gap: 4px; font-size: 12.5px; font-weight: 600; color: var(--muted-foreground); }
+.marking-label-pick select { min-width: 150px; height: 36px; color: var(--foreground); font-size: 14px; font-weight: 600; }
+.marking-label-calibrate { margin-left: auto; padding: 0; }
+.marking-chip { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+  color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); }
+.marking-chip.is-grey { color: var(--muted-foreground); background: var(--accent); }
+.marking-chip.is-warn { color: var(--tone-warn); background: var(--warn-soft); }
+.marking-label-view { display: grid; gap: 8px; min-width: 0; }
+.marking-label-img { display: block; width: 100%; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: 3px; background: white; image-rendering: pixelated;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.08); }
+.marking-label-cap { text-align: center; font-size: 12px; color: var(--muted-foreground); }
+.marking-pager { display: flex; justify-content: center; align-items: center; gap: 10px; font-size: 14px; }
+.marking-pager button.secondary { min-width: 36px; }
+.marking-next { display: grid; gap: 2px; margin: 0; padding: 8px 0 0; list-style: none; border-top: 1px solid var(--border); font-size: 13.5px; }
+.marking-next li { display: flex; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.marking-next li > span:first-child { width: 28px; flex: none; text-align: right; color: var(--muted-foreground); }
+.marking-label-empty { display: grid; justify-items: center; gap: 10px; padding: 16px 8px; color: var(--muted-foreground); text-align: center; font-size: 13px; }
+.marking-label-empty p { margin: 0; }
+.marking-label-blank { display: grid; place-items: center; width: 100%; max-height: 140px; border: 1px dashed var(--border); background: var(--card); font-family: var(--font-mono); }
+.marking-text-wire { display: grid; grid-template-columns: auto 72px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.marking-text-wire input { height: 32px; text-align: right; font-variant-numeric: tabular-nums; }
+/* Панель действий: порядок, итог, «Пробная · 1», «Печатать N»; результат и причина — рядом с кнопками. */
+.marking-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 14px; border-radius: 10px; background: var(--panel-soft); }
+.marking-bar .seg-tabs { margin: 0; }
+.marking-bar button { min-height: 44px; }
+.marking-bar .primary { min-width: 220px; font-size: 15px; }
+.marking-bar-notes { display: grid; flex: 1 1 240px; gap: 2px; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.marking-bar-sum { font-size: 14px; white-space: nowrap; }
+.marking-cancel { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; padding: 10px 14px; border: 1px solid var(--warn-border); border-radius: 10px; background: var(--warn-soft); font-size: 13px; }
+.marking-cancel > span { flex: 1 1 100%; }
+.marking-cancel label { display: grid; gap: 4px; flex: 1 1 260px; }
 .marking-card-fold summary { cursor: pointer; font-size: 14px; font-weight: 500; }
 .marking-card-fold dl { margin-top: 8px; grid-template-columns: repeat(auto-fit, minmax(200px, max-content)); column-gap: 32px; }
 .marking-card-fold dl > div { grid-template-columns: max-content max-content; }
 .marking-card-journal { margin: 8px 0 0; padding-left: 0; list-style: none; display: grid; gap: 2px; font-size: 13px; }
-/* «Из заданий»: выбранное задание — пульт под списком: Ø и порядок, причина, предпросмотр оставшихся. */
-.marking-card-pult { display: grid; gap: 12px; min-width: 0; padding-top: 12px; border-top: 1px solid var(--border); }
-.marking-card-facts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 24px; font-size: 14px; }
-.marking-card-order.is-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
-.marking-card-reason, .marking-window .marking-reason { display: flex; flex-direction: column; gap: 4px; max-width: 720px; font-size: 13px; }
-.marking-card-reason input { width: 100%; }
-.marking-text-editor { display: grid; gap: 12px; min-width: 0; }
-.marking-text-heading { display: flex; justify-content: space-between; align-items: center; gap: 8px 12px; font-size: 13px; }
-.marking-text-heading button { flex-shrink: 0; min-height: 44px; }
-.marking-text-list { max-height: 300px; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--border); }
-.marking-text-list table { table-layout: fixed; }
-.marking-text-list th { background: var(--sheet-head); position: sticky; top: 0; z-index: 1; }
-.marking-text-list :is(th, td) { padding: 6px 8px; white-space: normal; }
-.marking-text-list :is(th, td):first-child { padding-left: 0; }
-.marking-text-list th:first-child { padding-left: 8px; }
-.marking-text-list :is(th, td):nth-child(2) { width: 90px; text-align: right; }
-.marking-text-list :is(th, td):nth-child(3) { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
-.marking-text-list :is(th, td):last-child { width: 52px; padding-right: 0; }
-.marking-text-list input { width: 100%; min-width: 0; min-height: 44px; font-size: 14px; }
-.marking-text-list input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
-.marking-text-list input[aria-invalid="true"] { border-color: var(--tone-danger); }
-.marking-text-list tbody tr { content-visibility: auto; contain-intrinsic-size: auto 64px; }
-.marking-text-remove { width: 44px; min-height: 44px; }
-.marking-text-remove:hover:not(:disabled) { color: var(--tone-danger); border-color: var(--tone-danger); }
-.marking-text-chip { display: inline-block; padding: 2px 6px; margin-top: 4px; border-radius: var(--control-radius); background: var(--accent); color: var(--foreground); font-size: 12px; }
-.marking-text-paste { display: grid; gap: 8px; padding: 12px; background: var(--panel-soft); border-radius: var(--control-radius); }
-.marking-text-paste textarea { width: 100%; resize: vertical; font-family: var(--font-mono); line-height: 1.5; }
-.marking-text-settings { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px 16px; padding-top: 4px; }
-.marking-text-order { display: grid; gap: 6px; font-size: 13px; color: var(--muted-foreground); }
-.marking-text-order .seg-tabs { margin: 0; }
-.marking-text-order button { min-height: 44px; }
-.marking-card-text .marking-text-wire { display: grid; grid-template-columns: auto auto; gap: 4px 8px; font-size: 13px; }
-.marking-text-wire > span { font-size: 12px; font-weight: 400; }
-.marking-text-wire input { grid-column: 1 / -1; width: 96px; min-height: 44px; text-align: right; font-variant-numeric: tabular-nums; }
-.marking-card-numbers { font-size: 13px; color: var(--muted-foreground); }
-.marking-card-numbers > span { margin-right: 4px; }
-.marking-card-numbers input { width: 80px; min-height: 44px; text-align: right; font-variant-numeric: tabular-nums; }
-.marking-card-text .warning-inline { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
-.marking-text-preview { padding: 12px; background: var(--panel-soft); border-radius: var(--control-radius); }
-.marking-text-preview > p { margin: 4px 0 0; font-size: 13px; }
-.marking-text-preview-empty { display: grid; justify-items: center; gap: 12px; padding: 24px 12px; color: var(--muted-foreground); text-align: center; font-size: 13px; }
-.marking-text-preview-empty p { margin: 0; }
-.marking-text-blank { display: grid; place-items: center; width: min(200px, 100%); max-height: 180px; border: 1px dashed var(--border); background: var(--card); font-family: var(--font-mono); }
-.marking-card-strip.is-proportional { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); max-height: 300px; gap: 12px; padding: 8px 0; }
-.marking-card-strip.is-proportional img { width: 100%; height: auto; max-height: none; object-fit: contain; }
-.marking-text-footer { grid-column: 1 / -1; display: grid; gap: 12px; border-top: 1px solid var(--border); padding-top: 16px; }
-.marking-text-summary { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
-.marking-text-summary > span { color: var(--muted-foreground); }
-.marking-card-text .marking-card-actions { justify-content: start; }
-.marking-text-footer .marking-card-actions > span { flex: 1 1 240px; overflow-wrap: anywhere; }
-.marking-card-text :is(button, input, textarea) { touch-action: manipulation; }
-.marking-card :is(button, input, select, textarea):focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 /* «Наладка» — окно поверх карточки. */
 .marking-card-setup { display: grid; gap: 8px; }
 /* В окне — только заголовок и таблица наладки: служебная строка «Наладка · Модель наладки не задана» и рамка в рамке не нужны. */
 .marking-card-setup .machine-setup-head { display: none; }
 .marking-card-setup .machine-setup { border: 0; padding: 0; }
 @media (pointer: coarse) {
-  .marking-card-pult .check-inline, .marking-card-reason input { min-height: 40px; }
+  .marking-card-reason input, .marking-text-wire input { min-height: 40px; }
 }
 @media (max-width: 1100px) {
-  .marking-card-profile { margin-left: 0; }
+  .marking-card-grid { grid-template-columns: minmax(0, 1fr); }
+  .marking-strip { flex-wrap: wrap; }
+  .marking-strip .machine-status-hint { flex-basis: 100%; text-align: left; }
 }
 @media (max-width: 800px) {
-  .marking-card-text { grid-template-columns: minmax(0, 1fr); }
-  .marking-text-heading { flex-wrap: wrap; }
+  .marking-job { grid-template-columns: 24px minmax(0, 1fr); }
+  .marking-job-left { grid-column: 2; justify-items: start; text-align: left; }
 }

@@ -40,7 +40,15 @@ export function referenceBaseReads(access: ReferenceAccess): Array<() => Promise
   return reads;
 }
 
-/** Starts all the reads at once; resolves when every one has settled (a failed list is asked again by its tab). */
+// At most this many reads at a time: ~35 lists at once made the open tab's own list wait ~10 s on prod (08.12.2026).
+const PRELOAD_PARALLEL = 3;
+
+/** Reads the base a few lists at a time, so the open tab's own list is not stuck behind the rest; resolves when every
+ *  read has settled (a failed list is asked again by its tab). */
 export async function preloadReferenceBase(access: ReferenceAccess): Promise<void> {
-  await Promise.allSettled(referenceBaseReads(access).map((read) => read()));
+  const queue = referenceBaseReads(access);
+  const worker = async () => {
+    for (let read = queue.shift(); read; read = queue.shift()) await read().catch(() => undefined);
+  };
+  await Promise.all(Array.from({ length: PRELOAD_PARALLEL }, worker));
 }

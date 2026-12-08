@@ -276,7 +276,6 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       <CableEditor row={null} kind={kind} data={data} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} />
     </div></PageWindow>}
     <DataTable
-      renderAll
       key={kind}
       label={CABLE_KIND_LABELS[kind]}
       rows={rows}

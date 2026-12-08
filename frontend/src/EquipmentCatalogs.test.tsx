@@ -38,7 +38,7 @@ it("six catalogs keep columns and counts separate, add/remove columns in the sel
   const records: TechOperationRecord[] = Object.keys(EQUIPMENT_TABS).map((tab, index) => ({
     id: `unit-${index}`, tab: tab as TechOperationRecord["tab"], display_text: `Прибор ${index}`,
     source_sheet: "", equipment_model_id: `model-${index}`, fields: {
-      "Наименование": `Прибор ${index}`, "Инв. номер": `ОБ.${index}`, "Тип": "Оборудование", "Свой столбец": "Да",
+      "Наименование": `Прибор ${index}`, "Инв. номер": `ОБ.${index}`, "Тип": "Оборудование", "Свой столбец": "Да", [`Поле ${tab}`]: "значение",
     },
   }));
   const calls: Array<{ path: string; method: string; body: unknown }> = [];

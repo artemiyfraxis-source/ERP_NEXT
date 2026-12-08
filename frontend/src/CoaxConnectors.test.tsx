@@ -75,7 +75,7 @@ it("groups the connectors by type in the shop's series order with the stripping 
   const cells = within(n316).getAllByRole("cell").map((cell) => cell.textContent);
   expect(["L1", "L2", "L3"].map((name) => cells[heads.indexOf(name)])).toEqual(["4", "2", "6"]);
   // owner 23.10: the stripping and crimp group — L1–L3, HEX, depth — then the electrical one: frequency, VSWR, Ω
-  expect(heads.slice(heads.indexOf("L3") + 1, heads.indexOf("L3") + 6)).toEqual(["HEX, мм", "Заглубление, мм", "Частота, ГГц", "КСВ", "КСВН по полосам"]);
+  expect(heads.slice(heads.indexOf("L3") + 1, heads.indexOf("L3") + 5)).toEqual(["HEX, мм", "Заглубление, мм", "Частота, ГГц", "КСВ"]);
   expect(cells[heads.indexOf("HEX, мм")]).toBe("3,25");
   expect(cells[heads.indexOf("Ом")]).toBe("50");
   expect(heads.some((head) => /D1/.test(head ?? ""))).toBe(false);
@@ -92,7 +92,7 @@ it("shows every column of the table by group — nothing hidden, the owner's own
   expect(heads).toEqual([
     "Артикул", "Тип", "Кабель",
     "Тип пина", "Тип экрана", "L1", "L2", "L3", "HEX, мм", "Заглубление, мм",
-    "Частота, ГГц", "КСВ", "КСВН по полосам", "Ом",
+    "Частота, ГГц", "КСВ", "Ом",
     "Производитель", "Своё поле",
     "Поставщик", "Артикул поставщика", "Карточка на сайте", "Цена, ₽",
     "Наименование",

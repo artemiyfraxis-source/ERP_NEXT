@@ -157,6 +157,19 @@ it("asks the server for the project, period and search the user picks", async ()
   await waitFor(() => expect(calls.at(-1)).toContain("q=КБ1.1"));
 });
 
+it("keeps the КБ the server found by a factory number or a project that no column shows", async () => {
+  const calls = serve();
+  render(<ProductionRegistry />);
+  await screen.findByText("Жгут питания");
+  for (const q of ["FRX.713К.4.КБ2.1", "713К.4"]) {
+    fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), { target: { value: q } });
+    fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+    await waitFor(() => expect(calls.at(-1)).toContain(`q=${q}`));
+    expect(await screen.findByText("Жгут питания")).toBeInTheDocument();
+    expect(screen.getByText("Кабель ВЧ RG-316, SMA–SMA")).toBeInTheDocument();
+  }
+});
+
 it("words the period, the VSWR mode and the plan line", () => {
   expect(periodText("", "")).toBe("за всё время");
   expect(periodText("2026-11-01", "2026-11-30")).toBe("01.11.2026 — 30.11.2026");
