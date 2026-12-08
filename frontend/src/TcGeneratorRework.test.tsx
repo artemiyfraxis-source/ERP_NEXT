@@ -63,7 +63,9 @@ it("blocks invalid length visibly before calling build", async () => {
   fireEvent.change(screen.getByLabelText("Входное изделие, м"), { target: { value: "kit-0" } });
   fireEvent.change(screen.getByLabelText("Длина реза"), { target: { value: "-250" } });
   fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("положительную длину реза");
+  // Минус — не число: поле красное с подсказкой, полоса сверху называет поле (обход 08.12).
+  expect(screen.getByLabelText("Длина реза")).toHaveAttribute("aria-invalid", "true");
+  expect(document.querySelector(".gen-error")).toHaveTextContent("Поле «Длина реза»: «-250» — не число");
   expect(onBuild).not.toHaveBeenCalled();
 });
 

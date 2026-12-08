@@ -276,7 +276,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Распиновка: раскрытые после проверки панели разъёмов и вопрос «не проверена» перед «Создать».
   const [pinOpen, setPinOpen] = useState<Record<string, boolean>>({});
   const [pinAsk, setPinAsk] = useState(false);
-  // Контакты состава, которых нет ни в одной операции: вопрос «Создать без них» перед «Создать».
+  // Контакты и провода состава, которых нет ни в одной операции: вопрос «Создать без них» перед «Создать».
   const [contactsAsk, setContactsAsk] = useState<string[] | null>(null);
   // Неверные числа в полях формы (NumInput): «Создать» не собирает ЭТК, пока они есть.
   const numErrors = useRef(new Map<string, NumFieldError>()).current;
@@ -1014,9 +1014,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       if (numberProblem()) { setPinAsk(false); setContactsAsk(null); return; }
       const check = gen.validate();
       if (check.error) { setPinAsk(false); setContactsAsk(null); showProblem(check.error, check.field); return; }
+      // Форма прошла проверку — прежняя ошибка («не число», пустая длина) больше не висит над вопросами.
+      if (status.error) setStatus({ text: "", error: false });
+      if (needField) setNeedField("");
       if (!reworkTab && !pinoutSeen && pinOpenEnds.length) { setPinAsk(true); return; }
       setPinAsk(false);
-      if (!contactsSeen && check.unusedContacts?.length) { setContactsAsk(check.unusedContacts); return; }
+      if (!contactsSeen && check.unusedKit?.length) { setContactsAsk(check.unusedKit); return; }
     }
     setPinAsk(false); setContactsAsk(null);
     const payload = manualTab ? manualPayload() : typicalPayload();
@@ -1989,7 +1992,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {topologyInvalid && <div className="error-banner" role="alert">{topologyProblems.map((text) => <div key={text}>{(S.topology?.tubes || []).reduce((message, tube, i) => message.replace(`Трубка ${tube.id}`, `Трубка ${i + 1}`), text)}</div>)}</div>}
     {pinAsk && <PinoutAsk ends={pinOpenEnds} onCancel={() => setPinAsk(false)} onCreate={() => void generate(true)}
       onCheck={(id) => { setPinAsk(false); setPinOpen((current) => ({ ...current, [id]: true })); setPinFocus(id); }} />}
-    {contactsAsk && <ContactsAsk contacts={contactsAsk} onCancel={() => setContactsAsk(null)} onCreate={() => void generate(true, true)} />}
+    {contactsAsk && <ContactsAsk rows={contactsAsk} onCancel={() => setContactsAsk(null)} onCreate={() => void generate(true, true)} />}
 
     <div className="gen-layout">
       <div className="gen-main"><div className={S.tab === "coax" ? "gen-grid gen-coax" : "gen-grid"}>

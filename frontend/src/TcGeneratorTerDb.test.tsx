@@ -124,7 +124,9 @@ it("L− не числом не уходит на сервер", async () => {
   fireEvent.change(norms("А1").getByLabelText("L−"), { target: { value: "3мм" } });
   fireEvent.click(norms("А1").getByRole("button", { name: "Записать в БД" }));
 
-  expect(await norms("А1").findByRole("alert")).toHaveTextContent("L−: число в мм, а не «3мм»");
+  expect(await norms("А1").findByText("L−: число в мм, а не «3мм»")).toBeInTheDocument();
+  // Само поле тоже показывает, что «3мм» — не число.
+  expect(norms("А1").getByLabelText("L− А1")).toHaveAttribute("aria-invalid", "true");
   expect(patches).toEqual([]);
 });
 

@@ -121,19 +121,19 @@ export function NumInput({ value, unit, integer, min, onChange, onFocus, onBlur,
   return <span className={unit ? "gunit gnum" : "gnum"} data-unit={unit}>{input}{note}</span>;
 }
 
-/** «Создать» при контактах состава, которых нет ни в одной операции: явное «Создать без них» (обход 08.12, 713К.4 —
+/** «Создать», когда контакты или провода состава не вошли ни в одну операцию: явное «Создать без них» (обход 08.12, 713К.4 —
  *  ЭТК выдавалась без опрессовки, 8 контактов SXH не попали ни в одну операцию). */
-export function ContactsAsk({ contacts, onCreate, onCancel }: { contacts: string[]; onCreate: () => void; onCancel: () => void }) {
+export function ContactsAsk({ rows, onCreate, onCancel }: { rows: string[]; onCreate: () => void; onCancel: () => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onCancel(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onCancel]);
   return createPortal(<div className="dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-    <div className="panel move-dialog" role="dialog" aria-modal="true" aria-label="Контакты из состава не вошли в операции">
-      <h2>Контакты из состава не вошли в операции</h2>
-      <p className="muted">Этих контактов нет ни в одной операции ЭТК — опрессовки не будет. Выберите их в поле «Терминал» разъёма или создайте ЭТК без них.</p>
-      <ul className="contacts-ask-list">{contacts.map((item) => <li key={item}>{item}</li>)}</ul>
+    <div className="panel move-dialog" role="dialog" aria-modal="true" aria-label="Состав КБ не вошёл в операции">
+      <h2>Состав КБ не вошёл в операции</h2>
+      <p className="muted">Этих позиций нет ни в одной операции ЭТК — монтажник их не получит. Контакт выберите в поле «Терминал» разъёма, провод — в блоке «Кабели», или создайте ЭТК без них.</p>
+      <ul className="contacts-ask-list">{rows.map((item) => <li key={item}>{item}</li>)}</ul>
       <div className="move-actions">
         <button type="button" className="secondary" onClick={onCreate}>Создать без них</button>
         <button type="button" className="primary" autoFocus onClick={onCancel}>Вернуться к форме</button>

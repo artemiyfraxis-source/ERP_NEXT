@@ -215,7 +215,8 @@ it("works off the wire replaced in the calc and shows the КД article under it"
 it("shows the kit error instead of a hand-made composition", async () => {
   mockApi();
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kitError="Карточка набора «P-100» не найдена" />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Карточка набора «P-100» не найдена");
+  // Обход 08.12 (TC-23): не служебное «Карточка набора … не найдена», а что случилось и что нельзя.
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Проекта «P-100» больше нет — состав .* не прочитать, собрать или пересобрать ЭТК нельзя\.$/);
   expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
 });
 

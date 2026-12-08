@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
+import { createWithoutContacts } from "./test/pressBuild";
 import { resetPinoutHousings } from "./PinoutDiagram";
 import type { KitsetBom, ProjectTechcard } from "./api";
 
@@ -114,6 +115,8 @@ it("warns at the connector and at «Соединения», and «Создать
   fireEvent.click(screen.getByRole("button", { name: "Создать" }));
   ask = screen.getByRole("dialog", { name: "Распиновка не проверена" });
   fireEvent.click(within(ask).getByRole("button", { name: "Создать всё равно" }));
+  // У теста нет карт опрессовки: контакты состава ни в одной операции — второй вопрос, «Создать без них».
+  createWithoutContacts();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][0]).not.toHaveProperty("pinout");
 });
@@ -129,7 +132,8 @@ it("confirmed pinout collapses to a summary, builds without asking, survives a r
   expect(screen.getByRole("region", { name: "Соединения по распиновке" })).not.toHaveTextContent("А1 → В1: 3→2");
 
   fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Распиновка не проверена" })).not.toBeInTheDocument();
+  createWithoutContacts();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config.pinout.ends.map((end: { end: string; checked: boolean }) => [end.end, end.checked])).toEqual([["А1", true], ["В1", true]]);
