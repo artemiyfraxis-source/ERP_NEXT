@@ -215,8 +215,11 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
 
   const screen = mode ? MODES[mode] : null;
   const stages = screen ? screen.stages : null;
+  const nowDay = useMemo(() => new Date(), [requests]);
+  // «Комплектация и выдача»: таблица показывает те же заявки, что доска, — с «Закрыто» за 30 дней.
   const inScreen = (request: FulfillmentRequest) => archive
     ? ARCHIVE.includes(request.status)
+    : mode === "all" ? columnOf(request, nowDay) !== null
     : stages ? stages.includes(request.status) : true;
   const shown = requests.filter(inScreen);
 
@@ -274,10 +277,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   // issFilterRender_: the table keeps the stage presets with their counts; the archive splits into its two closings.
   const chips: StageChip[] = archive ? ARCHIVE.map((stage) => ({ label: stage, stages: [stage] })) : stageChips(stages ?? ALL_STAGES);
   // «Комплектация и выдача»: the chips of the table are the board's columns — one status name on the board and in the table.
-  const nowDay = useMemo(() => new Date(), [requests]);
   const columnTitle = (request: FulfillmentRequest) => { const place = columnOf(request, nowDay); return place ? COLUMNS.find((info) => info.id === place.column)?.title ?? "" : stageLabel(request.status); };
   const presets = mode === "all" && !archive
-    ? COLUMNS.filter((info) => info.id !== "closed").map((info) => ({ label: info.title, test: (request: FulfillmentRequest) => columnOf(request, nowDay)?.column === (info.id as ColumnId) }))
+    ? COLUMNS.map((info) => ({ label: info.title, test: (request: FulfillmentRequest) => columnOf(request, nowDay)?.column === (info.id as ColumnId) }))
     : chips.map((chip) => ({
       label: chip.label,
       test: (request: FulfillmentRequest) => chip.stages.includes(request.status),

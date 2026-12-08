@@ -370,12 +370,12 @@ function mockKit() {
   });
 }
 
-it("the table chips are the board's columns: «Все» first, no stage preselected, «Новая» reads «Не начата»", async () => {
+it("the table chips are the board's columns: «Все» first, no stage preselected, «Новая» reads «Не начата», «Закрыто» last", async () => {
   mockKit();
   render(<FulfillmentPage principal={principal} mode="all" />);
   const group = await screen.findByRole("group", { name: "Быстрый отбор" });
   expect(within(group).getByRole("button", { name: "Все · 4" })).toHaveAttribute("aria-pressed", "true");
-  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Все · 4", "Не начата · 1", "Набирается · 1", "Ждёт поставки · 0", "К выдаче · 2"]);
+  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Все · 4", "Не начата · 1", "Набирается · 1", "Ждёт поставки · 0", "К выдаче · 2", "Закрыто · 0"]);
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^708К.4/ }).length).toBeGreaterThan(0);
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
@@ -396,6 +396,27 @@ it("«Все» and a column chip widen or narrow the table", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Не начата · 1" }));
   expect(screen.queryByText("FRX-ISS-26-0005")).not.toBeInTheDocument();
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
+});
+
+it("the table shows what the board shows: «Готово» closed on issue within 30 days in «Закрыто», older ones only in the archive", async () => {
+  const today = new Date().toISOString();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [
+      ...kitRequests(),
+      { ...request, id: "d1", number: "FRX-ISS-26-0011", purpose: "35К.М.35 · КБ1 · Жгут", project: "35К.М.35", status: "Готово", at_issued: today, at_closed: today },
+      { ...request, id: "d2", number: "FRX-ISS-26-0012", purpose: "115К.4 · КБ1 · Жгут", project: "115К.4", status: "Готово", at_issued: "2026-01-10T10:00:00+03:00", at_closed: "2026-01-10T10:00:00+03:00" },
+    ], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Таблица" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыто · 1" }));
+  expect(screen.getByText("FRX-ISS-26-0011")).toBeInTheDocument();
+  expect(screen.queryByText("FRX-ISS-26-0012")).not.toBeInTheDocument();
+  expect(screen.queryByText("FRX-ISS-26-0001")).not.toBeInTheDocument();
 });
 
 it("opens a project with every request of it and a whole-order view", async () => {

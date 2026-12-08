@@ -102,8 +102,8 @@
 .fb-grid .kbq { display: inline-block; margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 @media (pointer: coarse) { .fb-scan input { min-height: 40px; } }
 
-/* «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08): семь колонок в 1536 без прокрутки вбок. */
-.board.fb[data-mode="all"] .board-columns.fb-columns { grid-template-columns: repeat(5, minmax(150px, 1fr)) minmax(124px, .8fr) minmax(112px, .7fr); gap: 8px; }
+/* «Комплектация и выдача» (владелец 08.12.2026, макет docs/design/kitting-one-2026-12-08): пять колонок в 1536 без прокрутки вбок. */
+.board.fb[data-mode="all"] .board-columns.fb-columns { grid-template-columns: repeat(4, minmax(150px, 1fr)) minmax(124px, .8fr); gap: 8px; }
 .board.fb[data-mode="all"] .board-column-head h2 { font-size: 14px; }
 .board.fb[data-mode="all"] .fb-hint { font-size: 11px; }
 .board-chip b { font-variant-numeric: tabular-nums; }
@@ -146,3 +146,6 @@
 .board.fb[data-mode="all"] .board-card-head .fb-due { order: 3; }
 .board.fb[data-mode="all"] .fb-piece { grid-template-columns: auto auto minmax(24px, 1fr); }
 .board.fb[data-mode="all"] .board-count { white-space: nowrap; }
+/* Закрытая карточка узкая: проект и КБ переносятся, а не режутся многоточием; меню «⋯» по ширине пунктов, чтобы не обрезаться краем колонки. */
+.board.fb .board-card.is-closed .board-card-title { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
+.board.fb .board-menu-list { min-width: 0; width: max-content; }
