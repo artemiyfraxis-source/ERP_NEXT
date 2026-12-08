@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import type { MachineCommand, MachineControl, MachineWindow, MarkingPlan, TransferPlan } from "./machineControlApi";
 import { etkText, latin, latinLength, markMode, modeValues, planValues } from "./Ob019MarkingBlock";
-import { Ob019SettingsPanel, SELECT_WAIT_MS } from "./Ob019SettingsPanel";
+import { Ob019SettingsPanel } from "./Ob019SettingsPanel";
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -73,12 +73,24 @@ function server({ control = CONTROL, transferPlan = plan(null), refuseTransfer =
   return { posts };
 }
 
+/** A queue row is picked: the job's values stand as a draft; «Записать в станок…» opens the confirmation. */
 async function pickJob() {
-  const pick = await screen.findByLabelText("Задание");
-  await waitFor(() => expect(within(pick).getByRole("option", { name: /ГР-0007/ })).toBeInTheDocument());
-  fireEvent.change(pick, { target: { value: "g1:325" } });
-  await new Promise((resolve) => setTimeout(resolve, SELECT_WAIT_MS + 50));
+  const row = await screen.findByRole("radio", { name: /ГР-0007/ });
+  fireEvent.click(row);
+  await waitFor(() => expect(screen.getByLabelText("Запись в станок")).toHaveTextContent(/Запишется в станок|Задание ГР-0007/));
 }
+const writeBar = () => screen.getByLabelText("Запись в станок");
+const startWrite = async () => {
+  const write = within(writeBar()).getByRole("button", { name: "Записать в станок…" });
+  await waitFor(() => expect(write).toBeEnabled());
+  fireEvent.click(write);
+};
+/** A batch write (no job): the confirmation lists old → new, «Подтвердить запись» sends it. */
+async function writeBatch() {
+  await startWrite();
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Записать в станок" })).getByRole("button", { name: "Подтвердить запись" }));
+}
+const position = (key: string) => document.getElementById(`ob019-${key}`) as HTMLInputElement;
 
 const modes = () => screen.getByRole("radiogroup", { name: "Режим маркировки" });
 
@@ -116,42 +128,48 @@ it("a mode writes all its registers and clears the other mode's texts; empty val
     { key: "mark_step_mm", label: "", value: "150" }] })).toBe("из ЭТК: По всей длине «W1» · шаг 150 мм");
 });
 
-it("shows marking below the drawing, with tuning on the card and no unverified transfer control", async () => {
+it("shows the marking mode inside the drawing, between the two marks, with tuning on the card and no unverified transfer control", async () => {
   server();
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await waitFor(() => expect(within(modes()).getByRole("radio", { name: "По краям" })).toHaveAttribute("aria-checked", "true"));
   expect(screen.getByLabelText("Текст у начала")).toHaveValue("X1");
   expect(screen.getByLabelText("Текст у конца")).toHaveValue("X2");
-  expect(screen.getByLabelText("Метка у начала")).toHaveValue("15,00");
+  expect(position("mark_pos_front_mm")).toHaveValue("15,00");
   expect(screen.queryByLabelText("Текст в середине")).toBeNull();
-  expect(screen.getByLabelText("Размер шрифта")).toHaveValue("3");
   expect(screen.queryByText("Передача текста в маркиратор")).toBeNull();
-  expect(screen.queryByRole("dialog", { name: "Все параметры" })).toBeNull();
   const drawing = screen.getByRole("region", { name: "Провод: длина и зачистка" });
-  const marking = screen.getByRole("region", { name: "Маркировка" });
-  expect(drawing.compareDocumentPosition(marking) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+  expect(drawing).toContainElement(screen.getByRole("region", { name: "Маркировка" }));
+  expect(within(drawing).getByText("Метка у начала", { selector: "label" })).toBeVisible();
+  expect(within(drawing).getByText("Метка у конца", { selector: "label" })).toBeVisible();
+  // «Настройка маркировки» is a fold with its summary.
+  expect(screen.getByText(/Настройка маркировки/, { selector: "summary" })).toHaveTextContent("размер шрифта 3");
 });
 
-it("a mode click writes one batch with every register of the mode, the clears included", async () => {
+it("a mode click is a draft; one write sends every register of the mode, the clears included", async () => {
   const { posts } = server();
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await waitFor(() => expect(within(modes()).getByRole("radio", { name: "По краям" })).toHaveAttribute("aria-checked", "true"));
   fireEvent.click(within(modes()).getByRole("radio", { name: "По всей длине" }));
+  expect(posts).toEqual([]);
+  expect(writeBar()).toHaveTextContent("Лазерная маркировка По краям → По всей длине");
+  await writeBatch();
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({ url: "/api/production/machines/card/ОБ.019/write", body: { confirm_state: 102, values: {
     marking: "1", mark_by_step: "1", mark_step_mm: "100", mark_middle: "X1", mark_front: "", mark_back: "", mark_count: "0",
     mark_pos_front_mm: "15,00", mark_pos_back_mm: "20" } } });
   await waitFor(() => expect(within(modes()).getByRole("radio", { name: "По всей длине" })).toHaveAttribute("aria-checked", "true"));
   expect(await screen.findByLabelText("Текст в середине", {}, { timeout: 3000 })).toHaveValue("X1");
-  await waitFor(() => expect(screen.getByLabelText("Шаг средних меток")).toHaveValue("100,00"), { timeout: 3000 });
+  await waitFor(() => expect(position("mark_step_mm")).toHaveValue("100,00"), { timeout: 3000 });
   expect(screen.queryByLabelText("Текст у начала")).toBeNull();
+  await waitFor(() => expect(within(writeBar()).getByRole("button", { name: "Нечего записывать" })).toBeDisabled(), { timeout: 4000 });
   fireEvent.click(within(modes()).getByRole("radio", { name: "Без" }));
+  await writeBatch();
   await waitFor(() => expect(posts).toHaveLength(2), { timeout: 4000 });
   expect(posts[1].body.values).toEqual({ marking: "0", mark_by_step: "0", mark_count: "0",
     mark_front: "", mark_middle: "", mark_back: "" });
 });
 
-it("a text goes to the machine in Latin on Enter, with the preview while typing; too long is not written", async () => {
+it("a text is a draft in Latin on Enter, with the preview while typing; too long is not accepted", async () => {
   const { posts } = server();
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   const front = await screen.findByLabelText("Текст у начала");
@@ -161,9 +179,12 @@ it("a text goes to the machine in Latin on Enter, with the preview while typing;
   expect(screen.getByText("на станок: «ZH1 k XS17»")).toBeInTheDocument();
   expect(posts).toEqual([]);
   fireEvent.keyDown(front, { key: "Enter" });
+  expect(posts).toEqual([]);
+  expect(writeBar()).toHaveTextContent("«ZH1 k XS17»");
+  await writeBatch();
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body.values).toEqual({ mark_front: "ZH1 k XS17" });
-  expect(await screen.findByText("✓ на станке", {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(await screen.findByText(/✓ Записано \d\d:\d\d/, {}, { timeout: 4000 })).toBeInTheDocument();
   fireEvent.change(front, { target: { value: "щ".repeat(11) } });
   expect(screen.getByText("длиннее 30 знаков (в латинице 33)")).toBeInTheDocument();
   fireEvent.blur(front);
@@ -178,6 +199,7 @@ it("an ETK job with marking says what the ETK marks and sends the job; the marki
   expect(await screen.findByText("из ЭТК: По краям «C1.5 to XS17.7» / «XS17.7»")).toBeInTheDocument();
   expect(screen.getByText("Текст переведён в латиницу: «Х1» → «Kh1»")).toBeInTheDocument();
   expect(posts).toEqual([]);
+  await startWrite();
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Загрузить в станок" })).getByRole("button", { name: "Подтвердить загрузку" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   // The job goes as a run of the machine; the server writes the ETK marking with it (workflows/machine_runs_api.py).
@@ -188,12 +210,12 @@ it("stages full-length mode and edited text until confirmation, overriding the E
   const { posts } = server({ transferPlan: plan(ENDS) });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await pickJob();
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Загрузить в станок" })).getByRole("button", { name: "Отмена" }));
   fireEvent.click(within(modes()).getByRole("radio", { name: "По всей длине" }));
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Загрузить в станок" })).getByRole("button", { name: "Отмена" }));
   const text = await screen.findByLabelText("Текст в середине");
   fireEvent.change(text, { target: { value: "NEW WIRE" } });
   fireEvent.keyDown(text, { key: "Enter" });
+  expect(posts).toEqual([]);
+  await startWrite();
   const confirmation = within(await screen.findByRole("dialog", { name: "Загрузить в станок" }));
   expect(posts).toEqual([]);
   expect(confirmation.getByRole("table", { name: "Изменённые значения" })).toHaveTextContent("NEW WIRE");
@@ -208,10 +230,10 @@ it("keeps explicit off and cleared texts in the confirmed task instead of restor
   const { posts } = server({ transferPlan: plan(ENDS) });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   await pickJob();
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Загрузить в станок" })).getByRole("button", { name: "Отмена" }));
   fireEvent.click(within(modes()).getByRole("radio", { name: "Без" }));
-  const confirmation = within(await screen.findByRole("dialog", { name: "Загрузить в станок" }));
   expect(posts).toEqual([]);
+  await startWrite();
+  const confirmation = within(await screen.findByRole("dialog", { name: "Загрузить в станок" }));
   fireEvent.click(confirmation.getByRole("button", { name: "Подтвердить загрузку" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body.values).toMatchObject({ marking: "0", mark_by_step: "0", mark_count: "0",
@@ -224,7 +246,7 @@ it("blocking marking in the ETK is shown and the job is not sent at all (not wit
   const { posts } = server({ transferPlan: { ...job, rows: [{ ...job.rows[0], value: "326,00" }] },
     refuseTransfer: "Маркировка: Серийные номера на лазер — не поддерживается" });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  await pickJob();
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   expect(await screen.findByText(/Маркировка из ЭТК не записывается: Серийные номера на лазер/)).toBeInTheDocument();
   expect(await screen.findByText("Задание не передано: маркировка из ЭТК с ошибкой — исправьте ЭТК")).toBeInTheDocument();
   expect(posts).toEqual([]);
@@ -235,7 +257,7 @@ it("a job missing a size and with a blocked marking is not held for the size: no
   const job = plan(blocked);
   const { posts } = server({ transferPlan: { ...job, blocking: [job.rows[0].label], rows: [{ ...job.rows[0], value: null }] } });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
-  await pickJob();
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   expect(await screen.findByText("Задание не передано: маркировка из ЭТК с ошибкой — исправьте ЭТК")).toBeInTheDocument();
   expect(screen.queryByText(/задание уйдёт на станок, когда все размеры заданы/)).toBeNull();
   expect(posts).toEqual([]);
@@ -249,6 +271,6 @@ it("while the machine cuts the marking is closed with the drawing", async () => 
   await waitFor(() => expect(screen.getByLabelText("Текст у начала")).toHaveValue("X1"));
   for (const radio of within(modes()).getAllByRole("radio")) expect(radio).toBeDisabled();
   expect(screen.getByLabelText("Текст у начала")).toBeDisabled();
-  expect(screen.getByLabelText("Метка у начала")).toBeDisabled();
+  expect(position("mark_pos_front_mm")).toBeDisabled();
   expect(posts).toEqual([]);
 });

@@ -1,0 +1,121 @@
+/* ОБ.019: тело карточки по макету владельца 08.12.2026 — разделы 1 «Что режем», 2 «Параметры», 3 «Проба и поправка»,
+   свёрнутые группы. Правила только внутри .ob019-body: machines.css делят другие карточки. */
+
+.ob019-body { display: block; padding: 0; border-top: 0; }
+.ob019-body .sec { padding: 14px 20px 16px; border-bottom: 1px solid var(--border); display: block; }
+.ob019-body .sec.focus { background: color-mix(in srgb, var(--primary) 5%, var(--card)); box-shadow: inset 3px 0 0 var(--primary); }
+.ob019-body .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; margin-bottom: 10px; }
+.ob019-body .sec-head h3 { margin: 0; font-size: 15px; font-weight: 700; }
+.ob019-body .sec-head .sp, .ob019-body .writebar .sp, .ob019-body .remember .sp { flex: 1; }
+.ob019-body .sec-head .hint { font-size: 13px; color: var(--muted-foreground); }
+.ob019-body .step { width: 22px; height: 22px; border-radius: 50%; background: var(--seg-bg); color: var(--seg-fg); font-size: 12px; font-weight: 700; display: inline-grid; place-items: center; }
+.ob019-body .chip { font-size: 11.5px; padding: 2px 8px; border-radius: 10px; background: var(--seg-bg); color: var(--seg-fg); }
+.ob019-body .big { height: 44px; padding: 0 20px; font-size: 15px; border-radius: 10px; }
+
+/* Очередь станка */
+.ob019-queue { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.ob019-queue .qr { display: grid; grid-template-columns: 26px minmax(0, 1.3fr) minmax(0, 1fr) 96px 110px minmax(0, 1fr) 190px; gap: 12px; align-items: center;
+  padding: 0 14px; min-height: 48px; border-bottom: 1px solid var(--sheet-line); font-size: 14px; cursor: pointer; }
+.ob019-queue .qr:last-child { border-bottom: 0; }
+.ob019-queue .qr.h { min-height: 32px; background: var(--table-head); font-size: 12.5px; font-weight: 600; color: var(--table-head-fg); cursor: default; }
+.ob019-queue .qr.on { background: var(--sheet-selected); box-shadow: inset 3px 0 0 var(--primary); }
+.ob019-queue .qr.is-disabled { cursor: default; }
+.ob019-queue .qr .t { font-weight: 700; }
+.ob019-queue .num { text-align: right; }
+.ob019-queue .qr-radio { appearance: none; width: 18px; min-width: 18px; max-width: 18px; height: 18px; padding: 0; margin: 0; justify-self: start; border-radius: 50%; border: 2px solid var(--chip-box); background: var(--card); }
+.ob019-queue .qr-radio:checked { border: 5px solid var(--primary); }
+.ob019-queue .qr-radio:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.ob019-queue .qr-radio:disabled { opacity: .55; }
+.ob019-queue .done { display: flex; flex-direction: column; gap: 4px; }
+.ob019-queue .done > span:first-child { text-align: right; font-size: 13.5px; }
+.ob019-queue .qbar { display: block; height: 6px; background: var(--seg-bg); border-radius: 3px; overflow: hidden; }
+.ob019-queue .qbar i { display: block; height: 100%; background: var(--primary); }
+.ob019-body .q-foot { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 8px; font-size: 13.5px; color: var(--muted-foreground); }
+.ob019-body .q-foot .machine-actions { margin: 0; }
+.ob019-body .tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 10px; background: var(--seg-bg); }
+.ob019-body .tabs button { border: 0; border-radius: 8px; padding: 6px 14px; background: transparent; color: var(--seg-fg); font-size: 13.5px; font-weight: 600; min-height: 36px; }
+.ob019-body .tabs button.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0, 26, 24, .12); }
+.ob019-body .tabs .cnt { margin-left: 6px; font-size: 11.5px; padding: 1px 6px; border-radius: 8px; background: color-mix(in srgb, var(--primary) 14%, var(--card)); }
+.ob019-body .way { display: grid; gap: 8px; max-width: 520px; }
+
+/* Чертёж и поля: что запишем / что на станке */
+.ob019-body .wire-drawing { border: 0; padding: 4px 0 0; background: transparent; row-gap: 6px; }
+.ob019-body .wire-cell { padding: 0; }
+.ob019-body .machine-input-label { font-size: 12.5px; font-weight: 600; color: var(--table-head-fg); }
+.ob019-body .machine-input-box { gap: 4px; }
+.ob019-body .machine-input-box input { width: 84px; height: 44px; border-radius: 8px; font-size: 16px; font-weight: 600; padding: 0 10px; }
+.ob019-body .machine-step { min-width: 44px; height: 44px; border-radius: 8px; font-size: 18px; color: var(--seg-fg); }
+.ob019-body .machine-input-note { font-size: 12.5px; color: var(--muted-foreground); }
+.ob019-body .machine-input .on-machine { color: var(--tone-ok); }
+.ob019-body .machine-input .differs { color: var(--tone-warn); font-weight: 700; }
+.ob019-body .machine-input .was { color: var(--muted-foreground); }
+.ob019-body .machine-input.is-diff input { border-color: var(--warn-border); background: var(--warn-soft); box-shadow: 0 0 0 1px var(--warn-border); }
+.ob019-body .machine-input.is-locked input { background: var(--panel-soft); }
+.ob019-body .machine-input.is-locked .machine-step { display: none; }
+.ob019-body .machine-pull-modes button { min-height: 40px; padding: 0 9px; min-width: 0; font-size: 13.5px; }
+.ob019-body .machine-pull-modes button.on { background: var(--card); color: var(--primary); font-weight: 700; }
+.ob019-body .machine-pull-modes { background: var(--seg-bg); border: 0; padding: 3px; gap: 2px; }
+.ob019-body .machine-pull-modes button { border: 0; border-radius: 7px; background: transparent; }
+.ob019-body .wire-dim { margin-top: 4px; }
+.ob019-body .wire-dim > .machine-input { align-items: center; justify-items: center; }
+.ob019-body .wire-mark-row { border-top: 0; padding-top: 6px; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px 16px; align-items: end; }
+.ob019-body .wire-mark-row .wire-mark-group { align-items: flex-end; flex-wrap: nowrap; }
+.ob019-body .wire-mark-row .wire-mark-group.is-end { justify-content: flex-end; }
+.ob019-body .wire-mark-mid { display: grid; justify-items: center; gap: 4px; }
+.ob019-body .wire-mark-mid .fl { font-size: 12.5px; font-weight: 600; color: var(--table-head-fg); }
+.ob019-body .machine-mark-text .machine-input-box input { width: 150px; height: 40px; font-family: var(--font-mono); font-size: 14px; font-weight: 500; }
+.ob019-body .machine-marking-etk, .ob019-body .machine-marking-warnings { font-size: 12.5px; color: var(--muted-foreground); margin: 0; }
+.ob019-body .jobrow { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 26px; margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--border); }
+
+/* Запись в станок */
+.ob019-body .writebar { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px 14px; margin-top: 14px; padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--border); background: var(--panel-soft); }
+.ob019-body .writebar.pending { border-color: var(--warn-border); background: var(--warn-soft); }
+.ob019-body .writebar .what { font-size: 14px; line-height: 1.55; flex: 1 1 auto; min-width: 0; }
+.ob019-body .writebar .sp { display: none; }
+.ob019-body .writebar > button, .ob019-body .writebar .then { flex: none; white-space: nowrap; }
+.ob019-body .writebar .what s { color: var(--muted-foreground); }
+.ob019-body .writebar .what .sep { color: var(--muted-foreground); margin: 0 6px; }
+.ob019-body .writebar .then { font-size: 13.5px; color: var(--muted-foreground); }
+.ob019-body .writebar .then.why { color: var(--tone-danger); font-weight: 600; }
+.ob019-body .writebar .ok { color: var(--tone-ok); font-weight: 600; }
+
+/* Проба и поправка */
+.ob019-body .trial { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.ob019-body .tr { display: grid; grid-template-columns: 170px 120px 150px minmax(0, 1fr); gap: 14px; align-items: center; padding: 0 14px; min-height: 52px;
+  border-bottom: 1px solid var(--sheet-line); font-size: 14px; }
+.ob019-body .tr:last-child { border-bottom: 0; }
+.ob019-body .tr.h { min-height: 32px; background: var(--table-head); font-size: 12.5px; font-weight: 600; color: var(--table-head-fg); }
+.ob019-body .tr .num { text-align: right; }
+.ob019-body .tr input { width: 100px; height: 44px; border-radius: 8px; text-align: right; padding: 0 10px; font-size: 16px; font-weight: 600; }
+.ob019-body .tr .say.mute { color: var(--muted-foreground); }
+.ob019-body .trial-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 12px; }
+.ob019-body .trial-foot .sp { flex: 1; }
+.ob019-body .trial-foot .hint { font-size: 13.5px; color: var(--muted-foreground); }
+.ob019-body .etk-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 14px; margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: 10px; }
+.ob019-body .remember { display: flex; flex-wrap: nowrap; align-items: center; gap: 10px 14px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--border); font-size: 14px; }
+
+/* Свёрнутые группы */
+.ob019-body .folds { display: block; }
+.ob019-body .machine-extra { border-top: 0; border-bottom: 1px solid var(--sheet-line); padding: 0 20px; }
+.ob019-body .machine-extra > summary { min-height: 42px; font-size: 14px; font-weight: 600; gap: 8px; }
+.ob019-body .machine-extra > summary .fold-sum { font-weight: 400; font-size: 13px; color: var(--muted-foreground); }
+.ob019-body .machine-extra > summary::before { font-size: 10px; color: var(--muted-foreground); }
+
+@media (max-width: 1100px) {
+  .ob019-queue .qr { grid-template-columns: 26px minmax(0, 1.2fr) minmax(0, 1fr) 84px 96px minmax(0, 1fr) 140px; gap: 8px; padding: 0 10px; }
+  .ob019-body .tr { grid-template-columns: 140px 100px 120px minmax(0, 1fr); gap: 10px; }
+  .ob019-body .sec { padding: 12px 14px 14px; }
+  .ob019-body .machine-extra { padding: 0 14px; }
+}
+
+.ob019-body .remember > span:first-child { flex: 1 1 auto; min-width: 0; }
+.ob019-body .remember > .sp { display: none; }
+.ob019-body .remember > button, .ob019-body .remember > .machine-muted { flex: none; white-space: nowrap; }
+.ob019-body button.link { border: 0; background: none; padding: 0; min-height: 0; height: auto; color: var(--primary); text-decoration: underline; font-size: 13.5px; font-weight: 500; }
+.ob019-body button.link:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
+.ob019-body .wire-mark-row .machine-input-box input[inputmode="decimal"] { width: 56px; height: 40px; font-size: 14px; }
+@media (max-width: 900px) {
+  .ob019-body .writebar, .ob019-body .remember { flex-wrap: wrap; }
+}
+.ob019-body .writebar .what > span { white-space: nowrap; }
