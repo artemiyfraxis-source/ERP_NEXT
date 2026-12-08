@@ -46,7 +46,7 @@ function spread(position: Position, entry: Entry, place: string) {
     const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
     // Место строке — только когда годное кладём в партию без своей ячейки: «переместить» двигает всю партию, а не выданную часть.
     const home = String(line.lot?.storage_location ?? "").trim();
-    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && !home && place.trim() ? place.trim() : null };
+    return { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: g > 0 && line.lot && !home && place.trim() ? place.trim() : null };
   });
 }
 
@@ -173,7 +173,7 @@ function spreadNow(position: StockPosition, entry: Entry, place: string) {
     const g = take(good); good = round(good - g);
     const dr = take(defectReturned); defectReturned = round(defectReturned - dr);
     const dm = take(defectMissing); defectMissing = round(defectMissing - dm);
-    const homeless = g > 0 && !homeOf(line);
+    const homeless = g > 0 && Boolean(line.lot) && !homeOf(line); // без партии («есть, не заведено») места нет — сервер его не примет
     return { homeless, any: g + dr + dm > 0, payload: { line_id: line.id, returned_good: String(g), defective_returned: String(dr), defective_missing: String(dm), storage_location: homeless && place.trim() ? place.trim() : null } };
   });
 }

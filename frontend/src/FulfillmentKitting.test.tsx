@@ -196,6 +196,18 @@ it("«Вернуть на склад…»: a lot without a cell asks for a place
   expect(posts[0].body).toMatchObject({ lines: [{ returned_good: "3", storage_location: "Р-1" }] });
 });
 
+it("«Вернуть на склад…»: a line without a lot never asks for a place and never sends one", async () => {
+  serve([issuedKit("Готово", [rose({ lot: null })], { at_closed: "2026-12-08T10:00:00+03:00", at_issued: "2026-12-08T10:00:00+03:00" })]);
+  render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
+  await closedMenu("Вернуть на склад…");
+  const dialog = await screen.findByRole("dialog", { name: /Вернуть на склад/ });
+  fireEvent.change(within(dialog).getByLabelText("Вернуть годное Розетка"), { target: { value: "1" } });
+  expect(within(dialog).queryByLabelText("Место на складе")).not.toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть на склад" }));
+  await waitFor(() => expect(posts.map((post) => post.path.split("/").pop())).toEqual(["return-to-stock"]));
+  expect(posts[0].body).toMatchObject({ lines: [{ returned_good: "1", storage_location: null }] });
+});
+
 it("legacy «КБ Выдана» in «Закрыто» offers «Комплект вернулся…» but not «Вернуть на склад…»", async () => {
   serve([issuedKit("КБ Выдана", [rose()])]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);

@@ -83,7 +83,8 @@ export function columnOf(request: FulfillmentRequest, now: Date): { column: Colu
   }
   if (PICKED_STAGES.includes(status)) return { column: "toIssue" };
   if (status === PARTLY) return { column: "toIssue" };
-  // Старые строки до массового закрытия: выданы целиком, но ещё «КБ Выдана» / «КБ Возвращена» — тоже в «Закрыто».
+  // Старые строки до массового закрытия: выданы целиком, но ещё «КБ Выдана» / «КБ Возвращена» — в «Закрыто» без срока в 30 дней.
+  // «КБ Выдана» уйдут в «Готово» при массовом закрытии (владелец 08.12.2026); до того по ним ещё возможен прежний возврат.
   if (status === "КБ Выдана" || status === "КБ Возвращена") return { column: "closed" };
   if (status === "Готово") {
     const closed = dayOf(request.at_closed);
