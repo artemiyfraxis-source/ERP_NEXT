@@ -2,8 +2,13 @@ import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { SuggestInput } from "./SuggestInput";
 import { warehouseApi, type WarehouseBulkResult, type WarehouseItemTypes, type WarehouseJournal, type WarehouseRackLayout, type WarehouseReferenceEdit } from "./api";
 import { decodeStockTable, stockTableBytes, stockTableEdits, stockTableText } from "./warehouseTable";
+import { countLabel } from "./format";
 
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
+const ROWS = ["строку", "строки", "строк"] as const;
+const IN_ROWS = ["строке", "строках", "строках"] as const;
+const FIELDS = ["поле", "поля", "полей"] as const;
+const rowLabel = (row: { grn: string; package: string }) => `${row.grn}${row.package ? ` / ${row.package}` : ""}`;
 
 /** SK-14 «Справочник типов» (SUPPLYMAP openStock05Types): the dropdown list is edited here, without code.
  *  Renaming changes the type in EVERY stock row — that is how an old name leaves the dropdown. */
@@ -55,7 +60,10 @@ export function ItemTypesPanel({ onClose, onChanged }: {
     setRenaming("");
     setTarget("");
     const reloaded = await load();
-    setMessage({ text: result.message });
+    const skipped = result.errors ?? [];
+    setMessage(skipped.length
+      ? { text: `${result.message} Не переименованы (${skipped.length}): ${skipped.map((row) => `${rowLabel(row)} — ${row.error}`).join("; ")}`, bad: true }
+      : { text: result.message });
     await onChanged(reloaded, true);
   });
 
@@ -78,7 +86,7 @@ export function ItemTypesPanel({ onClose, onChanged }: {
         <td>{renaming === type
           ? <form className="inline-action" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
             <label>Новый тип<SuggestInput aria-label={`Новый тип для «${type}»`} options={data?.choices ?? []} required value={target} onChange={setTarget} /></label>
-            <button className="primary small" disabled={busy || !target.trim()}>Переименовать {counts[type]} строк</button>
+            <button className="primary small" disabled={busy || !target.trim()}>Переименовать {countLabel(counts[type], ROWS)}</button>
             <button type="button" className="link-button" onClick={() => setRenaming("")}>Отмена</button>
           </form>
           : <button type="button" className="secondary small" disabled={busy} onClick={() => { setRenaming(type); setTarget(""); }}>Переименовать</button>}
@@ -173,13 +181,13 @@ export function StockImportPanel({ onClose, onApplied }: { onClose: () => void; 
       return;
     }
     setBusy(true);
-    setMessage({ text: `Проверяю ${parsed.edits.length} строк…` });
+    setMessage({ text: `Проверяю ${countLabel(parsed.edits.length, ROWS)}…` });
     try {
       const result = await warehouseApi.importTable(parsed.edits, false);
       setEdits(parsed.edits);
       setPreview(result);
       setMessage(result.count
-        ? { text: `Изменится полей: ${result.count} в строках: ${result.rows}. Проверь и подтверди.` }
+        ? { text: `Изменится ${countLabel(result.count, FIELDS)} в ${countLabel(result.rows, IN_ROWS)}. Проверь и подтверди.` }
         : { text: "Отличий от склада нет — записывать нечего." });
     } catch (reason) {
       setMessage({ text: errorText(reason, "Ошибка"), bad: true });
@@ -196,7 +204,7 @@ export function StockImportPanel({ onClose, onApplied }: { onClose: () => void; 
       const result = await warehouseApi.importTable(edits, true);
       setPreview(null);
       setEdits(null);
-      setMessage({ text: `Записано: ${result.count} полей в ${result.rows} строках. Каждая правка — в журнале склада.` });
+      setMessage({ text: `Записано: ${countLabel(result.count, FIELDS)} в ${countLabel(result.rows, IN_ROWS)}. Каждая правка — в журнале склада.` });
       await onApplied();
     } catch (reason) {
       setMessage({ text: errorText(reason, "Ошибка"), bad: true });
@@ -213,7 +221,7 @@ export function StockImportPanel({ onClose, onApplied }: { onClose: () => void; 
     <div className="manual-stock-actions"><button className="primary" type="button" disabled={busy} onClick={() => void check()}>Проверить</button></div>
     {message && <p className={message.bad ? "danger-text" : "page-sub"} role="status">{message.text}</p>}
     {preview && preview.missing_count > 0 && <p className="danger-text">Не найдены на складе ({preview.missing_count}): {preview.missing.join(", ")}{preview.missing_count > preview.missing.length ? " …" : ""}</p>}
-    {preview && preview.errors.length > 0 && <p className="danger-text">Пропущены строки ({preview.errors.length}): {preview.errors.map((row) => `${row.grn}${row.package ? ` / ${row.package}` : ""} — ${row.error}`).join("; ")}</p>}
+    {preview && preview.errors.length > 0 && <p className="danger-text">Пропущены строки ({preview.errors.length}): {preview.errors.map((row) => `${rowLabel(row)} — ${row.error}`).join("; ")}</p>}
     {preview && preview.count > 0 && <>
       <div className="table-wrap"><table className="grid compact" aria-label="Что изменится">
         <thead><tr><th>Склад</th><th>ГРН</th><th>Наименование</th><th>Поле</th><th>Было</th><th>Станет</th></tr></thead>
@@ -223,7 +231,7 @@ export function StockImportPanel({ onClose, onApplied }: { onClose: () => void; 
         </tr>)}</tbody>
       </table></div>
       {preview.count > preview.changes.length && <p className="page-sub">Показаны первые {preview.changes.length} из {preview.count}.</p>}
-      <div className="manual-stock-actions"><button className="primary" type="button" disabled={busy} onClick={() => void apply()}>Записать {preview.count} изменений</button></div>
+      <div className="manual-stock-actions"><button className="primary" type="button" disabled={busy} onClick={() => void apply()}>Записать {countLabel(preview.count, ["изменение", "изменения", "изменений"])}</button></div>
     </>}
   </section>;
 }
@@ -267,7 +275,6 @@ export function RackLayoutPanel({ onClose }: { onClose: () => void }) {
   return <section className="panel" aria-label="Раскладка стеллажей">
     <div className="manual-stock-head"><h2>Раскладка стеллажей</h2><button type="button" className="link-button" onClick={onClose}>Закрыть</button></div>
     <p className="page-sub">Сколько стеллажей и полок (буквы A…Z). Место вида 1F4 принимается, только если такой стеллаж и полка есть.</p>
-    {error && <p className="danger-text" role="alert">{error}</p>}
     {layout && <form className="inline-action" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <label>Стеллажей<input aria-label="Стеллажей" type="number" min="1" max="99" required value={layout.racks} onChange={(event) => setLayout({ ...layout, racks: Number(event.target.value) })} /></label>
       <label>Полок по умолчанию<input aria-label="Полок по умолчанию" type="number" min="1" max="26" required value={layout.shelves} onChange={(event) => setLayout({ ...layout, shelves: Number(event.target.value) })} /></label>
@@ -279,6 +286,7 @@ export function RackLayoutPanel({ onClose }: { onClose: () => void }) {
       <button type="button" className="secondary small" onClick={() => setSpecial((current) => [...current, { rack: "", shelves: String(layout.shelves) }])}>+ особый стеллаж</button>
       <button className="primary small" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить раскладку"}</button>
     </form>}
+    {error && <p className="danger-text" role="alert">{error}</p>}
     {message && <p className="page-sub" role="status">{message}</p>}
   </section>;
 }

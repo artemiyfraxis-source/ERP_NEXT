@@ -17,7 +17,7 @@ export function MaterialOwners({readOnly = false}: {readOnly?: boolean}) {
     {error&&<p className="error-banner" role="alert">{error}</p>}
     {!readOnly&&<form className="grn-owner-form" onSubmit={event=>{event.preventDefault();void add();}}>
       <label>Название владельца *<input required maxLength={512} value={name} onChange={event=>setName(event.target.value)} disabled={busy}/></label>
-      <label>ИНН / юридический идентификатор *<input required maxLength={512} placeholder="ИНН:7707083893" value={identity} onChange={event=>setIdentity(event.target.value)} disabled={busy}/></label>
+      <label>ИНН / юридический идентификатор *<input required maxLength={512} placeholder="ИНН 7707083893" value={identity} onChange={event=>setIdentity(event.target.value)} disabled={busy}/></label>
       <button className="primary small" disabled={busy||!name.trim()||!identity.trim()}>Добавить владельца</button>
     </form>}
     {owners ? <DataTable rows={owners} columns={columns} rowKey={owner=>owner.id} emptyText="Владельцев пока нет — добавьте первого владельца."/> : !error&&<p className="empty">Загрузка…</p>}
