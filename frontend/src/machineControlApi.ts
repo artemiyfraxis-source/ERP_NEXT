@@ -166,6 +166,8 @@ export interface TransferPlan {
   quantity: number | null;
   planned?: number;
   done?: number;
+  /** Есть прогон задания без счёта станка: тираж плана не пишется, оператор вводит свой (`typed_tirage`). */
+  done_unknown?: boolean;
   rows: TransferRow[];
   job: { total_set: number | null; order_quantity: number | null; order_number: string; product: string };
   missing: string[];
@@ -240,6 +242,8 @@ export interface MachineRun {
   count_known?: boolean;
   /** Потерянное продолжение прогона: закрывается тем же завершением. */
   lost?: boolean;
+  /** Штуки потерянного продолжения, зафиксированные при заморозке; null — заморожено без счёта. */
+  frozen_count?: number | null;
   created_by: string;
   created_at: string;
   stage: RunStage;
@@ -266,7 +270,9 @@ export interface MachineRunState {
 }
 
 export type RunRequest =
-  | { kind: "cutting"; group_id: string; length_mm: string; values?: Record<string, string> }
+  | { kind: "cutting"; group_id: string; length_mm: string; values?: Record<string, string>;
+    /** «Тираж» в `values` введён оператором, не взят из плана: только так пишется задание с неизвестным «сделано». */
+    typed_tirage?: boolean }
   | { kind: "wire"; wire: string; values?: Record<string, string> }
   | { kind: "manual"; job_id: string; values?: Record<string, string> };
 

@@ -175,9 +175,11 @@ it("asks for a manual count when the machine counter was reset, and sends a cutt
   expect(await screen.findByText(/подтвердите в «Мои задания» → «Сдать группу»/)).toBeInTheDocument();
 });
 
-it("without a machine count (or a lost continuation) «Завершить» needs «Сколько нарезано, шт» and sends it as counted", async () => {
-  for (const extra of [{ count_known: false }, { lost: true, count_known: true }] as Partial<MachineRun>[]) {
-    const posts = server({ run: makeRun("running", { done: 3, ...extra }) });
+it("without a machine count (also a lost re-send, failed or void) «Завершить» needs «Сколько нарезано, шт» and sends it as counted", async () => {
+  const lostWrite = { status: "failed", status_text: "Не записано", tone: "danger", error: "" } as MachineRun["write"];
+  for (const [stage, extra] of [["running", { count_known: false }], ["failed", { lost: true, count_known: false, write: lostWrite }],
+    ["moved", { lost: true, count_known: false }]] as [MachineRun["stage"], Partial<MachineRun>][]) {
+    const posts = server({ run: makeRun(stage, { done: 3, ...extra }) });
     const { unmount } = render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
     fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
     const finish = await screen.findByRole("group", { name: "Завершение задания" });
@@ -189,6 +191,18 @@ it("without a machine count (or a lost continuation) «Завершить» need
     unmount();
     vi.restoreAllMocks();
   }
+});
+
+it("a lost re-send with its count frozen closes with it, no count asked", async () => {
+  const posts = server({ run: makeRun("moved", { done: 20, lost: true, count_known: true, frozen_count: 5 }) });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+  const finish = await screen.findByRole("group", { name: "Завершение задания" });
+  expect(within(finish).queryByLabelText("Сколько нарезано, шт")).toBeNull();
+  expect(within(finish).getByText("По станку: 5 шт")).toBeInTheDocument();
+  fireEvent.click(within(finish).getByRole("button", { name: "Завершить задание" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toEqual({ run_id: "w1" });
 });
 
 it("with a fresh machine count the field is not asked", async () => {

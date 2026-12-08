@@ -304,6 +304,7 @@ def _enqueue(uow, link, principal: Principal, purpose: str, writes, summary: str
         if quantity is None:
             raise HTTPException(422, "Укажите тираж — штук в этом задании: без него станок не остановится на нужном числе")
         settle_run(uow, link.equipment_id, now)
+        refuse_unknown_run(uow.session, link.equipment_id, now)
         run = runs.with_quantity(runs.supersede(uow.session, link.equipment_id, run, now, principal.actor.name), quantity)
     try:
         row, expired = commands.enqueue(uow.session, equipment_id=link.equipment_id, purpose=purpose, writes=writes,
@@ -657,6 +658,7 @@ def transfer(inventory: str, payload: TransferPayload, principal: Writer, factor
         confirm_active_run(session, link.equipment_id, payload.expected_active_run_id,
                            runs.cutting(payload.group_id, payload.length_mm, "", None))
         refuse_while_manual(session, link.equipment_id)
+        refuse_unknown_run(session, link.equipment_id, now)
         plan = confirmed_transfer_plan(session, link, payload.group_id, payload.length_mm, payload.expected_source, now)
         if plan["blocking"]:
             raise HTTPException(422, "В ЭТК не задано: " + ", ".join(plan["blocking"]))
@@ -710,9 +712,19 @@ COUNT_UNKNOWN = "Счёт станка неизвестен — введите �
 
 def refuse_when_unknown(plan: dict) -> None:
     """The plan's «Тираж» (planned − known done) is not written while a run of the job has no count: it could cut the
-    pieces of that run again. The operator types «Тираж» instead (the path with values)."""
+    pieces of that run again. The operator types «Тираж» instead (the path with values and `typed_tirage`)."""
     if plan.get("done_unknown"):
         raise HTTPException(422, COUNT_UNKNOWN)
+
+
+def refuse_unknown_run(session, equipment_id: UUID, now: datetime) -> None:
+    """No new run on the machine (re-send, another job, a wire batch, «Новый тираж») while its newest cutting run is
+    open or lost with an unknown count (production/machine_runs.count_unknown): «Завершить» with «сколько нарезано»
+    first, so that count is resolved instead of closed or frozen as unknown."""
+    snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
+    words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
+    if runs.count_unknown(session, runs.current(session, equipment_id), words, link_ok):
+        raise HTTPException(409, runs.UNKNOWN_BEFORE)
 
 
 def refuse_while_manual(session, equipment_id: UUID) -> None:

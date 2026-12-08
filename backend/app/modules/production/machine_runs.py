@@ -307,6 +307,26 @@ def lost_continuation(row: queue.MachineWriteRow | None) -> bool:
     return lost(row) and "frozen_count" not in (info(row) or {})
 
 
+UNKNOWN_BEFORE = "Сначала завершите прошлый прогон — введите, сколько нарезано"
+
+
+def count_unknown(session: Session | None, row: queue.MachineWriteRow | None, words: dict[int, int],
+                  link_ok: bool) -> bool:
+    """The machine's newest run is a cutting run still open or lost whose count is not known (its counter went back,
+    a lost re-send whose machine no longer holds its job, frozen without a count): a new run, «Новый тираж» or another
+    transfer would close or freeze it with no count, and its job's «сделано» would stay unknown for good. «Завершить»
+    with «сколько нарезано» comes first (`UNKNOWN_BEFORE`). Not judged without fresh data — every such write needs a
+    fresh counter anyway; a run still being written cut nothing yet. A frozen count and a closed run never block."""
+    run = info(row)
+    if run is None or run.get("kind") != "cutting" or not (is_open(row) or lost(row)):
+        return False
+    if "frozen_count" in run:
+        return run["frozen_count"] is None
+    if not link_ok or (is_open(row) and progress(row, words, link_ok)["stage"] == "writing"):
+        return False
+    return close_count(session, row, words, link_ok) is None
+
+
 def _lost_done(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> int | None:
     """Pieces made since the start a lost continuation holds; None — unknown (counter reset or not read)."""
     seen = progress(row, words, link_ok)

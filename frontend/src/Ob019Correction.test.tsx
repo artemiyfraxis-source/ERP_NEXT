@@ -14,6 +14,7 @@ const OFFSETS = (["length_mm", "strip_front_mm", "strip_back_mm", "diameter_mm"]
 const CONTROL: MachineControl = { problem: "", state: 102, commands: [], offsets: OFFSETS, can_edit: true,
   length_correction: { value: "0,40", register: "D54", legacy_offset: "0,00" } };
 const MACHINE = { length_mm: 300, strip_front_mm: 5, strip_back_mm: 5, pull_front_mm: 7, pull_back_mm: 0, diameter_mm: 0.8, knife_back_mm: 0.1 };
+const CHANGED = "Поправка длины на станке изменилась после пробы — отрежьте 1 шт, перемерьте и введите новый замер";
 const LENGTH_COMMAND: MachineCommand = { id: "length-1", status: "queued", status_text: "Ждёт агента станка", tone: "info",
   purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Слава", created_at: "2026-11-23T10:00:00+03:00", finished_at: null };
 
@@ -209,7 +210,7 @@ it("a repeat after a lost answer sends the D54 seen when the length was measured
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     posts.push({ url: decodeURIComponent(String(input)), body: JSON.parse(String(init?.body)) });
     if (posts.length === 1) throw new TypeError("Failed to fetch");  // the answer is lost on the tablet's link
-    return json({ detail: "Поправка станка изменилась" }, 409);
+    return json({ detail: CHANGED }, 409);
   });
   const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
   fireEvent.change(trial("Длина"), { target: { value: "320" } });
@@ -231,6 +232,50 @@ it("a repeat after a lost answer sends the D54 seen when the length was measured
   fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
   await waitFor(() => expect(posts).toHaveLength(3));
   expect((posts[2].body as { items: { seen_correction?: string }[] }).items[0].seen_correction).toBe("5,40");
+});
+
+it("another refusal (a write already going from a second tablet) keeps the captured D54 for the next measurement", async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    posts.push({ url: decodeURIComponent(String(input)), body: JSON.parse(String(init?.body)) });
+    if (posts.length === 1) throw new TypeError("Failed to fetch");
+    return json({ detail: "На станок уже идёт запись — дождитесь её результата" }, 409);
+  });
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "320" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  // The other tablet's pulse went through: the poll shows the corrected D54.
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, length_correction: { value: "5,40", register: "D54", legacy_offset: "0,00" } }}
+    plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  fireEvent.change(trial("Длина"), { target: { value: "319,5" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(3));
+  // Not re-read: the server compares it with D54 now and refuses the repeat instead of correcting twice.
+  expect(posts.map((post) => (post.body as { items: { seen_correction?: string }[] }).items[0].seen_correction)).toEqual(["0,40", "0,40", "0,40"]);
+});
+
+it("the same text after a «поправка длины изменилась» refusal is not a new measurement: D54 is not re-read", async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    posts.push({ url: decodeURIComponent(String(input)), body: JSON.parse(String(init?.body)) });
+    return json({ detail: CHANGED }, 409);
+  });
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "320" } });
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, length_correction: { value: "5,40", register: "D54", legacy_offset: "0,00" } }}
+    plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  fireEvent.change(trial("Длина"), { target: { value: "320 " } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts.map((post) => (post.body as { items: { seen_correction?: string }[] }).items[0].seen_correction)).toEqual(["0,40", "0,40"]);
 });
 
 it("no D54 from the machine: a length measurement is refused with the reason and nothing is sent", () => {
