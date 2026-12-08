@@ -4,7 +4,7 @@ import { ApiError, productionApi } from "./api";
 import type { CuttingGroup } from "./cuttingGroups";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
 import { MarkingMachineCard } from "./MarkingMachineCard";
-import { analyseRow, operatorPrintError, seriesHint, splitPasted } from "./markingCardSeries";
+import { analyseRow, seriesHint, splitPasted } from "./markingCardSeries";
 import { markingApi, markingProblem, type MarkingBatch, type MarkingCatalog, type MarkingMachineState, type MarkingPreview, type MarkingSourceProgress } from "./markingApi";
 import { markingOutsideApi } from "./markingOutsideApi";
 
@@ -127,13 +127,6 @@ it("refuses «по №» smaller than the first number, a text without a number 
 
 it("splits pasted lines: tab-separated copies from Excel, «× N» suffix, blank lines dropped", () => {
   expect(splitPasted("A\t2\r\n\r\nB × 3\nC")).toEqual([{ text: "A", copies: "2" }, { text: "B", copies: "3" }, { text: "C", copies: "1" }]);
-});
-
-it("maps agent print errors to operator words", () => {
-  const raw = 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"';
-  expect(operatorPrintError(raw)).toBe("Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите текстовую зону в «Наладке»");
-  expect(operatorPrintError('Исключение при вызове "Print" с "5" аргументами: "Принтер открыт крышкой"')).toBe("Принтер открыт крышкой");
-  expect(operatorPrintError("")).toBe("");
 });
 
 it("opens on the jobs with what is left, prints the chosen group in the print window of this printer", async () => {
@@ -686,7 +679,7 @@ const failedBatch = (pending: boolean): MarkingBatch => ({ id: "b1", status: "fa
   jobs: [
     { id: "j1", sequence: 1, status: "spooled", status_label: "Передано", message: "", text: "A1" },
     { id: "j2", sequence: 2, status: "failed", status_label: "Ошибка", text: "Жгут КБ4.2",
-      message: 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"' },
+      message: "Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите зону текста в «Наладке»" },
     { id: "j3", sequence: 3, status: pending ? "pending" : "cancelled", status_label: pending ? "В очереди" : "Отменена", message: "", text: "A3" },
   ] });
 
@@ -697,7 +690,7 @@ it("a batch with a failed label and one waiting label shows the cause in operato
   const cancel = vi.spyOn(markingApi, "cancelRest").mockImplementation(() => { current = failedBatch(false); return Promise.resolve({ ...current, withdrawn: 1 }); });
   vi.spyOn(markingApi, "manualPreview").mockResolvedValue(shownPreview("f"));
   render(<MarkingMachineCard row={ROW} canWrite close={() => undefined} />);
-  const failed = await screen.findByText(/Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите текстовую зону в «Наладке»/);
+  const failed = (await screen.findAllByText(/Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите зону текста в «Наладке»/)).find((node) => node.closest(".marking-failed"))!;
   expect(failed).toBeVisible();
   expect(failed.closest(".marking-failed")).not.toHaveTextContent("Исключение при вызове");
   expect(failed.closest(".marking-failed")).not.toHaveTextContent("Raster");

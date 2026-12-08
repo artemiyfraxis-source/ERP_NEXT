@@ -16,6 +16,13 @@ const TRIAL_TEXT = "АБВ 123";
 const pct = (value: number, total: number) => `${Math.round((value / total) * 1e6) / 1e4}%`;
 const clockNow = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
 
+/** «откалибрована 08.12» — день подтверждения калибровки (с годом, если он не текущий). */
+export function calibratedLabel(at: string | null | undefined, today = new Date()): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(at ?? "");
+  if (!match) return "откалибрована";
+  return `откалибрована ${match[3]}.${match[2]}${Number(match[1]) === today.getFullYear() ? "" : `.${match[1]}`}`;
+}
+
 export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, canWrite, pendingSetup, close, sampleText }: {
   equipmentId: string; inventory: string; title: string; canEdit: boolean; canWrite: boolean; pendingSetup: boolean; close: () => void;
   /** The first real label text of the job at the machine, for «Пробная: …»; absent — «АБВ 123». */
@@ -88,7 +95,7 @@ export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, can
           <div className="ms-profiles">{machine.profiles.map((item) => <button key={item.id} type="button" className={`ms-prof${item.id === profileId ? " on" : ""}`}
             aria-pressed={item.id === profileId} disabled={locked && item.id !== profileId} onClick={() => setProfileId(item.id)}>
             <span className="ms-prof-title tnum">{formatSize(item.geometry)} мм</span>
-            <span className={`ms-prof-sub${item.calibrated ? "" : " warn"}`}>{item.geometry.zones.length === 2 ? "флажок" : "этикетка"} · {item.calibrated ? "откалибрована" : "нужна калибровка"}</span>
+            <span className={`ms-prof-sub${item.calibrated ? "" : " warn"}`}>{item.geometry.zones.length === 2 ? "флажок" : "этикетка"} · {item.calibrated ? calibratedLabel(item.calibrated_at) : "нужна калибровка"}</span>
           </button>)}
           {!machine.profiles.length && <p className="muted">Этикеток у станка ещё нет.</p>}</div>
           {canEdit && <NewProfile key={machine.equipment_id} machine={machine} sources={sourceProfiles(catalog, allProfiles)} locked={locked} buttonLabel="+ Новая этикетка…"
@@ -190,7 +197,7 @@ function ProfileSetup({ profile, machine, canEdit, online, sampleText, onSaved, 
 
   return <div className="ms-profile" aria-label="Раскладка этикетки">
     <div className="ms-row"><h3 className="tnum">{formatSize(geometry)} мм · {flag ? "флажок" : "этикетка"}</h3>
-      <span className={`ms-chip ${profile.calibrated && !rasterDirty ? "ok" : "warn"}`}>{profile.calibrated && !rasterDirty ? "откалибрована" : "нужна калибровка"}</span></div>
+      <span className={`ms-chip ${profile.calibrated && !rasterDirty ? "ok" : "warn"}`}>{profile.calibrated && !rasterDirty ? calibratedLabel(profile.calibrated_at) : "нужна калибровка"}</span></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <p className="success-banner" role="status">{notice}</p>}
     {problem && <p className="warning-inline" role="alert">{problem}</p>}

@@ -700,3 +700,31 @@ def test_a_trial_reason_fits_the_stored_reason_and_says_its_real_limit(marking):
     shown = preview(marking, {**payload, "limit": 1, "remaining": True})
     fits = client.post(BASE + "/batches", json={**trial, "reason": "а" * 983, "manifest_hash": shown["manifest_hash"]})
     assert fits.status_code == 200 and len(fits.json()["reason"]) == 1000, fits.text
+
+
+def test_print_errors_reach_the_operator_in_words_and_calibration_date_follows_the_save(marking):
+    from app.workflows.marking_labels import UNKNOWN_PRINT_ERROR, operator_print_error
+    raw = 'Исключение при вызове "Print" с "5" аргументами: "Raster ink outside printable bounds: принтер печатает по ширине 3,0–97,0 мм, краска по ширине 1,2–99,4 мм"'
+    assert operator_print_error(raw) == "Надпись выходит за край печати: принтер печатает по ширине 3,0–97,0 мм, текст до 99,4 мм — уменьшите зону текста в «Наладке»"
+    assert operator_print_error("Raster ink outside printable bounds") == "Надпись выходит за край печати — уменьшите зону текста в «Наладке»"
+    assert operator_print_error("Printer not found: Godex") == "Принтер не найден или выключен — проверьте питание и кабель"
+    assert operator_print_error("Paper out") == "В принтере закончились этикетки — вставьте рулон"
+    assert operator_print_error("Peel sensor failed") .startswith("Этикетка не отделилась")
+    assert operator_print_error("Driver missing").startswith("Драйвер принтера")
+    assert operator_print_error("Request timed out").startswith("Принтер не ответил")
+    assert operator_print_error('Исключение при вызове "Print" с "5" аргументами: "Принтер занят"') == "Принтер занят"
+    assert operator_print_error("0xC0000142 spooler") == UNKNOWN_PRINT_ERROR
+    assert operator_print_error("") == ""
+
+    client, *_ , = marking[:1]
+    path = BASE + "/profiles/" + marking[2]["profile_id"]
+    principal = app.dependency_overrides[authenticated_principal]()
+    app.dependency_overrides[authenticated_principal] = lambda: replace(principal, permissions={**principal.permissions, "erpref": "edit"})
+    row = [item for machine in client.get(BASE + "/machines").json()["machines"] for item in machine["profiles"] if item["id"] == marking[2]["profile_id"]][0]
+    assert row["calibrated"] is True and row["calibrated_at"] is None  # seeded calibrated, nothing journaled
+    saved = client.put(path, json={"version": 1, "calibrated": True, "geometry": presets()[-1][2], "name": "Новое имя"}).json()
+    assert saved["calibrated_at"]
+    again = client.put(path, json={"version": 2, "calibrated": True, "geometry": presets()[-1][2], "name": "Ещё имя"}).json()
+    assert again["calibrated_at"] == saved["calibrated_at"]  # a rename keeps the date of the confirmation
+    dirty = client.put(path, json={"version": 3, "calibrated": True, "geometry": {**presets()[-1][2], "offset_x_mm": 0.1}}).json()
+    assert dirty["calibrated"] is False and dirty["calibrated_at"] is None

@@ -11,7 +11,7 @@ import {
   markingProblem, type MarkingOrder, type MarkingPreview, type MarkingRequest, type MarkingSource, type MarkingSourceProgress,
   parseWireMm, sizeMatches,
 } from "./markingApi";
-import { analyseRow, MAX_LABELS, numberPart, operatorPrintError, seriesHint, splitPasted } from "./markingCardSeries";
+import { analyseRow, MAX_LABELS, numberPart, seriesHint, splitPasted } from "./markingCardSeries";
 import { PageWindow } from "./PageWindow";
 import { useCanAct, useCanPrint, useCurrentUserId } from "./rights";
 import "./marking.css";
@@ -223,7 +223,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const running = inWork && !stalled;
   const spooledJobs = batchJobs.filter((item) => item.status === "spooled").length;
   const printedCount = batch ? (batch.progress_label ? batch.printed ?? 0 : spooledJobs) : 0;
-  const failureReasons = [...new Set(failedJobs.map((item) => operatorPrintError(item.message)).filter(Boolean))];
+  const failureReasons = [...new Set(failedJobs.map((item) => item.message).filter(Boolean))];
   const currentJob = batchJobs.find((item) => item.status === "taken") ?? batchJobs.find((item) => item.status === "pending");
 
   // Одно правило для полосы состояния и для блокировки печати (прежде «Готов» сверху и «Принтер не на связи» внизу).
