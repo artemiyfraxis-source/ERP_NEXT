@@ -488,11 +488,14 @@ it("picking an ETK job stands its values on the drawing and writes only after co
 it("a picked job not yet on the machine counts as one pending write even when every value matches", async () => {
   server({ live: { length_mm: 325, strip_front_mm: 5.4 } });
   const pending = vi.fn();
-  render(<Ob019SettingsPanel inventory="ОБ.019" onPending={pending} />);
+  // The machine aims at 12 more (target − counter), as the job asks: no value differs, «Тираж» included.
+  render(<Ob019SettingsPanel inventory="ОБ.019" onPending={pending} live={{ ...LIVE, state: { code: 102, text: "Готов, ждёт пуска", tone: "ok" as const } }} />);
+  await waitFor(() => expect(screen.getByLabelText("Тираж")).toHaveValue("12"));
   fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
   await waitFor(() => expect(writeBar()).toHaveTextContent("Задание ГР-0007 · ПВАМ 0,35 · 325,00 мм будет передано"));
-  expect(pending).toHaveBeenLastCalledWith(expect.any(Number));
-  expect(Math.max(...pending.mock.calls.map(([count]) => count as number))).toBeGreaterThanOrEqual(1);
+  expect(writeBar()).toHaveTextContent("Задание будет передано на станок:");
+  expect(writeBar()).not.toHaveTextContent("→");
+  expect(pending).toHaveBeenLastCalledWith(1);
 });
 
 const LIVE = { state: { code: 107, text: "Тираж готов", tone: "ok" as const }, alarm: { code: 5, text: "Тираж готов", tone: "info" as const },
