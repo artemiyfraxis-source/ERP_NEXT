@@ -162,6 +162,8 @@ export interface DataTableProps<T> {
   exportName?: string;
   emptyText?: string;
   pageSize?: number;
+  /** Every row at once: no «Показать ещё» page cap and no block windowing (the lists of «База данных»: Ctrl+F finds any row). */
+  renderAll?: boolean;
   toolbar?: ReactNode;
   /** Поиск сразу по всем записям на сервере (строки на экране — только страница): «Найти» или Enter в том же поле. */
   onSearch?: (query: string) => void;
@@ -483,6 +485,7 @@ export function DataTable<T>({
   exportName,
   emptyText = "Ничего не найдено.",
   pageSize = 200,
+  renderAll = false,
   toolbar,
   cards,
   onSearch,
@@ -722,8 +725,8 @@ export function DataTable<T>({
 
   // Blocks put only the rows near the screen in the page (below), so they show the whole list — no pages, nothing cut.
   // Without IntersectionObserver (an old browser, tests) the list goes in pages as before.
-  const windowed = blocks && typeof IntersectionObserver !== "undefined";
-  const shown = windowed ? filtered : filtered.slice(0, limit);
+  const windowed = blocks && !renderAll && typeof IntersectionObserver !== "undefined";
+  const shown = windowed || renderAll ? filtered : filtered.slice(0, limit);
   const groups: Array<[string, T[]]> = [];
   const parentRows = new Map<string, T[]>();
   if (groupParent && !blocks && !cards) {
