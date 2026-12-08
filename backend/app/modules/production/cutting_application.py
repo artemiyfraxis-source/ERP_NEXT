@@ -298,9 +298,10 @@ def _resolver(uow):
 
 def machine_bindings(group, members, machine_id, explicit, uow):
     """Bindings of one physical machine for every member (owner 07.12: «один станок на всё сводное задание»): each
-    member binds every ETK position whose required model is the machine's model (positions differ between КБ). A КБ
-    whose ETK needs no machine is skipped (assigned without one); a КБ whose ETK needs another model is refused by its
-    КБ. Explicit bindings of a row win."""
+    member binds every machine ETK position (positions differ between КБ) whose allowed models — alternatives, e.g.
+    ОБ.094 «до 5,5 мм» / ОБ.095 «свыше 5,5» — include the machine's model. A КБ whose ETK needs no machine is skipped
+    (assigned without one); a КБ with a machine position that does not allow this model is refused by its КБ. Explicit
+    bindings of a row win."""
     from .resource_assignments import MachineBinding
     from .resource_claims import ResourceConflict
 
@@ -322,10 +323,10 @@ def machine_bindings(group, members, machine_id, explicit, uow):
         except (ResourceConflict, ValueError) as error:
             refused.append(f"{task.item}: {error}")
             continue
-        models = {position: model for position, model in required.items() if model}
+        models = {position: allowed for position, allowed in required.items() if allowed}
         if not models:
             continue  # this КБ's ETK needs no machine: it is assigned without one
-        other = sorted(position for position, model in models.items() if model != machine.model_id)
+        other = sorted(position for position, allowed in models.items() if machine.model_id not in allowed)
         if other:
             refused.append(f"{task.item}: станок {machine.inventory_number} не подходит к ЭТК"
                            f" (операция №{other[0]} требует другую модель)")
@@ -369,25 +370,39 @@ def assign_group(group_id, version, operator_ids, requested_start, bindings, act
 
 
 def assign_options(group, uow):
-    """Choices of the «Назначить…» window: operators of the group's site, physical machines of the model its КБ need
-    (on that site) and the machine to preselect — the one bound to every row, else the card's own unit, else the only
-    one."""
+    """Choices of the «Назначить…» window: operators of the group's site, physical machines of every model its КБ allow
+    (alternatives included, on that site) and the machine to preselect — the one bound to every row, else (alternatives)
+    the only unit of the model whose cable range fits the cut Ø, else (one model) the card's own unit, else the only
+    one. `machines_error` — why the machines of some КБ could not be read (never a silent empty list)."""
     operators = sorted(({"id": str(op.id), "name": op.name} for op in uow.operators.list()
                         if not group.site or op.site == group.site), key=lambda item: (item["name"], item["id"]))
-    machines, default = [], None
+    machines, default, errors = [], None, []
     resolver = _resolver(uow)
     members = uow.cutting.members(group.id)
     if resolver is not None and members:
         from .resource_claims import ResourceConflict
 
-        models = set()
+        models, alternatives, fitting, common = set(), False, set(), None
         for member in members:
             task = uow.production.get(member.task_id)
             try:
-                models |= {model for model in resolver.requirements(task, task.operation(member.operation_id)).values()
-                           if model}
-            except (ResourceConflict, ValueError):
+                operation = task.operation(member.operation_id)
+                allowed = [item for item in resolver.requirements(task, operation).values() if item]
+                choices = [item for item in allowed if len(item) > 1]
+                fit = resolver.fitting_models(task, operation) if choices and hasattr(resolver, "fitting_models") else {}
+            except KeyError:
+                errors.append(f"{task.item}: операция задания не найдена")
                 continue
+            except (ResourceConflict, ValueError) as error:
+                errors.append(f"{task.item}: {error}")
+                continue
+            if choices:
+                alternatives = True
+                # A position the cable Ø does not decide leaves the choice to the master.
+                fitting |= set(fit.values()) | ({None} if len(fit) < len(choices) else set())
+            for item in allowed:
+                models |= item
+                common = set(item) if common is None else common & item
         units = [unit for unit in resolver.catalog() if unit.model_id in models and unit.operational
                  and (not group.site or unit.site == group.site)]
         machines = [{"id": str(unit.id), "label": f"{unit.inventory_number} {unit.name}".strip(), "model": unit.model}
@@ -395,14 +410,20 @@ def assign_options(group, uow):
         bound = _bound_units(uow, [member.operation_id for member in members])
         ids = {item["id"] for item in machines}
         identity = "".join(str((group.recipe or {}).get("machine") or "").split()).upper()
+        fitted = [unit for unit in units if len(fitting) == 1 and unit.model_id in fitting & (common or set())]
         if len(bound) == 1 and next(iter(bound)) in ids:
             default = next(iter(bound))
+        elif alternatives:
+            # The card's first row is one alternative, not the choice: only the cable Ø may preselect a unit, and only
+            # one that every КБ of the group accepts.
+            default = str(fitted[0].id) if len(fitted) == 1 else None
         elif identity and (own := next((unit for unit in units
                                         if "".join(unit.inventory_number.split()).upper() == identity), None)):
             default = str(own.id)
         elif len(machines) == 1:
             default = machines[0]["id"]
-    return {"operators": operators, "machines": machines, "default_machine_id": default}
+    return {"operators": operators, "machines": machines, "default_machine_id": default,
+            "machines_error": "; ".join(errors) or None}
 
 
 def _bound_units(uow, operation_ids):

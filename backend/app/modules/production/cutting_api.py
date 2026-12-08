@@ -42,7 +42,9 @@ def _handle(action):
         raise HTTPException(404, str(error)) from error
     except ProductionValidationError as error:
         raise HTTPException(422, str(error)) from error
-    except (ConcurrentProductionUpdate, ResourceConflict, IntegrityError, StaleDataError) as error:
+    except ResourceConflict as error:  # the real reason: another model's machine, busy unit, ETK to rebuild…
+        raise HTTPException(409, str(error) or "Ресурсы изменились — обновите данные") from error
+    except (ConcurrentProductionUpdate, IntegrityError, StaleDataError) as error:
         raise HTTPException(409, "Группа или ресурсы изменились — обновите данные") from error
 
 
@@ -386,8 +388,8 @@ def queue_done(payload: QueueDonePayload,
                                        manual_output=section_allowed(principal, ("production",), "edit"),
                                        unit=unit, catalog=catalog)
     except (ConcurrentProductionUpdate, ResourceConflict, IntegrityError, StaleDataError) as error:
-        raise HTTPException(409, str(error) if isinstance(error, ConcurrentProductionUpdate) else
-                            "Задание или ресурсы изменились — обновите очередь") from error
+        raise HTTPException(409, str(error) if isinstance(error, (ConcurrentProductionUpdate, ResourceConflict))
+                            and str(error) else "Задание или ресурсы изменились — обновите очередь") from error
     except PermissionError as error:
         raise HTTPException(403, str(error)) from error
     except KeyError as error:

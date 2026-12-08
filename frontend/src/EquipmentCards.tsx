@@ -182,7 +182,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   useEffect(() => {
     if (tab !== "ob") return;
     let live = true;
-    api<{ ids: string[] }>("/api/references/equipment-shown").then((result) => { if (live) setShownIds(new Set(result?.ids ?? [])); })
+    referencesApi.equipmentShown().then((result) => { if (live) setShownIds(new Set(result?.ids ?? [])); })
       .catch(() => { if (live) setShownIds(null); });
     return () => { live = false; };
   }, [records, tab]);
@@ -196,7 +196,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   useEffect(() => {
     if (tab !== "ob") return;
     let live = true;
-    api<{ technician_ids: string[] }>("/api/references/equipment-setup-by").then((result) => { if (live) setTechnicianIds(new Set(result?.technician_ids ?? [])); })
+    referencesApi.equipmentSetupBy().then((result) => { if (live) setTechnicianIds(new Set(result?.technician_ids ?? [])); })
       .catch(() => { if (live) setTechnicianIds(null); });
     return () => { live = false; };
   }, [records, tab]);

@@ -1042,3 +1042,17 @@ it("opens and folds every group of a folded list at once", () => {
   fireEvent.click(screen.getByRole("button", { name: "Свернуть все" }));
   expect(screen.queryByText("Разъём Molex")).toBeNull();
 });
+
+it("renderAll puts every row in the table with no «Показать ещё»; the default still pages", () => {
+  const many: Row[] = Array.from({ length: 1600 }, (_, at) => ({ id: String(at), name: `Провод ${at}`, supplier: "А", qty: at, status: "" }));
+  const start = performance.now();
+  const { unmount } = render(<DataTable rows={many} columns={columns} rowKey={(row) => row.id} renderAll />);
+  const took = performance.now() - start;
+  expect(screen.getAllByRole("row")).toHaveLength(1601);
+  expect(screen.queryByRole("button", { name: "Показать ещё" })).toBeNull();
+  console.info(`renderAll 1600 rows: ${Math.round(took)} ms`);
+  unmount();
+  render(<DataTable rows={many} columns={columns} rowKey={(row) => row.id} />);
+  expect(screen.getAllByRole("row")).toHaveLength(201);
+  expect(screen.getByRole("button", { name: "Показать ещё" })).toBeInTheDocument();
+});
