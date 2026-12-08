@@ -107,7 +107,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
       if (!live) return;
       setOptions(answer);
       setOperator(current.length === 1 && answer.operators.some((item) => item.id === current[0]) ? current[0] : "");
-      setMachine(answer.default_machine_id ?? (answer.machines.length === 1 ? answer.machines[0].id : ""));
+      // The server already defaults the only unit of a single model; with alternatives it leaves the choice to the master.
+      setMachine(answer.default_machine_id ?? "");
     }).catch((reason) => { if (live) setError(failureText(reason, "Список операторов и станков не загружен")); });
     return () => { live = false; };
   }, [group.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -142,7 +143,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
         <option value="">Выберите станок</option>
         {options?.machines.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select></label>
-        : options && <p className="cutting-assign-sum">Станок: {group.machine ? "в БД.ОБ нет единиц этой модели на площадке — без станка" : "не нужен"}</p>}
+        : options && !options.machines_error && <p className="cutting-assign-sum">Станок: {group.machine ? "в БД.ОБ нет единиц этой модели на площадке — без станка" : "не нужен"}</p>}
+      {options?.machines_error && <p className="warning-inline" role="status">Станок не определён: {options.machines_error}</p>}
       <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={!valid || busy} onClick={() => void save()}>Назначить{date ? ` на ${short(date)}` : ""}</button></div>
     </div>
