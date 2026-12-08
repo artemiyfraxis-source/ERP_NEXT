@@ -50,6 +50,10 @@ export function waitingForSupply(request: FulfillmentRequest) {
 /** Название КБ внутри проекта (вторая часть НАЗНАЧЕНИЯ), иначе номер заявки. */
 export const kbName = (request: FulfillmentRequest) => String(request.purpose ?? "").split(" · ")[1] || request.number;
 
+/** Когда цех начинает по проекту: самый ранний плановый старт заданий его КБ («2026-12-08…»); без даты — пусто. */
+export const workshopStartOf = (requests: FulfillmentRequest[]) =>
+  requests.map((request) => request.workshop_start?.planned_start ?? "").filter(Boolean).sort()[0] ?? "";
+
 // ---- дни ----------------------------------------------------------------------------------------------------------------
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})/;

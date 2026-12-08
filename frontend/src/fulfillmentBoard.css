@@ -73,3 +73,35 @@
 @media (pointer: coarse) { .fb-receiver select, .fb-receiver input { min-height: 40px; } }
 .fb-handouts { display: grid; gap: 1px; font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .fb-handouts .none { color: var(--muted-foreground); font-style: italic; }
+
+/* Набор по найденному: «цех с», «найдено на складе», «Скан ГРН» и разделы окна проекта (владелец 08.12.2026). */
+.fb-start, .fb-found { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-start b, .fb-found b { color: var(--foreground); font-weight: 600; }
+.fb-scan-bar { display: flex; align-items: flex-start; gap: 8px; margin-left: auto; }
+.fb-scan-bar select { min-height: 32px; font-size: 13px; max-width: 160px; }
+.fb-scan { display: grid; gap: 4px; margin: 8px 0; }
+.fb-scan.is-compact { margin: 0; }
+.fb-scan-form label { display: flex; align-items: center; gap: 8px; }
+.fb-scan-lbl { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.fb-scan input { min-height: 32px; font-size: 13px; width: 260px; font-variant-numeric: tabular-nums; }
+.fb-scan-res { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.fb-scan-err { font-size: 13px; color: #c0392b; }
+.fb-sections { display: grid; gap: 12px; margin: 8px 0 16px; }
+.fb-sec { border: 1px solid var(--border); border-left-width: 3px; border-radius: 8px; padding: 8px 12px; background: var(--card); }
+.fb-sec.s-ok { border-left-color: var(--primary); }
+.fb-sec.s-warn { border-left-color: #c28a00; }
+.fb-sec.s-danger { border-left-color: #c0392b; }
+.fb-sec.s-done { border-left-color: var(--border); }
+.fb-sec-head { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; min-height: 32px; }
+.fb-sec-head h3 { margin: 0; font-size: 14px; font-weight: 500; }
+.fb-sec-cnt { font-size: 12px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.fb-sp { flex: 1; }
+.fb-sec-empty { font-size: 13px; padding: 4px 0; }
+.fb-grid { width: 100%; font-size: 13px; }
+.fb-grid th { font-size: 12px; font-weight: 400; color: var(--muted-foreground); text-align: left; }
+.fb-grid th.num, .fb-grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.fb-grid .chk { width: 28px; }
+.fb-grid .loc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fb-grid small { display: block; color: var(--muted-foreground); font-size: 12px; }
+.fb-grid .kbq { display: inline-block; margin-right: 6px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+@media (pointer: coarse) { .fb-scan input, .fb-scan-bar select { min-height: 40px; } }

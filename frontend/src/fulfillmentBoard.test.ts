@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  buildBoard, columnOf, deadlineGroup, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply,
+  buildBoard, columnOf, deadlineGroup, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки досок «Запросы на комплектацию» / «Выдача со списанием»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -158,4 +158,11 @@ it("piece row and over-report: shown only with a КБ quantity; over-report neve
   expect(overReportOf(portioned("Выдана частично", { over_reported: 3 }))).toBe(3);
   expect(overReportOf(portioned("Выдана частично", { over_reported: null }))).toBe(0);
   expect(overReportOf(portioned("Выдана частично", { over_reported: -2 }))).toBe(0);
+});
+
+it("workshopStartOf: the earliest planned start of the project's КБ; none without a task date", () => {
+  const start = (planned: string | null) => ({ planned_start: planned, task_id: "t", task_number: "ПЗ-1" });
+  expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start("2026-12-09T08:00:00+03:00") }),
+    request("Новая", [line("1")], { workshop_start: start("2026-12-08T08:00:00+03:00") })])).toBe("2026-12-08T08:00:00+03:00");
+  expect(workshopStartOf([request("Новая", [line("1")], { workshop_start: start(null) }), request("Новая", [line("1")], { workshop_start: null })])).toBe("");
 });
