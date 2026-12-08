@@ -203,3 +203,32 @@ it("a length answer without a command still shows the strips that were already a
   expect(await screen.findByText(/Зачистка начала: поправка \+0,40 мм/)).toBeInTheDocument();
   expect(screen.getByText("Станок не подтвердил приём поправки — обновите карточку")).toHaveClass("tone-danger");
 });
+
+it("a repeat after a lost answer sends the D54 seen when the length was measured, not the one polled since", async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    posts.push({ url: decodeURIComponent(String(input)), body: JSON.parse(String(init?.body)) });
+    if (posts.length === 1) throw new TypeError("Failed to fetch");  // the answer is lost on the tablet's link
+    return json({ detail: "Поправка станка изменилась" }, 409);
+  });
+  const { rerender } = render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.change(trial("Длина"), { target: { value: "320" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  expect(trial("Длина")).toHaveValue("320");
+  // The pulse went through anyway: the next poll shows the PLC's new correction.
+  rerender(<Ob019Correction inventory="ОБ.019" control={{ ...CONTROL, length_correction: { value: "5,40", register: "D54", legacy_offset: "0,00" } }}
+    plan={null} machine={MACHINE} linkUp onSaved={async () => ""} />);
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts.map((post) => (post.body as { items: { seen_correction?: string }[] }).items[0].seen_correction)).toEqual(["0,40", "0,40"]);
+  // A new measurement over the new correction: cleared and typed again, it carries D54 as it is now.
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  fireEvent.change(trial("Длина"), { target: { value: "" } });
+  fireEvent.change(trial("Длина"), { target: { value: "300,5" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Записать поправку · 1" })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 1" }));
+  await waitFor(() => expect(posts).toHaveLength(3));
+  expect((posts[2].body as { items: { seen_correction?: string }[] }).items[0].seen_correction).toBe("5,40");
+});
