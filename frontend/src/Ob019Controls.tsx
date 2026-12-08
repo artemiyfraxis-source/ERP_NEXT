@@ -216,7 +216,9 @@ export function Ob019Controls({ card, run, pending = 0, onStartWhy, onControl, o
   };
   if (noLink) {
     return <section className="machine-controls ob019-cmds-off" aria-label="Управление станком">
-      <b>Команды недоступны — нет связи со станком.</b> Стоп, Сброс, Пуск и ролики — когда станок на связи.
+      <p><b>Команды недоступны — нет связи со станком.</b> Сброс, Пуск и ролики — когда станок на связи.</p>
+      {data?.can_stop !== false && cell("stop", <button type="button" className="secondary danger machine-stop" onClick={() => void sendCommand("stop")}>{CONTROL_NAMES.stop}</button>,
+        "без связи может не дойти")}
     </section>;
   }
   return <section className="machine-controls ob019-cmds" aria-label="Управление станком">

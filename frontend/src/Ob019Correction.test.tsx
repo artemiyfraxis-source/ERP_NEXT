@@ -125,3 +125,14 @@ it("«Размер в ЭТК неверный…» fixes the ETK size with the o
   expect(posts[0]).toEqual({ url: "/api/production/machines/card/ОБ.019/correction", body: { parameter: "strip_front_mm", case: "etk", etk_value: "5,5", group_id: "g1" } });
   expect(await screen.findByText(/ЭТК 663К.2, ревизия 4/)).toBeInTheDocument();
 });
+
+it("a length answer without a command still shows the strips that were already applied", async () => {
+  server({ items: [{ offset: "0,40", etk: [], written: "5,00", measured: "4,60" }, { offset: null, etk: [], written: "300,00", measured: "298,5" }] });
+  const saved = vi.fn(async () => "");
+  render(<Ob019Correction inventory="ОБ.019" control={CONTROL} plan={null} machine={MACHINE} linkUp onSaved={saved} />);
+  fireEvent.change(trial("Длина"), { target: { value: "298,5" } });
+  fireEvent.change(trial("Зачистка начала"), { target: { value: "4,6" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать поправку · 2" }));
+  expect(await screen.findByText(/Зачистка начала: поправка \+0,40 мм/)).toBeInTheDocument();
+  expect(screen.getByText("Станок не подтвердил приём поправки — обновите карточку")).toHaveClass("tone-danger");
+});
