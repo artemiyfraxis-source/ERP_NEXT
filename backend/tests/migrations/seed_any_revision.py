@@ -85,6 +85,10 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 _register(connection, metadata, values, checks[(table.name, "tab")])
             elif table.name == "tech_operation_records" and "reference_records" in metadata.tables:
                 _adopt_registry(connection, metadata, values)
+            elif table.name == "tech_operation_records" and "op" in _literals(connection, table.name, "ck_tech_operation_records_tab"):
+                for index, value in enumerate(values):  # before the registry too: every second record is a БД.ОП operation
+                    if index % 2:
+                        value["tab"] = "op"
             if table.name == "tech_operation_records" and units is not None and not cutover:
                 # At additive 0177 all equipment still lives here; the cutover must have valid source units.
                 for index, value in enumerate(values):
@@ -120,11 +124,6 @@ def _literals(connection, table: str, name: str) -> list[str]:
     return []
 
 
-def _seeds_operations(connection) -> bool:
-    """The registry era (0251+): the seeded shared table holds БД.ОП rows too (`_shared_record_tab`)."""
-    return "reference_records" in inspect(connection).get_table_names()
-
-
 def _shared_record_tab(connection, metadata, checks) -> None:
     """Registry era (0251+): seeded `tech_operation_records` rows look like live records. Their base is not one that has
     a table of its own since (0252 «Наконечники», 0253 «Терминалы», … — PostgreSQL refuses it there by CHECK
@@ -138,8 +137,9 @@ def _shared_record_tab(connection, metadata, checks) -> None:
     registered = _literals(connection, "reference_records", "ck_reference_records_tab")
     tab = checks.get(("tech_operation_records", "tab"))
     if tab in own or tab not in registered:
-        tab = next(value for value in _literals(connection, "tech_operation_records", "ck_tech_operation_records_tab")
-                   if value in registered and value not in own)
+        allowed = _literals(connection, "tech_operation_records", "ck_tech_operation_records_tab")
+        tab = next((value for value in allowed if value in registered and value not in own),
+                   "op" if "op" in allowed else tab)
         checks[("tech_operation_records", "tab")] = tab
     checks[("reference_records", "tab")] = tab
 
@@ -256,10 +256,12 @@ def _parent_values(connection: Connection, table: Table) -> dict[str, list[Any]]
             continue  # self reference (a correction of an earlier row) or a cyclic key: left NULL
         referred = [element.column for element in key.elements]
         statement = select(*referred).order_by(*referred)
-        if (table.name == "equipment_operation_links" and parent.name == "tech_operation_records"
-                and _seeds_operations(connection)):
-            statement = statement.where(parent.c.tab == "op")  # a БД.ОП cell → its operation record, as in real data
-        rows = connection.execute(statement).all()
+        rows = None
+        if table.name == "equipment_operation_links" and parent.name == "tech_operation_records":
+            # a БД.ОП cell → its operation record, as in real data (none seeded as `op` at the additive 0177 era: any)
+            rows = connection.execute(statement.where(parent.c.tab == "op")).all() or None
+        if rows is None:
+            rows = connection.execute(statement).all()
         for position, element in enumerate(key.elements):
             values[element.parent.name] = [row[position] for row in rows]
     return values
