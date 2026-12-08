@@ -111,7 +111,9 @@ def test_a_job_without_a_site_is_offered_to_a_machine_with_a_named_site(machines
     assert {number for number, _ in _choices(admin)} == {"ГР-0007", "ГР-0021"}
 
 
-def test_pieces_of_a_continued_run_stay_counted_when_its_successor_is_void(machines_api):
+def test_a_continued_run_is_not_counted_again_even_when_its_successor_is_void(machines_api):
+    """«Сделано» is display only: a continued run has no frozen count, and its live counter would grow with the
+    next job's pieces — so it is never counted by itself (an undercount, not someone else's pieces)."""
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions)
@@ -127,7 +129,7 @@ def test_pieces_of_a_continued_run_stay_counted_when_its_successor_is_void(machi
     clock.now += runs.PENDING_WAIT  # no report after the write: the successor turns void
     assert admin.get(CARD + "/control").status_code == 200
     machine.report(_counter(START + 5, state=102))
-    assert _choices(admin)[("ГР-0007", "325")]["done"] == 5  # the pieces do not vanish with it
+    assert _choices(admin)[("ГР-0007", "325")]["done"] == 0  # the void successor and the continued run count nothing
 
 
 # --- 2. batch corrections ---
