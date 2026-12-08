@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useSection } from "./EditSection";
 
 /* Поле с правкой на месте (владелец 26.11, v2): обычный вид — текст, карандаш при наведении; щелчок — поле ввода,
@@ -36,6 +36,17 @@ export function InlineField({ name, label, value, display, kind = "text", option
   const inSection = Boolean(section?.editing && editable);
   const open = inSection || draft !== null;
   const current = inSection ? section!.draft[name] ?? value : draft ?? value;
+
+  // После сохранения или Esc поле исчезает и фокус падает на <body>: вернуть его на карандаш этого поля.
+  const pencil = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (wasOpen.current && !open) {
+      const active = document.activeElement;
+      if (!active || active === document.body) pencil.current?.focus();
+    }
+    wasOpen.current = open;
+  }, [open]);
 
   const cancel = () => { closed.current = true; setDraft(null); setError(""); };
   const commit = async (next = current) => {
@@ -77,7 +88,7 @@ export function InlineField({ name, label, value, display, kind = "text", option
       ? <span className="inline-field-editor">{editor}{saving && <span className="muted"> Сохраняем…</span>}</span>
       : <span className="intake-field-value" data-label={dataLabel}>
         {shown}{after}
-        {canPencil && <button type="button" className="inline-field-pencil" aria-label={`Изменить: ${label}`} title={`Изменить: ${label}`}
+        {canPencil && <button ref={pencil} type="button" className="inline-field-pencil" aria-label={`Изменить: ${label}`} title={`Изменить: ${label}`}
           onClick={() => { closed.current = false; setDraft(value); }} />}
       </span>}
     {error && <span className="inline-field-error" role="alert">{error}</span>}
