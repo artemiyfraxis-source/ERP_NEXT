@@ -41,13 +41,25 @@
 .rb-past { position: absolute; top: 0; bottom: 0; left: 0; background: rgba(240, 242, 243, .55); pointer-events: none; }
 .rb-now { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--tone-danger); z-index: 2; pointer-events: none; }
 .rb-now-tag { position: absolute; top: 2px; transform: translateX(-50%); background: var(--tone-danger); color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 4px; z-index: 3; font-variant-numeric: tabular-nums; pointer-events: none; }
-.rb-absent { position: absolute; top: 6px; bottom: 6px; border-radius: 6px; background: repeating-linear-gradient(135deg, var(--rb-off) 0 4px, var(--card) 4px 8px); color: var(--muted-foreground); font-style: italic; font-size: 12px; display: flex; align-items: center; padding-left: 10px; white-space: nowrap; overflow: hidden; }
+/* Отсутствие: штриховка на всю высоту под полосами, подпись — в своей полосе над ними (полосы её не режут). */
+.rb-absent { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--rb-off) 0 4px, var(--card) 4px 8px); color: var(--muted-foreground); white-space: nowrap; overflow: hidden; }
+.rb-absent-l { position: absolute; top: 2px; left: 8px; right: 4px; font-size: 11px; line-height: 13px; font-style: italic; overflow: hidden; text-overflow: ellipsis; }
+.rb-absent-l b { color: var(--tone-danger); font-style: normal; font-weight: 600; }
+/* Шкала «День»: часы смены */
+.rb-day.one b { display: inline; margin-right: 6px; }
+.rb-hour-l { position: absolute; bottom: 2px; transform: translateX(-50%); font-size: 11px; line-height: 13px; color: var(--table-head-fg); font-variant-numeric: tabular-nums; pointer-events: none; }
+.rb-hour-l.first { transform: none; padding-left: 4px; }
+.rb-hour { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--sheet-line); pointer-events: none; }
 .rb-row.can .rb-lane { cursor: copy; }
 .rb-row.dropok .rb-lane { background: #eaf7f4; }
 .rb-row.dropok .rb-name { box-shadow: inset 3px 0 var(--primary); }
+.rb-row.dropno .rb-lane { background: var(--danger-soft); }
+.rb-row.dropno .rb-name { box-shadow: inset 3px 0 var(--tone-danger); }
+.rb-drop-no { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 4; background: var(--card); color: var(--tone-danger); border: 1px solid currentColor; border-radius: 6px; padding: 2px 8px; font-size: 12px; font-weight: 600; pointer-events: none; }
 
 /* Полосы */
-.rb-bar { position: absolute; top: 6px; bottom: 6px; z-index: 1; border-radius: 6px; border: 1px solid; padding: 2px 7px; font: inherit; font-size: 11px; line-height: 15px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; min-height: 0; }
+/* Полосы: top/height задаёт Гант (подстроки при наложении). */
+.rb-bar { position: absolute; z-index: 1; border-radius: 6px; border: 1px solid; padding: 2px 7px; font: inherit; font-size: 11px; line-height: 15px; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; min-height: 0; }
 .rb-bar b { font-weight: 700; display: block; overflow: hidden; text-overflow: ellipsis; }
 .rb-bar .rb-bar-s { display: block; overflow: hidden; text-overflow: ellipsis; }
 .rb-bar[draggable="true"] { cursor: grab; }
@@ -62,6 +74,8 @@
 .rb-bar.done { opacity: .55; }
 .rb-bar.run { box-shadow: inset 3px 0 currentColor; }
 .rb-bar.late { background: var(--danger-soft); border-color: var(--rb-late-b); color: var(--tone-danger); }
+.rb-bar.thin { padding: 0 6px; line-height: 22px; }
+.rb-bar.away { border: 2px dashed var(--tone-danger); }
 .rb-bar.sel { outline: 2px solid var(--foreground); outline-offset: 1px; }
 .rb-bar.kb { outline: 2px solid var(--rb-focus); outline-offset: -1px; }
 .rb-bar.focus { outline: 3px solid var(--primary); outline-offset: 1px; }
@@ -78,10 +92,13 @@
 .rb-legend i.p8 { background: var(--rb-p8); border-color: var(--rb-p8b); }
 .rb-legend i.late { background: var(--danger-soft); border-color: var(--rb-late-b); }
 .rb-legend i.kb { background: #fff; border: 2px solid var(--rb-focus); }
+.rb-legend i.away { background: #fff; border: 2px dashed var(--tone-danger); }
 .rb-legend i.ghost { background: repeating-linear-gradient(135deg, #d6f3ee 0 3px, #fff 3px 6px); border-color: var(--primary); }
 
 /* Поповер полосы */
-.rb-pop { position: absolute; z-index: 5; width: 380px; max-width: calc(100% - 16px); background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 26, 24, .18); padding: 12px 14px; font-size: 13px; }
+/* Окно полосы — поверх страницы (position: fixed, место считает Гант); ниже окон PageWindow (.dialog-overlay 50). */
+.rb-pop { position: fixed; z-index: 40; overflow: auto; width: 380px; max-width: calc(100vw - 16px); background: var(--card); border: 1px solid var(--border); border-radius: 10px; box-shadow: 0 10px 28px rgba(0, 26, 24, .18); padding: 12px 14px; font-size: 13px; }
+.rb-pop:focus { outline: none; }
 .rb-pop h3 { margin: 0 24px 4px 0; font-size: 14px; font-weight: 600; }
 .rb-pop-l { color: var(--muted-foreground); font-size: 12px; line-height: 18px; font-variant-numeric: tabular-nums; }
 .rb-pop-l b { color: var(--foreground); font-weight: 600; }
@@ -93,6 +110,14 @@
 .rb-pop-form label { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .rb-pop-form input[type="number"] { width: 72px; }
 .rb-pop-form select { width: auto; max-width: 160px; }
+.rb-pop-form input[inputmode="numeric"] { width: 72px; }
+.rb-pop-hint { font-size: 12px; }
+
+/* Отдано площадке целиком: под Гантом, с возвратом на распределение */
+.rb-handed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 13px; }
+.rb-handed-h { font-weight: 600; }
+.rb-handed-i { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.rb-handover ul { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 
 /* Проекты справа */
 .rb-projects { min-width: 0; overflow: hidden; }

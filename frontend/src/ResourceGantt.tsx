@@ -1,19 +1,25 @@
-import { useState, type DragEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
+import { createPortal } from "react-dom";
 import type { BoardTask, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
+import { parseDecimal } from "./decimalInput";
 import { formatDayMonth } from "./format";
 import {
-  DEFAULT_SHIFT, defaultPieces, dayHours, fractionToMoment, inRange, isoDay, loadWindow, madeLeft, opProgress, remainderOf, sharesOf,
-  timeToFraction, workingDay, type LoadClock,
+  DEFAULT_SHIFT, absenceOver, defaultPieces, dayHours, fractionToMoment, handOverLoss, inRange, loadWindow, localClock, madeLeft, momentsText,
+  opProgress, planWindowText, remainderOf, sharesOf, shiftHours, shopDay, subLanes, timeToFraction, workingDay, type LoadClock,
 } from "./masterBoardModel";
+import { PageWindow } from "./PageWindow";
 import { operationName } from "./PfTaskBlocks";
 import { shiftCapacity } from "./PeopleLoad";
-import { taskItemLabel, windowText } from "./productionGraph";
+import { taskItemLabel } from "./productionGraph";
 import { DRAG_BAR, DRAG_PF, type GhostSlot, type PfKey } from "./resourceBoardTypes";
 import { pfKey } from "./pfGraph";
 import "./resourceBoard.css";
 
 /* Гант по людям (владелец, 07.12.2026, прототип «Ресурсное планирование»): строка — монтажник, полосы — его доли ПФ по дням,
-   цвет — проект, красная линия — сейчас. Бросок ПФ со схемы или полосы на строку человека — назначить/перенести. */
+   цвет — проект, красная линия — сейчас. Бросок ПФ со схемы или полосы на строку человека — назначить/перенести.
+   Walk 08.12 (PB-A): пересекающиеся полосы — подстроками; работа в дни отсутствия — красной рамкой с подписью у отсутствия;
+   окно полосы — поверх страницы (Esc и щелчок мимо закрывают); «Отдать в ЖУК» — с окном подтверждения, отданное видно
+   списком под Гантом с «Вернуть на распределение». Время — настоящие моменты (часы цеха), подписи — по часам смотрящего. */
 
 export const HANDOVER_SITE = "ЖУК";
 
@@ -26,6 +32,7 @@ export interface BarActions {
   onMade: (task: ProductionTask, operation: ProductionOperation, personId: string, pieces: number, fill: boolean) => void;
   /** «Добавить исполнителя по штукам». */
   onAddShare: (task: ProductionTask, operation: ProductionOperation, personId: string, pieces: number) => void;
+  /** Отдать площадке (после окна подтверждения) или вернуть на распределение (site ""). */
   onHandOver: (task: ProductionTask, site: string) => void;
 }
 
@@ -56,10 +63,19 @@ export interface ResourceGanttProps extends BarActions {
 }
 
 const oneDecimal = (value: number) => value.toLocaleString("ru-RU", { maximumFractionDigits: 1 });
-const hhmm = (moment: number) => new Date(moment).toTimeString().slice(0, 5);
-const ROW = 46;
-const HEAD = 38;
 const WEEKDAY = (day: string) => new Date(`${day}T00:00:00`).toLocaleDateString("ru-RU", { weekday: "short" });
+const works = (count: number) => {
+  const tens = count % 100;
+  const last = count % 10;
+  const word = tens >= 11 && tens <= 14 ? "работ" : last === 1 ? "работа" : last >= 2 && last <= 4 ? "работы" : "работ";
+  return `${count} ${word}`;
+};
+
+/** Геометрия строки: одна подстрока — полоса 34 px (на касании 40); несколько — по 26 px (на касании 44, цель ≥ 40 px).
+ *  Над полосами — полоса подписи отсутствия, если оно есть в окне. */
+const GEOMETRY = { fine: { single: 34, step: 26, minPx: 12 }, coarse: { single: 40, step: 44, minPx: 40 } };
+const PAD = 6;
+const ABSENT_LABEL = 14;
 
 type BarModel = {
   id: string;
@@ -78,6 +94,8 @@ type BarModel = {
   /** Доля уже «взята» или закончена: факт не переносится на другого человека. */
   taken?: boolean;
   crew?: boolean;
+  /** Несделанная работа в дни отсутствия человека. */
+  away?: ProductionAbsence;
 };
 
 function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: ProductionShift, load: LoadClock, now: number): BarModel[] {
@@ -91,12 +109,14 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
         const finished = operation.state === "выполнена" || Boolean(share.finished_at);
         const state = finished ? "done" : window.overrun || window.finish < now ? "late" : share.started_at ? "run" : "plan";
         const pieces = share.quantity != null && share.quantity < task.quantity ? ` · ${share.quantity} шт` : "";
+        const away = finished ? undefined : absenceOver(person.id, window.start, window.finish, load.absences);
         result.push({
           id: `${task.id}|${operation.id}|${person.id}`, task, operation, personId: person.id, start: window.start, finish: window.finish, state,
           label: taskItemLabel(task), pf: `${operationName(operation)}${pieces}`, quantity: share.quantity, key: pfKey(task as BoardTask, operation.position, operation.id), taken: Boolean(share.started_at || share.finished_at),
           // Бригадную долю (без штук, в бригаде не один) сервер переносить не даёт — её не тащим.
           crew: share.quantity == null && (operation.shares?.length ?? 0) > 1,
-          title: `${taskItemLabel(task)} · ${operationName(operation)} · ${windowText(share.planned_start, share.planned_finish)}${window.overrun ? " · затянулось" : ""}`,
+          away,
+          title: `${taskItemLabel(task)} · ${operationName(operation)} · ${planWindowText(share.planned_start, share.planned_finish)}${window.overrun ? " · затянулось" : ""}${away ? ` · в отсутствие (${away.kind} до ${formatDayMonth(away.to_date)})` : ""}`,
         });
       }
     }
@@ -104,18 +124,47 @@ function barsOf(person: ProductionOperator, tasks: ProductionTask[], shift: Prod
   return result;
 }
 
+function usesTouch() {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+}
+
+/** Ширина полосы времени (px): по ней минимальная ширина полосы в долях — 12 px мышью, 40 px пальцем. */
+function useLaneWidth() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node) return;
+    const measure = () => setWidth(node.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  return { ref, width };
+}
+
 export function ResourceGantt(props: ResourceGanttProps) {
   const { people, tasks, days, now, holidays, absences, skills, states = {}, colors, ghosts = [], canEdit, busy, pickMode } = props;
   const shift = props.shift ?? DEFAULT_SHIFT;
   const [popup, setPopup] = useState<string | null>(null);
+  const [handing, setHanding] = useState<string | null>(null);
   const [dropRow, setDropRow] = useState("");
-  const today = isoDay(new Date(now));
+  const [dragging, setDragging] = useState<{ taskId: string; operationId: string; personId: string } | null>(null);
+  const barNodes = useRef(new Map<string, HTMLElement>());
+  const lane = useLaneWidth();
+  const [touch] = useState(usesTouch);
+  const geometry = touch ? GEOMETRY.coarse : GEOMETRY.fine;
+  const minWidth = lane.width > 0 ? Math.min(0.5, geometry.minPx / lane.width) : 0.004;
+  const today = shopDay(now);
   const capacity = shiftCapacity(shift);
   const load: LoadClock = { now, holidays, absences, skills };
   const first = days[0];
   const last = days[days.length - 1];
   const nowFraction = timeToFraction(now, days, shift);
   const nowVisible = days.includes(today);
+  const hours = days.length === 1 ? shiftHours(days[0], shift) : [];
   const pct = (fraction: number) => `${(fraction * 100).toFixed(3)}%`;
 
   const rows = people.map((person) => {
@@ -123,8 +172,16 @@ export function ResourceGantt(props: ResourceGanttProps) {
     const ghostBars: BarModel[] = ghosts.filter((ghost) => ghost.operatorId === person.id && inRange(ghost.start, ghost.finish, days)).map((ghost) => ({
       id: `ghost|${ghost.key}|${person.id}`, task: undefined as never, operation: undefined as never, personId: person.id, start: ghost.start, finish: ghost.finish,
       state: "ghost", label: "предложено", pf: ghost.key, quantity: ghost.quantity, key: ghost.key, ghost,
-      title: `Предложено автораспределением: ${hhmm(ghost.start)}–${hhmm(ghost.finish)}`,
+      title: `Предложено автораспределением: ${localClock(ghost.start)}–${localClock(ghost.finish)}`,
     }));
+    const all = [...bars, ...ghostBars];
+    // Отрезки в долях ширины с минимальной шириной: по ним подстроки — короткие и наложенные полосы не прячутся друг под другом.
+    const spans = all.map((bar) => {
+      const start = timeToFraction(bar.start, days, shift);
+      const width = Math.max(timeToFraction(bar.finish, days, shift) - start, minWidth);
+      return { start: Math.max(0, Math.min(start, 1 - width)), finish: Math.max(0, Math.min(start, 1 - width)) + width };
+    });
+    const { lane: subLane, count } = subLanes(spans);
     const away = absences.filter((item) => item.operator_id === person.id && item.from_date <= last && item.to_date >= first);
     let free = 0;
     for (const day of days) {
@@ -132,30 +189,45 @@ export function ResourceGantt(props: ResourceGanttProps) {
       if (!workingDay(day, shift, holidays) || absent) continue;
       free += Math.max(0, capacity - dayHours(person.id, day, tasks, shift, load));
     }
-    return { person, bars, ghostBars, away, free };
+    const top = PAD + (away.length ? ABSENT_LABEL : 0);
+    const barHeight = count === 1 ? geometry.single : geometry.step - 2;
+    const height = top + (count === 1 ? barHeight : count * geometry.step - 2) + PAD;
+    return { person, bars, all, spans, subLane, count, away, free, top, barHeight, height };
   });
 
-  const popRow = popup ? rows.findIndex((row) => row.bars.some((bar) => bar.id === popup)) : -1;
-  const popBar = popRow >= 0 ? rows[popRow].bars.find((bar) => bar.id === popup)! : null;
+  const popBar = popup ? rows.flatMap((row) => row.bars).find((bar) => bar.id === popup) ?? null : null;
+  const handingTask = handing ? tasks.find((item) => item.id === handing && !item.handed_to && item.status === "Запущено") : undefined;
+  const handed = tasks.filter((item) => item.handed_to && item.status === "Запущено");
 
-  function momentAt(event: { clientX: number }, lane: HTMLElement) {
-    const rect = lane.getBoundingClientRect();
+  useEffect(() => { if (popup && !popBar) setPopup(null); }, [popup, popBar]);
+
+  function momentAt(event: { clientX: number }, laneNode: HTMLElement) {
+    const rect = laneNode.getBoundingClientRect();
     const fraction = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0;
     return fractionToMoment(fraction, days, shift);
   }
 
+  /** Человек уже в этой операции (бригада или своя доля): перенос на него сервер отклонит — строка бросок не принимает. */
+  function alreadyOn(personId: string, taskId: string, operationId: string, fromId: string) {
+    if (personId === fromId) return false;
+    const operation = tasks.find((item) => item.id === taskId)?.operations.find((item) => item.id === operationId);
+    return Boolean(operation && (operation.operator_ids.includes(personId) || operation.shares?.some((share) => share.operator_id === personId)));
+  }
+
   function dropOn(event: DragEvent, personId: string) {
     setDropRow("");
+    setDragging(null);
     if (!canEdit) return;
-    const lane = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".rb-lane") ?? (event.currentTarget as HTMLElement);
-    const moment = momentAt(event, lane);
+    const laneNode = (event.currentTarget as HTMLElement).querySelector<HTMLElement>(".rb-lane") ?? (event.currentTarget as HTMLElement);
+    const moment = momentAt(event, laneNode);
     const pf = event.dataTransfer?.getData(DRAG_PF);
     if (pf) { event.preventDefault(); props.onDropPf(personId, moment, pf); return; }
     const bar = event.dataTransfer?.getData(DRAG_BAR);
     if (bar) {
       event.preventDefault();
       const [taskId, operationId, fromOperatorId] = bar.split("|");
-      if (taskId && operationId && fromOperatorId) props.onDropBar({ taskId, operationId, fromOperatorId }, personId, moment);
+      if (!taskId || !operationId || !fromOperatorId || alreadyOn(personId, taskId, operationId, fromOperatorId)) return;
+      props.onDropBar({ taskId, operationId, fromOperatorId }, personId, moment);
     }
   }
 
@@ -163,6 +235,10 @@ export function ResourceGantt(props: ResourceGanttProps) {
     if (!canEdit) return;
     const types = Array.from(event.dataTransfer?.types ?? []);
     if (types.length && !types.includes(DRAG_PF) && !types.includes(DRAG_BAR)) return;
+    if (dragging && alreadyOn(personId, dragging.taskId, dragging.operationId, dragging.personId)) {
+      if (dropRow !== `no:${personId}`) setDropRow(`no:${personId}`);
+      return;
+    }
     event.preventDefault();
     if (dropRow !== personId) setDropRow(personId);
   }
@@ -172,85 +248,120 @@ export function ResourceGantt(props: ResourceGanttProps) {
     props.onPlace(personId, momentAt(event, event.currentTarget as HTMLElement));
   }
 
-  function barClasses(bar: BarModel) {
+  function barClasses(bar: BarModel, thin: boolean) {
     const focus = !bar.ghost && ((props.focusPf && bar.key === props.focusPf) || false);
     const kb = !bar.ghost && props.focusTaskId === bar.task?.id;
-    return ["rb-bar", bar.ghost ? "ghost" : `p${colors[bar.task.project] ?? 1}`, bar.state, popup === bar.id ? "sel" : "", focus ? "focus" : "", kb ? "kb" : ""].filter(Boolean).join(" ");
+    return ["rb-bar", bar.ghost ? "ghost" : `p${colors[bar.task.project] ?? 1}`, bar.state, bar.away ? "away" : "", thin ? "thin" : "",
+      popup === bar.id ? "sel" : "", focus ? "focus" : "", kb ? "kb" : ""].filter(Boolean).join(" ");
   }
 
-  function barNode(bar: BarModel) {
-    const start = timeToFraction(bar.start, days, shift);
-    const finish = timeToFraction(bar.finish, days, shift);
-    const width = Math.max(finish - start, 0.004);
-    // Подпись по ширине полосы: две строки «КБ · ПФ», только КБ или пусто (подробности — в подсказке и поповере).
-    const wide = width >= 0.14;
+  function barNode(row: (typeof rows)[number], index: number) {
+    const bar = row.all[index];
+    const span = row.spans[index];
+    const width = span.finish - span.start;
+    const thin = row.count > 1;
+    // Подпись по ширине полосы: две строки «КБ · ПФ», только КБ или пусто (подробности — в подсказке и окне полосы).
+    const wide = width >= 0.14 && !thin;
     const mid = width >= 0.045;
-    const style = { left: `calc(${pct(start)} + 1px)`, width: `calc(${pct(width)} - 2px)` };
+    const style: CSSProperties = {
+      left: `calc(${pct(span.start)} + 1px)`, width: `calc(${pct(width)} - 2px)`,
+      top: row.top + row.subLane[index] * geometry.step, height: row.barHeight,
+    };
     const draggable = canEdit && !bar.ghost && bar.state !== "done" && !bar.taken && !bar.crew && !busy;
     const body = bar.ghost
       ? <span className="rb-bar-s">{wide ? "предложено" : ""}</span>
       : <>{(wide || mid) && <b>{bar.label}</b>}{wide && <span className="rb-bar-s">{bar.pf}</span>}</>;
-    if (bar.ghost) return <div key={bar.id} className={barClasses(bar)} style={style} title={bar.title} data-testid="ghost-bar">{body}</div>;
-    return <button type="button" key={bar.id} className={barClasses(bar)} style={style} title={bar.title} draggable={draggable}
-      aria-label={`${bar.label} · ${bar.pf}`}
-      onDragStart={(event) => { event.dataTransfer.setData(DRAG_BAR, bar.id); event.dataTransfer.effectAllowed = "move"; }}
+    if (bar.ghost) return <div key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} data-testid="ghost-bar">{body}</div>;
+    return <button type="button" key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} draggable={draggable}
+      ref={(node) => { if (node) barNodes.current.set(bar.id, node); else barNodes.current.delete(bar.id); }}
+      aria-label={`${bar.label} · ${bar.pf}${bar.away ? " · в отсутствие" : ""}`} aria-haspopup="dialog" aria-expanded={popup === bar.id}
+      onDragStart={(event) => {
+        event.dataTransfer.setData(DRAG_BAR, bar.id); event.dataTransfer.effectAllowed = "move";
+        setDragging({ taskId: bar.task.id, operationId: bar.operation.id, personId: bar.personId });
+      }}
+      onDragEnd={() => { setDragging(null); setDropRow(""); }}
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === bar.id ? null : bar.id); }}>{body}</button>;
   }
 
-  return <div className="rb-gantt" role="region" aria-label="Гант по людям">
-    <div className="rb-g">
-      <div className="rb-row rb-head">
-        <div className="rb-name">{pickMode ? "Нажмите или перетащите на человека" : "Монтажник"}</div>
-        <div className="rb-lane rb-days" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
-          {days.map((day) => {
-            const off = !workingDay(day, shift, holidays);
-            return <div key={day} className={`rb-day${day === today ? " today" : ""}${off ? " off" : ""}`}
-              title={`${WEEKDAY(day)} ${formatDayMonth(day)}${day === today ? " · сегодня" : off ? " · выходной" : ""}`}>
-              <b>{formatDayMonth(day)}</b>{WEEKDAY(day)}{day === today && days.length <= 7 ? " · сегодня" : ""}
-            </div>;
-          })}
-        </div>
-      </div>
-      {rows.map(({ person, bars, ghostBars, away, free }, rowIndex) => {
-        const state = away.some((item) => item.from_date <= today && today <= item.to_date) ? "отсутствует" : states[person.id] ?? "";
-        return <div key={person.id} className={`rb-row${dropRow === person.id ? " dropok" : ""}${pickMode && canEdit ? " can" : ""}`} data-person={person.id}
-          onDragOver={(event) => over(event, person.id)} onDragLeave={() => setDropRow("")} onDrop={(event) => dropOn(event, person.id)}>
-          <div className="rb-name">
-            <b title={person.name}>{person.name}</b>
-            <small className={free < capacity && days.length <= 7 ? "lo" : ""}>
-              свободно {oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
-            </small>
-          </div>
-          <div className="rb-lane" data-lane={rowIndex} onClick={(event) => laneClick(event, person.id)}>
-            <div className="rb-cols" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
-              {days.map((day) => <i key={day} className={!workingDay(day, shift, holidays) ? "off" : ""} />)}
-            </div>
-            {nowVisible && <>
-              <div className="rb-past" style={{ width: pct(nowFraction) }} />
-              <div className="rb-now" style={{ left: pct(nowFraction) }} data-testid={rowIndex === 0 ? "gantt-now" : undefined} />
-              {rowIndex === 0 && <div className="rb-now-tag" style={{ left: pct(nowFraction) }}>{hhmm(now)}</div>}
-            </>}
-            {away.map((item) => {
-              const from = days.indexOf(item.from_date < first ? first : item.from_date);
-              const to = days.indexOf(item.to_date > last ? last : item.to_date);
-              if (from < 0 || to < 0) return null;
-              return <div key={item.id ?? `${item.from_date}:${item.kind}`} className="rb-absent" data-testid="absence"
-                style={{ left: pct(from / days.length), width: pct((to - from + 1) / days.length) }}>{item.kind} до {formatDayMonth(item.to_date)}</div>;
+  return <>
+    <div className="rb-gantt" role="region" aria-label="Гант по людям">
+      <div className="rb-g">
+        <div className="rb-row rb-head">
+          <div className="rb-name">{pickMode ? "Нажмите или перетащите на человека" : "Монтажник"}</div>
+          <div ref={lane.ref} className="rb-lane rb-days" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
+            {days.map((day) => {
+              const off = !workingDay(day, shift, holidays);
+              return <div key={day} className={`rb-day${day === today ? " today" : ""}${off ? " off" : ""}${hours.length ? " one" : ""}`}
+                title={`${WEEKDAY(day)} ${formatDayMonth(day)}${day === today ? " · сегодня" : off ? " · выходной" : ""}`}>
+                <b>{formatDayMonth(day)}</b>{WEEKDAY(day)}{day === today && days.length <= 7 ? " · сегодня" : ""}
+              </div>;
             })}
-            {[...bars, ...ghostBars].map(barNode)}
+            {hours.map((hour, index) => {
+              const at = timeToFraction(hour.moment, days, shift);
+              return <span key={hour.moment} className={`rb-hour-l${index === 0 ? " first" : ""}`} style={{ left: pct(at) }}>{hour.label}</span>;
+            })}
           </div>
-        </div>;
-      })}
-      {!people.length && <div className="empty">На участке нет монтажников — отметьте «Монтажник» в карточке сотрудника.</div>}
-      {popBar && <BarPopover key={popBar.id} bar={popBar} people={people} canEdit={canEdit} busy={Boolean(busy)} actions={props} close={() => setPopup(null)}
-        style={{ top: HEAD + (popRow + 1) * ROW + 4, left: `calc(172px + (100% - 172px) * ${Math.min(0.55, timeToFraction(popBar.start, days, shift))})` }} now={now} />}
+        </div>
+        {rows.map((row, rowIndex) => {
+          const { person, away, free } = row;
+          const state = away.some((item) => item.from_date <= today && today <= item.to_date) ? "отсутствует" : states[person.id] ?? "";
+          const refused = dropRow === `no:${person.id}`;
+          return <div key={person.id} className={`rb-row${dropRow === person.id ? " dropok" : ""}${refused ? " dropno" : ""}${pickMode && canEdit ? " can" : ""}`} data-person={person.id}
+            onDragOver={(event) => over(event, person.id)} onDragLeave={() => setDropRow("")} onDrop={(event) => dropOn(event, person.id)}>
+            <div className="rb-name">
+              <b title={person.name}>{person.name}</b>
+              <small className={free < capacity && days.length <= 7 ? "lo" : ""}>
+                свободно {oneDecimal(free)} ч{state && state !== "свободен" ? <> · <span className={`rb-state s-${state}`}>{state}</span></> : null}
+              </small>
+            </div>
+            <div className="rb-lane" data-lane={rowIndex} style={{ height: row.height }} onClick={(event) => laneClick(event, person.id)}>
+              <div className="rb-cols" aria-hidden="true" style={{ gridTemplateColumns: `repeat(${days.length}, 1fr)` }}>
+                {days.map((day) => <i key={day} className={!workingDay(day, shift, holidays) ? "off" : ""} />)}
+              </div>
+              {hours.map((hour) => <i key={hour.moment} className="rb-hour" aria-hidden="true" style={{ left: pct(timeToFraction(hour.moment, days, shift)) }} />)}
+              {nowVisible && <>
+                <div className="rb-past" style={{ width: pct(nowFraction) }} />
+                <div className="rb-now" style={{ left: pct(nowFraction) }} data-testid={rowIndex === 0 ? "gantt-now" : undefined} />
+                {rowIndex === 0 && <div className="rb-now-tag" style={{ left: pct(nowFraction) }}>{localClock(now)}</div>}
+              </>}
+              {away.map((item) => {
+                const from = days.indexOf(item.from_date < first ? first : item.from_date);
+                const to = days.indexOf(item.to_date > last ? last : item.to_date);
+                if (from < 0 || to < 0) return null;
+                const clash = row.bars.filter((bar) => bar.away === item).length;
+                return <div key={item.id ?? `${item.from_date}:${item.kind}`} className="rb-absent" data-testid="absence"
+                  style={{ left: pct(from / days.length), width: pct((to - from + 1) / days.length) }}>
+                  <span className="rb-absent-l">{item.kind} до {formatDayMonth(item.to_date)}{clash ? <b> · {works(clash)} в отсутствие</b> : null}</span>
+                </div>;
+              })}
+              {row.all.map((_, index) => barNode(row, index))}
+              {refused && <span className="rb-drop-no" role="status">уже в этой операции</span>}
+            </div>
+          </div>;
+        })}
+        {!people.length && <div className="empty">На участке нет монтажников — отметьте «Монтажник» в карточке сотрудника.</div>}
+      </div>
     </div>
-  </div>;
+    {handed.length > 0 && <div className="rb-handed" role="group" aria-label={`Отдано в ${HANDOVER_SITE}`}>
+      <b className="rb-handed-h">Отдано в {Array.from(new Set(handed.map((item) => item.handed_to))).join(", ")}</b>
+      {handed.map((item) => <span key={item.id} className="rb-handed-i">
+        <b>{taskItemLabel(item)}</b> {item.number} × {item.quantity} шт{item.deadline ? ` · срок ${formatDayMonth(item.deadline)}` : ""}
+        {canEdit && !item.delivered && <button type="button" className="secondary small" disabled={busy}
+          aria-label={`Вернуть на распределение ${item.number}`} onClick={() => props.onHandOver(item, "")}>Вернуть на распределение</button>}
+      </span>)}
+    </div>}
+    {popBar && <BarPopover key={popBar.id} bar={popBar} anchor={barNodes.current.get(popBar.id) ?? null} people={people} canEdit={canEdit} busy={Boolean(busy)}
+      actions={props} close={() => setPopup(null)} now={now} onHandOver={(task) => setHanding(task.id)} />}
+    {handingTask && <HandOverWindow task={handingTask} people={people} busy={Boolean(busy)} close={() => setHanding(null)}
+      confirm={() => { setHanding(null); props.onHandOver(handingTask, HANDOVER_SITE); }} />}
+  </>;
 }
 
-function BarPopover({ bar, people, canEdit, busy, actions, close, style, now }: {
-  bar: BarModel; people: ProductionOperator[]; canEdit: boolean; busy: boolean; actions: BarActions; close: () => void;
-  style: { top: number; left: string }; now: number;
+/** Окно полосы — поверх страницы (не обрезается панелью Ганта): под полосой, а если не влезает — над ней; Esc и щелчок мимо
+ *  закрывают, Esc возвращает фокус на полосу. `data-esc-layer`: окно под ним (PageWindow) от этого Esc не закрывается. */
+function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, onHandOver }: {
+  bar: BarModel; anchor: HTMLElement | null; people: ProductionOperator[]; canEdit: boolean; busy: boolean; actions: BarActions; close: () => void;
+  now: number; onHandOver: (task: ProductionTask) => void;
 }) {
   const { task, operation } = bar;
   const progress = opProgress(task, operation, now);
@@ -263,17 +374,77 @@ function BarPopover({ bar, people, canEdit, busy, actions, close, style, now }: 
   const [pieces, setPieces] = useState(String(defaultPieces(task, operation, who || undefined)));
   const done = operation.state === "выполнена";
   const share = sharesOf(operation, bar.personId)[0];
-  const madeCount = Math.floor(Number(made));
-  const piecesCount = Math.floor(Number(pieces));
+  // Штуки — целые: «2,5» не превращается в 25 (parseDecimal), дробное — не число штук.
+  const whole = (text: string) => { const value = parseDecimal(text); return value !== null && Number.isInteger(value) ? value : null; };
+  const madeCount = whole(made);
+  const piecesCount = whole(pieces);
+  const madeOk = madeCount !== null && madeCount > 0 && madeCount <= left;
+  const piecesOk = piecesCount !== null && piecesCount > 0 && piecesCount <= task.quantity;
   const free = remainderOf(task, operation);
+  const box = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<CSSProperties>({ top: 0, left: 0, visibility: "hidden" });
+  const closeRef = useRef(close);
+  closeRef.current = close;
 
-  return <div className="rb-pop" role="dialog" aria-label={`Полоса ${bar.label} · ${bar.pf}`} style={style}>
-    <button type="button" className="rb-pop-x" aria-label="Закрыть" onClick={close}>×</button>
+  useLayoutEffect(() => {
+    function position() {
+      const node = box.current;
+      if (!node) return;
+      const rect = anchor?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0 };
+      const margin = 8;
+      const gap = 6;
+      const width = node.offsetWidth;
+      const height = node.scrollHeight;
+      const viewWidth = window.innerWidth;
+      const viewHeight = window.innerHeight;
+      const leftAt = Math.max(margin, Math.min(rect.left, viewWidth - width - margin));
+      let top = rect.bottom + gap;
+      let maxHeight: number | undefined;
+      if (top + height > viewHeight - margin) {
+        const above = rect.top - gap - height;
+        if (above >= margin) top = above;
+        else if (height <= viewHeight - 2 * margin) top = viewHeight - height - margin;
+        else { top = margin; maxHeight = viewHeight - 2 * margin; }
+      }
+      setPlace({ top, left: leftAt, maxHeight });
+    }
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => { window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
+  }, [anchor, mode]);
+
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true });
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      closeRef.current();
+      anchor?.focus({ preventScroll: true });
+    }
+    function onDown(event: Event) {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target || box.current?.contains(target) || anchor?.contains(target)) return;
+      closeRef.current();
+    }
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDown, true); };
+  }, [anchor]);
+
+  function dismiss() {
+    close();
+    anchor?.focus({ preventScroll: true });
+  }
+
+  return createPortal(<div ref={box} className="rb-pop" role="dialog" data-esc-layer="" tabIndex={-1} aria-label={`Полоса ${bar.label} · ${bar.pf}`} style={place}>
+    <button type="button" className="rb-pop-x" aria-label="Закрыть" onClick={dismiss}>×</button>
     <h3>{bar.label} · {bar.pf}</h3>
     <div className="rb-pop-l">{person?.name ?? "Монтажник"} · {task.number} × {task.quantity} шт</div>
-    <div className="rb-pop-l">План <b>{windowText(share?.planned_start ?? operation.planned_start, share?.planned_finish ?? operation.planned_finish)}</b></div>
+    <div className="rb-pop-l">План <b>{planWindowText(share?.planned_start ?? operation.planned_start, share?.planned_finish ?? operation.planned_finish)}</b></div>
     <div className="rb-pop-l">Факт: сдано <b>{progress.good} из {progress.required}</b>{progress.waiting > 0 ? ` · ${progress.waiting} ждут ОТК` : ""}{share?.started_at ? " · взято в работу" : ""}</div>
     {bar.state === "late" && <div className="rb-pop-warn">Затянулось — следующая работа сдвинулась</div>}
+    {bar.away && <div className="rb-pop-warn">{person?.name ?? "Монтажник"}: {bar.away.kind.toLowerCase()} до {formatDayMonth(bar.away.to_date)} — работа в дни отсутствия, перенесите её</div>}
     {done && <div className="rb-pop-ok">Сделано</div>}
     {!done && !canEdit && <div className="rb-pop-l">Перенести — перетащите полосу на другой день или человека</div>}
     <div className="rb-pop-acts">
@@ -284,23 +455,53 @@ function BarPopover({ bar, people, canEdit, busy, actions, close, style, now }: 
     {canEdit && !done && <div className="rb-pop-acts">
       {left > 0 && <button type="button" className="secondary small" aria-pressed={mode === "made"} onClick={() => setMode(mode === "made" ? "" : "made")}>Уже сделано</button>}
       {people.length > 1 && <button type="button" className="secondary small" aria-pressed={mode === "add"} onClick={() => setMode(mode === "add" ? "" : "add")}>Добавить исполнителя по штукам</button>}
-      {!task.handed_to && <button type="button" className="secondary small" disabled={busy} onClick={() => { actions.onHandOver(task, HANDOVER_SITE); close(); }}>Отдать в {HANDOVER_SITE}</button>}
+      {!task.handed_to && <button type="button" className="secondary small" disabled={busy} onClick={() => { close(); onHandOver(task); }}>Отдать в {HANDOVER_SITE}…</button>}
     </div>}
     {mode === "made" && <div className="rb-pop-form" role="group" aria-label="Уже сделано без терминала">
-      <label>штук<input type="number" min={1} max={left} step={1} aria-label="Готовых штук" value={made} onChange={(event) => setMade(event.target.value)} /></label>
+      <label>штук<input type="text" inputMode="numeric" aria-label="Готовых штук" aria-invalid={!madeOk} value={made} onChange={(event) => setMade(event.target.value)} /></label>
       <span className="rb-pop-l">осталось {left}</span>
+      {!madeOk && made.trim() !== "" && <span className="danger-text rb-pop-hint">целое от 1 до {left}</span>}
       {Boolean(operation.inputs?.length) && <label className="rb-check"><input type="checkbox" checked={fill} onChange={(event) => setFill(event.target.checked)} />отбить пропущенные входы</label>}
-      <button type="button" className="primary small" disabled={busy || !(madeCount > 0) || madeCount > left}
-        onClick={() => { actions.onMade(task, operation, bar.personId, madeCount, fill && Boolean(operation.inputs?.length)); close(); }}>Записать готовыми{madeCount > 0 ? ` ${madeCount} шт` : ""}</button>
+      <button type="button" className="primary small" disabled={busy || !madeOk}
+        onClick={() => { if (madeOk) { actions.onMade(task, operation, bar.personId, madeCount, fill && Boolean(operation.inputs?.length)); close(); } }}>Записать готовыми{madeOk ? ` ${madeCount} шт` : ""}</button>
     </div>}
     {mode === "add" && <div className="rb-pop-form" role="group" aria-label="Добавить исполнителя по штукам">
       <label>кто<select aria-label="Кто добавляется" value={who} onChange={(event) => { setWho(event.target.value); setPieces(String(defaultPieces(task, operation, event.target.value))); }}>
         {people.filter((item) => item.id !== bar.personId).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
-      <label>штук<input type="number" min={1} max={task.quantity} step={1} aria-label="Штук исполнителю" value={pieces} onChange={(event) => setPieces(event.target.value)} /></label>
+      <label>штук<input type="text" inputMode="numeric" aria-label="Штук исполнителю" aria-invalid={!piecesOk} value={pieces} onChange={(event) => setPieces(event.target.value)} /></label>
       <span className="rb-pop-l">из {task.quantity}{free > 0 && free < task.quantity ? ` · не распределено ${free}` : ""}</span>
-      <button type="button" className="primary small" disabled={busy || !who || !(piecesCount > 0) || piecesCount > task.quantity}
-        onClick={() => { actions.onAddShare(task, operation, who, piecesCount); close(); }}>Добавить</button>
+      {!piecesOk && pieces.trim() !== "" && <span className="danger-text rb-pop-hint">целое от 1 до {task.quantity}</span>}
+      <button type="button" className="primary small" disabled={busy || !who || !piecesOk}
+        onClick={() => { if (piecesOk) { actions.onAddShare(task, operation, who, piecesCount); close(); } }}>Добавить</button>
     </div>}
-  </div>;
+  </div>, document.body);
+}
+
+/** «Отдать в ЖУК»: что снимется (все назначения и план по часам задания), что останется (сданное) и как вернуть. */
+function HandOverWindow({ task, people, busy, close, confirm }: {
+  task: ProductionTask; people: ProductionOperator[]; busy: boolean; close: () => void; confirm: () => void;
+}) {
+  const loss = handOverLoss(task, people);
+  const label = `Отдать ${task.number} в ${HANDOVER_SITE}`;
+  return <PageWindow label={label} width={600} dismissable close={close}>
+    <div className="panel mb-remove rb-handover">
+      <div className="manual-stock-head"><h2>Отдать {task.number} в {HANDOVER_SITE}?</h2></div>
+      <p><b>{taskItemLabel(task)}</b> × {task.quantity} шт{task.deadline ? ` · срок ${formatDayMonth(task.deadline)}` : ""} — задание уходит целиком: все этапы, все люди.</p>
+      <ul>
+        <li>{loss.shares
+          ? <>Снимутся все назначения: <b>{loss.shares}</b> ({loss.people.join(", ")}).</>
+          : "Назначений у задания нет."}</li>
+        {loss.from != null && <li>Сотрётся план по часам: <b>{momentsText(loss.from, loss.to)}</b>.</li>}
+        {loss.taken.length > 0 && <li>Уже взяли в работу: {loss.taken.join("; ")}.</li>}
+        {loss.made.length > 0 && <li>Сданное остаётся в задании: {loss.made.join("; ")}.</li>}
+        <li>Задание останется видно под Гантом и в панели «Проекты» с отметкой «отдано в {HANDOVER_SITE}». «Вернуть на распределение»
+          вернёт его на доску, но назначения и план не восстановятся — их нужно будет расставить заново.</li>
+      </ul>
+      <div className="form-actions">
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="danger" disabled={busy} onClick={confirm}>Отдать в {HANDOVER_SITE}</button>
+      </div>
+    </div>
+  </PageWindow>;
 }
