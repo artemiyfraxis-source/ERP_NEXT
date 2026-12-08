@@ -304,3 +304,13 @@ it("МФУ на USB подключено или неизвестно (стары
     prints: [] })} reload={() => undefined} machineId="pc" />);
   expect(statusTitle()).toBe("Готово");
 });
+
+it("МФУ Canon: «Подключить МФУ к Windows» скачивает установщик; у другого МФУ кнопки нет", () => {
+  const { rerender } = render(<MfpCardView view={mfp({ printers: [CANON] })} reload={() => undefined} machineId="pc" />);
+  const link = screen.getByRole("link", { name: "Подключить МФУ к Windows" }) as HTMLAnchorElement;
+  expect(link.getAttribute("href")).toBe("/mfp/install-canon-ir-c3326.cmd");
+  expect(link.getAttribute("download")).toBe("Подключить МФУ Canon.cmd");
+  rerender(<MfpCardView view={mfp({ printers: [{ name: "Pantum -Printer", driver: "Pantum BM2300W Series", present: true }] })}
+    reload={() => undefined} machineId="pc" />);
+  expect(screen.queryByRole("link", { name: "Подключить МФУ к Windows" })).toBeNull();
+});

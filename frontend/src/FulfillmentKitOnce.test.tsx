@@ -46,7 +46,7 @@ function serve(requests: FulfillmentRequest[], onPost: (path: string, init: Requ
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (init?.method === "POST") return json(onPost(path, init));
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     throw new Error(`Unexpected request: ${path}`);
   });

@@ -41,7 +41,7 @@ function serve(requests: FulfillmentRequest[]) {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();
     if (init?.method === "POST") { posts.push({ path, body: JSON.parse(String(init.body)) }); return json({ request: requests[0], message: "ok", requests: [] }); }
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.includes("/candidates")) return json({ positions: [] });
     throw new Error(`Unexpected request: ${path}`);

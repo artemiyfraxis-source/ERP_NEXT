@@ -925,12 +925,42 @@ export interface FulfillmentRequest {
   over_reported?: number | null;
   /** Исполнитель производственного задания по КБ (если заявка его несёт) — получатель по умолчанию в окнах выдачи. */
   executor?: FulfillmentReceiver | null;
+  /** Когда цех начинает по этой КБ: плановый старт первого задания (null — задание без даты или без задания). */
+  workshop_start?: { planned_start: string | null; task_id: string; task_number: string } | null;
   /** Каждая выдача заявки в цех: кто получил, когда и сколько штук (portion — частичная). */
   handouts?: FulfillmentHandout[];
   lines: FulfillmentLine[];
 }
 
 /** Кто получил выданное: `staff_id` пуст, если сотрудника нет в справочнике. */
+/** «Найдено на складе»: позиция проекта по строке КБ — в какой группе и какие партии на полке. */
+export interface FulfillmentFoundLot { lot_id: string; grn: string; package: string; free: string | number; place: string }
+export interface FulfillmentFoundPosition {
+  line_id: string; request_id: string; kb: string; article: string; name: string; unit: string; need: string | number;
+  group: "found" | "similar" | "absent" | "picked"; lots: FulfillmentFoundLot[];
+}
+export interface FulfillmentFound {
+  project: string;
+  positions: FulfillmentFoundPosition[];
+  counts: { found: number; similar: number; absent: number; picked: number; total: number };
+}
+/** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
+export interface FulfillmentScanResult {
+  message: string; lot_id: string; grn: string; package: string; article: string; name?: string; request_id?: string; line_id?: string;
+  /** Проект, куда встала партия — для «отменить скан». */
+  project?: string; kb: string; reserved: string | number;
+  remaining: string | number; waiting_kb: string | null; waiting_kb_need: string | number | null; unit: string;
+  /** Привязки скана — для показа; «отменить» шлёт только `scan_id` и версии, взятое сервер читает из записи скана. */
+  bindings: unknown[]; versions: Record<string, number>;
+  /** Id записи скана на сервере — по нему идёт «отменить скан». */
+  scan_id?: string | null;
+}
+/** «На складе найдено» по проектам доски: счётчики групп и найденные строки (карточка считает свои). */
+export interface FulfillmentFoundBrief {
+  counts: FulfillmentFound["counts"];
+  found: Array<{ line_id: string; request_id: string }>;
+}
+
 export interface FulfillmentReceiver { staff_id?: string | null; name: string }
 
 export interface FulfillmentHandout {
@@ -4243,12 +4273,13 @@ export const warehouseApi = {
 export const fulfillmentApi = {
   // portalIssueList reads the whole sheet; the API pages by 100, so the screens walk every page (real projects give
   // hundreds of requests — the first page alone lost the rest).
-  list: async () => {
+  // `starts` (доски набора и выдачи): заявки несут «когда в цех» и исполнителя — сервер читает производство только тогда.
+  list: async ({ starts = false }: { starts?: boolean } = {}) => {
     type Page = { requests: FulfillmentRequest[]; next_cursor: string | null; places?: FulfillmentPlaces };
-    const first = await api<Page>("/api/issues");
+    const first = await api<Page>(starts ? "/api/issues?starts=1" : "/api/issues");
     const requests = [...first.requests];
     for (let cursor = first.next_cursor; cursor;) {
-      const page: Page = await api<Page>(`/api/issues?after=${encodeURIComponent(cursor)}`);
+      const page: Page = await api<Page>(`/api/issues?${starts ? "starts=1&" : ""}after=${encodeURIComponent(cursor)}`);
       requests.push(...page.requests);
       cursor = page.next_cursor;
     }
@@ -4287,6 +4318,25 @@ export const fulfillmentApi = {
   candidatesFor: (project: string, positions: Array<{ article: string; name: string; unit?: string }>) =>
     api<{ positions: FulfillmentPositionCandidates[] }>(`/api/issues/projects/${encodeURIComponent(project)}/candidates`, {
       method: "POST", body: JSON.stringify({ positions }),
+    }),
+  /** «На складе найдено»: позиции проекта по группам (найдено / похожее / нет / набрано) с партиями на полке. */
+  found: (project: string) => api<FulfillmentFound>(`/api/issues/projects/${encodeURIComponent(project)}/found`),
+  /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
+  foundMany: (projects: string[], signal?: AbortSignal) =>
+    api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),
+  /** «Скан ГРН»: партия по коду этикетки встаёт в резерв позиции проекта, которой подходит. */
+  scanGrn: (project: string, code: string, versions?: Record<string, number>) =>
+    api<FulfillmentScanResult>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn`, { method: "POST", body: JSON.stringify({ code, versions }) }),
+  /** «Скан ГРН» с доски: сервер сам выбирает проект и берёт текущие версии заявок; `project` в ответе — для отмены. */
+  scanGrnAny: (code: string) =>
+    api<FulfillmentScanResult & { project: string }>("/api/issues/scan-grn", { method: "POST", body: JSON.stringify({ code }) }),
+  /** «Отменить скан»: id скана и версии заявок после него; что скан привязал и забрал, сервер читает сам. */
+  undoScan: (project: string, scanId: string, versions: Record<string, number>) =>
+    api<{ requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/scan-grn/undo`, { method: "POST", body: JSON.stringify({ scan_id: scanId, versions }) }),
+  /** «Набрать найденное» / «Назначить отмеченные»: резерв найденных позиций; без line_ids — всех найденных проекта. */
+  bindFound: (project: string, lineIds?: string[], versions?: Record<string, number>) =>
+    api<{ reserved_positions: number; partial_positions?: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/bind-found`, {
+      method: "POST", body: JSON.stringify({ line_ids: lineIds, versions }),
     }),
   printSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/print`),
   returnSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/return-sheet`),

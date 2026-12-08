@@ -175,8 +175,10 @@ it("words the period, the VSWR mode and the plan line", () => {
   expect(periodText("2026-11-01", "2026-11-30")).toBe("01.11.2026 — 30.11.2026");
   expect(vswrModeText({ ...COAX_PLAN.vswr!, mode: "sample", every: 10 })).toBe("1 из 10");
   expect(vswrModeText({ ...COAX_PLAN.vswr!, mode: "none" })).toBe("не проверять");
-  expect(planLine(HARNESS_PLAN)).toBe("ЭТК ред. 4 · Осмотр · Прозвонка");
-  expect(planLine(null)).toMatch(/нет выданной ЭТК/);
+  expect(planLine({ plan: HARNESS_PLAN, tasks: HARNESS.tasks, plan_error: "" })).toBe("ЭТК ред. 4 · Осмотр · Прозвонка");
+  expect(planLine({ plan: null, tasks: HARNESS.tasks, plan_error: "" })).toBe("ЭТК не выпущена");
+  expect(planLine({ plan: null, tasks: [], plan_error: "" })).toBe("Задание не запущено");
+  expect(planLine({ plan: null, tasks: HARNESS.tasks, plan_error: "справочник недоступен" })).toBe("План ОТК не собран");
   expect(normSource({ ...COAX_PLAN.vswr!, source: "customer", basis: "КД 591К.3" })).toBe("норма заказчика из КД · КД 591К.3");
   expect(normSource({ ...COAX_PLAN.vswr!, source: "computed", basis: "" })).toBe("по разъёмам и кабелю (генератор ЭТК)");
   expect(normSource({ ...COAX_PLAN.vswr!, source: "ЭТК 591К.3.КБ1", basis: null })).toBe("ЭТК 591К.3.КБ1");
@@ -217,7 +219,7 @@ it("shows the КБ without a plan when the ETK plan could not be built", async (
   render(<ProductionRegistry />);
   fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
   expect(await screen.findByText(/справочник недоступен/)).toBeInTheDocument();
-  expect(screen.getByText(/План ОТК не найден/)).toBeInTheDocument();
+  expect(screen.getByText(/План ОТК не собран/)).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "Изделия КБ КБ1" })).getByRole("columnheader", { name: /^КСВН/ })).toBeInTheDocument();
 });
 
@@ -301,6 +303,21 @@ it("tags a КБ whose numbers were assigned in ERP after shipment, and marks «�
   expect(tag).toHaveAttribute("title", "Номера присвоены в ERP после отгрузки, на изделиях не нанесены");
   expect(row).not.toHaveTextContent("без номеров");
   expect(screen.getByText("Шлейф без номеров").closest("tr")).toHaveTextContent("без номеров");
+});
+
+it("says «Задание не запущено» for a КБ known only by archive numbers", async () => {
+  const archived = { ...COAX, tasks: [], archive: 100, numbered: 100 };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).startsWith("/api/production/registry/kb")) {
+      return json({ ...archived, shown: 1, offset: 0, limit: 200, plan: null, plan_error: "", columns: [], rows: [ARCHIVE_ROW] } satisfies KbCard);
+    }
+    return json(page([archived]));
+  });
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByRole("button", { name: "Карточка КБ 591К.3 · КБ1" }));
+  const card = await screen.findByRole("dialog");
+  expect(await within(card).findByText("Задание не запущено")).toBeInTheDocument();
+  expect(card).not.toHaveTextContent("ЭТК не выпущена");
 });
 
 it("shows an archive row with its number and status, «присвоен в ERP» instead of a task, and does not open the QC window", async () => {

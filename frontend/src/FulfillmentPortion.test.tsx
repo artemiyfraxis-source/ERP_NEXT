@@ -33,7 +33,7 @@ function serve(requests: FulfillmentRequest[]) {
     if (path === STAFF_PATH) return staffResponse();
     const method = init?.method ?? "GET";
     calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    if (path === "/api/issues") return json({ requests, next_cursor: null });
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests, next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.includes("/portion-preview")) {
       const pieces = Number(new URL(path, "http://x").searchParams.get("pieces"));
@@ -137,7 +137,7 @@ it("portion window: a stale version (409) stays in the window as an error and th
   failWith = json({ detail: "Заявка изменилась — обновите" }, 409);
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Заявка изменилась");
-  await waitFor(() => expect(calls.filter((call) => call.path === "/api/issues").length).toBeGreaterThan(1));
+  await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 
 it("«Закрыть остаток…» is in the menu of a partly issued kit: the window lists what returns and posts the version", async () => {

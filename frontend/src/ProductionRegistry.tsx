@@ -189,9 +189,16 @@ function KbPager({ card, more }: { card: KbCard; more: KbMore }) {
   </div>;
 }
 
+/** Почему у КБ нет плана ОТК: заданий нет (только номера из архива склада), план не собрался или ЭТК не выпущена. */
+export function noPlanText(card: Pick<KbCard, "tasks" | "plan_error">): string {
+  if (!card.tasks.length) return "Задание не запущено";
+  return card.plan_error ? "План ОТК не собран" : "ЭТК не выпущена";
+}
+
 /** Одна строка о плане: «ЭТК ред. 4 · Осмотр · Размеры · КСВН ≤ 1,30 (каждое изделие) · Паспорт». */
-export function planLine(plan: KbPlan | null): string {
-  if (!plan) return "План ОТК не найден: у задания нет выданной ЭТК";
+export function planLine(card: Pick<KbCard, "plan" | "tasks" | "plan_error">): string {
+  const plan = card.plan;
+  if (!plan) return noPlanText(card);
   const checks = plan.checks.filter((check) => check.required || check.kind === "passport").map((check) =>
     check.kind === "vswr" && plan.vswr ? `КСВН${plan.vswr.norm != null ? ` ≤ ${num(plan.vswr.norm)}` : ""} (${vswrModeText(plan.vswr)})` : CHECK_NAMES[check.kind]);
   return [`ЭТК ред. ${plan.etk.revision ?? "—"}`, ...checks].join(" · ");
@@ -255,7 +262,7 @@ function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; 
   if (card.no_serials) return <div className="reg-kb"><p className="reg-kb-plan"><span>{NO_SERIALS_TEXT}: склад вёл её штуками.</span>
     <button type="button" className="secondary small" onClick={openCard}>Карточка КБ</button></p><GoodsFacts goods={card.goods} /></div>;
   return <div className="reg-kb">
-    <div className="reg-kb-plan"><span>{planLine(card.plan)} · {shownText(card)}</span>
+    <div className="reg-kb-plan"><span>{planLine(card)} · {shownText(card)}</span>
       <button type="button" className="secondary small" onClick={openCard}>Что и как мерится</button></div>
     {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
     <KbItemsTable card={card} openItem={openItem} />
@@ -301,7 +308,7 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
             <td>{check.tools || empty}</td>
             <td>{methodDocs(check).length ? methodDocs(check).map((doc, index) => <span key={doc}>{index > 0 && ", "}<a className="link-button" href={`?section=quality&tab=methods&doc=${doc}`} target="_blank" rel="noopener">{DOC_NAME[doc]}</a></span>) : empty}</td>
           </tr>)}</tbody>
-        </table></div> : <p className="empty">План ОТК не найден: у задания нет выданной ЭТК.</p>}
+        </table></div> : <p className="empty">{card ? noPlanText(card) : ""}</p>}
         {plan && (plan.instruments.length > 0 || plan.missing_instruments.length > 0) && <p className="reg-card-tools">
           <b>Средства измерений:</b> {plan.instruments.map((entry) => `${entry.number} ${entry.name} (${entry.purpose})`).join("; ") || "—"}
           {plan.missing_instruments.length > 0 && <span className="tone-warn"> · нет действующих: {plan.missing_instruments.map((entry) => `${entry.tool} (${entry.purpose})`).join("; ")}</span>}
