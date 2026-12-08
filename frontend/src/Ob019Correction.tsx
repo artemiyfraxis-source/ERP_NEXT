@@ -1,19 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { failureText } from "./api";
-import { formatMoment } from "./format";
-import { commandResult, machineControlApi, operatorText, type CorrectionCase, type MachineCommand, type MachineControl, type TransferPlan } from "./machineControlApi";
+import { commandResult, machineControlApi, operatorText, type CorrectionBody, type CorrectionCase, type MachineCommand, type MachineControl,
+  type TransferPlan } from "./machineControlApi";
 
-/** Trial measurements: the PLC computes length correction from D658 after its button pulse; D32 is unchanged.
- *  Strip corrections retain the ERP offset method. The displayed setpoint is sent as `seen` for stale-value
- *  rejection. A queued length command is not success: its own read-back result remains next to the button. */
+/** «3 Проба и поправка» (макет владельца 08.12.2026): таблица из трёх строк — длина, зачистка начала, зачистка конца:
+ *  «На станке» · «Получилось» (вводит оператор, что намерил) · «Что будет» словами. «Записать поправку · N» шлёт все
+ *  введённые строки одной пачкой (всё или ничего; зачистка первой, длина последней). Длину станок поправляет сам своей
+ *  поправкой (ПЛК считает её по импульсу), длина задания остаётся; поправка зачистки — смещение ERP: новое значение
+ *  зачистки встаёт на чертёж жёлтым и уходит на станок общей кнопкой «Записать в станок». Показанное значение станка
+ *  уходит как `seen`: на станке уже другое — сервер откажет (409). */
 
 /** Что можно измерить линейкой после пробы; стягивание — режимом на чертеже (владелец 19.11.2026). */
 export const MEASURABLE: [string, string][] = [
-  ["length_mm", "Длина провода"], ["strip_front_mm", "Зачистка начала"], ["strip_back_mm", "Зачистка конца"],
+  ["length_mm", "Длина"], ["strip_front_mm", "Зачистка начала"], ["strip_back_mm", "Зачистка конца"],
 ];
-const CASES: [CorrectionCase, string][] = [
-  ["machine", "Станок режет не так"], ["etk", "Размер в ЭТК неверный"], ["both", "И станок, и ЭТК"],
-];
+const ETK_CASES: [CorrectionCase, string][] = [["etk", "Только ЭТК"], ["both", "И станок, и ЭТК"]];
 
 function decimal(text: string | null | undefined): number | null {
   if (!text) return null;
@@ -32,149 +33,191 @@ export function correctionPreview(written: number, measured: number, base: numbe
   return `На станке ${mm(written)}, получилось ${mm(measured)} → поправка ${signed(offset)}${next}`;
 }
 
-export function Ob019Correction({ inventory, control, plan, machine, linkUp, onSaved }: {
+const sameSize = (a: number, b: number) => Math.abs(a - b) < 0.005;
+
+export function Ob019Correction({ inventory, control, plan, machine, linkUp, onSaved, quiet = "", children }: {
   inventory: string; control: MachineControl; plan: TransferPlan | null;
   /** Значения на станке сейчас, мм (по ключу параметра). */
   machine: Record<string, number | null>;
   linkUp: boolean;
-  /** Refresh after correction; only strip corrections may write a recalculated setpoint. */
+  /** Refresh after correction; only strip corrections may stage a recalculated setpoint. */
   onSaved: (parameter: string) => Promise<string>;
+  /** Станок режет или нет связи: раздел одной строкой с причиной, без таблицы. */
+  quiet?: string;
+  children?: ReactNode;
 }) {
-  const [parameter, setParameter] = useState("length_mm");
-  const [kind, setKind] = useState<CorrectionCase>("machine");
-  const [measured, setMeasured] = useState("");
-  const [manual, setManual] = useState(false);
-  const [offset, setOffset] = useState("");
-  const [etkValue, setEtkValue] = useState("");
-  const [note, setNote] = useState("");
+  const [measured, setMeasured] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<{ tone: "ok" | "danger"; text: string } | null>(null);
+  const [results, setResults] = useState<{ tone: "ok" | "danger"; text: string }[]>([]);
   const [lengthCommand, setLengthCommand] = useState<MachineCommand | null>(null);
-  const length = parameter === "length_mm";
+  const [etkOpen, setEtkOpen] = useState(false);
+  const [etkParameter, setEtkParameter] = useState("strip_front_mm");
+  const [etkCase, setEtkCase] = useState<CorrectionCase>("etk");
+  const [etkValue, setEtkValue] = useState("");
   const polledLengthCommand = lengthCommand ? control.commands.find((item) => item.id === lengthCommand.id) : undefined;
   const correctionCommand = polledLengthCommand ?? lengthCommand;
   // The server keeps only recent commands; retain the observed outcome when later writes leave it out of history.
   useEffect(() => {
     if (polledLengthCommand && polledLengthCommand !== lengthCommand) setLengthCommand(polledLengthCommand);
   }, [polledLengthCommand, lengthCommand]);
-  const correctionPending = correctionCommand && ["queued", "taken"].includes(correctionCommand.status);
+  const correctionPending = !!correctionCommand && ["queued", "taken"].includes(correctionCommand.status);
   useEffect(() => {
-    if (correctionCommand?.status === "done") { setMeasured(""); setNote(""); }
+    if (correctionCommand?.status === "done") setMeasured((current) => ({ ...current, length_mm: "" }));
   }, [correctionCommand?.id, correctionCommand?.status]);
-  const stored = control.offsets.find((item) => item.key === parameter);
-  const row = plan?.rows.find((item) => item.key === parameter);
-  const etkAllowed = !!stored?.etk && !!plan?.group_id;
-  useEffect(() => { if (!etkAllowed) setKind("machine"); }, [etkAllowed]);
 
-  const got = decimal(measured);
-  const written = linkUp ? machine[parameter] ?? null : null;
-  // Base of the next write: the job's nominal (the offset goes on top), else what the machine holds minus its offset.
-  const base = row ? (row.offset === null ? null : decimal(row.nominal))
-    : written === null ? null : written - (decimal(stored?.offset) ?? 0);
-  const byMeasure = kind !== "etk" && (length || !(manual && offset.trim()));
-  const preview = byMeasure && got !== null && written !== null
-    ? length ? `Задано ${mm(written)} мм, получилось ${mm(got)} мм → станок рассчитает поправку. Длина задания ${mm(written)} мм не изменится`
-      : correctionPreview(written, got, base) : "";
+  const stored = (key: string) => control.offsets.find((item) => item.key === key);
+  const lengthNow = linkUp ? decimal(control.length_correction?.value) : null;
+  const etkKeys = MEASURABLE.filter(([key]) => !!stored(key)?.etk && key !== "length_mm");
+  const etkAllowed = !!plan?.group_id && etkKeys.length > 0;
+
+  /** Строки таблицы: что на станке, что намерили, что будет — словами. */
+  const rows = MEASURABLE.map(([key, label]) => {
+    const length = key === "length_mm";
+    const written = linkUp ? machine[key] ?? null : null;
+    const text = measured[key] ?? "";
+    const got = decimal(text);
+    const entered = text.trim() !== "";
+    const planRow = plan?.rows.find((item) => item.key === key);
+    const base = planRow ? (planRow.offset === null ? null : decimal(planRow.nominal))
+      : written === null ? null : written - (decimal(stored(key)?.offset) ?? 0);
+    const equal = got !== null && written !== null && sameSize(got, written);
+    let say: ReactNode = "";
+    let mute = true;
+    let problem = "";
+    if (entered && got === null) problem = "введите число";
+    else if (length && got !== null && got <= 0) problem = "Измеренная длина должна быть больше нуля";
+    else if (got !== null && written === null) problem = "Нужна связь со станком: поправка считается от значения на станке";
+    if (problem) say = problem;
+    else if (got !== null && written !== null) {
+      mute = equal;
+      if (equal) say = "совпадает — без поправки";
+      else if (length) {
+        const now = lengthNow ?? 0;
+        say = <>Станок сам пересчитает поправку длины (сейчас <span className="tnum">{signed(now)}</span> мм); длина
+          задания <span className="tnum">{mm(written)}</span> мм остаётся</>;
+      } else say = correctionPreview(written, got, base);
+    } else if (length) say = lengthNow !== null ? `поправка длины станка сейчас ${signed(lengthNow)} мм` : "";
+    else {
+      const offset = decimal(stored(key)?.offset);
+      say = offset ? `поправка зачистки сейчас ${signed(offset)} мм` : "";
+    }
+    return { key, label, length, written, got, entered, equal, say, mute, problem };
+  });
+  // Strips first, the length (a PLC pulse) last: the same order the server keeps.
+  const toSend = rows.filter((row) => row.got !== null && row.written !== null && !row.equal && !row.problem)
+    .sort((a, b) => Number(a.length) - Number(b.length));
+  const lengthSending = toSend.some((row) => row.length);
   const why = !control.can_edit ? "Запись поправок вам не разрешена"
-    : length && (correctionPending || control.commands.some((item) => ["queued", "taken"].includes(item.status))) ? "Дождитесь результата записи на станок"
-    : length && control.problem ? control.problem.startsWith("Записывать можно, когда")
+    : lengthSending && (correctionPending || control.commands.some((item) => ["queued", "taken"].includes(item.status))) ? "Дождитесь результата записи на станок"
+    : lengthSending && control.problem ? control.problem.startsWith("Записывать можно, когда")
       ? "Поправка — после остановки и готовности станка" : operatorText(control.problem)
-    : kind !== "etk" && byMeasure && got === null ? "Введите, сколько получилось"
-    : length && got !== null && got <= 0 ? "Измеренная длина должна быть больше нуля"
-    : kind !== "etk" && byMeasure && written === null ? "Нужна связь со станком: поправка считается от значения на станке"
-    : kind !== "machine" && !etkValue.trim() ? "Введите верный размер ЭТК" : "";
+    : rows.some((row) => row.problem) ? rows.find((row) => row.problem)!.problem
+    : !toSend.length ? "Введите, сколько получилось" : "";
 
   const save = async () => {
     setBusy(true);
-    setResult(null);
+    setResults([]);
     try {
-      const answer = await machineControlApi.correct(inventory, {
-        parameter, case: kind, measured: measured.trim() || undefined, note: note.trim() || undefined,
-        // The machine value the preview showed: the server refuses (409) when the machine holds another one now.
-        seen: preview && written !== null ? mm(written) : undefined,
-        offset: !length && kind !== "etk" && manual && offset.trim() ? offset.trim() : undefined,
-        etk_value: kind !== "machine" ? etkValue.trim() : undefined, group_id: kind !== "machine" ? plan?.group_id ?? undefined : undefined,
-      });
-      if (length) {
-        if (!answer.command) throw new Error("Станок не подтвердил приём поправки — обновите карточку");
-        setLengthCommand(answer.command);
-        await onSaved(parameter);
-        return;
+      const items: CorrectionBody[] = toSend.map((row) => ({ parameter: row.key, case: "machine" as const,
+        measured: measured[row.key].trim(), seen: mm(row.written!) }));
+      const answer = await machineControlApi.correctBatch(inventory, items);
+      const out: { tone: "ok" | "danger"; text: string }[] = [];
+      for (const [index, item] of items.entries()) {
+        const row = toSend[index];
+        const result = answer.items[index];
+        if (row.length) {
+          if (!result?.command) throw new Error("Станок не подтвердил приём поправки — обновите карточку");
+          setLengthCommand(result.command);
+          await onSaved(item.parameter);
+          continue;
+        }
+        const done = await onSaved(item.parameter);
+        out.push({ tone: "ok", text: `${row.label}: ${result?.offset === null || result?.offset === undefined ? "без изменений"
+          : `поправка ${signedText(result.offset)} мм`}${done ? `. ${done[0].toUpperCase()}${done.slice(1)}` : ""}` });
       }
-      const machinePart = answer.offset === null ? ""
-        : answer.written && answer.measured && !(manual && offset.trim())
-          ? `на станке ${answer.written}, получилось ${answer.measured} → поправка ${signedText(answer.offset)} мм`
-          : `поправка ${signedText(answer.offset)} мм`;
-      const parts = [machinePart, ...answer.etk.map((item) => `ЭТК ${item.project}, ревизия ${item.revision}`)].filter(Boolean);
-      setMeasured(""); setNote(""); setOffset(""); setEtkValue("");
-      const done = await onSaved(parameter);
-      setResult({ tone: "ok", text: `Поправка записана: ${parts.join("; ") || "без изменений"}${done ? `. ${done[0].toUpperCase()}${done.slice(1)}` : ""}` });
+      setMeasured((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key === "length_mm")));
+      setResults(out);
     } catch (reason) {
-      setResult({ tone: "danger", text: failureText(reason, "Не удалось записать поправку") });
+      setResults([{ tone: "danger", text: failureText(reason, "Не удалось записать поправку") }]);
     } finally {
       setBusy(false);
     }
   };
 
-  const changed = control.offsets.filter((item) => item.key !== "length_mm" && decimal(item.offset) !== 0);
+  const saveEtk = async () => {
+    setBusy(true);
+    setResults([]);
+    try {
+      const row = rows.find((item) => item.key === etkParameter)!;
+      const answer = await machineControlApi.correct(inventory, {
+        parameter: etkParameter, case: etkCase, measured: etkCase === "both" ? measured[etkParameter]?.trim() || undefined : undefined,
+        seen: etkCase === "both" && row.written !== null ? mm(row.written) : undefined,
+        etk_value: etkValue.trim(), group_id: plan?.group_id ?? undefined,
+      });
+      const parts = [answer.offset === null ? "" : `поправка ${signedText(answer.offset)} мм`,
+        ...answer.etk.map((item) => `ЭТК ${item.project}, ревизия ${item.revision}`)].filter(Boolean);
+      setEtkValue("");
+      setMeasured((current) => ({ ...current, [etkParameter]: "" }));
+      const done = await onSaved(etkParameter);
+      setResults([{ tone: "ok", text: `Размер в ЭТК исправлен: ${parts.join("; ") || "без изменений"}${done ? `. ${done[0].toUpperCase()}${done.slice(1)}` : ""}` }]);
+    } catch (reason) {
+      setResults([{ tone: "danger", text: failureText(reason, "Не удалось исправить ЭТК") }]);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const etkWhy = !control.can_edit ? "Запись поправок вам не разрешена" : !etkValue.trim() ? "Введите верный размер ЭТК"
+    : etkCase === "both" && !decimal(measured[etkParameter]) ? "Для «И станок, и ЭТК» введите, сколько получилось" : "";
+
   const legacy = control.length_correction?.legacy_offset ?? control.offsets.find((item) => item.key === "length_mm")?.offset;
-  const correctionValue = linkUp ? control.length_correction?.value : null;
-  const correctionFeedback = correctionCommand ? commandResult(correctionCommand) : null;
-  return <section className="machine-block machine-correction" aria-label="Проба и поправка">
-    <h3>Проба и поправка</h3>
-    <div className="machine-form">
-      <label><span>Что мерили</span>
-        <select value={parameter} disabled={busy || !!correctionPending}
-          onChange={(event) => { setParameter(event.target.value); setResult(null); setManual(false); setOffset(""); }}>
-          {MEASURABLE.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-        </select>
-      </label>
-      <label><span>Получилось, мм</span>
-        <input inputMode="decimal" autoComplete="off" value={measured} disabled={busy || !!correctionPending}
-          onChange={(event) => setMeasured(event.target.value)} />
-      </label>
-      {etkAllowed && <fieldset className="machine-cases"><legend>Что не так</legend>
-        {CASES.map(([value, text]) => <label key={value}>
-          <input type="radio" name="machine-case" value={value} checked={kind === value} onChange={() => setKind(value)} />{text}
-        </label>)}
-      </fieldset>}
-      {kind !== "machine" && <label><span>Верный размер ЭТК, мм</span>
+  const lengthFeedback = correctionCommand ? commandResult(correctionCommand) : null;
+  if (quiet) return <section className="sec" aria-label="Проба и поправка">
+    <div className="sec-head"><span className="step">3</span><h3>Проба и поправка</h3><span className="hint">{quiet}</span></div>
+  </section>;
+  return <section className={`sec${toSend.length ? " focus" : ""}`} aria-label="Проба и поправка">
+    <div className="sec-head"><span className="step">3</span><h3>Проба и поправка</h3><span className="sp" />
+      <span className="hint">отрежьте 1–3 шт в режиме «Один цикл», измерьте линейкой, введите, что получилось</span></div>
+    <div className="trial" role="table" aria-label="Проба">
+      <div className="tr h" role="row"><span role="columnheader">Что мерили</span><span className="num" role="columnheader">На станке</span>
+        <span className="num" role="columnheader">Получилось</span><span role="columnheader">Что будет</span></div>
+      {rows.map((row) => <div className="tr" role="row" key={row.key}>
+        <span role="rowheader">{row.label}</span>
+        <span className="num tnum" role="cell">{row.written === null ? "—" : `${mm(row.written)} мм`}</span>
+        <span className="num" role="cell"><input inputMode="decimal" autoComplete="off" placeholder="мм" aria-label={`${row.label}: получилось, мм`}
+          value={measured[row.key] ?? ""} disabled={busy || (row.length && correctionPending)}
+          onChange={(event) => setMeasured((current) => ({ ...current, [row.key]: event.target.value }))} /></span>
+        <span className={`say${row.mute ? " mute" : ""}${row.problem ? " tone-danger" : ""}`} role="cell">{row.say}</span>
+      </div>)}
+    </div>
+    {etkOpen && etkAllowed && <div className="etk-form" role="group" aria-label="Размер в ЭТК неверный">
+      <label className="machine-input"><span className="machine-input-label">Что исправить в ЭТК</span>
+        <select value={etkParameter} onChange={(event) => setEtkParameter(event.target.value)}>
+          {etkKeys.map(([key, label]) => <option key={key} value={key}>{label}</option>)}</select></label>
+      <label className="machine-input"><span className="machine-input-label">Что не так</span>
+        <select value={etkCase} onChange={(event) => setEtkCase(event.target.value as CorrectionCase)}>
+          {ETK_CASES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
+      <label className="machine-input"><span className="machine-input-label">Верный размер ЭТК, мм</span>
         <input inputMode="decimal" value={etkValue} onChange={(event) => setEtkValue(event.target.value)}
-          placeholder={row?.nominal ? `сейчас ${row.nominal}` : ""} />
-      </label>}
-    </div>
-    {preview && <p className="machine-preview" role="status">{preview}</p>}
-    {kind !== "etk" && !length && <button type="button" className="machine-more-toggle" aria-expanded={manual} onClick={() => setManual(!manual)}>
-      <span aria-hidden="true">{manual ? "▾" : "▸"}</span> Ввести поправку вручную
-    </button>}
-    {kind !== "etk" && !length && manual && <div className="machine-form">
-      <label><span>Поправка станка, мм (со знаком)</span>
-        <input inputMode="decimal" value={offset} onChange={(event) => setOffset(event.target.value)}
-          placeholder={stored ? `сейчас ${stored.offset}` : ""} />
-      </label>
-      <label className="wide"><span>Комментарий</span>
-        <input value={note} maxLength={200} onChange={(event) => setNote(event.target.value)} />
-      </label>
+          placeholder={plan?.rows.find((item) => item.key === etkParameter)?.nominal ? `сейчас ${plan.rows.find((item) => item.key === etkParameter)!.nominal}` : ""} /></label>
+      <button type="button" className="secondary" disabled={busy || Boolean(etkWhy)} onClick={() => void saveEtk()}>Исправить ЭТК</button>
+      {etkWhy && <span className="machine-muted">{etkWhy}</span>}
     </div>}
-    <div className="machine-actions machine-action-row">
-      <button type="button" className="primary" disabled={busy || Boolean(why)} onClick={() => void save()}>Записать поправку</button>
-      {why && <span className="machine-muted">{why}</span>}
-      {result && <span className={result.tone === "ok" ? "tone-ok" : "tone-danger"} role="status">{result.text}</span>}
-      {length && correctionFeedback && <span className={`tone-${correctionFeedback.tone}`} role="status">
-        Поправка длины: {correctionFeedback.text}
-        {correctionCommand?.status === "done" && correctionCommand.length_correction_after != null
-          && `. Поправка станка: D54 = ${correctionCommand.length_correction_after} мм`}
-      </span>}
+    <div className="trial-foot">
+      <span className="hint">{why && toSend.length === 0 ? "Поправка считается от значения на станке, пустые строки не трогаются" : why || "После записи отрежьте ещё 1 шт и проверьте"}</span>
+      <span className="sp" />
+      {etkAllowed && <button type="button" className="link" aria-expanded={etkOpen} onClick={() => setEtkOpen(!etkOpen)}>Размер в ЭТК неверный…</button>}
+      <button type="button" className={`big${toSend.length ? " primary" : " secondary"}`} disabled={busy || Boolean(why)} onClick={() => void save()}>
+        {toSend.length ? `Записать поправку · ${toSend.length}` : "Записать поправку"}</button>
     </div>
-    {length && <p className="machine-muted" role="status">Поправка станка: D54 = {correctionValue != null ? `${correctionValue} мм` : "нет свежих данных"}</p>}
+    {(results.length > 0 || lengthFeedback) && <div className="trial-foot">
+      {results.map((item) => <span key={item.text} className={item.tone === "ok" ? "tone-ok" : "tone-danger"} role="status">{item.text}</span>)}
+      {lengthFeedback && <span className={`tone-${lengthFeedback.tone}`} role="status">
+        Поправка длины: {lengthFeedback.text}
+        {correctionCommand?.status === "done" && correctionCommand.length_correction_after != null
+          && `. Поправка станка: ${correctionCommand.length_correction_after} мм`}
+      </span>}
+    </div>}
     {legacy && decimal(legacy) !== 0 && <p className="machine-muted">Длина провода: старая поправка ERP {signedText(legacy)} мм — больше не применяется</p>}
-    <p className="machine-muted machine-hint">Диаметр и отвод ножа подбираются на чертеже: изменённое значение сразу уходит на станок
-      и сохраняется в настройку провода</p>
-    {changed.length > 0 && <ul className="machine-offsets" aria-label="Поправки станка">
-      {changed.map((item) => <li key={item.key}>
-        <span>{item.label}</span><b>{signedText(item.offset)} мм</b>
-        <span className="machine-muted">{[item.reason, item.updated_by, formatMoment(item.updated_at)].filter(Boolean).join(" · ")}</span>
-      </li>)}
-    </ul>}
+    {children}
   </section>;
 }

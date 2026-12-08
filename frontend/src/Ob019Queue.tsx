@@ -1,0 +1,69 @@
+import { EMPTY, formatNumber } from "./format";
+import type { TransferChoice } from "./machineControlApi";
+
+/** «1 Что режем» → «Очередь станка» (макет владельца 08.12.2026): строки групп резки из ЭТК на площадке станка —
+ *  группа · проект, провод, длина, зачистка начала / конца, маркировка словами, «сделано X из N шт» с полосой.
+ *  Выбор строки только показывает её значения ниже; на станок ничего не уходит до «Записать в станок». */
+
+const mm = (value: number) => formatNumber(value, { digits: 2, minDigits: 0 });
+const whole = (text: string) => {
+  const value = Number(String(text).replace(",", ".").replace(/\s/g, ""));
+  return Number.isFinite(value) ? value : null;
+};
+
+/** «5 / 8 мм»; неизвестный размер — тире. */
+export function stripText(item: Pick<TransferChoice, "strip_front_mm" | "strip_back_mm">): string {
+  const part = (value: number | null | undefined) => (typeof value === "number" ? mm(value) : EMPTY);
+  if (item.strip_front_mm === undefined && item.strip_back_mm === undefined) return EMPTY;
+  return `${part(item.strip_front_mm)} / ${part(item.strip_back_mm)} мм`;
+}
+
+/** Маркировка из ЭТК словами: «без маркировки», «по краям «663K2 W…»», «по всей длине». */
+export function markingText(item: Pick<TransferChoice, "marking_mode" | "marking_text">): string {
+  const text = item.marking_text ? ` «${item.marking_text.length > 12 ? `${item.marking_text.slice(0, 11)}…` : item.marking_text}»` : "";
+  if (item.marking_mode === "none") return "без маркировки";
+  if (item.marking_mode === "edges") return `по краям${text}`;
+  if (item.marking_mode === "full") return `по всей длине${text}`;
+  return EMPTY;
+}
+
+export function lengthText(length: string): string {
+  const value = whole(length);
+  return value === null ? length : `${formatNumber(value, { digits: 2, minDigits: 0 })} мм`;
+}
+
+export function Ob019Queue({ choices, choice, onPick, disabled, only }: {
+  choices: TransferChoice[] | null; choice: string; onPick: (key: string) => void; disabled: boolean;
+  /** Идёт задание: показать только его строку (ключ выбора). */
+  only?: string;
+}) {
+  if (choices === null) return <p className="machine-muted">Загрузка…</p>;
+  const rows = only ? choices.filter((item) => item.key === only) : choices;
+  if (!rows.length) return <p className="machine-muted">Нет открытых групп резки провода для этого станка</p>;
+  return <div className="ob019-queue" role="radiogroup" aria-label="Очередь станка">
+    <div className="qr h" aria-hidden="true">
+      <span /><span>Группа резки · проект</span><span>Провод</span><span className="num">Длина</span><span className="num">Зачистка</span>
+      <span>Маркировка</span><span className="num">Сделано</span>
+    </div>
+    {rows.map((item) => {
+      const total = whole(item.quantity);
+      const done = typeof item.done === "number" ? item.done : null;
+      const share = done !== null && total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      const on = item.key === choice;
+      return <label key={item.key} className={`qr${on ? " on" : ""}${disabled ? " is-disabled" : ""}`}>
+        <input type="radio" name="ob019-queue" className="qr-radio" checked={on} disabled={disabled} onChange={() => onPick(item.key)}
+          aria-label={`${item.number} · ${item.project} · ${item.wire} · ${lengthText(item.length_mm)}`} />
+        <span className="t">{item.number} · {item.project}</span>
+        <span>{item.wire}</span>
+        <span className="num tnum">{lengthText(item.length_mm)}</span>
+        <span className="num tnum">{stripText(item)}</span>
+        <span className="machine-muted">{markingText(item)}</span>
+        <span className="done">
+          <span><b className="tnum">{done === null ? EMPTY : formatNumber(done)}</b> <span className="machine-muted">из {item.quantity} шт</span></span>
+          <span className="qbar" role="progressbar" aria-label="Сделано по группе" aria-valuemin={0} aria-valuemax={total ?? 0} aria-valuenow={done ?? 0}>
+            <i style={{ width: `${share}%` }} /></span>
+        </span>
+      </label>;
+    })}
+  </div>;
+}
