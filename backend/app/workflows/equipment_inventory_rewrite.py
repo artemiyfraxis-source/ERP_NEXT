@@ -66,7 +66,7 @@ LIVE_COLUMNS = (
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in EQUIPMENT_ROWS.values()),
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in MATERIAL_ROWS.values()),
     # The bases with a table of their own (RECORD_ROWS: «Наконечники» 0252, «Терминалы» 0253,
-    # «Коаксиальные разъёмы» 0254, провода и кабели 0255, диаметры СПР.КАБ 0256, живые «Материалы» 0259; the frozen
+    # «Коаксиальные разъёмы» 0254, провода и кабели 0255, диаметры СПР.КАБ 0256, живые «Материалы» 0260; the frozen
     # «Материалы» archive of 0183 stays in the shared table and is skipped below).
     *((model, ("fields", "display_text", "sort_key", "normalized_search")) for model in RECORD_ROWS.values()),
     (EquipmentModelRow, ("name", "article", "maker")),

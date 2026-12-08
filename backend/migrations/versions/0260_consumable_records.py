@@ -11,7 +11,7 @@
   corrugated/cambric) остаётся в `tech_operation_records` замороженным (триггер `freeze_legacy_material`), вне реестра —
   как архив БД.ОБ. Реестр `reference_records` не меняется, журнал «Склад → база данных» ссылается на реестр (0251) и не
   трогается. Скрытые строки не переносятся в другие базы — это отдельная задача.
-- После 0259 в общей таблице остаются только БД.ОП (op), архив «Материалов» и замороженный архив БД.ОБ (ob).
+- После 0260 в общей таблице остаются только БД.ОП (op), архив «Материалов» и замороженный архив БД.ОБ (ob).
 
 Все проверки идут до первой записи — если хоть одна не проходит, миграция стоит, ничего не изменено: у живых строк нет
 модели оборудования, группа «other» и статус «unknown» (иначе их нечем хранить); множество id живых строк равно
@@ -32,7 +32,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0259_consumable_records"
+revision: str = "0260_consumable_records"
 down_revision: str | None = "0256_dia_records"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

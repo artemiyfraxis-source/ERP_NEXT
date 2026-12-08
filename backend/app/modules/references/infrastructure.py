@@ -359,7 +359,7 @@ class AwgDiaRecordRow(_ReferenceRecordRow):
 
 
 class ConsumableRecordRow(_ReferenceRecordRow):
-    """«Материалы» (БД.МАТ, migration 0259): its live rows — on screen «Расходники» (Группа «припой/флюс»), the others
+    """«Материалы» (БД.МАТ, migration 0260): its live rows — on screen «Расходники» (Группа «припой/флюс»), the others
     kept hidden. A live «Материалы» row is always unclassified, so the table has no group / status columns: the record
     reads them as `FIXED`. The rows 0183 handed to «Термоусадка» / «Оболочки» stay frozen in `tech_operation_records`
     (`material_archived`, outside the registry) — never this table's."""
@@ -442,7 +442,7 @@ RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "
                                                      "cab_coax": CoaxCableRecordRow, "cab_multi": MultiCableRecordRow,
                                                      "cab_lan": LanCableRecordRow, "kab_coax": CoaxDiaRecordRow,
                                                      "kab_awg": AwgDiaRecordRow, "mat": ConsumableRecordRow}
-# «Материалы» (0259): the live rows are `consumable_records`; the frozen 0183 archive (`material_archived`) stays in the
+# «Материалы» (0260): the live rows are `consumable_records`; the frozen 0183 archive (`material_archived`) stays in the
 # shared table, unregistered — read by nobody but the reconciliation tools, never moved back.
 
 
@@ -483,7 +483,7 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
         return
     for row in touched:
         if (isinstance(row, TechOperationRecordRow) and row not in deleted and row.tab in RECORD_ROWS
-                and not row.material_archived):
+                and not (row.tab == "mat" and row.material_archived)):
             # A base with a table of its own never gets a live row back in the shared table (it would be no one's
             # record); the frozen «Материалы» archive of 0183 is not a live row.
             raise ReferenceValidationError(
@@ -887,7 +887,7 @@ class SqlAlchemyTechOperationRepository:
     def _move(self, row, model, record):
         """The record goes to the table of another base under the same id: the new row is written first (the registry
         follows it), the journal is retargeted when the base keeps its links in another column, then the old row is
-        deleted. A live «Материалы» row moves out of `consumable_records` like any other (0259); the frozen 0183
+        deleted. A live «Материалы» row moves out of `consumable_records` like any other (0260); the frozen 0183
         archive in the shared table is never a source — `_row` finds no archived row (unregistered)."""
         target = model(id=record.id)
         if hasattr(target, "equipment_model_id"):
