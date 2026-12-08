@@ -380,8 +380,10 @@ AGENT_ERRORS = (
 )
 
 
-def agent_error(text: str | None) -> str:
-    """«mbd: busy: PXS_HMI is running, bus refused» → «Открыт пульт станка на ПК — закройте его…»."""
+def agent_error(text: str | None, kind: str = KIND_OB019) -> str:
+    """«mbd: busy: PXS_HMI is running, bus refused» → «Открыт пульт станка на ПК — закройте его…». An unknown line becomes
+    AGENT_ERROR_UNKNOWN only on the ОБ.019 card (`kind`), which shows the raw line in «Подключение»; other machines'
+    cards (the ОБ.099 presses) have no such place and keep the line as it came."""
     clean = " ".join(str(text or "").split())
     if not clean:
         return ""
@@ -389,7 +391,7 @@ def agent_error(text: str | None) -> str:
     for needles, shown in AGENT_ERRORS:
         if any(needle.lower() in low for needle in needles):
             return shown
-    return AGENT_ERROR_UNKNOWN
+    return AGENT_ERROR_UNKNOWN if kind == KIND_OB019 else clean
 
 
 def link_status(snapshot: MachineSnapshotRow | None, now: datetime) -> str:
