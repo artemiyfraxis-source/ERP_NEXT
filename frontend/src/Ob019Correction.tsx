@@ -14,7 +14,9 @@ import { commandResult, machineControlApi, operatorText, type CorrectionBody, ty
 export const MEASURABLE: [string, string][] = [
   ["length_mm", "Длина"], ["strip_front_mm", "Зачистка начала"], ["strip_back_mm", "Зачистка конца"],
 ];
-const ETK_CASES: [CorrectionCase, string][] = [["etk", "Только ЭТК"], ["both", "И станок, и ЭТК"]];
+/** Start of the server's refusal when D54 moved since the measurement (production/machine_writes.LENGTH_CORRECTION_CHANGED). */
+const LENGTH_CHANGED = "Поправка длины на станке изменилась";
+const ETK_CASES: [CorrectionCase, string][] =[["etk", "Только ЭТК"], ["both", "И станок, и ЭТК"]];
 
 function decimal(text: string | null | undefined): number | null {
   if (!text) return null;
@@ -75,9 +77,11 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
   // panel re-polls every 1–3 s: the live value at the click would already hold a pulse whose answer was lost, and the
   // server's «поправка станка изменилась» guard would let the same measurement correct the length twice.
   const [lengthSeen, setLengthSeen] = useState<string | null>(null);
-  // After the server refused the length (D54 moved), the old D54 is stale: the next edit of the text re-captures it —
-  // replacing «320» with «319,5» in one action must not stay refused forever.
-  const [lengthRefused, setLengthRefused] = useState(false);
+  // After the server refused the length because D54 moved (LENGTH_CORRECTION_CHANGED), the old D54 is stale: a NEW
+  // measurement (text other than the refused one) re-captures it — replacing «320» with «319,5» in one action must not
+  // stay refused forever. Any other refusal («на станок уже идёт запись» from a second tablet) keeps the captured D54:
+  // re-reading it then would take the already-corrected value and correct the length twice. Holds the refused text.
+  const [lengthRefused, setLengthRefused] = useState<string | null>(null);
   const lengthEntered = (measured.length_mm ?? "").trim() !== "";
   const liveCorrection = lengthNow !== null ? control.length_correction?.value || null : null;
   useEffect(() => {
@@ -167,7 +171,8 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
       setMeasured((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key === "length_mm")));
       setResults(out);
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409 && toSend.some((row) => row.length)) setLengthRefused(true);
+      if (reason instanceof ApiError && reason.status === 409 && reason.message.startsWith(LENGTH_CHANGED)
+        && toSend.some((row) => row.length)) setLengthRefused(measured.length_mm ?? "");
       setResults([{ tone: "danger", text: failureText(reason, "Не удалось записать поправку") }]);
     } finally {
       setBusy(false);
@@ -216,7 +221,9 @@ export function Ob019Correction({ inventory, control, plan, machine, linkUp, onS
         <span className="num" role="cell"><input inputMode="decimal" autoComplete="off" placeholder="мм" aria-label={`${row.label}: получилось, мм`}
           value={measured[row.key] ?? ""} disabled={busy || (row.length && correctionPending)}
           onChange={(event) => {
-            if (row.length && lengthRefused) { setLengthRefused(false); setLengthSeen(null); }
+            if (row.length && lengthRefused !== null && event.target.value.trim() !== lengthRefused.trim()) {
+              setLengthRefused(null); setLengthSeen(null);
+            }
             setMeasured((current) => ({ ...current, [row.key]: event.target.value }));
           }} /></span>
         <span className={`say${row.mute ? " mute" : ""}${row.problem ? " tone-danger" : ""}`} role="cell">{row.say}</span>

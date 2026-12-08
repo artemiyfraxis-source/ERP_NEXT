@@ -586,8 +586,8 @@ it("a tirage above what the job still needs asks «Сверх задания +E 
     over_confirm: 22, confirm_state: 102 });
 }, 15000);
 
-it("the server's «Тираж задания уже выполнен» is shown and the queue is reloaded", async () => {
-  const text = "Тираж задания уже выполнен — завершите задание или передайте новое";
+it("the server's «По станку уже сделано N из M» is shown and the queue is reloaded", async () => {
+  const text = "По станку уже сделано 12 из 12 — завершите задание";
   const { gets } = server({ refuseRun: { status: 422, detail: text } });
   render(<Ob019SettingsPanel inventory="ОБ.019" />);
   const queueReads = () => gets.filter((url) => url.endsWith("/transfer")).length;
@@ -600,6 +600,55 @@ it("the server's «Тираж задания уже выполнен» is shown 
   await confirmLoad();
   expect((await screen.findAllByText(new RegExp(text), {}, { timeout: 4000 })).length).toBeGreaterThan(0);
   await waitFor(() => expect(queueReads()).toBeGreaterThan(before), { timeout: 4000 });
+}, 15000);
+
+/** Job 12: 4 counted by the machine and a run without a count — the plan asks 8, but that could cut the unknown run's
+ *  pieces again (the server refuses it: 422 «Счёт станка неизвестен — введите тираж»). */
+const UNKNOWN_PLAN: TransferPlan = { ...PLAN, quantity: 8, planned: 12, done: 4, done_unknown: true,
+  job: { ...PLAN.job, total_set: 8, order_quantity: 8 } };
+
+it("a job whose «сделано» is unknown: the tirage starts empty, «Записать» waits for it, only the typed one goes with typed_tirage", async () => {
+  const { posts } = server({ plan: UNKNOWN_PLAN });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={{ ...LIVE, state: { code: 102, text: "Готов, ждёт пуска", tone: "ok" as const } }} />);
+  await waitFor(() => expect(screen.getByLabelText("Тираж")).toHaveValue("12"));
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
+  expect(await screen.findByText("счёт станка неизвестен — введите тираж", {}, { timeout: 4000 })).toHaveClass("tone-warn");
+  expect(screen.getByLabelText("Тираж")).toHaveValue("");
+  expect(writeBar()).toHaveTextContent("Счёт станка неизвестен — введите тираж");
+  const write = within(writeBar()).getByRole("button", { name: "Записать в станок…" });
+  expect(write).toBeDisabled();
+  fireEvent.click(write);
+  expect(screen.queryByRole("dialog", { name: "Загрузить в станок" })).toBeNull();
+  // The machine's own «осталось» is no tirage either: equal to it, it is still the operator's and goes.
+  type("Тираж", "8");
+  await waitFor(() => expect(write).toBeEnabled(), { timeout: 4000 });
+  expect(screen.queryByText("счёт станка неизвестен — введите тираж")).toBeNull();
+  fireEvent.click(write);
+  await confirmLoad();
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].url).toBe("/api/production/machines/card/ОБ.019/run");
+  expect(posts[0].body).toEqual(expect.objectContaining({ kind: "cutting", group_id: "g1", typed_tirage: true,
+    values: expect.objectContaining({ total_set: "8" }) }));
+}, 15000);
+
+it("a job whose «сделано» is unknown never sends the plan's tirage, also when the drawing was edited", async () => {
+  const { posts } = server({ plan: UNKNOWN_PLAN });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={{ ...LIVE, state: { code: 102, text: "Готов, ждёт пуска", tone: "ok" as const } }} />);
+  fireEvent.click(await screen.findByRole("radio", { name: /ГР-0007/ }));
+  await screen.findByText("счёт станка неизвестен — введите тираж", {}, { timeout: 4000 });
+  type("Диаметр провода", "0,82");  // a size edited: the job would go with values (the plan's tirage used to ride along)
+  const write = within(writeBar()).getByRole("button", { name: "Записать в станок…" });
+  expect(write).toBeDisabled();
+  type("Тираж", "10");  // 12 − 4 known = at most 8 still needed: +2 over that bound needs the confirmation
+  await waitFor(() => expect(write).toBeEnabled(), { timeout: 4000 });
+  fireEvent.click(write);
+  await confirmLoad();
+  const over = await screen.findByRole("dialog", { name: "Сверх задания" });
+  expect(within(over).getByText("Сверх задания +2 шт — подтвердить")).toBeInTheDocument();
+  fireEvent.click(within(over).getByRole("button", { name: "Подтвердить" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toEqual(expect.objectContaining({ typed_tirage: true, over_confirm: 2,
+    values: expect.objectContaining({ total_set: "10", diameter_mm: "0,82" }) }));
 }, 15000);
 
 it("picking a wire stands a fresh quantity on the drawing and confirms a standalone run", async () => {

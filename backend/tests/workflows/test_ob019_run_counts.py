@@ -4,7 +4,15 @@ machine's, else the operator's); a typed «Тираж» over the job's remaining
 counts only while the machine holds its job and can be closed; «Сдать группу» pre-fills with the queue's count."""
 
 from datetime import timedelta
+from decimal import Decimal
+from uuid import UUID, uuid4
 
+from sqlalchemy import select
+
+from app.modules.production import machine_runs as runs
+from app.modules.production import machine_writes as commands
+from app.modules.production.cutting_infrastructure import CuttingMemberRow
+from app.modules.production.infrastructure import ProductionOutputRow
 from app.workflows import machine_runs_api, machine_writes_api
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.workflows.test_machine_runs_api import RUN, START, Machine, _counter, _post
@@ -59,35 +67,139 @@ def test_a_job_cut_to_the_end_and_closed_in_a_link_loss_is_not_offered_again(mac
     assert (entry["count"], entry["unknown"]) == (12, False)
 
 
+def _forget_count(sessions, run_id: str) -> None:
+    """A run closed before every close had a count (production data from before 08.12.2026): «по станку ?»."""
+    with sessions.begin() as session:
+        row = session.get(commands.MachineWriteRow, UUID(run_id))
+        row.payload = {**row.payload, "run": {**runs.info(row), "machine_count": None, "unread": True}}
+
+
+def _unknown_job(sessions, clock, admin, machine):
+    """Job 50: 30 counted by the machine, then a run of it closed without a count — «сделано 30 + ?»."""
+    group_id = _job(sessions, lengths=(("325", 50),))
+    body = _body(group_id)
+    machine.written(_post(admin, RUN, body).json()["id"])
+    machine.report(_counter(START + 30, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": admin.get(RUN).json()["run"]["id"]}).status_code == 200
+    second = _post(admin, RUN, body)
+    assert second.status_code == 200, second.text
+    machine.written(second.json()["id"])
+    machine.report(_counter(START + 33, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": second.json()["id"]}).status_code == 200
+    _forget_count(sessions, second.json()["id"])
+    return group_id, body
+
+
 def test_a_run_without_a_count_adds_nothing_and_the_plan_needs_a_typed_tirage(machines_api):
     """30 known + one run without a count: «сделано 30 + ?», the plan asks 20 (not 50) and is not written by itself —
-    only with the operator's own «Тираж», which is not checked against an unknown remaining."""
+    neither plain nor with the plan's own «Тираж» sent back as a value (the screen used to send it): only the operator's
+    typed «Тираж» (`typed_tirage`), checked against the upper bound planned − known done."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id, body = _unknown_job(sessions, clock, admin, machine)
+    assert _count(admin) == (30, True, 0)
+    plan = _plan(admin, group_id)
+    assert (plan["planned"], plan["done"], plan["quantity"], plan["done_unknown"]) == (50, 30, 20, True)
+    for path, extra in ((RUN, {}), (RUN, {"values": {"total_set": "20"}}),
+                        (RUN, {"values": {"strip_front_mm": "5"}, "typed_tirage": True}),
+                        (RUN, {"typed_tirage": True}), (CARD + "/transfer", {})):
+        sent = {key: value for key, value in {**body, **extra}.items() if path == RUN or key != "kind"}
+        refused = _post(admin, path, sent)
+        assert (refused.status_code, refused.json()["detail"]) == (422, machine_writes_api.COUNT_UNKNOWN), (path, extra)
+    over = _post(admin, RUN, {**body, "values": {"total_set": "25"}, "typed_tirage": True})
+    assert (over.status_code, over.json()["detail"]) == (422, "Сверх задания +5 шт — подтвердите")
+    with sessions() as session:
+        assert session.query(commands.MachineWriteRow).filter(commands.MachineWriteRow.purpose == "transfer").count() == 2
+    typed = _post(admin, RUN, {**body, "values": {"total_set": "18"}, "typed_tirage": True})
+    assert typed.status_code == 200, typed.text
+
+
+def test_no_new_run_while_the_last_run_has_no_count_until_it_is_closed_with_one(machines_api):
+    """30 cut, the job written again, «Обнулить» on the panel: the open run's count is unknown. A re-send, the transfer
+    and «Новый тираж» would close it without a count (its job «сделано ?» for good) — refused until «Завершить» with
+    «сколько нарезано»; nothing is journalled as «None шт»."""
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions, lengths=(("325", 50),))
     body = _body(group_id)
     machine.written(_post(admin, RUN, body).json()["id"])
     machine.report(_counter(START + 30, state=102))
-    first = admin.get(RUN).json()["run"]["id"]
-    assert _post(admin, RUN + "/close", {"run_id": first}).status_code == 200  # 30 by the machine
-    second = _post(admin, RUN, body)
-    assert second.status_code == 200, second.text
-    machine.written(second.json()["id"])
+    assert _post(admin, RUN + "/close", {"run_id": admin.get(RUN).json()["run"]["id"]}).status_code == 200
+    second = _post(admin, RUN, body).json()["id"]
+    machine.written(second)
     machine.report(_counter(4, state=102))  # «Обнулить» on the panel: below the run's start
     assert _count(admin) == (30, True, 0)
-    reset = admin.post(RUN + "/reset", headers=_csrf(admin),
-                       json={"expected_active_run_id": second.json()["id"], "confirm_state": 102})
-    assert reset.status_code == 200, reset.text  # «Новый тираж» closes it without a count
-    machine.written(reset.json()["id"])
-    assert _count(admin) == (30, True, 0)
-    plan = _plan(admin, group_id)
-    assert (plan["planned"], plan["done"], plan["quantity"], plan["done_unknown"]) == (50, 30, 20, True)
-    for path in (RUN, CARD + "/transfer"):
-        sent = {key: value for key, value in body.items() if path == RUN or key != "kind"}
+    for path, sent in ((RUN, {**body, "values": {"total_set": "20"}, "typed_tirage": True}), (RUN, body),
+                       (CARD + "/transfer", {key: value for key, value in body.items() if key != "kind"})):
         refused = _post(admin, path, sent)
-        assert (refused.status_code, refused.json()["detail"]) == (422, machine_writes_api.COUNT_UNKNOWN), path
-    typed = _post(admin, RUN, {**body, "values": {"total_set": "25"}})
-    assert typed.status_code == 200, typed.text
+        assert (refused.status_code, refused.json()["detail"]) == (409, runs.UNKNOWN_BEFORE), (path, sent)
+    reset = admin.post(RUN + "/reset", headers=_csrf(admin), json={"expected_active_run_id": second, "confirm_state": 102})
+    assert (reset.status_code, reset.json()["detail"]) == (409, runs.UNKNOWN_BEFORE)
+    closed = _post(admin, RUN + "/close", {"run_id": second, "counted": 7})
+    assert closed.status_code == 200, closed.text
+    assert _count(admin) == (37, False, 0)
+    reset = admin.post(RUN + "/reset", headers=_csrf(admin), json={"expected_active_run_id": None, "confirm_state": 102})
+    assert reset.status_code == 200, reset.text
+    machine.written(reset.json()["id"])
+    sent = _post(admin, RUN, body)
+    assert sent.status_code == 200, sent.text
+    assert not any("None" in text for _kind, text in _events(sessions, ob019))
+
+
+def test_no_new_run_while_a_lost_re_send_has_no_count(machines_api):
+    """A lost re-send seen on another wire only while it cut, frozen without a count: another job, the same job, a wire
+    batch and «Новый тираж» are refused until «Завершить» takes «сколько нарезано»."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    other = _job(sessions, number="ГР-0008")
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    machine.held["32"] = 15000
+    machine.report(_counter(START + 8, state=103))
+    machine.report(_counter(START + 8, state=102))  # «Стоп»
+    run = admin.get(RUN).json()["run"]
+    assert (run["lost"], run["frozen_count"], run["count_known"]) == (True, None, False)
+    wire = {"kind": "wire", "wire": "ПВАМ 0,35", "values": {"total_set": "5"}, "expected_active_run_id": None,
+            "confirm_state": 102}
+    for sent in ({**_body(other), "values": {"total_set": "12"}, "typed_tirage": True}, _body(other),
+                 _body(group_id), wire):
+        refused = _post(admin, RUN, sent)
+        assert (refused.status_code, refused.json()["detail"]) == (409, runs.UNKNOWN_BEFORE), sent
+    reset = admin.post(RUN + "/reset", headers=_csrf(admin), json={"expected_active_run_id": None, "confirm_state": 102})
+    assert (reset.status_code, reset.json()["detail"]) == (409, runs.UNKNOWN_BEFORE)
+    assert _post(admin, RUN + "/close", {"run_id": run["id"], "counted": 6}).status_code == 200
+    sent = _post(admin, RUN, _body(other))
+    assert sent.status_code == 200, sent.text
+    assert _count(admin) == (6, False, 0)
+
+
+def test_a_frozen_count_handed_in_is_not_offered_again_when_its_run_is_closed_later(machines_api):
+    """A lost re-send frozen at 5 by «Новый тираж», the group handed in, then «Завершить» on the lost run: the hand-in
+    is later than the freeze, so «Сдать группу» does not offer the same 5 again."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    _lost_continuation(sessions, admin, clock, machine, group_id)
+    lost = admin.get(RUN).json()["run"]["id"]
+    reset = admin.post(RUN + "/reset", headers=_csrf(admin), json={"expected_active_run_id": None, "confirm_state": 102})
+    assert reset.status_code == 200, reset.text
+    machine.written(reset.json()["id"])
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["unknown"]) == (5, False)
+    clock.now += timedelta(seconds=5)
+    with sessions.begin() as session:
+        member = session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id)).first()
+        session.add(ProductionOutputRow(
+            id=uuid4(), task_id=member.task_id, operation_id=member.operation_id, operator_id=uuid4(),
+            started_at=clock.now, finished_at=clock.now, pause_seconds=0, good_quantity=Decimal(5),
+            defect_quantity=Decimal(0), output_box_id=uuid4()))
+    assert _hand_in(admin, group_id) == []
+    clock.now += timedelta(seconds=5)
+    machine.report()
+    closed = _post(admin, RUN + "/close", {"run_id": lost})
+    assert closed.status_code == 200, closed.text
+    assert closed.json()["run"]["machine_count"] == 5
+    assert _hand_in(admin, group_id) == []
 
 
 def test_a_typed_tirage_over_the_remaining_needs_the_excess_confirmed(machines_api):

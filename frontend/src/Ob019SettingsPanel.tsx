@@ -64,6 +64,8 @@ const IN_FLIGHT_MAX_MS = 45000;
 const SETTLE_MAX_MS = 15000;
 /** Начало текста сервера «нельзя писать в этом состоянии» (machine_writes.idle_problem) — его заменяет одна причина. */
 const STATE_PROBLEM = "Записывать можно, когда";
+/** The server's refusal for a job whose «сделано» is unknown (workflows/machine_writes_api.COUNT_UNKNOWN). */
+const COUNT_UNKNOWN = "Счёт станка неизвестен — введите тираж";
 /** Full parameters without fresh machine data: one status line instead of empty rows. */
 export const NO_DATA = "Нет связи со станком — параметры появятся, когда ERP получит данные";
 /** То же, когда порт держит открытый на ПК пульт станка. */
@@ -330,6 +332,11 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   const left = counter !== null && target !== null ? Math.max(target - counter, 0) : null;
   /** «Тираж» в поле: при открытом прогоне — тираж задания, иначе — сколько станку осталось до цели. */
   const tirazh = runOpen?.quantity ?? left;
+  /** The picked ETK job has a run without a machine count («сделано N + ?») and is not the job counting on the machine:
+   *  its plan «Тираж» (planned − known done) could cut that run's pieces again. The field starts empty, «Записать» waits
+   *  for the operator's own tirage, and only that is sent (`typed_tirage`; the server refuses anything else). */
+  const tirageUnknown = !!plan?.group_id && plan.done_unknown === true
+    && !(runOpen && sameRun(runOpen, { kind: "cutting", group_id: plan.group_id, length_mm: plan.length_mm }));
   const busyWriting = !!inFlight;
 
   const free = !open && !inFlight && !sending;
@@ -350,11 +357,11 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   if (busyWriting !== fast) setFast(busyWriting);
 
   /** Значение без набираемого: то, что ждёт записи, иначе то, что на станке. */
-  const liveOf = (key: string) => key === "total_set" ? (tirazh === null ? "" : String(tirazh)) : liveText(fields.get(key));
+  const liveOf = (key: string) => key === "total_set" ? (tirageUnknown || tirazh === null ? "" : String(tirazh)) : liveText(fields.get(key));
   const settledOf = (key: string) => held?.[key] ?? edits[key] ?? liveOf(key);
   /** Отличается ли значение от станка; «Тираж» — от того, сколько станку осталось до цели. */
   const differs = (key: string, value: string) => key === "total_set"
-    ? !!value.trim() && (tirazh === null || decimal(value) !== tirazh) : enteredDiffers(fields.get(key), value);
+    ? !!value.trim() && (tirageUnknown || tirazh === null || decimal(value) !== tirazh) : enteredDiffers(fields.get(key), value);
   /** Отличается ли ждущее записи значение от станка; тексты — и пустой (стереть метку). */
   const draftDiffers = (key: string, value: string) => fields.get(key)?.kind === "text15" ? markDiffers(fields.get(key), value) : differs(key, value);
   /** Задание из инструкции: введённое подменяет значение; «вернул» значение станка тоже должно заменить удержанное. */
@@ -389,7 +396,6 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     if (lastWrite) {
       const row = control.commands.find((command) => command.id === lastWrite.id);
       if (row?.status === "done") {
-        if (settledAt?.id !== lastWrite.id) setSettledAt({ id: lastWrite.id, at: Date.now() });
         const settled = lastWrite.keys.filter((key) => edits[key] === lastWrite.values[key] && !draftDiffers(key, lastWrite.values[key]));
         // An open run took the typed total as pieces (total − done): the draft is spent once the run holds the typed total.
         if (edits.total_set !== undefined && runOpen && runOpen.quantity !== null && lastWrite.keys.includes("total_set")
@@ -537,6 +543,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     const values: Record<string, string> = {};
     for (const row of next.rows) if (row.value !== null && fields.has(row.key) && differs(row.key, row.value)) values[row.key] = row.value;
     for (const [key, value] of Object.entries(next.job)) {
+      // «сделано» unknown: the plan's tirage is not offered at all — the operator types his own.
+      if (key === "total_set" && next.done_unknown) continue;
       if (value !== null && value !== "" && fields.has(key) && differs(key, String(value))) values[key] = String(value);
     }
     const marking = next.marking ?? null;
@@ -579,6 +587,10 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
   /** Задание ЭТК одним прогоном: введённое (с тиражом в штуках), автоматическая маркировка и размеры плана. */
   async function jobRun(next: TransferPlan, typed: Record<string, string>) {
     const body: RunRequest = { kind: "cutting", group_id: next.group_id!, length_mm: query.current?.length ?? next.length_mm };
+    if (next.done_unknown && !("total_set" in typed)) {
+      setMessage({ tone: "warn", text: `Задание не передано: ${COUNT_UNKNOWN.toLowerCase()}` });
+      return;
+    }
     const remaining = pieces(typed, body);
     if (remaining === null) {
       setMessage({ tone: "warn", text: "Счётчик станка не прочитан — повторите, когда станок на связи" });
@@ -590,13 +602,15 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     const automatic = Object.fromEntries(Object.entries(planDiff(next)).filter(([key]) => !sameOpenJob || markingKeys.has(key)));
     const all: Record<string, string> = { ...automatic, ...remaining };
     // A new job supplies its quantity unless the operator typed «Тираж» meanwhile.
-    if (!sameOpenJob && fields.has("total_set") && next.quantity !== null && !("total_set" in typed)) all.total_set = String(next.quantity);
+    if (!sameOpenJob && !next.done_unknown && fields.has("total_set") && next.quantity !== null && !("total_set" in typed)) all.total_set = String(next.quantity);
     await runJob({ ...body, values: all }, all, next.wire, next);
   }
 
   /** Задание — прогоном станка (`POST …/run`): сервер пишет значения задания, тираж и маркировку и начинает счёт. */
   async function sendRun(body: ConfirmedRunRequest, values: Record<string, string>, overConfirm?: number) {
     const attempt = loadAttempt.current;
+    // «сделано» unknown: a tirage in the values can only be the operator's (the plan's is never staged) — say so.
+    if (body.kind === "cutting" && body.values?.total_set !== undefined && (due?.preview ?? plan)?.done_unknown) body = { ...body, typed_tirage: true };
     // The typed tirage against the job's remainder (quantity − done): above it only after the operator confirms the excess.
     if (overConfirm === undefined && body.kind === "cutting" && values.total_set !== undefined) {
       const row = choices?.find((item) => item.group_id === body.group_id && item.length_mm === body.length_mm);
@@ -631,7 +645,8 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       const over = reason instanceof ApiError && reason.status === 422 ? /^Сверх задания \+(\d+) шт — подтвердите$/.exec(reason.message) : null;
       if (over) { setOverDue({ excess: Number(over[1]), body, values }); return; }
       setOverDue(null);
-      if (reason instanceof ApiError && reason.status === 422 && reason.message.startsWith("Тираж задания уже выполнен")) reloadChoices();
+      // «По станку уже сделано N из M» (and «Тираж задания уже выполнен»): the queue's «сделано» is stale — read it again.
+      if (reason instanceof ApiError && (reason.status === 422 || reason.status === 409) && /уже сделано|уже выполнен/.test(reason.message)) reloadChoices();
       if (keys.length) setStatus((current) => ({ ...current, ...Object.fromEntries(keys.map((key) => [key, { kind: "failed", value: values[key], text }])) }));
       setMessage({ tone: "danger", text: `Задание не передано: ${text}` });
       if (reason instanceof ApiError && reason.status === 409) {
@@ -923,12 +938,14 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     const row = plan?.rows.find((item) => item.key === key);
     const missing = !!row && row.value === null && !!plan?.blocking.includes(row.label);
     const value = valueOf(key);
+    // «сделано» unknown: the tirage is the operator's to type (empty field, a warning instead of the machine's value).
+    const askTirage = key === "total_set" && tirageUnknown && !(key in edits) && !(key in (held ?? {}));
     const source = row && row.value !== null && decimal(row.value) === decimal(value) ? sourceText(row, conductor, recipeAt) : "";
     const name = field?.label ?? label;
     const options = field?.kind === "mode" ? MODES : SWITCH;
     const onMachine = field && !missing ? machineNote(key, value) : null;
     const diff = !!field && linkUp && !!liveOf(key) && field.kind !== "text15" && draftDiffers(key, value);
-    return <div key={key} className={`machine-input${diff ? " is-diff" : ""}${missing ? " is-missing" : ""}${old ? " is-old" : ""}${field && !editable ? " is-locked" : ""}`}>
+    return <div key={key} className={`machine-input${diff ? " is-diff" : ""}${missing || askTirage ? " is-missing" : ""}${old ? " is-old" : ""}${field && !editable ? " is-locked" : ""}`}>
       <label className="machine-input-label" htmlFor={`ob019-${key}`}>{label}</label>
       <span className="machine-input-box">
         {field?.kind === "mode" || field?.kind === "bit0"
@@ -963,9 +980,10 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
               onClick={() => stepper(key, field, 1)}>+</button>}
           </>}
       </span>
-      {(note || missing || source || extra || onMachine) && <span className="machine-input-note">
+      {(note || missing || askTirage || source || extra || onMachine) && <span className="machine-input-note">
         {note && <span className={`tone-${note.tone}`} role="status">{note.text}</span>}
         {missing ? <span className="tone-warn">в ЭТК не задано — введите</span>
+          : askTirage && !note ? <span className="tone-warn">{COUNT_UNKNOWN.toLowerCase()}</span>
           : source ? <span className="machine-muted">{source}</span> : !note && extra ? <span className="machine-muted">{extra}</span> : null}
         {onMachine}
       </span>}
@@ -995,6 +1013,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     || (!canWrite ? refusal() : "") || (!old && (live?.alarm.tone === "danger" || live?.alarm.tone === "warn") ? "Устраните аварию на станке" : "")
     || (missingSizes.length ? `Не заданы параметры: ${missingSizes.join(", ")}` : "")
     || (shownPlan?.marking?.blocking.length ? "Маркировка из ЭТК с ошибкой — исправьте ЭТК" : "")
+    || (shownPlan?.group_id && shownPlan.done_unknown && due?.body.values?.total_set === undefined ? COUNT_UNKNOWN : "")
     || (shownPlan?.group_id && (!shownPlan.expected_source || shownPlan.expected_active_run_id === undefined)
       ? "Обновите план и подтвердите загрузку ещё раз" : "")
     || openRunProblem;
@@ -1167,12 +1186,16 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
     : { kind: "failed", text: commandResult(lastRow).text.replace(/^отказ: /, "") };
   // Between «command done» and «the poll shows the new values» nothing is in flight but the edits still differ: the
   // button stays closed (a second press would write the same changes again) until the read-back or SETTLE_MAX_MS.
-  const settling = !!lastWrite && lastRow?.status === "done" && !readBack && settledAt?.id === lastWrite.id
-    && Date.now() - settledAt.at < SETTLE_MAX_MS;
+  // Derived from the command itself in this render: the first render that sees it done already counts as settling and
+  // starts the wait (no frame with the button open before an effect could record it).
+  const lastDone = !!lastWrite && lastRow?.status === "done";
+  if (lastDone && settledAt?.id !== lastWrite!.id) setSettledAt({ id: lastWrite!.id, at: Date.now() });
+  const settling = lastDone && !readBack && (settledAt?.id !== lastWrite!.id || Date.now() - settledAt.at < SETTLE_MAX_MS);
   const writeWhy = old ? "Запись — когда станок на связи" : !canWrite ? capital(refusal())
     : !free ? "Дождитесь конца записи" : settling ? "Ждём, пока станок покажет записанные значения"
     : planLoading || (unrun && jobNow?.kind === "cutting" && !plan?.group_id) ? "Расчёт параметров…"
     : missingNow.length ? `Не заданы параметры: ${plan!.rows.filter((row) => missingNow.includes(row.key)).map((row) => row.label).join(", ")}`
+    : tirageUnknown && unrun && !("total_set" in edits) ? COUNT_UNKNOWN
     : wireNotReady ? "Укажите положительные длину и тираж"
     : plan?.marking?.blocking.length && unrun ? "Маркировка из ЭТК с ошибкой — исправьте ЭТК"
     : differentJob ? openRunProblem : "";

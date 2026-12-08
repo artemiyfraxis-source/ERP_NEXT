@@ -62,11 +62,14 @@ function Progress({ run }: { run: MachineRun }) {
 function Finish({ inventory, run, manual, onDone, onCancel }: {
   inventory: string; run: MachineRun; manual: ManualJob | null; onDone: (text: string) => void; onCancel: () => void;
 }) {
-  const counted = run.done !== null && run.stage !== "reset" && run.stage !== "nolink";
-  // Without a fresh machine count (also a lost continuation) the operator says how many were cut — the server requires it.
-  const needCount = run.kind === "cutting" && (run.count_known === false || run.lost === true);
+  // A lost continuation counts what the server says (its frozen count, else the pieces since its start) only when known.
+  const machineCount = run.lost ? (run.count_known ? run.frozen_count ?? run.done : null)
+    : run.stage !== "reset" && run.stage !== "nolink" ? run.done : null;
+  const counted = machineCount !== null;
+  // Without a machine count the operator says how many were cut — the server requires it.
+  const needCount = run.kind === "cutting" && run.count_known === false;
   const [cut, setCut] = useState("");
-  const [good, setGood] = useState(counted ? String(run.done) : "");
+  const [good, setGood] = useState(counted ? String(machineCount) : "");
   const [defect, setDefect] = useState("0");
   const [reason, setReason] = useState("");
   const [material, setMaterial] = useState<"pending" | "not_issued">("pending");
@@ -109,7 +112,7 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
   return <div className="machine-confirm machine-run-finish" role="group" aria-label="Завершение задания">
     <p>
       <strong>{isManual ? "Завершить работу" : "Завершить задание резки"}</strong>
-      <span>{counted ? `По станку: ${formatNumber(run.done ?? 0)} шт` : "Счётчик станка сброшен или не прочитан — количество вручную"}</span>
+      <span>{counted ? `По станку: ${formatNumber(machineCount ?? 0)} шт` : "Счётчик станка сброшен или не прочитан — количество вручную"}</span>
     </p>
     {isManual ? <div className="machine-form">
       <label><span>Годные, шт</span>
@@ -176,6 +179,9 @@ export function Ob019RunJob({ inventory, state, live, choices, choice, onPick, r
   const manual = state?.manual ?? null;
   const open = run && run.stage !== "closed";
   const done = run?.stage === "finished" || run?.stage === "reset";
+  // A lost re-send (its write failed or turned void: stage «failed» / «moved») still holds pieces of its job: «Завершить»
+  // closes it with its count, whatever its stage. Otherwise nothing to close while writing, failed or void.
+  const closable = !!run && (run.lost === true || !["writing", "failed", "moved"].includes(run.stage));
 
   // The machine reported the run finished (or its counter went back): the finish opens by itself.
   useEffect(() => { if (done) setFinishing(true); }, [done, run?.id]);
@@ -205,13 +211,13 @@ export function Ob019RunJob({ inventory, state, live, choices, choice, onPick, r
       </p>
       {open && <Progress run={run} />}
       {open && alarm && <p className="tone-danger">Авария: {alarm.text}</p>}
-      {open && !finishing && state?.can_edit && !["writing", "failed", "moved"].includes(run.stage) &&
+      {open && !finishing && state?.can_edit && closable &&
         <div className="machine-actions machine-run-actions">
           <button type="button" className="secondary" onClick={() => setFinishing(true)}>Завершить</button>
         </div>}
     </div>}
 
-    {finishing && run && open && run.stage !== "writing" && run.stage !== "failed" && run.stage !== "moved" &&
+    {finishing && run && open && closable &&
       <Finish key={run.id} inventory={inventory} run={run} manual={manual && manual.id === run.job_id ? manual : null}
         onCancel={() => setFinishing(false)}
         onDone={(text) => { setFinishing(false); setMessage({ tone: "ok", text }); reload(); }} />}
