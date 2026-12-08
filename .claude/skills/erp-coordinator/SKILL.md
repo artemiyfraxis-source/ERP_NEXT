@@ -26,8 +26,12 @@ One coordinator per project at a time; name it on the brain board `erp-next-boar
 - **Status on demand.** «что по сессиям» → answer from live state, never from memory: `ListAgents`, open PRs, CI per
   job, update-server runs, the board. Per session: task, stage (coding / PR / CI / merged / released / verified),
   next step, blocker. Then the owner's open items.
-- **Extra hands.** When a task needs doing and no owner session has it, the coordinator may start a worker itself
-  (Codex per `orchestrate`, or an agent in its own worktree) and treats its PR like any other.
+- **Extra hands.** When a task needs doing and no owner session has it, the coordinator starts a worker itself and
+  treats its PR like any other. Default: a background `Agent` (model opus) in its own worktree with a full brief —
+  it reports back on finish. For a long lane the owner may want to open later, a headless session instead:
+  `claude -p "<brief>" --model opus --permission-mode bypassPermissions` run in the background from the worker's
+  worktree (PowerShell); it appears in the owner's session history and `claude --resume` opens it. Codex per
+  `orchestrate` when it is available.
 
 ## Loop
 1. Start: read the board, `ListAgents`, open PRs, last update-server runs; message every live session once: «I'm the
