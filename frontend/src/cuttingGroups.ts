@@ -72,6 +72,8 @@ export interface CuttingGroup {
   id: string;
   number: string;
   version: number;
+  /** «КБ9, КБ12: назначено без станка (в ЭТК — ОБ.094, ОБ.095)»: read from the allocations on every load. */
+  machine_warnings?: string[];
   recipe_version: number;
   recipe_key: string;
   /** Kind of the preparation PF (owner 20.11); missing in old groups. */

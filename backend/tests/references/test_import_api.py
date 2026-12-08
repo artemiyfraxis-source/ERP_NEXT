@@ -223,7 +223,7 @@ def test_a_mirror_reload_keeps_the_loaded_row(loader):
     ), SqlAlchemyReferencesUnitOfWork(sessions))
     assert skipped == {"prov": 1}
     with sessions() as session:
-        [row] = session.scalars(select(TechOperationRecordRow).where(TechOperationRecordRow.tab == "prov")).all()
+        [row] = session.scalars(select(RECORD_ROWS["prov"])).all()  # «Монтажные провода» have their own table (0255)
     assert row.fields["Цвета"] == "красный" and row.edited_in_erp
 
 

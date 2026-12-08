@@ -33,10 +33,13 @@ def resources(monkeypatch, *, reject=False):
             calls.append(('describe', task, operation_id, operators))
             return {'enabled': True, 'requirements': [], 'blocked_reason': None}
 
-        def ensure_assignment(self, task, operation_id, operators, machines):
+        def ensure_assignment(self, task, operation_id, operators, machines, *, allow_missing=False):
             calls.append(('assign', task, operation_id, operators, machines))
             if reject:
                 raise ResourceConflict('Станок занят')
+
+        def take_warnings(self):
+            return ()
 
         def flush(self):
             pass

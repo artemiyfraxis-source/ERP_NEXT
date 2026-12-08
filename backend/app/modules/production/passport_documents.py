@@ -338,6 +338,7 @@ class RegisterItem:
     status: str = ""             # состояние изделия («Принято ОТК», «Сдано на ГП», …)
     item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
     conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
+    repeat: bool = False         # последний замер — перемер старой серии «на границе» (`repeat_of`): ждёт контролёра, если и он border
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -373,18 +374,19 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         query = query.where(ProductionTaskRow.project == project)
     pairs = session.execute(query).all()
     ids = [serial.id for serial, _task in pairs]
-    latest: dict[UUID, tuple[int, str, datetime]] = {}
+    latest: dict[UUID, tuple[int, str, datetime, bool]] = {}
     latest_id: dict[UUID, UUID] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, verdict, loss, at, measurement_id, manual, meta in session.execute(select(
+        for serial_id, attempt, verdict, loss, at, measurement_id, manual, meta, repeat_of in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
                 ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
                 ProductionVswrMeasurementRow.measured_at, ProductionVswrMeasurementRow.id,
                 ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
+                ProductionVswrMeasurementRow.repeat_of,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in latest or attempt > latest[serial_id][0]:
                 # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
-                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta), at)
+                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta), at, repeat_of is not None)
                 latest_id[serial_id] = measurement_id
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}
@@ -406,4 +408,5 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         measurement_id=latest_id.get(serial.id),
         status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
         conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
+        repeat=latest[serial.id][3] if serial.id in latest else False,
     ) for serial, task in pairs]

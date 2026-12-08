@@ -74,6 +74,18 @@ it("apply builds an undo step incl. created tasks, and cancel drops the draft", 
   expect(result.current.draft).toBeNull();
 });
 
+it("apply warnings («… — назначено без станка») reach the toast text", async () => {
+  vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
+  vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue(preview);
+  const warning = "ПЗ-1: Операция ЭТК №1: на площадке ЦАР нет действующего станка ОБ.094 из ЭТК — назначено без станка";
+  vi.spyOn(productionApi, "autoplanApply").mockResolvedValue({ applied: 1, tasks: [{ id: "t1", number: "ПЗ-1", version: 4 }], created: [], warnings: [warning] });
+  const onApplied = vi.fn();
+  const { result } = renderHook(() => useBoardAutoplan({ site: "", deadlineOf: () => null, onApplied }));
+  await act(() => result.current.preview({ project: "708К" }));
+  await act(() => result.current.apply());
+  expect(onApplied.mock.calls[0][1]).toBe(`Назначено 1 ПФ · ${warning}`);
+});
+
 it("a stale fingerprint (409) shows the board-changed message", async () => {
   vi.spyOn(productionApi, "autoplanContext").mockResolvedValue(context);
   vi.spyOn(productionApi, "autoplanPreview").mockResolvedValue(preview);

@@ -389,6 +389,7 @@ def restore(
         "tasks": [{"id": str(task.id), "number": task.number, "version": task.version, "status": task.status.value}
                   for task in done.tasks],
         "before": _before_body(done.before),
+        "warnings": list(done.warnings),  # «… — назначено без станка» of a share the undo put back
     }
 
 

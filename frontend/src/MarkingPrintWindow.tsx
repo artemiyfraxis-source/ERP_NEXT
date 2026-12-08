@@ -346,7 +346,8 @@ export function MarkingBatchProgress({ initial, onChange, onReprinted }: {
       { key: "sequence", title: "№", numeric: true, value: (job) => job.sequence },
       { key: "text", title: "Надпись", value: (job) => job.text ?? "", wrap: true },
       { key: "status", title: "Состояние", value: (job) => job.status_label },
-      { key: "message", title: "Сообщение", value: (job) => job.message, grow: true, wrap: true },
+      { key: "message", title: "Сообщение", value: (job) => job.message, grow: true, wrap: true,
+        render: (job) => job.message ? <span title={job.message_raw && job.message_raw !== job.message ? job.message_raw : undefined}>{job.message}</span> : null },
       { key: "resolve", title: "Проверка", value: () => "", render: (job) => job.status === "unknown" && canResolve
         ? <button type="button" className="secondary small" disabled={busy} onClick={() => setResolution({ job: job.id, outcome: "failed", reason: "" })}>Указать результат</button>
         : job.halted && batch.halted && canResolve

@@ -1,6 +1,8 @@
-import { LabelDesigner } from "./LabelDesigner";
+import { formatText, LabelTemplatesWindow, templatesApi, type LabelFormat, type LabelKind, type LabelSettings } from "./LabelDesigner";
+import { GRN_CATEGORIES, type GrnCategory } from "./grn";
+import { PrintSetupWindow } from "./PrintSetupWindow";
 import { useCanAct } from "./rights";
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { failureText } from "./api";
 import { EMPTY, formatMoment } from "./format";
 import { usePolled, type MachineRow, type Tone } from "./machinesApi";
@@ -84,11 +86,11 @@ function NoteLine({ note }: { note: Note }) {
   return <p className={`machine-cmd-note device-note ${note ? toneText(note.tone) : ""}`} role="status">{note?.text ?? ""}</p>;
 }
 
-function Shell({ title, close, width = 1100, children }: { title: string; close: () => void; width?: number; children: ReactNode }) {
+function Shell({ title, sub = "", close, width = 1100, children }: { title: string; sub?: string; close: () => void; width?: number; children: ReactNode }) {
   return <PageWindow label={title} close={close} width={width} dismissable>
     <section className="panel machine-card device-card">
       <header className="machine-card-head">
-        <h2>{title}</h2>
+        <div><h2>{title}</h2>{sub && <div className="lp-head-sub">{sub}</div>}</div>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button>
       </header>
       {children}
@@ -128,57 +130,82 @@ function useAction(reload: () => void) {
 }
 
 // --- принтер этикеток ------------------------------------------------------------------------------------------
+// Макет 04.12.2026 (docs/design/label-editor-2026-12-04/4-printer-card.png): состояние с «Пробная этикетка» и «Шаблоны
+// этикеток…», что принтер печатает (три шаблона с миниатюрами — щелчок открывает редактор на нужном), последние этикетки,
+// подключение — одна строка внизу.
 
-function labelStatus(view: LabelPrinterView): { title: string; tone: Tone; hint?: string } {
+function labelStatus(view: LabelPrinterView): { title: string; tone: Tone | "ready"; text: string } {
   const queue = view.agent.queue;
+  const seen = view.agent.last_seen ? `последний сигнал ${formatMoment(view.agent.last_seen)}` : "агент ещё не выходил на связь";
   if (!view.online) {
     return { title: "Нет связи с ПК склада", tone: "danger",
-      hint: `Включите ПК склада и проверьте, что агент ERP запущен${queue ? ` — в очереди ${queue}` : ""}` };
+      text: `Включите ПК склада и проверьте, что агент ERP запущен${queue ? ` — в очереди ${queue}` : ""} · ${seen}` };
   }
-  if (view.agent.last_error) return { title: "Ошибка печати", tone: "danger", hint: view.agent.last_error };
-  if (queue) return { title: `Печатает · в очереди ${queue}`, tone: "neutral" };
-  return { title: "Готов", tone: "neutral" };
+  if (view.agent.last_error) return { title: "Ошибка печати", tone: "danger", text: `${view.agent.last_error} · ${seen}` };
+  if (queue) return { title: "Печатает", tone: "neutral", text: `агент на связи · в очереди ${queue} · ${seen}` };
+  return { title: "Готов", tone: "ready", text: `агент на связи · очередь пуста · ${seen}` };
 }
 
-export function LabelPrinterCardView({ view, reload }: { view: LabelPrinterView; reload: () => void }) {
+const thumbnail = (url: string, edited: number) => edited ? `${url}${url.includes("?") ? "&" : "?"}v=${edited}` : url;
+
+type Tile = { kind: LabelKind; category: GrnCategory | ""; title: string; sub: string };
+const TILES: Tile[] = [
+  { kind: "lot", category: "PPM", title: "Партия склада (ГРН)", sub: `${GRN_CATEGORIES.length} категорий ГРН` },
+  { kind: "intake", category: "FRX", title: "Собственная продукция (FRX)", sub: "этикетка ГП, акт приёмки" },
+  { kind: "instrument", category: "", title: "СИ и принадлежности", sub: "после «Годен» на ВАЦ" },
+];
+
+export function LabelPrinterCardView({ view, reload, settings = null, openTemplates, edited = 0 }: {
+  view: LabelPrinterView; reload: () => void; settings?: LabelSettings | null; openTemplates?: (kind: LabelKind) => void;
+  /** Bumped when the editor closes: the thumbnails are drawn again from the saved templates. */
+  edited?: number;
+}) {
   const [note, setNote] = useState<Note>(null);
   const [chosen, setChosen] = useState<LabelJob | null>(null);
   const [copies, setCopies] = useState(1);
   const { busy, run } = useAction(reload);
   const status = labelStatus(view);
+  const printer = view.template_printer || settings?.printer_name || "";
+  const format = (settings ? `${settings.width_mm}x${settings.height_mm}` : "58x30") as LabelFormat;
   const choose = (job: LabelJob) => {
     if (!job.lot_id) return;
     setChosen(job);
     setCopies(job.copies);
   };
-  const link = [view.agent.last_seen ? `Связь ${formatMoment(view.agent.last_seen)}` : "Агент ещё не выходил на связь", view.agent.host]
-    .filter(Boolean).join(" · ");
   return <>
-    <StatusStrip title={status.title} tone={status.tone} link={link} hint={status.hint} label="Состояние принтера" />
-    <div className="device-actions">
-      <div className="machine-cmd">
-        <button type="button" className="secondary" disabled={!!busy}
-          onClick={() => void run("test", () => warehouseDevicesApi.testLabel(), "Пробная этикетка отправлена", setNote)}>
-          Пробная этикетка</button>
-      </div>
-      <div className="device-reprint" aria-label="Перепечатать">
-        {chosen?.lot_id
-          ? <>
-            <span className="device-reprint-what"><strong>{chosen.what}</strong>{chosen.article && <span className="machine-mono"> · {chosen.article}</span>}</span>
-            <label className="device-copies">Копий
-              <input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="label-copies"
-                onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
-            <button type="button" className="primary" disabled={!!busy}
-              onClick={() => void run("reprint", () => warehouseDevicesApi.reprintLot(chosen.lot_id as string, copies),
-                `${chosen.what}: этикетка отправлена`, setNote)}>Перепечатать</button>
-            <button type="button" className="secondary small" onClick={() => setChosen(null)}>Снять выбор</button>
-          </>
-          : <span className="machine-muted">Перепечатать: выберите партию в списке</span>}
-      </div>
+    <div className={`lp-strip is-${status.tone}`} role="status" aria-label="Состояние принтера">
+      <strong className="lp-word">{status.title}</strong>
+      <span className="lp-detail">{status.text}</span>
+      <span className="lp-sp" />
+      <button type="button" className="secondary" disabled={!!busy}
+        onClick={() => void run("test", () => warehouseDevicesApi.testLabel(), "Пробная этикетка отправлена", setNote)}>Пробная этикетка</button>
+      {openTemplates && <button type="button" className="secondary" onClick={() => openTemplates("lot")}>Шаблоны этикеток…</button>}
     </div>
     <NoteLine note={note} />
+    <section aria-label="Печатает по шаблонам">
+      <h3 className="device-h3">Печатает по шаблонам</h3>
+      <div className="lp-tiles">
+        {TILES.map((tile) => <button key={tile.kind} type="button" className="lp-tile" disabled={!openTemplates} onClick={() => openTemplates?.(tile.kind)}
+          aria-label={`${tile.title} — открыть в редакторе`}>
+          <img className="lp-thumb" alt="" loading="lazy"
+            src={thumbnail(templatesApi.thumbnail(tile.kind, format, { category: tile.category, printer_name: tile.category ? printer : "" }), edited)} />
+          <span><span className="lp-t">{tile.title}</span><span className="lp-s">{formatText(format)} · {tile.sub}</span></span>
+        </button>)}
+        {openTemplates && <button type="button" className="link-button lp-open" onClick={() => openTemplates("lot")}>Открыть редактор</button>}
+      </div>
+    </section>
     <section aria-label="Последние этикетки">
-      <h3 className="device-h3">Последние этикетки</h3>
+      <h3 className="device-h3">Последние этикетки <span className="lp-h3-hint">· щелчок по строке — перепечатать эту партию</span></h3>
+      {chosen?.lot_id && <div className="device-reprint" aria-label="Перепечатать">
+        <span className="device-reprint-what"><strong>{chosen.what}</strong>{chosen.article && <span className="machine-mono"> · {chosen.article}</span>}</span>
+        <label className="device-copies">Копий
+          <input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="label-copies"
+            onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
+        <button type="button" className="primary" disabled={!!busy}
+          onClick={() => void run("reprint", () => warehouseDevicesApi.reprintLot(chosen.lot_id as string, copies),
+            `${chosen.what}: этикетка отправлена`, setNote)}>Перепечатать</button>
+        <button type="button" className="secondary small" onClick={() => setChosen(null)}>Снять выбор</button>
+      </div>}
       {view.jobs.length === 0
         ? <p className="empty">Этикеток ещё не печатали — нажмите «Пробная этикетка»</p>
         : <div className="device-table-wrap"><table className="machine-table device-table">
@@ -201,25 +228,35 @@ export function LabelPrinterCardView({ view, reload }: { view: LabelPrinterView;
           })}</tbody>
         </table></div>}
     </section>
-    <Connection facts={[["ПК", view.agent.host], ["Очередь Windows", view.agent.printer],
-      ["Последний сигнал", view.agent.last_seen ? formatMoment(view.agent.last_seen) : ""]]} />
+    <p className="lp-conn" aria-label="Подключение">Подключение: ПК <b>{view.agent.host || EMPTY}</b> · очередь Windows «<b>{view.agent.printer || EMPTY}</b>»
+      {" · "}{view.agent.last_seen ? `последний сигнал ${formatMoment(view.agent.last_seen)}` : "агент ещё не выходил на связь"}</p>
   </>;
 }
 
 function LabelPrinterCard({ title, close }: { title: string; close: () => void }) {
   const canEdit = useCanAct("warehouse");
-  const [dirty,setDirty] = useState(false);
-  const [confirmClose,setConfirmClose] = useState(false);
-  const tryClose = () => dirty ? setConfirmClose(true) : close();
+  const [templates, setTemplates] = useState<LabelKind | null>(null);
+  const [edited, setEdited] = useState(0);
+  // A link «…&templates=1&label_kind=…» (from «Настройка печати») opens the editor over the card — after the card, so its
+  // window lies on top.
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("templates") !== "1") return;
+    const wanted = params.get("label_kind");
+    setTemplates(wanted === "intake" || wanted === "instrument" ? wanted : "lot");
+  }, []);
+  const [settings, setSettings] = useState<LabelSettings | null>(null);
   const load = useCallback((signal: AbortSignal) => warehouseDevicesApi.labels(signal), []);
   const { data, error, reload } = usePolled(load, 5000, "Не удалось загрузить принтер этикеток");
-  return <Shell title={title} close={tryClose} width={1440}>
+  useEffect(() => { templatesApi.settings().then((answer) => setSettings(answer.settings), () => undefined); }, [templates]);
+  const sub = settings ? `${settings.dpi} dpi · лента ${settings.width_mm} мм${data?.agent.host ? ` · ПК ${data.agent.host}` : ""}` : "";
+  return <Shell title={title} sub={sub} close={close} width={1180}>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!data && !error && <p className="empty">Загрузка…</p>}
-    {data && <><LabelPrinterCardView view={data} reload={reload} />
-      <section aria-label="Шаблоны этикеток"><h3>Шаблоны этикеток</h3><p className="hint">{data.template_printer ? `Печать использует шаблоны принтера «${data.template_printer}» (из настроек печати).` : "Принтер в настройках печати не выбран — действует общий шаблон."}</p><LabelDesigner initialKind={new URLSearchParams(location.search).get("label_kind")==="intake"?"intake":"lot"} initialCategory="PPM" printerName={data.template_printer ?? ""} readOnly={!canEdit} onDirty={setDirty}/></section>
-    </>}
-    {confirmClose && <PageWindow label="Несохранённый шаблон" close={()=>setConfirmClose(false)} width={480}><section className="panel"><h2>Закрыть без сохранения?</h2><p>В шаблонах этикеток есть несохранённые изменения.</p><div className="header-actions"><button className="primary" onClick={()=>setConfirmClose(false)}>Вернуться к шаблонам</button><button className="secondary" onClick={close}>Закрыть без сохранения</button></div></section></PageWindow>}
+    {data && <LabelPrinterCardView view={data} reload={reload} settings={settings} openTemplates={setTemplates} edited={edited} />}
+    {templates && <LabelTemplatesWindow initialKind={templates} printerName={data?.template_printer ?? ""} host={data?.agent.host ?? ""}
+      readOnly={!canEdit} close={() => { setTemplates(null); setEdited((n) => n + 1); }}
+      settingsWindow={(closeSettings) => <PrintSetupWindow kind={templates} readOnly={!canEdit} close={closeSettings} templatesLink={false} />} />}
   </Shell>;
 }
 

@@ -4,6 +4,7 @@ import { printCoaxPassport } from "./coaxPassportPrint";
 import { formatNumber } from "./format";
 import { VswrChart } from "./VswrChart";
 import { type VnaBenchItem, type VnaBenchPlan, type VnaBenchTarget, type VnaInstrumentCheck } from "./vnaBenchApi";
+import { latestVerdict, verdictBig } from "./vswrLegacyBorder";
 import "./VnaWizard.css";
 
 /* Рабочее место ВАЦ (владелец 02.12.2026): шагов нет — сверху «Что меряем» (VnaConfigurator.tsx), под ним одна главная
@@ -13,8 +14,6 @@ const vswrText = (value: number | null | undefined, digits = 2) =>
   value === null || value === undefined ? "—" : formatNumber(value, { digits: 3, minDigits: digits });
 const mhzText = (value: number | null | undefined) => value === null || value === undefined ? "—" : formatNumber(value, { digits: 0 });
 
-const VERDICT_WORDS: Record<string, string> = { pass: "Годен", fail: "Не годен", border: "На границе" };
-const VERDICT_TONES: Record<string, string> = { pass: "success", fail: "danger", border: "warning" };
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
 
 /** КБ задания по его обозначению «КБn»; номер задания «ПЗ-…» КБ не называет (владелец 01.12.2026). */
@@ -59,7 +58,7 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
     <div className="vna-kb-head">
       <strong>{kbName(task)}: {measured} из {serials.length} измерено</strong>
       <span className="vna-kb-bar" aria-hidden="true">{serials.map((serial) => <i key={serial.position}
-        data-tone={serial.latest ? VERDICT_TONES[serial.latest.verdict] : undefined} />)}</span>
+        data-tone={serial.latest ? latestVerdict(serial.latest).tone : undefined} />)}</span>
       {otk && otk.mode !== "all" ? <span className="muted-text">контроль ОТК: {otk.text}</span>
         : required.total < serials.length && <span className="muted-text">выборка: обязательно {required.total}</span>}
     </div>
@@ -70,7 +69,7 @@ export function TaskTiles({ taskId, current, refresh = "", onPick, onOverview }:
           <button type="button" className="vna-kb-pick" aria-pressed={serial.position === current}
             onClick={() => onPick(otkTarget(task, serial))}>
             <strong>{serialName(serial)}</strong>
-            <span>{latest ? <><span className="status-chip" data-tone={VERDICT_TONES[latest.verdict]}>{latest.awaits_confirmation ? "Ждёт подтверждения" : VERDICT_WORDS[latest.verdict]}</span>
+            <span>{latest ? <><span className="status-chip" data-tone={latestVerdict(latest).tone}>{latestVerdict(latest).word}</span>
               {" "}<span className="num">{vswrText(latest.max_vswr)}</span></> : <span className="muted-text">ждёт замера</span>}</span>
           </button>
           {latest && <button type="button" className="secondary small" onClick={() => void passport(serial.position)}
@@ -88,11 +87,6 @@ export function nextSerial(serials: VswrSerialRow[], current: number): VswrSeria
   return open.find((serial) => serial.position > current) ?? open[0] ?? null;
 }
 
-const VERDICT_BIG: Record<string, { word: string; tone: string }> = {
-  pass: { word: "ГОДЕН", tone: "ok" }, fail: { word: "НЕ ГОДЕН", tone: "danger" }, border: { word: "НА ГРАНИЦЕ", tone: "warn" },
-  not_assessed: { word: "НЕ ОЦЕНИВАЕТСЯ", tone: "neutral" },
-};
-
 /** Поле вердикта (макет А): крупное слово, худший КСВН с частотой, запас до нормы; ниже — график с нормой и зоной брака. */
 export function VerdictBoard({ item, plan, running, hint }: {
   item: VnaBenchItem | null; plan: VnaBenchPlan | null; running: boolean; hint?: ReactNode;
@@ -102,7 +96,7 @@ export function VerdictBoard({ item, plan, running, hint }: {
   // «Годно» через переход без подтверждённых данных (СТО ФРАК-002) — совещательное: решает контролёр ОТК.
   const big = running ? { word: "ИДЁТ ЗАМЕР", tone: "neutral" }
     : verdict?.confirmation_needed ? { word: "ЖДЁТ КОНТРОЛЁРА", tone: "warn" }
-      : verdict ? VERDICT_BIG[verdict.code] : { word: "ЖДЁТ ЗАМЕРА", tone: "neutral" };
+      : verdict ? verdictBig(verdict, item?.target.kind === "instrument") : { word: "ЖДЁТ ЗАМЕРА", tone: "neutral" };
   const margin = verdict?.worst_vswr != null && norm !== null ? norm - verdict.worst_vswr : null;
   return <section className="vna-verdict" data-tone={big.tone} aria-label="Результат замера">
     <div className="vna-verdict-head" role="status">

@@ -5,6 +5,7 @@ import { VnaTargetList } from "./VnaTargetList";
 import { CablePicker, ConnectorPicker, connectorNote } from "./VnaPickers";
 import { otkTarget } from "./VnaWizard";
 import { benchTargetKey } from "./vnaBenchWorkflow";
+import { latestVerdict } from "./vswrLegacyBorder";
 import { vnaBenchApi, type AdhocChoices, type AdhocNorm, type VnaBenchAdapterChoice, type VnaBenchPlan, type VnaBenchTarget } from "./vnaBenchApi";
 
 /* «Что меряем» — строка-конфигуратор над действием рабочего места ВАЦ (владелец 02.12.2026, как «Что режем» у ОБ.019):
@@ -24,9 +25,9 @@ export const bandText = (low: number | null | undefined, high: number | null | u
   low === null || low === undefined || high === null || high === undefined ? "" : `${freqText(low)}–${freqText(high)}`;
 const kbName = (task: { item?: string | null }) => task.item?.trim() || "КБ";
 const serialName = (serial: VswrSerialRow) => serial.factory_number || `№ ${serial.position}`;
-const VERDICT_WORDS: Record<string, string> = { pass: "годен", fail: "не годен", border: "на границе" };
+// Последняя запись изделия — те же слова, что на плитках и пульте (`vswrLegacyBorder`): старый «на границе» по состоянию серии.
 const serialState = (serial: VswrSerialRow) => serial.latest
-  ? `${VERDICT_WORDS[serial.latest.verdict] ?? "измерено"}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
+  ? `${latestVerdict(serial.latest).word.toLowerCase()}${serial.latest.max_vswr != null ? `, КСВН ${vswrText(serial.latest.max_vswr)}` : ""}`
   : "ждёт замера";
 
 /** Профиль КБ по ЭТК одной строкой: «831К. · КБ2 · RG-58 C/U · SMA-C58P / SMA-C58P · 1,0 м · КСВН ≤ 1,45 · 10 МГц–6 ГГц · затухание ≤ 2,3 дБ». */

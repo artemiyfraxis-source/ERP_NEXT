@@ -1983,6 +1983,7 @@ def assign(
             operator_ids=tuple(payload.operator_ids), requested_start=payload.requested_start,
             actor=principal.actor, now=now, dry=payload.dry,
             machine_bindings=tuple(MachineBinding(item.etk_position, item.machine_id) for item in payload.machine_bindings) if payload.machine_bindings is not None else None,
+            allow_missing_machine=True,  # the master's screen shows `warnings` («назначено без станка»)
         ), uow_factory())
         result["warnings"] = list(plan.warnings)
         result["plan"] = {
@@ -2015,6 +2016,7 @@ def assign_operation_share(
             requested_start=payload.requested_start, remove=payload.remove,
             actor=principal.actor, now=now,
             machine_bindings=tuple(MachineBinding(item.etk_position, item.machine_id) for item in payload.machine_bindings) if payload.machine_bindings is not None else None,
+            allow_missing_machine=True,  # the master's screen shows `warnings` («назначено без станка»)
         ), uow_factory())
         result["plan"] = {
             "start": plan.start.isoformat() if plan.start else None,
