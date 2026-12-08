@@ -172,11 +172,11 @@ it("shows the server's text in an error banner", () => {
   expect(screen.getByRole("alert")).toHaveClass("error-banner");
 });
 
-it("shows an unknown total when the card has never been built", () => {
+it("says the time comes after the first build when the card has never been built (обход 08.12, M3)", () => {
   mount({ ops: OPS.map((item) => ({ ...item, minutes: null })) });
   expect(screen.getAllByText(/мин\/шт, не задано/)).toHaveLength(3);
-  expect(screen.getByText(/3 карточки/)).toHaveTextContent("3 карточки · 5 операций");
-  expect(screen.getByText(/3 карточки/)).toHaveTextContent("на изделие ≥ 0 мин, не задано у 5 операций");
+  expect(screen.getByText(/3 карточки/)).toHaveTextContent("3 карточки · 5 операций · время — после первой сборки ЭТК");
+  expect(screen.getByText(/3 карточки/)).not.toHaveTextContent("≥ 0 мин");
   expect(within(cards()[2]).queryByText("—")).not.toBeInTheDocument();
 });
 

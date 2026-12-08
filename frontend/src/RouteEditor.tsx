@@ -448,7 +448,9 @@ export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange
     </div>
     <div className="route-summary">
       {!editing && preview?.summary ? preview.summary : <>{gen.cards.length} {blockView ? "ПФ" : pluralRu(gen.cards.length, "карточка", "карточки", "карточек")} · {ops.length} {pluralRu(ops.length, "операция", "операции", "операций")}
-      {total && <> · на изделие <strong>{formatTimeTotal(total.rolled ?? 0, total.rolledUnknownOperations)}</strong> ({timeSource})</>}</>}
+      {/* Ни у одной операции ещё нет времени (ЭТК не собиралась): не «≥ 0 мин, не задано у всех» рядом с нормами Итога. */}
+      {total && (ops.every((op) => op.minutes == null) ? <> · время — после первой сборки ЭТК</>
+        : <> · на изделие <strong>{formatTimeTotal(total.rolled ?? 0, total.rolledUnknownOperations)}</strong> ({timeSource})</>)}</>}
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="warning-inline">{notice}</div>}

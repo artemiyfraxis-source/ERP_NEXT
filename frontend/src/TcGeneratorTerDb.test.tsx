@@ -80,7 +80,7 @@ it("«Записать в БД» пишет L− в БД.ТЕР, оставля�
   expect(norms("А1").getByLabelText("L−")).toHaveValue("3");
   expect(norms("В1").getByLabelText("L−")).toHaveValue("3");
   expect(norms("А1").queryByRole("button", { name: "Записать в БД" })).toBeNull();
-  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue(350);
+  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue("350");
   expect(screen.getByRole("radio", { name: /От краёв разъёмов/ })).toHaveAttribute("aria-checked", "true");
   // 350 от края до края − L− 3 у А − L− 3 у В.
   expect(screen.getByText("344 мм")).toBeInTheDocument();

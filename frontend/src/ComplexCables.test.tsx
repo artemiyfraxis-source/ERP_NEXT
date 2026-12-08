@@ -29,8 +29,8 @@ function Harness({ start, spy }: { start: GenState; spy?: (S: GenState) => void 
 
 it("shows a length field in every row and no common field or toggle", () => {
   render(<Harness start={stateOf([row(0, "w1", 100), row(1, "w2", 0)])} />);
-  expect(screen.getByLabelText("Длина кабеля 1")).toHaveValue(100);
-  expect(screen.getByLabelText("Длина кабеля 2")).toHaveValue(null);
+  expect(screen.getByLabelText("Длина кабеля 1")).toHaveValue("100");
+  expect(screen.getByLabelText("Длина кабеля 2")).toHaveValue("");
   expect(screen.queryByLabelText("Длина по чертежу")).toBeNull();
   expect(screen.queryByText(/раздельная длина/)).toBeNull();
 });
@@ -45,7 +45,7 @@ it("«Жил» and «Разделка» columns show only when some cable has co
   unmount();
   draw((w) => (w.compId === "w2" ? 4 : 1));
   expect(screen.getByText("Жил")).toBeTruthy();
-  expect(screen.getByLabelText("Жил в кабеле 2")).toHaveValue(4);
+  expect(screen.getByLabelText("Жил в кабеле 2")).toHaveValue("4");
   expect(screen.queryByLabelText("Жил в кабеле 1")).toBeNull();
 });
 
