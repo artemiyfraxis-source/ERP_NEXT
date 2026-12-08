@@ -123,3 +123,9 @@
 /* «Стягивание конца» стоит у правого края: шире своей ячейки — уходит влево, а не за край карточки. */
 .ob019-body .wire-back-bottom .machine-input.machine-pull { grid-template-columns: minmax(0, 1fr); justify-items: end; }
 .ob019-body .wire-back-bottom .machine-pull-modes { justify-self: end; }
+
+/* Tablet at the machine: the tabs and the text-link button reach a 40 px touch target (erp-machine-hmi). */
+@media (pointer: coarse) {
+  .ob019-body .tabs button { min-height: 40px; }
+  .ob019-body button.link { min-height: 40px; padding: 0 4px; }
+}

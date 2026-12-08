@@ -219,6 +219,8 @@ export function Ob019Controls({ card, run, pending = 0, onStartWhy, onControl, o
       <p><b>Команды недоступны — нет связи со станком.</b> Сброс, Пуск и ролики — когда станок на связи.</p>
       {data?.can_stop !== false && cell("stop", <button type="button" className="secondary danger machine-stop" onClick={() => void sendCommand("stop")}>{CONTROL_NAMES.stop}</button>,
         "без связи может не дойти")}
+      {/* The screen stop is least reliable exactly here: the physical E-stop is said here too. */}
+      <div className="ob019-estop">Аварийно — <b>красный грибок на станке.</b><br />Он выключает и ПК станка.</div>
     </section>;
   }
   return <section className="machine-controls ob019-cmds" aria-label="Управление станком">

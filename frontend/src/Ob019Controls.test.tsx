@@ -106,6 +106,8 @@ it("a disabled command says why on the row; no link — one grey line instead of
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(noteOf("Стоп по сети")).toBe("без связи может не дойти");
   expect(screen.queryByRole("button", { name: "Пуск" })).toBeNull();
+  // The screen stop may not arrive: the physical E-stop is named here too (erp-machine-hmi §3).
+  expect(screen.getByText("красный грибок на станке.")).toBeVisible();
 });
 
 it("Start waits for «Записать в станок» while differences are unwritten, and says so on the row and upward", async () => {
