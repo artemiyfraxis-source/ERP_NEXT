@@ -390,6 +390,6 @@ export const CONTROL_STATES: Record<PulseCommand, number[] | null> = {
 };
 
 export const CONTROL_NAMES: Record<ControlCommand, string> = {
-  stop: "Стоп", reset: "Сброс", start: "Пуск", alarm_clear: "Сброс аварии",
+  stop: "Стоп по сети", reset: "Сброс", start: "Пуск", alarm_clear: "Сброс аварии",
   hmi_close: "Закрыть пульт на ПК", hmi_open: "Открыть пульт на ПК",
 };

@@ -119,3 +119,7 @@
   .ob019-body .writebar, .ob019-body .remember { flex-wrap: wrap; }
 }
 .ob019-body .writebar .what > span { white-space: nowrap; }
+
+/* «Стягивание конца» стоит у правого края: шире своей ячейки — уходит влево, а не за край карточки. */
+.ob019-body .wire-back-bottom .machine-input.machine-pull { grid-template-columns: minmax(0, 1fr); justify-items: end; }
+.ob019-body .wire-back-bottom .machine-pull-modes { justify-self: end; }

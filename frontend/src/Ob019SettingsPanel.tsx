@@ -197,15 +197,12 @@ function sameRun(run: MachineRun, job: RunRequest): boolean {
 
 /** `onRun` — прогон станка, как его видит эта панель (карточка показывает по нему строку состояния и «Пуск»); `pult` —
  *  порт держит открытый на ПК пульт станка; `onPending` — сколько отличий от станка ещё не записано («Пуск» ждёт их запись).
- *  `toolsWindow`/`closeTools` — журнал окном из шапки карточки, пока она его просит; сам журнал — свёрнутая группа внизу. */
-export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = false, onRun, onPending, incoming: initialIncoming,
-  toolsWindow = null, closeTools = () => {} }: {
+ *  Журнал — свёрнутая группа внизу. */
+export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = false, onRun, onPending, incoming: initialIncoming }: {
   inventory: string; equipmentId?: string; live?: Ob019Live | null; old?: boolean; pult?: boolean;
   onRun?: (state: MachineRunState | null) => void;
   onPending?: (count: number) => void;
   incoming?: MachineTaskContext;
-  toolsWindow?: "journal" | null;
-  closeTools?: () => void;
 }) {
   const [incomingReleased, setIncomingReleased] = useState(false);
   const incoming = incomingReleased ? undefined : initialIncoming;
@@ -1335,18 +1332,6 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
         note={recipeNote} onRemember={() => void remember()} />
     </Ob019Correction>}
 
-    {toolsWindow === "journal" && <PageWindow label="Журнал станка" close={closeTools} width={1000} dismissable>
-      <section className="panel machine-card">
-        <header className="machine-card-head"><h2>Журнал станка</h2><button type="button" className="secondary small" onClick={closeTools}>Закрыть</button></header>
-        {controlError && <p className="error-banner" role="alert">{controlError}</p>}
-        {!control && !controlError && <p className="empty">Загрузка…</p>}
-        {control && !commands.length && <p className="empty">Записей пока нет</p>}
-        <ul className="machine-commands" aria-label="Последние записи">
-          {commands.slice(0, 10).map((command) => <CommandLine key={command.id} command={command} />)}
-        </ul>
-        {equipmentId && <WorkJournal equipmentId={equipmentId} />}
-      </section>
-    </PageWindow>}
     <div className="folds">
       {extraSettings.map(({ title, keys, sum }) => keys.some((key) => fields.has(key)) && <details key={title} className="machine-extra">
         <summary>{title}{sum && <span className="fold-sum"> · {sum}</span>}</summary>
