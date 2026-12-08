@@ -9,7 +9,7 @@ from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 
 from .library import load_library
-from .test_operation_card_api import EDIT, _template, operation_library_api  # noqa: F401
+from .test_operation_card_api import put_card, EDIT, _template, operation_library_api  # noqa: F401
 
 CUT_ROW = {
     "Номер": "CUT_WIRE", "Название": "Резка", "Машина": "EW-05F", "Время операции": "3,50",
@@ -63,7 +63,7 @@ def test_blank_operation_gets_a_row_and_a_card_with_one_hint_step(operation_libr
 
 def test_copy_takes_steps_tooling_defects_safety_and_norms_with_the_record_edit(operation_library_api):
     _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [CUT_ROW])
-    assert operation_library_api.put("/api/techcards/templates/cut-wire", json=EDIT).status_code == 200
+    assert put_card(operation_library_api, "/api/techcards/templates/cut-wire", EDIT).status_code == 200
     source = operation_library_api.get("/api/techcards/templates/cut-wire").json()["document"]
 
     response = operation_library_api.post("/api/techcards/operations", json={
@@ -169,7 +169,7 @@ def test_issued_etk_keeps_its_stored_card_when_the_template_is_edited(operation_
     assert issued.status_code == 200, issued.text
     assert issued.json()["document"]["operations"][0]["card"]["steps"][0]["text"] == "Выполнить операцию"
 
-    edited = operation_library_api.put(f"/api/techcards/templates/{card['id']}", json=EDIT)
+    edited = put_card(operation_library_api, f"/api/techcards/templates/{card['id']}", EDIT)
     after = operation_library_api.get(f"/api/techcards/projects/{created['id']}").json()
 
     revisions = operation_library_api.get(f"/api/techcards/projects/{created['id']}/revisions").json()["items"]

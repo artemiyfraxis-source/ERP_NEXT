@@ -49,6 +49,7 @@ from .application import (
     UnitOfWork,
     create_project_techcard,
     auto_build_project_techcard,
+    card_version,
     preview_project_techcard,
     edit_operation_record,
     new_operation,
@@ -98,6 +99,7 @@ from .template_sheet_service import (
     open_template_draft,
     save_template_draft,
     template_sheet_catalog,
+    template_sheet_usage,
 )
 
 router = APIRouter(prefix="/api", tags=["Генератор"])
@@ -170,6 +172,8 @@ class OperationRecordPayload(BaseModel):
     revision: str = Field(default="", max_length=255)
     steps: list[RecordStepPayload] = Field(default_factory=list, max_length=200)
     tooling: list[RecordToolPayload] = Field(default_factory=list, max_length=200)
+    # `version` of the card the form was opened on: another save since then — 409, nothing is overwritten.
+    base_version: str = Field(min_length=1, max_length=64)
 
 
 class NewOperationPayload(BaseModel):
@@ -191,6 +195,8 @@ class TemplateDraftOpenPayload(BaseModel):
 
 class TemplateDraftRowsPayload(BaseModel):
     rows: list[list[str | None]] = Field(max_length=400)
+    # «updatedAt» of the draft the screen edits: the draft saved from another window since then — 409.
+    base_updated_at: str | None = Field(default=None, max_length=64)
 
 
 class TemplateDraftSavePayload(BaseModel):
@@ -415,6 +421,7 @@ def _operation_card_result(
         "norms_known": norms is not None,
         "changed_at": card.changed_at.isoformat() if card.changed_at else None,
         "changed_by": card.changed_by,
+        "version": card_version(card),
     }
     if detail:
         result["document"] = card.document()
@@ -506,10 +513,11 @@ def open_template_sheet_draft(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
-    draft = _sheet_run(lambda: open_template_draft(
+    draft, reopened, stale = _sheet_run(lambda: open_template_draft(
         uow_factory(), template_id=payload.template_id, title=payload.title, actor=principal.actor, now=now,
     ))
-    return draft_result(draft, with_rows=True)
+    # `reopened`: the template already had an open draft — it is returned as it was saved, not rebuilt.
+    return {**draft_result(draft, with_rows=True, stale=stale), "reopened": reopened}
 
 
 @router.get("/techcards/template-sheets/drafts/{draft_id}", dependencies=[Depends(tctemplates_view_principal)])
@@ -517,7 +525,8 @@ def template_sheet_draft(
     draft_id: UUID,
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
-    return draft_result(_sheet_run(lambda: get_template_draft(uow_factory(), draft_id)), with_rows=True)
+    draft, stale = _sheet_run(lambda: get_template_draft(uow_factory(), draft_id))
+    return draft_result(draft, with_rows=True, stale=stale)
 
 
 @router.put("/techcards/template-sheets/drafts/{draft_id}")
@@ -528,7 +537,9 @@ def edit_template_sheet_draft(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
-    draft = _sheet_run(lambda: edit_template_draft(uow_factory(), draft_id, rows=payload.rows, now=now))
+    draft = _sheet_run(lambda: edit_template_draft(
+        uow_factory(), draft_id, rows=payload.rows, now=now, base_updated_at=payload.base_updated_at,
+    ))
     return draft_result(draft, with_rows=True)
 
 
@@ -549,10 +560,20 @@ def save_template_sheet_draft(
 @router.delete("/techcards/template-sheets/drafts/{draft_id}")
 def drop_template_sheet_draft(
     draft_id: UUID,
-    _principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    principal: Annotated[Principal, Depends(tctemplates_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
-    return _sheet_run(lambda: drop_template_draft(uow_factory(), draft_id))
+    return _sheet_run(lambda: drop_template_draft(uow_factory(), draft_id, actor=principal.actor, now=now))
+
+
+@router.get("/techcards/template-sheets/{template_id}/usage", dependencies=[Depends(tctemplates_view_principal)])
+def template_sheet_usage_endpoint(
+    template_id: str,
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """The ETKs that take this template — what the delete window shows before asking."""
+    return _sheet_run(lambda: template_sheet_usage(uow_factory(), template_id))
 
 
 @router.delete("/techcards/template-sheets/{template_id}")
@@ -578,12 +599,13 @@ def edit_operation_card_template(
     ],
 ) -> dict:
     try:
-        card = _run(lambda: edit_operation_record(EditOperationRecordCommand(
+        card = _sheet_run(lambda: _run(lambda: edit_operation_record(EditOperationRecordCommand(
             source_id=source_id,
-            record=payload.model_dump(),
+            record=payload.model_dump(exclude={"base_version"}),
             actor=principal.actor,
             now=now,
-        ), uow_factory()))
+            base_version=payload.base_version,
+        ), uow_factory())))
     except HTTPException as error:
         if error.status_code == 404:
             raise HTTPException(status_code=404, detail="Карточка операции не найдена") from error

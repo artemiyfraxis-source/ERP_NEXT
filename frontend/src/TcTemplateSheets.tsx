@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { SuggestInput } from "./SuggestInput";
 import { techcardsApi, type TemplateSheet, type TemplateSheetDraft } from "./api";
 import { formatDate } from "./format";
+import { operationCardApi, type TemplateSheetUsage } from "./operationCardApi";
+import { PageWindow } from "./PageWindow";
 
 const DRAFT_PREFIX = "Черновик — ";
 const MIN_COLUMNS = 7;
@@ -92,6 +94,38 @@ function DraftEditor({ draft, catalog, onClose, onSaved }: {
   </article>;
 }
 
+/** Окно удаления шаблона-листа: сначала — какие ЭТК по нему собраны. Используемый шаблон удалить нельзя (сервер тоже
+ *  отказывает, 409): карточки потеряли бы шаги, требование безопасности и дефекты операции. */
+function DeleteSheetWindow({ item, onClose, onDeleted }: { item: TemplateSheet; onClose: () => void; onDeleted: (title: string) => void }) {
+  const [usage, setUsage] = useState<TemplateSheetUsage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    operationCardApi.sheetUsage(item.id).then(setUsage, (reason) => setError(message(reason, "Не удалось проверить, где стоит шаблон")));
+  }, [item.id]);
+  async function remove() {
+    setBusy(true); setError("");
+    try { const result = await techcardsApi.deleteTemplateSheet(item.id); onDeleted(result.title); }
+    catch (reason) { setError(message(reason, "Не удалось удалить шаблон")); setBusy(false); }
+  }
+  const used = usage?.cards ?? [];
+  const close = () => { if (!busy) onClose(); };
+  return <PageWindow label="Удалить шаблон" width={560} close={close}><div className="panel">
+    <h2>Удалить шаблон «{item.title}»?</h2>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {!usage && !error && <div className="empty">Загрузка…</div>}
+    {usage && used.length > 0 && <>
+      <p className="warning-inline">Шаблон используют ЭТК ({used.length}) — удалять его нельзя: карточки потеряют шаги, требование безопасности и дефекты этой операции. Отредактируйте шаблон или выпустите ЭТК без этой операции.</p>
+      <ul aria-label="ЭТК с этим шаблоном">{used.map((card) => <li key={`${card.project} ${card.item}`}>{card.project} {card.item} — {card.status.toLowerCase()}</li>)}</ul>
+    </>}
+    {usage && used.length === 0 && <p>ЭТК этот шаблон не используют. Он уйдёт из базы, вернуть его нельзя.</p>}
+    <div className="form-actions">
+      {usage && used.length === 0 && <button type="button" className="primary danger" disabled={busy} onClick={() => void remove()}>{busy ? "Удаляю…" : "Удалить шаблон"}</button>}
+      <button type="button" className="secondary" disabled={busy} onClick={close}>{used.length ? "Закрыть" : "Отмена"}</button>
+    </div>
+  </div></PageWindow>;
+}
+
 /** «Шаблоны-листы»: каталог БД.ТК + черновики (SUPPLYMAP PortalApp openTcTplSheets). */
 export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: boolean; onBack: () => void; onChanged: () => void }) {
   const [list, setList] = useState<TemplateSheet[]>([]);
@@ -103,6 +137,7 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [deleting, setDeleting] = useState<TemplateSheet | null>(null);
 
   async function load() {
     try {
@@ -138,14 +173,12 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
     void act(async () => { await techcardsApi.dropTemplateDraft(draft.id); await load(); }, "Не удалось удалить черновик");
   };
 
-  const deleteSheet = (item: TemplateSheet) => {
-    if (!window.confirm(`Удалить шаблон «${item.title}» из БД?`)) return;
-    void act(async () => {
-      await techcardsApi.deleteTemplateSheet(item.id);
-      setNotice(`Шаблон удалён: ${item.title}`);
-      await load();
-      onChanged();
-    }, "Не удалось удалить шаблон");
+  const deleteSheet = (item: TemplateSheet) => { setError(""); setNotice(""); setDeleting(item); };
+  const sheetDeleted = (title: string) => {
+    setDeleting(null);
+    setNotice(`Шаблон удалён: ${title}`);
+    void load();
+    onChanged();
   };
 
   if (open) {
@@ -189,5 +222,6 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
       {loaded && !shown.length && <tr><td colSpan={5}><div className="empty">Ничего не найдено.</div></td></tr>}
     </tbody></table></div>
     <div className="page-sub">Всего: {list.length}</div>
+    {deleting && <DeleteSheetWindow item={deleting} onClose={() => setDeleting(null)} onDeleted={sheetDeleted} />}
   </article>;
 }
