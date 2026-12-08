@@ -296,6 +296,8 @@ export interface VnaBenchSession {
   can_close_without_vna?: boolean;
   /** Почему «Закрыть без ВАЦ» сейчас нельзя (только администратору; иначе null). */
   close_without_vna_reason?: string | null;
+  /** Остановка или закрытие ждёт ВАЦ, которого нет на связи: «Прерывание ждёт ВАЦ 26030095: прибор не подключён». */
+  vna_wait?: string | null;
   /** Потерян ответ безвредного шага (экран, развёртка, чтение прибора): «Повторить» сохраняет калибровку. */
   can_retry?: boolean;
   error?: string | null;

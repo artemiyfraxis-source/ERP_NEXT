@@ -1253,6 +1253,7 @@ def _state(uow, principal, now, vna=None, row=None):
                        can_recover=row.operator_id == principal.actor.id or _admin(principal),
                        can_release_unrestored=_admin(principal) and row.state == "recovery_required",
                        **_close_without_vna_view(uow, principal, row, commands, now),
+                       vna_wait=_vna_wait(uow, row, commands, now),
                        # Owner 01.12.2026: a lost answer of a harmless step keeps the calibration — «Повторить».
                        can_retry=bench.retryable(row) and (row.operator_id == principal.actor.id or _admin(principal)),
                        error=row.error or None, steps=_steps_view(uow, row, commands, items),
@@ -1267,6 +1268,28 @@ def _state(uow, principal, now, vna=None, row=None):
                              can_transfer=principal.full_access and not principal.service and principal.viewer is None),
                 calibration=_calibration(row, now),
                 due=_due(uow, vna, row, now), session=session, restore_fence=_restore_fence(uow, principal, vna))
+
+
+def _vna_wait(uow, row, commands, now) -> str | None:
+    """What a stop («Прервать») or a close («Закрыть сеанс») queued for an absent VNA waits for (03.12 and 07.12.2026: the
+    Planar was off, the banner said only «ждёт агента»). From the agent's own report of the session's PC: the agent itself
+    or the s2vna device with the session's serial is not live. None — nothing waits for the VNA (the agent took the command,
+    or the VNA is on line and the command goes out on its next poll)."""
+    if row.purpose != "bench" or row.state not in ("aborting", "releasing") or protocol(row) == 3:
+        return None
+    open_commands = [c for c in commands if c.status in ("pending", "claimed")]
+    if not open_commands or any(c.status == "claimed" for c in open_commands):
+        return None
+    live = lambda moment: moment is not None and as_utc(bench.aware(moment, now)) >= as_utc(now) - LIVE_FOR  # noqa: E731
+    what = "Прерывание" if row.state == "aborting" else "Закрытие сеанса"
+    agent = uow.session.get(ScanAgentRow, row.machine_id)
+    if not (agent and not agent.legacy and live(agent.last_seen)):
+        pc = (agent.pc_name or agent.machine_id) if agent else row.machine_id
+        return f"{what} ждёт ВАЦ {row.instrument_serial}: агент на ПК {pc} не на связи"
+    device = uow.session.get(DeviceRow, (row.machine_id, "s2vna", row.instrument_serial))
+    if device and device.present and live(device.last_seen):
+        return None
+    return f"{what} ждёт ВАЦ {row.instrument_serial}: прибор не подключён"
 
 
 def _close_without_vna_view(uow, principal, row, commands, now) -> dict:

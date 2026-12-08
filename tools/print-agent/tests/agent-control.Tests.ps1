@@ -1363,3 +1363,103 @@ Describe 'Управление ВАЦ: журнал, опрос, watchdog' {
         Assert-MockCalled Get-VnaApplication -Times 0 -Exactly -Scope It
     }
 }
+
+# 2.15.2 (07.12.2026): сеанс закрыли при выключенном Planar — включённый ВАЦ агент не брал до перезапуска: отказ опроса (409)
+# растягивал паузу до 30 с, а опрос брал наблюдение не старше 10 с — серийный номер не уходил, снова 409.
+Describe 'Управление ВАЦ: опрос после отключения прибора (2.15.2)' {
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '\config.json')
+        $script:VnaWorker = $null; $script:VnaControlInitialized = $true
+        foreach ($name in 'owner.json','quarantine.json','observation.json') {
+            Remove-Item -LiteralPath (Join-Path (Get-VnaControlRoot) $name) -Force -ErrorAction SilentlyContinue
+        }
+        Mock Get-MachineId { 'pc-1' }
+        Mock Invoke-ErpApi { @{ job = $null } }
+        Mock Write-Log {}
+    }
+    AfterEach {
+        $script:VnaControlInitialized = $false
+        foreach ($name in 'owner.json','observation.json') { Remove-Item -LiteralPath (Join-Path (Get-VnaControlRoot) $name) -Force -ErrorAction SilentlyContinue }
+    }
+    function Set-TestObservation {
+        param([int]$AgeSec, [bool]$Ready = $true)
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'observation.json') @{ ready = $Ready; serial = $(if ($Ready) { '26030095' } else { '' })
+            name = 'Planar,S50180,26030095,26.2.2'; observed_at = [DateTime]::UtcNow.AddSeconds(-$AgeSec).ToString('o') }
+    }
+
+    It 'сеанс держит ПК: опрос несёт серийный номер из наблюдения 30-секундной давности' {
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{ session_id = '11111111-1111-1111-1111-111111111111'; serial = '26030095' }
+        Set-TestObservation 30
+        (Invoke-ScanPollOnce 'http://test' 'token') | Should Be 'idle'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Body.observed_vna_serial -ceq '26030095' -and ($Body.kinds -join ',') -ceq 'vna_control' }
+    }
+    It 'без сеанса окно наблюдения прежнее — 10 с' {
+        Set-TestObservation 30
+        (Invoke-ScanPollOnce 'http://test' 'token') | Should Be 'idle'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { -not $Body.observed_vna_serial -and ($Body.kinds -notcontains 'vna_control') }
+    }
+    It 'сеанс держит ПК, но <Case> — серийного номера нет' -TestCases @(
+        @{ Case = 'последняя проверка не видит ВАЦ'; Age = 2; Ready = $false },
+        @{ Case = 'наблюдение старше 120 с'; Age = 150; Ready = $true }) {
+        param($Case, $Age, $Ready)
+        Write-VnaJson (Join-Path (Get-VnaControlRoot) 'owner.json') @{ session_id = '11111111-1111-1111-1111-111111111111'; serial = '26030095' }
+        Set-TestObservation $Age $Ready
+        (Invoke-ScanPollOnce 'http://test' 'token') | Should Be 'idle'
+        Assert-MockCalled Invoke-ErpApi -Times 1 -Exactly -Scope It -ParameterFilter { -not $Body.observed_vna_serial }
+    }
+    It 'код ответа: из исключения веб-запроса, 0 без ответа' {
+        $exception = [pscustomobject]@{ Response = [pscustomobject]@{ StatusCode = [Net.HttpStatusCode]::Conflict } }
+        Get-ErpStatusCode $exception | Should Be 409
+        Get-ErpStatusCode (New-Object Exception 'timeout') | Should Be 0
+        Get-ErpStatusCode $null | Should Be 0
+    }
+    # Pester 3 keeps a mock for the whole Describe: the mocked Get-ErpStatusCode comes after the real one above.
+    It 'отказ сервера (409) — refused, сбой сети — error' {
+        Mock Invoke-ErpApi { throw 'Удалённый сервер возвратил ошибку: (409) Конфликт.' }
+        Mock Get-ErpStatusCode { 409 }
+        (Invoke-ScanPollOnce 'http://test' 'token') | Should Be 'refused'
+        Mock Get-ErpStatusCode { 0 }
+        (Invoke-ScanPollOnce 'http://test' 'token') | Should Be 'error'
+    }
+}
+
+Describe 'Управление ВАЦ: отказ опроса не растягивает паузу цикла (2.15.2)' {
+    BeforeEach {
+        $script:ConfigPath = Join-Path $TestDrive ([guid]::NewGuid().ToString() + '\config.json')
+        $script:VnaWorker = $null; $script:HeartbeatDevices = $null; $script:VnaFirstObservationReported = $false
+        Mock Initialize-VnaControl { $script:VnaControlInitialized = $true }
+        Mock Update-VnaWorker {}
+        Mock Get-VnaObservation { $null }
+        Mock Write-Log {}
+        Mock Send-Heartbeat {}
+        Mock Invoke-PollOnce { 'idle' }
+        Mock Invoke-DocumentPollOnce { 'idle' }
+    }
+    AfterEach { $script:VnaWorker = $null; $script:VnaControlInitialized = $false }
+
+    It 'опрос <State>: за 15 с ожидания — <Polls> опросов' -TestCases @(
+        @{ State = 'refused'; Polls = 6 },   # 3 с между опросами
+        @{ State = 'error'; Polls = 3 }) {   # 3 + 6 + 12 с: сбой сети по-прежнему отступает
+        param($State, $Polls)
+        $script:pollState = $State
+        Mock Invoke-ScanPollOnce { $script:pollState }
+        $script:sleepCalls = 0
+        Mock Start-Sleep { $script:sleepCalls++; if ($script:sleepCalls -gt 30) { throw 'End test loop' } }
+        { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' } | Should Throw 'End test loop'
+        Assert-MockCalled Invoke-ScanPollOnce -Times $Polls -Exactly -Scope It
+    }
+    It 'ВАЦ пропал и вернулся: первое готовое наблюдение сразу уходит отчётом' {
+        $script:VnaFirstObservationReported = $true
+        $script:observations = @(@{ ready = $false; serial = '' }, @{ ready = $true; serial = '26030095' })
+        $script:loop = 0
+        Mock Get-VnaObservation { if ($MaxAgeSec) { return $null }; $script:observations[[Math]::Min($script:loop, 1)] }
+        Mock Invoke-ScanPollOnce { $script:loop++; 'idle' }
+        $script:sleepCalls = 0
+        Mock Start-Sleep { $script:sleepCalls++; if ($script:sleepCalls -gt 6) { throw 'End test loop' } }
+        { Start-AgentLoop 'http://test' 'token' -PrinterName 'TSC' } | Should Throw 'End test loop'
+        # Первый проход — стартовый отчёт; второй (ВАЦ вернулся через 3 с) — сразу, не через 2 минуты.
+        Assert-MockCalled Send-Heartbeat -Times 2 -Exactly -Scope It
+        $script:VnaFirstObservationReported | Should Be $true
+    }
+}
