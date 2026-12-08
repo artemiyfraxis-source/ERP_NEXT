@@ -95,7 +95,7 @@ def _materials(task, values, uow):
     materials = tuple(MaterialInput(UUID(item["fulfillment_line_id"]), Decimal(item["quantity"])) for item in values)
     if not materials:
         return ()
-    if task.fulfillment_request_id is None or uow.materials.request_status(task.fulfillment_request_id) not in (FulfillmentStatus.ISSUED, FulfillmentStatus.PARTLY_ISSUED):
+    if task.fulfillment_request_id is None or uow.materials.request_status(task.fulfillment_request_id) not in (FulfillmentStatus.ISSUED, FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.DONE):
         raise ProductionValidationError("Комплект по заявке ещё не выдан в производство")
     if len({item.fulfillment_line_id for item in materials}) != len(materials):
         raise ProductionValidationError("Одна позиция выдачи указана дважды")

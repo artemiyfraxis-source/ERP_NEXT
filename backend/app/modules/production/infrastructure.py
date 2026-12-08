@@ -2190,7 +2190,9 @@ class SqlAlchemyMaterialRepository:
             result.append(MaterialSource(
                 fulfillment_line_id=row.id, article=row.article, name=row.name, unit=row.unit,
                 grn=row.lot_grn or "", package=row.lot_package or "",
-                issued=row.issued, consumed=Decimal(consumed or 0), reserved=Decimal(reserved or 0),
+                # Возвращённое на склад и записанное браком/недостачей цех уже не спишет: net-остаток выдачи.
+                issued=row.issued - row.returned_good - row.defective_returned - row.defective_missing,
+                consumed=Decimal(consumed or 0), reserved=Decimal(reserved or 0),
             ))
         return result
 
