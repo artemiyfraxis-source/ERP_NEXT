@@ -5,11 +5,14 @@ A machine is a БД.ОБ unit, named by its record id (owner 05.11.2026: «св�
 идентификатор»; assignments link to the physical unit). An ETK operation needs a MODEL of equipment: the tooling row's
 `equipment_model_id`; an ETK built before that field names its machine only by an inventory number, which counts only
 when its family («ОБ.027») is the units of exactly one model — otherwise the ETK is rebuilt. A unit is eligible when
-its model is the operation's one and the model is «операционное»: «обеспечивающее» equipment (compressor, chiller…)
-is never the machine of an operation.
+its model is one of the operation's and the model is «операционное»: «обеспечивающее» equipment (compressor, chiller…)
+is never the machine of an operation. Several machine models in one operation (the card CUT_COAX+2strip lists ОБ.094
+«до 5,5 мм» and ОБ.095 «свыше 5,5») are ALTERNATIVES (owner's delegate, 08.12): a unit of any of them does the work.
 """
 
+import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
 from sqlalchemy import select
@@ -53,6 +56,42 @@ class MachineUnit:
 
 def _same(value) -> str:
     return "".join(str(value or "").split()).upper()
+
+
+# «кабель Ø до 5,5 мм» / «Ø свыше 5,5 мм» in an «Оборудование» row: the cable range of that machine model.
+_RANGE = re.compile(r"Ø\s*(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)|(до|свыше|более|от)\s*(\d+(?:[.,]\d+)?)\s*мм",
+                    re.IGNORECASE)
+
+
+def cable_range(text) -> tuple[str, Decimal] | None:
+    """(«до»|«свыше»|«от», N) of a row's cable-Ø range («Ø до 5,5», «свыше 5,5 мм»); None — the row names no range."""
+    found = _RANGE.search(str(text or ""))
+    if found is None:
+        return None
+    word, number = (found.group(1), found.group(2)) if found.group(1) else (found.group(3), found.group(4))
+    word = word.casefold()
+    return ("свыше" if word == "более" else word), Decimal(number.replace(",", "."))
+
+
+def fits(bound: tuple[str, Decimal], diameter: Decimal) -> bool:
+    word, limit = bound
+    return diameter <= limit if word == "до" else diameter > limit if word == "свыше" else diameter >= limit
+
+
+def outer_diameters(operation) -> set[Decimal]:
+    """Outer Ø, mm, of the cables an ETK operation cuts (`fields.wires[].outerDiameter`, techcard_build)."""
+    values = set()
+    fields = operation.get("fields") if isinstance(operation, dict) else None
+    for wire in (fields.get("wires") if isinstance(fields, dict) else None) or []:
+        value = wire.get("outerDiameter") if isinstance(wire, dict) else None
+        if isinstance(value, (int, float, str)) and not isinstance(value, bool):
+            try:
+                number = Decimal(str(value).replace(",", "."))
+            except InvalidOperation:
+                continue
+            if number.is_finite() and number > 0:
+                values.add(number)
+    return values
 
 
 def machine_units(session) -> tuple[MachineUnit, ...]:
@@ -151,7 +190,9 @@ class SqlAlchemyProductionResourceContext:
             raise ResourceConflict("Точная ревизия ЭТК не найдена; текущая ревизия не подставляется")
         return document
 
-    def requirements(self, task, operation):
+    def _machine_rows(self, task, operation):
+        """{ETK position: (built operation, [(model, «Оборудование» row)…])} of the task operation's ETK operations;
+        supporting rows are left out."""
         document = self._document(task)
         route = route_from_document(document)
         built = document.get("operations")
@@ -166,7 +207,7 @@ class SqlAlchemyProductionResourceContext:
             tooling = card.get("tooling") if isinstance(card, dict) else None
             if not isinstance(tooling, list):
                 raise ResourceConflict("Оборудование операции не определено")
-            models = set()
+            rows = []
             for tool in tooling:
                 if not isinstance(tool, dict):
                     raise ResourceConflict("Некорректная строка оборудования ЭТК")
@@ -174,10 +215,35 @@ class SqlAlchemyProductionResourceContext:
                     continue
                 model = self._tool_model(tool, self.catalog())
                 if model is not None:
-                    models.add(model)
-            if len(models) > 1:
-                raise ResourceConflict("У одной операции ЭТК несколько типов станков; назначение требует уточнения")
-            result[part.position] = next(iter(models), None)
+                    rows.append((model, tool))
+            result[part.position] = (built[index], rows)
+        return result
+
+    def requirements(self, task, operation):
+        """{ETK position: frozenset of the machine models allowed there}; empty — the position needs no machine. Several
+        models are alternatives: a unit of any of them is the operation's machine (one unit per position)."""
+        return {position: frozenset(model for model, _ in rows)
+                for position, (_, rows) in self._machine_rows(task, operation).items()}
+
+    def fitting_models(self, task, operation):
+        """{ETK position: the one alternative model} whose «Оборудование» row's cable range («до 5,5 мм», «свыше 5,5»)
+        holds every outer Ø the ETK operation cuts — only where it decides; a preselection, never a constraint."""
+        result = {}
+        for position, (built, rows) in self._machine_rows(task, operation).items():
+            if len({model for model, _ in rows}) < 2:
+                continue
+            diameters = outer_diameters(built)
+            if not diameters:
+                continue
+            ranges = {}
+            for model, tool in rows:
+                bound = cable_range(" ".join(str(tool.get(key) or "") for key in ("name", "parameters")))
+                ranges.setdefault(model, []).append(bound)
+            fitting = {model for model, bounds in ranges.items()
+                       if all(bound is not None for bound in bounds)
+                       and all(fits(bound, value) for bound in bounds for value in diameters)}
+            if len(fitting) == 1:
+                result[position] = next(iter(fitting))
         return result
 
     def _fixed_site(self, task, operator_ids):
@@ -206,7 +272,7 @@ class SqlAlchemyProductionResourceContext:
 
     def validate(self, task, allocation):
         operation = task.operation(allocation.operation_id)
-        requirements = {position: model for position, model in self.requirements(task, operation).items() if model}
+        requirements = {position: models for position, models in self.requirements(task, operation).items() if models}
         selected = {item.etk_position: item.machine_id for item in allocation.machines}
         if selected.keys() != requirements.keys():
             raise ResourceConflict("Явно выберите физический станок каждой машинной операции ЭТК")
@@ -218,7 +284,7 @@ class SqlAlchemyProductionResourceContext:
                 raise ResourceConflict("Единица оборудования не найдена в БД.ОБ")
             if not machine.operational:
                 raise ResourceConflict("Обеспечивающее оборудование не бывает станком операции")
-            if machine.site != site or machine.model_id != requirements[position]:
+            if machine.site != site or machine.model_id not in requirements[position]:
                 raise ResourceConflict("Станок не соответствует операции ЭТК или площадке")
 
     def _task(self, task_id):
@@ -240,14 +306,15 @@ class SqlAlchemyProductionResourceContext:
             requirements = self.requirements(task, operation)
             if reference.etk_position not in requirements:
                 return None
-            model = requirements[reference.etk_position]
-            if not model:
+            models = requirements[reference.etk_position]
+            if not models:
                 raise SetupOperationUnavailable("В ЭТК нет оборудования для операции")
             site = self._fixed_site(task, operation.operator_ids)
         except ValueError as error:  # ResourceConflict and route/ETK validation: the operation exists, say why
             raise SetupOperationUnavailable(str(error)) from error
         eligible = tuple(item.id for item in self.catalog()
-            if (item.site == site if site else item.site in SITES) and self.matches(item, model, item.site))
+            if (item.site == site if site else item.site in SITES)
+            and any(self.matches(item, model, item.site) for model in models))
         return IssuedSetupOperation(operation=reference, site=site, eligible_machine_ids=eligible)
 
     def assert_legacy_available(self, resource, window, *, excluding=()):
@@ -291,7 +358,7 @@ class SqlAlchemyProductionResourceContext:
                             raise ResourceConflict("Сотрудник занят прежним производственным назначением")
                         continue
                     try:
-                        models = set(self.requirements(task, operation).values()) - {None}
+                        models = set().union(*self.requirements(task, operation).values())
                     except ResourceConflict:
                         raise ResourceConflict("Есть производственная работа с неуточнённым оборудованием; сначала уточните её")
                     unit = next((item for item in self.catalog() if str(item.id) == resource.key), None)

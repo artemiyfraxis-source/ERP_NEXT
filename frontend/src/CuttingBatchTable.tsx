@@ -142,7 +142,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
         <option value="">Выберите станок</option>
         {options?.machines.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
       </select></label>
-        : options && <p className="cutting-assign-sum">Станок: {group.machine ? "в БД.ОБ нет единиц этой модели на площадке — без станка" : "не нужен"}</p>}
+        : options && !options.machines_error && <p className="cutting-assign-sum">Станок: {group.machine ? "в БД.ОБ нет единиц этой модели на площадке — без станка" : "не нужен"}</p>}
+      {options?.machines_error && <p className="warning-inline" role="status">Станок не определён: {options.machines_error}</p>}
       <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={!valid || busy} onClick={() => void save()}>Назначить{date ? ` на ${short(date)}` : ""}</button></div>
     </div>

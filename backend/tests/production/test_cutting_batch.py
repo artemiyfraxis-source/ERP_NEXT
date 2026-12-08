@@ -221,7 +221,11 @@ class Resolver:
         return machine.site == site and machine.model_id == model and machine.operational
 
     def requirements(self, task, operation):
-        return {position: self.models.get(task.item, MODEL) for position in operation.etk_positions}
+        models = self.models.get(task.item, MODEL)
+        if isinstance(models, Exception):
+            raise models
+        allowed = frozenset(models) if isinstance(models, (set, frozenset)) else frozenset({models} - {None})
+        return {position: allowed for position in operation.etk_positions}
 
     def site(self, task, operator_ids, machine_sites=()):
         return self.units[0].site
@@ -293,6 +297,101 @@ def test_assign_machine_of_another_model_is_refused_per_kb(production_api):
         "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(resolver.units[0].id)})
     assert response.status_code == 422, response.text
     assert "КБ2" in response.json()["detail"] and "КБ1" not in response.json()["detail"]
+
+
+THIRD = uuid4()
+
+
+class Alternatives(Resolver):
+    """663К.2 CUT_COAX+2strip: ОБ.094 «до 5,5 мм» or ОБ.095 «свыше 5,5» (both rows in the ETK), and a third model."""
+
+    def __init__(self, site, models=None):
+        super().__init__(site, {"КБ1": {MODEL, OTHER}, "КБ2": {MODEL, OTHER}, **(models or {})})
+        self.units = (*self.units, MachineUnit(uuid4(), "ОБ.100", "Третий станок", "Y", site, THIRD))
+
+
+def test_alternative_models_list_both_machines_and_bind_either(production_api):
+    from app.modules.production.resource_assignment_infrastructure import (ResourceAllocationMachineRow,
+                                                                           ResourceAllocationMemberRow)
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False, lead=1))])
+    group = groups(client)[0]
+    resolver = Alternatives(group["site"])
+    sessions = with_resources(resolver)
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options").json()
+    assert [item["label"] for item in options["machines"]] == ["ОБ.019 Резка и зачистка", "ОБ.095 Другой станок"]
+    assert options["default_machine_id"] is None and options["machines_error"] is None  # the master chooses
+    third = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(resolver.units[2].id)})
+    assert third.status_code == 422, third.text
+    assert "ОБ.100 не подходит" in third.json()["detail"] and "КБ1" in third.json()["detail"]
+    unit = resolver.units[1]  # the second alternative, not the card's first row
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(unit.id)})
+    assert response.status_code == 200, response.text
+    with sessions() as db:
+        bound = {str(machine) for machine in db.scalars(select(ResourceAllocationMachineRow.machine_id).join(
+            ResourceAllocationMemberRow, ResourceAllocationMachineRow.allocation_id == ResourceAllocationMemberRow.allocation_id)
+            .where(ResourceAllocationMemberRow.current.is_(True)))}
+    assert bound == {str(unit.id)}
+
+
+def test_alternatives_refuse_a_kb_whose_etk_excludes_the_chosen_model(production_api):
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Alternatives(group["site"], models={"КБ2": MODEL})
+    with_resources(resolver)
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(resolver.units[1].id)})
+    assert response.status_code == 422, response.text
+    assert "КБ2" in response.json()["detail"] and "КБ1" not in response.json()["detail"]
+
+
+def test_alternatives_preselect_only_the_unit_whose_cable_range_fits(production_api):
+    client, _ = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Alternatives(group["site"])
+    resolver.fitting_models = lambda task, operation: {position: OTHER for position in operation.etk_positions}
+    with_resources(resolver)
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options").json()
+    assert options["default_machine_id"] == str(resolver.units[1].id)
+    resolver.fitting_models = lambda task, operation: ({} if task.item == "КБ2"
+                                                       else {position: OTHER for position in operation.etk_positions})
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options").json()
+    assert options["default_machine_id"] is None  # КБ2's Ø does not decide
+
+
+def test_assign_options_say_why_the_machines_of_a_kb_are_unknown(production_api):
+    from app.modules.production.resource_claims import ResourceConflict
+
+    client, _ = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False)), issue("КБ2", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Resolver(group["site"], models={"КБ2": ResourceConflict("Модели оборудования из ЭТК нет среди единиц БД.ОБ")})
+    with_resources(resolver)
+    options = client.get(f"/api/production/cutting-groups/{group['id']}/assign-options").json()
+    assert [item["label"] for item in options["machines"]] == ["ОБ.019 Резка и зачистка"]
+    assert options["machines_error"] == "КБ2: Модели оборудования из ЭТК нет среди единиц БД.ОБ"
+
+
+def test_a_resource_conflict_reaches_the_master_with_its_own_text(production_api):
+    from app.modules.production.resource_claims import ResourceConflict
+
+    class Busy(Resolver):
+        def validate(self, task, allocation):
+            raise ResourceConflict("Станок ОБ.019 занят другим заданием")
+
+    client, operator = production_api
+    launch(client, [issue("КБ1", harness(marks=False, tubes=False))])
+    group = groups(client)[0]
+    resolver = Busy(group["site"])
+    with_resources(resolver)
+    response = client.post(f"/api/production/cutting-groups/{group['id']}/assign", json={
+        "version": group["version"], "operator_ids": [str(operator)], "machine_id": str(resolver.units[0].id)})
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == "Станок ОБ.019 занят другим заданием"
 
 
 def test_combined_group_rows_stay_out_of_the_machine_queue(production_api):
