@@ -57,7 +57,7 @@ afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.lo
 
 it("«К выдаче»: a КБ with a quantity shows «выдано X из Q», «Выдать на N шт…» is primary", async () => {
   serve([kit("КБ1", "Укомплектован", { pieces_issued: 0, pieces_covered: 60 })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   const button = await screen.findByRole("button", { name: "Выдать на N шт…" });
   expect(button).toHaveClass("primary");
   const column = screen.getByRole("region", { name: "К выдаче" });
@@ -67,7 +67,7 @@ it("«К выдаче»: a КБ with a quantity shows «выдано X из Q»,
 
 it("without the handout right the portion buttons are not offered", async () => {
   serve([kit("КБ1", "Укомплектован"), kit("КБ2", "Выдана частично", { pieces_issued: 20, pieces_covered: 40, over_reported: 5 })]);
-  render(<FulfillmentPage principal={principal("view")} mode="give" />);
+  render(<FulfillmentPage principal={principal("view")} mode="all" />);
   await screen.findAllByRole("button", { name: "Открыть 663К.1" });
   expect(screen.queryByRole("button", { name: "Выдать на N шт…" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Сдано больше, чем выдано/)).not.toBeInTheDocument();
@@ -75,7 +75,7 @@ it("without the handout right the portion buttons are not offered", async () => 
 
 it("portion window: presets and max, preview per line, the button posts the pieces and the page shows the message", async () => {
   serve([kit("КБ1", "Укомплектован")]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
@@ -107,8 +107,8 @@ it("portion window: «Норма на 1 шт» is the whole position ÷ КБ —
     line("1i", { article: "A-1", name: "Деталь 1", requirement: "40", reserved: "0", issued: "40" }),
     line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "36" }),
   ] })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать ещё…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   const table = await within(dialog).findByRole("table", { name: "Спишется со склада" });
   const row = (await within(table).findByText("Деталь 1")).closest("tr") as HTMLElement;
@@ -118,8 +118,8 @@ it("portion window: «Норма на 1 шт» is the whole position ÷ КБ —
 
 it("portion window: a number above the maximum blocks the button and asks no preview", async () => {
   serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 50 })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать ещё…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   const input = within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement;
   expect(input.value).toBe("30"); // 50 covered - 20 issued
@@ -131,7 +131,7 @@ it("portion window: a number above the maximum blocks the button and asks no pre
 
 it("portion window: a stale version (409) stays in the window as an error and the list is read again", async () => {
   serve([kit("КБ1", "Укомплектован")]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   await within(dialog).findByRole("table", { name: "Спишется со склада" });
@@ -143,11 +143,10 @@ it("portion window: a stale version (409) stays in the window as an error and th
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 
-it("«Закрыть остаток…» is in the menu of a partly issued kit: the window lists what returns and posts the version", async () => {
+it("«Закрыть остаток…» is a button on the «В цехе» card of a partly issued kit: the window lists what returns and posts the version", async () => {
   serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 20, lines: [line("1", { issued: "40", reserved: "80" }), line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "0", lot: null })] })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
-  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "Закрыть остаток…" }));
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть остаток…" }));
   const dialog = await screen.findByRole("dialog", { name: /Закрыть остаток/ });
   const table = within(dialog).getByRole("table", { name: "Вернётся на склад" });
   expect(within(table).getByText("Деталь 1")).toBeInTheDocument();
@@ -160,7 +159,7 @@ it("«Закрыть остаток…» is in the menu of a partly issued kit: 
 
 it("over-report: the amber line names the pieces, the window shows сдано / выдано / подтверждено and confirms them", async () => {
   serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_waived: 2, pieces_covered: 40, ready_pieces: 27, over_reported: 5 })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   expect(await screen.findByText(/Сдано больше, чем выдано, на/)).toHaveTextContent("на 5 шт");
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить…" }));
   const dialog = await screen.findByRole("dialog", { name: /Подтвердить сверх выданного/ });
@@ -175,9 +174,24 @@ it("over-report: the amber line names the pieces, the window shows сдано / 
 
 it("a card with several КБ: the window switches between them and the post goes to the chosen one", async () => {
   serve([kit("КБ1", "Укомплектован", { id: "a" }), kit("КБ2", "Укомплектован", { id: "b", pieces_covered: 40 })]);
-  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
   const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
   fireEvent.click(within(dialog).getByRole("tab", { name: "КБ2" }));
   expect((within(dialog).getByLabelText("Выдать сейчас") as HTMLInputElement).value).toBe("40");
+});
+
+it("portion window: the blocked-lot error shows the GRN as a link to the warehouse", async () => {
+  serve([kit("КБ1", "Укомплектован")]);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Выдать на 60 шт" })).toBeEnabled());
+  failWith = json({ detail: "Партия FRX.26.0000001 заблокирована: требуется решение ОТК" }, 422);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать на 60 шт" }));
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("Партия FRX.26.0000001 заблокирована: требуется решение ОТК");
+  expect(within(alert).getByRole("link", { name: "FRX.26.0000001" })).toHaveAttribute("href", "?section=stock&q=FRX.26.0000001");
 });

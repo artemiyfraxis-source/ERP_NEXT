@@ -151,3 +151,24 @@ it("a КБ with a batch passport shows one batch row with number, quantity, fact
   expect(within(row).getByRole("button", { name: "Печать ПС.591К.3.КБ2.П1" })).toBeInTheDocument();
   expect(within(row).getByRole("link", { name: "Открыть" })).toBeInTheDocument();
 });
+
+// 08.12.2026 (ревью #1260): старый «на границе» (до 04.12.2026) — одна фраза в строке по состоянию серии с сервера
+// (`border_state`): новый замер разрешён — «Нужен новый замер», перемер тоже на границе — «Ждёт решения контролёра»;
+// серверная причина рядом не повторяется.
+it("words a legacy border item once, by the state of its series from the server", async () => {
+  const border = (n: number, state: "open" | "awaiting_controller") => ({ factory_number: `FRX.591К.3.КБ1.${n}`, status: "border" as const,
+    border_state: state, reason: "старый замер «на границе» (до 04.12.2026) — …", issued_at: null, version: null,
+    measured_on: "2026-12-01", public_url: "", pdf_url: "" });
+  serve((path) => path.startsWith("/api/production/passports/project")
+    ? json({ ...CARD, kbs: [{ ...CARD.kbs[0], items: [...CARD.kbs[0].items, border(6, "open"), border(7, "awaiting_controller")] }] })
+    : answer(path));
+  render(<ProductionPassports />);
+  fireEvent.click(await screen.findByText("591К.3"));
+  const dialog = await screen.findByRole("dialog", { name: "Паспорта — проект 591К.3" });
+  const open = (await within(dialog).findByText("FRX.591К.3.КБ1.6")).closest("tr")!;
+  const awaiting = within(dialog).getByText("FRX.591К.3.КБ1.7").closest("tr")!;
+  expect(open).toHaveTextContent("Нужен новый замер");
+  expect(awaiting).toHaveTextContent("Ждёт решения контролёра");
+  expect(awaiting.textContent).not.toMatch(/нужен/i);
+  for (const row of [open, awaiting]) expect(row.textContent).not.toMatch(/на границе/i);
+});

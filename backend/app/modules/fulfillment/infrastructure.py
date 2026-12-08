@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -20,7 +20,7 @@ from app.shared.project_number import digit_stem, normalize_project_number, proj
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseRepository, SqlAlchemyWriteOffJournal
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 
-from .application import ConcurrentFulfillmentUpdate, kit_key, next_request_number, request_sequence
+from .application import ConcurrentFulfillmentUpdate, LineUseReader, kit_key, next_request_number, request_sequence
 from .domain import (
     FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, Handout,
     HandoutKind, KitReserve, LotSnapshot, Receiver, kb_of,
@@ -662,6 +662,16 @@ class SqlAlchemyFulfillmentRepository:
             raise ConcurrentFulfillmentUpdate("Позиции заявки изменились после загрузки — обнови экран")
 
 
+    def lock_lines(self, request_id: UUID, line_ids: Sequence[UUID]) -> None:
+        """«Вернуть на склад»: the lines being returned, locked for the transaction (FOR UPDATE) — the same rows production
+        locks before it takes material from an issued line (`SqlAlchemyMaterialRepository.source`), so a return and a
+        material report of one line never interleave. SQLite: a no-op (one writer at a time anyway)."""
+        ids = tuple(dict.fromkeys(line_ids))
+        if ids:
+            self.session.execute(select(FulfillmentLineRow.id).where(
+                FulfillmentLineRow.request_id == request_id, FulfillmentLineRow.id.in_(ids),
+            ).order_by(FulfillmentLineRow.id).with_for_update()).all()
+
     def delete(self, request_id: UUID) -> None:
         for handout in self.session.scalars(
             select(FulfillmentHandoutRow).where(FulfillmentHandoutRow.request_id == request_id)
@@ -749,8 +759,16 @@ class SqlAlchemyKitSites:
 
 
 class SqlAlchemyFulfillmentUnitOfWork:
-    def __init__(self, session_factory: sessionmaker[Session]):
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        line_use_factory: Callable[[Session], LineUseReader] | None = None,
+    ):
         self.session_factory = session_factory
+        # What production already took from issued lines, read in THIS transaction (after `lock_lines`); the app wires
+        # `app.workflows.kit_consumed.production_line_use` — fulfillment does not import production. None: not wired.
+        self.line_use_factory = line_use_factory
+        self.line_use: LineUseReader | None = None
         self.session: Session | None = None
         self.committed = False
 
@@ -768,6 +786,7 @@ class SqlAlchemyFulfillmentUnitOfWork:
         self.kit_reserves = SqlAlchemyKitReserveRepository(self.session)
         # The kit's shop site: its masters hear «готов к выдаче», its last handout place is offered next time.
         self.kit_sites = SqlAlchemyKitSites(self.session)
+        self.line_use = self.line_use_factory(self.session) if self.line_use_factory is not None else None
         return self
 
     def __exit__(self, exc_type, exc, traceback) -> None:

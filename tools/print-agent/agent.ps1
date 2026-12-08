@@ -37,6 +37,11 @@
  Честное состояние МФУ (2.15.1, 04.12.2026): Windows держит очередь МФУ и без аппарата на USB — у очереди документов на USB-порту
  агент сообщает connected (есть ли устройство USBPRINT\…&<порт>), а в queued — id заданий ERP, ещё ждущих в очереди Windows
  (файл для печати и имя документа несут erp-print-<id задания>). ERP показывает «МФУ не подключено к ПК» и «Ждёт в очереди ПК».
+ ВАЦ после отключения (2.15.2, 08.12.2026): сеанс закрыли при выключенном Planar — «releasing» ждал выходные, а включённый ВАЦ агент
+ не брал до перезапуска: отказ опроса (409) удваивал паузу до 30 с, а опрос брал наблюдение прибора не старше 10 с — проверка,
+ запущенная перед опросом, не успевала, серийный номер не уходил, снова 409. Теперь, пока сеанс держит ПК, опрос берёт наблюдение
+ не старше 120 с (как отчёт серверу), отказ сервера не растягивает паузу (растягивает только сбой сети), а первое наблюдение
+ включённого ВАЦ после перерыва сразу уходит отчётом серверу.
 #>
 [CmdletBinding()]
 param(
@@ -61,7 +66,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::
 
 $script:LogMaxBytes = 1MB
 # Версия агента: сервер читает эту строку из файла и сравнивает с тем, что агент сообщил (поднять число при каждом изменении).
-$script:AgentVersion = '2.15.1'
+$script:AgentVersion = '2.15.2'
 $script:VnaIdnNextProbe = [datetime]::MinValue
 $script:TaskName = 'Fraxis — печать этикеток'
 $script:HeartbeatEverySec = 120
@@ -1198,6 +1203,13 @@ function Invoke-ErpApi {
         -Headers $headers -TimeoutSec $TimeoutSec
 }
 
+# 2.15.2: the HTTP status of a failed ERP call (0 — no answer: network, timeout, or not an HTTP error).
+function Get-ErpStatusCode {
+    param($Exception)
+    try { if ($Exception -and $Exception.Response) { return [int]$Exception.Response.StatusCode } } catch {}
+    return 0
+}
+
 function Send-JobResult {
     param([string]$Base, [string]$AuthToken, [string]$JobId, [bool]$Ok, [string]$ErrorText)
     $body = @{ ok = $Ok; error = $ErrorText }
@@ -2216,6 +2228,9 @@ function Start-AgentLoop {
         $freshObservation = Get-VnaObservation
         if ($freshObservation -and $freshObservation.ready -and -not $script:VnaFirstObservationReported) {
             $nextBeat = Get-Date; $script:VnaFirstObservationReported = $true
+        } elseif ($freshObservation -and -not $freshObservation.ready) {
+            # 2.15.2: the VNA is gone — its next ready observation goes out at once (the server routes commands by it).
+            $script:VnaFirstObservationReported = $false
         }
         # Winspool and scanner discovery can block without a timeout. Keep them out of
         # the control path, including gaps between commands while the session still needs restoration.
@@ -2698,10 +2713,15 @@ function Invoke-ScanPollOnce {
     try {
         $claimBody = @{ host = $env:COMPUTERNAME; machine_id = $machineId; kinds = @('scan', 'vna') }
         if ($script:VnaControlInitialized -and -not $DryRun) {
-            if ((Test-Path -LiteralPath (Join-Path (Get-VnaControlRoot) 'owner.json')) -or
+            $sessionHeld = (Test-Path -LiteralPath (Join-Path (Get-VnaControlRoot) 'owner.json')) -or
                 (Test-Path -LiteralPath (Join-Path (Get-VnaControlRoot) 'quarantine.json')) -or
-                ($script:VnaWorker -and $script:VnaWorker.command)) { $claimBody.kinds = @('vna_control') }
-            $observation = Get-VnaObservation
+                ($script:VnaWorker -and $script:VnaWorker.command)
+            if ($sessionHeld) { $claimBody.kinds = @('vna_control') }
+            # 2.15.2 (07.12.2026): while a session holds the PC the claim takes the same 120 s window as the heartbeat. With
+            # 10 s the device probe started just before this claim never finished in time, the claim went without the serial,
+            # the server refused it and the paused loop kept the next observation stale — the VNA was never claimed again.
+            # The newest probe result always wins (a VNA gone since writes ready = false); the server checks the device too.
+            $observation = if ($sessionHeld) { Get-VnaObservation -MaxAgeSec 120 } else { Get-VnaObservation }
             if ($observation -and $observation.ready) {
                 if ($claimBody.kinds -notcontains 'vna_control') { $claimBody.kinds += 'vna_control' }
                 $claimBody.observed_vna_serial = $observation.serial
@@ -2759,6 +2779,9 @@ function Invoke-ScanPollOnce {
     } catch {
         $msg = $_.Exception.Message
         if ($msg -ne $script:ScanClaimError) { Write-Log "Скан: опрос заданий не удался: $msg"; $script:ScanClaimError = $msg }
+        # 2.15.2: a server refusal (409 — e.g. the session's command waits for the VNA) is an answer, not a network failure:
+        # the loop keeps its 3 s pace, so the probe and the claim stay in step; only failures back off (up to 30 s).
+        if ((Get-ErpStatusCode $_.Exception) -eq 409) { return 'refused' }
         return 'error'
     }
     $how = if ($ScannerAddress) { "сканер $ScannerAddress (eSCL)" } elseif ($device) { "USB (WIA), выбран $device" } else { 'USB (WIA)' }

@@ -200,6 +200,8 @@ export interface QcBatchAcceptItem {
   /** Не null — изделие принять нельзя (негодный последний замер): оно отсеяно заранее. */
   blocked: string | null;
   suggest: { code: string; location: string } | null;
+  /** Ключи колонок, чей замер ЭТК требует от этого изделия, а его нет: принять можно (владелец 07.12.2026), окно предупреждает. */
+  missing: string[];
 }
 export interface QcBatchAcceptDefect { code: string; name: string; class: string; action: string; decision: "rework" | "reject"; quick: boolean }
 export interface QcBatchAcceptCard {
@@ -215,7 +217,7 @@ export interface QcBatchAcceptSifted {
   defects: Array<{ code: string | null; name?: string; location: string }>;
 }
 export interface QcDecisionDefect { code: string | null; name?: string; location: string }
-export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; defect_numbers: string[]; passport: string }
+export interface QcBatchAcceptResult { accepted: number; rework: number; rejected: number; unmeasured: number; defect_numbers: string[]; passport: string }
 
 const json = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 

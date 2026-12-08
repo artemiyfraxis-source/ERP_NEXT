@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import func, select
 
 from app.modules.production.api import production_uow_factory
 from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository, SqlAlchemyInstrumentRepository
@@ -21,20 +22,24 @@ from app.modules.production.instrument_concession_infrastructure import concessi
 from app.modules.production.instrument_norms import (item_spec, loss_uncertainty_for, norm_for, resolve_vna,
                                                      uncertainty_for)
 from app.modules.production.instrument_passport import passport_pdf
+from app.modules.production.instrument_passport_sheet import calibration_check_id
 from app.modules.production.mating_infrastructure import MatingRepository, instrument_control
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name
 from app.modules.production.traceability import InstrumentKind
+from app.modules.production.vna_check_infrastructure import VnaCheckRepository
 from app.modules.production.vna_bench import verdict_of
 from app.modules.warehouse.infrastructure import SqlAlchemyLabelSettings
 from app.modules.warehouse.label_jobs import LabelAgentRow, add_job
 from app.modules.warehouse.labels.layout import label_png
 from app.modules.warehouse.labels.template import instrument_content
-from app.modules.warehouse.labels_application import effective_label_settings, layout_in, tspl_job
+from app.modules.warehouse.labels_application import (
+    SAMPLES_RECENT, SampleSource, effective_label_settings, layout_in, register_sample_source, tspl_job,
+)
 from app.shared.clock import MOSCOW, moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_overview_principal, production_quality_principal
-from app.shared.persistence import SqlAlchemyAuditRepository
+from app.shared.persistence import AuditEventRow, SqlAlchemyAuditRepository
 from app.shared.public_url import instrument_card_url, passport_qr_warning, public_passport_url
 
 router = APIRouter(prefix="/api/production/instruments", tags=["production"])
@@ -327,6 +332,69 @@ def instrument_passport(
                                 matings_since=matings.matings_since(item.id, measured.measured_on) if measured else None,
                                 # the label's own control: «на 100-м сочленении», the round counter value
                                 control=instrument_control(session, item.id, now.date(), measured) if measured else None,
-                                matings_now=matings.counter(item.id))
+                                matings_now=matings.counter(item.id),
+                                calibration_profile=VnaCheckRepository(session).calibration_profile(
+                                    calibration_check_id(measured)))
     return Response(content=_rendered(build), media_type="application/pdf",
                     headers={"Cache-Control": "no-store", "Content-Disposition": 'inline; filename="instrument-passport.pdf"'})
+
+
+# «Пример» of the label designer (04.12.2026 render): cards printed lately, then those that test the fit — the longest
+# name, a card without measurements (an empty band grid), a verdict other than «Годен» (a word instead of the stamp).
+VERDICT_SCAN = 20  # cards read for a «не годен» sample: bounded, every read is a measurement file
+
+
+def _instrument_samples(uow_factory, category: str) -> list[dict]:
+    if category:
+        return []
+    with uow_factory() as uow:
+        session = uow.session
+        repository = SqlAlchemyInstrumentRepository(session)
+
+        def row(item, group: str, note: str = "", at=None) -> dict:
+            return {"id": str(item.id), "number": item.inventory_number, "group": group, "note": note,
+                    "at": at.isoformat() if at else None,
+                    "text": " · ".join(part for part in (item.doc_designation or "", item.name) if part)}
+        listing = []
+        for item_id, at in session.execute(
+                select(AuditEventRow.aggregate_id, func.max(AuditEventRow.occurred_at))
+                .where(AuditEventRow.event_type == "production.instrument_label_queued")
+                .group_by(AuditEventRow.aggregate_id).order_by(func.max(AuditEventRow.occurred_at).desc())
+                .limit(SAMPLES_RECENT)).all():
+            item = repository.get(item_id)
+            if item is not None:
+                listing.append(row(item, "recent", at=at))
+        items = repository.list()
+        if not items:
+            return listing
+        longest = max(items, key=lambda item: len(item.name))
+        listing.append(row(longest, "check", f"самое длинное наименование ({len(longest.name)} зн.)"))
+        measured = {item_id for item_id, _ in RfRepository(session).latest_characterization_file_ids([item.id for item in items])}
+        bare = next((item for item in items if item.id not in measured), None)
+        if bare is not None:
+            listing.append(row(bare, "check", "без замеров — таблица полос пустая"))
+        for item in [item for item in items if item.id in measured][:VERDICT_SCAN]:
+            verdict = _content(item, session).value("verdict_line")
+            if verdict and not verdict.startswith("Годен"):
+                listing.append(row(item, "check", f"итог «{verdict}» — словом вместо печати"))
+                break
+        return listing
+
+
+def _instrument_sample(uow_factory, sample: str):
+    try:
+        item_id = UUID(sample)
+    except ValueError as error:
+        raise KeyError("СИ не найдено") from error
+    with uow_factory() as uow:
+        item = SqlAlchemyInstrumentRepository(uow.session).get(item_id)
+        if item is None:
+            raise KeyError("СИ не найдено")
+        return _content(item, uow.session)
+
+
+# An СИ card is production data (preview: «Производство» view, as `instrument_label_preview`); its label with «ГОДЕН»
+# is printed by ОТК only, as `print_instrument_label`, and the test print is journalled like a real one.
+register_sample_source("instrument", SampleSource(
+    listing=_instrument_samples, content=_instrument_sample, read=(("production",), "view"),
+    test_print=(("quality",), "edit"), journal="production.instrument_label_test_printed"))

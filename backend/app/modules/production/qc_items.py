@@ -365,6 +365,11 @@ def _aware(moment: datetime) -> datetime:
     return moment.replace(tzinfo=timezone.utc) if moment.tzinfo is None else moment
 
 
+# С 04.12.2026 решает один замер (≤ норма + U — годно, СТО ФРАК-002-2026 п. 13.3, #1191/#1198); «на границе» бывает
+# только у замера, записанного раньше, и годным он не становится — решает новый замер изделия (`vswr.py`, `repeat_of`).
+LEGACY_BORDER = "КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер"
+
+
 def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[str]:
     """Почему «Годен» нельзя: обязательная строка не «годно», КСВН не померен, не годен или «на границе», затухание
     выше нормы (0226: готовность — худшее из КСВН и затухания)."""
@@ -376,7 +381,7 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
             if vswr is None:
                 problems.append("КСВН не померен")
             elif vswr.verdict is VswrVerdict.BORDER:
-                problems.append("КСВН на границе допуска — нужен повтор")
+                problems.append(LEGACY_BORDER)
             elif vswr.verdict is not VswrVerdict.PASS:
                 problems.append("КСВН не годен")
             elif awaits_confirmation(vswr):
@@ -935,11 +940,11 @@ def _mhz_text(value) -> str:
 
 
 def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) -> BatchBlock | None:
-    """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), «на границе» (нужен повтор) или ждёт
+    """Принять партией нельзя: замер текущей попытки негоден (КСВН или затухание), старый «на границе» (нужен новый замер) или ждёт
     подтверждения ОТК (#1151), или проверка открытой попытки «не годно». `measurement` — замер текущей попытки
     (`attempt_measurement`): замер до «Сдать после доработки» не в счёт — изделие без замера."""
     if measurement is not None and measurement.outcome is VswrVerdict.BORDER:
-        return BatchBlock("КСВН на границе — нужен повторный замер")
+        return BatchBlock(LEGACY_BORDER)
     if measurement is not None and measurement.outcome is VswrVerdict.HELD:
         return BatchBlock("замер КСВН ждёт подтверждения ОТК")
     if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
@@ -962,6 +967,21 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
             return BatchBlock(f"«{failed.title}» — не годно", code,
                               (failed.value or f"{failed.title}: не годно") if code else "")
     return None
+
+
+def missing_measurements(checks: Sequence[ReviewCheck], measurement: VswrMeasurement | None, *,
+                         vswr_required: bool, in_sample: bool) -> tuple[str, ...]:
+    """Замеры, которых ЭТК требует от этого изделия, а их нет — ключи колонок окна «Принять партию»:
+    КСВН — по правилу ЭТК «Контроль КСВН» (`vswr_required`, `etk_builder.vswr_required`: требует и при «Контроль ОТК —
+    без проверки»), нет замера текущей попытки (`attempt_measurement`); прозвонка и изоляция — пункты ОТК, только у
+    изделия, которое ОТК проверяет само (`in_sample`: «каждое», образец выборки, сплошной контроль), строка не записана.
+    Приёмку партией это не останавливает (владелец 07.12.2026: принять можно, в паспорт идут только выполненные
+    замеры) — окно предупреждает, журнал помнит."""
+    missing = ["vswr"] if vswr_required and measurement is None else []
+    if in_sample:
+        missing += [kind for kind in ("continuity", "insulation")
+                    if any(check.kind == kind and check.required and check.result is None for check in checks)]
+    return tuple(missing)
 
 
 def batch_candidates(queue: TaskQueue) -> list[SerialUnit]:
@@ -1001,6 +1021,9 @@ class AcceptBatchCommand:
     now: datetime
     # Изделия, которые контролёр видел в окне; None — без проверки. Другой набор — партия изменилась (409).
     expected_items: frozenset[UUID] | None = None
+    # Чего из требуемого ЭТК не мерили у принимаемого изделия (`missing_measurements` с правилом задания) — в журнал.
+    missing_of: Callable[[SerialUnit, Sequence[ReviewCheck], VswrMeasurement | None], tuple[str, ...]] = (
+        lambda _serial, _checks, _measurement: ())
 
 
 @dataclass(frozen=True)
@@ -1009,6 +1032,8 @@ class BatchAcceptResult:
     rework: tuple[UUID, ...]
     rejected: tuple[UUID, ...]
     defect_numbers: tuple[str, ...]
+    # Принятые без замера, которого требует ЭТК (`missing_measurements`): в паспорте у них только выполненные замеры.
+    unmeasured: tuple[UUID, ...] = ()
 
 
 def _number(serial: SerialUnit) -> str:
@@ -1109,7 +1134,7 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise ProductionValidationError(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
                 + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
-        accepted, rework, rejected, numbers = [], [], [], []
+        accepted, rework, rejected, numbers, unmeasured = [], [], [], [], []
         reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "")
         for serial in candidates:
             latest = queue.latest.get(serial.id)
@@ -1146,6 +1171,9 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             measurement = attempt_measurement(serial, review, reviews, last.get(serial.id))
             if measurement is not None and measurement.outcome is not VswrVerdict.PASS:
                 measurement = None   # «ждёт подтверждения» / «на границе» — не годный замер: в паспорт не идёт
+            missing = command.missing_of(serial, review.checks, measurement)
+            if missing:
+                unmeasured.append(serial.id)
             updated = replace(review, state=ReviewState.ACCEPTED, reason=reason,
                               checks=_batch_checks(review.checks, measurement), **decided)
             if fresh_review:
@@ -1154,8 +1182,9 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
                 uow.qc_reviews.save(updated, review.version)
             _audit(uow, serial.id, "production.qc_item_accepted_by_batch", command.actor, command.now, {
                 "attempt": review.attempt, "reason": reason, "accepted": len(candidates) - len(sifted),
-                "sifted": len(sifted), "vswr_measurement_id": str(measurement.id) if measurement else None})
+                "sifted": len(sifted), "vswr_measurement_id": str(measurement.id) if measurement else None,
+                "unmeasured": list(missing)})
             accepted.append(serial.id)
         finalize_task_boxes(uow, task, command.actor, command.now)
         uow.commit()
-        return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers))
+        return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers), tuple(unmeasured))

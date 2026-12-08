@@ -1,3 +1,4 @@
+import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { api, ApiError, failureText, type FulfillmentCandidate, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest } from "./api";
 import { matchesWords } from "./DataTable";
@@ -159,7 +160,7 @@ export function BulkLotsPanel({ project, position, versionKey, busy, run, onClos
 
   return <div className="lot-picker bulk-lots" role="group" aria-label={`ГРН на все КБ: ${position.name}`}>
     <p className="page-sub">Нужно ещё {total} {position.unit} по КБ: {position.kbs.map((kb) => `${kb.label} ${round(kb.remaining)}`).join(", ")}. Отмеченные ГРН уйдут в резерв проекта.</p>
-    {error && <div className="error-banner" role="alert">{error} <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>}
+    {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /> <button type="button" className="secondary small" onClick={() => setAttempt((value) => value + 1)}>Повторить</button></div>}
     {!error && lots === null && <div className="empty">Загрузка…</div>}
     {lots !== null && <>
       <input className="search" type="search" aria-label={`Поиск партий для ${position.name}`} placeholder="поиск: вилка usb · 3B4 · ГРН-2026 …" value={query} onChange={(event) => setQuery(event.target.value)} />

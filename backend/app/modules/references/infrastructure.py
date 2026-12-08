@@ -310,6 +310,54 @@ class TerminalRecordRow(_ReferenceRecordRow):
                      for name, sql in terminal_card_checks(dialect, cls.__tablename__, other="").items())
 
 
+class CoaxConnectorRecordRow(_ReferenceRecordRow):
+    """«Коаксиальные разъёмы» (migration 0254): no card CHECKs of their own — the shared table held none for them."""
+    __tablename__ = "coax_connector_records"
+    RECORD_TAB = "coax"
+
+
+# Wires and cables (migration 0255): one table per cable base; no card CHECKs of their own (the shared table held none
+# for them — the stored `cable_kind` went in 0165, the kind follows the base). Unrelated to the structured
+# `hookup_wires` / `coax_cables` / `wire_gauges` (0089).
+class WireRecordRow(_ReferenceRecordRow):
+    """«Монтажные провода» — one row per colour."""
+    __tablename__ = "wire_records"
+    RECORD_TAB = "prov"
+
+
+class CoaxCableRecordRow(_ReferenceRecordRow):
+    """«Коаксиальные кабели» — the mark names are link keys of БД.КОАКС."""
+    __tablename__ = "coax_cable_records"
+    RECORD_TAB = "cab_coax"
+
+
+class MultiCableRecordRow(_ReferenceRecordRow):
+    """«Многожильные кабели»."""
+    __tablename__ = "multi_cable_records"
+    RECORD_TAB = "cab_multi"
+
+
+class LanCableRecordRow(_ReferenceRecordRow):
+    """«Кабели Ethernet»."""
+    __tablename__ = "lan_cable_records"
+    RECORD_TAB = "cab_lan"
+
+
+# The СПР.КАБ diameter tables (migration 0256): «Диаметры коаксиальных кабелей» (D1–D3 by cable mark, read by the ETK
+# generator) and «AWG» (AWG → Ø жилы / изоляции by mark, the wire-diameter fallback). No card CHECKs of their own.
+# Unrelated to the structured `wire_gauges` (0089).
+class CoaxDiaRecordRow(_ReferenceRecordRow):
+    """«СПР.КАБ · коаксиал» — D1–D3 by cable mark."""
+    __tablename__ = "coax_dia_records"
+    RECORD_TAB = "kab_coax"
+
+
+class AwgDiaRecordRow(_ReferenceRecordRow):
+    """«СПР.КАБ · AWG» — AWG → Ø жилы and Ø изоляции by mark."""
+    __tablename__ = "awg_dia_records"
+    RECORD_TAB = "kab_awg"
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -379,7 +427,11 @@ class CoveringRecordRow(_MaterialRecordRow):
 MATERIAL_ROWS = {"heat_shrink": HeatShrinkRecordRow, "cov": CoveringRecordRow}
 # A registered base → the table of its own (a `_ReferenceRecordRow`); a base not moved yet stays in
 # `tech_operation_records`. Every reader and writer of the repository goes through `_registry_owner`.
-RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow}
+RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "lug": LugRecordRow,
+                                                     "coax": CoaxConnectorRecordRow, "prov": WireRecordRow,
+                                                     "cab_coax": CoaxCableRecordRow, "cab_multi": MultiCableRecordRow,
+                                                     "cab_lan": LanCableRecordRow, "kab_coax": CoaxDiaRecordRow,
+                                                     "kab_awg": AwgDiaRecordRow}
 
 
 def _registry_owner(tab: str) -> type:

@@ -76,7 +76,7 @@ HISTORY_TABLES = frozenset({
     "receiving_lines", "receiving_files", "procurement_supplier_orders", "procurement_supplier_order_documents",
     "procurement_files", "finished_goods_moves", "worker_heartbeats", "operations_job_marks", "notifications",
 })
-SKIP_TABLES = frozenset({"warehouse_lots"}) | {  # партии — отдельно; люди и доступ — не про артикулы
+SKIP_TABLES = frozenset({"warehouse_lots", "coax_connector_records"}) | {  # строки разъёмов (0254) и партии — отдельно; люди и доступ — не про артикулы
     name for name in ("identity_users", "identity_credentials", "identity_identifiers", "identity_role_access",
                       "identity_user_access", "identity_level_access", "identity_user_level_access", "identity_sessions",
                       "identity_api_tokens", "identity_leave_requests", "identity_leave_signatures", "identity_documents",

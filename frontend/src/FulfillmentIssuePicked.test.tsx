@@ -61,10 +61,15 @@ function mockApi(kits: FulfillmentRequest[], bodies: Array<{ path: string; body:
   });
 }
 
-async function openKit(principalUsed: Principal = principal, mode: "pick" | "give" = "give") {
-  render(<FulfillmentPage principal={principalUsed} mode={mode} />);
-  // The handout board offers «Выдать набранное…» on the card of the kit itself.
-  await screen.findByRole("button", { name: "Выдать набранное…" });
+async function openKit(principalUsed: Principal = principal) {
+  render(<FulfillmentPage principal={principalUsed} mode="all" />);
+  // The board offers «Выдать набранное…» in the «⋯» menu of the kit's own card.
+  await within(await screen.findByRole("region", { name: "Набирается" })).findByRole("button", { name: /Ещё действия/ });
+}
+
+async function chooseIssuePicked() {
+  fireEvent.click(within(screen.getByRole("region", { name: "Набирается" })).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Выдать набранное…" }));
 }
 
 afterEach(() => {
@@ -85,7 +90,7 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
   mockApi([kit], bodies);
   await openKit();
 
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
 
   const dialog = screen.getByRole("dialog", { name: "Выдать набранное · REQ.26.0000100" });
   const given = within(within(dialog).getByRole("table", { name: "Выдаётся сейчас" }));
@@ -113,7 +118,7 @@ it("lists what is issued and what moves to «Довыдача», then sends the 
 it("«Получил» defaults to the executor only when the request carries `executor` (the backend does not send it yet)", async () => {
   mockApi([{ ...kit, executor: { staff_id: "staff-1", name: "Иванов С." } }], []);
   await openKit();
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
   await waitFor(() => expect(within(dialog).getByLabelText("Получил")).toHaveValue("staff-1"));
   expect(within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" })).toBeEnabled();
@@ -123,7 +128,7 @@ it("«Другой (вписать)…» sends the typed name without a staff id
   const bodies: Array<{ path: string; body: unknown }> = [];
   mockApi([kit], bodies);
   await openKit();
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
   const issue = within(dialog).getByRole("button", { name: "Выдать набранное (2 поз.)" });
 
@@ -141,7 +146,7 @@ it("a staff list that failed to load says so and falls back to typing the name",
   const bodies: Array<{ path: string; body: unknown }> = [];
   mockApi([kit], bodies, () => new Response(JSON.stringify({ detail: "нет" }), { status: 500, headers: { "Content-Type": "application/json" } }));
   await openKit();
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
 
   expect(await within(dialog).findByText("Список сотрудников не загрузился — впишите фамилию")).toBeInTheDocument();
@@ -157,7 +162,7 @@ it("a staff list that failed to load says so and falls back to typing the name",
 it("an empty staff list also falls back to typing the name", async () => {
   mockApi([kit], [], () => new Response(JSON.stringify({ staff: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   await openKit();
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
   const dialog = screen.getByRole("dialog");
 
   expect(await within(dialog).findByText("Список сотрудников пуст — впишите фамилию")).toBeInTheDocument();
@@ -170,7 +175,7 @@ it("«Отмена» closes the window without a call", async () => {
   mockApi([kit], bodies);
   await openKit();
 
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Отмена" }));
 
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -187,7 +192,7 @@ it("names the handout place and moves a short reserve with its ГРН", async ()
   mockApi([{ ...kit, lines: [...kit.lines, line("l-short", "WIR-005", "Провод", { requirement: "10", reserved: "4", lot })] }], []);
   await openKit();
 
-  fireEvent.click(screen.getByRole("button", { name: "Выдать набранное…" }));
+  await chooseIssuePicked();
 
   const dialog = screen.getByRole("dialog");
   expect(within(dialog).getByText(/уйдёт на выдачу \(место: 1B3\)/)).toBeInTheDocument();
@@ -195,19 +200,22 @@ it("names the handout place and moves a short reserve with its ГРН", async ()
   expect(moved.getAllByRole("row").at(-1)?.textContent).toBe("WIR-005Провод10штрезерв 4 на ГРН FRX.26.0000001");
 });
 
-it("shows no «Выдать набранное…» on the picking screen, without the handout right, with nothing picked or on an extra", async () => {
+it("shows no «Выдать набранное…» without the handout right, with nothing picked or on an extra", async () => {
   const picker: Principal = { ...principal, permissions: { fulfillment: "edit", handout: "view" } };
-  const cases: Array<[FulfillmentRequest, Principal, "pick" | "give"]> = [
-    [kit, principal, "pick"],
-    [kit, picker, "give"],
-    [{ ...kit, lines: kit.lines.slice(2) }, principal, "give"],
-    [{ ...kit, kind: "extra" }, principal, "give"],
+  const cases: Array<[FulfillmentRequest, Principal]> = [
+    [kit, picker],
+    [{ ...kit, lines: kit.lines.slice(2) }, principal],
+    [{ ...kit, kind: "extra" }, principal],
   ];
-  for (const [shown, who, mode] of cases) {
+  for (const [shown, who] of cases) {
     mockApi([shown], []);
-    const view = render(<FulfillmentPage principal={who} mode={mode} />);
+    const view = render(<FulfillmentPage principal={who} mode="all" />);
     const titles = await screen.findAllByRole("button", { name: "Открыть 663К.1" });
     expect(screen.queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
+    for (const menu of screen.queryAllByRole("button", { name: /Ещё действия/ })) {
+      fireEvent.click(menu);
+      expect(screen.queryByRole("menuitem", { name: "Выдать набранное…" })).not.toBeInTheDocument();
+    }
     fireEvent.click(titles[0]);
     fireEvent.click(screen.getByRole("tab", { name: /^КБ7/ }));
     expect(screen.queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();

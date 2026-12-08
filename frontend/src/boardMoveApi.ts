@@ -38,6 +38,8 @@ export interface BoardRestoreResult {
   tasks: Array<{ id: string; number: string; version: number; status: string }>;
   /** Окна до самой отмены — чтобы её повторить. */
   before: BoardWindowBefore[];
+  /** «ПЗ-0123: … — назначено без станка», если возвращённой доле станок не назначить. */
+  warnings?: string[];
 }
 
 export const boardMoveApi = {

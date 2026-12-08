@@ -597,7 +597,8 @@ it("asks a legacy adapter series on the border (before 04.12.2026) for connectio
   vi.spyOn(productionApi, "instruments").mockResolvedValue({ instruments: [] });
   const next = vi.spyOn(vnaBenchApi, "nextConnection").mockResolvedValue(state({ session: session({ steps: allPassed, items: [border] }) }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText("НА ГРАНИЦЕ")).toBeInTheDocument();
+  // Незаконченная старая серия СИ: следующее подключение — «НУЖЕН НОВЫЙ ЗАМЕР» (`vswrLegacyBorder`), не «НА ГРАНИЦЕ».
+  expect(await screen.findByText("НУЖЕН НОВЫЙ ЗАМЕР")).toBeInTheDocument();
   expect(outcomeNumbers()).toHaveTextContent("КСВН 1,065 на 17 200 МГц · норма ≤ 1,06 · U 0,012");
   expect(screen.getByText("Подключение 2 из 3 — отключите объект, поверните разъём на 120° и подключите снова. Кабели не двигайте.")).toBeInTheDocument();
   expect(screen.getByRole("img", { name: /норма не более 1,06/ })).toBeInTheDocument();
@@ -760,27 +761,42 @@ it("shows a stopped session that waits for the switched-off VNA instead of a cal
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
     device: { ...state().device, vna_online: false },
     session: session({ state: "aborting", command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
-      steps: [step("calibration", "running")] }),
+      steps: [step("calibration", "running")], vna_wait: "Прерывание ждёт ВАЦ 26030095: прибор не подключён" }),
   }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ: включите ВАЦ и S2VNA/)).toBeInTheDocument();
+  expect(await screen.findByText("Прерывание ждёт ВАЦ 26030095: прибор не подключён, с 15:12. Включите ВАЦ и S2VNA — "
+    + "агент вернёт настройки прибора и закроет сеанс сам.")).toBeInTheDocument();
   expect(screen.queryByText(/Калибровка АКМ:/)).not.toBeInTheDocument();
   expect(screen.queryByText("Идёт калибровка АКМ.")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Прервать" })).not.toBeInTheDocument();
+});
+
+it("shows a close that waits for the switched-off VNA (07.12.2026) and keeps «Прервать» for it", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(state({
+    device: { ...state().device, vna_online: false },
+    session: session({ state: "releasing", command: { label: "закрытие сеанса", state: "queued", since: "2026-12-07T18:40:00+03:00" },
+      vna_wait: "Закрытие сеанса ждёт ВАЦ 26030095: прибор не подключён" }),
+  }));
+  render(<VnaBench canEdit />);
+  expect(await screen.findByText("Закрытие сеанса ждёт ВАЦ 26030095: прибор не подключён, с 18:40. Включите ВАЦ и S2VNA — "
+    + "агент закроет сеанс сам.")).toBeInTheDocument();
+  expect(screen.queryByText(/ждёт агента/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Прервать" })).toBeInTheDocument();
 });
 
 // «Закрыть без ВАЦ» (04.12.2026): остановленный сеанс ждёт выключенный ВАЦ — администратор закрывает его без прибора.
 const stopped = (extra: Partial<VnaBenchSession> = {}) => state({
   device: { ...state().device, vna_online: false },
   session: session({ state: "aborting", owned: false, can_recover: true,
-    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" }, ...extra }),
+    command: { label: "остановка", state: "queued", since: "2026-12-03T15:12:00+03:00" },
+    vna_wait: "Прерывание ждёт ВАЦ 26030095: прибор не подключён", ...extra }),
 });
 
 it("offers an administrator «Закрыть без ВАЦ» on the stopped-session banner, with a confirm", async () => {
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: true, close_without_vna_reason: null }));
   const closeWithoutVna = vi.spyOn(vnaBenchApi, "closeWithoutVna").mockResolvedValue(state({ session: null }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  expect(await screen.findByText(/Прерывание ждёт ВАЦ 26030095: прибор не подключён, с 15:12/)).toBeInTheDocument();
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
   fireEvent.click(screen.getByRole("button", { name: "Закрыть без ВАЦ" }));
   expect(closeWithoutVna).not.toHaveBeenCalled();
@@ -800,7 +816,7 @@ it("shows an administrator why «Закрыть без ВАЦ» is not available
   // Не администратор: сервер не даёт ни флага, ни причины — на баннере только ожидание ВАЦ.
   vi.spyOn(vnaBenchApi, "state").mockResolvedValue(stopped({ can_close_without_vna: false, close_without_vna_reason: null }));
   render(<VnaBench canEdit />);
-  expect(await screen.findByText(/Сеанс остановлен в 15:12 и ждёт ВАЦ/)).toBeInTheDocument();
+  expect(await screen.findByText(/Прерывание ждёт ВАЦ 26030095: прибор не подключён, с 15:12/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Закрыть без ВАЦ" })).not.toBeInTheDocument();
   expect(screen.queryByText(/закрыть без ВАЦ можно/)).not.toBeInTheDocument();
 });

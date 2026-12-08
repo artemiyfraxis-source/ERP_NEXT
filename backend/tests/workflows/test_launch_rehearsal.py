@@ -475,7 +475,7 @@ def _rehearse(shop: Shop, export_dir: Path, *, synthetic: bool) -> None:
     clock.tick()
     request = shop.storekeeper.ok("POST", f"/api/issues/{request['id']}/issue",
                                   json={"version": request["version"], "received_by": {"name": "Мастер"}})["request"]
-    assert request["status"] == "КБ Выдана"
+    assert request["status"] == "Готово"  # выдан целиком — заявка закрыта (владелец 08.12.2026)
 
     # После выдачи: остатки и журнал СПИСАНИЕ сходятся.
     stock_after = _stock(shop.storekeeper, "")
@@ -650,7 +650,7 @@ def _rehearse(shop: Shop, export_dir: Path, *, synthetic: bool) -> None:
         shop.master.ok("GET", path)
     shop.fitter.ok("GET", "/api/production/my/execution")
     shop.fitter.refused("GET", "/api/production/tasks")  # монтажнику — только свои операции
-    assert [item["status"] for item in shop.storekeeper.ok("GET", "/api/issues")["requests"]] == ["КБ Выдана"]
+    assert [item["status"] for item in shop.storekeeper.ok("GET", "/api/issues")["requests"]] == ["Готово"]
     shop.storekeeper.ok("GET", f"/api/issues/{request['id']}/print")
     assert len(shop.pm.ok("GET", "/api/shipping/shipments")["shipments"]) == 1
     for document in ("pl", "dn"):

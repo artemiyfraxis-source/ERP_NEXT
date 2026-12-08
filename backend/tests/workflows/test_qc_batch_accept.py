@@ -20,10 +20,11 @@ from app.shared.persistence import AuditEventRow
 from app.workflows.batch_passport import BY_BATCH_LINE
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import production_api  # noqa: F401
-from tests.production.test_qc_items import QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
+from tests.production.test_qc_items import COAX, QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
+from tests.workflows.test_qc_plan_api import _coax_card
 from tests.production.test_qc_items_migration import _config
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET
-from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _hold, _instrument, _launch
+from tests.workflows.test_coax_vswr_api import BAD, GOOD, NORM, NOW, _as, _body, _hold, _instrument, _launch
 from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_otk_sample import _harness, _task_card
@@ -84,6 +85,8 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     assert window["not_handed"] == 1 and [item["position"] for item in window["items"]] == [1, 2, 3, 4, 5]
     assert window["columns"] == [{"key": "continuity", "title": "Прозвонка"}]
     assert all(item["values"] == {} and item["blocked"] is None and item["handed_at"] for item in window["items"])
+    # ЭТК велит прозвонку каждого жгута, а она не записана — предупреждение по изделию, не запрет.
+    assert all(item["missing"] == ["continuity"] for item in window["items"])
     defects = {row["code"]: row for row in window["defects"]}
     # Раздел 4.13 — всегда; решение по умолчанию — из действия СТО; быстрые — частые дефекты жгута.
     assert defects["4.13.1"]["name"] == "Обрыв, КЗ, ошибка таблицы соединений" and defects["4.13.1"]["class"] == "Критический"
@@ -102,7 +105,7 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     window = _window(client, task)
     second = window["items"][1]
     assert second["values"] == {"continuity": {"text": "КЗ Х1:3–Х1:4", "bad": True}}
-    assert "не годно" in second["blocked"]
+    assert "не годно" in second["blocked"] and second["missing"] == []
     assert second["suggest"] == {"code": "4.13.1", "location": "КЗ Х1:3–Х1:4"}
     version = window["task"]["version"]
 
@@ -222,8 +225,17 @@ def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
     task = _launch(client, _harness({"mode": "all"}), key="batch-3", quantity=3)
     box = _hand(task, 3)
     window = _window(client, task)
-    response = _post(client, task, window["task"]["version"])
+    seen = [item["serial_id"] for item in window["items"]]
+    response = _post(client, task, window["task"]["version"], items=seen)
     assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+    # Прозвонку каждого ЭТК требует, записей нет: принято (владелец 07.12.2026), счёт без замера — в ответе и журнале.
+    assert response.json()["unmeasured"] == 3
+    assert {tuple(details["unmeasured"]) for _, details in _audit("production.qc_item_accepted_by_batch")} == {("continuity",)}
+    # Повтор того же запроса (двойной клик, повтор сети) ничего не принимает второй раз.
+    for again in (_post(client, task, window["task"]["version"], items=seen), _post(client, task, window["task"]["version"])):
+        assert again.status_code in (409, 422), again.text
+    assert len(_audit("production.qc_item_accepted_by_batch")) == 3
+    assert all(len(_reviews(serial_id)) == 1 for serial_id in seen)
     with app.state.production_uow_factory() as uow:
         inspection = uow.session.scalar(select(ProductionQcInspectionRow).where(ProductionQcInspectionRow.box_id == box.id))
         assert (inspection.accepted, inspection.rejected) == (3, 0)
@@ -246,6 +258,8 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     assert second["blocked"] == "последний замер КСВН негоден"
     assert second["suggest"] == {"code": "5.8.1", "location": "1,42 при 1 800 МГц > 1,35"}
     assert third["values"] == {} and third["blocked"] is None
+    # ЭТК меряет каждое: у третьего замера нет — предупреждение; у замеренного и у отсеянного — нет.
+    assert (first["missing"], second["missing"], third["missing"]) == ([], [], ["vswr"])
     defects = {row["code"]: row for row in window["defects"]}
     assert defects["5.8.1"]["quick"] and "4.13.1" in defects and window["control_text"].startswith("КСВН ≤ 1,35")
     refused = _post(client, task, window["task"]["version"])
@@ -254,7 +268,7 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     response = _post(client, task, window["task"]["version"],
                      [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})])
     assert response.status_code == 200, response.text
-    assert (response.json()["accepted"], response.json()["rejected"]) == (2, 1)
+    assert (response.json()["accepted"], response.json()["rejected"], response.json()["unmeasured"]) == (2, 1, 1)
     with app.state.production_uow_factory() as uow:
         rows = {row.serial_id: row for row in uow.session.scalars(select(ProductionQcReviewRow))}
         vswr_first = next(check for check in rows[UUID(first["serial_id"])].checks if check.kind == "vswr")
@@ -374,7 +388,7 @@ def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(pr
     window = _window(client, task)
     held, border, failed = window["items"]
     assert (held["blocked"], held["suggest"]) == ("замер КСВН ждёт подтверждения ОТК", None)
-    assert (border["blocked"], border["suggest"]) == ("КСВН на границе — нужен повторный замер", None)
+    assert (border["blocked"], border["suggest"]) == ("КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер", None)
     assert failed["suggest"] == {"code": None, "location": "1,42 при 1 800 МГц > 1,35"}
     refused = _post(client, task, window["task"]["version"],
                     [_sift(failed, "reject", {"code": None, "name": "КСВН", "location": "1,42"})])
@@ -412,3 +426,47 @@ def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_meas
     assert response.status_code == 200 and response.json()["accepted"] == 1, response.text
     assert _reviews(item["serial_id"])[-1][0] == "accepted"
     assert _card(client, item["serial_id"])["item"]["vswr_missing"] is False
+
+
+@pytest.mark.parametrize("control, expected", [
+    ({"mode": "sample", "every": 3}, [["continuity"], [], []]),   # прозвонку ОТК делает только у образца
+    ({"mode": "batch"}, [["continuity"], [], []]),                # 1 шт. на партию — первое изделие
+    ({"mode": "none"}, [[], [], []]),                             # без проверки — прозвонку ОТК не требует ни у кого
+])
+def test_a_harness_warns_about_continuity_only_for_items_otk_checks_itself(production_api, control, expected):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _harness(control, index=f"КБ{3 + len(str(control))}"), key=f"batch-h-{control['mode']}", quantity=3)
+    _hand(task, 3)
+    window = _window(client, task)
+    assert [item["missing"] for item in window["items"]] == expected
+    response = _post(client, task, window["task"]["version"], items=[item["serial_id"] for item in window["items"]])
+    assert response.status_code == 200 and response.json()["unmeasured"] == sum(1 for row in expected if row), response.text
+    journal = {serial_id: details["unmeasured"] for serial_id, details in _audit("production.qc_item_accepted_by_batch")}
+    assert [journal[item["serial_id"]] for item in window["items"]] == expected
+
+
+@pytest.mark.parametrize("otk_control, expected", [
+    ({"mode": "none"}, [False, True, True]),              # без проверки ОТК — ЭТК всё равно требует КСВН каждого
+    ({"mode": "sample", "every": 2}, [False, False, True]),  # выборка 1 из 2 — меряются образцы (1-е и 3-е)
+    ({"mode": "batch"}, [False, False, False]),           # 1 шт. на партию — меряется первое
+])
+def test_a_coax_batch_warns_about_vswr_by_the_etk_rule_whatever_the_otk_mode(otk, otk_control, expected):  # noqa: F811
+    """«нет замера» КСВН — по правилу ЭТК (`etk_builder.vswr_required`), тому же, что держит паспорт (`vswr_missing`
+    карточки изделия), а не по обязательности строки чек-листа: при «без проверки» замер требуется у каждого."""
+    client, sessions, warehouse = otk
+    _as(QUALITY)
+    card = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}}, "otkControl": otk_control},
+                      index=f"КБ{20 + len(str(otk_control))}")
+    task = _launch(client, card, key=f"batch-c-{otk_control['mode']}", quantity=3)
+    _hand(task, 3)
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    window = _window(client, task)
+    vswr_missing = [("vswr" in item["missing"]) for item in window["items"]]
+    assert vswr_missing == [_card(client, item["serial_id"])["item"]["vswr_missing"] for item in window["items"]]
+    assert vswr_missing == expected
+    assert {"key": "vswr", "title": "КСВН"} in window["columns"]
+    response = _post(client, task, window["task"]["version"], items=[item["serial_id"] for item in window["items"]])
+    assert response.status_code == 200, response.text
+    assert response.json()["unmeasured"] == sum(1 for item in window["items"] if item["missing"])

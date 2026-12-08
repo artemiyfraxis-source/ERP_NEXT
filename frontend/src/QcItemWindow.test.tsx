@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
 import { productionApi, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -99,13 +99,23 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
   const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
   const ready = card({ vswr, checks: card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok })) }, { version: 4, state: "open" });
   expect(acceptProblems(card())).toEqual(["«Внешний осмотр» — не проверено", "«Размеры» — не проверено", "«Маркировка» — не проверено", "КСВН не померен"]);
-  expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual(["КСВН на границе допуска — нужен повтор"]);
+  expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual([LEGACY_BORDER]);
+  expect(LEGACY_BORDER).toBe("КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер");
+  expect(remainingText({ ...ready, vswr: { ...vswr, verdict: "border" } })).toBe("осталось: КСВН (старый замер — перемерить)");
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "held" } })).toEqual(["КСВН ждёт подтверждения ОТК"]);
   expect(vswrLine(vswr)).toBe("1,27 при 11 820 МГц · годно");
   expect(remainingText(card())).toBe("осталось: осмотр, размеры, маркировка, КСВН");
   expect(remainingText(ready)).toBe("");
-  open(ready);
-  fireEvent.click(await screen.findByRole("button", { name: "Годно — следующее изделие" }));
+  open({ ...ready, vswr: { ...vswr, max_vswr: 1.6 }, loss: { verdict: "pass", verdict_name: "годно", peak_db: 1.4, peak_mhz: 5997, norm_db: 1.5, reason: "", source: "" } } as QcItemCard);
+  // Как в макете: значения плиток — два знака, результат строки — решение и ниже кто/когда, у готового — «все проверки годны».
+  expect(await screen.findByText("1,60")).toHaveClass("qci-value");
+  expect(screen.getByText("1,40 дБ")).toBeInTheDocument();
+  const visual = screen.getByRole("row", { name: /Внешний осмотр/ });
+  expect(within(visual).getByRole("button", { name: "Годно: Внешний осмотр", pressed: true })).toBeInTheDocument();
+  expect(within(visual).queryByText("годно")).toBeNull();   // решение уже на нажатой кнопке — слово не повторяется
+  expect(within(visual).getByText(/^Контролёр · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
+  expect(screen.getByText("все проверки годны")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Годно — следующее изделие" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 4, decision: "accept" }));
 });
 
@@ -276,4 +286,12 @@ it("takes the checklist points from the server, or splits a stored criterion", (
   expect(checkPoints(check(1, "visual", "Внешний осмотр", { points: ["Экран без бахромы; жила цела", "Гильза не проворачивается"] })))
     .toEqual(["Экран без бахромы; жила цела", "Гильза не проворачивается"]);
   expect(checkPoints(check(1, "visual", "Внешний осмотр", { criterion: "Пайка под лупой; Флюса нет; Пайка под лупой" }))).toEqual(["Пайка под лупой", "Флюса нет"]);
+});
+
+it("shows a decided row of a read-only item as the verdict and then who and when", async () => {
+  const ok = { result: "ok" as const, value: "500", checked_by: "Васильев Артемий", checked_at: "2026-12-02T17:46:00+03:00" };
+  open(card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, ...ok } : row)) }, { can_check: false }));
+  const row = await screen.findByRole("row", { name: /Размеры/ });
+  expect(within(row).getByText("годно · 500").tagName).toBe("B");
+  expect(within(row).getByText(/^Васильев Артемий · \d\d\.\d\d \d\d:\d\d$/)).toHaveClass("muted");
 });

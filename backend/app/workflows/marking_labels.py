@@ -29,8 +29,8 @@ from app.modules.techcards.etk_read import issued_card_for_item, pinned_card
 from app.modules.techcards.infrastructure import ProjectTechcardRow, SqlAlchemyTechcardRepository
 from app.modules.warehouse.devices import PrinterRow, printer_online
 from app.modules.warehouse.label_jobs import (
-    JobFinished, LabelJobRow, add_marking_job, ancestor_sequence, cancel_pending_marking, expire_marking, marking_halts,
-    pending_marking_by_printer, reprint_tree,
+    NO_REASON, JobFinished, LabelJobRow, add_marking_job, ancestor_sequence, cancel_pending_marking, expire_marking,
+    marking_halts, pending_marking_by_printer, reprint_tree,
 )
 from app.modules.warehouse.marking_profiles import MarkingBatchRow, MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.marking_render import DPI, Geometry, dots, halves, render
@@ -41,6 +41,7 @@ from app.modules.warehouse.printer_commands import (
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
+from app.shared.persistence import AuditEventRow
 from app.shared.http_auth import Principal, production_edit_principal, require_section, section_allowed
 
 router = APIRouter(prefix="/api/production/marking", tags=["production"])
@@ -119,9 +120,39 @@ def audit(uow, actor, now, identifier, action, **details):
                             actor=actor, occurred_at=now, details=details))
 
 
-def profile_view(row):
+def calibration_times(session, rows):
+    """When each profile was last confirmed calibrated: the latest ruler check («calibration_checked»), else the save
+    that started its current calibrated run after the journal saw it uncalibrated; an ordinary save or a rename does
+    not move it, an uncalibrating save clears it. None while uncalibrated or when the calibration predates the journal."""
+    ids = [row.id for row in rows if row.calibrated]
+    result = {}
+    if not ids:
+        return result
+    events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.marking_profile_saved",
+        AuditEventRow.aggregate_id.in_(ids)).order_by(AuditEventRow.occurred_at))
+    uncalibrated: set = set()
+    for event in events:
+        details = event.details or {}
+        if details.get("calibrated") and details.get("calibration_checked"):
+            result[event.aggregate_id] = event.occurred_at
+        elif details.get("calibrated"):
+            # A plain save starts a run only after the journal saw the profile uncalibrated; before that the
+            # calibration is older than the journal and its date is unknown.
+            if event.aggregate_id in uncalibrated:
+                result.setdefault(event.aggregate_id, event.occurred_at)
+        else:
+            result.pop(event.aggregate_id, None)
+            uncalibrated.add(event.aggregate_id)
+    return result
+
+
+def profile_view(row, session=None, times=None):
+    if times is None:
+        times = calibration_times(session, [row]) if session is not None else {}
+    moment = times.get(row.id) if row.calibrated else None
     return {"id": str(row.id), "equipment_id": str(row.equipment_id) if row.equipment_id else None,
-            "name": row.name, "version": row.version, "calibrated": row.calibrated, "geometry": row.geometry}
+            "name": row.name, "version": row.version, "calibrated": row.calibrated,
+            "calibrated_at": moment.isoformat() if moment else None, "geometry": row.geometry}
 
 
 def binding_view(row, session=None):
@@ -163,6 +194,7 @@ def machines(_principal: ReadUser, factory: Factory, now: Now):
         expire_commands(uow.session, now)
         profiles = list(uow.session.scalars(select(MarkingProfileRow).order_by(MarkingProfileRow.inventory_number, MarkingProfileRow.name)))
         grouped = {}
+        times = calibration_times(uow.session, profiles)
         for profile in profiles:
             machine = catalog.get(profile.equipment_id)
             if machine is None:
@@ -170,7 +202,7 @@ def machines(_principal: ReadUser, factory: Factory, now: Now):
             item = grouped.setdefault(str(machine.id), {"equipment_id": str(machine.id),
                 "inventory_number": machine.fields.get(INV_KEY, profile.inventory_number), "name": machine.display_text,
                 "binding": binding_view(uow.session.get(MarkingBindingRow, machine.id), uow.session), "profiles": []})
-            item["profiles"].append(profile_view(profile))
+            item["profiles"].append(profile_view(profile, times=times))
         printers, peel = [], {}
         for printer, pc in uow.session.execute(select(PrinterRow, ScanAgentRow).join(ScanAgentRow)):
             seen = printer.last_seen.replace(tzinfo=now.tzinfo) if printer.last_seen.tzinfo is None else printer.last_seen
@@ -240,6 +272,8 @@ class ProfileInput(BaseModel):
     geometry: Geometry
     # The material name the operator picks («Флажок 100×20»); absent — unchanged.
     name: str | None = Field(default=None, max_length=200)
+    # «Калибровать по линейке» finished: a fresh confirmation moves the calibration date (a plain save does not).
+    calibration_checked: bool = False
 
 
 def profile_name(session, profile, requested):
@@ -326,7 +360,7 @@ def create_profile(equipment_id: UUID, payload: NewProfileInput, principal: Conf
             audit(uow, principal.actor, now, row.id, "profile_created", equipment_id=str(equipment_id), name=name,
                   copy_from=str(payload.copy_from) if payload.copy_from else None,
                   width_mm=geometry["width_mm"], height_mm=geometry["height_mm"])
-            result = profile_view(row)
+            result = profile_view(row, uow.session)
             uow.commit()
             return result
     return checked(create)
@@ -356,10 +390,11 @@ def save_profile(profile_id: UUID, payload: ProfileInput, principal: ConfigUser,
                 raise ValueError(f"У этого станка уже есть профиль «{name}»") from error
             if changed.rowcount != 1:
                 raise ConcurrentProductionUpdate(STALE)
+            checked_now = {"calibration_checked": True} if calibrated and payload.calibration_checked else {}
             audit(uow, principal.actor, now, profile_id, "profile_saved", version=payload.version + 1, calibrated=calibrated,
-                  **renamed, **peel)
+                  **renamed, **peel, **checked_now)
             uow.session.refresh(profile)
-            result = profile_view(profile)
+            result = profile_view(profile, uow.session)
             uow.commit()
             return result
     return checked(save)
@@ -707,19 +742,84 @@ def batch_view(batch, session, now=None):
             "serial": rows[job.sequence - 1].get("serial") if job.sequence <= len(rows) else None,
             "print_state": states[job.id],
             "status_label": PRINT_STATE_LABELS[states[job.id]] if states[job.id] else STATUS_LABELS[job.status],
-            "message": job_message(job),
+            "message": job_words(job), "message_raw": job_message(job, raw=True),
             "spool_job_id": (job.receipt or {}).get("spool_job_id")} for job in jobs]}
 
 
-def job_message(job):
+_WIDTH = r"([\d.,]+)\s*[–—-]\s*([\d.,]+)\s*мм"
+OUT_OF_BOUNDS = "Надпись выходит за край печати"
+OUT_OF_BOUNDS_ADVICE = "уменьшите зону текста в «Наладке»"
+UNKNOWN_PRINT_ERROR = "Принтер не напечатал — подробности в журнале"
+# The one table of agent/driver errors in operator words; the ОБ.101 card and the print window both show its result.
+PRINT_ERROR_RULES = (
+    (r"delivery unknown|\b(StartDoc|StartPage|EndPage|EndDoc) failed\b|\bPrint cancelled\b",
+     "Неизвестно, напечаталась ли этикетка — посмотрите на принтер и укажите результат"),
+    (r"\bprinter\b.{0,20}\bnot found\b|\bno such printer\b|\bprinter\b.{0,20}\b(offline|not available|unavailable)\b",
+     "Принтер не найден или выключен — проверьте питание и кабель"),
+    (r"\bpaper\b.{0,10}\b(out|empty|end)\b|\bout of (paper|labels|media)\b|\bno (paper|media)\b|\bmedia (out|empty)\b|\blabels? (empty|ran out)\b",
+     "В принтере закончились этикетки — вставьте рулон"),
+    (r"\bpeel(er|ing)?\b|\bsensor\b|\bgap\b", "Этикетка не отделилась или датчик не сработал — проверьте рулон и режим отделения"),
+    (r"\b(cover|lid)\b.{0,10}\bopen|\bhead\b.{0,5}\bopen", "Крышка принтера открыта — закройте её"),
+    (r"\bdriver\b", "Драйвер принтера не принял размер этикетки или настройки печати — проверьте размер в профиле и носитель в драйвере"),
+    (r"\btime.?out\b|\btimed out\b", "Принтер не ответил вовремя — проверьте связь и повторите"),
+)
+
+
+def operator_print_error(raw):
+    """The agent's or driver's raw failure text in the operator's words ('' stays ''). Russian text (a Windows driver
+    message, the operator's own reason after «Разобрать», the late-answer note) is shown as written — only the
+    PowerShell wrapper is cut; English text is matched by whole words; unknown English becomes a generic line."""
+    text = (raw or "").strip()
+    if not text:
+        return ""
+    inner = re.sub(r'^Исключение при вызове\s+"[^"]*"\s+с\s+"?\d+"?\s+аргументами:\s*', "", text, flags=re.I).replace('"', "").strip()
+    if re.search(r"Raster ink outside printable bounds|\bout of (printable )?bounds\b", text, re.I):
+        printable = re.search(rf"печатает по ширине\s*{_WIDTH}", text, re.I)
+        ink = re.search(rf"краска по ширине\s*{_WIDTH}", text, re.I)
+        if printable and ink:
+            return f"{OUT_OF_BOUNDS}: принтер печатает по ширине {printable[1]}–{printable[2]} мм, текст до {ink[2]} мм — {OUT_OF_BOUNDS_ADVICE}"
+        return f"{OUT_OF_BOUNDS} — {OUT_OF_BOUNDS_ADVICE}"
+    if re.search(r"[А-Яа-яЁё]", inner):
+        return inner
+    for pattern, words in PRINT_ERROR_RULES:
+        if re.search(pattern, text, re.I):
+            return words
+    return UNKNOWN_PRINT_ERROR
+
+
+def job_message(job, raw=False):
+    """The job's failure text: the agent's or driver's own words with `raw`, else the late agent answer mapped."""
     receipt = job.receipt or {}
     if job.status == "unknown" and receipt.get("outcome") in ("spooled", "failed"):
         # The agent answered after its lease ran out: the operator decides, the agent's word is a hint.
-        late = STATUS_LABELS[receipt["outcome"]] + (f": {receipt['message']}" if receipt.get("message") else "")
+        said = receipt.get("message") or ""
+        late = STATUS_LABELS[receipt["outcome"]] + (f": {said if raw else operator_print_error(said)}" if said else "")
         return f"{job.error or ''} Агент сообщил позже — {late}".strip()
-    if job.status == "spooled" and receipt.get("print_state") in ("error", "cancelled") and receipt.get("print_message"):
-        return receipt["print_message"]
+    if job.status == "spooled":
+        # Printed (by the agent or as the operator resolved it): only a spool error reported afterwards is a message —
+        # never the receipt's old «delivery unknown» or a late failure the operator overruled.
+        if receipt.get("print_state") in ("error", "cancelled"):
+            return receipt.get("print_message") or ""
+        return ""
     return job.error or receipt.get("message", "")
+
+
+UNKNOWN_OUTCOME = "Неизвестно, напечаталась ли этикетка — посмотрите на принтер и укажите результат"
+
+
+def job_words(job):
+    """What the operator reads in the batch table and on the card: the reason he wrote himself as written; an
+    outcome the agent could not learn never as «не напечатал» (the label may be out — a reprint would duplicate it)."""
+    receipt = job.receipt or {}
+    agents = (receipt.get("message") or "", NO_REASON) if receipt.get("outcome") == "failed" else ()
+    if job.status == "failed" and (job.error or "") not in agents:
+        # Not the agent's own failure: the reason the operator wrote at «Указать результат» (or the system's Russian
+        # text) — shown as written, whatever the language.
+        return job.error or receipt.get("message", "")
+    shown = operator_print_error(job_message(job))
+    if job.status == "unknown" and shown in ("", UNKNOWN_PRINT_ERROR):
+        return UNKNOWN_OUTCOME
+    return shown
 
 
 def batch_access(batch, principal, uow):

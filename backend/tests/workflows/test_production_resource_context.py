@@ -101,6 +101,47 @@ def test_several_machine_models_of_one_operation_are_alternatives():
         context.validate(task, allocation(U2, U98))
 
 
+def test_no_unit_of_the_etk_models_on_the_site_warns_and_assigns_without_a_machine():
+    """РЗ-0035 Cat5e: the ETK lists ОБ.094 and ОБ.095, the site has neither — a warning, not a refusal (owner 29.10)."""
+    task, operation, document = data()
+    document["operations"][0]["card"]["tooling"].append({"section": "Оборудование", "inventory_number": "ОБ.098"})
+
+    class Zhuk(Context):  # ЖУК: no ОБ.098 unit, and its ОБ.027.3 is written off here
+        def site(self, task, operators, machine_sites=()):
+            return "ЖУК"
+
+        def catalog(self):
+            return tuple(unit for unit in super().catalog() if str(unit.id) != U3)
+
+    allocation = PhysicalAllocation(task.id, operation.id, (uuid4(),), ())
+    warnings = Zhuk(document).validate(task, allocation, allow_missing=True)
+    assert warnings == ("Операция ЭТК №1: на площадке ЖУК нет действующего станка ОБ.027, ОБ.098 из ЭТК"
+                        " — назначено без станка",)
+    # Opt-in only: a caller that cannot show the warning (auto-schedule, the queue's «Готово») is refused as before.
+    with pytest.raises(ResourceConflict, match="Явно выберите"):
+        Zhuk(document).validate(task, allocation)
+    with pytest.raises(ResourceConflict, match="Явно выберите"):  # ЦАР has both models: the master must choose
+        Context(document).validate(task, allocation, allow_missing=True)
+    bound = PhysicalAllocation(task.id, operation.id, (uuid4(),), (MachineBinding(1, U2),))
+    assert Context(document).validate(task, bound, allow_missing=True) == ()
+    extra = PhysicalAllocation(task.id, operation.id, (uuid4(),), (MachineBinding(1, U2), MachineBinding(2, U98)))
+    for allow in (False, True):  # a position the ETK does not have
+        with pytest.raises(ResourceConflict, match="Явно выберите"):
+            Context(document).validate(task, extra, allow_missing=allow)
+
+
+def test_the_default_refusal_keeps_its_text_before_the_site_is_known():
+    """Without `allow_missing` the missing machine is refused first, as before #1248: not «площадка не определена»."""
+    task, operation, document = data()
+
+    class Unknown(Context):
+        def site(self, task, operators, machine_sites=()):
+            raise ResourceConflict("Уточните площадку исполнителей операции")
+
+    with pytest.raises(ResourceConflict, match="Явно выберите физический станок"):
+        Unknown(document).validate(task, PhysicalAllocation(task.id, operation.id, (uuid4(),), ()))
+
+
 def test_single_model_operation_still_refuses_another_model():
     task, operation, document = data()
     context = Context(document)

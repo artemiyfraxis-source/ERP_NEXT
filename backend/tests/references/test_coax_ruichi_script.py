@@ -70,7 +70,7 @@ def run(url, mode):
 
 def coax_rows(engine):
     with engine.connect() as connection:
-        rows = connection.execute(text("select fields from tech_operation_records where tab = 'coax'")).scalars().all()
+        rows = connection.execute(text("select fields from coax_connector_records")).scalars().all()
     parsed = [json.loads(row) if isinstance(row, str) else row for row in rows]
     return {(item["Артикул"], item["Провод"]): item for item in parsed}
 

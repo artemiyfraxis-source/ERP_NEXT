@@ -56,9 +56,9 @@ afterEach(() => { vi.useRealTimers(); cleanup(); vi.restoreAllMocks(); window.lo
 const NOW = new Date(2026, 11, 8, 12, 0);
 
 it("merged board: seven columns, issued kits in «В цехе» (КБ Выдана and Выдана частично), picked ones in «К выдаче»", () => {
-  expect(COLUMNS.all.map((info) => info.title)).toEqual(["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "В цехе", "Возвращено", "Закрыто"]);
+  expect(COLUMNS.map((info) => info.title)).toEqual(["Не начата", "Набирается", "Ждёт поставки", "К выдаче", "В цехе", "Возвращено", "Закрыто"]);
   const bound = (id: string) => line(id, { reserved: "4", lot });
-  const board = buildBoard("all", [
+  const board = buildBoard([
     kit("P1", "КБ1", "Новая", [line("1")]), kit("P2", "КБ1", "Недоукомплектован", [bound("2"), line("3")]),
     kit("P3", "КБ1", "Укомплектован", [bound("4")]), kit("P4", "КБ1", "Готов к выдаче", [bound("5")]),
     kit("P5", "КБ1", "КБ Выдана", [bound("6")]), kit("P6", "КБ1", "Выдана частично", [bound("7")], { kb_quantity: 60, pieces_issued: 20, pieces_covered: 40 }),

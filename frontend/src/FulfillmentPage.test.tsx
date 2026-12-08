@@ -66,7 +66,7 @@ async function expand(number: string) {
   fireEvent.click((await screen.findAllByText(number))[0]);
 }
 
-/* «Выдача со списанием» opens on «Укомплектован» + «КБ Возвращена»; «Все» shows every stage of the screen. */
+/* The screen opens on the board; its table has «Все» and a chip per board column. */
 async function showAll() {
   fireEvent.click((await screen.findAllByRole("button", { name: /^Все · / }))[0]);
 }
@@ -182,7 +182,7 @@ it("lets a technical lead with edit on handout hand a kit out", async () => {
   });
   vi.spyOn(window, "confirm").mockReturnValue(true);
 
-  render(<FulfillmentPage principal={director} mode="give" />);
+  render(<FulfillmentPage principal={director} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
   fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
@@ -291,7 +291,7 @@ it("creates a manual request from warehouse lots picked FIFO, as IssueForm", asy
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "+ Заявка" }));
   fireEvent.change(screen.getByLabelText("Назначение"), { target: { value: "48К.13" } });
   fireEvent.change(screen.getByLabelText("Поиск по складу"), { target: { value: "разъ" } });
@@ -333,24 +333,22 @@ it("searches by number, purpose, requester and status and counts every stage in 
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await screen.findByRole("button", { name: "Не начата · 1" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Недоукомплектован · 1" })).toBeInTheDocument();
-  // «Готов к выдаче» is not a stage of its own any more: it counts in «Укомплектован», no checkbox, no chip.
-  expect(screen.getByRole("button", { name: "Укомплектован · 1" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Набирается · 1" })).toBeInTheDocument();
+  // «Готов к выдаче» is not a stage of its own: it counts in «К выдаче», no checkbox, no chip.
+  expect(screen.getByRole("button", { name: "К выдаче · 1" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Готов к выдаче/ })).not.toBeInTheDocument();
   expect(screen.queryByLabelText("показать «Готов к выдаче»")).not.toBeInTheDocument();
-  expect(screen.queryByText("FRX-ISS-26-0003")).not.toBeInTheDocument();
-  await showAll();
   expect(await screen.findByText("FRX-ISS-26-0003")).toBeInTheDocument();
 
-  fireEvent.change(screen.getByLabelText("Поиск: Запросы на комплектацию"), { target: { value: "петров КБ1" } });
+  fireEvent.change(screen.getByLabelText("Поиск: Комплектация и выдача"), { target: { value: "петров КБ1" } });
   // A request of a project is found inside its project tile.
   expect(screen.getByRole("button", { name: /^708К\.4/ })).toBeInTheDocument();
   expect(screen.queryByText("FRX-ISS-26-0001")).not.toBeInTheDocument();
   // issFilterRender_: the chips count what the search left.
   expect(screen.getByRole("button", { name: "Не начата · 0" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Недоукомплектован · 1" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Набирается · 1" })).toBeInTheDocument();
 });
 
 function kitRequests() {
@@ -372,30 +370,30 @@ function mockKit() {
   });
 }
 
-it("the picking table opens on «К набору»: new and short requests only, «Новая» reads «Не начата», «Все» is last", async () => {
+it("the table chips are the board's columns: «Все» first, no stage preselected, «Новая» reads «Не начата»", async () => {
   mockKit();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   const group = await screen.findByRole("group", { name: "Быстрый отбор" });
-  expect(within(group).getByRole("button", { name: "К набору · 2" })).toHaveAttribute("aria-pressed", "true");
-  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["К набору · 2", "Не начата · 1", "Недоукомплектован · 1", "Укомплектован · 2", "Выдана частично · 0", "Все · 4"]);
+  expect(within(group).getByRole("button", { name: "Все · 4" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(group).getAllByRole("button").map((button) => button.textContent)).toEqual(["Все · 4", "Не начата · 1", "Набирается · 1", "Ждёт поставки · 0", "К выдаче · 2", "В цехе · 0", "Возвращено · 0"]);
   expect(screen.queryByText("Новая")).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^708К.4/ }).length).toBeGreaterThan(0);
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
-  expect(screen.queryByText("FRX-ISS-26-0005")).not.toBeInTheDocument();
+  expect(screen.getByText("FRX-ISS-26-0005")).toBeInTheDocument();
   // The project card from the table shows every active КБ of the project, whatever the chip.
   fireEvent.click(screen.getAllByRole("button", { name: /^708К.4/ })[0]);
   expect(await screen.findByRole("tab", { name: /КБ1/ })).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: /КБ2/ })).toBeInTheDocument();
 });
 
-it("«Все» and a stage chip widen or narrow the picking table", async () => {
+it("«Все» and a column chip widen or narrow the table", async () => {
   mockKit();
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Все · 4" }));
   expect(screen.getByText("FRX-ISS-26-0005")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Укомплектован · 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "К выдаче · 2" }));
   expect(screen.queryByText("FRX-ISS-26-0001")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "К набору · 2" }));
+  fireEvent.click(screen.getByRole("button", { name: "Не начата · 1" }));
   expect(screen.queryByText("FRX-ISS-26-0005")).not.toBeInTheDocument();
   expect(screen.getByText("FRX-ISS-26-0001")).toBeInTheDocument();
 });
@@ -413,7 +411,7 @@ it("opens a project with every request of it and a whole-order view", async () =
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
 
   const tabs = screen.getByRole("tablist", { name: "Заявки проекта" });
@@ -438,7 +436,7 @@ it("the board shows a manual request as its own card, opens its request card and
   });
   window.localStorage.removeItem("erp.fulfillment.view");
 
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   expect(await screen.findByRole("button", { name: "Открыть 728К.2" })).toBeInTheDocument();
   expect(screen.queryByText("REQ.26.0000001")).not.toBeInTheDocument();
 
@@ -462,7 +460,7 @@ it("opens a project whose every request is closed from the «Закрыто» co
   });
   window.localStorage.removeItem("erp.fulfillment.view");
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Открыть 115К.4" }));
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
   expect(within(screen.getByRole("dialog")).getByText(/Проект 115К\.4/)).toBeInTheDocument();
@@ -553,7 +551,7 @@ it("closes an issued request without return on the handout screen", async () => 
   });
 
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
   // issMove_: every stage move asks first; «Отмена» in the dialog leaves the request as it is.
@@ -578,7 +576,7 @@ it("warns that handing the kit out writes the stock off before it does", async (
   });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
   fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
@@ -604,7 +602,7 @@ it("lets only the administrator delete a request", async () => {
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={{ ...principal, roles: ["admin"], access_level: "admin" }} mode="pick" />);
+  render(<FulfillmentPage principal={{ ...principal, roles: ["admin"], access_level: "admin" }} mode="all" />);
   await expand("FRX-ISS-26-0001");
   fireEvent.click(await screen.findByRole("button", { name: "Удалить заявку" }));
 
@@ -622,7 +620,7 @@ it("offers «Удалить заявку» to superadmin and admin alone, never 
   });
   for (const level of ["commercial", "tech_lead", "foreman", "operator"]) {
     mocks();
-    const view = render(<FulfillmentPage principal={{ ...principal, roles: [level], access_level: level, permissions: { fulfillment: "edit", handout: "edit" } }} mode="pick" />);
+    const view = render(<FulfillmentPage principal={{ ...principal, roles: [level], access_level: level, permissions: { fulfillment: "edit", handout: "edit" } }} mode="all" />);
     await expand("FRX-ISS-26-0001");
     await screen.findByRole("button", { name: "Выбрать ГРН" });
     expect(screen.queryByRole("button", { name: "Удалить заявку" })).not.toBeInTheDocument();
@@ -630,7 +628,7 @@ it("offers «Удалить заявку» to superadmin and admin alone, never 
     vi.restoreAllMocks();
   }
   mocks();
-  render(<FulfillmentPage principal={{ ...principal, roles: ["superadmin"], access_level: "superadmin", permissions: {} }} mode="pick" />);
+  render(<FulfillmentPage principal={{ ...principal, roles: ["superadmin"], access_level: "superadmin", permissions: {} }} mode="all" />);
   await expand("FRX-ISS-26-0001");
   expect(await screen.findByRole("button", { name: "Удалить заявку" })).toBeInTheDocument();
 });
@@ -658,7 +656,7 @@ it("creates a request from a calculation link: preview by warehouse, picks and �
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: "Заявка по расчёту" }));
   fireEvent.click(screen.getByRole("button", { name: "Подобрать" }));
   expect(await screen.findByText("Вставь ссылку на расчёт.")).toBeInTheDocument();
@@ -715,7 +713,7 @@ const projectLots = [
 ];
 
 async function openWholeOrder() {
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await showAll();
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
 }
@@ -733,7 +731,7 @@ it("shows the purchased name in bold and unique read-only links across КБ and 
     ], next_cursor: null });
     throw new Error(`Unexpected request: ${input}`);
   });
-  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view" } }} mode="pick" />);
+  render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view" } }} mode="all" />);
   await showAll();
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
   const row = screen.getByText("CON-001").closest("tr")!;
@@ -771,7 +769,7 @@ async function openWithCandidates(candidates: ReturnType<typeof candidateOf>[], 
     if (path === "/api/issues/projects/728%D0%9A.2/candidates") return json({ positions: [{ article: "CON-001", name: "Разъём", unit: "шт", candidates, more }] });
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
 }
 
@@ -834,7 +832,7 @@ it("«Возможно есть» is for those who can pick: the viewer gets nei
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...kb1, status: "Недоукомплектован" }], next_cursor: null });
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { fulfillment: "view" } }} mode="pick" />);
+  render(<FulfillmentPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { fulfillment: "view" } }} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
   await screen.findByRole("cell", { name: "CON-001" });
   expect(screen.queryByText("Возможно есть")).not.toBeInTheDocument();
@@ -969,7 +967,7 @@ it("opens the whole-order lot picker with the position's name in the search; «�
     if (path.endsWith("/candidates")) return json({ positions: [{ article: "CON-001", name: "XHP-4", unit: "шт", candidates: [candidateOf(jst, "fuzzy")], more: 0 }] });
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
   fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
   const search = await screen.findByRole("searchbox", { name: "Поиск партий для XHP-4" });
@@ -1074,7 +1072,7 @@ it("marks one line «есть, не заведено», counts it as closed and 
     }
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await expand(request.number);
   expect(await screen.findByText("Набрано 0 из 1 поз. · ждут ГРН: 1")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Есть, не заведено" }));
@@ -1099,7 +1097,7 @@ it("marks only part of one line «есть, не заведено»: the quantit
     if (path === url) { calls.push(JSON.parse(String(init?.body))); return json({ request }); }
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await expand(request.number);
   fireEvent.click(await screen.findByRole("button", { name: "Есть, не заведено" }));
   const dialog = screen.getByRole("dialog", { name: "Сколько есть: Разъём" });
@@ -1132,7 +1130,7 @@ it("marks one line «нет на складе»: it stays open, shows who and wh
     }
     throw new Error(`Unexpected request: ${path}`);
   });
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await expand(request.number);
   fireEvent.click(await screen.findByRole("button", { name: "Нет на складе" }));
   expect(await screen.findByText("Набрано 0 из 1 поз. · нет на складе: 1")).toBeInTheDocument();
@@ -1175,7 +1173,7 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
   const bodies: unknown[] = [];
   issueFetch(order([{ status: "Укомплектован", handout_place: "1B3" }, { status: "Готов к выдаче", handout_location: "1B3" }]), bodies);
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
   fireEvent.click(screen.getByRole("button", { name: "Выдать комплект…" }));
@@ -1186,8 +1184,6 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
   fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
   await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   expect(await screen.findByText("Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1.")).toBeInTheDocument();
-  // «Отправить на выдачу» stays the picker's step on «Запросы на комплектацию», not a second button here.
-  expect(screen.queryByRole("button", { name: "Отправить на выдачу" })).not.toBeInTheDocument();
 });
 
 it("issues the ticked КБ of the whole order in one call; a КБ not picked is disabled with what is picked", async () => {
@@ -1199,7 +1195,7 @@ it("issues the ticked КБ of the whole order in one call; a КБ not picked is 
     { status: "КБ Выдана", at_issued: "2026-10-05T15:20:00", lines: [{ ...boundLine, reserved: "0", issued: "4" }] },
   ]), bodies);
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ }));
 
@@ -1234,7 +1230,7 @@ it("keeps the chooser open and names the КБ when the server refuses the batch"
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ }));
   fireEvent.change(await screen.findByLabelText("Получил"), { target: { value: "staff-1" } });
@@ -1250,7 +1246,7 @@ it("keeps the issue button visible but disabled, with the reason, when no КБ i
     { status: "Недоукомплектован", lines: [boundLine, { ...request.lines[0], id: "waiting" }] },
   ]), []);
 
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   expect(screen.getByRole("tab", { name: "КБ1 · выдан" })).toBeInTheDocument();
   const issue = screen.getByRole("button", { name: "Выдать комплекты" });
@@ -1258,30 +1254,21 @@ it("keeps the issue button visible but disabled, with the reason, when no КБ i
   expect(issue).toHaveAttribute("title", expect.stringContaining("Нет КБ, готовых к выдаче"));
 });
 
-it("gives no issue action without the handout right or on the picking screen", async () => {
+it("gives no issue action without the handout right", async () => {
   issueFetch(order([{ status: "Укомплектован" }, { status: "Готов к выдаче" }]), []);
   const picker: Principal = { ...principal, permissions: { fulfillment: "edit", handout: "view" } };
 
-  const { unmount } = render(<FulfillmentPage principal={picker} mode="give" />);
+  render(<FulfillmentPage principal={picker} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   expect(screen.queryByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
   expect(screen.queryByRole("button", { name: "Выдать комплект" })).not.toBeInTheDocument();
-  unmount();
-
-  render(<FulfillmentPage principal={principal} mode="pick" />);
-  await showAll();
-  fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
-  expect(screen.queryByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  expect(screen.queryByRole("button", { name: "Выдать комплект" })).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Отправить на выдачу" })).toBeInTheDocument();
 });
 
 it("the handout board puts a kit at the handout point into «К выдаче» with its place, and an issued one into «В цехе»", async () => {
   issueFetch(order([{ status: "Готов к выдаче", handout_location: "1B3" }, { status: "КБ Выдана", project: "40К.1", purpose: "40К.1 · КБ1 · Жгут" }]), []);
   window.localStorage.removeItem("erp.fulfillment.view");
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   const toIssue = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(toIssue).findByText("1B3")).toBeInTheDocument();
   expect(within(screen.getByRole("region", { name: "В цехе" })).getByRole("button", { name: "Открыть 40К.1" })).toBeInTheDocument();
@@ -1290,7 +1277,7 @@ it("the handout board puts a kit at the handout point into «К выдаче» w
 
 it("shows a kit at the handout point as «Укомплектован» with its place in the table, never as «Готов к выдаче»", async () => {
   issueFetch([{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], []);
-  render(<FulfillmentPage principal={principal} mode="give" />);
+  render(<FulfillmentPage principal={principal} />);
   const badge = (await screen.findAllByText("Укомплектован · 1B3"))[0];
   expect(badge).toHaveAttribute("title", "Лежит в зоне выдачи: 1B3");
   expect(screen.queryByText("Готов к выдаче")).not.toBeInTheDocument();
@@ -1305,7 +1292,7 @@ it("draws «Отменить заявку» as a danger button and asks before c
     throw new Error(`Unexpected request: ${path}`);
   });
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  render(<FulfillmentPage principal={principal} mode="pick" />);
+  render(<FulfillmentPage principal={principal} mode="all" />);
   await expand(request.number);
   const cancel = await screen.findByRole("button", { name: "Отменить заявку" });
   expect(cancel).toHaveClass("secondary", "danger");

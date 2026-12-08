@@ -262,7 +262,9 @@ def test_legacy_custom_templates_are_isolated_from_categories(stand):
     assert client.get("/api/stock/labels/templates/lot", params=scope()).json()["formats"]["58x40"]["is_default"]
     with sessions() as session:
         row = session.scalar(select(LabelTemplateRow).where(LabelTemplateRow.category == ""))
-        assert row.template == legacy
+        # Stored without the designer's `hidden` key: the release before 08.12.2026 reads it too.
+        assert row.template == {"elements": [{key: value for key, value in element.items() if key != "hidden"}
+                                             for element in legacy["elements"]]}
     assert not lot_content(GrnLabelData("OLD.26.0000001", "", "", "1", "шт", "", None)).category
 
 

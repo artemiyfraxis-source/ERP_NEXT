@@ -6,9 +6,18 @@ import { closedLine } from "./FulfillmentPage";
 /* Общее для доски, окон и таблицы «Комплектация и выдача»: позиция = артикул + название + единица (деление строки по
    партиям позицию не умножает), счётчики в позициях и текст «заявку изменили». */
 
-/** Позиция комплекта — артикул + название + единица (как группирует сервер при выдаче частями). */
+// Единица позиции — как `_unit_key` сервера (fulfillment/domain.py): «шт» ≡ «Шт.», «м» ≡ «m»; иначе одна позиция с разным
+// написанием единицы делилась на экране на две группы, а сервер считает норму по одной.
+const UNIT_SYNONYMS: Record<string, string> = { m: "м", "метр": "м", "метры": "м", "штука": "шт", pcs: "шт" };
+export function unitKey(unit: string | null | undefined): string {
+  const folded = String(unit ?? "").trim().replace(/\.+$/, "").toLocaleLowerCase("ru");
+  return UNIT_SYNONYMS[folded] ?? folded;
+}
+
+/** Позиция комплекта — артикул + название + единица (как `portion_group_key` сервера при выдаче частями). */
 export function positionKey(line: Pick<FulfillmentLine, "article" | "name" | "unit">): string {
-  return [line.article, line.name, line.unit].map((value) => String(value ?? "").trim().toLocaleLowerCase("ru")).join("|");
+  const fold = (value: unknown) => String(value ?? "").trim().toLocaleLowerCase("ru");
+  return [fold(line.article), fold(line.name), unitKey(line.unit)].join("|");
 }
 
 /** Потребность каждой позиции на всю КБ: сумма её строк (выданные части, партии, ожидание). */
