@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi } from "./api";
 import type { FulfillmentHandout, FulfillmentRequest } from "./api";
 import { formatDay, formatDayMonth } from "./format";
-import { issuable, projectOf } from "./FulfillmentPage";
+import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
 import {
-  absentPositions, buildBoard, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, isOverdue, kbList, kbName, kbRow, lastAbsentDay,
-  overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
+  absentPositions, buildBoard, CHIPS, chipTest, COLUMNS, completeRows, DEADLINE_GROUPS, deadlineGroup, dueTone, extraPositions, extraReason, kbList, kbName, kbRow, lastAbsentDay,
+  mainOfExtra, openExtraFor, overReportOf, PAGE_SIZE, workshopStartOf, PARTLY, pieceRow, portionable, portionPrimary, progressOf, requestMatches, columnOf, startGroup, START_GROUPS,
+  type ChipId, type PieceRow, type BoardCard, type BoardMode, type ColumnId, type ColumnInfo,
 } from "./fulfillmentBoardModel";
 import { cardFound, requestsStamp, ScanGrnField, useBoardFound, versionsOf, type BoardFound } from "./FulfillmentPick";
 import "./productionIntake.css";
@@ -50,9 +51,15 @@ export interface BoardActions {
   closeRemainder: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   confirmOver: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   archive: () => void;
+  /** «Комплект вернулся…» / «Разнести…»: окно возврата на КБ карточки (на одном экране). */
+  giveBack: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  /** Окно проекта на вкладке одной заявки (ссылка между довыдачей и её КБ). */
+  openRequest: (request: FulfillmentRequest) => void;
 }
 interface Ctx extends BoardActions {
   mode: BoardMode; now: Date; busy: boolean; canEdit: boolean; canHandout: boolean;
+  /** Все заявки доски: довыдачу и её КБ связывают по проекту и названию КБ. */
+  all: FulfillmentRequest[];
   /** «На складе найдено» по проектам доски и «Набрать найденное» (резерв найденных строк карточки). */
   found: BoardFound; bindFound: (card: BoardCard) => void;
 }
@@ -75,24 +82,30 @@ const Row = ({ kb, value, pills }: { kb: string; value?: ReactNode; pills?: Reac
   <tr><td className="kb">{kb}</td><td className="n">{value}</td><td className="st">{pills}</td></tr>;
 
 /** КБ с количеством: «КБ3  60 шт  [шкала]  выдано 20 из 60, сдано 12». Тёмная часть шкалы — выдано, светлая — набрано и ждёт выдачи. */
-function PieceRows({ rows, picked, shop }: { rows: PieceRow[]; picked?: boolean; shop?: boolean }) {
+function PieceRows({ rows, picked, shop, ctx }: { rows: PieceRow[]; picked?: boolean; shop?: boolean; ctx?: Ctx }) {
   const pct = (value: number, total: number) => `${total ? Math.min(100, (value / total) * 100) : 0}%`;
-  return <div className="fb-pieces">{rows.slice(0, ROWS_SHOWN).map((row) => <div className="fb-piece" key={row.request.id} data-kb={row.kb}>
-    <span className="kb">{row.kb}</span><span className="fb-piece-q">{row.total} шт</span>
-    <div className="fb-bar" role="img" aria-label={`выдано ${row.issued} из ${row.total} шт, набрано на ${row.covered}`}>
-      <span className="fb-bar-done" style={{ width: pct(row.issued, row.total) }} /><span className="fb-bar-ready" style={{ width: pct(row.covered - row.issued, row.total) }} /></div>
-    <span className="fb-piece-t">{row.issued > 0 || !picked ? <>выдано <b>{row.issued}</b> из {row.total}</> : <>набрано на <b>{row.covered}</b> из {row.total}</>}
-      {row.delivered !== null && <>, сдано <b>{row.delivered}</b></>}</span>
-    {shop && <div className="fb-piece-t"><Handouts request={row.request} /></div>}
-  </div>)}{rows.length > ROWS_SHOWN && <div className="kb-more">ещё {rows.length - ROWS_SHOWN} КБ</div>}</div>;
+  return <div className="fb-pieces">{rows.slice(0, ROWS_SHOWN).map((row) => {
+    // Открытая довыдача: шкала не зелёная «всё выдано», а янтарная — комплект ещё добирается.
+    const extra = ctx && ctx.mode === "all" ? openExtraFor(row.request, ctx.all) : undefined;
+    return <div className="fb-piece" key={row.request.id} data-kb={row.kb}>
+      <span className="kb">{row.kb}</span><span className="fb-piece-q">{row.total} шт</span>
+      <div className="fb-bar" role="img" aria-label={`выдано ${row.issued} из ${row.total} шт, набрано на ${row.covered}${extra ? ", есть довыдача" : ""}`}>
+        <span className={extra ? "fb-bar-extra" : "fb-bar-done"} style={{ width: pct(row.issued, row.total) }} /><span className="fb-bar-ready" style={{ width: pct(row.covered - row.issued, row.total) }} /></div>
+      <span className="fb-piece-t">{row.issued > 0 || !picked ? <>выдано <b>{row.issued}</b> из {row.total}</> : <>набрано на <b>{row.covered}</b> из {row.total}</>}
+        {row.delivered !== null && <>, сдано <b>{row.delivered}</b></>}
+        {extra && <span className="fb-extra-pill">довыдача: {extraPositions(extra)} поз.</span>}</span>
+      {shop && <div className="fb-piece-t"><Handouts request={row.request} /></div>}
+      {extra && ctx && <div className="fb-piece-t fb-xlink">Довыдача набирается · <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(extra); }}>{kbName(extra)} · довыдача ↗</button></div>}
+    </div>;
+  })}{rows.length > ROWS_SHOWN && <div className="kb-more">ещё {rows.length - ROWS_SHOWN} КБ</div>}</div>;
 }
 
 /** КБ карточки: у кого есть количество — со шкалой штук, остальные — прежней строкой `legacy`. */
-function KbBlock({ card, legacy, picked, shop }: { card: BoardCard; legacy: (request: FulfillmentRequest) => ReactNode; picked?: boolean; shop?: boolean }) {
+function KbBlock({ card, legacy, picked, shop, ctx }: { card: BoardCard; legacy: (request: FulfillmentRequest) => ReactNode; picked?: boolean; shop?: boolean; ctx?: Ctx }) {
   const pieces = card.requests.map(pieceRow).filter((row): row is PieceRow => row !== null);
   const plain = card.requests.filter((request) => request.kb_quantity == null);
   return <>
-    {pieces.length > 0 && <PieceRows rows={pieces} picked={picked} shop={shop} />}
+    {pieces.length > 0 && <PieceRows rows={pieces} picked={picked} shop={shop} ctx={ctx} />}
     {plain.length > 0 && <Rows more={Math.max(0, plain.length - ROWS_SHOWN)}>{plain.slice(0, ROWS_SHOWN).map(legacy)}</Rows>}
   </>;
 }
@@ -128,7 +141,7 @@ function FoundLine({ card, ctx, more = false }: { card: BoardCard; ctx: Ctx; mor
   const total = card.requests.reduce((sum, request) => sum + (request.lines ?? []).length, 0);
   return <>
     {start && <div className="fb-start">цех с <b>{formatDayMonth(start)}</b></div>}
-    {known && ctx.canEdit && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? found : `${found} из ${total}`}</b> поз.</div>}
+    {known && ctx.canEdit && (!more || found > 0) && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? found : `${found} из ${total}`}</b> поз.</div>}
     {ctx.canEdit && found > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.bindFound(card)}>Набрать найденное · {found}</Act>}
   </>;
 }
@@ -138,9 +151,9 @@ function Act({ ctx, tone, onClick, children }: { ctx: Ctx; tone: "primary" | "se
     onClick={(event) => { event.stopPropagation(); onClick(); }}>{children}</button></div>;
 }
 
-function Deadline({ card, now }: { card: BoardCard; now: Date }) {
-  // Срок заявки — про набор и выдачу; у выданного в цех и вернувшегося он больше ничего не значит.
-  if (!card.deadline || card.column === "inShop" || card.column === "returned") return null;
+function Deadline({ card, now, mode }: { card: BoardCard; now: Date; mode: BoardMode }) {
+  // Срок заявки — про набор и выдачу; у вернувшегося он больше ничего не значит. На одном экране у «В цехе» срок остаётся.
+  if (!card.deadline || card.column === "returned" || (card.column === "inShop" && mode !== "all")) return null;
   const tone = dueTone(card.deadline, now);
   return <span className={`fb-due${tone ? ` ${tone}` : ""}`} title={`Срок заявки: ${formatDay(card.deadline)}`}>срок {formatDayMonth(card.deadline)}</span>;
 }
@@ -164,22 +177,27 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
   const names = (list: FulfillmentRequest[]) => kbList(list.map(kbName), 4);
   const positions = rows.reduce((sum, row) => sum + row.total, 0);
   const firstTab = card.requests[0]?.id;
+  const all = ctx.mode === "all";
+  const pickSide = ctx.mode !== "give";
+  const start = workshopStartOf(card.requests);
+  // На одном экране «цех с» стоит под сроком у каждой карточки; у набора её рисует FoundLine.
+  const startLine = all && start ? <div className="fb-start">цех с <b>{formatDayMonth(start)}</b></div> : null;
   switch (card.column) {
     case "notStarted":
       return <>
         <div className="board-card-kb">{card.requests.length} КБ · {positions} поз.</div>
-        {ctx.mode === "pick" && <FoundLine card={card} ctx={ctx} />}
+        {pickSide && <FoundLine card={card} ctx={ctx} />}
         {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Набрать…</Act>}
       </>;
     case "picking": {
       const progress = progressOf(card.requests);
       const complete = completeRows(rows);
-      const finishable = ctx.mode === "pick" ? complete.map((row) => row.request) : [];
+      const finishable = pickSide ? complete.map((row) => row.request) : [];
       const part = card.bucket === "part" ? card.requests : [];
       return <>
         <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
         <Bar {...progress} />
-        {ctx.mode === "pick" && <>
+        {pickSide && <>
           <FoundLine card={card} ctx={ctx} more />
           <PickRows card={card} />
           {complete.length > 0 && <div className="kb-more">{complete.length > 4 ? `набраны ${complete.length} КБ` : `${kbList(complete.map((row) => row.kb), 4)} ${complete.length > 1 ? "набраны" : "набран"} полностью`}</div>}
@@ -195,14 +213,18 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
       const lack = absentPositions(card.requests);
       const last = lastAbsentDay(card.requests);
       return <>
+        {startLine}
         <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
         <Bar {...progress} />
         <PickRows card={card} />
         <div className="todo danger">
-          <span className="todo-who">Нет на складе{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
-          {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span></div>)}
+          <span className="todo-who">{all ? "Не хватает" : "Нет на складе"}{last ? ` · отметка ${formatDayMonth(last)}` : ""}</span>
+          {lack.slice(0, 4).map((item) => <div key={`${item.name}|${item.unit}`} className="fb-lack"><span className="nm" title={item.name}>{item.name}</span><span className="n">{item.qty} {item.unit}</span>
+            {/* Дата прихода у позиции заявки не приходит (поле «ожидаемая поставка» есть только у строки закупки): честно «срок не известен». */}
+            {all && <span className="fb-lack-eta">срок не известен</span>}</div>)}
           {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
         </div>
+        {all && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card)}>Проверить приход…</Act>}
       </>;
     }
     case "picked": {
@@ -218,7 +240,8 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
       const ready = card.requests.filter(issuable);
       const byPieces = card.requests.filter(portionable);
       return <>
-        <KbBlock card={card} picked legacy={(request) => <Row key={request.id} kb={kbName(request)} value={`${(request.lines ?? []).length} поз.`}
+        {startLine}
+        <KbBlock card={card} picked ctx={ctx} legacy={(request) => <Row key={request.id} kb={kbName(request)} value={`${(request.lines ?? []).length} поз.`}
           pills={request.status === "Готов к выдаче" ? <Pill tone="ok">{request.handout_location || "на выдаче"}</Pill>
             : <Pill tone="wait">{request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />} />
         {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone={portionPrimary(byPieces[0]) ? "primary" : "secondary"} onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
@@ -227,12 +250,24 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     }
     case "inShop": {
       const byPieces = card.requests.filter(portionable);
+      const partly = card.requests.filter((request) => request.status === PARTLY);
+      const back = card.requests.filter((request) => request.status === "КБ Выдана");
       return <>
-        <KbBlock card={card} shop legacy={(request) => <Row key={request.id} kb={kbName(request)}
-          value={<Handouts request={request} />}
-          pills={request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />} />
-        {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
-        {ctx.canHandout && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card, { tab: firstTab })}>Комплект вернулся…</Act>}
+        {startLine}
+        <KbBlock card={card} shop ctx={ctx} legacy={(request) => {
+          const extra = all ? openExtraFor(request, ctx.all) : undefined;
+          return <Row key={request.id} kb={kbName(request)}
+            value={<Handouts request={request} />}
+            pills={extra ? <span className="fb-extra-pill">довыдача: {extraPositions(extra)} поз.</span> : request.kind === "extra" ? <Pill tone="info">довыдача</Pill> : undefined} />;
+        }} />
+        {all ? <>
+          {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.portion(card, byPieces)}>Выдать ещё…</Act>}
+          {ctx.canHandout && partly.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.closeRemainder(card, partly)}>Закрыть остаток…</Act>}
+          {ctx.canHandout && back.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.giveBack(card, back)}>Комплект вернулся…</Act>}
+        </> : <>
+          {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.portion(card, byPieces)}>Выдать на N шт…</Act>}
+          {ctx.canHandout && <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card, { tab: firstTab })}>Комплект вернулся…</Act>}
+        </>}
       </>;
     }
     case "returned":
@@ -240,7 +275,7 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
         <Rows more={Math.max(0, rows.length - ROWS_SHOWN)}>{rows.slice(0, ROWS_SHOWN).map((row) => <Row key={row.request.id} kb={row.kb}
           value={row.request.at_returned ? `вернулась ${formatDayMonth(row.request.at_returned)}` : "вернулась"}
           pills={row.request.return_location ? <Pill tone="wait">{row.request.return_location}</Pill> : undefined} />)}</Rows>
-        {ctx.canHandout && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card, { tab: firstTab })}>Разнести возврат…</Act>}
+        {ctx.canHandout && <Act ctx={ctx} tone="primary" onClick={() => all ? ctx.giveBack(card, card.requests) : ctx.open(card, { tab: firstTab })}>{all ? "Разнести…" : "Разнести возврат…"}</Act>}
       </>;
     default:
       return null;
@@ -256,17 +291,27 @@ function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     const place = [...new Set(card.requests.map((request) => request.handout_location).filter(Boolean))].join(", ");
     return <CompactLine card={card} ctx={ctx} tail={place} />;
   }
+  const all = ctx.mode === "all";
   const partly = ctx.canHandout ? card.requests.filter((request) => request.status === PARTLY) : [];
+  // На одном экране «Закрыть остаток…» лежит на карточке «В цехе», а «Выдать набранное…» и порции — в меню «⋯» карточки набора.
   const menu = [{ label: "Открыть", run: () => ctx.open(card) },
-    ...partly.map((request) => ({ label: `Закрыть остаток${card.requests.length > 1 ? ` ${kbName(request)}` : ""}…`, run: () => ctx.closeRemainder(card, [request]) }))];
-  return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
+    ...(all ? [] : partly.map((request) => ({ label: `Закрыть остаток${card.requests.length > 1 ? ` ${kbName(request)}` : ""}…`, run: () => ctx.closeRemainder(card, [request]) }))),
+    ...(all && ctx.canHandout && card.column === "picking" && card.requests.some(partlyIssuable)
+      ? [{ label: "Выдать набранное…", run: () => ctx.issuePicked(card, card.requests.filter(partlyIssuable)) }] : []),
+    ...(all && ctx.canHandout && card.column === "picking" && card.requests.some(portionable)
+      ? [{ label: "Выдать на N шт…", run: () => ctx.portion(card, card.requests.filter(portionable)) }] : [])];
+  const extra = all && card.requests.length === 1 && card.requests[0].kind === "extra" ? card.requests[0] : undefined;
+  const main = extra ? mainOfExtra(extra, ctx.all) : undefined;
+  return <article className={`board-card${extra ? " is-extra" : ""}`} data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
     <div className="board-card-head">
       <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={card.title} onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
         <strong>{card.title}</strong></button>
-      <Deadline card={card} now={ctx.now} />
+      <Deadline card={card} now={ctx.now} mode={ctx.mode} />
       <CardMenu items={menu} label={card.title} />
     </div>
+    {extra && <div className="fb-extra-why"><b>{extraReason(extra) || "довыдача"}</b> <span className="muted">{extra.number}</span></div>}
     <Body card={card} ctx={ctx} />
+    {extra && main && <div className="fb-xlink">Довыдача для {kbName(extra)} · <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(main); }}>{kbName(main)} в «{COLUMNS.all.find((info) => info.id === columnOf("all", main, ctx.now)?.column)?.title ?? "цехе"}» ↗</button></div>}
     <OverReport card={card} ctx={ctx} />
   </article>;
 }
@@ -300,6 +345,11 @@ function Column({ info, cards, ctx, filtered, folded, toggle }: {
   // Поиск или фильтр раскрывают свёрнутую по умолчанию «Не начата»: иначе найденное прячется за счётчиком.
   const fold = (id: string) => folded[`${info.id}:${id}`] ?? (id === "idle" && !filtered);
   const grouped = (): ReactNode => {
+    if (ctx.mode === "all" && (info.id === "notStarted" || info.id === "toIssue")) {
+      return START_GROUPS.map((group) => ({ group, list: cards.filter((card) => startGroup(card, ctx.now) === group.id) })).filter((item) => item.list.length)
+        .map(({ group, list }) => <Group key={group.id} id={`${info.id}:${group.id}`} title={group.title} tone={group.id === "overdue" || group.id === "wait" ? "is-late" : undefined} cards={list} ctx={ctx}
+          folded={fold(group.id)} toggle={toggle} />);
+    }
     if (ctx.mode === "pick" && info.id === "notStarted") {
       return DEADLINE_GROUPS.map((group) => ({ group, list: cards.filter((card) => deadlineGroup(card.deadline, ctx.now) === group.id) })).filter((item) => item.list.length)
         .map(({ group, list }) => <Group key={group.id} id={`${info.id}:${group.id}`} title={group.title} tone={group.id === "overdue" ? "is-late" : undefined} cards={list} ctx={ctx}
@@ -338,22 +388,24 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
   reload?: () => void | Promise<void>;
 }) {
   const [query, setQuery] = useState(initialQuery);
-  const [late, setLate] = useState(false);
+  // Один активный чип (на одном экране — пять; в прежних двух — «Просрочено»).
+  const [chip, setChip] = useState<ChipId | null>(null);
+  const late = chip === "late";
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   // «Сейчас» меняется со списком заявок: срок «сегодня» не залипает на открытой с вечера вкладке после обновления.
   const now = useMemo(() => new Date(), [requests]);
   const matched = useMemo(() => requests.filter((request) => requestMatches(request, query)), [requests, query]);
+  const countOf = (id: ChipId) => Object.values(buildBoard(mode, matched.filter(chipTest(id, now)), now)).reduce((sum, cards) => sum + cards.length, 0);
   // Столько карточек, сколько покажет доска после клика по чипу.
-  const overdue = useMemo(() => Object.values(buildBoard(mode, matched.filter((request) => isOverdue(request, now)), now)).reduce((sum, cards) => sum + cards.length, 0),
-    [matched, mode, now]);
-  const board = useMemo(() => buildBoard(mode, late ? matched.filter((request) => isOverdue(request, now)) : matched, now), [mode, matched, late, now]);
-  const filtered = Boolean(query.trim() || late);
+  const counts = useMemo(() => Object.fromEntries(CHIPS.map((item) => [item.id, countOf(item.id)])) as Record<ChipId, number>, [matched, mode, now]);
+  const board = useMemo(() => buildBoard(mode, chip ? matched.filter(chipTest(chip, now)) : matched, now), [mode, matched, chip, now]);
+  const filtered = Boolean(query.trim() || chip);
   // Проекты карточек набора: «найдено на складе» читается одним запросом на все (склад — один раз) и только когда
   // меняется набор проектов или заявки/их версии — после загрузки или перезагрузки доски, не на каждый новый массив.
-  const pickCards = useMemo(() => mode !== "pick" ? [] : (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => board[id]), [board, mode]);
+  const pickCards = useMemo(() => mode === "give" ? [] : (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => board[id]), [board, mode]);
   const pickProjects = useMemo(() => [...new Set(pickCards.map((card) => card.project).filter(Boolean))].sort().slice(0, 200), [pickCards]);
   const stamp = useMemo(() => requestsStamp(pickCards.flatMap((card) => card.requests)), [pickCards]);
-  const found = useBoardFound(pickProjects, mode === "pick" && loaded && canEdit, stamp);
+  const found = useBoardFound(pickProjects, mode !== "give" && loaded && canEdit, stamp);
   const [bindError, setBindError] = useState("");
   const [bindBusy, setBindBusy] = useState(false);
   const [bindNote, setBindNote] = useState("");
@@ -382,16 +434,18 @@ export function FulfillmentBoard({ mode, requests, loaded, busy, canEdit, canHan
       setBindError(`${card.title}: ${failureText(reason, "Не удалось набрать найденное")}`);
     } finally { setBindBusy(false); }
   }
-  const ctx: Ctx = { ...actions, mode, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
+  const ctx: Ctx = { ...actions, all: requests, mode, now, busy: busy || bindBusy, canEdit, canHandout, found, bindFound: (card) => void bindFound(card) };
   const toggle = (id: string) => setFolded((current) => ({ ...current, [id]: !(current[id] ?? id.endsWith(":idle")) }));
   const columns = COLUMNS[mode];
 
   return <div className="board fb" data-mode={mode}>
     <div className="board-tools">
       <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />
-      <button type="button" className={`board-chip${late ? " on" : ""}`} aria-pressed={late} onClick={() => setLate(!late)}>Просрочено {overdue}</button>
-      {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setLate(false); }}>Сбросить</button>}
-      {mode === "pick" && canEdit && <div className="fb-scan-bar">
+      {(mode === "all" ? CHIPS : CHIPS.slice(0, 1)).map((item) => <button key={item.id} type="button" className={`board-chip${chip === item.id ? " on" : ""}`} aria-pressed={chip === item.id}
+        onClick={() => setChip(chip === item.id ? null : item.id)}>{item.label} <b>{counts[item.id]}</b></button>)}
+      {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setChip(null); }}>Сбросить</button>}
+      {mode === "all" && (!canEdit || !canHandout) && <span className="fb-viewonly" role="note">{!canEdit && !canHandout ? "только просмотр" : !canEdit ? "набор — только просмотр" : "выдача и возврат — только просмотр"}</span>}
+      {mode !== "give" && canEdit && <div className="fb-scan-bar">
         <ScanGrnField requests={requests} onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} compact />
       </div>}
     </div>

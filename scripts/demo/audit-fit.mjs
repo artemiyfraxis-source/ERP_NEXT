@@ -19,7 +19,7 @@ const OUT = process.env.SHOTS_DIR || "/tmp/erp-fit";
 const WIDTH = Number(process.env.WIDTH || 1536);
 const HEIGHT = WIDTH >= 2000 ? 1440 : WIDTH >= 1500 ? 864 : 900;
 const SECTIONS = ["cabinet", "projects", "techcards", "references", "tctemplates", "production", "myops", "quality",
-  "newrequest", "myrequests", "requests", "procurement", "receiving", "stock", "issues", "handout", "shipping",
+  "newrequest", "myrequests", "requests", "procurement", "receiving", "stock", "kitting", "shipping",
   "prodplan", "staff", "access", "notifications", "operations", "card"];
 const wanted = process.argv.slice(2);
 const sections = wanted.length ? wanted : SECTIONS;
