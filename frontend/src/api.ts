@@ -1813,6 +1813,12 @@ export interface ProductionInstrument {
   verified_at: string | null;
   verification_due: string | null;
   status: InstrumentStatus;
+  /** Срок по дате, как его считает сервер (московская дата, «до» включительно); нет срока — null/нет поля. */
+  validity?: "valid" | "soon" | "expired" | null;
+  /** Статус для списка: у действующего — «Просрочена» / «До 30 дней» по дате; прочие состояния — как хранятся. */
+  display_status?: string;
+  /** Ресурс сочленений по худшей стороне; нет счётчика — null. */
+  mating_status?: MatingStatus | null;
   files: InstrumentFile[];
 }
 

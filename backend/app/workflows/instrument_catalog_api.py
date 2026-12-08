@@ -11,6 +11,7 @@ from sqlalchemy import or_, select
 from app.modules.production.api import UpdateInstrumentPayload, _execution, instrument_result
 from app.modules.production.quality import UpdateInstrumentCommand
 from app.modules.production.infrastructure import SqlAlchemyInstrumentFileRepository
+from app.modules.production.mating_infrastructure import MatingRepository
 from app.modules.production.instrument_serials import InstrumentSerialContext
 from app.modules.references.api import references_uow_factory
 from app.modules.references.application import custom_columns
@@ -29,23 +30,29 @@ instrument_view_principal = require_section(("erpref", "quality"), "view", detai
 instrument_edit_principal = require_section(("erpref", "quality"), "view", detail=_DENIED, scopes=("refs:write",))
 
 
-def _result(catalog, item):
+def _result(catalog, item, now, matings=None):
     legacy = catalog.legacy_id(item.id)
-    return {**instrument_result(item, catalog.files(item.id), now=moscow_now(),
+    if matings is None:  # одна запись — только её счётчик; список передаёт готовый словарь на все записи
+        matings = MatingRepository(catalog.session).statuses(only=item.id)
+    return {**instrument_result(item, catalog.files(item.id), now=now,
                                serial_context=catalog.serial_contexts().get(item.id, InstrumentSerialContext()),
                                previous_numbers=catalog.previous_numbers(item.id)),
-            "legacy_unit_id": str(legacy) if legacy else None}
+            "legacy_unit_id": str(legacy) if legacy else None,
+            # Ресурс сочленений по худшей стороне («exhausted» — «Ресурс исчерпан» в списке); None — счётчика нет.
+            "mating_status": matings.get(item.id)}
 
 
 @router.get("")
 def instruments(
     principal: Annotated[Principal, Depends(instrument_view_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
     with factory() as uow:
         catalog = uow.instrument_catalog
         rows = catalog.catalog.list()
-        return {"instruments": [_result(catalog, item) for item in rows],
+        matings = MatingRepository(catalog.session).statuses()
+        return {"instruments": [_result(catalog, item, now, matings) for item in rows],
                 "count": len(rows), "quantity": sum(item.quantity for item in rows),
                 "custom_columns": custom_columns(TechOperationTab.MEASURING, uow),
                 "can_edit_identity": not principal.service and (principal.full_access or principal.permissions.get("quality") == "edit"),
@@ -56,6 +63,7 @@ def instruments(
 def instrument(
     record_id: str,
     _principal: Annotated[Principal, Depends(instrument_view_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     factory: Annotated[Callable, Depends(references_uow_factory)],
 ):
     """Запись по UUID, иначе по инвентарному номеру — живому или прежнему (0241): QR «?si=СИ.035» со старой
@@ -68,7 +76,7 @@ def instrument(
             item = catalog.catalog.uow.instruments.by_inventory_number(record_id.strip())
         if item is None:
             raise HTTPException(404, "СИ не найдено")
-        return {"instrument": _result(catalog, item)}
+        return {"instrument": _result(catalog, item, now)}
 
 
 @router.patch("/{record_id}")
@@ -101,7 +109,7 @@ def edit_instrument(
         saved = _execution(lambda: catalog.catalog.update(UpdateInstrumentCommand(
             item.id, payload.version, changes, principal.actor, now, "references", catalog.legacy_id(item.id))))
         uow.commit()
-        return {"instrument": _result(catalog, saved)}
+        return {"instrument": _result(catalog, saved, now)}
 
 
 @router.get("/{record_id}/history")

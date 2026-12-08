@@ -121,13 +121,32 @@ class MatingRepository:
         first_kind = self.session.scalar(select(row.kind).where(row.instrument_id == instrument_id, row.side == side, row.seq == 1))
         return last.seq, last.total_after, first_kind
 
-    def snapshot(self, instrument_id: UUID) -> dict:
-        rf = RfRepository(self.session).get(instrument_id)
+    def _resource(self, instrument_id: UUID, rf) -> int | None:
         resource = rf.mating_resource
         if resource is None:  # the card's own figure wins; else the one the label prints (maker, norm or series norm)
             item = self.session.get(ProductionInstrumentRow, instrument_id)
             spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
             resource = spec.mating_resource if spec else None
+        return resource
+
+    def statuses(self, only: UUID | None = None) -> dict[UUID, str]:
+        """Worst-side resource status («ok» / «warning» / «exhausted» / «unknown») of every instrument that has counter
+        entries — for the registry list, which shows «Ресурс исчерпан» without opening the card. Instruments without
+        entries are absent."""
+        ids = select(InstrumentMatingRow.instrument_id).distinct()
+        if only is not None:
+            ids = ids.where(InstrumentMatingRow.instrument_id == only)
+        result = {}
+        for instrument_id in self.session.scalars(ids).all():
+            rf = RfRepository(self.session).get(instrument_id)
+            resource = self._resource(instrument_id, rf)
+            total = max((self._last(instrument_id, side)[1] for side in end_names(rf)), default=0)
+            result[instrument_id] = status_for(total, resource)
+        return result
+
+    def snapshot(self, instrument_id: UUID) -> dict:
+        rf = RfRepository(self.session).get(instrument_id)
+        resource = self._resource(instrument_id, rf)
         ends = []
         for side in end_names(rf):
             seq, total, first_kind = self._last(instrument_id, side)

@@ -94,6 +94,7 @@ from .execution import (
 )
 from .marking_sources import serial_designation
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
+from .instrument_validity import shown_status, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
 from .worklog import SUMMARY_KEYS, WorkTimeEntry, percent, time_fact
@@ -1581,6 +1582,8 @@ def instrument_file_result(item) -> dict:
 def instrument_result(item, files=(), *, now: datetime,
                       serial_context: InstrumentSerialContext = InstrumentSerialContext(),
                       previous_numbers: Sequence[str] = ()) -> dict:
+    dated = (item.kind is InstrumentKind.MEASURING and item.category is not InstrumentCategory.AUXILIARY
+             and item.verification_due is not None)
     suggested_serial = None
     if not item.serial_number.strip():
         try:
@@ -1604,6 +1607,9 @@ def instrument_result(item, files=(), *, now: datetime,
         "verified_at": item.verified_at.isoformat() if item.verified_at is not None else None,
         "verification_due": item.verification_due.isoformat() if item.verification_due is not None else None,
         "status": item.status.value, "files": [instrument_file_result(file) for file in files],
+        # Срок по дате (московской, включительно) — одним хелпером с проверкой ОТК; хранимый «status» не трогаем.
+        "validity": validity_of(item.verification_due, now) if dated else None,
+        "display_status": shown_status(item.status.value, item.verification_due, now, dated=dated),
         # Прежние номера записи (0241): «ранее СИ.045» на экране и поиск по номеру со старой этикетки.
         "previous_numbers": list(previous_numbers),
     }
