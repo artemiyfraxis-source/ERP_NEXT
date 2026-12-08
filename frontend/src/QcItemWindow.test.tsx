@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { QcItemWindow, acceptProblems, lossCriterion, lossLine, vswrLine } from "./QcItemWindow";
+import { QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
 import { productionApi, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -44,19 +44,40 @@ function open(loaded: QcItemCard, canQuality = true) {
   return onChanged;
 }
 
-it("shows the checklist with criteria, sources and the VNA machine link for the item", async () => {
-  open(card());
+it("shows the checklist with OTK points, the measurement strip and the VNA action of the item", async () => {
+  open(card({ executor_points: ["Проверить пробные образцы: рез ровный", "Контролировать исполнителем длину через каждые 50 шт."],
+    nav: { prev: { serial_id: "s2", short: ".КБ1.2" }, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 4, next_waiting: { serial_id: "s4", short: ".КБ1.4" } } }));
   const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
-  expect(within(dialog).getByText("Ждёт ОТК · попытка 1")).toBeInTheDocument();
-  expect(within(dialog).getByText(/831К\. · КБ1 · Кабельная сборка .* · ЭТК ред\. 3 · сдано/)).toBeInTheDocument();
+  expect(within(dialog).getByText("Ждёт ОТК")).toBeInTheDocument();
+  expect(within(dialog).getByText(/831К\. · КБ1 · Кабельная сборка .* · ЭТК ред\. 3/)).toBeInTheDocument();
   expect(dialog.textContent).not.toMatch(/ПЗ-/);
+  expect(within(dialog).getByText("3 из 4")).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Предыдущее изделие" })).toHaveTextContent("КБ1.2");
   const table = within(dialog).getByRole("table", { name: "Чек-лист ОТК изделия" });
-  expect(within(table).getByRole("row", { name: /КСВН.*≤ 1,99 в полосе 1–12 400 МГц.*по комплектующим/ })).toBeInTheDocument();
-  expect(within(table).getByRole("link", { name: "Открыть станок" })).toHaveAttribute("href", "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3");
-  expect(within(table).getByRole("button", { name: "Снять с ВАЦ" })).toBeInTheDocument();
-  expect(within(table).getByText("после «Годен»")).toBeInTheDocument();
+  expect(within(table).getByRole("row", { name: /Внешний осмотр.*критерий Внешний осмотр.*Основание: ЭТК оп\. 1/ })).toBeInTheDocument();
+  expect(within(table).queryByText("КСВН")).toBeNull();
   expect(within(table).getByLabelText("СИ для «Размеры»")).toHaveValue("si10");
-  expect(within(dialog).getByRole("button", { name: "Годен" })).toBeDisabled();
+  // КСВН и ВАЦ — полоса над таблицей, не строки: не померено → «Измерить КСВН на ВАЦ».
+  expect(within(dialog).getByText("не померено")).toBeInTheDocument();
+  expect(within(dialog).getByText(/норма ≤ 1,99 в полосе 1–12 400 МГц/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Измерить КСВН на ВАЦ" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("link", { name: "Открыть станок" })).toHaveAttribute("href", "?section=machines&tab=vna&otk_serial=FRX.831К.КБ1.3");
+  // Контроль исполнителя — отдельный блок, не в таблице.
+  const executor = within(dialog).getByRole("region", { name: "Контроль исполнителя в операциях" });
+  expect(executor).toHaveTextContent("Проверить пробные образцы: рез ровный");
+  expect(table.textContent).not.toMatch(/пробные образцы/);
+  const accept = within(dialog).getByRole("button", { name: "Годно — следующее изделие" });
+  expect(accept).toBeDisabled();
+  expect(within(dialog).getByText("осталось: осмотр, размеры, маркировка, КСВН")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Печать паспорта" })).toBeNull();
+});
+
+it("moves between the items of the task with the header arrows", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ nav: { prev: { serial_id: "s2", short: ".КБ1.2" }, next: null, index: 3, total: 3, next_waiting: null } }));
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Предыдущее изделие" }));
+  await waitFor(() => expect(qualityApi.item).toHaveBeenCalledWith("s2"));
+  expect(screen.getByRole("button", { name: "Следующее изделие" })).toBeDisabled();
 });
 
 it("records a check with the chosen instrument and the label scan, then reloads", async () => {
@@ -81,35 +102,61 @@ it("accepts only when every required row is ok and the VSWR passed", async () =>
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "border" } })).toEqual(["КСВН на границе допуска — нужен повтор"]);
   expect(acceptProblems({ ...ready, vswr: { ...vswr, verdict: "held" } })).toEqual(["КСВН ждёт подтверждения ОТК"]);
   expect(vswrLine(vswr)).toBe("1,27 при 11 820 МГц · годно");
+  expect(remainingText(card())).toBe("осталось: осмотр, размеры, маркировка, КСВН");
+  expect(remainingText(ready)).toBe("");
   open(ready);
-  fireEvent.click(await screen.findByRole("button", { name: "Годен" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Годно — следующее изделие" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 4, decision: "accept" }));
+});
+
+it("after «Годно» opens the next waiting item of the task, and closes the window when none is left", async () => {
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
+  const checks = card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok }));
+  const next = { serial_id: "s4", short: ".КБ1.4" };
+  const nav = (waiting: typeof next | null) => ({ prev: null, next, index: 3, total: 4, next_waiting: waiting });
+  const item = vi.spyOn(qualityApi, "item").mockResolvedValue(card({ vswr, checks, nav: nav(next) }, { version: 4, state: "open" }));
+  const close = vi.fn();
+  const { unmount } = render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={close} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Годно — следующее изделие" }));
+  await waitFor(() => expect(item).toHaveBeenCalledWith("s4"));
+  expect(close).not.toHaveBeenCalled();
+  unmount();
+  item.mockResolvedValue(card({ vswr, checks, nav: nav(null) }, { version: 4, state: "open" }));
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={close} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Годно — следующее изделие" }));
+  await waitFor(() => expect(close).toHaveBeenCalled());
+  expect(decided).toHaveBeenCalledTimes(2);
 });
 
 it("sends an item to rework with a reason and records a reject prefilled from a failed VSWR", async () => {
   const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "rework", state_name: "На доработке", defect_number: null, attempt: 1 });
   open(card({ vswr: { ...vswr, verdict: "fail", verdict_name: "Не годно", max_vswr: 2.31, max_vswr_mhz: 9400 } }, { version: 2, state: "open" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Вернуть на доработку…" }));
-  expect(screen.getByRole("button", { name: "Вернуть на доработку" })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Причина доработки FRX.831К.КБ1.3"), { target: { value: "усадка ТУТ с пузырём" } });
-  fireEvent.click(screen.getByRole("button", { name: "Вернуть на доработку" }));
-  await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 2, decision: "rework", reason: "усадка ТУТ с пузырём" }));
+  fireEvent.click(await screen.findByRole("button", { name: "На доработку…" }));
+  const rework = await screen.findByRole("dialog", { name: "На доработку · FRX.831К.КБ1.3" });
+  expect(within(rework).getByText("5.8.1 КСВН вне нормы")).toBeInTheDocument();
+  expect(within(rework).getByLabelText("Где дефект 1: FRX.831К.КБ1.3")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
+  fireEvent.click(within(rework).getByRole("button", { name: "Отправить на доработку" }));
+  await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", { version: 2, decision: "rework",
+    defects: [{ code: "5.8.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }] }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "На доработку · FRX.831К.КБ1.3" })).not.toBeInTheDocument());
 
   fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
   const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
-  expect(within(reject).getByRole("combobox")).toHaveValue("5.8.1");
-  expect(within(reject).getByText(/Причина \(СТО ФРАК-003-2026\)/)).toBeInTheDocument();
-  expect(within(reject).getByLabelText("Описание")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
+  expect(within(reject).getByText("5.8.1 КСВН вне нормы")).toBeInTheDocument();
+  expect(within(reject).getByText(/Дефект по СТО ФРАК-003-2026/)).toBeInTheDocument();
+  expect(within(reject).getByLabelText("Где дефект 1: FRX.831К.КБ1.3")).toHaveValue("КСВН 2,31 при 9 400 МГц > 1,99");
   fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", {
-    version: 2, decision: "reject", defect_character: "5.8.1 КСВН вне нормы", defect_description: "КСВН 2,31 при 9 400 МГц > 1,99" }));
+    version: 2, decision: "reject", defects: [{ code: "5.8.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }] }));
 });
 
 it("shows why an item cannot be checked yet and offers no actions to a viewer", async () => {
   open(card({}, { can_check: false, blocked: "Изделие ещё не сдано в ОТК: сданных изделий задания нет или все уже на проверке" }));
   expect(await screen.findByText(/Изделие ещё не сдано в ОТК/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Годен" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Годно — следующее изделие" })).not.toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Открыть станок" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Измерить КСВН на ВАЦ" })).not.toBeInTheDocument();
 });
 
 const overview = {
@@ -130,11 +177,15 @@ it("offers the measurement files and sends the passport of an accepted item to t
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   const queued = vi.spyOn(qualityApi, "printPassport").mockResolvedValue({ job: { id: "j1", title: "Паспорт ПС.831К.КБ1.3.pdf", pages: 2,
     printer: "Canon iR C3326", status: "pending", error: "" } });
-  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false }));
+  open(card({ measurements: [vswr] }, { state: "accepted", state_name: "Годен", can_check: false, passport_available: true, decided_at: "2026-11-27T15:50:00+03:00", inspector: "Контролёр" }));
   const history = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
   expect(within(history).getByRole("link", { name: /Файл замера/ })).toHaveAttribute("href", productionApi.vswrFileUrl("m1"));
-  expect(screen.getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
+  expect(screen.getByRole("link", { name: "Открыть PDF паспорта" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
   expect(screen.getByText("двусторонняя печать")).toBeInTheDocument();
+  expect(screen.getByText("Паспорт изделия")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Перемерить" })).toBeNull();
+  expect(document.querySelector(".qci-tile .qci-value")).toHaveTextContent("1,27");
+  expect(screen.getByText("Изделие принято 27.11 15:50 · Контролёр")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Печать паспорта" }));
   await waitFor(() => expect(queued).toHaveBeenCalledWith("t1", 3, expect.any(String)));
   expect(await screen.findByText("Паспорт отправлен на принтер «Canon iR C3326»")).toBeInTheDocument();
@@ -146,7 +197,7 @@ it("offers the passport of an accepted harness without VNA and measurements", as
   open(card({ checks: [check(1, "visual", "Внешний осмотр", { result: "ok" })], machine: { vna: false, analyser_id: null, link: "" } },
     { state: "accepted", state_name: "Годен", can_check: false, passport_available: true }));
   expect(await screen.findByRole("button", { name: "Печать паспорта" })).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Открыть PDF" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
+  expect(screen.getByRole("link", { name: "Открыть PDF паспорта" })).toHaveAttribute("href", productionApi.vswrPassportPdfUrl("t1", 3));
   setRightsPrincipal(null);
 });
 
@@ -159,15 +210,15 @@ it("offers no passport before ОТК accepted the item", async () => {
   setRightsPrincipal(null);
 });
 
-it("shows the insertion-loss norm right after the VSWR row with the measurement's loss verdict", async () => {
+it("shows the insertion-loss tile next to the VSWR tile with the measurement's loss verdict", async () => {
   const loss = { after: 4, norm_db: 2.4, reason: "", source: "ЭТК: затухание кабеля на верхней частоте × длина + 0,1·√f дБ на разъём; СТО ФРАК-002-2026",
     peak_db: 0.62, peak_mhz: 12400, verdict: "pass" as const, verdict_name: "годно" };
   open(card({ vswr, loss }));
-  const table = await screen.findByRole("table", { name: "Чек-лист ОТК изделия" });
-  const rows = within(table).getAllByRole("row").map((row) => row.textContent ?? "");
-  const at = rows.findIndex((text) => text.includes("Затухание"));
-  expect(rows[at - 1]).toMatch(/КСВН/);
-  expect(rows[at]).toMatch(/Затухание≤ 2,4 дБ.*0,1·√f.*0,62 дБ при 12\s400 МГц · годно/);
+  const tile = (await screen.findByText(/Затухание · норма ≤ 2,4 дБ/)).closest(".qci-tile") as HTMLElement;
+  expect(tile).toHaveTextContent(/0,62 дБ.*при 12\s400 МГц · годно/);
+  expect(tile).toHaveAttribute("title", expect.stringContaining("0,1·√f"));
+  expect(screen.getByText("1,27")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Перемерить" })).toBeInTheDocument();
   expect(lossCriterion({ ...loss, norm_db: null, reason: "нет данных: длина сборки" })).toBe("норма не задана (нет данных: длина сборки)");
   expect(lossLine({ ...loss, verdict: null })).toBe("");
 });
@@ -178,11 +229,11 @@ it("a non-sample item of a sampled batch shows «Вне выборки» instead
   const { unmount } = render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} sampleOf="FRX.831К.КБ1.1" onChanged={vi.fn()} />);
   expect(await screen.findByText("Вне выборки — принимается по образцу FRX.831К.КБ1.1")).toBeInTheDocument();
   expect(screen.queryByRole("table", { name: "Чек-лист ОТК изделия" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Годен" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Годно — следующее изделие" })).toBeNull();
   // «На доработку» и «Брак» остаются: они переводят партию на сплошной контроль; замера КСВН нет.
-  expect(screen.getByRole("button", { name: "Вернуть на доработку…" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "На доработку…" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Брак…" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Снять с ВАЦ" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Измерить КСВН на ВАЦ" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Загрузить файл замера" })).toBeNull();
   unmount();
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { otk_sample: false, accepted_by_sample: true, state: "accepted", state_name: "Годен", otk_control: otk }));
@@ -199,8 +250,8 @@ it("«Без проверки»: an item has no «Годен», but «На до�
   const otk = { mode: "none" as const, every: null, text: "без проверки", escalated: false, escalation_reason: "" };
   open(card({}, { otk_sample: false, otk_control: otk }));
   expect(await screen.findByText(/Проверка не требуется/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Годен" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Вернуть на доработку…" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Годно — следующее изделие" })).toBeNull();
+  expect(screen.getByRole("button", { name: "На доработку…" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Брак…" })).toBeInTheDocument();
 });
 
@@ -219,4 +270,10 @@ it("shows a stored criterion without repeated steps and a device value in Russia
   expect(resultValue("1.5970")).toBe("1,60");
   expect(resultValue("1000")).toBe("1000");
   expect(resultValue("500 МОм")).toBe("500 МОм");
+});
+
+it("takes the checklist points from the server, or splits a stored criterion", () => {
+  expect(checkPoints(check(1, "visual", "Внешний осмотр", { points: ["Экран без бахромы; жила цела", "Гильза не проворачивается"] })))
+    .toEqual(["Экран без бахромы; жила цела", "Гильза не проворачивается"]);
+  expect(checkPoints(check(1, "visual", "Внешний осмотр", { criterion: "Пайка под лупой; Флюса нет; Пайка под лупой" }))).toEqual(["Пайка под лупой", "Флюса нет"]);
 });

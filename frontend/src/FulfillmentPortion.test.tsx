@@ -97,6 +97,22 @@ it("portion window: presets and max, preview per line, the button posts the piec
   expect(screen.queryByRole("dialog", { name: /Выдать на N шт/ })).not.toBeInTheDocument();
 });
 
+it("portion window: «Норма на 1 шт» is the whole position ÷ КБ — after a portion its issued part still counts", async () => {
+  // Деталь 1: 120 шт на КБ 60 → норма 2; после первой части позиция — выданная строка 40 + резерв 80.
+  serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 60, lines: [
+    line("1", { requirement: "80", reserved: "80" }),
+    line("1i", { article: "A-1", name: "Деталь 1", requirement: "40", reserved: "0", issued: "40" }),
+    line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "36" }),
+  ] })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="give" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать на N шт…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Выдать на N шт/ });
+  const table = await within(dialog).findByRole("table", { name: "Спишется со склада" });
+  const row = (await within(table).findByText("Деталь 1")).closest("tr") as HTMLElement;
+  expect(within(row).getByText("2")).toBeInTheDocument();
+  expect(within(row).queryByText("1,33")).not.toBeInTheDocument();
+});
+
 it("portion window: a number above the maximum blocks the button and asks no preview", async () => {
   serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 50 })]);
   render(<FulfillmentPage principal={principal("edit")} mode="give" />);

@@ -82,13 +82,14 @@ def test_upgrade_reconciles_every_table_payload_link_and_independent_metadata(ma
 
 
 def test_deleting_live_record_keeps_journal_and_cannot_resurrect_archive(material_db):
-    path, _, ids, engine, _, _ = material_db
+    path, config, ids, engine, _, _ = material_db
     with sqlite3.connect(path) as connection:
         connection.execute("PRAGMA foreign_keys=ON")
         connection.execute("DELETE FROM heat_shrink_records WHERE id=?", (ids[0],))
         assert connection.execute("SELECT count(*) FROM reference_stock_links").fetchone() == (6,)
         assert connection.execute("SELECT heat_shrink_id FROM reference_stock_links WHERE article='SXH-001T' AND "
                                   "record_tab='heat_shrink' AND heat_shrink_id IS NULL").fetchone() == (None,)
+    command.upgrade(config, "head")  # the repository reads the schema of today (the record registry, 0251)
     with Session(engine) as session:
         repository = SqlAlchemyTechOperationRepository(session)
         assert repository.get(UUID(ids[0])) is None
@@ -117,7 +118,8 @@ def test_database_rejects_two_stock_targets_and_wrong_target_tab(material_db):
 
 
 def test_editing_migrated_record_moves_live_target_with_foreign_keys_enforced(material_db):
-    path, _, ids, _, _, _ = material_db
+    path, config, ids, _, _, _ = material_db
+    command.upgrade(config, "head")  # the repository writes the schema of today (the record registry, 0251)
     engine = create_engine(f"sqlite+pysqlite:///{path.as_posix()}")
     event.listen(engine, "connect", lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"))
     try:

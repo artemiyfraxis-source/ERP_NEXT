@@ -271,10 +271,15 @@ Actions:
   lines (min ⌊done ÷ per_unit⌋) not yet posted go through the group submission as good output (no material inputs).
   A replayed key returns the recorded result.
 - `GET /api/production/cutting-groups/{id}/assign-options` → `{operators [{id, name}], machines [{id, label, model}],
-  default_machine_id}` — machines of the model the КБ need on the group's site.
-- `POST /{id}/assign` gains optional `machine_id`: each member binds every ETK position whose required model is that
-  unit's model (positions differ between КБ); a КБ whose ETK needs no machine is skipped (assigned without one); a КБ
-  needing another model is refused by name; a machine no КБ needs is refused. Without `machine_id` the group is
+  default_machine_id, machines_error}` — units of every model the КБ allow on the group's site. Several machine
+  models in one ETK operation are ALTERNATIVES (08.12; CUT_COAX+2strip lists ОБ.094 «до 5,5 мм» and ОБ.095 «свыше
+  5,5»): units of all of them are listed, and the default is the only unit of the model whose row range fits the cut
+  cable's outer Ø (`fields.wires[].outerDiameter`) for every КБ, else none — the master chooses. `machines_error` —
+  «КБ9: <reason>» when the ETK of a КБ could not be read (null otherwise).
+- `POST /{id}/assign` gains optional `machine_id`: each member binds every machine ETK position whose allowed models
+  include that unit's model (positions differ between КБ); a КБ whose ETK needs no machine is skipped (assigned without
+  one); a КБ with a position that does not allow it is refused by name; a machine no КБ needs is refused. A
+  `ResourceConflict` answers 409 with its own text (busy unit, ETK to rebuild…). Without `machine_id` the group is
   assigned without machines. Explicit `machine_bindings` of a row win. Group start compares the SET of bound machines
   of the bound КБ only. The screen asks for a machine only when the group names a machine model and options exist.
 

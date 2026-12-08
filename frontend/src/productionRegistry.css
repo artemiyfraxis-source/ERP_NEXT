@@ -68,3 +68,9 @@
 .reg-card-tools { margin: 8px 0 0; font-size: 13px; }
 .reg-plan td:last-child { white-space: nowrap; }
 .reg-criteria { margin: 0; padding-left: 16px; display: grid; gap: 2px; }
+
+/* Карточка КБ страницами: «Показано N из M» и «Показать ещё». */
+.reg-pager { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0; font-size: 13px; }
+/* Архивный номер: изделия в ОТК нет, строка ничего не открывает. */
+.data-table tr.reg-archive.clickable { cursor: default; }
+.data-table tr.reg-archive.clickable:hover td { background: transparent; }

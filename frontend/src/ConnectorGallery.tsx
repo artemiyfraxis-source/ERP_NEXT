@@ -223,7 +223,7 @@ function SeriesView({ series, match, onBack, canEdit, onSaved }: {
     </div>
     {Boolean(series.bodies?.length) && <section className="conn-variant">
       <h3>Корпуса <span className="muted">{series.bodies!.length}</span></h3>
-      <DataTable label={`Корпуса ${series.title}`} rows={series.bodies!} columns={BODY_COLUMNS} rowKey={(body) => body.id}
+      <DataTable renderAll label={`Корпуса ${series.title}`} rows={series.bodies!} columns={BODY_COLUMNS} rowKey={(body) => body.id}
         storageKey="db:conn-rf-bodies" exportName={`Корпуса ${series.title}`} hideSearch compactBelow={30} />
       {series.bodies!.map((body) => <RfSection key={body.id} body={body} />)}
     </section>}
@@ -241,12 +241,12 @@ function SeriesView({ series, match, onBack, canEdit, onSaved }: {
     </section>)}
     {series.catalog.length > 0 && <section className="conn-variant">
       <h3>Артикулы <span className="muted">{series.catalog.length} · из вкладки «Коакс»</span></h3>
-      <DataTable label={`Артикулы ${series.title}`} rows={series.catalog} columns={CATALOG_COLUMNS} rowKey={(c) => c.article}
+      <DataTable renderAll label={`Артикулы ${series.title}`} rows={series.catalog} columns={CATALOG_COLUMNS} rowKey={(c) => c.article}
         storageKey="db:conn-catalog" exportName={`Коакс ${series.title}`} hideSearch compactBelow={30} />
     </section>}
     {(series.terminals.length > 0 || series.catalog.length === 0) && <section className="conn-variant">
       <h3>Терминалы <span className="muted">{series.terminals.length ? `${series.terminals.length} · из вкладки «Терминалы»` : ""}</span></h3>
-      <DataTable label={`Терминалы ${series.title}`} rows={series.terminals} columns={columns} rowKey={(t) => t.article}
+      <DataTable renderAll label={`Терминалы ${series.title}`} rows={series.terminals} columns={columns} rowKey={(t) => t.article}
         storageKey="db:conn-terminals" exportName={`Терминалы ${series.title}`} hideSearch compactBelow={30}
         emptyText="В «Терминалы» нет контактов этой серии." />
     </section>}
@@ -294,7 +294,7 @@ const seriesSearch = (item: ConnectorSeries) => [
 ];
 
 export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
-  const [series, setSeries] = useState<ConnectorSeries[] | null>(null);
+  const [series, setSeries] = useState<ConnectorSeries[] | null>(() => techcardsApi.peekConnectorSeries()?.series ?? null);
   const [error, setError] = useState("");
   const [openId, setOpenId] = useState<string | null>(() => urlParam("series") || null);
   const [match, setMatch] = useState<ConnectorSeriesMatch | null>(null);

@@ -3185,7 +3185,22 @@ const READ_METHODS = ["GET", "HEAD", "OPTIONS", "TRACE"];
    through `api` forgets them all, so the list a screen re-reads after an edit or an import comes fresh. Outside a visit
    `visitRead` is a plain read. */
 const visitReads = new Map<string, Promise<unknown>>();
+// The settled values of the visit's reads: `visitPeek` answers from here with no await (a tab switch paints at once).
+const visitValues = new Map<string, unknown>();
 let openVisits = 0;
+
+/** The value of a visit read that has already settled, or `undefined` (not asked, still loading, failed, no visit). */
+export function visitPeek<T>(path: string): T | undefined {
+  return openVisits > 0 ? visitValues.get(path) as T | undefined : undefined;
+}
+const visitClearedListeners = new Set<(path: string) => void>();
+/** Called after a write finished and the visit's reads were forgotten, with the write's path (the screen may read its
+ *  lists again). */
+export function onVisitCleared(listener: (path: string) => void): () => void {
+  visitClearedListeners.add(listener);
+  return () => { visitClearedListeners.delete(listener); };
+}
+function forgetVisitReads() { visitReads.clear(); visitValues.clear(); }
 
 /** Opens a visit (reads shared until it closes); the returned function closes it. */
 export function openReadVisit(): () => void {
@@ -3195,7 +3210,7 @@ export function openReadVisit(): () => void {
     if (!open) return;
     open = false;
     openVisits -= 1;
-    if (openVisits === 0) visitReads.clear();
+    if (openVisits === 0) forgetVisitReads();
   };
 }
 
@@ -3206,13 +3221,14 @@ export function visitRead<T>(path: string, load: () => Promise<T> = () => api<T>
   if (known) return known as Promise<T>;
   const pending = load();
   visitReads.set(path, pending);
-  pending.catch(() => { if (visitReads.get(path) === pending) visitReads.delete(path); });
+  pending.then((value) => { if (visitReads.get(path) === pending) visitValues.set(path, value); },
+    () => { if (visitReads.get(path) === pending) visitReads.delete(path); });
   return pending;
 }
 
 export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   const { timeoutMs, safe, blob, signal: outer, ...request } = init;
-  if (!(safe ?? READ_METHODS.includes((request.method ?? "GET").toUpperCase()))) visitReads.clear();
+  if (!(safe ?? READ_METHODS.includes((request.method ?? "GET").toUpperCase()))) forgetVisitReads();
   const headers = new Headers(request.headers);
   // FormData (a file upload) sets its own multipart boundary — the header is left to the browser.
   if (request.body && !(request.body instanceof FormData) && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -3269,7 +3285,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     if (timer !== undefined) clearTimeout(timer);
     if (outer && onAbort) outer.removeEventListener("abort", onAbort);
     // a read shared while the write ran may hold the old state
-    if (!reading) visitReads.clear();
+    if (!reading) { forgetVisitReads(); for (const listener of [...visitClearedListeners]) listener(path); }
   }
 }
 
@@ -5019,6 +5035,15 @@ export const shippingApi = {
   }),
 };
 
+const coveringsPath = (tab: CoveringTab) => `/api/references/coverings?${new URLSearchParams({ tab })}`;
+function techOperationsPath(tab: TechOperationTab, query = "", limit?: number, family = false) {
+  const params = new URLSearchParams({ tab });
+  if (query.trim()) params.set("q", query.trim());
+  if (limit) params.set("limit", String(limit));
+  if (family) params.set("family", "true");
+  return `/api/references/tech-operations?${params}`;
+}
+
 export const referencesApi = {
   instruments: () => visitRead<ReferenceInstrumentsResult>("/api/references/instruments"),
   instrument: (id: string) => api<{ instrument: ProductionInstrument }>(`/api/references/instruments/${encodeURIComponent(id)}`),
@@ -5031,7 +5056,7 @@ export const referencesApi = {
   // The lists of «База данных» are visit reads (`visitRead`): one download per visit, fresh after a write.
   bases: () => visitRead<BasesResult>("/api/references/bases"),
   cables: () => visitRead("/api/references/cables", () => api<CablesResult>("/api/references/cables").then(withConnectors)),
-  coverings: (tab: CoveringTab = "cov") => visitRead<CoveringsResult>(`/api/references/coverings?${new URLSearchParams({ tab })}`),
+  coverings: (tab: CoveringTab = "cov") => visitRead<CoveringsResult>(coveringsPath(tab)),
   setCoveringGroup: (recordId: string, group: string) =>
     api<TechOperationRecord>(`/api/references/coverings/${recordId}/group`, { method: "PUT", body: JSON.stringify({ group }) }),
   moveCable: (recordId: string, kind: CableKind) =>
@@ -5050,13 +5075,14 @@ export const referencesApi = {
   }),
   /** Строки одной базы и её столбцы (каждая база — своя таблица, миграция 0165); `family` — строки всего листа семьи
    *  (БД.ТЕР: «Терминалы» и «Наконечники»; БД.ПРОВ: четыре базы кабелей), столбцы остаются базы `tab`. */
-  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) => {
-    const params = new URLSearchParams({ tab });
-    if (query.trim()) params.set("q", query.trim());
-    if (limit) params.set("limit", String(limit));
-    if (family) params.set("family", "true");
-    return visitRead<TechOperationResult>(`/api/references/tech-operations?${params}`);
-  },
+  techOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
+    visitRead<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
+  /** The same lists as already settled visit reads, with no await (`visitPeek`); `undefined` until they came. */
+  peekTechOperations: (tab: TechOperationTab, query = "", limit?: number, family = false) =>
+    visitPeek<TechOperationResult>(techOperationsPath(tab, query, limit, family)),
+  peekCables: () => visitPeek<CablesResult>("/api/references/cables"),
+  peekCoverings: (tab: CoveringTab = "cov") => visitPeek<CoveringsResult>(coveringsPath(tab)),
+  peekInstruments: () => visitPeek<ReferenceInstrumentsResult>("/api/references/instruments"),
   /** «Перенести в …»: строка в другую базу своей семьи («Терминалы» ↔ «Наконечники», монтажные ↔ виды кабелей);
    *  id и значения строки не меняются. */
   moveRecord: (recordId: string, tab: TechOperationTab) =>
@@ -5093,6 +5119,8 @@ export const referencesApi = {
   duplicateRecord: (id: string) =>
     api<TechOperationRecord>(`/api/references/tech-operations/${id}/duplicate`, { method: "POST" }),
   crimps: (id: string) => api<CrimpOverview>(`/api/references/tech-operations/${id}/crimps`),
+  equipmentShown: () => visitRead<{ ids: string[] }>("/api/references/equipment-shown"),
+  equipmentSetupBy: () => visitRead<{ technician_ids: string[] }>("/api/references/equipment-setup-by"),
   equipmentModels: () => visitRead<{ models: EquipmentModelInfo[]; screen_groups?: EquipmentScreenGroup[] }>("/api/references/equipment-models"),
   setEquipmentScreenGroup: (modelId: string, group: string | null) =>
     api<EquipmentModelInfo>(`/api/references/equipment-models/${modelId}/screen-group`, { method: "PUT", body: JSON.stringify({ group }) }),
@@ -5249,6 +5277,7 @@ export const techcardsApi = {
   /** База разъёмов: семейства корпусов с образцом артикула и раскладкой контактов. */
   connectorFamilies: (article = "") => visitRead<{ items: ConnectorFamily[]; match: ConnectorFamily["housing"] | null; series_count?: number }>(
     `/api/techcards/connector-families${article ? `?article=${encodeURIComponent(article)}` : ""}`),
+  peekConnectorSeries: () => visitPeek<{ series: ConnectorSeries[]; match: ConnectorSeriesMatch | null }>("/api/techcards/connector-series"),
   connectorSeries: (article = "") => visitRead<{ series: ConnectorSeries[]; match: ConnectorSeriesMatch | null }>(
     `/api/techcards/connector-series${article ? `?article=${encodeURIComponent(article)}` : ""}`),
   discardDraft: (cardId: string, version: number) =>

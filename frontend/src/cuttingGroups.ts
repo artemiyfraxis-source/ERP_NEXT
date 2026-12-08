@@ -60,6 +60,8 @@ export interface CuttingAssignOptions {
   operators: { id: string; name: string }[];
   machines: { id: string; label: string; model: string }[];
   default_machine_id: string | null;
+  /** Why the machines of some КБ could not be read («КБ9: …»); null — all read. */
+  machines_error?: string | null;
 }
 
 export interface CuttingTube { material: string; length_mm: string | number; quantity: string | number }

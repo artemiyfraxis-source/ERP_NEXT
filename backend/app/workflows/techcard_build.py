@@ -55,7 +55,7 @@ from app.modules.references.technology import (
     TECH_SNAPSHOT_SCHEMA_VERSION, TerminalRecord, fold_wire_section, matching_terminal_records, resolve_terminal,
     terminal_record_for_section, wire_section,
 )
-from app.modules.techcards.etk_builder import vswr_control
+from app.modules.techcards.etk_builder import ROTARY_CUTS, vswr_control
 from app.modules.techcards.operation_cards import resolve_template_id
 from app.modules.techcards.etk_heat_shrink import (
     is_shrink, kvt_passport_series, match_shrink_material, material_association, missing_requirement, requirement_summary,
@@ -593,7 +593,7 @@ def enrich_equipment(
         if tools:
             op[EQUIPMENT_TOOLS] = tools
         machine = op.get("machine")
-        if op.get("type") != "coaxCut" or not isinstance(machine, Mapping):
+        if op.get("type") not in ROTARY_CUTS or not isinstance(machine, Mapping):
             continue
         model = index.machine(machine)
         if model is None:

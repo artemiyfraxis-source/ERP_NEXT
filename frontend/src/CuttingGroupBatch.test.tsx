@@ -123,6 +123,17 @@ it("assign window without a machine model: no machine select, the current operat
   expect(body).not.toHaveProperty("machine_id");
 });
 
+it("assign window says why the machines of a КБ are unknown instead of an empty list", async () => {
+  const fresh = { ...group, session: null };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ operators: [{ id: "a", name: "Агеев" }], machines: [],
+    default_machine_id: null, machines_error: "КБ9: Модели оборудования из ЭТК нет среди единиц БД.ОБ — пересоберите ЭТК" }));
+  render(<CuttingGroupCard group={fresh} readOnly={false} master renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Назначить…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Назначить группу" });
+  expect(await within(dialog).findByText("Станок не определён: КБ9: Модели оборудования из ЭТК нет среди единиц БД.ОБ — пересоберите ЭТК")).toBeTruthy();
+  expect(within(dialog).queryByText(/нет единиц этой модели/)).toBeNull();
+});
+
 it("«Назначить…» stays off an old (version 1/2) group", () => {
   const old: CuttingGroup = { ...group, session: null, recipe_version: 1, machine: undefined, progress: undefined, lines: undefined,
     rows: group.rows.map((row) => ({ ...row, lines: undefined, kb_done: undefined })) };

@@ -71,9 +71,9 @@ const statusPresets = [
 type Opened = { record: ProductionInstrument | null; kind: InstrumentKind; parentId: string | null; category?: InstrumentCategory };
 
 export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: number, quantity: number) => void }) {
-  const [data, setData] = useState<ReferenceInstrumentsResult | null>(null);
+  const [data, setData] = useState<ReferenceInstrumentsResult | null>(() => referencesApi.peekInstruments() ?? null);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => referencesApi.peekInstruments() === undefined);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [labels, setLabels] = useState<ProductionInstrument[] | null>(null);
   const countCallback = useRef(onCount);
@@ -188,7 +188,7 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
         rows={rows} {...labelActions}
         columns={[...baseColumns, ...ownColumns]}
         rowKey={(item) => item.id} rowLabel={(item) => item.inventory_number || item.name}
-        onRowClick={select} pageSize={200} loading={loading} presets={presets}
+        onRowClick={select} loading={loading} presets={presets}
         searchLabel="Найти средство измерений" searchPlaceholder="Инв. №, наименование, заводской №…"
         searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel, ...previousNumbers(item)]}
         exportName="Средства измерений"
