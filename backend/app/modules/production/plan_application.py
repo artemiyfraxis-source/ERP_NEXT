@@ -145,23 +145,33 @@ def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEve
             text, value = normalized, ""
         else:
             value = normalized or "авто"
+    # Cancelling a project closes it for the whole shop: the reason goes into the journal row (owner's coordinator,
+    # 08.12.2026: confirmation window with a mandatory reason). Returning to work keeps its reason optional.
+    cancelling = command.kind == "status" and value in PROJECT_TERMINALS
+    if cancelling and not text:
+        raise ProductionValidationError("Напишите причину отмены проекта.")
     with uow:
         if command.kind == "deadline":
             current = summarize_journal(uow.plan_events.list(project=project)).get(project)
+            if command.deadline is None and not (current and current.deadline):
+                # Only a journal deadline can be removed; the registry's or a techcard's stays where it was set.
+                raise ProductionValidationError("Дедлайн не ставили в журнале проекта — убирать нечего.")
             previous = current.deadline.strftime("%d.%m.%Y") if current and current.deadline else "без дедлайна"
-            next_deadline = command.deadline.strftime("%d.%m.%Y")
+            next_deadline = command.deadline.strftime("%d.%m.%Y") if command.deadline else "без дедлайна"
             text = f"{previous} → {next_deadline}" + (f" · {text}" if text else "")
         event = PlanEvent(
             project=project, occurred_at=command.now, who=command.actor.name,
             kind=kind, blocker=command.blocker if command.kind == "block" else "",
             text=text, deadline=command.deadline if command.kind == "deadline" else None,
             item_index=str(command.item_index or "").strip().upper(),
-            value=value, field=field_name,
+            value=value, field=field_name, reason=text if cancelling else "",
         )
         event = uow.plan_events.add(event)
         details = {"project": project, "kind": kind}
         if field_name:
             details.update({"field": field_name, "value": text if field_name == "comment" else value})
+        if cancelling:
+            details.update({"value": value, "reason": text})
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=event.id, event_type="production.plan_event_added",
             actor=command.actor, occurred_at=command.now,

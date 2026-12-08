@@ -513,7 +513,8 @@ it("changes the stage, blocks and closes a project without a card from the statu
     if (url === "/api/production/plan/events") { payloads.push(JSON.parse(String(init?.body))); return json({ event: plan.rows[0].events[0] }, 201); }
     return json({ ...plan, rows: [bare] });
   });
-  render(<ProductionPlanPage principal={principal} />);
+  // Закрыть проект может только тот, кому «Проекты» открыты на правку.
+  render(<ProductionPlanPage principal={{ ...principal, permissions: { production: "edit", projects: "edit" } }} />);
   await screen.findByText("709К.1");
   const menu = async () => { fireEvent.click(sheetRow("709К.1").querySelector(".proj-status-btn")!); return screen.findByRole("menu", { name: "Статус проекта 709К.1" }); };
 
@@ -524,10 +525,16 @@ it("changes the stage, blocks and closes a project without a card from the statu
   fireEvent.click(screen.getByRole("button", { name: "Поставить" }));
   await waitFor(() => expect(payloads[0]).toMatchObject({ project: "709К.1", kind: "block", blocker: "СТОП", text: "ждём разъёмы" }));
 
-  // Закрытие проекта — запись «Статус проекта».
+  // Закрытие проекта — окно с обязательной причиной, запись «Статус проекта» с причиной.
   box = await menu();
   fireEvent.click(within(box).getByRole("menuitemradio", { name: "Отменён" }));
-  await waitFor(() => expect(payloads[1]).toMatchObject({ project: "709К.1", kind: "status", value: "Отменён" }));
+  const closing = await screen.findByRole("dialog", { name: "Отменить проект 709К.1" });
+  expect(payloads).toHaveLength(1);
+  expect(within(closing).getByRole("button", { name: "Отменить проект" })).toBeDisabled();
+  fireEvent.change(within(closing).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
+  fireEvent.click(within(closing).getByRole("button", { name: "Отменить проект" }));
+  await waitFor(() => expect(payloads[1]).toMatchObject({ project: "709К.1", kind: "status", value: "Отменён", text: "заказчик отказался" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Отменить проект 709К.1" })).toBeNull());
 
   // Этап — то же окно подтверждения с предпросмотром плана, запись «Этап КБ» на весь проект.
   box = await menu();
@@ -676,4 +683,25 @@ it("hides the moved sections without view access to «Ресурсное пла�
   await screen.findByRole("heading", { name: "Производственный план" });
   expect(screen.queryByRole("region", { name: "Норма и факт" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Открыть отчёт" })).not.toBeInTheDocument();
+});
+
+it("a foreman keeps the sheet but cannot close a project, and a refused deadline stays inside its window (F3, F9)", async () => {
+  const bare = row({ project: "709К.1", group: "active", stage: "Новый", blocker: null, deadline: "2026-12-20" });
+  mockFetch(async (input, init) => {
+    const url = String(input);
+    if (url === "/api/production/plan/events" && init?.method === "POST") return json({ detail: "Дедлайн не ставили в журнале проекта — убирать нечего." }, 422);
+    return json({ ...plan, rows: [bare] });
+  });
+  render(<ProductionPlanPage principal={principal} />);
+  await screen.findByText("709К.1");
+  fireEvent.click(sheetRow("709К.1").querySelector(".proj-status-btn")!);
+  const menu = await screen.findByRole("menu", { name: "Статус проекта 709К.1" });
+  expect(within(menu).queryByRole("menuitemradio", { name: "Отменён" })).toBeNull();
+  fireEvent.keyDown(menu, { key: "Escape" });
+
+  fireEvent.click(sheetRow("709К.1").querySelector("td.zg-col-deadline")!);
+  fireEvent.click(await screen.findByRole("button", { name: "Убрать дедлайн" }));
+  const pop = await screen.findByRole("dialog", { name: "Правка: 709К.1" });
+  expect(await within(pop).findByRole("alert")).toHaveTextContent("убирать нечего");
+  expect(document.querySelectorAll(".page-head ~ .error-banner")).toHaveLength(0);
 });

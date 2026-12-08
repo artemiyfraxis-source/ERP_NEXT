@@ -15,6 +15,20 @@ function failure(reason: unknown, fallback: string) {
   return reason instanceof Error && reason.message ? reason.message : fallback;
 }
 
+/** Esc закрывает окно и тогда, когда фокус ушёл на страницу (кнопку выключили на время записи): клавиша из окна
+ *  ловится его оверлеем и дальше не идёт, а с `body` — сюда. */
+function useEscapeFromPage(onClose: () => void) {
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && (event.target === document.body || event.target === document.documentElement)) close.current();
+    };
+    window.addEventListener("keydown", escape);
+    return () => window.removeEventListener("keydown", escape);
+  }, []);
+}
+
 const CLOSE_GROUPS: Array<{ kind: string; title: string }> = [
   { kind: "kit_request", title: "Заявки на комплектацию" },
   { kind: "task", title: "Задания цеха" },
@@ -138,10 +152,15 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   }, []);
   useEffect(() => { setConflict(null); void load(); }, [load, project, kb, value]);
 
+  useEscapeFromPage(onClose);
+
   const worked = workedLines(preview, conflict);
   const notReady = notReadyRows(preview, conflict);
   const needReason = Boolean(preview?.reason_required);
-  const blocked = !preview || Boolean(preview.error) || preview.direction === "none" || (needReason && !reason.trim())
+  // Закрытый («Отменён») проект: смена этапа прежде всего возвращает его в работу — применять есть что, даже когда
+  // этапы КБ остаются прежними (сервер пишет «Отменён → в работе»).
+  const reopening = Boolean(preview?.terminal);
+  const blocked = !preview || Boolean(preview.error) || (preview.direction === "none" && !reopening) || (needReason && !reason.trim())
     || (worked.length > 0 && !confirmed) || (notReady.length > 0 && !readyConfirmed);
 
   async function submit() {
@@ -190,7 +209,8 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
             <td>{item.skipped.length > 0 && <span className="stage-skipped">пропущены: {item.skipped.join(", ")}</span>}
               {item.note && <span className="muted">{item.note}</span>}</td>
           </tr>)}</tbody></table>}
-        {preview.direction === "none" && !preview.error && <div className="page-sub">{preview.message || "Без изменений."}</div>}
+        {preview.direction === "none" && !preview.error && <div className="page-sub">
+          {reopening ? `Этапы КБ остаются как есть, проект «${preview.terminal}» вернётся в работу.` : preview.message || "Без изменений."}</div>}
         {warnings.length > 0 && <div className="warning-inline stage-dialog-warn" role="status"><ul>{warnings.map((text) => <li key={text}>{text}</li>)}</ul></div>}
         {worked.length > 0 && <div className="warning-inline stage-dialog-warn" role="alert" aria-label="Задания с выполненной работой">
           <b>Будут отменены задания с выполненной работой:</b>
@@ -218,7 +238,8 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
       </div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="move-actions page-actions">
-        <button type="submit" className="primary" disabled={busy || blocked}>{forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}` : "Сменить этап"}</button>
+        <button type="submit" className="primary" disabled={busy || blocked}>{forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}`
+          : reopening && preview?.direction === "none" ? "Вернуть в работу" : "Сменить этап"}</button>
         <button type="button" className="secondary" onClick={onClose}>Отмена</button>
       </div>
     </form>
@@ -233,8 +254,15 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
   const [inputs, setInputs] = useState<Record<KbProgressField, string>>({ started: "", done: "", qc: "", passed: "" });
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Итог последней записи: «Сохранено: Начато 10» — до следующей правки полей.
+  const [saved, setSaved] = useState("");
   const loader = useRef(loadProgress);
   loader.current = loadProgress;
+  useEscapeFromPage(onClose);
+  // Кнопка «Сохранить количества» гаснет после записи — фокус с неё возвращается в окно, а не на страницу.
+  useEffect(() => {
+    if (!busy && (document.activeElement === document.body || document.activeElement === null)) dialog.current?.focus();
+  }, [busy, saved]);
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.current?.focus();
@@ -288,9 +316,12 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
   const disabled = busy || !state || state.run == null || Boolean(state.unavailable || validation) || !changed;
   async function submit() {
     if (disabled || !state || state.run == null) return;
-    setBusy(true); setError("");
-    try { show(await applyProgress(changes, state.sequence, state.run)); }
-    catch (cause) {
+    setBusy(true); setError(""); setSaved("");
+    try {
+      const result = await applyProgress(changes, state.sequence, state.run);
+      show(result);
+      setSaved(`Сохранено: ${PROGRESS_FIELDS.filter(([field]) => field in changes).map(([field, label]) => `${label} ${result.counts[field] ?? changes[field]}`).join(", ")}.`);
+    } catch (cause) {
       setError(failure(cause, "Количества не сохранены"));
       try { show(await loader.current()); }
       catch (reloadError) { setError(`${failure(cause, "Количества не сохранены")} · ${failure(reloadError, "Не удалось обновить количества")}`); }
@@ -309,10 +340,12 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
         {state.unavailable && <div className="warning-inline">{state.unavailable}</div>}
         <div className="form-grid">
           {PROGRESS_FIELDS.map(([field, label]) => <label key={field}>{label}
-            <input aria-label={label} inputMode="numeric" value={inputs[field]} disabled={busy || Boolean(state.unavailable)}
-              onChange={(event) => setInputs({ ...inputs, [field]: event.target.value })} />
+            {/* На время записи — только чтение, не disabled: фокус остаётся в окне, Esc его закрывает. */}
+            <input aria-label={label} inputMode="numeric" value={inputs[field]} readOnly={busy} disabled={Boolean(state.unavailable)}
+              onChange={(event) => { setSaved(""); setInputs({ ...inputs, [field]: event.target.value }); }} />
           </label>)}
         </div>
+        {saved && !changed && <div className="success-banner" role="status">{saved}</div>}
         {messages.length > 0 && <div className="warning-inline" role="status"><ul>{messages.map((message) => <li key={message}>{message}</li>)}</ul></div>}
         {validation && !state.unavailable && <div className="error-banner" role="alert">{validation}</div>}
       </div>}
@@ -320,6 +353,49 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
       <div className="move-actions page-actions">
         <button type="submit" className="primary" disabled={disabled}>Сохранить количества</button>
         <button type="button" className="secondary" onClick={onClose}>Закрыть</button>
+      </div>
+    </form>
+  </div>, document.body);
+}
+
+/** Закрытие проекта («Отменён») — только через это окно: подтверждение и обязательная причина, она уходит в журнал
+ *  проекта («Статус проекта · Отменён — причина»). Вернуть проект — «Вернуть в работу» в меню статуса. */
+export function ProjectCloseDialog({ project, value, apply, onClose }: {
+  project: string;
+  /** Конечный статус: «Отменён». */
+  value: string;
+  apply: (reason: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEscapeFromPage(onClose);
+  const action = value === "Отменён" ? "Отменить проект" : `Закрыть проект: ${value}`;
+
+  async function submit() {
+    if (busy || !reason.trim()) return;
+    setBusy(true); setError("");
+    try { await apply(reason.trim()); }
+    catch (cause) { setError(failure(cause, "Проект не закрыт")); }
+    finally { setBusy(false); }
+  }
+
+  return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+    <form className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label={`${action} ${project}`}
+      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <h2>{action} {project}?</h2>
+      <div className="page-sub">Проект уйдёт в «Закрытые». Вернуть его можно в меню статуса: «Вернуть в работу».</div>
+      <div className="stage-dialog-body">
+        <label className="wide">Причина (обязательно)
+          <AutoTextarea aria-label="Причина отмены проекта" autoFocus value={reason} onChange={setReason} maxRows={4} readOnly={busy}
+            placeholder="например: заказчик отказался от заказа" />
+        </label>
+      </div>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      <div className="move-actions page-actions">
+        <button type="submit" className="primary" disabled={busy || !reason.trim()}>{action}</button>
+        <button type="button" className="secondary" onClick={onClose}>Не отменять</button>
       </div>
     </form>
   </div>, document.body);

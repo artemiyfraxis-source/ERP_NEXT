@@ -80,3 +80,53 @@ it("sets a mark by hand and returns it to auto through the adapter", async () =>
   fireEvent.click(screen.getByRole("menuitemradio", { name: "ТК: авто" }));
   await waitFor(() => expect(api.setStatus).toHaveBeenCalledWith("709К.1", { action: "marker", field: "tc_ready", value: "авто" }));
 });
+
+it("«Отменён» opens a confirmation with a mandatory reason and writes it, never in one click (PRJ-11, F3)", async () => {
+  const api: ProjectStatusApi = { stagePreview: vi.fn(async () => preview), setStatus: vi.fn(async () => null) };
+  const onChanged = vi.fn();
+  render(<ProjectStatus project="713К.4" status="Новый" blocker="" canEdit api={api} onChanged={onChanged} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 713К.4/ }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Отменён" }));
+
+  const dialog = screen.getByRole("dialog", { name: "Отменить проект 713К.4" });
+  expect(api.setStatus).not.toHaveBeenCalled();
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.change(within(dialog).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить проект" }));
+  await waitFor(() => expect(api.setStatus).toHaveBeenCalledWith("713К.4", { action: "status", value: "Отменён", text: "заказчик отказался" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(onChanged).toHaveBeenCalledWith(null);
+});
+
+it("without the right to close projects: no «Закрыть проект», and a cancelled project is only a chip", () => {
+  const { unmount } = render(<ProjectStatus project="713К.4" status="Новый" blocker="" canEdit canClose={false} onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 713К.4/ }));
+  expect(screen.queryByText("Закрыть проект")).toBeNull();
+  expect(screen.queryByRole("menuitemradio", { name: "Отменён" })).toBeNull();
+  unmount();
+  render(<ProjectStatus project="713К.4" status="Отменён" blocker="" canEdit canClose={false} onChanged={vi.fn()} />);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.getByText("Отменён")).toBeInTheDocument();
+});
+
+it("a cancelled project cannot be cancelled again; «Вернуть в работу» opens the stage window (F1)", async () => {
+  const api: ProjectStatusApi = { stagePreview: vi.fn(async () => ({ ...preview, direction: "none" as const, terminal: "Отменён" })), setStatus: vi.fn(async () => null) };
+  render(<ProjectStatus project="621К.2" status="Отменён" blocker="" canEdit api={api} onChanged={vi.fn()} />);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 621К.2/ }));
+  expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Отменён" })).toBeDisabled();
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: "Вернуть в работу" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуть в работу" }));
+  await waitFor(() => expect(api.setStatus).toHaveBeenCalledWith("621К.2", { action: "status", value: "авто", reason: "", preview_token: "tok-1" }));
+});
+
+it("a click on the marks or the blocker reaches the tile; the status button, menu and windows do not (F-16)", () => {
+  const tile = vi.fn();
+  render(<div onClick={tile}><ProjectStatus project="713К.4" status="Новый" blocker="СТОП" canEdit tcReady={false} kitPicked={false} onChanged={vi.fn()} /></div>);
+  fireEvent.click(screen.getByText("КБ не набрана"));
+  fireEvent.click(screen.getAllByText("СТОП").at(-1)!);
+  expect(tile).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: /Статус проекта 713К.4/ }));
+  fireEvent.click(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "Отменён" }));
+  fireEvent.click(screen.getByLabelText("Причина отмены проекта"));
+  expect(tile).toHaveBeenCalledTimes(2);
+});

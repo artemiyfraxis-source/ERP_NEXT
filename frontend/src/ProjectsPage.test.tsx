@@ -304,9 +304,15 @@ describe("ProjectsPage", () => {
     expect(calls[1].body).toEqual({ action: "block", value: "СТОП", text: "ждём оплату" });
 
     fireEvent.click(screen.getByRole("button", { name: "Статус проекта 708К.4: Новый" }));
+    // «Отменён» — только через окно с обязательной причиной; щелчки в окне карточку не открывают.
     fireEvent.click(screen.getByRole("menuitemradio", { name: "Отменён" }));
+    const closing = await screen.findByRole("dialog", { name: "Отменить проект 708К.4" });
+    expect(calls).toHaveLength(2);
+    fireEvent.change(within(closing).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
+    fireEvent.click(within(closing).getByRole("button", { name: "Отменить проект" }));
     await waitFor(() => expect(calls).toHaveLength(3));
-    expect(calls[2].body).toEqual({ action: "status", value: "Отменён" });
+    expect(calls[2].body).toEqual({ action: "status", value: "Отменён", text: "заказчик отказался" });
+    expect(screen.queryByText("Жгут питания")).toBeNull();
     // У проекта с активным блокером в меню — «Снять СТОП».
     fireEvent.click(screen.getByRole("button", { name: "Статус проекта 591К.3: В работе, блокер СТОП" }));
     expect(screen.getByRole("menuitem", { name: "Снять СТОП" })).toBeTruthy();

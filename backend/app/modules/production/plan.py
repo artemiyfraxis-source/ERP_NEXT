@@ -887,8 +887,9 @@ def validate_plan_note(payload: Mapping[str, object], known_projects: Iterable[s
         raise ProductionValidationError("Выбери вид блокера.")
     if kind in {"note", "block"} and not str(payload.get("text") or "").strip():
         raise ProductionValidationError("Напиши, что происходит.")
-    if kind == "deadline" and _date(payload.get("deadline")) is None:
-        raise ProductionValidationError("Укажи дату дедлайна.")
+    # A deadline row without a date removes the journal deadline (`add_plan_event` refuses it when there is none).
+    if kind == "deadline" and payload.get("deadline") not in (None, "") and _date(payload.get("deadline")) is None:
+        raise ProductionValidationError("Укажите дату дедлайна.")
     # A stage mark with an empty KB is the stage of the whole project; a techcard review always needs a KB.
     item_index = str(payload.get("item_index") or "").strip()
     if (kind == "tcReview" or (kind == "stage" and item_index)) and not re.match(r"^КБ\d+", item_index, flags=re.I):

@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { StageChangeDialog } from "./StageChangeDialog";
+import { ProjectCloseDialog, StageChangeDialog } from "./StageChangeDialog";
 import { ApiError } from "./api";
 import type { StagePreview } from "./api";
 
@@ -301,5 +301,66 @@ describe("StageChangeDialog — перевод в «ОТК», когда не в
     fireEvent.click(screen.getByRole("checkbox", { name: "Перевести в ОТК, хотя не всё сделано" }));
     fireEvent.click(screen.getByRole("button", { name: "Сменить этап" }));
     await waitFor(() => expect(apply).toHaveBeenLastCalledWith("", "tok-409", true, true));
+  });
+});
+
+describe("StageChangeDialog — возврат отменённого проекта (проверка плана 08.12, F1)", () => {
+  it("a cancelled project goes back to work although the КБ stages do not change", async () => {
+    const apply = vi.fn(async () => {});
+    render(<StageChangeDialog project="621К.2" current="Отменён" value="авто" apply={apply} onClose={vi.fn()}
+      loadPreview={async () => preview({ direction: "none", terminal: "Отменён", message: "Этап и так по факту", kbs: [], warnings: [] })} />);
+    const back = await screen.findByRole("button", { name: "Вернуть в работу" });
+    expect(screen.getByText("Этапы КБ остаются как есть, проект «Отменён» вернётся в работу.")).toBeInTheDocument();
+    expect(back).toBeEnabled();
+    fireEvent.click(back);
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("", "", false, false));
+  });
+
+  it("an open project with nothing to change still cannot be applied", async () => {
+    open(preview({ direction: "none", terminal: "", message: "Этап и так по факту" }));
+    expect(await screen.findByText("Этап и так по факту")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Сменить этап" })).toBeDisabled();
+  });
+});
+
+describe("StageChangeDialog quantities — saved state and Esc (PRJ-06)", () => {
+  it("says what was saved, keeps the focus in the window and Esc still closes it", async () => {
+    const onClose = vi.fn();
+    const applyProgress = vi.fn(async () => ({ ...progressState, sequence: 5, counts: { ...progressState.counts, started: 10 } }));
+    render(<StageChangeDialog project="708К.4" kb="КБ1" progressOnly
+      loadProgress={async () => progressState} applyProgress={applyProgress} onClose={onClose} />);
+    const started = await screen.findByLabelText("Начато");
+    started.focus();
+    fireEvent.change(started, { target: { value: "10" } });
+    fireEvent.submit(started.closest("form")!);
+    expect(await screen.findByRole("status")).toHaveTextContent("Сохранено: Начато 10.");
+    expect(started).not.toBeDisabled();
+    expect(document.activeElement).not.toBe(document.body);
+    // Фокус ушёл на страницу (кнопку погасили) — Esc всё равно закрывает окно.
+    (document.activeElement as HTMLElement).blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+  });
+});
+
+describe("ProjectCloseDialog — отмена проекта с причиной (PRJ-11, F3)", () => {
+  it("needs a reason, sends it trimmed and keeps a server refusal inside the window", async () => {
+    const apply = vi.fn(async (_reason: string) => { throw new Error("Отменить проект или вернуть его в работу может только тот, кому «Проекты» открыты на правку."); });
+    const onClose = vi.fn();
+    render(<ProjectCloseDialog project="713К.4" value="Отменён" apply={apply} onClose={onClose} />);
+    const dialog = screen.getByRole("dialog", { name: "Отменить проект 713К.4" });
+    expect(screen.getByRole("heading", { name: "Отменить проект 713К.4?" })).toBeInTheDocument();
+    const confirm = screen.getByRole("button", { name: "Отменить проект" });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Причина отмены проекта"), { target: { value: "   " } });
+    expect(confirm).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Причина отмены проекта"), { target: { value: "  заказчик отказался " } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(apply).toHaveBeenCalledWith("заказчик отказался"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("«Проекты» открыты на правку");
+    expect(dialog).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Не отменять" }));
+    expect(onClose).toHaveBeenCalled();
   });
 });

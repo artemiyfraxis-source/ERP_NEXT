@@ -919,12 +919,82 @@ def test_terminal_project_status_event_and_stage_kinds_still_work_next_to_refuse
     block = post(kind="block", blocker="СТОП", text="ждём")
     unblock = post(kind="unblock", text="снято")
     stage = post(kind="stage", value="В работе")
-    closed = post(kind="status", value="Отменён")  # last: a stage change on a closed project would reopen it
+    _as(MASTER_ID, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    # last: a stage change on a closed project would reopen it
+    closed = post(kind="status", value="Отменён", text="заказчик отказался")
 
     assert refused.status_code == 422 and "меняйте этап" in refused.text
     assert [r.status_code for r in (closed, block, unblock, stage)] == [201] * 4
     row = client.get("/api/production/plan").json()["rows"][0]
     assert row["terminal"] is True and row["group"] == "closed"
+
+
+def _plan_project(client, project="708К.4"):
+    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+        "project": project, "customer": "Заказчик", "status": "Новый", "terminal": False,
+    }]})
+    return lambda **body: client.post("/api/production/plan/events", json={"project": project, **body})
+
+
+def test_cancel_and_return_need_projects_edit_and_cancel_needs_a_reason(production_api):
+    """Отмена проекта и возврат в работу — право «Проекты: правка»: кладовщик / мастер с «Производство: правка» — 403
+    (раньше проходил 201); отмена без причины — 422; причина в журнале «Статус проекта · Отменён — причина»."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    storekeeper = UUID("10000000-0000-0000-0000-000000000005")
+    manager = UUID("10000000-0000-0000-0000-000000000006")
+
+    _as(storekeeper, "Сидорова Мария", {"foreman"}, {"production": "edit", "warehouse": "edit"})
+    store_cancel = post(kind="status", value="Отменён", text="ошибка")
+    _as(manager, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    no_reason = post(kind="status", value="Отменён", text="  ")
+    cancelled = post(kind="status", value="Отменён", text="заказчик отказался")
+    _as(storekeeper, "Сидорова Мария", {"foreman"}, {"production": "edit", "warehouse": "edit"})
+    store_return = post(kind="stage", value="авто")
+    store_return_event = post(kind="status", value="авто")
+    still_closed = client.get("/api/production/plan").json()["rows"][0]
+    _as(manager, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    returned = post(kind="stage", value="авто", reason="заказчик вернулся")
+    row = client.get("/api/production/plan").json()["rows"][0]
+
+    assert store_cancel.status_code == 403 and "«Проекты» открыты на правку" in store_cancel.json()["detail"]
+    assert (no_reason.status_code, no_reason.json()["detail"]) == (422, "Напишите причину отмены проекта.")
+    assert cancelled.status_code == 201, cancelled.text
+    event = cancelled.json()["event"]
+    assert (event["kind"], event["value"], event["text"], event["reason"], event["who"]) == (
+        "Статус проекта", "Отменён", "заказчик отказался", "заказчик отказался", "Руководитель проектов")
+    assert store_return.status_code == 403 and store_return_event.status_code == 403
+    assert still_closed["terminal"] is True
+    assert returned.status_code == 201, returned.text
+    assert row["terminal"] is False and row["stage"] == "Новый"
+    assert [(item["kind"], item["value"]) for item in row["events"][:2]] == [("Статус проекта", "авто"), ("Статус проекта", "Отменён")]
+
+
+def test_open_project_stage_stays_with_production_edit(production_api):
+    """Право на отмену не задевает обычную смену этапа: мастер с «Производство: правка» двигает этап открытого проекта."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    _as(UUID("10000000-0000-0000-0000-000000000005"), "Мастер", {"foreman"}, {"production": "edit"})
+
+    moved = post(kind="stage", value="В работе")
+
+    assert moved.status_code == 201, moved.text
+
+
+def test_plan_deadline_can_be_removed_and_says_vy(production_api):
+    """Дедлайн журнала снимается записью без даты («02.01.2027 → без дедлайна»); убирать нечего — 422 на «вы»."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+
+    nothing = post(kind="deadline")
+    past = post(kind="deadline", deadline="2020-01-01")
+    removed = post(kind="deadline", deadline=None)
+    row = client.get("/api/production/plan").json()["rows"][0]
+
+    assert (nothing.status_code, nothing.json()["detail"]) == (422, "Дедлайн не ставили в журнале проекта — убирать нечего.")
+    assert past.status_code == 201  # прошлую дату подтверждает окно листа; сервер её принимает
+    assert removed.status_code == 201 and removed.json()["event"]["text"] == "01.01.2020 → без дедлайна"
+    assert row["deadline"] is None
 
 
 def test_submit_returns_box_code_and_box_search_finds_it(production_api):

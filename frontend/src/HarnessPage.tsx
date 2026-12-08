@@ -12,7 +12,11 @@ import { formatMoment } from "./format";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 
-const STATE_TEXT: Record<DrawingSaveState, string> = {
+/** «new» — чертежа на сервере ещё нет (новый, пустой): до первой записи он «Не сохранён», а не зелёное «Сохранено». */
+type PageSaveState = DrawingSaveState | "new";
+
+const STATE_TEXT: Record<PageSaveState, string> = {
+  new: "Не сохранён",
   saved: "Сохранено",
   saving: "Сохраняю…",
   conflict: "Не сохранено — чертёж изменили",
@@ -52,7 +56,7 @@ export function HarnessPage({ project, index, canEdit, onBack = () => closeHarne
   const [title, setTitle] = useState("");
   const [ports, setPorts] = useState<HarnessDrawingPorts | null>(null);
   const [catalog, setCatalog] = useState<HarnessEditorCatalogApi | null>(null);
-  const [state, setState] = useState<DrawingSaveState>("saved");
+  const [state, setState] = useState<PageSaveState>("saved");
   const [copy, setCopy] = useState<ConflictCopy | null>(() => (canEdit ? readCopy(project, index) : null));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -87,7 +91,8 @@ export function HarnessPage({ project, index, canEdit, onBack = () => closeHarne
         templates: erp.templates, readOnly: !canEdit,
         onState: (next, message) => {
           if (!live) return;
-          setState(next);
+          // Прочитали пустой чертёж (на сервере его нет) — он ещё не сохранён; первая запись даст «Сохранено».
+          setState(next === "saved" && drawing.revision() === null ? "new" : next);
           const mine = drawing.mine();
           if (next === "conflict" && mine) {
             const kept = { design: mine as unknown as Record<string, unknown>, at: new Date().toISOString(),
@@ -148,7 +153,7 @@ export function HarnessPage({ project, index, canEdit, onBack = () => closeHarne
   }
 
   const heading = `${index}${title ? ` ${title}` : ""}`;
-  const tone: Tone = state === "conflict" || state === "error" ? "danger" : state === "saving" ? "warning" : "success";
+  const tone: Tone = state === "conflict" || state === "error" ? "danger" : state === "saving" ? "warning" : state === "new" ? "neutral" : "success";
   return <section className={phone ? "harness-page harness-page-phone" : "harness-page"} aria-label={`Чертёж жгута ${heading}`}>
     {phone ? <header className="harness-page-head">
       <button className="secondary small harness-page-back" aria-label="Назад" title="Назад" onClick={onBack}>←</button>

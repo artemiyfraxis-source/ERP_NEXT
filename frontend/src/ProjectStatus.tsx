@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { kitsetsApi, productionPlanApi, type KitsetCard, type ProjectMarkerField, type ProjectMarkerManual, type ProjectMarkers, type ProjectMarkerValue, type ProjectStatusAction, type StagePreview } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
-import { STAGE_AUTO, StageChangeDialog } from "./StageChangeDialog";
+import { ProjectCloseDialog, STAGE_AUTO, StageChangeDialog } from "./StageChangeDialog";
 import { StatusChip } from "./StatusChip";
 import { statusTone } from "./statusTone";
 
@@ -31,6 +31,7 @@ export const planStatusApi: ProjectStatusApi = {
     if (payload.action === "marker") await kitsetsApi.setMarker(project, payload.field, payload.value);
     else if (payload.action === "block") await productionPlanApi.addEvent({ project, kind: "block", blocker: payload.value, text: payload.text });
     else if (payload.action === "unblock") await productionPlanApi.addEvent({ project, kind: "unblock", text: payload.text ?? "" });
+    // Закрытие — с причиной из окна подтверждения (сервер без неё отвечает 422).
     else if (PROJECT_TERMINALS.includes(payload.value)) await productionPlanApi.addEvent({ project, kind: "status", value: payload.value, text: payload.text ?? "" });
     else await productionPlanApi.addEvent({ project, kind: "stage", item_index: "", value: payload.value, reason: payload.reason ?? "", preview_token: payload.preview_token ?? "", ...(payload.confirm_cancel ? { confirm_cancel: true } : {}), ...(payload.confirm_not_ready ? { confirm_not_ready: true } : {}) });
     return null;
@@ -55,13 +56,17 @@ const MARKER_VALUES: ProjectMarkerValue[] = ["да", "нет", "авто"];
  *  Этап (Новый → Отгружено) ставится на все КБ разом, «Авто» возвращает этапы по фактам (ТК выдана, набрано,
  *  задания, ГП на складе, отгрузка). Блокер (ХОЛД, СТОП…) — с причиной, как «Поставить блокер» плана SUPPLYMAP.
  *  Отметки «ТК готова» и «КБ набрана» — отдельно от этапа: по фактам или вручную (да / нет / авто).
- *  «Отменён» закрывает проект; этап или «Авто» возвращают его в работу. «Отгружено» по факту
+ *  «Отменён» закрывает проект — через окно с обязательной причиной; этап или «Вернуть в работу» возвращают его в работу.
+ *  Закрыть и вернуть может только тот, кому «Проекты» открыты на правку (`canClose`). «Отгружено» по факту
  *  отгрузки ставится само. */
-export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitPicked, tcManual, kitManual, stages = FALLBACK_STAGES, terminals = PROJECT_TERMINALS, blockers = PROJECT_BLOCKERS, api = kitsetStatusApi, floating = false, onChanged, onError }: {
+export function ProjectStatus({ project, status, blocker, canEdit, canClose = true, tcReady, kitPicked, tcManual, kitManual, stages = FALLBACK_STAGES, terminals = PROJECT_TERMINALS, blockers = PROJECT_BLOCKERS, api = kitsetStatusApi, floating = false, onChanged, onError }: {
   project: string;
   status: string;
   blocker: string;
   canEdit: boolean;
+  /** Отмена проекта и возврат в работу — право «Проекты: правка»; без него меню без «Закрыть проект», а закрытый
+   *  проект — только чип. По умолчанию — как `canEdit` (экран «Проекты» и так требует это право). */
+  canClose?: boolean;
   /** Отметки проекта (сервер: `tc_ready`, `kit_picked`, `tc_manual`, `kit_manual`); не переданы — отметок нет. */
   tcReady?: boolean;
   kitPicked?: boolean;
@@ -84,6 +89,7 @@ export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitP
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
   const [pendingStage, setPendingStage] = useState<string | null>(null);
+  const [pendingClose, setPendingClose] = useState<string | null>(null);
   const box = useRef<HTMLSpanElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
@@ -137,24 +143,35 @@ export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitP
     onChanged(card);
   }
   function pickStage(value: string) { setOpen(false); setError(""); setPendingStage(value); }
+  /** Закрытие проекта — через окно с причиной (`ProjectCloseDialog`). */
+  async function applyClose(value: string, reason: string) {
+    const card = await api.setStatus(project, { action: "status", value, text: reason });
+    setPendingClose(null);
+    onChanged(card);
+  }
 
   const marks = <ProjectMarks tcReady={tcReady} kitPicked={kitPicked} tcManual={tcManual} kitManual={kitManual} />;
   const manualOf = (field: ProjectMarkerField) => (field === "tc_ready" ? tcManual : kitManual) ?? "авто";
   const blockChip = blocker ? <StatusChip status={blocker} title="Активный блокер из журнала проекта" /> : null;
   if (!canEdit) return <span className="proj-status"><StatusChip status={status} />{marks}{blockChip}</span>;
+  // Закрытый проект без права его вернуть: смена этапа вернула бы его в работу — показываем только чип.
+  if (closed && !canClose) return <span className="proj-status"><StatusChip status={status} title="Вернуть в работу может тот, кому «Проекты» открыты на правку" />{marks}{blockChip}</span>;
+  // Кнопка, меню и окна не пускают щелчок к плитке (она открыла бы карточку); щелчок по отметкам и блокеру —
+  // открывает карточку, как по любому месту плитки. Окна — порталы, но события React идут по дереву компонентов.
+  const keep = (event: { stopPropagation: () => void }) => event.stopPropagation();
 
-  return <span className="proj-status" ref={box} onClick={(event) => event.stopPropagation()} onKeyDown={(event) => {
+  return <span className="proj-status" ref={box} onKeyDown={(event) => {
     // Плитка открывает карточку по Enter — клавиши меню до неё не доходят; Escape закрывает меню.
     event.stopPropagation();
     if (event.key === "Escape") setOpen(false);
   }}>
     <button type="button" className="proj-status-btn" aria-haspopup="menu" aria-expanded={open}
-      aria-label={`Статус проекта ${project}: ${status}${blocker ? `, блокер ${blocker}` : ""}`} onClick={() => setOpen(!open)}>
+      aria-label={`Статус проекта ${project}: ${status}${blocker ? `, блокер ${blocker}` : ""}`} onClick={(event) => { keep(event); setOpen(!open); }}>
       <StatusChip status={status}>{status || "—"}<span className="proj-status-caret" aria-hidden="true">▾</span></StatusChip>
     </button>
     {marks}
     {blockChip}
-    {open && <div className="proj-status-menu" ref={menu} style={floating ? place ?? { visibility: "hidden" } : undefined} role="menu" aria-label={`Статус проекта ${project}`}>
+    {open && <div className="proj-status-menu" ref={menu} style={floating ? place ?? { visibility: "hidden" } : undefined} role="menu" aria-label={`Статус проекта ${project}`} onClick={keep}>
       <div className="psm-head">Этап</div>
       <div className="psm-row">
         {stages.map((stage) => <button type="button" key={stage} role="menuitemradio" aria-checked={stage === status} disabled={busy}
@@ -181,15 +198,22 @@ export function ProjectStatus({ project, status, blocker, canEdit, tcReady, kitP
         <AutoTextarea autoFocus aria-label={`Причина ${holdKind}`} placeholder={`Причина ${holdKind}`} value={reason} onChange={setReason} />
         <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Поставить</button>
       </form>}
-      <div className="psm-head">Закрыть проект</div>
-      <div className="psm-row">
-        {terminals.map((terminal) => <button type="button" key={terminal} role="menuitemradio" aria-checked={terminal === status} disabled={busy}
-          className={`psm-item${terminal === status ? " on" : ""}`} data-tone={statusTone(terminal)} onClick={() => void run({ action: "status", value: terminal })}>{terminal}</button>)}
-      </div>
+      {canClose && <>
+        <div className="psm-head">Закрыть проект</div>
+        <div className="psm-row">
+          {terminals.map((terminal) => <button type="button" key={terminal} role="menuitemradio" aria-checked={terminal === status} disabled={busy || terminal === status}
+            aria-haspopup="dialog" className={`psm-item${terminal === status ? " on" : ""}`} data-tone={statusTone(terminal)}
+            onClick={() => { setOpen(false); setError(""); setPendingClose(terminal); }}>{terminal}</button>)}
+        </div>
+      </>}
       {error && <div className="psm-error" role="alert">{error}</div>}
     </div>}
-    {pendingStage !== null && <StageChangeDialog project={project} current={status} value={pendingStage}
-      loadPreview={() => api.stagePreview(project, pendingStage)}
-      apply={(why, token, confirmCancel, confirmNotReady) => applyStage(pendingStage, why, token, confirmCancel, confirmNotReady)} onClose={() => setPendingStage(null)} />}
+    {(pendingStage !== null || pendingClose !== null) && <span className="proj-status-dialogs" onClick={keep}>
+      {pendingStage !== null && <StageChangeDialog project={project} current={status} value={pendingStage}
+        loadPreview={() => api.stagePreview(project, pendingStage)}
+        apply={(why, token, confirmCancel, confirmNotReady) => applyStage(pendingStage, why, token, confirmCancel, confirmNotReady)} onClose={() => setPendingStage(null)} />}
+      {pendingClose !== null && <ProjectCloseDialog project={project} value={pendingClose}
+        apply={(why) => applyClose(pendingClose, why)} onClose={() => setPendingClose(null)} />}
+    </span>}
   </span>;
 }
