@@ -179,6 +179,16 @@ it("drags on the 0,5 mm grid, resizes by a corner, nudges with arrows, undoes an
   expect(canvas().queryByRole("button", { name: "ГРН" })).toBeNull();
   expect(screen.getByText("Этикетка пустая — добавьте поле.")).toBeInTheDocument();
   expect(screen.getByText("Изменено: 1 элемент — ГРН (удалён)")).toBeInTheDocument();
+  // The deleted row's button is gone: the focus is back on the label, Ctrl+Z still works and brings the element back.
+  expect(document.activeElement).toBe(label);
+  key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect(canvas().getByRole("button", { name: "ГРН" })).toBeInTheDocument();
+  // The same after «Удалить элемент» in the properties.
+  fireEvent.click(canvas().getByRole("button", { name: "ГРН" }));
+  fireEvent.click(props().getByRole("button", { name: "Удалить элемент" }));
+  expect(document.activeElement).toBe(label);
+  key({ key: "z", code: "KeyZ", ctrlKey: true });
+  expect(canvas().getByRole("button", { name: "ГРН" })).toBeInTheDocument();
 });
 
 it("the eye hides an element without deleting it; the band grid is one «Таблица» put back from the built-in", async () => {
@@ -222,6 +232,26 @@ it("text properties: letters in mm with points, bold and inversion switches, ali
   expect((calls.find((call) => call.method === "PUT")!.body?.template as { elements: TemplateElement[] }).elements[0]).toMatchObject({
     font_mm: 2.3, bold: false, invert: true, align: "center", mono: false, caption: "ГРН", caption_mm: 6.2, max_lines: 2, fit: "shrink", h_mm: 8.3,
   });
+});
+
+it("a field typed out of range on one element does not carry over to the next one selected", async () => {
+  await designer();
+  await canvas().findByRole("button", { name: "ГРН" });
+  fireEvent.click(within(screen.getByRole("toolbar", { name: "Добавить" })).getByRole("button", { name: "Текст" }));
+  fireEvent.click(canvas().getByRole("button", { name: "ГРН" }));
+  fireEvent.change(props().getByLabelText("Колонка подписи, мм"), { target: { value: "99" } });  // above its 29,5
+  expect(props().getByLabelText("Колонка подписи, мм")).toHaveValue("99");
+  fireEvent.click(canvas().getByRole("button", { name: "Подпись «Текст»" }));
+  expect(props().getByLabelText("Колонка подписи, мм")).toHaveValue("0");
+});
+
+it("a user who may not test-print the real samples starts on the built-in one", async () => {
+  stage({ "GET /api/stock/labels/templates/lot/samples": () => json({ ...SAMPLES, test_print: false }) });
+  render(<LabelDesigner initialKind="lot" printerName="TSC MB341" />);
+  await screen.findByRole("group", { name: /Макет этикетки/ });
+  await waitFor(() => expect(previews()).toHaveLength(1));
+  expect(previews()[0].body?.sample).toBeNull();
+  expect(screen.getByRole("button", { name: "Пример" })).toHaveTextContent("PPM.26.000002");
 });
 
 it("the preview draws the draft on the chosen sample, once after a burst of edits", async () => {

@@ -99,7 +99,8 @@ export type Sample = {
   id: string; number: string; text: string; note: string; group: "recent" | "check" | "builtin"; at?: string | null;
   values: Record<string, string>; stamp: string;
 };
-export type SamplesAnswer = { samples: Sample[]; builtin: Sample };
+/** `test_print` — false: this user may not test-print the real samples (the picker starts on the built-in one). */
+export type SamplesAnswer = { samples: Sample[]; builtin: Sample; test_print?: boolean };
 
 const GROUPS: [Sample["group"], string][] = [["recent", "Недавно напечатанные"], ["check", "Проверить, что всё влезает"], ["builtin", "Образец ERP"]];
 

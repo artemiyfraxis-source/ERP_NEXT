@@ -269,7 +269,9 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     if (!sampleAnswer) return null;
     const all = [...sampleAnswer.samples, sampleAnswer.builtin];
     // The latest printed label by default; without one the built-in sample (a «check» one is chosen on purpose).
-    return all.find((item) => item.id === chosenSample[targetKey(target)]) ?? sampleAnswer.samples.find((item) => item.group === "recent") ?? sampleAnswer.builtin;
+    // A user who may not test-print the module's real labels (an СИ — ОТК only) starts on the built-in sample.
+    const recent = sampleAnswer.test_print === false ? undefined : sampleAnswer.samples.find((item) => item.group === "recent");
+    return all.find((item) => item.id === chosenSample[targetKey(target)]) ?? recent ?? sampleAnswer.builtin;
   }, [sampleAnswer, chosenSample, target]);
   const values = sample?.values ?? {};
   const dirty = slotDirty(slot);
@@ -304,7 +306,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     if (samples[name]) return;
     let cancelled = false;
     const builtin: Sample = { id: "", number: "Образец ERP", text: "", note: "", group: "builtin", values: {}, stamp: "" };
-    const keep = (loaded: Partial<SamplesAnswer> | null) => { if (!cancelled) setSamples((all) => ({ ...all, [name]: { samples: loaded?.samples ?? [], builtin: loaded?.builtin ?? builtin } })); };
+    const keep = (loaded: Partial<SamplesAnswer> | null) => { if (!cancelled) setSamples((all) => ({ ...all, [name]: { samples: loaded?.samples ?? [], builtin: loaded?.builtin ?? builtin, test_print: loaded?.test_print } })); };
     templatesApi.samples(kind, scope).then(keep, () => keep(null));
     return () => { cancelled = true; };
   }, [targetKey(target)]);
@@ -366,6 +368,12 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     story.mark = "";
     setSlots((all) => ({ ...all, [key]: { ...all[key], draft: to } }));
     bump((n) => n + 1);
+    // The step took the selected element away: its box and list row are gone, the focus goes back to the label so that
+    // the keys (Ctrl+Z, Esc) keep working.
+    if (selected && !to.elements.some((element) => selected === TABLE ? inTable(element) : element.id === selected)) {
+      setSelected("");
+      canvasNode.current?.focus({ preventScroll: true });
+    }
   }
   const canUndo = Boolean(history.current[key]?.past.length);
   const canRedo = Boolean(history.current[key]?.future.length);
@@ -379,6 +387,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
     const ids = idsOf(row);
     setDraft((list) => list.filter((element) => !ids.has(element.id)));
     setSelected("");
+    canvasNode.current?.focus({ preventScroll: true });  // the focused box or button is gone with the element
   }
   function duplicate(row: Row | null) {
     if (!row || row.id === TABLE) return;
@@ -704,7 +713,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
   </div>;
 
   const right = <aside className="ld-right" aria-label={selectedRow ? "Свойства элемента" : "Свойства шаблона"}>
-    {selectedRow ? <ElementProps row={selectedRow} name={rowName(selectedRow)} fields={fields} values={values} kind={kind} size={[width, height]} readOnly={readOnly}
+    {selectedRow ? <ElementProps key={selectedRow.id} row={selectedRow} name={rowName(selectedRow)} fields={fields} values={values} kind={kind} size={[width, height]} readOnly={readOnly}
       onChange={(patch, mark) => update(idsOf(selectedRow), () => patch, mark)} onShift={(dx, dy) => shiftRow(selectedRow, dx, dy, selectedRow.members, `pos:${selectedRow.id}`)}
       onRemove={() => remove(selectedRow)} onDuplicate={() => duplicate(selectedRow)} onFront={() => toFront(selectedRow)} />
       : slot && <TemplateProps target={target} slot={slot} format={format} current={answer?.current ?? format} printer={printerName} host={host} readOnly={readOnly}

@@ -280,13 +280,17 @@ def grn_templates(
 SAMPLE_RIGHTS = "Примеры этого вида этикетки открыты только тем, кому открыт их раздел"
 
 
-def _sample_rights(principal: Principal, kind: str, what: str) -> None:
-    """A real sample shows another module's data: its own rights too (SampleSource.read / test_print), else 403."""
+def _may_sample(principal: Principal, kind: str, what: str) -> bool:
+    """A real sample shows another module's data: its own rights too (SampleSource.read / test_print)."""
     source = SAMPLE_SOURCES.get(kind)
     if source is None:
-        return
+        return True
     sections, minimum = source.read if what == "read" else source.test_print
-    if principal.service or not section_allowed(principal, sections, minimum):
+    return not principal.service and section_allowed(principal, sections, minimum)
+
+
+def _sample_rights(principal: Principal, kind: str, what: str) -> None:
+    if not _may_sample(principal, kind, what):
         raise HTTPException(status_code=403, detail=SAMPLE_RIGHTS)
 
 
@@ -321,7 +325,10 @@ def template_samples(
     """Declared before `/{label_format}`: «samples» is not a format."""
     _kind_format(kind, category=category)
     _sample_rights(principal, kind, "read")
-    return _designed(lambda: samples_view(uow_factory, kind, category))
+    # `test_print` — this user may test-print a real sample (the warehouse's edit and the source's own rights): the
+    # designer starts on the built-in sample otherwise, not on one whose print answers 403.
+    may_print = section_allowed(principal, ("warehouse",), "edit") and _may_sample(principal, kind, "test_print")
+    return _designed(lambda: samples_view(uow_factory, kind, category) | {"test_print": may_print})
 
 
 @router.get("/labels/templates/{kind}/{label_format}/sample.png")

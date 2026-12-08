@@ -340,10 +340,12 @@ def test_a_real_СИ_sample_takes_production_rights_and_its_test_print_is_ОТК
     assert refused.status_code == 403 and "раздел" in refused.json()["detail"]
     assert client.post(f"{url}/test", json={}).status_code == 200, "the built-in sample stays the warehouse's"
     _as({"warehouse": "edit", "production": "view"})  # sees the cards, is not ОТК
-    assert client.get("/api/stock/labels/templates/instrument/samples").status_code == 200
+    samples = client.get("/api/stock/labels/templates/instrument/samples")
+    assert samples.status_code == 200 and samples.json()["test_print"] is False  # the designer starts on the built-in
     assert client.post(f"{url}/preview", json=body).status_code == 200
     assert client.post(f"{url}/test", json={"sample": item["id"]}).status_code == 403
-    _as({"warehouse": "edit", "quality": "edit"})
+    _as({"warehouse": "edit", "quality": "edit", "production": "view"})
+    assert client.get("/api/stock/labels/templates/instrument/samples").json()["test_print"] is True
     done = client.post(f"{url}/test", json={"sample": item["id"]})
     assert done.status_code == 200, done.text
     with sessions() as session:

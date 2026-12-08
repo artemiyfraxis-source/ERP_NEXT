@@ -537,7 +537,8 @@ def templates_view(uow, kind: str, settings: PrintSettings, category: str = "") 
 def check_renders(template: LabelTemplate, kind: str, label_format: str, settings: PrintSettings,
                   content: LabelContent | None = None, category: str = "", form: FormMetadata | None = None) -> LabelLayout:
     """Draw the template on the sample (or the given content) at the format's size. ValueError — a code does not fit."""
-    return render_saved(template, with_form(content or sample_content(kind, category), form), _sized(settings, label_format))
+    # The designer's sample, as its preview draws: what is saved is checked on what the user has just seen.
+    return render_saved(template, with_form(content or designer_sample(kind, category), form), _sized(settings, label_format))
 
 
 def save_label_template(uow, kind: str, label_format: str, raw, expected_version: int | None, settings: PrintSettings,
