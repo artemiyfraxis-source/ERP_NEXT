@@ -6,7 +6,9 @@ import "./styles.css";
 import "./responsive.css";
 import { installTapHint } from "./tapHint";
 import { watchStockLabels } from "./WarehouseColumns";
+import { installStaleBuildReload } from "./ErrorBoundary";
 
+installStaleBuildReload();
 installTapHint();
 watchStockLabels();
 

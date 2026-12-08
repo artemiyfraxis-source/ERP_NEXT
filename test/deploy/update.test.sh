@@ -57,6 +57,7 @@ setup norev 0088_x "head 0088_x"
 run_update
 check "exit 0" [ "$rc" = 0 ]
 check "candidate image built" has "build -t erp-next:candidate"
+check "the build gets the new commit for /version.json" has "build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f"
 check "pre-update backup taken with a valid sha256" dump_ok "[0-9]"
 check "rehearsal skipped" hasnt "erp-rehearsal"
 check "api and worker not stopped" prod_hasnt "stop api worker"
@@ -177,6 +178,25 @@ check "exit 0" [ "$rc" = 0 ]
 check "keeps 10 dumps" [ "$(find "$ERP_HOME/backups/pre-update" -name '*.dump' | wc -l)" -eq 10 ]
 check "oldest dropped with its sha256" bash -c "[ ! -e '$ERP_HOME/backups/pre-update/erp_2026-01-01.dump' ] && [ ! -e '$ERP_HOME/backups/pre-update/erp_2026-01-01.dump.sha256' ]"
 check "daily backups untouched" [ ! -d "$ERP_HOME/backups/daily" ]
+
+case_name="no REVISION file"
+setup norevfile 0088_x "head 0088_x"
+rm "$ERP_HOME/app.new/REVISION"
+run_update
+check "exit 0" [ "$rc" = 0 ]
+check "the build still runs, write-version.mjs replaces ? with the build time" \
+  has "build -t erp-next:candidate --build-arg APP_REVISION=? -f"
+
+case_name="image build fails twice"
+setup buildfail 0088_x "head 0088_x"
+export STUB_BUILD_RC=1
+run_update
+check "exit 1" [ "$rc" = 1 ]
+check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]
+check "result step build" result_has '"step": "build"'
+check "no backup" no_dump ""
+check "code not switched" rev_is app old1234
+check "candidate not promoted" hasnt "tag erp-next:candidate erp-next:latest"
 
 case_name="Caddyfile changed"
 setup caddy 0088_x "head 0088_x"

@@ -37,6 +37,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
+import { SectionErrorBoundary } from "./ErrorBoundary";
 import { BlockIcon } from "./BlockIcon";
 import { countLabel } from "./format";
 import { FulfillmentPage } from "./FulfillmentPage";
@@ -358,11 +359,13 @@ export function App() {
     return <>
       <div key={principal.user.id} className="harness-host" inert={expired}>
         <ViewAsBanner principal={principal} onExit={exitViewAs} />
+        <SectionErrorBoundary>
         <Suspense fallback={<div className="screen-center muted">Загрузка редактора…</div>}>
           {place.harness.library
             ? <ComponentLibraryPage project={place.harness.project} index={place.harness.index} canEdit={principal.permissions.projects === "edit"} />
             : <HarnessPage project={place.harness.project} index={place.harness.index} canEdit={principal.permissions.projects === "edit"} />}
         </Suspense>
+        </SectionErrorBoundary>
       </div>
       {relogin}
     </>;
@@ -429,7 +432,8 @@ export function App() {
         <ViewAsBanner principal={principal} onExit={exitViewAs} />
         {shellError && <div className="shell-error error-banner" role="alert">{shellError}</div>}
         {runsTheSystem(principal) && <UpdateFailure />}
-        {activeSection === "cabinet" && !activeBlock && <Home principal={principal} blocks={blocks} openBlock={openBlock} />}
+        <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
+        {activeSection === "cabinet" && !activeBlock &&<Home principal={principal} blocks={blocks} openBlock={openBlock} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => go({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}
@@ -483,6 +487,7 @@ export function App() {
           startViewAs={startViewAs}
         />}
         {activeSection === "access" && <AccessPage viewerId={viewerId ?? principal.user.id} />}
+        </SectionErrorBoundary>
       </main>
     </div>
     {relogin}
