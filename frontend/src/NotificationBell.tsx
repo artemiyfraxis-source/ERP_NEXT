@@ -15,13 +15,15 @@ export function NotificationBell({ open }: { open: () => void }) {
     let alive = true;
     // Один опрос за раз: пока сессия истекла, опрос ждёт входа (api.ts) — следующие не копятся за ним.
     let asking = false;
+    // Сигнал пришёл во время опроса: один повторный опрос сразу после него (не параллельно).
+    let again = false;
     const refresh = () => {
-      if (asking) return;
+      if (asking) { again = true; return; }
       asking = true;
       operationsApi.unread()
         .then((result) => { if (alive) { setUnread(result.unread); setOffline(false); } })
         .catch((reason) => { if (alive && reason instanceof TypeError) setOffline(true); }) // сбой опроса не мешает работе
-        .finally(() => { asking = false; });
+        .finally(() => { asking = false; if (again && alive) { again = false; refresh(); } });
     };
     const changed = (event: Event) => {
       const value = (event as CustomEvent<number>).detail;

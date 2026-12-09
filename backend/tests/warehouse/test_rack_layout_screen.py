@@ -219,9 +219,13 @@ def test_a_place_writer_takes_the_layout_lock_shared():
     from app.modules.warehouse import rack_layout_save
 
     session = _Session()
-    with rack_layout_save.rack_layout_held(SimpleNamespace(session=session)), \
-            rack_layout_save.rack_layout_held(SimpleNamespace()):  # a test double: nothing to lock or read
-        pass
+    set_saved_rack_layout_reader(lambda _session: None)  # the warehouse registers it at start; PostgreSQL insists on it
+    try:
+        with rack_layout_save.rack_layout_held(SimpleNamespace(session=session)), \
+                rack_layout_save.rack_layout_held(SimpleNamespace()):  # a test double: nothing to lock or read
+            pass
+    finally:
+        set_saved_rack_layout_reader(None)
 
     assert session.sql[0] == ("SELECT pg_advisory_xact_lock_shared(:key)", {"key": rack_layout_save.RACK_LAYOUT_LOCK_KEY})
 
@@ -473,3 +477,16 @@ def test_receiving_takes_the_layout_lock_before_it_reads_the_line(monkeypatch):
         place_receiving(PlaceReceivingCommand(line_id=uuid4(), expected_version=1, storage_location="1A1",
                                               actor=None, now=NOW), Uow())
     assert order == ["lock", "line"]
+
+
+def test_no_registered_reader_is_an_error_on_postgres_and_quiet_on_sqlite():
+    from types import SimpleNamespace
+
+    from app.shared.rack_layout_lock import saved_rack_layout
+
+    set_saved_rack_layout_reader(None)
+    postgres = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")))
+    with pytest.raises(RuntimeError, match="rack layout reader is not registered"):
+        saved_rack_layout(postgres)
+    sqlite = SimpleNamespace(get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
+    assert saved_rack_layout(sqlite) is None

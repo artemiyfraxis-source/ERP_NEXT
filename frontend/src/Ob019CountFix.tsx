@@ -101,7 +101,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
     {belowDue !== null && <PageWindow label="Меньше сданного" close={() => { if (!busy) setBelowDue(null); }} width={520}>
       <section className="panel machine-card ob019-touch">
         <h2>Сдано {formatNumber(belowDue.taken)} шт, по счёту {formatNumber(belowDue.count)} — подтвердить</h2>
-        <p>{formatNumber(belowDue.below)} шт сданы не с этого прогона (например, КБ нарезан вручную, пока шёл прогон). Прогон
+        <p>{formatNumber(belowDue.below)} шт сданы не с этого прогона — они могут лечь на другой прогон этой длины (например, КБ нарезан вручную, пока шёл прогон). Прогон
           будет считаться {formatNumber(belowDue.count)} шт, эти {formatNumber(belowDue.below)} шт с него больше не спишутся;
           исправление запишется в журнал.</p>
         <div className="machine-actions">

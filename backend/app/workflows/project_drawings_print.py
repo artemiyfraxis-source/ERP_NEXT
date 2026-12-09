@@ -332,7 +332,7 @@ class PrintInput(BaseModel):
     paper: Literal["a4", "original"] = "a4"
     copies: int = Field(default=1, ge=1, le=document_print.COPIES_MAX)
     color: bool = False
-    idempotency_key: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    idempotency_key: str = Field(min_length=1, max_length=80, pattern=r"\S")
 
 
 def _title(project: str, part: Part, number: int, total: int) -> str:
@@ -375,7 +375,7 @@ def print_drawings(project: str, payload: PrintInput, request: Request, principa
     if sheets * payload.copies > TOTAL_SHEETS or -(-sheets // per_job) > TOTAL_JOBS:
         raise HTTPException(status_code=422, detail=TOO_MANY.format(sheets=sheets * payload.copies))
     warehouse = _factory(request, "warehouse_uow_factory")
-    actor, key = principal.actor, payload.idempotency_key
+    actor, key = principal.actor, _key_prefix(number) + payload.idempotency_key
     base = {"source": "project-drawings", "project": number, "machine_id": payload.machine_id, "printer": payload.printer,
             "paper": payload.paper, "copies": payload.copies, "color": payload.color,
             "documents": [str(item.id) for item in chosen],
@@ -424,25 +424,36 @@ def _journal(request: Request, warehouse, project: str, actor, now: datetime, *,
         log.warning("Печать чертежей %s: запись в журнал проекта не удалась", project, exc_info=True)
 
 
+def _key_prefix(project: str) -> str:
+    """Ключ повтора заданий окна «Печать чертежей» начинается с проекта: по нему задание узнаётся как своё."""
+    return f"drawings:{project}|"
+
+
 def _own_job(request: Request, project: str, job_id: UUID, principal: Principal) -> None:
     """Задание этого человека из окна «Печать чертежей» этого проекта; иначе 404 (чужое не видно)."""
     with _factory(request, "techcards_uow_factory")() as uow:
         kitset = uow.kitsets.get(project)
     with _factory(request, "warehouse_uow_factory")() as uow:
-        row = uow.session.execute(select(DocumentPrintJobRow.requester_id, DocumentPrintJobRow.title, DocumentPrintJobRow.source)
+        row = uow.session.execute(select(DocumentPrintJobRow.requester_id, DocumentPrintJobRow.idempotency_key, DocumentPrintJobRow.source)
                                   .where(DocumentPrintJobRow.id == job_id)).first()
     if (kitset is None or row is None or row.requester_id != principal.actor.id or row.source != "upload"
-            or not row.title.startswith(f"Чертежи {kitset.project} · ")):
+            or not (row.idempotency_key or "").startswith(_key_prefix(kitset.project))):
         raise HTTPException(status_code=404, detail="Задание печати не найдено")
 
 
 @router.get("/{project}/print-drawings/jobs/{job_id}")
 def print_drawings_job(project: str, job_id: UUID, request: Request, principal: Person, now: Now) -> dict:
     _own_job(request, project, job_id, principal)
-    return document_print.job(_factory(request, "warehouse_uow_factory")(), job_id, now)
+    try:
+        return document_print.job(_factory(request, "warehouse_uow_factory")(), job_id, now)
+    except KeyError as error:  # задание исчезло между проверкой и чтением
+        raise HTTPException(status_code=404, detail="Задание печати не найдено") from error
 
 
 @router.delete("/{project}/print-drawings/jobs/{job_id}")
 def cancel_print_drawings_job(project: str, job_id: UUID, request: Request, principal: Person, now: Now) -> dict:
     _own_job(request, project, job_id, principal)
-    return document_print.cancel(_factory(request, "warehouse_uow_factory")(), job_id, now)
+    try:
+        return document_print.cancel(_factory(request, "warehouse_uow_factory")(), job_id, now)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Задание печати не найдено") from error

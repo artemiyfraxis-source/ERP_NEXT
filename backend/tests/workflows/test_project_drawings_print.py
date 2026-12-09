@@ -277,6 +277,22 @@ def test_a_project_manager_with_print_rights_prints_polls_and_cancels_only_own_j
     assert client.delete(f"{URL}/jobs/{job['id']}").json()["status"] == "cancelled"
 
 
+def test_a_job_that_vanishes_between_the_check_and_the_read_is_404_and_foreign_keys_are_not_own(stand):
+    client, sessions = stand
+    one = _attach("КБ1", "СБ.pdf", _pdf(A4))
+    [job] = _print(client, [one]).json()["jobs"]
+    from unittest.mock import patch
+
+    with patch.object(document_print, "job", side_effect=KeyError("gone")):
+        assert client.get(f"{URL}/jobs/{job['id']}").status_code == 404
+    with patch.object(document_print, "cancel", side_effect=KeyError("gone")):
+        assert client.delete(f"{URL}/jobs/{job['id']}").status_code == 404
+    with sessions() as session:  # the title no longer decides: a job with another project's key is not this project's
+        session.query(DocumentPrintJobRow).update({DocumentPrintJobRow.idempotency_key: "drawings:ДРУГОЙ|k1#1"})
+        session.commit()
+    assert client.get(f"{URL}/jobs/{job['id']}").status_code == 404
+
+
 def test_offline_printer_foreign_file_and_rights(stand):
     client, sessions = stand
     one = _attach("КБ1", "СБ.pdf", _pdf(A4))
@@ -292,3 +308,9 @@ def test_offline_printer_foreign_file_and_rights(stand):
     assert _jobs(sessions) == []
     with sessions() as session:
         assert session.scalar(select(func.count()).select_from(ProductionPlanEventRow)) == 0
+
+
+def test_more_pages_than_one_job_takes_names_the_page_limit_not_copies():
+    with pytest.raises(WarehouseValidationError, match="В одном задании не больше 100 страниц"):
+        document_print.enqueue_all(None, machine_id="m", printer="p", parts=[(_pdf(*[A4] * 101), "t", "k", "f")],
+                                   source="upload", copies=1, actor=None, now=datetime(2026, 12, 9), color=False)
