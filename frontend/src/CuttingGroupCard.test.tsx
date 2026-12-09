@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CuttingGroupCard } from "./CuttingGroupCard";
 import { ProductionPage } from "./ProductionPage";
@@ -423,7 +423,7 @@ it("«Готово» waits for the ОБ.019 count; unavailable — said and enab
   expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(15);
   cleanup();
   // Two КБ of 700 мм: a run of 20 fills 15 and 5; КБ1 handed in → the server offers what is left, read again.
-  const same = { ...cut, rows: cut.rows.map((row, index) => ({ ...row, blank_quantity: "15", cut_length_mm: index === 1 ? 700 : row.cut_length_mm })) };
+  const same = { ...cut, rows: cut.rows.map((row, index) => ({ ...row, blank_quantity: "15", cables_per_assembly: "1", cut_length_mm: index === 1 ? 700 : row.cut_length_mm })) };
   const run = (count: number) => json({ runs: [{ run_id: "w1", inventory: "ОБ.019", length_mm: "700", count, runs: 1, unknown: false,
     closed_at: "2026-11-19T10:05:00+03:00", closed_by: "Слава" }] });
   answer = async () => run(20);
@@ -439,6 +439,23 @@ it("«Готово» waits for the ОБ.019 count; unavailable — said and enab
   expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(5);
   expect(fetch.mock.calls.filter(([input]) => String(input).includes("/machines/runs/cutting/")).length).toBeGreaterThanOrEqual(4);
   void rerender;
+});
+
+it("a hung ОБ.019 count unlocks «Готово» after 10 s with the «недоступен» line", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/cutting/")
+      ? new Promise<Response>(() => {}) : json({ group: working, outputs: [] }));
+    const cut = { ...working, kind: "cut" as const, rows: plain(group.rows) };
+    render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
+    fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+    expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeDisabled();
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    expect(screen.getByText(/Счётчик станка недоступен/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeEnabled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("shows the group norm to the master only", () => {

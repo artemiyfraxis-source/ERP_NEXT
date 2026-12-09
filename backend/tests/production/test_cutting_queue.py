@@ -536,6 +536,33 @@ def test_done_with_a_unit_checks_model_and_site_and_stamps_the_receipt(productio
         assert len(uow.session.scalars(select(ProductionOutputRow)).all()) == 1
 
 
+def test_done_in_a_unit_queue_binds_that_unit_when_the_worker_joins_the_pf(production_api):
+    """09.12.2026: «Готово» in ОБ.094's queue answered 409 «Явно выберите физический станок…» — the worker joined the PF
+    without a machine. The unit of the queue is now the PF's machine; without a unit the refusal says what to do."""
+    from app.modules.production.cutting_queue import QUEUE_NO_MACHINE
+    from app.modules.production.resource_assignment_infrastructure import ResourceAllocationMachineRow
+    from app.workflows.production_resource_context import MachineUnit
+    from tests.production.test_cutting_batch import MODEL, real_check, with_resources
+
+    client, operator = production_api
+    ids = seed_units()
+    batch(client, [issue("708К.", "КБ1", standalone(pooled(document()))),
+                   issue("709К.", "КБ1", standalone(pooled(document())))])
+    rows = sorted(client.get(URL, params={"equipment_id": str(ids["ОБ.100.1"])}).json()["rows"], key=lambda row: row["project"])
+    resolver = real_check("ЦАР")("ЦАР")
+    resolver.units = (MachineUnit(ids["ОБ.100.1"], "ОБ.100.1", "Автомат", "BZW-D2.0S", "ЦАР", MODEL),)
+    sessions = with_resources(resolver)
+    without = done(client, rows[1], 1, operator=operator)
+    assert without.status_code == 409 and without.json()["detail"] == QUEUE_NO_MACHINE
+    response = client.post(f"{URL}/done", params={"on_behalf_of": str(operator)}, headers={"Idempotency-Key": "k-unit"},
+                           json={"task_id": rows[0]["task_id"], "operation_id": rows[0]["operation_id"], "quantity": 5,
+                                 "equipment_id": str(ids["ОБ.100.1"])})
+    assert response.status_code == 200, response.text
+    with sessions() as db:
+        assert {str(item) for item in db.scalars(select(ResourceAllocationMachineRow.machine_id))} == {str(ids["ОБ.100.1"])}
+        assert len(db.scalars(select(ProductionOutputRow)).all()) == 1
+
+
 def test_single_unit_model_is_not_a_pool_and_a_row_with_a_pool_and_a_unit_is_on_both(production_api):
     client, _ = production_api
     ids = seed_units()

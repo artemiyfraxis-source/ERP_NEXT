@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { failureText } from "./api";
 import { CuttingQueue } from "./CuttingQueue";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData } from "./cuttingQueueApi";
-import { EMPTY, formatNumber, formatWallMoment, formatWallTime } from "./format";
+import { EMPTY, formatNumber } from "./format";
+import { formatServerClock, formatServerMoment } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import type { MachineRow, MachineTaskContext } from "./machinesApi";
 import { StartForm } from "./ManualJobWindow";
@@ -27,7 +28,8 @@ const today = () => { const now = new Date(); return `${now.getFullYear()}-${pad
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 });
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);
 const titleOf = (row: MachineRow) => [row.inventory, row.name, row.article, row.site].filter(Boolean).join(" · ");
-const clock = (value: string | null | undefined) => formatWallTime(value) || EMPTY;
+// Times by the viewer's clock, as «Сейчас» on the same card (09.12.2026: «Сейчас 13:03» next to «Простой с 15:03»).
+const clock = (value: string | null | undefined) => formatServerClock(value) || EMPTY;
 
 export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, openJournal }: {
   row: MachineRow; canWrite: boolean; close: () => void; openSetup: () => void; incoming?: MachineTaskContext; openJournal?: () => void;
@@ -261,10 +263,10 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
         <summary>Журнал</summary>
         {!list || (!list.rows.length && !list.downtimes?.length) ? <p className="mw-hint">Сегодня на станке ничего не отмечено</p>
           : <ul className="mw-log">
-            {(list.downtimes ?? []).map((item) => <li key={item.id}>Простой · {item.reason_name}{item.comment ? ` · ${item.comment}` : ""} · с {formatWallMoment(item.started_at)}</li>)}
+            {(list.downtimes ?? []).map((item) => <li key={item.id}>Простой · {item.reason_name}{item.comment ? ` · ${item.comment}` : ""} · с {formatServerMoment(item.started_at)}</li>)}
             {list.rows.map((item) => <li key={item.id}>{item.number} · {item.status_text} · {item.source?.label || item.purpose}
               {item.status === "done" ? ` · годных ${item.good ?? 0}${item.defect ? `, брак ${item.defect}` : ""}` : item.status === "running" ? ` · сделано ${item.progress_quantity ?? 0}` : ""}
-              {" "}· {formatWallMoment(item.started_at)}{item.finished_at ? `–${clock(item.finished_at)}` : ""}</li>)}
+              {" "}· {formatServerMoment(item.started_at)}{item.finished_at ? `–${clock(item.finished_at)}` : ""}</li>)}
           </ul>}
       </details>
       <details className="mw-fold">

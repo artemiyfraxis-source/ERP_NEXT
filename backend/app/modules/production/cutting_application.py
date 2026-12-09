@@ -1234,6 +1234,11 @@ def describe_group(group, uow):
                      "assembly_quantity": member.assembly_quantity, "blank_quantity": str(member.blank_quantity),
                      "operation_quantity": str(target), **{k: v for k, v in member.row_snapshot.items()
                                                             if k not in {"document", "validated_card_version", SPLIT_BY}},
+                     # Wires per ПФ as the machine count is handed in (`cutting_run_handins`): «Готово» from the
+                     # counter divides by it, never by the ПФ quantity (a КБ with several ПФ per item, 09.12.2026).
+                     "cables_per_assembly": format((Decimal(member.blank_quantity) / member.assembly_quantity
+                                                    if member.assembly_quantity and member.blank_quantity
+                                                    else Decimal(1)).normalize(), "f"),
                      "tubes": row_tubes(group.recipe, member.assembly_quantity),
                      "good": str(good), "defects": str(defects), "state": state, "membership_state": member.state,
                      "operator_ids": [str(i) for i in operation.operator_ids],

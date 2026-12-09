@@ -19,6 +19,8 @@ import { CuttingAssignWindow, CuttingBatchTable } from "./CuttingBatchTable";
 import "./cuttingGroups.css";
 
 const rowKey = (row: CuttingMember) => row.id;
+/** Сколько ждать счётчик станка, прежде чем открыть «Готово» с остатком КБ. */
+const MACHINE_WAIT_MS = 10_000;
 /** Наивное время сервера — московское: план и таймер — по часам смотрящего от верного момента. */
 const at = (value: string | null | undefined) => (value ? parseServerTime(value)?.toISOString() ?? value : null);
 
@@ -102,6 +104,12 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     if (!machineCounted) return;
     let alive = true;
     setMachine({ state: "loading", runs: [], filled: {} });
+    // A hung request must not keep «Готово» locked: after MACHINE_WAIT_MS it counts as «счётчик недоступен».
+    const timer = window.setTimeout(() => {
+      if (!alive) return;
+      alive = false;
+      setMachine({ state: "failed", runs: [], filled: {} });
+    }, MACHINE_WAIT_MS);
     machineControlApi.cuttingRuns(group.id).then((answer) => {
       if (!alive) return;
       if (!Array.isArray(answer?.runs)) { setMachine({ state: "failed", runs: [], filled: {} }); return; }
@@ -110,8 +118,9 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         .map((item) => machineGood(members, item.length_mm, item.count ?? 0)));
       const filled = Object.fromEntries(members.filter((row) => row.id in byId).map((row) => [qtyKey(row), byId[row.id]]));
       setMachine({ state: "ready", runs: answer.runs, filled });
-    }).catch(() => { if (alive) setMachine({ state: "failed", runs: [], filled: {} }); });
-    return () => { alive = false; };
+    }).catch(() => { if (alive) setMachine({ state: "failed", runs: [], filled: {} }); })
+      .finally(() => window.clearTimeout(timer));
+    return () => { alive = false; window.clearTimeout(timer); };
   }, [machineCounted, group.id, group.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const machineWait = machineCounted && machine.state !== "ready" && machine.state !== "failed";
   const qtyOf = (row: CuttingMember) => rowQty[qtyKey(row)] ?? machine.filled[qtyKey(row)] ?? String(left(row));

@@ -1,17 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { failureText } from "./api";
 import { formatDay } from "./format";
+import { localInputMoment, nextLocalWorkingDay as nextWorkingDay } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { EquipmentRecipeEditor } from "./EquipmentRecipeEditor";
 import { equipmentSetupApi, type SetupExecutor, type SetupMachine, type SetupOperation, type SetupRecipe, type SetupTask } from "./equipmentSetupApi";
 
 export interface SetupOperationChoice { key: string; label: string; operation: SetupOperation }
-function nextWorkingDay() {
-  const day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const date = new Date(`${day}T12:00:00+03:00`);
-  do { date.setUTCDate(date.getUTCDate() + 1); } while ([0, 6].includes(date.getUTCDay()));
-  return date.toISOString().slice(0, 10);
-}
 
 export function EquipmentSetupForm({ choices, saved, close, moreChoices, loadingChoices = false, choicesError = "" }: {
   choices: SetupOperationChoice[]; saved: (task: SetupTask) => void; close: () => void;
@@ -55,7 +50,8 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
   return <PageWindow label="Назначить наладку" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault(); if (busy) return;
     if (!selected || !machine || !recipe || !executorId) { setError("Выберите операцию, станок, исполнителя и версию рецепта"); return; }
-    const planned_start = `${start}:00+03:00`, planned_finish = `${finish}:00+03:00`;
+    // The viewer's clock, as the setup list shows it (09.12.2026: 08:00 МСК typed, 06:00 listed in Berlin).
+    const planned_start = localInputMoment(start), planned_finish = localInputMoment(finish);
     if (!Number.isFinite(Date.parse(planned_start)) || Date.parse(planned_finish) <= Date.parse(planned_start)) { setError("Конец наладки должен быть позже начала"); return; }
     const payload = { expected_version: 0 as const, operation: selected.operation, machine_id: machine.id, technician_id: executorId, recipe: { recipe_id: recipe.recipe_id, version: recipe.version }, planned_start, planned_finish };
     const fingerprint = JSON.stringify(payload);
@@ -73,8 +69,8 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
       <label>Физический станок<select name="machine" required value={machineId} disabled={busy || loading || !selected} onChange={event => setMachineId(event.target.value)}><option value="">Выберите экземпляр</option>{machines.map(item => <option key={item.id} value={item.id}>{item.id} · {item.name} · {item.site}</option>)}</select></label>
       <label>Наладчик<select name="executor" required value={executorId} disabled={busy || loading || !machine} onChange={event => setExecutorId(event.target.value)}><option value="">Выберите сотрудника</option>{executors.map(item => <option key={item.id} value={item.id}>{item.name} · {item.site}</option>)}</select></label>
       <label className="setup-wide">Ручной рецепт и версия<select name="recipe" required value={recipeKey} disabled={busy || loading || !machine} onChange={event => setRecipeKey(event.target.value)}><option value="">Выберите сохранённую версию</option>{recipes.map(item => <option key={`${item.recipe_id}:${item.version}`} value={`${item.recipe_id}:${item.version}`}>{item.title} · версия {item.version}</option>)}</select></label>
-      <label>Начало наладки · МСК<input name="planned-start" type="datetime-local" required value={start} disabled={busy} onChange={event => setStart(event.target.value)} /></label>
-      <label>Окончание наладки · МСК<input name="planned-finish" type="datetime-local" required value={finish} disabled={busy} onChange={event => setFinish(event.target.value)} /></label>
+      <label>Начало наладки<input name="planned-start" type="datetime-local" required value={start} disabled={busy} onChange={event => setStart(event.target.value)} /></label>
+      <label>Окончание наладки<input name="planned-finish" type="datetime-local" required value={finish} disabled={busy} onChange={event => setFinish(event.target.value)} /></label>
     </div>
     {loading && <p className="empty" role="status">Загрузка вариантов…</p>}
     {selected && !loading && !error && !machines.length && <p className="warning-inline">Для этой выданной операции нет подтверждённых станков.</p>}

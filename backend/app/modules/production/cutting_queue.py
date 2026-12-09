@@ -33,6 +33,7 @@ from .domain import ProductionStatus, ProductionValidationError
 from .equipment_catalog import EMPTY, EquipmentCatalog
 from .execution import ManualOutputCommand, enter_manual_output, operation_quantity
 from .infrastructure import ProductionWorkSessionRow
+from .resource_claims import ResourceConflict
 from .traceability import WorkStatus
 
 # Machine of a row = what its ETK tooling names (owner 20.11, final): a card listing several machines puts the row on
@@ -50,6 +51,9 @@ NO_RECORD = "Вас нет в справочнике сотрудников — 
 NO_SITE = "У вас в справочнике сотрудников не указана площадка — «Готово» без неё вводит мастер"
 NOT_A_CUT = "В очереди резки сдаётся только резка кабеля — этот ПФ сдают на его карточке"
 BATCH_CARD = "Сводное задание {number} сдают на его карточке, построчно"
+MACHINE_UNCHOSEN = "Явно выберите физический станок каждой машинной операции ЭТК"
+QUEUE_NO_MACHINE = ("Не известно, на каком станке сделано: отметьте «Готово» в очереди резки своего станка "
+                    "(«Оборудование» → станок) или попросите мастера назначить станок на эту операцию")
 RECEIPT = "production.cutting_queue_done"
 _RECEIPTS = UUID("6f1c2a52-6d0e-4d43-9a43-2a7c1f0e0951")
 MODE_NAMES = {"full": "полная", "partial": "частичная"}
@@ -623,10 +627,20 @@ def mark_done(task_id: UUID, operation_id: UUID, quantity: int, key: str, actor,
                 performer = None
             else:
                 # A монтажник (himself or the one worked for) joins the PF's assignees first; `assign_task` refusals apply.
-                assign_task(AssignProductionCommand(
-                    task_id=task.id, expected_version=task.version, operation_id=operation.id,
-                    operator_ids=(*operation.operator_ids, worker.id),
-                    requested_start=operation.planned_start if operation.operator_ids else None, actor=actor, now=now), uow)
+                # The machine: the PF's current one, else the unit whose queue the row was pressed in (09.12.2026: the
+                # operator of ОБ.094 was refused «Явно выберите физический станок…», which only a technologist could fix).
+                resources = getattr(uow, "resources", None)
+                bindings = resources.machines_for(task, operation.id, unit.id if unit else None) if resources else None
+                try:
+                    assign_task(AssignProductionCommand(
+                        task_id=task.id, expected_version=task.version, operation_id=operation.id,
+                        operator_ids=(*operation.operator_ids, worker.id),
+                        requested_start=operation.planned_start if operation.operator_ids else None, actor=actor,
+                        now=now, machine_bindings=bindings), uow)
+                except ResourceConflict as error:
+                    if bindings is None and str(error) == MACHINE_UNCHOSEN:
+                        raise ResourceConflict(QUEUE_NO_MACHINE) from error
+                    raise
                 assigned = True
         box, output, _filled, _closed = enter_manual_output(ManualOutputCommand(
             task_id=task_id, operation_id=operation_id, good_quantity=Decimal(quantity), actor=actor, now=now,

@@ -487,6 +487,8 @@ def test_708k_four_kbs_create_one_shared_and_two_distinct_groups(production_api)
     quad = next(r for g in actual for r in g["rows"] if r["item"] == "КБ4")
     assert Decimal(quad["blank_quantity"]) == 40
     assert Decimal(quad["operation_quantity"]) == 10  # preparation kits, not synthetic cable output
+    # Wires per ПФ as the machine count is handed in (blank ÷ assembly): the screen's «Готово» from the counter uses it.
+    assert quad["cables_per_assembly"] == "4"
     retry = batch(client, cards)
     assert retry["created"] == [] and len(retry["refused"]) == 4
     assert len(groups(client)) == 3
