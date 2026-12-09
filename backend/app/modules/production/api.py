@@ -1907,7 +1907,7 @@ def factory_number_warnings(uow_factory: Callable[[], UnitOfWork], tasks) -> lis
             ).order_by(AuditEventRow.occurred_at.desc()).limit(1))
             reason = str((details or {}).get("reason") or "").strip()
             warnings.append(f"Заводские номера не выданы: {task.number}" + (f" — {reason}" if reason else "")
-                            + ". Выдайте их кнопкой «Выдать заводские номера» в ОТК → «Замеры КСВН»")
+                            + ". Выдайте их кнопкой «Выдать заводские номера» в карточке задания ОТК (ОТК → КБ задания)")
     return warnings
 
 

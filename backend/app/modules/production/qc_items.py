@@ -122,6 +122,7 @@ class QcReviewRepository(Protocol):
     def queue_boxes(self, task_id: UUID | None = None) -> Sequence[ProductionBox]: ...
     def set_serial_status(self, serial_id: UUID, status: SerialStatus, expected: SerialStatus) -> None: ...
     def add_defects(self, review_id: UUID, defects: Sequence["ReviewDefect"]) -> None: ...
+    def defects(self, review_ids: Sequence[UUID]) -> Mapping[UUID, Sequence["ReviewDefect"]]: ...
 
 
 @dataclass(frozen=True)
@@ -462,9 +463,34 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
         return updated
 
 
+MINOR_CLASS = "Малозначительный"
+USE_AS_IS_CLAUSE = ("СТО ФРАК-001-2026, п. 5.3.7: «Допускается» — только малозначительный дефект, прямо указанный в "
+                    "разделе 4 (критический и значительный — не допускаются, п. 3.2)")
+
+
+def use_as_is_refusal(review: QcReview, defects: Sequence["ReviewDefect"], vswr: VswrMeasurement | None) -> str:
+    """Почему «Использовать как есть» нельзя (QUALITY-M02), "" — можно: каждый дефект брака — с кодом раздела 4 СТО и
+    классом «Малозначительный»; брак без дефектов СТО (свой текст, старые записи) не классифицирован — при сомнении
+    берётся более тяжёлый класс (СТО ФРАК-003-2026, разд. 5 → СТО-001 п. 3.2); негодный замер попытки — дефект 5.8.1 /
+    5.8.2, критический, какой бы дефект ни записали."""
+    number = review.defect_number or "брак"
+    if vswr is not None and vswr.outcome is VswrVerdict.FAIL:
+        what = "КСВН вне нормы (5.8.1)" if vswr.verdict is VswrVerdict.FAIL else "затухание выше нормы (5.8.2)"
+        return (f"«Использовать как есть» по {number} нельзя: последний замер — {what}, дефект критический. "
+                f"{USE_AS_IS_CLAUSE}. Решение — «Доработка» или «Списание»")
+    heavy = [defect for defect in defects if not defect.code or (defect.defect_class or "").strip() != MINOR_CLASS]
+    if not defects or heavy:
+        named = "; ".join(f"{defect.title} — {(defect.defect_class or 'класс не указан').lower()}" for defect in heavy[:3])
+        return (f"«Использовать как есть» по {number} нельзя: "
+                + (named if named else "дефект записан без кода и класса СТО")
+                + f". {USE_AS_IS_CLAUSE}. Решение — «Доработка» или «Списание»")
+    return ""
+
+
 def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
     """Решение по браку ОТК изделия («Ресурсное планирование»): Доработка — изделие монтажнику; Списание и
-    «Использовать как есть» — окончательно, коробка принимается, когда решены все её изделия."""
+    «Использовать как есть» — окончательно, коробка принимается, когда решены все её изделия. «Как есть» — только
+    малозначительный дефект (`use_as_is_refusal`, СТО-001 п. 5.3.7) и сразу выводит изделие из «Брак»."""
     act = str(command.act_reference or "").strip()
     if not act:
         raise ProductionValidationError("Для решения по браку укажите акт или основание")
@@ -478,11 +504,21 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
             raise ProductionValidationError("Решение по браку изделия уже принято")
         if review.version != command.expected_version:
             raise ConcurrentProductionUpdate("Брак изделия изменился — обновите данные")
+        if command.disposition is DefectDisposition.USE_AS_IS:
+            refusal = use_as_is_refusal(review, uow.qc_reviews.defects([review.id]).get(review.id, ()),
+                                        current_vswr(uow.vswr.latest_for_serial(serial.id),
+                                                     vswr_since(reviews, review.attempt)))
+            if refusal:
+                raise ProductionValidationError(refusal)
         updated = replace(review, disposition=command.disposition, disposed_by=command.actor.name,
                           disposed_at=command.now, act_reference=act, version=review.version + 1)
         uow.qc_reviews.save(updated, review.version)
         if command.disposition is DefectDisposition.REWORK:
             uow.qc_reviews.set_serial_status(serial.id, SerialStatus.REWORK, SerialStatus.DEFECT)
+        elif command.disposition is DefectDisposition.USE_AS_IS:
+            # QUALITY-05: допущенное решением — не брак с этой минуты: как «Годен» до приёмки коробки («В работе»,
+            # место в коробке), коробка ставит «Принято ОТК». Реестр, паспорт (`acceptance_of`) и ОТК видят одно.
+            uow.qc_reviews.set_serial_status(serial.id, SerialStatus.IN_PROGRESS, SerialStatus.DEFECT)
         _audit(uow, serial.id, "production.qc_item_disposed", command.actor, command.now, {
             "attempt": review.attempt, "defect_number": review.defect_number,
             "disposition": command.disposition.value, "act_reference": act})
@@ -615,13 +651,18 @@ def conceded(review: QcReview | None) -> bool:
 
 
 def vswr_cleared(required: bool, measurement: VswrMeasurement | None, review: QcReview | None) -> bool:
-    """Можно ли выдавать паспорт по замеру КСВН: замер не нужен, последний замер годен или «использовать как есть»;
-    принятое «партией ОТК» без замера своей попытки (замера нет или он до «Сдать после доработки») — тоже: в паспорте
-    только выполненные замеры (владелец 07.12.2026). Негодный, «на границе» или ждущий подтверждения замер своей
-    попытки — никогда."""
-    return (not required or (measurement is not None and measurement.outcome is VswrVerdict.PASS)
-            or conceded(review) or (accepted_by_batch(review) and current_vswr(
-                measurement, review.opened_at if review.attempt > 1 else None) is None))
+    """Можно ли выдавать паспорт по замеру КСВН (владелец 03.12.2026): замер не нужен или последний замер попытки
+    изделия годен; «использовать как есть» — только по выполненному замеру (решение о несоответствии допускает
+    отклонение замера, а не его отсутствие). Принятое «партией ОТК» без замера — нет: исключение агента от 07.12 владелец
+    не подтверждал (координатор 08.12.2026, QUALITY-06). Замер до «Сдать после доработки» у попытки после доработки не
+    в счёт; негодный, «на границе» или ждущий подтверждения — никогда."""
+    if not required:
+        return True
+    if review is not None and review.attempt > 1:
+        measurement = current_vswr(measurement, review.opened_at)
+    if measurement is None:
+        return False
+    return measurement.outcome is VswrVerdict.PASS or conceded(review)
 
 
 def vswr_withheld(serials: Sequence[SerialUnit], latest: Mapping[UUID, QcReview],
@@ -883,9 +924,10 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime) 
 # Одно действие на задание (КБ с заводскими номерами): ОТК принимает все сданные в ОТК и ещё не решённые изделия
 # (ждут или проверяются), кроме отсеянных. Отсеянное — 1–10 дефектов (СТО задания или свой текст) с местом и решение
 # «На доработку» / «Брак» — то же правило, что у решения по изделию (`_sift`). Любой режим «Контроля ОТК», и на
-# сплошном контроле тоже; замер, которого требует ЭТК, не обязателен — в паспорт идут только выполненные замеры
-# (решения владельца 07.12.2026). Изделие, чей последний замер негоден (или проверка открытой попытки «не годно»),
-# принять нельзя — только отсеять.
+# сплошном контроле тоже. Замер КСВН, которого требует ЭТК, обязателен (решение владельца 03.12.2026; исключение агента
+# от 07.12 снято координатором 08.12.2026 — `batch_vswr_gaps`, 409); прозвонка и изоляция без записи — предупреждение и
+# журнал. Изделие, чей последний замер негоден (или проверка открытой попытки «не годно»), принять нельзя — только
+# отсеять.
 
 BY_BATCH = "Принято партией ОТК"
 BATCH_VALUE = "партией"
@@ -948,6 +990,12 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
     if measurement is not None and measurement.outcome is VswrVerdict.HELD:
         return BatchBlock("замер КСВН ждёт подтверждения ОТК")
     if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
+        above = measurement.norm_vswr_max is None or measurement.max_vswr > measurement.norm_vswr_max
+        if measurement.verdict is VswrVerdict.FAIL and not above:
+            # QUALITY-04: КСВН в норме, а замер негоден — он не покрыл полосу нормы (или концы): это не дефект 5.8.1
+            # «КСВН вне нормы», а неполный замер — нужен новый, подсказки дефекта нет.
+            return BatchBlock("последний замер КСВН неполный — нужен новый замер", None,
+                              measurement.verdict_reason or "замер не покрывает полосу нормы")
         if measurement.verdict is VswrVerdict.FAIL:
             norm = f" > {vswr_text(measurement.norm_vswr_max)}" if measurement.norm_vswr_max is not None else ""
             return BatchBlock("последний замер КСВН негоден", "5.8.1",
@@ -975,8 +1023,8 @@ def missing_measurements(checks: Sequence[ReviewCheck], measurement: VswrMeasure
     КСВН — по правилу ЭТК «Контроль КСВН» (`vswr_required`, `etk_builder.vswr_required`: требует и при «Контроль ОТК —
     без проверки»), нет замера текущей попытки (`attempt_measurement`); прозвонка и изоляция — пункты ОТК, только у
     изделия, которое ОТК проверяет само (`in_sample`: «каждое», образец выборки, сплошной контроль), строка не записана.
-    Приёмку партией это не останавливает (владелец 07.12.2026: принять можно, в паспорт идут только выполненные
-    замеры) — окно предупреждает, журнал помнит."""
+    Прозвонку и изоляцию окно только предупреждает, журнал помнит; без замера КСВН партия не принимается
+    (`batch_vswr_gaps`, 409)."""
     missing = ["vswr"] if vswr_required and measurement is None else []
     if in_sample:
         missing += [kind for kind in ("continuity", "insulation")
@@ -1010,6 +1058,91 @@ def attempt_measurement(serial: SerialUnit, review: QcReview | None, reviews: Se
     return current_vswr(last, vswr_since([item for item in reviews if item.serial_id == serial.id], attempt))
 
 
+# --- Замер КСВН при приёмке партией (QUALITY-06, -M01; координатор 08.12.2026 по решению владельца 03.12.2026) --------
+#
+# Паспорта нет без годного замера — ни изделия, ни партии. Поэтому партией принимается только изделие, у которого
+# «свидетель» КСВН (`vswr_witness` задания: позиция, чей годный замер покрывает изделие по ЭТК) в порядке: само изделие —
+# годный замер текущей попытки; образец выборки (ОТК 1 шт. на партию / 1 из N, «Контроль КСВН» 1 из N) — образец
+# померен годно и принят ОТК (раньше или в этой же партии, не отсеян). None — ЭТК КСВН изделия не проверяет (не
+# коаксиальная сборка, «Контроль КСВН: не проверять», 708К.) — правило молчит. Своим годным замером изделие покрыто
+# всегда. Иначе — 409 со списком (`VswrMissing`), ничего не принимается.
+
+
+@dataclass(frozen=True)
+class VswrGap:
+    """Изделие партии без годного замера КСВН, которого требует ЭТК: `sample` None — нужен его собственный замер, иначе
+    не померен годно или не принят ОТК образец выборки, покрывающий изделие."""
+    serial: SerialUnit
+    sample: SerialUnit | None = None
+
+    @property
+    def text(self) -> str:
+        if self.sample is None:
+            return "нет годного замера КСВН"
+        return f"образец выборки {_number(self.sample)} не померен годно или не принят ОТК"
+
+
+def _passing(measurement: VswrMeasurement | None) -> bool:
+    return measurement is not None and measurement.outcome is VswrVerdict.PASS
+
+
+def batch_vswr_gaps(candidates: Sequence[SerialUnit], accepting: Collection[UUID], serials: Sequence[SerialUnit],
+                    latest: Mapping[UUID, QcReview], reviews: Sequence[QcReview],
+                    last: Mapping[UUID, VswrMeasurement],
+                    witness: Callable[[SerialUnit], int | None]) -> list[VswrGap]:
+    """Принимаемые сейчас изделия (`accepting` из `candidates`), чей свидетель КСВН не в порядке (см. выше)."""
+    by_position = {serial.position: serial for serial in serials}
+
+    def measured(serial: SerialUnit) -> bool:
+        return _passing(attempt_measurement(serial, latest.get(serial.id), reviews, last.get(serial.id)))
+
+    def sample_ok(sample: SerialUnit) -> bool:
+        if sample.id in accepting:
+            return measured(sample)
+        review = latest.get(sample.id)
+        decided = (sample.status in (SerialStatus.QC_ACCEPTED, SerialStatus.FINISHED_GOODS) if review is None
+                   else review.final and review.accepted_outcome)
+        return decided and vswr_cleared(True, last.get(sample.id), review)
+
+    gaps = []
+    for serial in candidates:
+        if serial.id not in accepting:
+            continue
+        position = witness(serial)
+        if position is None or measured(serial):
+            continue
+        sample = by_position.get(position) if position != serial.position else None
+        if position == serial.position or sample is None:
+            gaps.append(VswrGap(serial))
+        elif not sample_ok(sample):
+            gaps.append(VswrGap(serial, sample))
+    return gaps
+
+
+def vswr_gaps_message(gaps: Sequence[VswrGap]) -> str:
+    """Отказ «Принять партию» (409): сколько и какие изделия без замера, какие образцы не в порядке и что делать."""
+    own = [gap.serial for gap in gaps if gap.sample is None]
+    samples: dict[UUID, tuple[SerialUnit, list[SerialUnit]]] = {}
+    for gap in gaps:
+        if gap.sample is not None:
+            samples.setdefault(gap.sample.id, (gap.sample, []))[1].append(gap.serial)
+    parts = []
+    if own:
+        parts.append(f"нет годного замера КСВН у {len(own)} шт.: {numbers_list(own)}")
+    if samples:
+        parts.append("образец выборки не померен годно или не принят ОТК — " + "; ".join(
+            f"{_number(sample)} (за ним {numbers_list(covered, 3)})" for sample, covered in list(samples.values())[:5]))
+    actions = []
+    if own:
+        actions.append(f"измерьте КСВН изделий {numbers_list(own)} на стенде ВАЦ")
+    if samples:
+        actions.append(f"померьте годно и примите образец {numbers_list([sample for sample, _ in samples.values()])}")
+    todo = ", ".join(actions)
+    return ("Принять партию нельзя — ЭТК требует замер КСВН, паспорт без годного замера не выдаётся (решение владельца "
+            f"03.12.2026): {'; '.join(parts)}. {todo[:1].upper()}{todo[1:]} или снимите непокрытые изделия с "
+            "приёмки (отсейте)")
+
+
 @dataclass(frozen=True)
 class AcceptBatchCommand:
     task_id: UUID
@@ -1024,6 +1157,8 @@ class AcceptBatchCommand:
     # Чего из требуемого ЭТК не мерили у принимаемого изделия (`missing_measurements` с правилом задания) — в журнал.
     missing_of: Callable[[SerialUnit, Sequence[ReviewCheck], VswrMeasurement | None], tuple[str, ...]] = (
         lambda _serial, _checks, _measurement: ())
+    # Свидетель КСВН изделия по ЭТК задания (`otk_sample.vswr_witness`, см. `batch_vswr_gaps`); None — КСВН не проверяется.
+    vswr_witness: Callable[[SerialUnit], int | None] = lambda _serial: None
 
 
 @dataclass(frozen=True)
@@ -1032,7 +1167,7 @@ class BatchAcceptResult:
     rework: tuple[UUID, ...]
     rejected: tuple[UUID, ...]
     defect_numbers: tuple[str, ...]
-    # Принятые без замера, которого требует ЭТК (`missing_measurements`): в паспорте у них только выполненные замеры.
+    # Принятые без записи прозвонки / изоляции, которых требует ЭТК (`missing_measurements`; без КСВН партия не принимается).
     unmeasured: tuple[UUID, ...] = ()
 
 
@@ -1134,6 +1269,10 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise ProductionValidationError(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
                 + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
+        gaps = batch_vswr_gaps(candidates, ids - set(sifted), list(serials.values()), queue.latest, reviews, last,
+                               command.vswr_witness)
+        if gaps:
+            raise VswrMissing(vswr_gaps_message(gaps))
         accepted, rework, rejected, numbers, unmeasured = [], [], [], [], []
         reason = BY_BATCH + (f", отсеяно {len(sifted)} из {len(candidates)}" if sifted else "")
         for serial in candidates:

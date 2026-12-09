@@ -31,6 +31,7 @@ from app.modules.production.qc_items import (
 )
 from app.modules.production.traceability import SerialUnit
 from app.modules.techcards.etk_builder import (
+    VSWR_SAMPLE_EVERY,
     measure_in_sample,
     otk_control,
     otk_control_text,
@@ -114,6 +115,30 @@ def vswr_requirement(vswr: Mapping[str, Any] | None,
         return None
     control = otk_control(document)
     return lambda serial: vswr_required(vswr, control, serial.position)
+
+
+def vswr_witness(vswr: Mapping[str, Any] | None, otk: OtkState) -> Callable[[SerialUnit], int | None]:
+    """Чей годный замер КСВН покрывает изделие по ЭТК (`qc_items.batch_vswr_gaps`, QUALITY-06/M01): само изделие, если
+    стенд его меряет (`OtkState.measured`: «Контроль КСВН» и «Контроль ОТК», на сплошном контроле — каждое); иначе
+    образец ОТК (1 шт. на партию / 1 из N), если его меряют; иначе первое изделие его группы «Контроль КСВН 1 из N»,
+    если его меряют. None — КСВН изделия ЭТК не проверяет (не коаксиальная сборка, «не проверять», 708К.)."""
+    if vswr is None:
+        return lambda _serial: None
+
+    def witness(serial: SerialUnit) -> int | None:
+        position = serial.position
+        if otk.measured(vswr, position):
+            return position
+        sample = otk.sample_of(position)
+        if sample is not None and otk.measured(vswr, sample):
+            return sample
+        if vswr.get("mode") == "sample":
+            first = position - ((position - 1) % int(vswr.get("every") or VSWR_SAMPLE_EVERY))
+            if first != position and otk.measured(vswr, first):
+                return first
+        return None
+
+    return witness
 
 
 def otk_state_in(uow, task_id: UUID, document: Mapping[str, Any] | None) -> OtkState:

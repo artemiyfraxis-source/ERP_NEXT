@@ -29,7 +29,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.qc_items import SAMPLE_MODES, QcReview, ReviewState, accepted_by_batch, latest_reviews
 from app.modules.techcards.etk_builder import otk_control, vswr_required
 from app.shared.clock import MOSCOW
-from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, issued_pdf, passport_file_name
+from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, accepted_by_otk, issued_pdf, passport_file_name
 from app.workflows.coax_passport_form import made_on
 from app.workflows.coax_passport_pdf import technical_cells
 from app.workflows.coax_vswr_api import (
@@ -381,12 +381,15 @@ def batch_passport_of(uow_factory, techcards_factory, refs_factory, task, positi
 
 
 def passport_available(passport: Mapping[str, Any]) -> bool:
-    """Выдаётся ли PDF паспорта: изделие принято ОТК — всегда; сборка с замером или выборкой партии — лист (до приёмки —
-    не в архив); паспорт на партию — когда принято хоть одно изделие партии."""
+    """Выдаётся ли PDF паспорта: только принятому ОТК (QUALITY-22, координатор 08.12.2026: лист «ОТК подтверждает
+    соответствие» до решения ОТК — неправда; до приёмки — 409); сборке — ещё и с замером или выборкой партии и без
+    задержки по КСВН; паспорт на партию — когда принято хоть одно изделие партии."""
     if passport.get("kind") == BATCH:
         return bool(passport.get("quantity"))
+    if not (passport.get("acceptance") or accepted_by_otk(passport)):
+        return False
     if passport.get("kind") == ITEM:
-        return bool(passport.get("acceptance"))
+        return True
     if passport.get("withheld"):
         return False
     return bool(passport.get("checks")) or _sample_measured(passport)
@@ -407,7 +410,8 @@ def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position
         content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)
         return content, document.file_name if document is not None else file_name(passport)
     if not passport_available(passport):
-        measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none"
+        measured = (passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none"
+                    and (passport.get("acceptance") or passport.get("withheld")))
         raise HTTPException(status_code=409, detail=NO_MEASUREMENT if measured else NOT_ACCEPTED)
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)

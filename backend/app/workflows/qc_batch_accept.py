@@ -33,16 +33,19 @@ from app.modules.production.qc_items import (
     ReviewDefect,
     ReviewState,
     SiftedItem,
+    VswrMissing,
     vswr_text,
     accept_batch,
     attempt_measurement,
     batch_block,
     batch_candidates,
+    batch_vswr_gaps,
     final_boxes,
     latest_measurements,
     missing_measurements,
     not_handed,
     task_queue,
+    vswr_gaps_message,
 )
 from app.modules.production.traceability import SerialUnit
 from app.modules.production.vswr import VswrVerdict
@@ -52,7 +55,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState, vswr_requirement
+from .otk_sample import OtkState, vswr_requirement, vswr_witness
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -150,6 +153,12 @@ def _missing_of(context: Mapping[str, Any]):
         in_sample=otk.in_sample(serial.position))
 
 
+def _witness_of(context: Mapping[str, Any]):
+    """Свидетель КСВН изделия по ЭТК задания (`otk_sample.vswr_witness`): одно правило для окна и для приёмки —
+    без годного замера КСВН партия не принимается (QUALITY-06, -M01)."""
+    return vswr_witness(context.get("control") if context["coax"] else None, context["otk"])
+
+
 def _check_value(check) -> dict[str, Any]:
     text = str(check.value or "").strip() or ("годно" if check.result == "ok" else "не годно")
     return {"text": text, "bad": check.result == "fail"}
@@ -187,6 +196,13 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     kinds: set[str] = set()
     items = []
     missing_of = _missing_of(context)
+    # «Принять можно» — та же проверка, что у POST (`accept_batch` → `batch_vswr_gaps`): принимаются все, кроме
+    # отсеянных автоматически (`blocked`); изделие без свидетеля КСВН — `vswr_gap`, окно целиком — `accept_refusal`.
+    blocks = {serial.id: batch_block(queue.latest.get(serial.id), attempt_measurement(
+        serial, queue.latest.get(serial.id), reviews, last.get(serial.id))) for serial in candidates}
+    gaps = batch_vswr_gaps(candidates, {serial.id for serial in candidates if blocks[serial.id] is None}, serials,
+                           queue.latest, reviews, last, _witness_of(context))
+    gap_of = {gap.serial.id: gap.text for gap in gaps}
     for serial in candidates:
         latest = queue.latest.get(serial.id)
         review = latest if latest is not None and latest.state is ReviewState.OPEN else None
@@ -200,7 +216,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
         for check in checks if review is not None else ():
             if check.kind in ("continuity", "insulation") and check.result is not None:
                 values[check.kind] = _check_value(check)
-        block = batch_block(latest, measurement)
+        block = blocks[serial.id]
         moment = handed.get(serial.id)
         # Отсеянное автоматически не принимается — «нет замера» у него не предупреждение.
         missing = list(missing_of(serial, checks, measurement)) if block is None else []
@@ -209,6 +225,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
             "serial_id": str(serial.id), "number": serial.factory_number or serial.serial_number,
             "position": serial.position, "handed_at": moment.isoformat() if moment is not None else None,
             "values": values, "blocked": block.reason if block is not None else None, "missing": missing,
+            # QUALITY-06/M01: почему изделие не принять по КСВН (нет своего годного замера / образец выборки не померен
+            # годно или не принят); None — по КСВН принять можно. Снять с приёмки — отсеять.
+            "vswr_gap": gap_of.get(serial.id),
             # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
@@ -224,6 +243,8 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
                  "kb": task.item, "name": task.name or plan["etk"]["product_name"]},
         "control_text": _control_text(plan, context, otk),
         "not_handed": not_handed(serials, queue),
+        # Текст отказа POST (409), если принять как есть (отсеяны только `blocked`); None — «Принять можно».
+        "accept_refusal": vswr_gaps_message(gaps) if gaps else None,
         "columns": columns,
         "items": items,
         "defects": catalogue_view(catalogue, quick),
@@ -289,11 +310,15 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
     task, plan, context, _serials, _reviews, _boxes, _measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
     sifted = _sifted(payload, catalogue_by_code(plan))
-    result = _execution(lambda: accept_batch(AcceptBatchCommand(
-        task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
-        etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
-        expected_items=frozenset(payload.items) if payload.items is not None else None,
-        missing_of=_missing_of(context)), factory()))
+    try:
+        result = _execution(lambda: accept_batch(AcceptBatchCommand(
+            task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
+            etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
+            expected_items=frozenset(payload.items) if payload.items is not None else None,
+            missing_of=_missing_of(context), vswr_witness=_witness_of(context)), factory()))
+    except VswrMissing as error:
+        # QUALITY-06: ЭТК требует замер КСВН, годного нет (своего или образца) — ничего не принято, паспорта нет.
+        raise HTTPException(status_code=409, detail=str(error)) from error
     passport = ""
     if result.accepted:
         otk: OtkState = context["otk"]

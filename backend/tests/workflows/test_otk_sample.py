@@ -36,7 +36,8 @@ from tests.production.test_qc_items import COAX, QUALITY, _caliper, _card, _deci
 from tests.techcards.test_etk_coax_vswr import CARDS, ROWS, CABLE, _config as _coax_config
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET
 from tests.workflows.test_coax_vswr_api import BAD, GOOD, NOW, _as, _body, _instrument, _launch
-from tests.workflows.test_item_passport import OPERATIONS, TOPOLOGY, _archive, _multimeter, _pass_checks, _text
+from tests.workflows.test_item_passport import (OPERATIONS, TOPOLOGY, _archive, _minor_defect, _multimeter,
+                                             _pass_checks, _text)
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_qc_plan_api import NORM, _coax_card
 
@@ -706,7 +707,25 @@ def test_a_box_accepted_coax_assembly_gets_no_passport_until_its_required_measur
     assert _archive() == []
 
 
-def test_a_coax_assembly_used_as_is_gets_its_passport_with_the_nonconformity_number(production_api):  # noqa: F811
+def _dispose(client, serial_id, act):
+    _as({"production": "edit"}, name="Мастер")
+    review_version = _card(client, serial_id)["item"]["review_version"]
+    response = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
+        "version": review_version, "disposition": "Использовать как есть", "act_reference": act})
+    _as(QUALITY)
+    return response
+
+
+def _serial_status(serial_id) -> str:
+    from app.modules.production.infrastructure import ProductionSerialRow
+
+    with app.state.production_uow_factory() as uow:
+        return uow.session.get(ProductionSerialRow, UUID(str(serial_id))).status
+
+
+def test_use_as_is_is_refused_for_a_critical_vswr_defect_and_no_passport_is_served(production_api):  # noqa: F811
+    """QUALITY-M02 (СТО ФРАК-001-2026, п. 5.3.7): негодный КСВН — дефект 5.8.1, критический: «как есть» нельзя, изделие
+    остаётся «Брак»; паспорта до приёмки нет (QUALITY-22)."""
     client, _ = production_api
     _as(QUALITY)
     task = _launch(client, _coax_etk(None, "КБ13"), key="otk-vswr-as-is-1", quantity=1)
@@ -717,23 +736,44 @@ def test_a_coax_assembly_used_as_is_gets_its_passport_with_the_nonconformity_num
     rejected = _decide(client, serial_id, version, "reject", defect_character="4.8 КСВН вне нормы",
                        defect_description="КСВН выше нормы на 6 ГГц")
     assert rejected.status_code == 200, rejected.text
-    number = rejected.json()["defect_number"]
-    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["passport_available"] is True
-    _as({"production": "edit"}, name="Мастер")
-    review_version = _card(client, serial_id)["item"]["review_version"]
-    disposed = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
-        "version": review_version, "disposition": "Использовать как есть", "act_reference": "Акт 03.12-11"})
-    assert disposed.status_code == 200, disposed.text
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["passport_available"] is False
+    _minor_defect(serial_id)   # даже записанный «малозначительный» не перекрывает негодный замер
+    refused = _dispose(client, serial_id, "Акт 03.12-11")
+    assert refused.status_code == 422, refused.text
+    assert "5.3.7" in refused.json()["detail"] and "5.8.1" in refused.json()["detail"]
+    assert _serial_status(serial_id) == "Брак" and _card(client, serial_id)["item"]["disposition"] is None
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").status_code == 409
+    assert _archive() == []
+
+
+def test_use_as_is_for_a_minor_defect_takes_the_item_out_of_defect_at_once(production_api):  # noqa: F811
+    """QUALITY-05: «как есть» по малозначительному дефекту — изделие сразу не «Брак» (коробка ещё открыта: второе
+    изделие не решено), паспорт — с номером решения о несоответствии; брак без кода СТО — отказ (M02)."""
+    client, _ = production_api
     _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ17"), key="otk-vswr-as-is-2", quantity=2)
+    _hand(task, 2)
+    assert client.post("/api/production/vswr", json=_body(task, _instrument(client), GOOD, position=1)).status_code == 200
+    serial_id = _item(_task_card(client, task), 1)["serial_id"]
+    version = _pass_manual_checks(client, serial_id, _caliper(client))
+    rejected = _decide(client, serial_id, version, "reject", defect_character="Трубка-маркер",
+                       defect_description="вмятины от роликов")
+    assert rejected.status_code == 200, rejected.text
+    number = rejected.json()["defect_number"]
+    unclassified = _dispose(client, serial_id, "Акт 03.12-11")
+    assert unclassified.status_code == 422 and "без кода и класса СТО" in unclassified.json()["detail"]
+    _minor_defect(serial_id)
+    disposed = _dispose(client, serial_id, "Акт 03.12-11")
+    assert disposed.status_code == 200, disposed.text
+    assert _serial_status(serial_id) == "В работе"
+    card = _task_card(client, task)
+    assert _item(card, 1)["state"] == "accepted" and _item(card, 1)["passport_available"] is True
     passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
     assert passport["kind"] == "coax" and passport["passport_available"] is True
     assert passport["acceptance"]["concession"]["defect_number"] == number
     text = _text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content)
     assert f"допущено к поставке по решению о несоответствии № {number} (основание: Акт 03.12-11)" in text
-    [(basis, measurement, _factory)] = _archive()
-    assert basis.startswith("review:") and measurement is None
-    [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
-    assert [item["status"] for item in kb["items"]] == ["issued"]
+    assert "требованиям не соответствует" not in text
 
 
 def test_an_item_outside_the_otk_sample_gets_its_batch_passport_without_its_own_measurement(production_api):  # noqa: F811
@@ -770,11 +810,8 @@ def test_a_used_as_is_item_of_a_batch_shows_its_nonconformity_number_in_the_batc
                        defect_character="4.1 Внешний вид", defect_description="Царапина изоляции")
     assert rejected.status_code == 200, rejected.text
     number = rejected.json()["defect_number"]
-    _as({"production": "edit"}, name="Мастер")
-    review_version = _card(client, sample["serial_id"])["item"]["review_version"]
-    assert client.post(f"/api/production/qc/items/{sample['serial_id']}/disposition", json={
-        "version": review_version, "disposition": "Использовать как есть", "act_reference": "Акт 03.12-12"}).status_code == 200
-    _as(QUALITY)
+    _minor_defect(sample["serial_id"])   # «как есть» — только малозначительный дефект (СТО-001 п. 5.3.7)
+    assert _dispose(client, sample["serial_id"], "Акт 03.12-12").status_code == 200
     _accept(client, _item(_task_card(client, task), 2), tools)   # сплошной контроль после брака образца
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
     assert passport["quantity"] == 2

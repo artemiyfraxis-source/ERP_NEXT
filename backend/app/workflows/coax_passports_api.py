@@ -100,16 +100,18 @@ def _status(item: RegisterItem, control: dict[str, Any] | None, sample: list[Reg
         # «Использовать как есть» — паспорт с решением о несоответствии, с замером или без.
         return READY if item.status in OTK_ACCEPTED else ACCEPTED_OPEN_BOX
     verdict = item.verdict
+    # QUALITY-22: годный замер — ещё не паспорт: PDF только у принятого ОТК (`item_passport.passport_available`).
+    ready = READY if item.status in OTK_ACCEPTED or item.item_accepted else NOT_ACCEPTED
     if control is not None and verdict is None and control.get("mode") == "sample" and not vswr_in_sample(control, item.position):
         measured = [unit.verdict for unit in sample if unit.verdict]
         if measured:
             if all(value == "pass" for value in measured):
-                return READY
+                return ready
             if "fail" in measured:
                 return REJECTED
             return BORDER if "border" in measured else HELD if VSWR_HELD in measured else REJECTED
     if verdict is not None:
-        return {"pass": READY, "border": BORDER, VSWR_HELD: HELD}.get(verdict, REJECTED)
+        return {"pass": ready, "border": BORDER, VSWR_HELD: HELD}.get(verdict, REJECTED)
     if control is not None and control.get("mode") != "none" and vswr_in_sample(control, item.position):
         # ЭТК велит мерить это изделие: без годного замера паспорта нет, даже принятому ОТК (координатор 03.12.2026).
         return UNMEASURED

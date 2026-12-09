@@ -288,6 +288,22 @@ def test_technical_data_take_only_what_the_etk_has():
                                   {"label": "Метка", "value": "ВНИМАНИЕ"}]
 
 
+def _minor_defect(serial_id) -> None:
+    """Брак изделия — малозначительный дефект раздела 4 СТО-001 (единственный такой — 4.6.16): строка дефекта к попытке."""
+    from uuid import UUID
+
+    from app.modules.production.infrastructure import ProductionQcReviewDefectRow, ProductionQcReviewRow
+
+    with app.state.production_uow_factory() as uow:
+        review = uow.session.scalars(select(ProductionQcReviewRow).where(
+            ProductionQcReviewRow.serial_id == UUID(str(serial_id))).order_by(ProductionQcReviewRow.attempt.desc())).first()
+        uow.session.add(ProductionQcReviewDefectRow(
+            id=uuid4(), review_id=review.id, position=1, code="4.6.16",
+            name="Трубка-маркер: следы красящей ленты, вмятины от роликов", defect_class="Малозначительный",
+            location="трубка у конца А"))
+        uow.session.commit()
+
+
 def test_a_concession_item_prints_the_decision_not_the_conformity_and_the_public_page_says_so(production_api):  # noqa: F811
     client, _ = production_api
     _as(QUALITY)
@@ -305,6 +321,7 @@ def test_a_concession_item_prints_the_decision_not_the_conformity_and_the_public
                        defect_description="Царапина изоляции")
     assert rejected.status_code == 200, rejected.text
     number = rejected.json()["defect_number"]
+    _minor_defect(serial_id)   # «как есть» — только малозначительный дефект раздела 4 (СТО-001 п. 5.3.7, QUALITY-M02)
     _as({"production": "edit"}, name="Мастер")
     review_version = _items(_board(client), "rejected")[0]["review_version"]
     disposed = client.post(f"/api/production/qc/items/{serial_id}/disposition", json={
