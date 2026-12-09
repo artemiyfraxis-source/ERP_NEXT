@@ -50,15 +50,13 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from app.modules.production import machine_runs as runs
 from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production import manual_jobs as manual
 from app.modules.production.api import production_uow_factory
-from app.modules.production.cutting_infrastructure import CuttingMemberRow
-from app.modules.production.infrastructure import ProductionOutputRow
 from app.modules.references.infrastructure import EquipmentMachineRow
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
@@ -68,7 +66,7 @@ from .machine_writes_api import (COUNT_UNKNOWN, _can_edit, _closed, _confirm, _e
                                  _wire_plan, can_control, confirm_active_run, confirmed_transfer_plan, ExpectedSource,
                                  locked_link, cutting_run, latin, machines_edit_principal, marking_writes,
                                  refuse_unknown_run, refuse_when_done, refuse_when_unknown, refuse_while_manual,
-                                 settle_run, transfer_summary)
+                                 settle_run, transfer_summary, handed_in)
 from .machines_api import Reader
 from .manual_jobs_api import view as manual_view
 from .ob019_setup import wire_label
@@ -476,6 +474,9 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
         was = run.get("machine_count")
         if was != payload.expected:
             raise HTTPException(409, runs.FIXED_ALREADY)
+        last = handed_in(session, run.get("group_id")).get(run.get("length_mm"))
+        if last is not None and last >= datetime.fromisoformat(run["closed_at"]):
+            raise HTTPException(409, runs.FIX_HANDED_IN)
         if runs.job_open(session, link.equipment_id, run):
             raise HTTPException(409, runs.FIX_WHILE_OPEN)
         reason = " ".join(payload.reason.split())
@@ -500,22 +501,14 @@ def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
     cut in several runs, by one machine or more, is handed in at once)."""
     with factory() as uow:
         session = uow.session
-        members = list(session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id)))
-        operations: dict[str, list[UUID]] = {}
-        for member in members:
-            operations.setdefault(runs.length_key((member.row_snapshot or {}).get("cut_length_mm")), []) \
-                .append(member.operation_id)
-        handed: dict[str, datetime] = {}
-        for length, ids in operations.items():
-            last = session.scalar(select(func.max(ProductionOutputRow.finished_at))
-                                  .where(ProductionOutputRow.operation_id.in_(ids)))
-            if last is not None:
-                handed[length] = last
+        handed = handed_in(session, group_id)
         links = {link.equipment_id: link.inventory_number for link in session.scalars(select(rules.MachineLinkRow))}
         found: dict[str, dict] = {}
-        # Every run of the group, on any machine, however long it has been open (no cap: early runs never drop out).
+        # Every run of the group, on any linked machine, however long it has been open (no cap: early runs never drop
+        # out). The machine first (the indexed column), then the JSON group.
         for row in session.scalars(select(commands.MachineWriteRow).where(
-                commands.MachineWriteRow.purpose == "transfer", runs.group_of_run() == str(group_id))
+                commands.MachineWriteRow.equipment_id.in_(list(links)), commands.MachineWriteRow.purpose == "transfer",
+                runs.group_of_run() == str(group_id))
                 .order_by(commands.MachineWriteRow.created_at.desc())):
             run = runs.info(row)
             if run is None or run.get("group_id") != str(group_id):
@@ -531,7 +524,7 @@ def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
             moment = run["closed_at"] if known_at_close else run.get("frozen_at") or run["closed_at"]
             closed = datetime.fromisoformat(moment)
             last = handed.get(run["length_mm"])
-            if last is not None and (last.replace(tzinfo=closed.tzinfo) if last.tzinfo is None else last) >= closed:
+            if last is not None and last >= closed:
                 continue  # handed in after this run closed
             entry = found.setdefault(run["length_mm"], {
                 "run_id": str(row.id), "inventory": "", "length_mm": run["length_mm"], "count": None, "runs": 0,

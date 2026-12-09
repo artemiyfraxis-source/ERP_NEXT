@@ -49,7 +49,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from app.modules.equipment_setup.recipe_infrastructure import SqlAlchemyRecipes
@@ -62,7 +62,7 @@ from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production.api import production_uow_factory
 from app.modules.production.cutting_infrastructure import CuttingGroupRow, CuttingMemberRow
-from app.modules.production.infrastructure import ProductionTaskRow
+from app.modules.production.infrastructure import ProductionOutputRow, ProductionTaskRow
 from app.modules.techcards.application import EditTechcardOperationCommand, edit_project_operation
 from app.modules.techcards.project_cards import TechcardValidationError, operation_key
 from app.shared.clock import moscow_now
@@ -531,9 +531,35 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
     return {"group_id": str(group.id), "version": group.version, "number": group.number,
             "wire": nominal.wire, "length_mm": _shown(length),
             "quantity": quantity, "planned": planned, "done": done, "done_unknown": cut["unknown"],
-            "frozen": cut["frozen"], "operator_counts": cut["operator_counts"], "rows": rows, "job": job,
+            "frozen": cut["frozen"], "operator_counts": not_handed_in(session, group.id, length, cut["operator_counts"]), "rows": rows, "job": job,
             "missing": missing, "blocking": blocking,
             "marking": marking_plan(group_laser_mark(group.recipe or {}), length, latin)}
+
+
+def handed_in(session, group_id) -> dict[str, datetime]:
+    """«Сдать группу» of a cutting group: the moment of its last hand-in per cut length ({length key: aware moment}). A
+    machine run closed not later than that was handed in with its count (machine_runs_api.cutting_runs)."""
+    operations: dict[str, list[UUID]] = {}
+    group_id = group_id if isinstance(group_id, UUID) else UUID(str(group_id))  # a run's payload keeps it as text
+    for member in session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id)):
+        operations.setdefault(runs.length_key((member.row_snapshot or {}).get("cut_length_mm")), []) \
+            .append(member.operation_id)
+    handed: dict[str, datetime] = {}
+    for length, ids in operations.items():
+        last = session.scalar(select(func.max(ProductionOutputRow.finished_at))
+                              .where(ProductionOutputRow.operation_id.in_(ids)))
+        if last is not None:
+            handed[length] = runs.aware(last)
+    return handed
+
+
+def not_handed_in(session, group_id, length: object, counts: list[dict]) -> list[dict]:
+    """The operator-counted runs «Исправить счёт» may still change: closed after the last hand-in of their length (a
+    handed-in count already moved into the books — corrected, the plan and «сделано» would part from them)."""
+    if not counts:
+        return []
+    last = handed_in(session, group_id).get(runs.length_key(length))
+    return [item for item in counts if last is None or datetime.fromisoformat(item["closed_at"]) > last]
 
 
 def _cut(session, link: rules.MachineLinkRow, group: CuttingGroupRow, length: Decimal, now: datetime) -> dict:
@@ -644,7 +670,9 @@ def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dic
         # «сделано N + ?»: a run of the job without a machine count (or not read: the list's cap was hit); `frozen` —
         # pieces of a lost re-send fixed; `operator_counts` — its runs counted by hand, for «Исправить счёт».
         found = count(choice["group_id"], choice["length_mm"])
-        choice.update(done_unknown=found["unknown"], frozen=found["frozen"], operator_counts=found["operator_counts"])
+        choice.update(done_unknown=found["unknown"], frozen=found["frozen"],
+                      operator_counts=not_handed_in(session, choice["group_id"], choice["length_mm"],
+                                                    found["operator_counts"]))
     return choices
 
 

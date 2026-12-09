@@ -524,9 +524,17 @@ def no_count() -> dict:
     return {"done": 0, "unknown": False, "frozen": 0, "operator_counts": []}
 
 
+def run_field(key: str):
+    """A run's field in SQL, as text: `payload["run"][key]` — the single-key JSON accessor production queries already use
+    on PostgreSQL (`VnaSessionRow.snapshot["unrestored"].as_string()`, production/vna_session_infrastructure.py), one
+    `->` deeper: PostgreSQL `(payload -> 'run') ->> 'key'`, SQLite `JSON_EXTRACT(JSON_QUOTE(JSON_EXTRACT(…)), …)`.
+    Never the tuple path (`#>>`): no production query uses it (test_ob019_run_counts compiles both dialects)."""
+    return queue.MachineWriteRow.payload[KEY][key].as_string()
+
+
 def group_of_run():
-    """A run's cutting group in SQL (the JSON path `run.group_id`, text): runs of given groups only."""
-    return queue.MachineWriteRow.payload[(KEY, "group_id")].as_string()
+    """A run's cutting group in SQL (text): runs of given groups only."""
+    return run_field("group_id")
 
 
 def runs_of_groups(equipment_id: UUID, group_ids: list[str]):
@@ -590,6 +598,8 @@ def cut_by_job(session: Session, equipment_id: UUID, groups: dict[str, datetime]
 
 FIX_ONLY_OPERATOR = "Исправить можно только счёт, введённый вручную"
 FIXED_ALREADY = "Счёт уже исправлен — обновите карточку"
+FIX_HANDED_IN = ("Прогон уже сдан в «Сдать группу» с этим счётом — исправление разошлось бы со сданным количеством, "
+                 "а план станка изменился бы")
 FIX_WHILE_OPEN = "На станке открыт прогон этого задания — сначала «Завершить», потом исправляйте счёт"
 
 
@@ -629,7 +639,7 @@ def _mark_unread(session: Session, equipment_id: UUID, groups: dict[str, datetim
     if not older:
         return
     read = [row.id for row in rows if row.created_at == oldest]
-    found = session.execute(select(group_of_run(), queue.MachineWriteRow.payload[(KEY, "length_mm")].as_string())
+    found = session.execute(select(group_of_run(), run_field("length_mm"))
                             .where(*runs_of_groups(equipment_id, list(older)),
                                    queue.MachineWriteRow.created_at >= min(older.values()),
                                    queue.MachineWriteRow.created_at <= oldest,

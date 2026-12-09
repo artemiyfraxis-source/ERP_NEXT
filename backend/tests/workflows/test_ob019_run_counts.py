@@ -459,3 +459,48 @@ def test_a_count_the_machine_gave_is_not_corrected_by_hand(machines_api):
     refused = _post(admin, f"{CARD}/runs/{run_id}/count", {"count": 4, "expected": 5, "reason": "пересчитали"})
     assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_ONLY_OPERATOR)
     assert _post(admin, f"{CARD}/runs/{uuid4()}/count", {"count": 4, "expected": 5, "reason": "x"}).status_code == 404
+
+
+def test_a_count_already_handed_in_is_not_corrected(machines_api):
+    """12 typed and handed in as 12 in «Сдать группу»: corrected to 2, the plan would offer 10 more while the books keep
+    12 — the machine would cut 10 too many. Refused with the reason; the run is no longer offered for «Исправить счёт».
+    A run closed after the hand-in stays correctable."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id, run_id = _typed_close(sessions, clock, admin, machine)
+    assert _post(admin, RUN + "/close", {"run_id": run_id, "counted": 12}).status_code == 200
+    machine.report(_counter(START + 12, state=102))  # back on the link
+    assert [item["run_id"] for item in _plan(admin, group_id)["operator_counts"]] == [run_id]
+    clock.now += timedelta(seconds=5)
+    with sessions.begin() as session:
+        member = session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id)).first()
+        session.add(ProductionOutputRow(
+            id=uuid4(), task_id=member.task_id, operation_id=member.operation_id, operator_id=uuid4(),
+            started_at=clock.now, finished_at=clock.now, pause_seconds=0, good_quantity=Decimal(12),
+            defect_quantity=Decimal(0), output_box_id=uuid4()))
+    refused = _post(admin, f"{CARD}/runs/{run_id}/count", {"count": 2, "expected": 12, "reason": "ошибся"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_HANDED_IN)
+    plan = _plan(admin, group_id)
+    assert (plan["done"], plan["quantity"], plan["operator_counts"]) == (12, 38, [])
+    assert _choices(admin)[KEY]["operator_counts"] == []
+
+
+def test_the_run_group_filter_compiles_to_the_production_proven_accessor():
+    """The JSON filter of the runs of a group is the single-key accessor production already runs on PostgreSQL
+    (`VnaSessionRow.snapshot["unrestored"].as_string()` → `->>`), one `->` deeper — never the tuple path `#>>`."""
+    from sqlalchemy.dialects import postgresql, sqlite
+
+    from app.modules.production.vna_session_infrastructure import VnaSessionRow
+
+    statement = select(commands.MachineWriteRow.id).where(
+        commands.MachineWriteRow.purpose == "transfer", runs.group_of_run() == "g1", runs.run_field("length_mm") == "325")
+    on_pg = str(statement.compile(dialect=postgresql.psycopg.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "((production_machine_writes.payload -> 'run') ->> 'group_id')" in on_pg
+    assert "((production_machine_writes.payload -> 'run') ->> 'length_mm')" in on_pg
+    assert "#>" not in on_pg
+    proven = str(select(VnaSessionRow.id).where(VnaSessionRow.snapshot["unrestored"].as_string().is_not(None))
+                 .compile(dialect=postgresql.psycopg.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "(production_vna_sessions.snapshot ->> 'unrestored')" in proven
+    on_sqlite = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "JSON_EXTRACT(JSON_QUOTE(JSON_EXTRACT(production_machine_writes.payload, '$.\"run\"')), '$.\"group_id\"')" \
+        in on_sqlite
