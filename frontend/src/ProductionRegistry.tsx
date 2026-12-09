@@ -9,6 +9,7 @@ import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
 import { LoadMore } from "./LoadMore";
+import { setUrlParam, urlParam } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { QcItemWindow } from "./QcItemWindow";
 import { StatusChip } from "./StatusChip";
@@ -326,8 +327,14 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
 
 const EMPTY_FILTERS: RegistryFilters = { q: "", project: "", status: "", date_from: "", date_to: "", cancelled: false };
 
+/** Отбор по статусу из адреса (`?status=Принято ОТК`): F5 и ссылка открывают ту же вкладку статуса (SHELL-21). */
+function filtersFromUrl(): RegistryFilters {
+  const status = urlParam("status");
+  return (REGISTRY_STATUSES as readonly string[]).includes(status) ? { ...EMPTY_FILTERS, status: status as RegistryStatus } : EMPTY_FILTERS;
+}
+
 export function ProductionRegistry() {
-  const [filters, setFilters] = useState<RegistryFilters>(EMPTY_FILTERS);
+  const [filters, setFilters] = useState<RegistryFilters>(filtersFromUrl);
   const [page, setPage] = useState<RegistryPage | null>(null);
   const [groups, setGroups] = useState<RegistryGroup[]>([]);
   const [loading, setLoading] = useState(false);
@@ -370,11 +377,23 @@ export function ProductionRegistry() {
     }
   }
 
-  useEffect(() => { void load(EMPTY_FILTERS); }, []);
+  useEffect(() => {
+    void load(filters);
+    // «Назад» / «Вперёд» внутри раздела: вкладка статуса — из адреса.
+    const listener = () => {
+      if (urlParam("section") !== "registry") return;  // ушли в другой раздел — экран закрывается
+      const next = filtersFromUrl();
+      if (next.status === applied.current.status) return;
+      setFilters(next); void load(next);
+    };
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   function apply(patch: Partial<RegistryFilters>) {
     const next = { ...filters, ...patch };
     if (patch.cancelled === false && next.status === CANCELLED_STATUS) next.status = "";
+    setUrlParam("status", next.status === CANCELLED_STATUS ? null : next.status || null);
     setFilters(next);
     void load(next);
   }

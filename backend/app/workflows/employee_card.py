@@ -220,10 +220,16 @@ def _read_requests(uow, user_id: UUID) -> _Own:
 # ── Задачи арбитра (Operations) ──────────────────────────────────────────
 
 
-def _read_tasks(uow, sections: frozenset[str]) -> dict[str, Any]:
-    """Открытые задачи модулям: очередь, старая сверху. Задача адресована модулю, а не человеку, поэтому в карточке
-    те, чей раздел человек правит."""
-    mine = [task for task in uow.project_tasks.list(status="open", limit=_LIMIT) if task.module in sections]
+def _read_tasks(uow, sections: frozenset[str], closed: frozenset[str] = frozenset()) -> dict[str, Any]:
+    """Открытые задачи модулям, новые сверху (SHELL-14: первые десять — то, что пришло последним, а не очередь с
+    октября). Задача адресована модулю, а не человеку, поэтому в карточке те, чей раздел человек правит; задачи
+    проектов, закрытых в реестре, не показываются — по ним делать нечего. Закрыть задачу руками
+    (POST /api/project-tasks/{id}/close) может тот, кто правит её раздел, — в своей карточке это все её задачи."""
+    mine = [
+        task for task in uow.project_tasks.list(status="open", limit=_LIMIT)
+        if task.module in sections and normalize_project_number(task.project) not in closed
+    ]
+    mine.sort(key=lambda task: (_local(task.created_at), str(task.id)), reverse=True)
     return {"count": len(mine), "items": [{
         "id": str(task.id), "project": task.project, "item_index": _text(task.item_index), "module": task.module,
         "module_label": task_module_label(task.module), "kind": task.kind, "title": task.title,
@@ -241,6 +247,13 @@ def _read(factory: Callable[[], Any] | None, reader: Callable[[Any], Any]) -> An
         return reader(uow)
 
 
+def _closed_projects(shop: _Shop | None, open_projects: list[str] | None) -> frozenset[str]:
+    """Проекты из снимка плана, которых нет среди открытых в реестре; проект вне снимка закрытым не считается."""
+    if shop is None or open_projects is None:
+        return frozenset()
+    return frozenset(shop.known_projects - {normalize_project_number(project) for project in open_projects})
+
+
 def _projects(shop: _Shop | None, own: _Own | None, open_projects: list[str] | None) -> list[dict[str, Any]]:
     """Проекты человека: роли «Исполнитель» и «Инициатор заявок» вместе, по проекту одна строка. Закрытый в реестре
     проект не показывается; проект, которого нет в снимке плана, остаётся (закрыт он или нет — неизвестно)."""
@@ -249,8 +262,7 @@ def _projects(shop: _Shop | None, own: _Own | None, open_projects: list[str] | N
         roles.setdefault(project, []).append(ROLE_EXECUTOR)
     for project in sorted(own.projects) if own else ():
         roles.setdefault(project, []).append(ROLE_INITIATOR)
-    open_set = {normalize_project_number(project) for project in open_projects} if open_projects is not None else None
-    closed = (shop.known_projects - open_set) if shop is not None and open_set is not None else set()
+    closed = _closed_projects(shop, open_projects)
     deadlines = shop.deadlines if shop is not None else {}
     cards = [
         {"project": project, "roles": names, "deadline": _iso(deadlines.get(project))}
@@ -309,9 +321,9 @@ def employee_card(
     user, manager, sections, reports = found
     shop = _read(production, lambda uow: _read_shop(uow, user, now, _route_names(techcards)))
     own = _read(requests, lambda uow: _read_requests(uow, user.id))
-    tasks = _read(operations, lambda uow: _read_tasks(uow, sections))
     # Закрытые проекты отсекает тот же реестр открытых проектов, что проверяет заявки (снимок плана + журнал).
     open_projects = PlanSnapshotProjectRegistry(production).open_projects() if production is not None else None
+    tasks = _read(operations, lambda uow: _read_tasks(uow, sections, _closed_projects(shop, open_projects)))
     month_start, _end = _month_bounds(now)
     absences = shop.absences if shop is not None else []
     return {

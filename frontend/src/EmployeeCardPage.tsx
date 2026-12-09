@@ -4,6 +4,7 @@ import {
   failureText,
   documentsApi,
   leaveApi,
+  projectTasksApi,
   type Employee,
   type EmployeeCard,
   type EmployeeCardAbsence,
@@ -11,7 +12,7 @@ import {
   type Principal,
 } from "./api";
 import { formatDate, formatDay } from "./format";
-import { hasFullAccess } from "./navigation";
+import { hasFullAccess, useUrlChoice } from "./navigation";
 import { LeaveRequests } from "./LeaveRequests";
 import { EmployeeDocuments } from "./EmployeeDocuments";
 import { EmployeeSkills } from "./EmployeeSkills";
@@ -53,15 +54,14 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
   const own = !userId || userId === principal.user.id;
   const [card, setCard] = useState<EmployeeCard | null>(null);
   const [error, setError] = useState("");
-  // `?section=card&tab=leave|documents|skills|worktime` opens that tab at once (a link from a notification or a bookmark).
-  const [tab, setTab] = useState<Tab>(() => {
-    const wanted = new URLSearchParams(window.location.search).get("tab");
-    const allowed = OWN_TABS.includes(wanted as Tab) && (own || !OWN_ONLY.includes(wanted as Tab));
-    return allowed ? (wanted as Tab) : "overview";
-  });
+  // `?section=card&tab=leave|documents|skills|worktime` opens that tab at once (a link from a notification or a bookmark);
+  // the open tab is written back, so F5 and Back keep it (SHELL-21).
+  const [tab, setTab] = useUrlChoice<Tab>("tab", own ? ["overview", ...OWN_TABS] : ["overview", ...OWN_TABS.filter((item) => !OWN_ONLY.includes(item))], "overview");
   const [waiting, setWaiting] = useState(0);
   const [unread, setUnread] = useState(0);
   const [picking, setPicking] = useState(false);
+  const [closingTask, setClosingTask] = useState("");
+  const [taskError, setTaskError] = useState("");
 
   useEffect(() => {
     let live = true;
@@ -92,6 +92,23 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
   const canOpenOthers = hasFullAccess(principal);
   // Только со своей карточки и не изнутри чужого вида (сервер всё равно пустит лишь администратора).
   const canViewAs = own && Boolean(startViewAs) && hasFullAccess(principal) && !principal.viewing;
+  // «Закрыть» задачу (SHELL-14): в своей карточке — задачи разделов, которые человек правит (это и есть право закрытия на
+  // сервере), в чужой — у администратора; в режиме «Смотреть как сотрудник» — только просмотр.
+  const canCloseTasks = !principal.viewing && (own || hasFullAccess(principal));
+
+  async function closeTask(id: string) {
+    setTaskError("");
+    setClosingTask(id);
+    try {
+      await projectTasksApi.close(id);
+      const loaded = await (own ? employeeCardApi.me() : employeeCardApi.byId(userId as string));
+      setCard(loaded);
+    } catch (reason) {
+      setTaskError(failureText(reason, "Задача не закрыта"));
+    } finally {
+      setClosingTask("");
+    }
+  }
 
   if (error) return <section className="page ec-page"><div className="error-banner" role="alert">{error}</div></section>;
   if (!card) return <section className="page ec-page"><div className="empty">Загрузка…</div></section>;
@@ -226,6 +243,7 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
       </Card>
 
       <Card title="Задачи" count={card.tasks.count || undefined}>
+        {taskError && <p className="error-banner" role="alert">{taskError}</p>}
         {card.tasks.count === null ? <NoData />
           : card.tasks.count === 0 ? <p className="ec-note">Открытых задач нет</p>
           : <>
@@ -239,9 +257,13 @@ export function EmployeeCardPage({ principal, userId, openProject, openMyRequest
                     : item.project}
                   {" · "}{formatDay(item.created_at).slice(0, 5)}
                 </span>
+                {canCloseTasks && <button type="button" className="secondary small" disabled={closingTask === item.id}
+                  aria-label={`Закрыть задачу «${item.title}»`} onClick={() => void closeTask(item.id)}>
+                  {closingTask === item.id ? "Закрываем…" : "Закрыть"}
+                </button>}
               </li>)}
             </ul>
-            {card.tasks.count > card.tasks.items.length && <p className="ec-note">Показаны первые {card.tasks.items.length} из {card.tasks.count}</p>}
+            {card.tasks.count > card.tasks.items.length && <p className="ec-note">Показаны последние {card.tasks.items.length} из {card.tasks.count}</p>}
           </>}
       </Card>
 

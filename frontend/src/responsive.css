@@ -238,3 +238,10 @@
   position: fixed; z-index: 1000; max-width: calc(100vw - 16px); padding: 6px 10px; border-radius: 6px;
   background: var(--foreground); color: var(--card); font-size: 13px; line-height: 1.35; pointer-events: none; overflow-wrap: anywhere;
 }
+
+/* ── Каркас (SHELL-12): меню прокручивается внутри боковой панели, профиль и «Выйти» прибиты к её низу — на 16"
+   и в шторке планшета не нужно листать всё меню; колокольчик на планшете — в верхней строке, рядом с «Поиск». ── */
+.sidebar > nav { flex: 1 1 auto; min-height: 120px; overflow-y: auto; overscroll-behavior: contain; margin: 0 -4px; padding: 0 4px; }
+.sidebar > .profile { flex: none; }
+.topbar .notif-bell { margin-left: 0; }
+.shell-denied { margin: 0 0 12px; }

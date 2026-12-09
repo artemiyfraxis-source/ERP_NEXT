@@ -4,6 +4,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import { formatDay, formatDayMonth, formatNumber, plural } from "./format";
+import { setUrlParam, urlParam } from "./navigation";
 import "./workload.css";
 
 /* «Загрузка» (владелец 29.10.2026, идея №1): загрузка цеха и прогноз готовности без заданий — по выданным ЭТК, фактам
@@ -47,7 +48,10 @@ function doneTitle(kb: WorkloadKb): string {
 export function ShopWorkloadView() {
   const [data, setData] = useState<ShopWorkload | null>(null);
   const [error, setError] = useState("");
-  const [site, setSite] = useState(ALL);
+  // Участок в адресе (`?site=ЖУК`): F5 и «Назад» возвращают тот же отбор (SHELL-21); неизвестный — «Все участки».
+  const [picked, setPicked] = useState(() => urlParam("site"));
+  const site = data && ![...data.sites, data.unassigned].includes(picked) ? ALL : picked;
+  const setSite = (next: string) => { setPicked(next); setUrlParam("site", next, ALL); };
 
   useEffect(() => {
     let live = true;

@@ -830,6 +830,75 @@ it("NAV-1: a block URL the principal cannot open falls back to home", async () =
   expect(within(screen.getByRole("main")).queryByRole("button", { name: "Склад" })).not.toBeInTheDocument();
 });
 
+describe("frame navigation (SHELL-12, 15, 16, 20)", () => {
+  const serve = (person: Principal) => vi.spyOn(globalThis, "fetch").mockImplementation(async input => {
+    if (String(input) === "/api/auth/me") return json(person);
+    if (String(input) === "/api/auth/ui-settings") return json({ views: {} });
+    return json({}, 404);
+  });
+
+  it.each([
+    ["/?section=prodplan", "Нет доступа к разделу «Производственный план» — обратитесь к администратору."],
+    ["/?block=admin", "Нет доступа к блоку «Администрирование» — обратитесь к администратору."],
+    ["/?section=nonsense", "Такого раздела в ERP нет («nonsense») — открыта главная."],
+  ])("a link to %s says why home opened and corrects the address", async (address, text) => {
+    window.history.replaceState({}, "", address);
+    serve({ ...principal, permissions: { requests: "view" } });
+
+    render(<App />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+    expect(screen.getByText("Добрый день, Сотрудник")).toBeInTheDocument();
+    expect(window.location.search).toBe("");
+    expect(document.title).toBe("Главная — Fraxis ERP");
+    // The line belongs to that link only: the next screen opened from the menu has no trace of it.
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: "Главная" }));
+    await waitFor(() => expect(screen.queryByText(text)).not.toBeInTheDocument());
+  });
+
+  it("menu navigation leaves the previous screen's parameters behind and names the tab", async () => {
+    window.history.replaceState({}, "", "/?section=procurement&tab=rfq&rfq=r1&filter=gaps");
+    serve(as("buyer", { procurement: "view", requests: "view" }));
+
+    render(<App />);
+    await screen.findByRole("navigation", { name: "Основная навигация" });
+    await waitFor(() => expect(document.title).toBe("Запросы КП — Fraxis ERP"));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: "Заявки" }));
+
+    expect(window.location.search).toBe("?section=procurement&tab=requests");
+    await waitFor(() => expect(document.title).toBe("Заявки — Fraxis ERP"));
+  });
+
+  it("a second click on the open item adds no step to «Назад»", async () => {
+    serve(principal);
+    render(<App />);
+    const nav = await screen.findByRole("navigation", { name: "Основная навигация" });
+    const before = window.history.length;
+
+    fireEvent.click(within(nav).getByRole("button", { name: "Главная" }));
+    fireEvent.click(within(nav).getByRole("button", { name: "Главная" }));
+
+    expect(window.history.length).toBe(before);
+  });
+
+  it("Esc closes the drawer unless a popup over the page owns it", async () => {
+    serve(principal);
+    render(<App />);
+    const toggle = await screen.findByRole("button", { name: "Меню" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+
+    const popup = document.body.appendChild(Object.assign(document.createElement("div"), { role: "dialog" }));
+    popup.setAttribute("role", "dialog");
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    popup.remove();
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+  });
+});
+
 it("NAV-1: handout is its own route and shows only requests waiting for the shop", async () => {
   window.history.replaceState({}, "", "/?section=handout");
   const base = { id: "i1", version: 1, number: "FRX-ISS-1", purpose: "КБ1", requester: "Инженер", lines: [] };

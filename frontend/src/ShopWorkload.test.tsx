@@ -56,6 +56,24 @@ it("filters by site", async () => {
   expect(screen.queryByText("776К.1")).toBeNull();
 });
 
+it("keeps the picked site in the address and reopens it after F5 (SHELL-21)", async () => {
+  window.history.replaceState({}, "", "/?section=prodplan");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json(DATA));
+  const first = render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  fireEvent.click(screen.getByRole("radio", { name: "ЖУК" }));
+  expect(new URLSearchParams(window.location.search).get("site")).toBe("ЖУК");
+  first.unmount();
+
+  render(<ShopWorkloadView />);
+  await screen.findByText("776К.1");
+  expect(screen.getByRole("radio", { name: "ЖУК" })).toHaveAttribute("aria-checked", "true");
+  expect(screen.queryByText("713К.4")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Все участки" }));
+  expect(window.location.search).toBe("?section=prodplan");
+  window.history.replaceState({}, "", "/");
+});
+
 it("says what went wrong when the server fails", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ detail: "нет доступа" }, 403));
   render(<ShopWorkloadView />);

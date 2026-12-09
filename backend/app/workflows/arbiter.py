@@ -12,8 +12,8 @@
    outbox почищен) вторую задачу не ставит: уникальность (kind, source_event_id) в `project_tasks` и проверка до
    вставки. Пока по той же КБ открыта задача того же вида, новую не ставит (пять коробок в ГП — одна «Оформить
    отгрузку»). Дело уже сделано к моменту обработки (задание запущено раньше) — задачи нет.
-3. `close_followed_up` (таймер воркера) закрывает открытые задачи, дело по которым сделано: задание цеха запущено →
-   «Поставить в план» и «Задание можно запускать»; отправка с этой позицией ГП оформлена → «Оформить отгрузку».
+3. `close_followed_up` (таймер воркера) закрывает открытые задачи, дело по которым сделано: задание цеха запущено
+   (или КБ к моменту задачи уже была в цеху и не выполнена) → «Поставить в план» и «Задание можно запускать»; отправка с этой позицией ГП оформлена → «Оформить отгрузку».
    Остальное закрывают руками (POST /api/project-tasks/{id}/close).
 
 Цеховые уведомления (`NOTICES`) идут тем же ходом, но вместо задачи кладут в outbox `notification.requested` по одному
@@ -168,27 +168,38 @@ class _Launched:
     item: str
     kit: UUID | None
     at: datetime  # `_wall`
+    finished: datetime | None = None  # `_wall`; None — задание ещё не выполнено
 
 
 def _production_tasks(session: Session, tasks: Sequence[ProjectTask]) -> list[_Launched]:
-    """Не отменённые задания цеха — по комплектам задач и все, запущенные не раньше самой старой задачи."""
+    """Не отменённые задания цеха — по комплектам задач, все, запущенные не раньше самой старой задачи, и все, что к
+    ней ещё не были выполнены (КБ уже в цеху)."""
     since = min((task.created_at for task in tasks), key=_wall)
     kits = [task.subject_id for task in tasks if task.subject_id is not None]
     return [
-        _Launched(normalize_project_number(project), item, kit, _wall(created_at))
-        for project, item, kit, created_at in session.execute(
+        _Launched(normalize_project_number(project), item, kit, _wall(created_at),
+                  _wall(finished_at) if finished_at is not None else None)
+        for project, item, kit, created_at, finished_at in session.execute(
             select(ProductionTaskRow.project, ProductionTaskRow.item, ProductionTaskRow.fulfillment_request_id,
-                   ProductionTaskRow.created_at)
+                   ProductionTaskRow.created_at, ProductionTaskRow.finished_at)
             .where(
                 ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
-                or_(ProductionTaskRow.fulfillment_request_id.in_(kits), ProductionTaskRow.created_at >= since),
+                or_(ProductionTaskRow.fulfillment_request_id.in_(kits), ProductionTaskRow.created_at >= since,
+                    ProductionTaskRow.finished_at.is_(None), ProductionTaskRow.finished_at >= since),
             )
         )
     ]
 
 
 def _launched_after(row: _Launched, task: ProjectTask) -> bool:
-    return row.project == task.project and _same_item(row.item, task.item_index) and row.at >= _wall(task.created_at)
+    """Задание по проекту и КБ задачи запущено после неё — или запущено раньше и к моменту задачи ещё не выполнено:
+    КБ уже в цеху, планировать и запускать её нечего (SHELL-14: комплект или ревизия ЭТК, выданные по КБ в работе,
+    оставляли «Задание можно запускать» и «Поставить в план» открытыми навсегда). КБ, выполненная до задачи, — новый
+    запуск нужен, задача остаётся."""
+    if row.project != task.project or not _same_item(row.item, task.item_index):
+        return False
+    at = _wall(task.created_at)
+    return row.at >= at or row.finished is None or row.finished >= at
 
 
 def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
