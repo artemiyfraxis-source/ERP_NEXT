@@ -894,6 +894,18 @@ def test_a_file_up_to_six_mib_passes_the_body_limit_and_a_larger_one_is_refused_
     assert over.status_code == 422 and "больше 6 МБ" in over.json()["detail"], over.text[:200]
 
 
+def _otk_accepted(task, position=1):
+    """Изделие принято ОТК (статус серийного номера, как после приёмки коробки)."""
+    from sqlalchemy import update
+
+    from app.modules.production.infrastructure import ProductionSerialRow
+    with app.state.production_uow_factory() as uow:
+        uow.session.execute(update(ProductionSerialRow).where(
+            ProductionSerialRow.task_id == UUID(task["id"]), ProductionSerialRow.position == position).values(
+            status="Принято ОТК"))
+        uow.commit()
+
+
 def _hold(task, position=1):
     """A bench pass through an adapter without confirmed maker data (СТО ФРАК-002, #1151): the stored verdict stays
     «Годно», the record says why it waits for the controller (`confirmation_required`)."""
@@ -941,6 +953,10 @@ def test_a_held_pass_is_not_ready_in_the_passports_register_until_the_controller
     confirmed = _confirm_held(task, expected_id=held_id)
     assert confirmed.verdict_manual and confirmed.outcome is VswrVerdict.PASS
     item = register()
+    # QUALITY-22: годный замер — ещё не паспорт; PDF — после приёмки ОТК.
+    assert item["status"] == "not_accepted" and item["pdf_url"] == ""
+    _otk_accepted(task)
+    item = register()
     assert item["status"] == "ready" and item["pdf_url"].endswith("/serials/1/passport.pdf")
 
 
@@ -962,6 +978,7 @@ def test_a_re_measure_after_a_held_pass_is_judged_afresh(production_api):  # noq
         assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.PASS}
     with pytest.raises(ProductionValidationError, match="Подтверждать нечего"):
         _confirm_held(task)
+    _otk_accepted(task)
     item = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
     assert item["status"] == "ready"
 
@@ -989,3 +1006,57 @@ def test_the_passport_register_names_what_a_legacy_border_series_waits_for(produ
     assert first["reason"] == "старый замер «на границе» (до 04.12.2026) — нужен новый замер"
     assert (second["status"], second["border_state"]) == ("border", "awaiting_controller")
     assert second["reason"].endswith("ждёт решения контролёра") and "нужен" not in second["reason"]
+
+
+# --- QUALITY-01, -03 (координатор 08.12.2026): замер КСВН — только ВАЦ; предел стенда и у загрузки файла --------------
+
+STOPS_AT_TOP = _both([(1000, 1.10), (2400, 1.30), (2500, 1.25)])   # файл стенда кончается на его верхе
+
+
+def _stand(monkeypatch, top_ghz=2.5):
+    """Карточка ВЧ прибора: подтверждённый ВАЦ с верхом `top_ghz`; предел стенда опущен до него (в тесте норма 1–3 ГГц,
+    правило — то же, что у стенда 18 ГГц, `vna_profiles.derive_profile`)."""
+    from app.modules.production import rf_infrastructure, vna_profiles
+    from app.modules.production.rf_interfaces import RfDetails, RfInterface
+
+    port = RfInterface("N", "розетка", "гнездо", 50, top_ghz)
+    details = RfDetails(interfaces=(port, port), role="vna", confirmed=True, f_min_ghz=0.0001, source="тест: паспорт ВАЦ")
+    monkeypatch.setattr(vna_profiles, "STAND_TOP_GHZ", top_ghz)
+    monkeypatch.setattr(rf_infrastructure.RfRepository, "get", lambda self, instrument_id: details)
+
+
+def test_a_vswr_upload_measured_with_a_caliper_is_refused(production_api):  # noqa: F811
+    client, _ = production_api
+    _card_, task, _analyser = _setup(client)
+    caliper = client.post("/api/production/instruments", json={
+        "inventory_number": "ИНВ-0143", "name": "Штангенциркуль ШЦ-150", "instrument_type": "Штангенциркуль",
+        "verification_number": "ПВ-3", "verified_at": "2026-09-01T00:00:00", "verification_due": "2027-09-01T00:00:00",
+    }).json()["instrument"]
+    refused = client.post("/api/production/vswr", json=_body(task, caliper, GOOD))
+    assert refused.status_code == 422, refused.text
+    assert "только векторным анализатором цепей" in refused.json()["detail"] and "ИНВ-0143" in refused.json()["detail"]
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1").json()["measurements"] == []
+
+
+def test_a_file_from_the_stand_analyser_is_judged_up_to_the_stand_top_not_rejected(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    norm = {**NORM, "cable": {**NORM["cable"], "attenuationMax": [[1000, 1.0], [3000, 1.6]]}}
+    _card_, task, analyser = _setup(client, norm=norm)
+    # Без предела стенда файл, кончающийся на 2,5 ГГц, — «Брак»: не покрывает полосу нормы.
+    plain = client.post("/api/production/vswr", json=_body(task, analyser, STOPS_AT_TOP, position=1))
+    assert plain.status_code == 200 and plain.json()["measurement"]["vswr_verdict"] == "fail", plain.text
+    assert "не покрывает полосу нормы" in plain.json()["measurement"]["verdict_reason"]
+    _stand(monkeypatch)
+    judged = client.post("/api/production/vswr", json=_body(task, analyser, STOPS_AT_TOP, position=2, name="sn2.csv"))
+    assert judged.status_code == 200, judged.text
+    measurement = judged.json()["measurement"]
+    assert measurement["vswr_verdict"] == "pass" and measurement["band_mhz"] == [1000, 2500]
+    assert "Выше 2,5 ГГц не проверяется — предел стенда" in measurement["verdict_reason"]
+
+
+def test_a_stand_limited_upload_without_a_loss_norm_at_the_stand_top_is_refused(production_api, monkeypatch):  # noqa: F811
+    client, _ = production_api
+    _card_, task, analyser = _setup(client)
+    _stand(monkeypatch)
+    refused = client.post("/api/production/vswr", json=_body(task, analyser, STOPS_AT_TOP))
+    assert refused.status_code == 422 and "Норма затухания" in refused.json()["detail"], refused.text

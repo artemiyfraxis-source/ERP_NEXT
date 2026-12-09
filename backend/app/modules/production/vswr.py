@@ -20,6 +20,7 @@ from enum import Enum
 from hashlib import sha256
 import json
 import math
+import re
 from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
@@ -28,7 +29,7 @@ from app.shared.identity import Actor
 
 from .domain import ProductionValidationError
 from .instrument_norms import spread_text, uncertainty_for, vna_model, vswr_resolvable, vswr_spread
-from .traceability import SerialStatus
+from .traceability import InstrumentKind, SerialStatus
 from .vna_files import VnaTrace, VswrPoint, parse_vna_traces, vna_header
 from .vna_profiles import stand_limit_note, stand_note_of
 
@@ -351,6 +352,25 @@ def decide_verdict(
     if not reason:
         raise ProductionValidationError("Вердикт без нормы КСВН ставится с причиной — напишите, по чему решено")
     return manual, True, reason
+
+
+_VNA_WORDS = re.compile(r"ВАЦ|анализатор\w*\s+цеп|network\s+analy[sz]er|(?<![A-Za-z])VNA(?![A-Za-z])", re.IGNORECASE)
+
+
+def is_vna(instrument) -> bool:
+    """СИ — векторный анализатор цепей (QUALITY-01): средство измерений с программой ВАЦ (`vna_app`), моделью из
+    справочника ВАЦ (`vna_model`) или видом / названием «ВАЦ», «анализатор цепей», VNA."""
+    if getattr(instrument, "kind", None) is not None and instrument.kind is not InstrumentKind.MEASURING:
+        return False
+    text = f"{instrument.instrument_type or ''} {instrument.name or ''} {instrument.doc_designation or ''}"
+    return bool(getattr(instrument, "vna_app", "") or vna_model(f"{instrument.name} {instrument.doc_designation or ''}")
+                or _VNA_WORDS.search(text))
+
+
+def vna_refusal(instrument) -> str:
+    return (f"Замер КСВН — только векторным анализатором цепей (СТО ФРАК-002-2026): «{instrument.inventory_number} "
+            f"{instrument.name}» — не ВАЦ. Выберите ВАЦ стенда; если это ВАЦ — укажите в карточке СИ вид «ВАЦ» "
+            "или программу ВАЦ")
 
 
 def vna_uncertainty(instrument, mhz: Decimal, limit: Decimal) -> Decimal | None:
@@ -716,6 +736,8 @@ def record_vswr(
         if instrument is None:
             raise ProductionValidationError("Средство измерения не найдено")
         instrument.validate_for(command.now)
+        if not is_vna(instrument):
+            raise ProductionValidationError(vna_refusal(instrument))   # QUALITY-01: не штангенциркуль, не мультиметр
         norm = _norm_snapshot(command.norm)
         # A specified norm band always wins; callers cannot shorten the acceptance band.
         band = norm_band(norm)

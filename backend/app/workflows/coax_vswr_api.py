@@ -537,6 +537,30 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
     return {"every": control["every"], "units": units}
 
 
+def stand_top_of(uow_factory, instrument_id: UUID, norm: Mapping[str, Any]) -> Decimal | None:
+    """Предел стенда для замера из файла (QUALITY-03, владелец 03.12.2026, #1261): прибор — ВАЦ с подтверждённой
+    полосой (карточка ВЧ: оба порта и нижняя частота), его верх не ниже `STAND_TOP_GHZ` и ниже верха полосы нормы — полоса
+    судится до верха прибора, как на стенде (`derive_profile`, то же правило); иначе None — полоса нормы целиком. Норма
+    затухания на этом верхе не определена — 422, как на стенде (`vna_plan_api.STAND_LOSS_UNDEFINED`)."""
+    from app.modules.production.rf_infrastructure import RfRepository
+    from app.modules.production.vna_profiles import derive_profile
+
+    from .vna_plan_api import STAND_LOSS_UNDEFINED, stand_loss_defined
+
+    with uow_factory() as uow:
+        rf = RfRepository(uow.session).get(instrument_id)
+    if not (rf.confirmed and rf.f_min_ghz is not None and len(rf.interfaces) == 2
+            and all(port.f_max_ghz is not None for port in rf.interfaces)):
+        return None
+    band = (rf.f_min_ghz, min(port.f_max_ghz for port in rf.interfaces))
+    top = derive_profile(norm, instrument_band_ghz=band).get("stand_top_mhz")
+    if not top:
+        return None
+    if not stand_loss_defined(norm, float(top)):
+        raise HTTPException(status_code=422, detail=STAND_LOSS_UNDEFINED)
+    return Decimal(str(top))
+
+
 @router.post("")
 def upload_measurement(
     payload: RecordVswrPayload,
@@ -555,12 +579,15 @@ def upload_measurement(
             else undefined_norm(NO_ETK_REASON))
     files = tuple(_file_input(file, payload.instrument_id, principal.actor.id, uow_factory) for file in payload.files or ())
     legacy = None if files else _file_input(payload, payload.instrument_id, principal.actor.id, uow_factory)
+    top = stand_top_of(uow_factory, payload.instrument_id, norm)
     measurement = _guard(lambda: record_vswr(RecordVswrCommand(
         task_id=task.id, position=payload.position, instrument_id=payload.instrument_id,
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
         norm=norm, actor=principal.actor, now=now,
         band_from_mhz=payload.band_from_mhz, band_to_mhz=payload.band_to_mhz,
-        loss_norm_db=measured_loss_norm(norm, payload.band_to_mhz),
+        loss_norm_db=(measured_loss_norm(norm, top_mhz=float(top)) if top is not None
+                      else measured_loss_norm(norm, payload.band_to_mhz)),
+        stand_top_mhz=top,
         verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
