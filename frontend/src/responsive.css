@@ -242,6 +242,13 @@
 /* ── Каркас (SHELL-12): меню прокручивается внутри боковой панели, профиль и «Выйти» прибиты к её низу — на 16"
    и в шторке планшета не нужно листать всё меню; колокольчик на планшете — в верхней строке, рядом с «Поиск». ── */
 .sidebar > nav { flex: 1 1 auto; min-height: 120px; overflow-y: auto; overscroll-behavior: contain; margin: 0 -4px; padding: 0 4px; }
+/* Пока ниже есть пункты, у нижнего края меню тень; долистали до конца — полоса цвета панели (она едет с содержимым)
+   её закрывает. Только CSS: тень приклеена к окну меню (scroll), полоса — к концу списка (local). */
+.sidebar > nav {
+  background:
+    linear-gradient(var(--card), var(--card)) 0 100% / 100% 24px no-repeat local,
+    linear-gradient(to top, rgba(0, 26, 24, .18), rgba(0, 26, 24, 0)) 0 100% / 100% 20px no-repeat scroll;
+}
 .sidebar > .profile { flex: none; }
 .topbar .notif-bell { margin-left: 0; }
 .shell-denied { margin: 0 0 12px; }

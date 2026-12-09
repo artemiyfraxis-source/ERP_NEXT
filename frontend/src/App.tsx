@@ -77,6 +77,7 @@ import { TsdEntry, TsdLogin, TsdScreen } from "./TsdPage";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { CommandPalette, openSearch, SearchEntry } from "./CommandPalette";
 import { ViewAsBanner } from "./ViewAs";
+import { FOREIGN_LAYER } from "./PageWindow";
 
 /** `user`: with `section=card` — whose card (empty — own); with `section=staff` — whose edit form opens at once.
  *  `tsd`: the ТСД screen (`?section=tsd`) — full screen, its own PIN sign-in. */
@@ -552,8 +553,8 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
   return NAV.find(({ id }) => id === place.section)?.label ?? "Fraxis ERP";
 }
 
-/** Layers that own their Esc over the page (PageWindow.tsx): a window, a popup, a menu, a list, the search palette. */
-const ESC_LAYERS = "[data-page-window], [data-esc-layer], [role=menu], [role=listbox], [role=dialog]";
+/** Layers that own their Esc over the page: any window plus PageWindow's own list of popups, menus, lists and dialogs. */
+const ESC_LAYERS = `[data-page-window], ${FOREIGN_LAYER}`;
 
 /** The width at which the sidebar becomes a drawer behind «☰» (styles.css, «Tablet and narrower»). */
 const COMPACT_SHELL = "(max-width: 1280px), (pointer: coarse) and (max-width: 1600px)";

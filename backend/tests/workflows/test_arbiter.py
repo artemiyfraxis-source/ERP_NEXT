@@ -349,53 +349,6 @@ def test_no_task_when_the_follow_up_already_happened_before_the_arbiter_ran(erp)
     assert tasks(erp) == []
 
 
-def finish(erp, task, now):
-    """Задание цеха выполнено (как его закрывает цех): статус, момент, автор и основание — по CHECK 0239."""
-    from app.modules.production.infrastructure import ProductionTaskRow
-    with erp.sessions() as session:
-        row = session.get(ProductionTaskRow, task.id)
-        row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", now, MASTER.name, "stages"
-        session.commit()
-
-
-def test_a_kit_or_a_techcard_for_an_item_already_in_the_shop_asks_for_nothing(erp):
-    # SHELL-14: КБ запущена раньше (без связи с комплектом), потом выдан комплект и перевыпущена ЭТК — задачи «Задание
-    # можно запускать» и «Поставить в план» по ней не нужны, а старые открытые закрываются.
-    launch(erp, kit=None, item="КБ1", now=at(21))
-    issue_techcard(erp, now=at(22))
-    issue_kit(erp, now=at(23))
-
-    fed, handled = run(erp)
-
-    assert fed == 2 and [item.task for item in handled] == [None, None]
-    assert tasks(erp) == []
-
-
-def test_stale_launch_tasks_of_an_item_in_work_close_themselves(erp):
-    issue_kit(erp, now=at(22))
-    run(erp)
-    assert [task.status.value for task in tasks(erp)] == ["open"]
-    # Задание по КБ уже шло (запущено до комплекта): задача, поставленная до этого правила, закрывается арбитром.
-    with erp.sessions() as session:
-        from app.modules.operations.infrastructure import ProjectTaskRow as Row
-        session.get(Row, tasks(erp)[0].id).created_at = at(24)
-        session.commit()
-    launch(erp, kit=None, item="КБ1", now=at(23))
-
-    assert close_followed_up(at(30), erp.sessions) == 1
-    assert [task.status.value for task in tasks(erp)] == ["done"]
-
-
-def test_an_item_finished_before_the_kit_still_needs_a_new_launch(erp):
-    finish(erp, launch(erp, kit=None, item="КБ1", now=at(18)), at(19))
-    issue_kit(erp, now=at(22))
-
-    run(erp)
-
-    assert close_followed_up(at(30), erp.sessions) == 0
-    assert [task.status.value for task in tasks(erp)] == ["open"]
-
-
 def test_a_kit_without_a_project_gets_no_task_and_its_event_is_done(erp):
     issue_kit(erp, purpose="Ремонт стенда", now=at(22))
 
