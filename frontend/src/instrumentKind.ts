@@ -4,7 +4,10 @@ import type { ProductionInstrument } from "./api";
    Сервер вида в списке СИ не отдаёт отдельным полем — признаки те, что есть: «Программа ВАЦ» (`vna_app`), тип СИ
    «ВАЦ» и слова названия. Замер КСВН — только векторным анализатором цепей (штангенциркуль в паспорте не измеряет КСВН). */
 
-type Marked = Pick<ProductionInstrument, "name"> & Partial<Pick<ProductionInstrument, "instrument_type" | "vna_app">>;
+type Marked = Pick<ProductionInstrument, "name"> & Partial<Pick<ProductionInstrument, "instrument_type" | "vna_app">> & {
+  /** Серверный признак ВАЦ (PR #1289, `card.instruments`): если он есть в ответе — решает он. */
+  is_vna?: boolean | null;
+};
 
 const WORD = "(?<![\\p{L}\\p{N}])";
 const END = "(?![\\p{L}\\p{N}])";
@@ -12,10 +15,17 @@ const ANALYSER = new RegExp(`анализатор\\p{L}*\\s+цеп|${WORD}вац
 const DIMENSIONS = /штангенциркул|ШЦ|микрометр|линейк|рулетк|угломер|нутромер|глубиномер|щуп|шаблон|калибр|штангенглубиномер/iu;
 const ELECTRICAL = /мультиметр|тестер|мегаомметр|омметр|мико|прозвон|изоляци|пробойн|ампервольт/iu;
 
-/** Это векторный анализатор цепей (ВАЦ): задана программа ВАЦ, тип СИ «ВАЦ» или так сказано в названии. */
+// Принадлежности ВАЦ с «ВАЦ» в названии — это не анализатор: набор мер, калибровочный комплект, кабель, переход, нагрузка.
+const NOT_ANALYSER = /набор|(?<![\p{L}\p{N}])мер(?:ы|а|ах)?(?![\p{L}\p{N}])|комплект|кабел|калибров|переход|нагрузк/iu;
+
+/** Это векторный анализатор цепей (ВАЦ). Порядок признаков: серверный `is_vna` → «Программа ВАЦ» / тип СИ «ВАЦ» →
+ *  название только как последний запас и без принадлежностей («Набор мер для ВАЦ» — не анализатор). */
 export function isVectorAnalyser(item: Marked): boolean {
+  if (typeof item.is_vna === "boolean") return item.is_vna;
   if (item.vna_app) return true;
-  return ANALYSER.test(`${item.instrument_type ?? ""} ${item.name}`);
+  const type = (item.instrument_type ?? "").trim();
+  if (/^ВАЦ$/iu.test(type) || /анализатор\p{L}*\s+цеп/iu.test(type)) return true;
+  return !NOT_ANALYSER.test(item.name) && ANALYSER.test(item.name);
 }
 
 export type CheckKind = "visual" | "dimensions" | "marking" | "vswr" | "continuity" | "insulation" | "passport";

@@ -365,3 +365,25 @@ it("prints the measured VSWR with two decimals and the comma in the measurement 
   fireEvent.click(await screen.findByText("Замеры изделия: 1"));
   expect(within(screen.getByRole("table", { name: "Замеры КСВН изделия" })).getByText("1,30")).toBeInTheDocument();
 });
+
+// Реестр приборов не пришёл: замер всё равно возможен приборами задания и ВАЦ стенда, окно говорит об этом.
+it("falls back to the instruments of the task and the stand analyser when the registry failed, and says so", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ instruments: [
+    { id: "si10", inventory_number: "СИ.010", name: "Рулетка", verification_due: "2027-09-01T00:00:00" },
+    { id: "kit", inventory_number: "ПР.002", name: "Набор мер для ВАЦ", verification_due: null },
+    { id: "vna", inventory_number: "СИ.002", name: "Planar S50180 — анализатор цепей векторный", verification_due: "2027-09-01T00:00:00" },
+  ] }));
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({
+    task: { id: "t1", number: "ПЗ-0412", name: "Сборка", item: "КБ1", quantity: 4 },
+    norm: { status: "ok", reason: "", vswr_max: 1.99, source: "customer", band_mhz: [1, 12400], length_m: 1 }, control: { mode: "all", every: null }, required: { measured: 0, total: 4 },
+    serials: [{ position: 3, serial_id: "s3", serial_number: "ПЗ-0412-0003", status: "В работе", attempts: 0, latest: null, in_sample: true }],
+  } as unknown as VswrTaskOverview);
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} instrumentsError close={() => {}} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Загрузить файл замера" }));
+  const dialog = await screen.findByRole("dialog", { name: /Замер КСВН/ });
+  expect(within(dialog).getByText("Список приборов не загрузился — показаны приборы задания")).toBeInTheDocument();
+  const select = within(dialog).getByLabelText("Прибор (средство измерения)");
+  expect(select).toHaveValue("vna");   // ВАЦ стенда
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите прибор —", "СИ.002 · Planar S50180"]);
+  expect(within(dialog).getByText("поверка до 01.09.2027")).toBeInTheDocument();
+});

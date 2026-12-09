@@ -189,7 +189,9 @@ it("a sampled batch task measures its sample from the tiles and prints passports
   expect(within(tiles).getByRole("button", { name: "Снять с ВАЦ FRX.831К.КБ1.3" })).toBeInTheDocument();
   expect(within(tiles).getByRole("button", { name: "Замер из файла FRX.831К.КБ1.3" })).toBeInTheDocument();
   expect(within(tiles).queryByRole("button", { name: "Снять с ВАЦ FRX.831К.КБ1.2" })).not.toBeInTheDocument();
-  expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).toBeInTheDocument();
+  // Паспорт — только принятому ОТК изделию: ни годный замер образца (КБ1.1), ни замер выборки (КБ1.2) его до приёмки не дают.
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.1" })).not.toBeInTheDocument();
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).not.toBeInTheDocument();
   expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();
   expect(nextToMeasure(batch, "")?.serial_id).toBe("s3");
 });
@@ -265,4 +267,17 @@ it("shows the stand-limit note on the item tile next to its VSWR", async () => {
   open();
   const tiles = await screen.findByRole("list", { name: "Изделия задания" });
   expect(within(tiles).getByRole("button", { name: "FRX.831К.КБ1.1 — годен" })).toHaveTextContent("выше 18 ГГц не проверяется — предел стенда");
+});
+
+it("offers a passport only for an item accepted by the OTK, also when the server reports passport_available only after acceptance", async () => {
+  vi.spyOn(vnaBenchApi, "state").mockResolvedValue(bench({ session: null }));
+  setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
+  const batch: QcTaskCard = { ...card, items_mode: false, vswr: { mode: "all", every: null, total: 3, measured: 3, failed: 0, norm_vswr_max: 1.99 },
+    items: [tile(1, "idle", { vswr, passport_available: true }), tile(2, "accepted", { vswr, accepted_by_sample: true }), tile(3, "accepted", { vswr, passport_available: false })] };
+  vi.mocked(qualityApi.task).mockResolvedValue(batch);
+  open();
+  const tiles = await screen.findByRole("list", { name: "Изделия задания" });
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.1" })).not.toBeInTheDocument();   // годный замер, но не принят
+  expect(within(tiles).getByRole("button", { name: "Паспорт FRX.831К.КБ1.2" })).toBeInTheDocument();
+  expect(within(tiles).queryByRole("button", { name: "Паспорт FRX.831К.КБ1.3" })).not.toBeInTheDocument();   // сервер: паспорта нет
 });

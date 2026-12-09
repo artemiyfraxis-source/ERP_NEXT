@@ -46,12 +46,14 @@ export function nextToMeasure(card: QcTaskCard, selected: string): TaskItem | nu
 /** Карточка задания ОТК (владелец 01.12.2026): норма и полоса, изделия плиткой по заводскому номеру, ВАЦ под это
  *  задание (сеанс на полосе ЭТК, калибровка АКМ, «Следующее: …»), чек-лист и решение выбранного изделия, все замеры
  *  задания (файлы, Excel). Партия — коробки задания открываются прежним окном ОТК коробки. */
-export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide, instruments, batches = [], close, onChanged, onOpenBatch }: {
+export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide, instruments, instrumentsError = false, batches = [], close, onChanged, onOpenBatch }: {
   taskId: string;
   initialSerial?: string;
   canQuality: boolean;
   canDecide: boolean;
   instruments: ProductionInstrument[];
+  /** Реестр приборов не загрузился (окно замера говорит об этом). */
+  instrumentsError?: boolean;
   /** Коробки задания партией на доске — «Принять коробку…» открывает окно ОТК коробки. */
   batches?: QcBoardGroup[];
   close: () => void;
@@ -178,8 +180,9 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const measures = Boolean(card?.vswr && card.vswr.mode !== "none");
   // Выборка «1 из N»: паспорт изделия вне выборки — по записанному замеру выборки партии (как в прежних «Замерах КСВН»).
   const sampleMeasured = Boolean(card?.items.some((item) => item.in_sample && item.vswr));
-  const passportReady = (item: TaskItem) => card?.items_mode ? item.state === "accepted"
-    : Boolean(item.vswr?.verdict === "pass" || (card?.vswr?.mode === "sample" && !item.in_sample && sampleMeasured));
+  // Паспорт — только принятому ОТК изделию, во всех режимах (владелец 03.12.2026): ни годный замер, ни замер образца его не дают.
+  // Сервер (#1289) отдаёт `passport_available` только принятым; старый ответ — по статусу приёмки.
+  const passportReady = (item: TaskItem) => (item.state === "accepted" || Boolean(item.accepted_by_sample)) && item.passport_available !== false;
   const otk = card?.otk_control;
   const otkMode = otk && otk.mode !== "all" ? otk : null;
   const batchPassport = card?.batch_passport ?? null;
@@ -278,7 +281,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
         </div>}
         {measures && <QcVnaPanel taskId={card.task.id} canEdit={canQuality} onMeasured={() => void changed()}
           target={next ? { serialId: next.serial_id, number: next.factory_number || next.serial_number, label: itemNumber(next) } : null} />}
-        {selected && card.items_mode && <QcItemPanel key={selected} serialId={selected} canQuality={canQuality} instruments={instruments}
+        {selected && card.items_mode && <QcItemPanel key={selected} serialId={selected} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
           embedded refreshKey={refresh} sampleOf={card.items.find((item) => item.serial_id === selected)?.sample_of ?? ""} onChanged={changed} onMeasure={measures ? () => document.querySelector(".qc-vna")?.scrollIntoView?.({ block: "nearest" }) : undefined} />}
         {card.measurements.length > 0 && <details className="qc-history" open={!card.items_mode}>
           <summary>Замеры КСВН задания: {card.measurements.length}</summary>
@@ -291,7 +294,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       handed_at: null, vswr: null, items: [deciding] }} item={deciding} busy={busy} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
     {upload && uploadRow && uploadItem && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow}
-      label={itemNumber(uploadItem)} instruments={instruments} capture={upload.capture} flow={false} close={() => setUpload(null)}
+      label={itemNumber(uploadItem)} instruments={instruments} capture={upload.capture} flow={false} registryNote={instrumentsError ? "Список приборов не загрузился — замер можно загрузить только прибором, который назван в задании" : undefined} close={() => setUpload(null)}
       onSaved={changed} nextLabel="" canReject={false} onReject={() => undefined} />}
   </PageWindow>;
 }

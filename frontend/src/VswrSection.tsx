@@ -148,6 +148,9 @@ export interface VswrRejectRequest { taskId: string; serialNumber: string; descr
 const rejectDescription = (serial: string, measurement: VswrMeasurement) =>
   `Изделие ${serial}: макс. КСВН ${vswr2(measurement.max_vswr)} на ${num(measurement.max_vswr_mhz, 1)} МГц при норме ${num(measurement.norm_vswr_max) || "не определена"}`;
 
+/** Модель без пояснения: «Planar S50180 — анализатор цепей векторный» → «Planar S50180» (подпись в списке короткая). */
+const modelOf = (name: string) => name.split(/\s+[—–]\s+/)[0];
+
 const parseMhz = (text: string) => (text.trim() === "" ? null : Number(text.replace(",", ".")));
 
 /** Ошибки заполнения формы замера; пустой список — форму можно отправлять. */
@@ -169,7 +172,7 @@ export function uploadProblems(input: { instrumentId: string; file: File | null;
   return problems;
 }
 
-export function VswrUploadWindow({ task, norm, row, instruments, standInstrumentId, capture, flow, close, onSaved, onRepeat, next, nextLabel, canReject, onReject, label }: {
+export function VswrUploadWindow({ task, norm, row, instruments, standInstrumentId, registryNote, capture, flow, close, onSaved, onRepeat, next, nextLabel, canReject, onReject, label }: {
   task: VswrTaskOverview["task"];
   /** Подпись изделия на экранах ОТК (заводской номер, без номера задания); нет — серийный номер ERP. */
   label?: string;
@@ -179,6 +182,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   /** ВАЦ стенда, если окно открыто из контекста, который его называет (карточка изделия: `machine.analyser_id`): он и выбран.
    *  Иначе прибор не выбран — контролёр выбирает сам, «первый в списке» не подставляется. */
   standInstrumentId?: string | null;
+  /** Реестр приборов не загрузился — окно работает по приборам задания; строка об этом над формой. */
+  registryNote?: string;
   /** Окно открыто кнопкой «Снять с ВАЦ»: съём трассы открывается сразу. */
   capture: boolean;
   /** Поток: трасса снимается сразу и замер загружается без лишнего щелчка, если ВАЦ и форма в порядке. */
@@ -198,6 +203,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   const active = analysers.filter(isUsable);
   const expired = analysers.filter((item) => isExpired(item) && item.status === "Действует");
   const [instrumentId, setInstrumentId] = useState(() => active.find((item) => item.id === standInstrumentId)?.id ?? "");
+  const chosen = active.find((item) => item.id === instrumentId);
   const [file, setFile] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [capturing, setCapturing] = useState(false);
@@ -260,16 +266,20 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} width={860} close={close}><div className="panel vswr-upload">
     <div className="manual-stock-head"><h2>Замер КСВН · {label ?? unitNumber(row)}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {registryNote && !result && <p className="warning-inline" role="status">{registryNote}</p>}
     {!result && <>
       <p className={`vswr-norm${undefinedNorm ? " is-undefined" : ""}`}>{normLine(norm)}</p>
       <div className="form-grid">
-        <label className="half">Прибор (средство измерения)
+        <div className="half">
+        <label>Прибор (средство измерения)
           <select value={instrumentId} disabled={busy || capturing || capturedInstrument} onChange={(event) => setInstrumentId(event.target.value)}>
             <option value="">{active.length || expired.length ? "— выберите прибор —" : "Нет действующих ВАЦ"}</option>
-            {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name} · поверка до {formatDay(item.verification_due)}</option>)}
+            {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {modelOf(item.name)}</option>)}
             {expired.map((item) => <option key={item.id} value={item.id} disabled>{item.inventory_number} · {item.name} · поверка просрочена{item.verification_due ? ` (${formatDay(item.verification_due)})` : ""}</option>)}
           </select>
         </label>
+        {chosen?.verification_due && <small className="muted">поверка до {formatDay(chosen.verification_due)}</small>}
+        </div>
         <div className="half">
           <label htmlFor="vswr-measurement-file">Файл замера</label>
           <input ref={fileInput} id="vswr-measurement-file" type="file" hidden accept={FILE_ACCEPT} aria-label="Файл замера"

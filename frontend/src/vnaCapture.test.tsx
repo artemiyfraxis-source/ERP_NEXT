@@ -542,7 +542,9 @@ it("offers only vector network analysers and preselects nothing: a caliper liste
 it("recognises an analyser by its registry type and shows the verification date without time", () => {
   const typed = { ...caliper, id: "typed", name: "Planar S5048", instrument_type: "ВАЦ", verification_due: "2027-10-24T00:00:00" } as ProductionInstrument;
   renderUpload([caliper, typed]);
-  expect(screen.getByRole("option", { name: /Planar S5048 · поверка до 24\.10\.2027$/ })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Прибор (средство измерения)"), { target: { value: "typed" } });
+  expect(screen.getByRole("option", { name: "ИНВ-0143 · Planar S5048" })).toBeInTheDocument();
+  expect(screen.getByText("поверка до 24.10.2027")).toBeInTheDocument();   // дата — под списком, а не в тексте опции
 });
 
 it("preselects the analyser of the stand when the window is opened from its context", () => {
@@ -600,4 +602,16 @@ it("treats «До 30 дней» as usable and falls back to the stored status wh
   expect(screen.getByRole("option", { name: /СИ\.007/ })).toBeEnabled();
   expect(screen.getByRole("option", { name: /СИ\.002/ })).toBeEnabled();
   expect(screen.queryByRole("option", { name: /СИ\.008/ })).not.toBeInTheDocument();
+});
+
+// Признаки ВАЦ: серверный is_vna → «Программа ВАЦ» / тип → название только как запас и без принадлежностей.
+it("does not take an accessory with «ВАЦ» in its name for an analyser, but takes one with an empty type and vna_app", () => {
+  const kit = { ...caliper, id: "kit", inventory_number: "ПР.002", name: "Набор мер для ВАЦ", instrument_type: "" } as ProductionInstrument;
+  const cable = { ...caliper, id: "cable", inventory_number: "ПР.003", name: "Кабель измерительный для ВАЦ" } as ProductionInstrument;
+  const bare = { ...caliper, id: "bare", inventory_number: "СИ.020", name: "Анализатор Х", instrument_type: "", vna_app: "S2VNA" } as ProductionInstrument;
+  renderUpload([kit, cable, bare]);
+  const select = screen.getByLabelText("Прибор (средство измерения)");
+  expect(within(select).queryByText(/Набор мер/)).not.toBeInTheDocument();
+  expect(within(select).queryByText(/Кабель/)).not.toBeInTheDocument();
+  expect(within(select).getByText(/СИ\.020/)).toBeInTheDocument();
 });

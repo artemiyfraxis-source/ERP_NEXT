@@ -128,12 +128,14 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "", onNavigate }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "", onNavigate }: {
   serialId: string;
   canQuality: boolean;
   /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
   flow?: boolean;
   instruments: ProductionInstrument[];
+  /** Реестр приборов не загрузился: окно замера работает по приборам задания и говорит об этом. */
+  instrumentsError?: boolean;
   close?: () => void;
   onChanged: () => Promise<void> | void;
   onLabel?: (label: string) => void;
@@ -206,10 +208,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
   /** «Чем» по виду проверки (QUALITY-14): размеры — штангенциркуль и подобные, КСВН — только ВАЦ, прозвонка — электрические приборы;
    *  остальное — за «Показать все СИ» (ВАЦ в чужие проверки не попадает никогда). Выбранный прибор виден всегда. */
   const toolsFor = (check: QcItemCheck) => {
-    const known = new Map(instruments.map((entry) => [entry.id, entry]));
+    const known = new Map(registry.map((entry) => [entry.id, entry]));
     const chosen = instrumentOf(check);
     const base = (card?.instruments ?? []).filter((entry) => !entry.without_verification || check.kind === "dimensions").map((entry) => {
-      const meta = { ...known.get(entry.id), name: known.get(entry.id)?.name ?? entry.name };
+      const meta = { instrument_type: entry.instrument_type, vna_app: entry.vna_app as ProductionInstrument["vna_app"], ...known.get(entry.id), is_vna: entry.is_vna, name: known.get(entry.id)?.name ?? entry.name };
       return { entry, fits: suitsCheck(check.kind, meta) || entry.id === chosen, banned: isVectorAnalyser(meta) && entry.id !== chosen };
     }).filter((tool) => !tool.banned);
     const fitting = base.filter((tool) => tool.fits);
@@ -283,6 +285,12 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
     code: vswrDefectCode(card.defects),
     description: vswrDefectText(card.vswr, card.loss),
   } : undefined;
+  // Реестр не пришёл (отказ, пусто): замер не должен быть невозможен — список из приборов задания и ВАЦ стенда.
+  const registry: ProductionInstrument[] = instruments.length || !card ? instruments : card.instruments.map((entry) => ({
+    id: entry.id, inventory_number: entry.inventory_number, name: entry.name, kind: "Средство измерений", status: "Действует",
+    verification_due: entry.verification_due, instrument_type: entry.instrument_type ?? "", vna_app: (entry.vna_app ?? "") as ProductionInstrument["vna_app"],
+    ...(entry.is_vna !== undefined ? { is_vna: entry.is_vna } : {}),
+  }) as unknown as ProductionInstrument);
   const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);
   const nav = card?.nav;
 
@@ -321,7 +329,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
         {!outside && <div className="table-wrap"><table className="grid qc-item-checks qci-checks" aria-label="Чек-лист ОТК изделия">
           <thead><tr><th scope="col" className="num">№</th><th scope="col">Проверка</th><th scope="col">Что смотрит ОТК на готовом изделии</th>
             <th scope="col">Чем</th><th scope="col">Результат</th></tr></thead>
-          <tbody>{tableChecks.map((check) => <tr key={check.position} className={check.required ? undefined : "qc-optional"}>
+          <tbody>{tableChecks.map((check) => { const tools = toolsFor(check); return <tr key={check.position} className={check.required ? undefined : "qc-optional"}>
             <td className="num">{check.position}</td>
             <th scope="row">{check.title}{!check.required && <small className="muted"> · не требуется</small>}</th>
             <td><ol className="qci-points">{checkPoints(check).map((point, index) => <li key={index}>{point}</li>)}</ol>
@@ -330,10 +338,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
               <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
                 onChange={(event) => setPicked((current) => ({ ...current, [check.position]: event.target.value }))}>
                 <option value="">{card.instruments.length ? "— выберите СИ —" : "нет действующих СИ"}</option>
-                {toolsFor(check).options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}
+                {tools.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}
               </select>
-              {toolsFor(check).hidden > 0 && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [check.position]: true }))}>
-                Показать все СИ ({toolsFor(check).hidden})</button>}
+              {tools.hidden > 0 && <button type="button" className="link-button" onClick={() => setShowAll((current) => ({ ...current, [check.position]: true }))}>
+                Показать все СИ ({tools.hidden})</button>}
               {!instrumentOf(check) && <small className="tone-warn"> нужно действующее СИ</small>}</>
               : <ToolChips tools={check.tools} />}</td>
             <td className="qc-result">
@@ -353,7 +361,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
               <ResultText check={check} pressed={editable} />
               {!editable && !check.result && <span className="muted">—</span>}
             </td>
-          </tr>)}</tbody>
+          </tr>; })}</tbody>
         </table></div>}
         {!outside && !!card.executor_points?.length && <section className="qci-exec" aria-label="Контроль исполнителя в операциях">
           <h3>Контроль исполнителя в операциях <span className="muted">— ОТК не повторяет, видно для справки</span></h3>
@@ -398,7 +406,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, flow = false, c
       submit={(rejected) => void write(() => qualityApi.decide(serialId, {
         version: card.item.version, decision: "reject", defects: rejected,
       }), () => setRejecting(false))} />}
-    {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={instruments} standInstrumentId={card?.machine.analyser_id}
+    {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={registry} standInstrumentId={card?.machine.analyser_id}
+      registryNote={instrumentsError ? "Список приборов не загрузился — показаны приборы задания" : undefined}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}
       label={number} next={flow && close ? () => { setUpload(null); close(); } : undefined} nextLabel={flow ? "Сканировать следующий" : ""}
       canReject={false} onReject={() => undefined} />}
