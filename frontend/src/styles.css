@@ -2977,6 +2977,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .update-banner ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted-foreground); }
 /* «Доступна новая версия»: bottom-left, above an open window (overlay z 50) and clear of its title and «Сохранить». */
 .update-pending { position: fixed; left: 16px; bottom: 16px; z-index: 1000; display: flex; gap: 10px; align-items: center; max-width: min(560px, calc(100vw - 32px)); padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); box-shadow: 0 6px 24px rgba(0, 0, 0, .12); font-size: 13px; }
+.update-pending button { flex: none; white-space: nowrap; }
 .update-failure { margin: 0 0 14px; }
 .update-failure-retry { opacity: .8; }
 .update-failure-log { margin: 6px 0 0; max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
