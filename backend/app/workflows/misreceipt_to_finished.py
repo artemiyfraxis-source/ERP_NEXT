@@ -33,6 +33,7 @@ from typing import Annotated
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -75,7 +76,12 @@ class MisreceiptRefused(ValueError):
 
 
 class MisreceiptConflict(RuntimeError):
-    """Данные изменились или ключ повтора занят другим переводом (HTTP 409); ничего не записано."""
+    """Перевод нельзя сделать или отменить в нынешнем состоянии (HTTP 409): ключ повтора занят другим переводом,
+    перевод уже отменён, часть акта откачена; повтор того же действия не поможет. Ничего не записано."""
+
+
+class MisreceiptStale(MisreceiptConflict):
+    """Перевод изменился после загрузки окна (HTTP 409, `code: "stale"`): окно обновляется, действие можно повторить."""
 
 
 def _plain(value: Decimal) -> str:
@@ -215,8 +221,9 @@ def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> Convert
         if good.version != command.good_version:
             raise ConcurrentShippingUpdate(f"{good.project} {good.item_index}: КБ изменилась после загрузки окна — обновите его")
         lots: list[tuple[StockLot, Decimal]] = []
-        # Партии блокируются (версия строки) всегда в одном порядке — по id: два перевода с общими партиями в разном
-        # порядке иначе ждут друг друга (взаимная блокировка на PostgreSQL).
+        # Партии списываются (блокируются строки) всегда в одном порядке — по id: два перевода с общими партиями в
+        # разном порядке иначе ждут друг друга (взаимная блокировка на PostgreSQL). Порядок кладовщика — `position`.
+        order = {item.lot_id: index for index, item in enumerate(command.lots, start=1)}
         for item in sorted(command.lots, key=lambda entry: str(entry.lot_id)):
             lot = uow.warehouse.get(item.lot_id)
             if lot is None:
@@ -244,7 +251,8 @@ def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> Convert
         if problems:
             raise MisreceiptRefused("; ".join(problems))
 
-        grns = ", ".join(lot.grn for lot, _ in lots)
+        shown = sorted(lots, key=lambda entry: order[entry[0].id])  # как выбрал кладовщик
+        grns = ", ".join(lot.grn for lot, _ in shown)
         accept_into_stock(
             uow, good, total, received_at=command.now.date(), actor=command.actor, now=command.now, limit=None,
             reason=f"{MISRECEIPT_REASON_PREFIX}: партии склада {grns}"[:2000], id_seed=operation,
@@ -254,18 +262,19 @@ def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> Convert
         act = session.get(FinishedGoodsActRow, uuid5(move_id, "acceptance-act"))
         if act is None or Decimal(act.quantity) != total:
             raise RuntimeError("Акт приёмки перевода не записан")
-        series = list(dict.fromkeys(lot.series.strip() for lot, _ in lots if lot.series.strip()))
+        series = list(dict.fromkeys(lot.series.strip() for lot, _ in shown if lot.series.strip()))
         act.quality_basis = (f"Перевод ошибочного прихода в ГП: партии склада {grns}"
                              + (f"; партии поставщика {', '.join(series)}" if series else ""))[:2000]
         reason = f"{MISRECEIPT_REASON_PREFIX} {good.project} {good.item_index}, акт {act.grn}" + (f": {note}" if note else "")
         reason = reason[:REASON_LIMIT]
         session.add(FinishedGoodsMisreceiptRow(
-            id=operation, version=1, finished_good_id=good.id, act_id=act.id, article=lots[0][0].article,
+            id=operation, version=1, finished_good_id=good.id, act_id=act.id, article=shown[0][0].article,
             quantity=total, reason=reason, fingerprint=print_, actor=command.actor.name, actor_id=command.actor.id,
             created_at=command.now,
         ))
         session.flush()
-        for position, (lot, quantity) in enumerate(lots, start=1):
+        for lot, quantity in lots:  # в порядке блокировки (id)
+            position = order[lot.id]
             writeoff_id = uuid5(operation, f"writeoff:{lot.id}")
             write_off(WriteOffCommand(
                 lot_id=lot.id, expected_version=lot.version, quantity=quantity, purpose=good.project, reason=reason,
@@ -290,7 +299,7 @@ def convert(command: ConvertCommand, sessions: Callable[[], Session]) -> Convert
             occurred_at=command.now, details={
                 "idempotency_key": key, "act_id": str(act.id), "act_grn": act.grn, "good_id": str(good.id),
                 "project": good.project, "item_index": good.item_index, "quantity": _plain(total),
-                "lots": [[lot.grn, _plain(quantity)] for lot, quantity in lots], **({"note": note} if note else {}),
+                "lots": [[lot.grn, _plain(quantity)] for lot, quantity in shown], **({"note": note} if note else {}),
             },
         ))
         session.flush()
@@ -325,7 +334,7 @@ def undo(command: UndoCommand, sessions: Callable[[], Session]) -> ConvertResult
                 return _result(session, head, replayed=True)
             raise MisreceiptConflict("Перевод уже отменён")
         if head.version != command.expected_version:
-            raise MisreceiptConflict("Перевод изменился после загрузки окна — обновите его")
+            raise MisreceiptStale("Перевод изменился после загрузки окна — обновите его")
         good = uow.goods.get(head.finished_good_id)
         uow.lock_projects([good.project])
         good = uow.goods.get(head.finished_good_id)  # после блокировки проекта: упаковка могла успеть взять штуки
@@ -453,6 +462,11 @@ GOODS_VIEW_DENIED = "Окно показывает КБ готовой прод�
 UNDO_DENIED = "Отменить перевод может руководитель — как «Откатить приёмку»"
 RETRY_LATER = "Эти партии сейчас правит другая операция — повторите действие"
 RETRY_SQLSTATES = {"40P01", "40001"}  # deadlock_detected, serialization_failure
+STALE_CODE = "stale"
+
+
+class _Stale(Exception):
+    """Версии из окна устарели: окно обновляется и действие повторяют (`_answer` отвечает 409 с `code: "stale"`)."""
 
 
 class SourceLotPayload(BaseModel):
@@ -504,17 +518,27 @@ def _run(operation):
         return operation()
     except (MisreceiptRefused, WarehouseValidationError, ShippingValidationError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    except (MisreceiptConflict, ConcurrentWarehouseUpdate, ConcurrentShippingUpdate, ShippingConflict) as error:
+    except (MisreceiptStale, ConcurrentWarehouseUpdate, ConcurrentShippingUpdate) as error:
+        raise _Stale(str(error)) from error
+    except (MisreceiptConflict, ShippingConflict) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (IntegrityError, StaleDataError) as error:
-        raise HTTPException(status_code=409, detail="Данные изменились: обновите окно") from error
+        raise _Stale("Данные изменились: обновите окно") from error
     except DBAPIError as error:
         state = getattr(error.orig, "sqlstate", None) or getattr(error.orig, "pgcode", None)
         if state in RETRY_SQLSTATES:
-            raise HTTPException(status_code=409, detail=RETRY_LATER) from error
+            raise _Stale(RETRY_LATER) from error
         raise
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error.args[0] if error.args else error)) from error
+
+
+def _answer(build):
+    """409 с `code: "stale"` — данные окна устарели, повтор после обновления поможет; остальные 409 — отказ по делу."""
+    try:
+        return build()
+    except _Stale as error:
+        return JSONResponse(status_code=409, content={"detail": str(error), "code": STALE_CODE})
 
 
 def _converted(result: ConvertResult) -> dict:
@@ -532,8 +556,8 @@ def misreceipt_window(
     `can_undo` — что этому сотруднику можно в окне."""
     if not section_allowed(principal, ("shipping_goods",), "view"):
         raise HTTPException(status_code=403, detail=GOODS_VIEW_DENIED)
-    return {**_run(lambda: window(lot_id, project, _sessions(request))),
-            "can_convert": can_convert(principal), "can_undo": can_undo(principal)}
+    return _answer(lambda: {**_run(lambda: window(lot_id, project, _sessions(request))),
+                            "can_convert": can_convert(principal), "can_undo": can_undo(principal)})
 
 
 @router.post("")
@@ -545,11 +569,11 @@ def convert_misreceipt(
 ) -> dict:
     """Списать партии и принять их штуки в КБ одним актом ГП; 422 — причины отказа словами, 409 — данные изменились."""
     _editor(principal)
-    return _converted(_run(lambda: convert(ConvertCommand(
+    return _answer(lambda: _converted(_run(lambda: convert(ConvertCommand(
         idempotency_key=idempotency_key, good_id=payload.good_id, good_version=payload.good_version,
         lots=tuple(SourceLot(item.lot_id, item.version, item.quantity) for item in payload.lots), note=payload.note,
         actor=principal.actor, now=now,
-    ), _sessions(request))))
+    ), _sessions(request)))))
 
 
 @router.post("/{misreceipt_id}/undo")
@@ -561,7 +585,7 @@ def undo_misreceipt(
     """«Отменить перевод в ГП»: руководитель, пока штуки акта не набраны в отправку и после него нет приёмки КБ."""
     if not can_undo(principal):
         raise HTTPException(status_code=403, detail=UNDO_DENIED)
-    return _converted(_run(lambda: undo(UndoCommand(
+    return _answer(lambda: _converted(_run(lambda: undo(UndoCommand(
         misreceipt_id=misreceipt_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor,
         now=now,
-    ), _sessions(request))))
+    ), _sessions(request)))))

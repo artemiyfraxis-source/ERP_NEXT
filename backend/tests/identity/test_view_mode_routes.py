@@ -29,6 +29,9 @@ EDIT_ONLY_READS = {
     "/api/receiving/putaway-sheet",  # the storekeeper's move list
     "/api/receiving/supplier-return",  # «Возврат поставщику» form
     "/api/receiving/upd/scan-jobs/{job_id}",  # the poll of «Принять по УПД» the receiver queued (26.10)
+    # «В готовую продукцию…» (#1272): the window lists projects and КБ of finished goods, so besides «Склад» it needs
+    # «Отгрузка — склад» (coordinator 08.12) — a person with the three sections on view only is refused here.
+    "/api/stock/to-finished/lots/{lot_id}",
 }
 # «Сканирование документов» (`scan_edit`, 0159) is a section of its own, not one of the three: the scan routes of
 # «Склад» (`/api/stock/receipts/scan*`) take it alone since 28.10.2026.

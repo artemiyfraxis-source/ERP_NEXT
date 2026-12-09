@@ -91,7 +91,7 @@ describe("окно «В готовую продукцию»", () => {
     await open();
     fireEvent.change(screen.getByLabelText("Количество PPM.26.000148"), { target: { value: "120" } });
     fireEvent.change(screen.getByLabelText("Примечание"), { target: { value: "УПД как на материал" } });
-    convertAnswers = [json({ detail: "Партия PPM.26.000148 изменилась после загрузки окна — обновите его" }, 409)];
+    convertAnswers = [json({ detail: "Партия PPM.26.000148 изменилась после загрузки окна — обновите его", code: "stale" }, 409)];
     const before = reads().length;
     lot = { ...LOT, version: 3 };
     fireEvent.click(screen.getByRole("button", { name: /Перевести 120\sшт в ГП/ }));
@@ -133,6 +133,13 @@ describe("окно «В готовую продукцию»", () => {
     fireEvent.click(screen.getByRole("button", { name: /Перевести 12,5\sшт в ГП/ }));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect((posts()[0].body?.lots as Array<{ quantity: string }>)[0].quantity).toBe("12.5");
+    await screen.findByText(/Переведено в готовую продукцию/);
+    // The success clears the ticks; the reload ticks the lot again because the mock still has it available.
+    await waitFor(() => expect(screen.getByLabelText("Перевести PPM.26.000148")).toBeChecked());
+    fireEvent.change(screen.getByLabelText("Количество PPM.26.000148"), { target: { value: "5." } });
+    fireEvent.click(screen.getByRole("button", { name: /Перевести 5\sшт в ГП/ }));
+    await waitFor(() => expect(posts()).toHaveLength(2));
+    expect((posts()[1].body?.lots as Array<{ quantity: string }>)[0].quantity).toBe("5");  // no trailing separator
   });
 
   it("предупреждает, когда изделие партии называется иначе, чем КБ, но перевод не запрещает", async () => {
@@ -172,7 +179,7 @@ describe("окно «В готовую продукцию»", () => {
     const confirm = screen.getByRole("button", { name: /Отменить перевод · вернуть 350\sшт/ });
     expect(confirm).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Причина отмены"), { target: { value: "не та КБ" } });
-    undoAnswers = [json({ detail: "FRX.26.000040: штуки уже набраны в отправку" }, 409)];
+    undoAnswers = [json({ detail: "Перевод изменился после загрузки окна — обновите его", code: "stale" }, 409)];
     const before = reads().length;
     fireEvent.click(confirm);
     expect(await screen.findByRole("alert")).toHaveTextContent("Данные изменились — окно обновлено");
@@ -182,6 +189,20 @@ describe("окно «В готовую продукцию»", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(calls.filter((call) => call.url.endsWith("/undo")).map((call) => call.body)).toEqual([
       { version: 1, reason: "не та КБ" }, { version: 1, reason: "не та КБ" }]);
+  });
+
+  it("отказ отмены по делу (409 без code) — свой текст, без «данные изменились» и без перезагрузки", async () => {
+    conversions = [CONVERSION];
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Отменить перевод…" }));
+    fireEvent.change(screen.getByLabelText("Причина отмены"), { target: { value: "не та КБ" } });
+    undoAnswers = [json({ detail: "FRX.26.000040: часть штук акта уже откачена — отмена перевода невозможна" }, 409)];
+    const before = reads().length;
+    fireEvent.click(screen.getByRole("button", { name: /Отменить перевод · вернуть 350\sшт/ }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("часть штук акта уже откачена");
+    expect(alert).not.toHaveTextContent("Данные изменились");
+    expect(reads().length).toBe(before);
   });
 
   it("кладовщик видит, что отменить может руководитель, кнопки отмены у него нет", async () => {

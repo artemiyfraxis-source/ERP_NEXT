@@ -14,7 +14,7 @@ import { PageWindow } from "./PageWindow";
 const fraction = (text: string) => (text.trim().split(/[.,]/)[1] ?? "").length;
 const validQuantity = (text: string) => parseDecimal(text) !== null && fraction(text) <= 6;
 /** То, что уходит на сервер: набранное число без разделителей тысяч, с точкой. */
-const wire = (text: string) => text.trim().replace(/[ \u00a0\u202f]/g, "").replace(",", ".");
+const wire = (text: string) => text.trim().replace(/[ \u00a0\u202f]/g, "").replace(",", ".").replace(/\.$/, "");
 const STALE = "Данные изменились — окно обновлено, проверьте и повторите";
 const UNDO_FOR_MANAGER = "Отменить перевод может руководитель";
 
@@ -27,7 +27,10 @@ const sameText = (left: string | undefined, right: string | undefined) =>
 /** Партия называет то же изделие, что КБ: артикул КБ = артикул или артикул производителя партии, или то же название. */
 const sameProduct = (lot: MisreceiptLot, good: MisreceiptGood) =>
   sameText(good.article, lot.article) || sameText(good.article, lot.maker_article) || sameText(good.name, lot.name);
-const stale = (failure: unknown) => failure instanceof ApiError && failure.status === 409;
+/** 409 из-за устаревших версий окна (`code: "stale"`): окно обновляется, повтор поможет. Отказ по делу («часть акта уже
+ *  откачена», «перевод уже отменён») — свой текст без приставки про обновление. */
+const stale = (failure: unknown) => failure instanceof ApiError && failure.status === 409
+  && (failure.body as { code?: string } | undefined)?.code === "stale";
 
 export function MisreceiptToFinishedWindow({ lotId, close, onChanged }: {
   lotId: string; close: () => void; onChanged: () => void;

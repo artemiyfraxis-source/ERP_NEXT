@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -38,7 +38,8 @@ from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
 from app.workflows.finished_goods_label import act_label_data
 from app.workflows.misreceipt_to_finished import (
-    EVENT, LOT_EVENT, RETRY_LATER, ConvertCommand, MisreceiptConflict, MisreceiptRefused, SourceLot, UndoCommand, _run,
+    EVENT, LOT_EVENT, RETRY_LATER, ConvertCommand, MisreceiptConflict, MisreceiptRefused, SourceLot, UndoCommand, _answer,
+    _run,
     convert, lot_hold, source_batches, undo, window,
 )
 
@@ -363,15 +364,23 @@ def test_composite_keys_alone_hold_link_quantities_to_journal_and_act(shop):
     assert _attempt(sessions, head(7))
 
 
-def test_lots_are_locked_in_one_order_whatever_the_request_order(shop):
+def test_lots_are_written_off_in_id_order_and_keep_the_operators_order_and_quantities(shop):
+    """Lock order is the lots' id order whatever the request order (no deadlock between two conversions sharing lots);
+    each lot keeps exactly the quantity and the place the storekeeper gave it."""
     _, sessions = shop
     good = _good(sessions)
-    lots = [_lot(sessions, f"PPM.26.0001{n}", 10, f"S{n}") for n in range(50, 54)]
-    done = convert(_command(good, list(reversed(lots))), sessions)
+    lots = [_lot(sessions, f"PPM.26.0001{n}", 10 + n, f"S{n}") for n in range(50, 54)]
+    request = list(reversed(lots))
+    quantities = [Decimal(n) for n in (1, 2, 3, 4)]
+    done = convert(_command(good, request, quantities=quantities), sessions)
     with sessions() as session:
-        order = session.scalars(select(FinishedGoodsMisreceiptLotRow.lot_id).where(
+        written = [str(UUID(row)) if isinstance(row, str) else str(row) for row in session.scalars(text(
+            "SELECT lot_id FROM warehouse_writeoffs ORDER BY rowid"))]  # SQLite: insertion order
+        lines = session.scalars(select(FinishedGoodsMisreceiptLotRow).where(
             FinishedGoodsMisreceiptLotRow.misreceipt_id == done.id).order_by(FinishedGoodsMisreceiptLotRow.position)).all()
-    assert [str(item) for item in order] == sorted(str(lot.id) for lot in lots)
+    assert written == sorted(str(lot.id) for lot in lots)
+    assert [(str(line.lot_id), line.quantity) for line in lines] == [(str(lot.id), q) for lot, q in zip(request, quantities)]
+    assert [line.position for line in lines] == [1, 2, 3, 4]
 
 
 def test_replay_after_undo_answers_with_the_undone_state(shop):
@@ -398,18 +407,19 @@ def test_integrity_sees_an_undone_mark_without_the_act_rolled_back(shop):
 
 
 def test_deadlock_and_serialization_failures_answer_409_retry():
-    from fastapi import HTTPException
+    import json
     from sqlalchemy.exc import OperationalError
 
-    class Deadlock(Exception):
-        sqlstate = "40P01"
+    for state in ("40P01", "40001"):
+        class Retry(Exception):
+            sqlstate = state
 
-    def fail():
-        raise OperationalError("UPDATE warehouse_lots", {}, Deadlock())
+        def fail():
+            raise OperationalError("UPDATE warehouse_lots", {}, Retry())
 
-    with pytest.raises(HTTPException) as error:
-        _run(fail)
-    assert error.value.status_code == 409 and error.value.detail == RETRY_LATER
+        answer = _answer(lambda: _run(fail))
+        assert answer.status_code == 409
+        assert json.loads(answer.body) == {"detail": RETRY_LATER, "code": "stale"}
 
 
 def test_source_batches_on_the_label_stay_short():
@@ -464,7 +474,7 @@ def test_http_needs_both_sections_and_answers_in_words(api):
     again = client.post("/api/stock/to-finished", json=body, headers={"Idempotency-Key": "k1"})
     assert again.status_code == 200 and again.json()["replayed"] is True
     stale = client.post("/api/stock/to-finished", json=body, headers={"Idempotency-Key": "k2"})
-    assert stale.status_code == 409
+    assert stale.status_code == 409 and stale.json()["code"] == "stale"  # versions of the window are old: reload helps
     url = f"/api/stock/to-finished/{done.json()['id']}/undo"
     refused = client.post(url, json={"version": 1, "reason": "ошибка"})
     assert refused.status_code == 403 and "руководитель" in refused.json()["detail"]
@@ -503,4 +513,5 @@ def test_http_undo_after_a_later_acceptance_is_409_in_words(api):
     before = _counts(sessions)
     answer = client.post(f"/api/stock/to-finished/{done['id']}/undo", json={"version": done["version"], "reason": "ошибка"})
     assert answer.status_code == 409 and "сначала откатите её" in answer.json()["detail"]
+    assert "code" not in answer.json()  # a refusal on the merits: reloading the window does not help
     assert _counts(sessions) == before
