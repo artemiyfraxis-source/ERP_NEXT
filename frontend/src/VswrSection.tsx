@@ -10,7 +10,7 @@ import {
   type VswrTaskOverview,
   type VnaCaptureSettings,
 } from "./api";
-import { isVectorAnalyser } from "./instrumentKind";
+import { isExpired, isUsable, isVectorAnalyser } from "./instrumentKind";
 import { RemeasurePresets } from "./RemeasureReason";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatNumber } from "./format";
@@ -193,8 +193,10 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   onReject: (request: VswrRejectRequest) => void;
 }) {
   // Замер КСВН — только анализатором цепей; ВАЦ стенда предлагается всегда, если он действует.
-  const active = instruments.filter((item) => item.kind === "Средство измерений" && item.status === "Действует"
-    && (isVectorAnalyser(item) || item.id === standInstrumentId));
+  const analysers = instruments.filter((item) => item.kind === "Средство измерений" && (isVectorAnalyser(item) || item.id === standInstrumentId));
+  // Просроченный ВАЦ показан, но не выбирается («поверка просрочена»): сервер всё равно откажет после выбора.
+  const active = analysers.filter(isUsable);
+  const expired = analysers.filter((item) => isExpired(item) && item.status === "Действует");
   const [instrumentId, setInstrumentId] = useState(() => active.find((item) => item.id === standInstrumentId)?.id ?? "");
   const [file, setFile] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -263,8 +265,9 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
       <div className="form-grid">
         <label className="half">Прибор (средство измерения)
           <select value={instrumentId} disabled={busy || capturing || capturedInstrument} onChange={(event) => setInstrumentId(event.target.value)}>
-            <option value="">{active.length ? "— выберите прибор —" : "Нет действующих ВАЦ"}</option>
+            <option value="">{active.length || expired.length ? "— выберите прибор —" : "Нет действующих ВАЦ"}</option>
             {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name} · поверка до {formatDay(item.verification_due)}</option>)}
+            {expired.map((item) => <option key={item.id} value={item.id} disabled>{item.inventory_number} · {item.name} · поверка просрочена{item.verification_due ? ` (${formatDay(item.verification_due)})` : ""}</option>)}
           </select>
         </label>
         <div className="half">

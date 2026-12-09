@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, vnaCaptureApi, warehouseApi, type ProductionInstrument, type VnaAgent, type VnaCaptureSettings, type VnaTransfer, type VswrNorm } from "./api";
 import { formatNumber } from "./format";
+import { isUsable } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
 import { useCurrentUserId } from "./rights";
 import type { ArinstTrace } from "./vnaBenchApi";
@@ -138,7 +139,7 @@ function lastInstrument(userId: string | null): string {
 }
 
 function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, children, userId, autoOpen = false, autoStart = false }: VnaCaptureProps & { userId: string | null }) {
-  const configured = instruments.filter((item) => item.kind === "Средство измерений" && item.status === "Действует" && item.vna_app);
+  const configured = instruments.filter((item) => item.kind === "Средство измерений" && isUsable(item) && item.vna_app);
   // Прибор по умолчанию: единственный ВАЦ с программой или тот, которым этот сотрудник снимал в прошлый раз.
   const preset = () => configured.length === 1 ? configured[0].id
     : configured.find((item) => item.id === lastInstrument(userId))?.id ?? "";

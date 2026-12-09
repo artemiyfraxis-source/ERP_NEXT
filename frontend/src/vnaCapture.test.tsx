@@ -583,3 +583,21 @@ it("never offers a passport nor prints one after an upload", async () => {
   expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
   expect(printed).not.toHaveBeenCalled();
 });
+
+// Просроченная поверка: ВАЦ виден, но не выбирается; без полей сервера (до #1285) работает по хранимому статусу.
+it("shows an analyser with expired verification disabled, by the server's display_status or validity", () => {
+  const stale = { ...instruments[1], id: "stale", inventory_number: "СИ.009", name: "Planar старый", verification_due: "2026-12-07T00:00:00", display_status: "Просрочена", validity: "expired" } as ProductionInstrument;
+  renderUpload([instruments[1], stale]);
+  const option = screen.getByRole("option", { name: /СИ\.009 · Planar старый · поверка просрочена \(07\.12\.2026\)/ });
+  expect(option).toBeDisabled();
+  expect(screen.getByRole("option", { name: /СИ\.002/ })).toBeEnabled();
+});
+
+it("treats «До 30 дней» as usable and falls back to the stored status when the payload has no display_status", () => {
+  const soon = { ...instruments[1], id: "soon", inventory_number: "СИ.007", display_status: "До 30 дней", validity: "soon" } as ProductionInstrument;
+  const old = { ...instruments[1], id: "old", inventory_number: "СИ.008", status: "Не используется" } as ProductionInstrument;
+  renderUpload([soon, instruments[1], old]);
+  expect(screen.getByRole("option", { name: /СИ\.007/ })).toBeEnabled();
+  expect(screen.getByRole("option", { name: /СИ\.002/ })).toBeEnabled();
+  expect(screen.queryByRole("option", { name: /СИ\.008/ })).not.toBeInTheDocument();
+});

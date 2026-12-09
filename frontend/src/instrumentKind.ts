@@ -30,3 +30,12 @@ export function suitsCheck(kind: CheckKind, item: Marked): boolean {
   if (kind === "continuity" || kind === "insulation") return ELECTRICAL.test(text);
   return true;
 }
+
+type Dated = Pick<ProductionInstrument, "status"> & Partial<Pick<ProductionInstrument, "validity" | "display_status">>;
+
+/** Поверка просрочена: сервер сказал `validity` / `display_status`; в ответе без этих полей — только хранимый статус. */
+export const isExpired = (item: Dated): boolean => item.validity === "expired" || item.display_status === "Просрочена";
+
+/** Прибор можно выбрать для замера: действует и не просрочен («До 30 дней» — ещё действует). */
+export const isUsable = (item: Dated): boolean =>
+  !isExpired(item) && (item.display_status === "До 30 дней" || (item.display_status ?? item.status) === "Действует");
