@@ -170,7 +170,9 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
   const acts = row.acts ?? [];
   const later = acts.slice(acts.findIndex((item) => item.grn === act.grn) + 1).find((item) => num(item.quantity) > 0);
   const taken = round2(num(act.quantity) - onStock);
-  const blocked = later ? `После этого акта есть приёмка ${later.grn} — сначала откатите её`
+  const sources = act.sources ?? [];
+  const blocked = sources.length ? "Это акт перевода ошибочного прихода в ГП — его отменяют в карточке партии на складе (списанная целиком — с отметкой «показывать нулевые»): «В готовую продукцию…» → «Отменить перевод»"
+    : later ? `После этого акта есть приёмка ${later.grn} — сначала откатите её`
     : taken > 0 ? `Из акта уже набрано в отправки ${formatNumber(taken)} шт — сначала верните их на склад` : "";
 
   async function submit() {
@@ -196,6 +198,8 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
         <div><dt>Место хранения</dt><dd>{act.location || "—"}</dd></div>
         <div><dt>Принял</dt><dd>{act.actor || "—"}</dd></div>
         <div><dt>Сдано цехом по заданиям</dt><dd>{formatNumber(num(row.delivered))} {row.unit}</dd></div>
+        {sources.length > 0 && <div className="wide"><dt>Из партий склада (ошибочный приход)</dt><dd>
+          {sources.map((item) => `${item.grn}${item.series ? ` · партия ${item.series}` : ""} — ${formatNumber(num(item.quantity))}`).join("; ")}</dd></div>}
       </dl>
       {blocked && <div className="warning-inline" role="status">{blocked}</div>}
       <label className="intake-act-reason">Причина<textarea aria-label={`Причина отката ${act.grn}`} required rows={2} maxLength={2000}

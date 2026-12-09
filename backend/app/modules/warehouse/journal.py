@@ -24,6 +24,8 @@ JOURNAL_LIMIT = 400  # STOCK05_LOG_LIMIT_: the rest is reached by narrowing the 
 MIRRORED_BY_WRITEOFFS = frozenset({
     "warehouse.written_off", "warehouse.writeoff_returned", "warehouse.legacy_writeoff_history",
     "warehouse.returned_to_supplier",
+    # Перевод ошибочного прихода в ГП: строка СПИСАНИЯ / возврата партии уже называет КБ и акт.
+    "warehouse.misreceipt_lot_to_finished", "warehouse.misreceipt_lot_returned",
 })
 WRITEOFF_KIND_LABELS = {
     "writeoff": "Списание",
@@ -162,6 +164,11 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
         return f"Печать этикеток: {_text(details, 'message')}"
     if event_type == "warehouse.upd_llm_settings_saved":
         return f"Распознавание УПД: {_text(details, 'message')}"
+    if event_type == "warehouse.misreceipt_lot_to_finished":
+        return (f"Переведено в ГП: {_number(details.get('quantity'))} → {_text(details, 'project')} "
+                f"{_text(details, 'item_index')}, акт {_text(details, 'act_grn')}")
+    if event_type == "warehouse.misreceipt_lot_returned":
+        return f"Отмена перевода в ГП, акт {_text(details, 'act_grn')}: +{_number(details.get('quantity'))}"
     if event_type in _RESERVE_EVENTS:
         unit = _text(details, "unit")
         quantity = _number(details.get("quantity")) + (f" {unit}" if unit else "")

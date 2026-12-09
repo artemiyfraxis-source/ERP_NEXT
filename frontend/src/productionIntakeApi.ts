@@ -7,7 +7,13 @@ import type { PrintResult } from "./LabelPrint";
 export interface IntakeTask { number: string; status: string; site: string; quantity: number | string; delivered: string }
 
 /** Акт приёмки КБ складом: свой ГРН, штуки с учётом откатов, дата, место и кто принял. */
-export interface IntakeAct extends GrnPassport { grn: string; quantity: string; received_at: string; location: string; actor?: string }
+/** Складская партия, из которой принят акт перевода ошибочного прихода в ГП: ГРН, партия поставщика, штук. */
+export interface IntakeActSource { grn: string; series: string; quantity: string }
+export interface IntakeAct extends GrnPassport {
+  grn: string; quantity: string; received_at: string; location: string; actor?: string;
+  /** Есть только у акта перевода ошибочного прихода в ГП. */
+  sources?: IntakeActSource[];
+}
 
 export interface IntakeRow {
   project: string;

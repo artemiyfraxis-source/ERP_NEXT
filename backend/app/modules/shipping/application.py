@@ -2248,6 +2248,34 @@ class RollbackAcceptanceResult:
     replayed: bool = False
 
 
+MISRECEIPT_ACT_ROLLBACK = ("Это акт перевода ошибочного прихода в ГП — откатывается он «Отменить перевод» в окне «В готовую "
+                           "продукцию…» карточки партии на складе (списанная целиком — с отметкой «показывать нулевые»): "
+                           "штуки вернутся на партии")
+
+
+def roll_back_act(uow, good: FinishedGood, acts: Sequence[AcceptanceAct], index: int, *, reason: str, actor: Actor,
+                  now: datetime, seed: UUID) -> FinishedGood:
+    """Ход «Принято складом → В производстве» на все штуки акта `acts[index]` (его `net`) без фиксации; проекты КБ
+    вызывающий уже заблокировал (`lock_projects`). Отказ (ShippingConflict): акт уже откачен, после него есть
+    неоткаченный акт, его штуки набраны / упакованы / уехали или на складе их уже меньше."""
+    act = acts[index]
+    if act.net <= 0:
+        raise ShippingConflict(f"Приёмка по {act.grn} уже откачена")
+    later = next((item for item in acts[index + 1:] if item.net > 0), None)
+    if later is not None:
+        raise ShippingConflict(
+            f"После {act.grn} есть приёмка {later.grn} ({_plain(later.net)} {good.unit}) — сначала откатите её"
+        )
+    taken = uow.shipments.taken_from_acts([act.id]).get(act.id, Decimal("0"))
+    if taken > 0 or act.net > good.remaining:
+        raise ShippingConflict(
+            f"{act.grn}: штуки уже набраны в отправку, упакованы или отгружены — сначала верните их на склад"
+        )
+    updated = good.unaccept(act.net)
+    uow.goods.add(updated, _context(actor, now, reason=reason, correction=True, id_seed=seed))
+    return updated
+
+
 def rollback_acceptance(command: RollbackAcceptanceCommand, uow: UnitOfWork) -> RollbackAcceptanceResult:
     """Откат ошибочной приёмки (20.11: 708К. КБ20 приняли 14 «вне заданий» при одной сданной — откатывали скриптом).
 
@@ -2283,20 +2311,10 @@ def rollback_acceptance(command: RollbackAcceptanceCommand, uow: UnitOfWork) -> 
         move_id = uuid5(seed, f"{good.id}:{MoveKind.CORRECTION.value}:{GoodsState.ACCEPTED.value}")
         if uow.goods.move_exists(move_id):
             return RollbackAcceptanceResult(good=good, grn=act.grn, quantity=act.rolled_back, replayed=True)
-        if act.net <= 0:
-            raise ShippingConflict(f"Приёмка по {act.grn} уже откачена")
-        later = next((item for item in acts[index + 1:] if item.net > 0), None)
-        if later is not None:
-            raise ShippingConflict(
-                f"После {act.grn} есть приёмка {later.grn} ({_plain(later.net)} {good.unit}) — сначала откатите её"
-            )
-        taken = uow.shipments.taken_from_acts([act.id]).get(act.id, Decimal("0"))
-        if taken > 0 or act.net > good.remaining:
-            raise ShippingConflict(
-                f"{act.grn}: штуки уже набраны в отправку, упакованы или отгружены — сначала верните их на склад"
-            )
-        updated = good.unaccept(act.net)
-        uow.goods.add(updated, _context(command.actor, command.now, reason=reason, correction=True, id_seed=seed))
+        misreceipt = getattr(uow.goods, "misreceipt_of_act", None)
+        if act.net > 0 and callable(misreceipt) and misreceipt(act.id) is not None:
+            raise ShippingConflict(MISRECEIPT_ACT_ROLLBACK)
+        updated = roll_back_act(uow, good, acts, index, reason=reason, actor=command.actor, now=command.now, seed=seed)
         uow.audit.add(AuditEvent(
             id=uuid5(seed, "accept-rolled-back"), aggregate_id=good.id, event_type="shipping.accept_rolled_back",
             actor=command.actor, occurred_at=command.now, details={

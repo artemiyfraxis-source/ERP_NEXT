@@ -50,9 +50,14 @@ def acceptance_acts(good_id: UUID, request: Request,
     with _flow(request)() as uow:
         if uow.goods.get(good_id) is None:
             raise HTTPException(status_code=404, detail="Позиция готовой продукции не найдена")
+        acts = uow.goods.acts([good_id]).get(good_id, ())
+        # Акт перевода ошибочного прихода в ГП (0259): складские партии и партии поставщика, из которых он принят.
+        sources = uow.goods.misreceipt_sources([act.id for act in acts])
         return {"acts": [{"id": str(act.id), "grn": act.grn, "quantity": _number(act.net),
-                          **{name: json_value(getattr(act, name)) for name in GRN_FIELDS}}
-                         for act in uow.goods.acts([good_id]).get(good_id, ())]}
+                          **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
+                          **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
+                                          for item in sources[act.id]]} if act.id in sources else {})}
+                         for act in acts]}
 
 
 class AcceptOnePayload(BaseModel):

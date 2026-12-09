@@ -271,6 +271,8 @@ class FinishedGoodsActRow(Base):
         ForeignKeyConstraint(["grn_id", "material_owner_id"],
                              ["warehouse_grn_registry.id", "warehouse_grn_registry.owner_id"],
                              name="fk_finished_goods_acts_grn_owner", ondelete="RESTRICT"),
+        # Цель составного ключа перевода ошибочного прихода (миграция «misreceipt»): штук перевода = штук акта.
+        UniqueConstraint("id", "quantity", name="uq_finished_goods_acts_id_quantity"),
     )
 
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
@@ -300,6 +302,94 @@ class FinishedGoodsActRow(Base):
     location: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
     actor: Mapped[str] = mapped_column(String(255), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+# Перевод ошибочного прихода в ГП (0259, workflows/misreceipt_to_finished.py). Литералы — те же, что в миграции.
+MISRECEIPT_CHECKS = {
+    "ck_finished_goods_misreceipts_quantity": "quantity > 0",
+    "ck_finished_goods_misreceipts_version": "version >= 1",
+    "ck_finished_goods_misreceipts_article": "trim(article) <> ''",
+    "ck_finished_goods_misreceipts_reason": "trim(reason) <> ''",
+    "ck_finished_goods_misreceipts_actor": "trim(actor) <> ''",
+    # Отмена записана целиком (когда, кто, почему) или не записана вовсе.
+    "ck_finished_goods_misreceipts_undo": (
+        "(undone_at IS NULL AND undone_by IS NULL AND undone_by_id IS NULL AND undo_reason IS NULL) OR "
+        "(undone_at IS NOT NULL AND undone_by IS NOT NULL AND trim(undone_by) <> '' AND undone_by_id IS NOT NULL "
+        "AND undo_reason IS NOT NULL AND trim(undo_reason) <> '')"),
+}
+MISRECEIPT_LOT_CHECKS = {
+    "ck_finished_goods_misreceipt_lots_quantity": "quantity > 0",
+    "ck_finished_goods_misreceipt_lots_grn": "trim(grn) <> ''",
+    "ck_finished_goods_misreceipt_lots_return": "return_id IS NULL OR return_id <> writeoff_id",
+}
+
+
+class FinishedGoodsMisreceiptRow(Base):
+    """Перевод ошибочного прихода в ГП (0259): партии склада, принятые материалом по ошибке, списаны и приняты в КБ
+    одним актом. `id` — из ключа повтора: тот же запрос второй раз ничего не пишет. Составной ключ (act_id, quantity)
+    на акт: штук перевода ровно столько, сколько принято актом; акт — у одного перевода."""
+
+    __tablename__ = "finished_goods_misreceipts"
+    __table_args__ = (
+        ForeignKeyConstraint(["act_id", "quantity"], ["finished_goods_acts.id", "finished_goods_acts.quantity"],
+                             name="fk_finished_goods_misreceipts_act", ondelete="RESTRICT"),
+        UniqueConstraint("act_id", name="uq_finished_goods_misreceipts_act"),
+        *(CheckConstraint(sql, name=name) for name, sql in MISRECEIPT_CHECKS.items()),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    finished_good_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods.id", name="fk_finished_goods_misreceipts_good",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    act_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    article: Mapped[str] = mapped_column(String(1024), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    actor: Mapped[str] = mapped_column(String(255), nullable=False)
+    actor_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    undone_by: Mapped[str | None] = mapped_column(String(255))
+    undone_by_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
+    undo_reason: Mapped[str | None] = mapped_column(Text())
+    __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
+
+
+class FinishedGoodsMisreceiptLotRow(Base):
+    """Партия-источник перевода (0259): одна строка на партию и перевод. Составные ключи на журнал СПИСАНИЯ —
+    (writeoff_id, lot_id, quantity) на списание и (return_id, lot_id, quantity) на возврат отмены: списано и возвращено
+    с этой партии ровно столько, сколько записано здесь. ГРН и партия поставщика — снимок на момент перевода (их видят
+    акт и этикетка ГП)."""
+
+    __tablename__ = "finished_goods_misreceipt_lots"
+    __table_args__ = (
+        ForeignKeyConstraint(["writeoff_id", "lot_id", "quantity"],
+                             ["warehouse_writeoffs.id", "warehouse_writeoffs.lot_id", "warehouse_writeoffs.quantity"],
+                             name="fk_finished_goods_misreceipt_lots_writeoff", ondelete="RESTRICT"),
+        ForeignKeyConstraint(["return_id", "lot_id", "quantity"],
+                             ["warehouse_writeoffs.id", "warehouse_writeoffs.lot_id", "warehouse_writeoffs.quantity"],
+                             name="fk_finished_goods_misreceipt_lots_return", ondelete="RESTRICT"),
+        UniqueConstraint("misreceipt_id", "lot_id", name="uq_finished_goods_misreceipt_lots_lot"),
+        UniqueConstraint("writeoff_id", name="uq_finished_goods_misreceipt_lots_writeoff"),
+        UniqueConstraint("return_id", name="uq_finished_goods_misreceipt_lots_return"),
+        *(CheckConstraint(sql, name=name) for name, sql in MISRECEIPT_LOT_CHECKS.items()),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    misreceipt_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("finished_goods_misreceipts.id", name="fk_finished_goods_misreceipt_lots_head",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    lot_id: Mapped[UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("warehouse_lots.id", name="fk_finished_goods_misreceipt_lots_lot",
+                                       ondelete="RESTRICT"), nullable=False, index=True)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+    grn: Mapped[str] = mapped_column(String(32), nullable=False)
+    series: Mapped[str] = mapped_column(String(255), nullable=False, default="", server_default="")
+    quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    writeoff_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), nullable=False)
+    return_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True))
 
 
 class ShipmentLineLotRow(Base):
@@ -634,6 +724,24 @@ class SqlAlchemyFinishedGoodsRepository:
             good_id: roll_back_acts(tuple(items), tuple(rollbacks.get(good_id, ())))
             for good_id, items in found.items()
         }
+    def misreceipt_of_act(self, act_id: UUID) -> UUID | None:
+        """Неотменённый перевод ошибочного прихода, чей это акт (0259), или None."""
+        return self.session.scalar(select(FinishedGoodsMisreceiptRow.id).where(
+            FinishedGoodsMisreceiptRow.act_id == act_id, FinishedGoodsMisreceiptRow.undone_at.is_(None)))
+    def misreceipt_sources(self, act_ids) -> dict[UUID, list[dict]]:
+        """Партии-источники неотменённых переводов по актам: [{grn, series, quantity}] в порядке перевода."""
+        ids = list(act_ids)
+        if not ids:
+            return {}
+        found: dict[UUID, list[dict]] = {}
+        for act_id, grn, series, quantity in self.session.execute(select(
+            FinishedGoodsMisreceiptRow.act_id, FinishedGoodsMisreceiptLotRow.grn, FinishedGoodsMisreceiptLotRow.series,
+            FinishedGoodsMisreceiptLotRow.quantity,
+        ).join(FinishedGoodsMisreceiptLotRow, FinishedGoodsMisreceiptLotRow.misreceipt_id == FinishedGoodsMisreceiptRow.id)
+          .where(FinishedGoodsMisreceiptRow.act_id.in_(ids), FinishedGoodsMisreceiptRow.undone_at.is_(None))
+          .order_by(FinishedGoodsMisreceiptLotRow.position)):
+            found.setdefault(act_id, []).append({"grn": grn, "series": series, "quantity": Decimal(quantity)})
+        return found
     def act_owner(self, grn: str) -> UUID | None:
         """Строка ГП акта приёмки с этим ГРН или None."""
         wanted = str(grn or "").strip()

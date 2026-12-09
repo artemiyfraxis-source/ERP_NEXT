@@ -144,6 +144,10 @@ class ReturnWriteOffCommand:
     actor: Actor
     now: datetime
     instrument_writeoff_id: UUID | None = None  # Internal workflow capability; never accepted by the stock API.
+    # The return's key in the СПИСАНИЕ journal (UNIQUE there), e.g. «misreceipt-undo:{line}». Internal workflow
+    # capability; never accepted by the stock API. A key already journalled refuses the return.
+    source_key: str | None = None
+    writeoff_id: UUID = field(default_factory=uuid4)
 
 
 @dataclass(frozen=True)
@@ -1190,6 +1194,24 @@ def _assert_csm_purpose(lot: StockLot, purpose: str, uow) -> None:
 
 INSTRUMENT_WRITEOFF_PREFIX = "Принадлежности СИ"
 INSTRUMENT_RETURN_MESSAGE = "Это принадлежность СИ — верните её через Качество → Средства измерения"
+# Перевод ошибочного прихода в ГП (workflows/misreceipt_to_finished.py): списание и возврат отмены несут эти ключи
+# журнала и основания; штуки, ушедшие в акт ГП, обычным «Вернуть на склад» / «Отменить последнее» не возвращаются —
+# иначе они числились бы и на партии, и в ГП.
+MISRECEIPT_SOURCE_PREFIX = "misreceipt:"
+MISRECEIPT_UNDO_PREFIX = "misreceipt-undo:"
+MISRECEIPT_REASON_PREFIX = "Ошибочный приход → ГП"
+MISRECEIPT_UNDO_REASON_PREFIX = "Возврат: отмена перевода в ГП"
+MISRECEIPT_RETURN_MESSAGE = ("Эти штуки переведены в готовую продукцию — вернуть их можно только «Отменить перевод» в окне "
+                             "«В готовую продукцию…» карточки партии")
+
+
+def misreceipt_outstanding(entries) -> Decimal:
+    """Штук партии, ушедших в ГП переводом ошибочного прихода и ещё не возвращённых его отменой."""
+    out = sum((entry.quantity for entry in entries if entry.posted and entry.kind == "writeoff"
+               and str(entry.source_key or "").startswith(MISRECEIPT_SOURCE_PREFIX)), Decimal(0))
+    back = sum((entry.quantity for entry in entries if entry.posted and entry.kind == "return"
+                and str(entry.source_key or "").startswith(MISRECEIPT_UNDO_PREFIX)), Decimal(0))
+    return max(Decimal(0), out - back)
 
 
 def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:
@@ -1273,6 +1295,14 @@ def return_writeoff(command: ReturnWriteOffCommand, uow: UnitOfWork) -> StockLot
             if (source.startswith(INSTRUMENT_WRITEOFF_PREFIX) or str(command.reason or "").strip().startswith(INSTRUMENT_WRITEOFF_PREFIX)
                     or (outstanding > 0 and command.quantity > current.written_off - outstanding)):
                 raise WarehouseValidationError(INSTRUMENT_RETURN_MESSAGE)
+            if command.source_key is not None:
+                if any(entry.source_key == command.source_key for entry in entries):
+                    raise WarehouseValidationError("Этот возврат уже проведён")
+                return_key = command.source_key
+            else:
+                converted = misreceipt_outstanding(entries)
+                if converted > 0 and command.quantity > current.written_off - outstanding - converted:
+                    raise WarehouseValidationError(MISRECEIPT_RETURN_MESSAGE)
         if command.quantity > 0 and command.quantity > current.written_off:
             label = current.grn + (f" (пакет {current.package})" if current.package else "")
             unit = f" {current.unit}" if current.unit else ""
@@ -1283,11 +1313,11 @@ def return_writeoff(command: ReturnWriteOffCommand, uow: UnitOfWork) -> StockLot
             )
         updated = current.return_writeoff(command.quantity, **current.owner_claim())
         uow.warehouse.add(updated)
-        uow.writeoffs.add(WriteOffEntry.for_lot(
+        uow.writeoffs.add(replace(WriteOffEntry.for_lot(
             updated, kind="return", quantity=command.quantity, reason=reason, purpose=source,
             author=command.actor.name, actor_id=command.actor.id, actor_name=command.actor.name,
             occurred_at=command.now, remaining_after=updated.balance, source_key=return_key,
-        ))
+        ), id=command.writeoff_id))
         uow.audit.add(
             AuditEvent(
                 id=uuid4(), aggregate_id=updated.id, event_type="warehouse.writeoff_returned",
@@ -1805,6 +1835,11 @@ def _undoable(lot: StockLot, actor: Actor, now: datetime, uow: UnitOfWork) -> Au
         raise WarehouseValidationError("По этой партии нечего отменять.")
     if event.details.get("undo_of"):
         raise WarehouseValidationError("Последнее движение — уже отмена. Если нужно, сделай действие заново.")
+    if event.event_type.startswith("warehouse.misreceipt") or any(
+            str(event.details.get(key) or "").startswith(prefix) for key in ("purpose", "reason")
+            for prefix in (MISRECEIPT_REASON_PREFIX, MISRECEIPT_UNDO_REASON_PREFIX)):
+        raise WarehouseValidationError("Это перевод ошибочного прихода в ГП — отменить его можно только «Отменить "
+                                       "перевод» в окне «В готовую продукцию…» карточки партии")
     if event.event_type not in UNDOABLE_EVENTS:
         raise WarehouseValidationError(
             f"Последнее по партии — «{event_text(event.event_type, event.details)}»: отменить можно только списание, "

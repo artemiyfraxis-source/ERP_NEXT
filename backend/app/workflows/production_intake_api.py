@@ -30,13 +30,28 @@ def _intake(request: Request) -> Callable[[], object]:
     return factory
 
 
+def _act_sources(request: Request, act_ids: list) -> dict:
+    """Партии-источники актов перевода ошибочного прихода в ГП (0259) — одним запросом на весь список."""
+    factory = getattr(request.app.state, "shipping_uow_factory", None)
+    sessions = getattr(factory() if callable(factory) else None, "session_factory", None)
+    if not callable(sessions) or not act_ids:
+        return {}
+    from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
+    with sessions() as session:
+        return SqlAlchemyFinishedGoodsRepository(session).misreceipt_sources(act_ids)
+
+
 @router.get("/intake")
 def list_intake(
+    request: Request,
     _principal: Annotated[Principal, Depends(shipping_view_principal)],
     intake: Annotated[Callable[[], object], Depends(_intake)],
 ) -> dict:
-    """КБ открытых проектов, пока заказанное не уехало целиком; `remaining` — сдано цехом и ещё не принято."""
+    """КБ открытых проектов, пока заказанное не уехало целиком; `remaining` — сдано цехом и ещё не принято. У акта
+    перевода ошибочного прихода — `sources`: складские партии и партии поставщика, из которых он принят."""
     from .receiving_stock import GRN_FIELDS, json_value
+    rows = production_intake(intake)
+    sources = _act_sources(request, [act.id for row in rows for act in row.acts])
     return {"rows": [{
         "project": row.project, "customer": row.customer,
         "deadline": row.deadline.isoformat() if row.deadline else None,
@@ -57,12 +72,14 @@ def list_intake(
             **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
             "grn": act.grn, "quantity": _number(act.net), "received_at": act.received_at.isoformat(), "location": act.location,
             "actor": act.actor,
+            **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
+                            for item in sources[act.id]]} if act.id in sources else {}),
         } for act in row.acts],
         "tasks": [{
             "number": task.number, "status": task.status, "site": task.site, "quantity": task.quantity,
             "delivered": _number(task.delivered),
         } for task in row.tasks],
-    } for row in production_intake(intake)]}
+    } for row in rows]}
 
 
 class LabelPayload(BaseModel):

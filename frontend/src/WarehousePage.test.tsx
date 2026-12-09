@@ -1413,3 +1413,17 @@ it("the row edit changes the maker's and the supplier's article", async () => {
 
   await waitFor(() => expect(payload).toEqual({ version: nshv.version, maker_article: "VLnhv-6.0-12", supplier_article: "" }));
 });
+
+// Coordinator 08.12.2026 (#1272): the conversion creates a ГП act — without «Отгрузка — склад» on edit the card has no button.
+it("«В готовую продукцию…» is on the lot card only with «Отгрузка — склад» on edit", async () => {
+  mockStock([lot]);
+  const { unmount } = render(<WarehousePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
+  await screen.findByRole("button", { name: "− Списать" });
+  expect(screen.queryByRole("button", { name: "В готовую продукцию…" })).toBeNull();
+  unmount();
+  mockStock([lot]);
+  render(<WarehousePage canFinish />);
+  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
+  expect(await screen.findByRole("button", { name: "В готовую продукцию…" })).toBeInTheDocument();
+});
