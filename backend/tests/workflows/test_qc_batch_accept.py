@@ -18,7 +18,7 @@ from app.modules.production.infrastructure import (
 )
 from app.modules.production.qc_items import BY_BATCH, TaskQueue, accepted_by_batch, coverable, QcReview, ReviewState
 from app.shared.persistence import AuditEventRow
-from app.workflows.batch_passport import BY_BATCH_LINE
+from app.workflows.batch_passport import BY_BATCH_LINE, NO_SAMPLE_CHECK
 from tests.migrations.seed_any_revision import seed
 from tests.production.test_api import production_api  # noqa: F401
 from tests.production.test_qc_items import COAX, QUALITY, _at, _caliper, _card, _coax_task, _decide, _hand
@@ -334,9 +334,12 @@ def test_any_otk_mode_accepts_the_batch_and_a_batch_accepted_sample_covers_nobod
     assert "ОТК выборочно 1 из 3" in window["control_text"]
     response = _post(client, task, window["task"]["version"])
     assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
-    # Задание решено целиком — паспорт на партию по выборке на принтер один раз.
+    # Задание решено целиком — паспорт на партию на принтер один раз. КСВН жгута ЭТК не требует — паспорт выдаётся;
+    # образец ОТК принят партией без своей проверки, поэтому «выборочный … ГОСТ Р ИСО 2859-1» не пишется (QUALITY-M01).
     assert response.json()["passport"] == "printed"
-    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["quantity"] == 3
+    passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
+    assert passport["quantity"] == 3 and passport["refused"] is None
+    assert passport["control"]["line"] == NO_SAMPLE_CHECK and "КСВН" not in passport["control"]["line"]
     sample = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
                       opened_at=NOW, checks=(), reason=f"{BY_BATCH}, отсеяно 1 из 3")
     assert accepted_by_batch(sample)

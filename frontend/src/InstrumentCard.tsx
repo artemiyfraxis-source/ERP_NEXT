@@ -50,8 +50,12 @@ function applicationChip(state: InstrumentConcessionState | null): { text: strin
   return null;
 }
 
+/** «Переход» / «Переходник» в наименовании — переход без роли в карточке (как `rf_interfaces.is_adapter_name`). */
+const ADAPTER_WORD = /(?<![\p{L}\p{N}_])переход(?:ник)?(?![\p{L}\p{N}_])/iu;
+
 /** Карточка СИ для просмотра (владелец 04.12.2026: «пустота… дизайн карточки шакальный»): сведения сеткой, разъёмы,
  *  применение по замеру, замеры на ВАЦ с эталоном, справа этикетка, контроль и документы. Правка — окном «Изменить». */
+
 export function InstrumentCard({ record, onRecord, source, canEditIdentity, canEdit, referenceFields, customColumns, revision,
   close, onChanged, onAccessory, onEdit, saved = null,
 }: {
@@ -180,6 +184,10 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
   const resource = matings?.resource ?? rf?.mating_resource ?? null;
 
   const measured = application?.measured ?? null;
+  // Лист контроля на ВАЦ — у перехода и тестового кабеля (или уже измеренной записи); у анализатора, штангенциркуля,
+  // мультиметра PDF — карточка с поверкой (QUALITY-10, сервер: `instrument_passport_sheet.vna_controlled`).
+  const vnaSheet = Boolean(measured) || (record.files ?? []).some(isMeasurement) || ["adapter", "test_cable"].includes(rf?.role ?? "")
+    || ((!rf || rf.role === "unknown") && (ports.length === 2 || ADAPTER_WORD.test(record.name)));
   const reference = application?.reference ?? null;
   const measurementRows: MeasurementRow[] = (record.files ?? []).filter(isMeasurement)
     .sort((a, b) => b.uploaded_at.localeCompare(a.uploaded_at))
@@ -219,7 +227,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
         {chip && <StatusChip tone={chip.tone} className="instrument-card-chip">{chip.text}</StatusChip>}
         <div className="header-actions">
           {production && <a className="primary small instrument-passport" href={productionApi.instrumentPassportUrl(record.id)}
-            target="_blank" rel="noopener noreferrer">Паспорт (PDF)</a>}
+            target="_blank" rel="noopener noreferrer">{vnaSheet ? "Паспорт (PDF)" : "Карточка (PDF)"}</a>}
           {production && <button type="button" className="secondary small" disabled={busy} onClick={() => setLabels(true)}>Печать этикетки</button>}
           {canEdit && <button type="button" className="secondary small" disabled={busy} onClick={onEdit}>Изменить</button>}
           {menu.length > 0 && <RowActionMenu label="Ещё действия" items={menu} disabled={busy} />}

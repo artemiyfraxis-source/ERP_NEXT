@@ -109,9 +109,14 @@ ITEM_ACCEPTANCE_TEXT = (
 )
 ITEM_ACCEPTED_RESULT = ("По результатам приёмки ОТК подтверждает соответствие изделия требованиям чертежа и "
                         "согласованным техническим характеристикам.")
-CONCESSION_RESULT = ("Изделие допущено к поставке по решению о несоответствии № {number} (основание: {act}) — "
-                     "«использовать как есть»; соответствие требованиям чертежа в части отмеченных проверок не "
-                     "подтверждается.")
+# Допуск «использовать как есть» (QUALITY-05, 08.12.2026): в СТО ФРАК-001/002/003 формулировки для паспорта нет —
+# по решению координатора «Допущено с отклонением по решению … от …; отклонение: …», затем № решения о несоответствии
+# и основание; соответствие в части отклонения не подтверждается («не соответствует» про допущенное не пишется).
+CONCESSION_RESULT = ("Допущено с отклонением по решению {who} от {when}; отклонение: {defect}. Решение о несоответствии "
+                     "№ {number} — «использовать как есть», основание: {act}. Соответствие требованиям чертежа в части "
+                     "отклонения не подтверждается.")
+# Ячейка «Результат» таблицы проверок словами вместо флажков «Годно / Не годно».
+RESULT_WORDS = {"na": "не оценивается", "concession": "допущено с отклонением"}
 ITEM_PENDING_RESULT = "Приёмка ОТК не завершена — документ паспортом не является."
 
 
@@ -339,7 +344,10 @@ def short_tools(text: Any) -> str:
 
 
 def _cells(row: Mapping[str, Any]) -> tuple[str, str, str, str]:
-    return (str(row.get("title") or DASH), short_norm(row.get("criterion")), "", short_tools(row.get("tool")))
+    # `full` — текст строки целиком (строка допуска: кто, когда, отклонение, № решения), без сокращения до ссылок на НД.
+    criterion = " ".join(str(row.get("criterion") or "").split()) or DASH if row.get("full") else short_norm(row.get("criterion"))
+    return (str(row.get("title") or DASH), criterion, RESULT_WORDS.get(str(row.get("result")), ""),
+            short_tools(row.get("tool")))
 
 
 def _capped(pdf: FraxisPdf, cells: tuple[str, str, str, str], limit: float) -> tuple[str, str, str, str]:
@@ -410,7 +418,13 @@ def _row(pdf: FraxisPdf, cells: Sequence[str], widths: Sequence[float], result: 
             pdf.rect(x, y, width, height, style="DF")
         else:
             pdf.rect(x, y, width, height)
-        if index == 2 and not bold:
+        if index == 2 and not bold and result in RESULT_WORDS:
+            # «не оценивается» (норма не определена), «допущено с отклонением» — словом, не пустыми флажками.
+            pdf.set_font(FONT, "B", CHECKLIST_SIZE)
+            pdf.set_text_color(*INK)
+            pdf.set_xy(x, y + 0.6)
+            pdf.multi_cell(width, CHECKLIST_LINE, RESULT_WORDS[result], align="L", new_x="RIGHT", new_y="TOP")
+        elif index == 2 and not bold:
             _boxes(pdf, x + pdf.c_margin, y + height / 2, result)
         elif text:
             pdf.set_font(FONT, "B" if bold else "", CHECKLIST_SIZE)
@@ -487,8 +501,22 @@ def concession_of(passport: Mapping[str, Any]) -> Mapping[str, Any] | None:
 
 
 def concession_text(concession: Mapping[str, Any]) -> str:
-    return CONCESSION_RESULT.format(number=concession.get("defect_number") or DASH,
+    """Строка допуска: кто и когда решил «использовать как есть», какое отклонение, № решения и основание."""
+    return CONCESSION_RESULT.format(who=concession.get("disposed_by") or DASH, when=day(concession.get("disposed_at")) or DASH,
+                                    defect=concession.get("defect") or DASH, number=concession.get("defect_number") or DASH,
                                     act=concession.get("act_reference") or DASH)
+
+
+# Статусы изделия после приёмки ОТК (`coax_passport_archive.OTK_ACCEPTED`).
+ACCEPTED_STATUSES = ("Принято ОТК", "Сдано на ГП")
+
+
+def otk_decided(passport: Mapping[str, Any]) -> bool:
+    """ОТК приняло изделие: есть его приёмка (попытка ОТК, «использовать как есть», коробка ОТК) или статус «Принято
+    ОТК» / «Сдано на ГП». До этого ни один лист не пишет «ОТК подтверждает соответствие» и фамилию контролёра (QUALITY-22)."""
+    acceptance = passport.get("acceptance")
+    status = str((passport.get("product") or {}).get("status") or "")
+    return bool(acceptance) or status in ACCEPTED_STATUSES
 
 
 def item_accepted(passport: Mapping[str, Any]) -> bool:

@@ -530,7 +530,8 @@ def test_an_item_measured_before_rework_needs_its_own_new_measurement_not_the_sa
     [check] = passport["checks"]
     assert passport["passport_available"] is True and check["verdict"] == "pass"
     assert check["measurement"]["id"] == measured.json()["measurement"]["id"]
-    assert _tab(client, seventh["factory_number"])["status"] == "ready"
+    # Принято по изделию, коробка ещё открыта — «Принято, коробка не закрыта» (вкладка «Паспорта», #1288).
+    assert _tab(client, seventh["factory_number"])["status"] == "accepted_open_box"
 
 
 def test_a_sample_measured_only_after_its_rework_asks_to_measure_the_item(production_api):  # noqa: F811

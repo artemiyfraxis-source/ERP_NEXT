@@ -228,9 +228,10 @@ it("opens the saved-card preview and closes it without closing the card", async 
 it("prints and opens the passport from the card, not from the edit window", async () => {
   await setup(); const form = edit();
   expect(within(form).queryByRole("button", { name: "Печать этикетки" })).not.toBeInTheDocument();
-  expect(within(form).queryByRole("link", { name: "Паспорт (PDF)" })).not.toBeInTheDocument();
+  expect(within(form).queryByRole("link", { name: /\((PDF)\)$/ })).not.toBeInTheDocument();
   expect(within(card()).getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
-  expect(within(card()).getByRole("link", { name: "Паспорт (PDF)" })).toBeInTheDocument();
+  // Анализатор цепей на ВАЦ не контролируется: его PDF — карточка с поверкой, не лист контроля перехода (QUALITY-10).
+  expect(within(card()).getByRole("link", { name: "Карточка (PDF)" })).toBeInTheDocument();
 });
 
 const shared: ProductionInstrument = { ...accessory, id: "shared", inventory_number: "СИ.004", name: "Общий переходник", parent_id: null };

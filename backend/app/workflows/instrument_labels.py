@@ -22,7 +22,7 @@ from app.modules.production.instrument_concession_infrastructure import concessi
 from app.modules.production.instrument_norms import (item_spec, loss_uncertainty_for, norm_for, resolve_vna,
                                                      uncertainty_for)
 from app.modules.production.instrument_passport import passport_pdf
-from app.modules.production.instrument_passport_sheet import calibration_check_id
+from app.modules.production.instrument_passport_sheet import calibration_check_id, vna_controlled, verification_state
 from app.modules.production.mating_infrastructure import MatingRepository, instrument_control
 from app.modules.production.rf_infrastructure import RfRepository
 from app.modules.production.rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name
@@ -185,6 +185,17 @@ def _content(item, session=None, today=None):
     steps = (_application(item, rf, measured, same_day_repeats(session, item.id, measured), concession)
              if measured else None)
     bench = unrecorded_bench_result(session, item.id) if session is not None and measured is None else None
+    if measured is None and bench is None and not vna_controlled(item, rf):
+        # Не контролируется на ВАЦ (анализатор, штангенциркуль, мультиметр): «НЕ ИЗМЕРЕН» неправда — этикетка пишет
+        # состояние записи (поверка / аттестация), строк КСВН нет (QUALITY-10).
+        state = verification_state(item, today or moscow_now().date())
+        return instrument_content(
+            item.inventory_number, item.name, item.serial_number,
+            item.verification_due.date() if item.verification_due else None,
+            model=item.doc_designation, accessory=item.kind is InstrumentKind.ACCESSORY, in_house_serial=False,
+            manufacturer=item.manufacturer, connector_line=item.name, parameters_line=state, range_line=state,
+            type_line=type_line(item.name) or item.instrument_type, model_line=item.doc_designation or article_of(item) or "",
+            card_url=public_passport_url(item.id), verdict_line=state)
     # The passport's spec: the card's own mating resource, else the maker's/MIL sheet's; the count waits for PR #913.
     spec = item_spec(item.name, item.doc_designation or "", rf)
     return instrument_content(

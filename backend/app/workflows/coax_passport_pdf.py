@@ -46,6 +46,7 @@ from app.workflows.passport_sheet import (  # noqa: F401 — общий лист
     legal,
     legal_blocks,
     options as _options,
+    otk_decided,
     product_designation,
     qr,
     resources_texts,
@@ -69,6 +70,19 @@ ACCEPTANCE_TEXT = (
 ACCEPTED_RESULT = ("По результатам приёмки ОТК подтверждает соответствие сборки требованиям чертежа и согласованным "
                    "техническим характеристикам.")
 REJECTED_RESULT = "По результатам приёмки ОТК сборка требованиям не соответствует."
+# До решения ОТК (QUALITY-22): ни фразы о приёмке, ни фамилии контролёра; API такой лист не выдаёт (409), а построитель
+# на прямой вызов отвечает черновиком.
+UNDECIDED = ("приёмка ОТК не завершена", "приёмка ОТК не проведена — документ паспортом не является")
+# «Брак» ОТК без решения по несоответствию: приёмка была, итог — брак; паспорта нет до решения (ревью #1288).
+REJECTED_UNDECIDED = ("брак ОТК, решения по несоответствию нет",
+                      "ОТК признал изделие несоответствующим («Брак»), решения по несоответствию нет — документ "
+                      "паспортом не является")
+
+
+def undecided_reason(passport: Mapping[str, Any]) -> tuple[str, str]:
+    """(метка «ЧЕРНОВИК», текст раздела 3) листа без решения ОТК о приёмке."""
+    status = str((passport.get("product") or {}).get("status") or "")
+    return REJECTED_UNDECIDED if status == "Брак" else UNDECIDED
 _NAME_PREFIX = re.compile(r"^\s*кабельная\s+сборка\s+", re.IGNORECASE)
 _NAME_LENGTH = re.compile(r"\s+\d+(?:[.,]\d+)?\s*(?:mm|мм|m|м)\.?\s*$", re.IGNORECASE)
 
@@ -701,10 +715,41 @@ def _legal_blocks(pdf: FraxisPdf, designation: str = "") -> list[tuple[str, tupl
 _legal = legal
 
 
-def calibration_text(check: Mapping[str, Any]) -> str:
+def measured_band(check: Mapping[str, Any]) -> tuple[float, float] | None:
+    """Полоса, которую замер действительно покрыл: первая и последняя точки кривых КСВН внутри полосы замера; кривых
+    нет — None."""
+    frequencies = [mhz for _label, points in vswr_series(check) for mhz, _value in points]
+    return (min(frequencies), max(frequencies)) if frequencies else None
+
+
+def sweep_band_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = None) -> tuple[str, int | None]:
+    """(полоса для строки «Средство измерений», точек в ней или None — как записано в замере) — QUALITY-02: печатается
+    измеренная полоса, а не полоса нормы. Файл покрыл полосу замера — она («10 МГц – 6 ГГц»); замер до предела стенда —
+    «1 ГГц – 18 ГГц; выше 18 ГГц не проверяется — предел стенда» (`stand_note_of`, #1261); файл короче полосы —
+    «замер 1 ГГц – 18 ГГц из полосы нормы 1 ГГц – 26,5 ГГц» и число точек внутри неё."""
+    measurement = check.get("measurement") or {}
+    judged = measurement.get("band_mhz")
+    stand = stand_note_of(measurement.get("file_meta"))
+    found = measured_band(check)
+    whole = band_text(judged)
+    if found is None or not whole:
+        return (f"{whole}; {stand}" if whole and stand else whole), None
+    low, high = float(judged[0]), float(judged[1])
+    short = found[0] > low * (1 + BAND_TOLERANCE) or found[1] < high * (1 - BAND_TOLERANCE)
+    if not short:
+        return (f"{whole}; {stand}" if stand else whole), None
+    shown = band_text(found)
+    points = max((len(points) for _label, points in vswr_series(check)), default=0) or None
+    if stand:
+        return f"{shown}; {stand}", points
+    reference = band_text(norm_band) if norm_band and band_text(norm_band) else whole
+    return f"замер {shown} из полосы нормы {reference}", points
+
+
+def calibration_text(check: Mapping[str, Any], norm_band: Sequence[Any] | None = None) -> str:
     """Калибровка и настройка замера простым текстом (владелец 01.12.2026: «прибор такой-то, калибровка так»):
-    «Калибровка: АКМ ACM2520, зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.» Поправки на
-    переходы (СИ.034 / СИ.035) — внутренняя запись ОТК, в паспорт не идут."""
+    «Калибровка: АКМ ACM2520, зав. № 26140008, 01.12.2026. Мощность −5 дБм, 533 точки, 10 МГц – 6 ГГц.» Полоса —
+    измеренная (`sweep_band_text`). Поправки на переходы (СИ.034 / СИ.035) — внутренняя запись ОТК, в паспорт не идут."""
     measurement = check.get("measurement") or {}
     calibration = check.get("calibration") if isinstance(check.get("calibration"), Mapping) else {}
     sentences = []
@@ -712,11 +757,13 @@ def calibration_text(check: Mapping[str, Any]) -> str:
         sentences.append("Калибровка: " + ", ".join(part for part in (
             str(calibration["kit"]), f"зав. № {calibration['serial_number']}" if calibration.get("serial_number") else "",
             day(calibration.get("date"))) if part) + ".")
-    points = measurement.get("points") or max((len(points) for _label, points in vswr_series(check)), default=0)
+    band, in_band_points = sweep_band_text(check, norm_band)
+    points = in_band_points or measurement.get("points") or max((len(points) for _label, points in vswr_series(check)),
+                                                                 default=0)
     power = check.get("power_dbm")
     sweep = [f"Мощность {number(power, 0)}{NBSP}дБм" if power is not None else "",
              f"{points}{NBSP}{plural(int(points), 'точка', 'точки', 'точек')}" if points and int(points) > 1 else "",
-             band_text(measurement.get("band_mhz"))]
+             band]
     sweep = [part for part in sweep if part]
     if sweep:
         sentences.append(", ".join(sweep) + ".")
@@ -778,6 +825,11 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         zone = f" (норма ± U ВАЦ, U ±{number(allowance, 3)})" if border and allowance else ""
         name = VSWR_STATES.get(vswr) or check.get("verdict_name") or DASH
         state = f" — {name}{zone}" if vswr not in ("pass", "fail") else ""
+        reason = str(measurement.get("verdict_reason") or "").strip()
+        if vswr == "fail" and not manual and reason and not over and reason.lower() not in value.lower():
+            # «Не годно» при пике не выше нормы — по другой причине (файл не покрыл полосу нормы и т. п.): пишем её,
+            # иначе «пик ≤ нормы» рядом с «Не годно» читается как ошибка (ревью #1288).
+            state = f" — не годно: {reason}"
         results.append(("КСВН", f"{value}{state}{manual}", _options(vswr)))
         spread = repeat_spread(measurement.get("repeat_set"))
         if spread is not None:
@@ -785,11 +837,14 @@ def _acceptance_rows(passport: Mapping[str, Any]) -> tuple[list[tuple[str, str, 
         loss = loss_outcome(check, norm)
         if loss is not None:
             text = f"пик {number(loss['peak_db'])}{NBSP}дБ (на {peak_frequency(loss['peak_mhz'])})"
-            text += (f", норма ≤ {norm_number(loss['norm_db'], 'дБ')}{NBSP}дБ" if loss["norm_db"] is not None
-                     else ", норма не определена")
-            results.append(("Затухание", text, _options(loss["verdict"])))
+            if loss["norm_db"] is not None:
+                text += f", норма ≤ {norm_number(loss['norm_db'], 'дБ')}{NBSP}дБ"
+                results.append(("Затухание", text, _options(loss["verdict"])))
+            else:
+                # Нормы затухания нет — оценивать не по чему: «не оценивается», без пустых флажков (QUALITY-M03).
+                results.append(("Затухание", f"{text}, норма не определена — не оценивается", ()))
         plain.append([("Средство измерений", " ".join(part for part in (
-            instrument_text(check.get("instrument")) + ".", calibration_text(check)) if part))])
+            instrument_text(check.get("instrument")) + ".", calibration_text(check, norm.get("band_mhz"))) if part))])
     control = passport.get("control") or {}
     if results and control.get("mode") == "sample":
         plain.append([("Контроль КСВН партии", f"выборочный, 1 из {control.get('every')}")])
@@ -839,6 +894,8 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
     draft = draft_reason(passport)
     if draft is not None:
         pdf.paragraph(f"{identity} решение о приёмке не принято: {draft[1]}.", bold=True)
+    elif not otk_decided(passport):
+        pdf.paragraph(f"{identity} {undecided_reason(passport)[1]}.", bold=True)
     else:
         pdf.paragraph(acceptance_text(passport, factory, _accepted(passport)))
     results, plain = _acceptance_rows(passport)
@@ -866,6 +923,10 @@ def _section_5(pdf: FraxisPdf, passport: Mapping[str, Any], factory: str) -> Non
 def _signs(pdf: FraxisPdf, passport: Mapping[str, Any]) -> None:
     """Подписи приёмки по форме ГОСТ Р 2.610-2019 (7.14, рис. 4): контролёр ОТК, проводивший замер, и начальник ОТК;
     штамп ОТК «Принято», когда изделие принято и известен начальник ОТК, иначе пустое «М.П.» (`passport_sheet.signs`)."""
+    if not otk_decided(passport):
+        # Решения ОТК нет — строки подписей для руки: без фамилии, без штампа «Принято» (QUALITY-22).
+        signs(pdf, {**passport, "inspector": None, "approval": None}, False, "")
+        return
     signs(pdf, passport, _accepted(passport), decision_date(passport))
 
 
@@ -884,7 +945,7 @@ def _sheet(passport: Mapping[str, Any], factory: str, created: datetime | None, 
     pdf.set_title(f"Паспорт {designation}")
     pdf.set_subject(f"КСВН {norm_line(passport.get('norm') or {})}")
     qr_size = 22.0 if public_url else 0.0
-    draft = draft_reason(passport)
+    draft = draft_reason(passport) or (None if otk_decided(passport) else undecided_reason(passport))
     meta = (f"ЧЕРНОВИК: {draft[0]}",) if draft is not None else ()
     top = pdf.top("Паспорт", "Passport", designation, meta, aside_width=qr_size)
     if public_url:
