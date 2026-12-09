@@ -50,6 +50,72 @@ describe("UpdateBanner", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
     expect(reload).toHaveBeenCalled();
   });
+
+  it("never reloads under an open window; says why and reloads once the window is closed and the user idle", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }, { version: "v2", news: [] }]);
+    const windowLayer = document.createElement("div");
+    windowLayer.setAttribute("data-page-window", "");
+    document.body.append(windowLayer);
+    render(<UpdateBanner pollMs={1000} idleMs={3000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("Доступна новая версия — страница обновится, когда вы закроете окно");
+    fireEvent.click(screen.getByRole("button", { name: "Обновить сейчас" }));
+    expect(reload).toHaveBeenCalledTimes(1);
+    reload.mockClear();
+
+    windowLayer.remove();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("waits 2 minutes without actions by default", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }, { version: "v2", news: [] }]);
+    render(<UpdateBanner pollMs={1000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(100_000); });
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("когда вы прервётесь на 2 минуты");
+    await act(async () => { await vi.advanceTimersByTimeAsync(25_000); });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("never reloads while a write is on its way, even when the user is idle", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    const versions = [{ version: "v1", news: [] }, { version: "v2", news: [] }];
+    let saved: (response: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === "POST") return new Promise<Response>((resolve) => { saved = resolve; });
+      return new Response(JSON.stringify(versions.length > 1 ? versions.shift() : versions[0]), { status: 200 });
+    }));
+    render(<UpdateBanner pollMs={1000} />);
+    void window.fetch("/api/issues", { method: "POST" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200_000); });
+    expect(reload).not.toHaveBeenCalled();
+    expect(screen.getByRole("status")).toHaveTextContent("когда вы закончите ввод");
+
+    await act(async () => { saved(new Response("{}")); await vi.advanceTimersByTimeAsync(2_000); });
+    expect(reload).toHaveBeenCalled();
+  });
+
+  it("a failed chunk of the old build (erp:stale-build) makes the reload pending without a version change", async () => {
+    vi.useFakeTimers();
+    const reload = vi.fn();
+    vi.stubGlobal("location", { ...window.location, reload });
+    serve([{ version: "v1", news: [] }]);
+    render(<UpdateBanner pollMs={60_000} idleMs={3000} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    act(() => { window.dispatchEvent(new Event("erp:stale-build")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(reload).toHaveBeenCalled();
+  });
 });
 
 describe("UpdateFailure", () => {

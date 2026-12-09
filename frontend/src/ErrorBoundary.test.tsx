@@ -1,8 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type { Principal } from "./api";
-import { installStaleBuildReload, isChunkLoadError, reloadOnceForStaleBuild, SectionErrorBoundary } from "./ErrorBoundary";
+import { isChunkLoadError, reloadOnceForStaleBuild, SectionErrorBoundary, STALE_BUILD_EVENT, watchStaleBuild } from "./ErrorBoundary";
 
 // A section that crashes while rendering (SHELL-01): the frame and its menu must survive.
 vi.mock("./NotificationsPage", () => ({
@@ -14,6 +15,7 @@ const STALE = "Failed to fetch dynamically imported module: https://erp.example.
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   window.sessionStorage.clear();
   window.history.replaceState({}, "", "/");
 });
@@ -22,16 +24,57 @@ function Boom({ message }: { message: string }): never {
   throw new Error(message);
 }
 
+function stubReload() {
+  const reload = vi.fn();
+  vi.stubGlobal("location", { ...window.location, reload });
+  return reload;
+}
+
+// Vite's preload helper (vite/dist/node/chunks/node.js, handlePreloadError): the event first, then the error
+// goes to the caller unless a listener called preventDefault.
+async function vitePreload<T>(load: () => Promise<T>): Promise<T> {
+  try {
+    return await load();
+  } catch (error) {
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), { payload: error });
+    window.dispatchEvent(event);
+    if (!event.defaultPrevented) throw error;
+    return undefined as T;
+  }
+}
+
 describe("SectionErrorBoundary", () => {
-  it("shows the message with a reload button instead of a white page, logs the error, keeps what is outside", () => {
+  it("a bug in a section: the error, its time and «Сообщите в техотдел»; the reload is only a secondary action", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = stubReload();
     render(<><nav aria-label="Меню"><button>Склад</button></nav>
       <SectionErrorBoundary><Boom message="сломалось" /></SectionErrorBoundary></>);
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Раздел не открылся. Обновите страницу.");
-    expect(screen.getByRole("button", { name: "Обновить страницу" })).toBeInTheDocument();
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Раздел не открылся из-за ошибки. Сообщите в техотдел");
+    expect(alert.textContent).toMatch(/время ошибки \d{2}\.\d{2} \d{2}:\d{2}:\d{2}/);
+    expect(screen.getByRole("button", { name: "Обновить страницу" })).toHaveClass("secondary");
     expect(screen.getByRole("navigation", { name: "Меню" })).toBeInTheDocument();
+    expect(reload).not.toHaveBeenCalled();
     expect(log.mock.calls.some(([first]) => first === "ERP: раздел не открылся")).toBe(true);
+  });
+
+  it("a stale chunk of a lazy section reloads the tab once onto the new build", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = stubReload();
+    render(<SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary>);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("a stale chunk again within a minute: «Обновите страницу», no second reload", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = stubReload();
+    window.sessionStorage.setItem(KEY, String(Date.now() - 5_000));
+    render(<SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary>);
+    expect(screen.getByRole("alert")).toHaveTextContent("Раздел не открылся. Обновите страницу.");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("техотдел");
+    expect(screen.getByRole("button", { name: "Обновить страницу" })).toHaveClass("primary");
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it("clears the message when the user opens another section", () => {
@@ -41,15 +84,6 @@ describe("SectionErrorBoundary", () => {
     view.rerender(<SectionErrorBoundary resetKey="b"><p>Склад</p></SectionErrorBoundary>);
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByText("Склад")).toBeInTheDocument();
-  });
-
-  it("a stale chunk after a reload in the last minute shows the message, no second reload", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const recent = Date.now() - 5_000;
-    window.sessionStorage.setItem(KEY, String(recent));
-    render(<SectionErrorBoundary><Boom message={STALE} /></SectionErrorBoundary>);
-    expect(screen.getByRole("alert")).toHaveTextContent("Раздел не открылся. Обновите страницу.");
-    expect(window.sessionStorage.getItem(KEY)).toBe(String(recent));
   });
 
   it("keeps the app frame and its menu when a routed section throws", async () => {
@@ -69,9 +103,51 @@ describe("SectionErrorBoundary", () => {
     render(<App />);
 
     const main = await screen.findByRole("main");
-    expect(await within(main).findByRole("alert")).toHaveTextContent("Раздел не открылся. Обновите страницу.");
+    expect(await within(main).findByRole("alert")).toHaveTextContent("Раздел не открылся из-за ошибки. Сообщите в техотдел");
     const nav = screen.getByRole("navigation", { name: "Основная навигация" });
     expect(within(nav).getAllByRole("button").length).toBeGreaterThan(0);
+  });
+});
+
+describe("a failed chunk outside a section", () => {
+  it("an import() in a button handler: no reload, the caller's own error shows, the tab learns of the new build", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = stubReload();
+    const stale = vi.fn();
+    window.addEventListener(STALE_BUILD_EVENT, stale);
+    const stop = watchStaleBuild(window);
+    function Generator() {
+      const [error, setError] = useState("");
+      const [name, setName] = useState("");
+      const generate = async () => {
+        try {
+          await vitePreload(() => Promise.reject(new TypeError(STALE)));
+        } catch {
+          setError("Генератор не загрузился — данные формы сохранены");
+        }
+      };
+      return <><input aria-label="Изделие" value={name} onChange={(event) => setName(event.target.value)} />
+        <button onClick={() => void generate()}>Сформировать</button>{error && <p role="alert">{error}</p>}</>;
+    }
+    render(<Generator />);
+    fireEvent.change(screen.getByLabelText("Изделие"), { target: { value: "713К.4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сформировать" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Генератор не загрузился");
+    expect(screen.getByLabelText("Изделие")).toHaveValue("713К.4");
+    expect(reload).not.toHaveBeenCalled();
+    expect(stale).toHaveBeenCalledTimes(1);
+    stop();
+    window.removeEventListener(STALE_BUILD_EVENT, stale);
+  });
+
+  it("never cancels Vite's error: the caller's catch always runs", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const target = new EventTarget() as unknown as Window;
+    watchStaleBuild(target);
+    const event = Object.assign(new Event("vite:preloadError", { cancelable: true }), { payload: new TypeError(STALE) });
+    target.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
   });
 });
 
@@ -98,17 +174,5 @@ describe("reload once onto the new build", () => {
     const reload = vi.fn();
     expect(reloadOnceForStaleBuild(Date.now(), reload)).toBe(false);
     expect(reload).not.toHaveBeenCalled();
-  });
-
-  it("vite:preloadError reloads the tab once and lets the error reach the boundary", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const target = new EventTarget() as unknown as Window;
-    const reload = vi.fn();
-    installStaleBuildReload(target, reload);
-    const first = Object.assign(new Event("vite:preloadError", { cancelable: true }), { payload: new TypeError(STALE) });
-    target.dispatchEvent(first);
-    target.dispatchEvent(Object.assign(new Event("vite:preloadError", { cancelable: true }), { payload: new TypeError(STALE) }));
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(first.defaultPrevented).toBe(false);
   });
 });

@@ -190,7 +190,9 @@ check "the build still runs, write-version.mjs replaces ? with the build time" \
 case_name="image build fails twice"
 setup buildfail 0088_x "head 0088_x"
 export STUB_BUILD_RC=1
-run_update
+# update.sh waits 15 s before the retry: a no-op `sleep` for this case only.
+mkdir -p "$work/nosleep" && printf '#!/usr/bin/env bash\nexit 0\n' > "$work/nosleep/sleep" && chmod +x "$work/nosleep/sleep"
+PATH="$work/nosleep:$PATH" run_update
 check "exit 1" [ "$rc" = 1 ]
 check "retried once, both with the commit" [ "$(log | grep -c -F -- 'build -t erp-next:candidate --build-arg APP_REVISION=new5678 -f')" = 2 ]
 check "result step build" result_has '"step": "build"'
