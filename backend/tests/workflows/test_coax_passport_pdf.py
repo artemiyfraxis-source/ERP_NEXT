@@ -334,8 +334,10 @@ def test_passports_tab_lists_projects_and_items_without_task_numbers(production_
     _as({"quality": "view"})   # ОТК на просмотр: видит и печатает, права правки не нужно
     listed = client.get("/api/production/passports")
     assert listed.status_code == 200, listed.text
-    assert listed.json()["projects"] == [{"project": "591K.3", "customer": "ООО «Ромашка»", "items": 3, "passports": 1,
-                                          "issued": 1, "last_date": "2026-09-22"}]
+    [row] = listed.json()["projects"]
+    assert row.pop("numbers")   # заводские номера — для поиска во вкладке, не для показа
+    assert [row] == [{"project": "591K.3", "customer": "ООО «Ромашка»", "items": 3, "passports": 1,
+                      "issued": 1, "last_date": "2026-09-22"}]
     card = client.get("/api/production/passports/project", params={"project": "591K.3"})
     assert card.status_code == 200, card.text
     body = card.json()
