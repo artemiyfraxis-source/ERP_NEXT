@@ -373,8 +373,11 @@ it("shows the server's date verdict (not the browser clock) in the date and stat
     { ...instrument, verification_due: "2000-01-01", validity: "expired", display_status: "Просрочена" }, unverified,
     { ...kit, verification_due: "2999-01-01", validity: "soon", display_status: "До 30 дней" },
   ]);
-  expect(screen.getAllByText("Просрочена", { selector: "small" })[0].parentElement).toHaveClass("is-overdue");
-  expect(screen.getAllByText("До 30 дней", { selector: "small" })[0].parentElement).toHaveClass("is-soon");
+  // одно значение на колонку: слово статуса — только в чипе «Статус», в ячейке даты — цвет и подсказка
+  expect(screen.getByText("01.01.2000")).toHaveClass("is-overdue");
+  expect(screen.getByText("01.01.2000")).toHaveAttribute("title", "01.01.2000 · Просрочена");
+  expect(screen.getByText("01.01.2999")).toHaveClass("is-soon");
+  expect(screen.queryAllByText("Просрочена", { selector: "small" })).toHaveLength(0);
   expect(screen.getByText("Просрочена", { selector: ".status-chip" })).toHaveAttribute("data-tone", "danger");
   expect(screen.getByText("До 30 дней", { selector: ".status-chip" })).toHaveAttribute("data-tone", "warning");
   expect(screen.getByText("Не подтверждена", { selector: ".status-chip" })).toHaveAttribute("data-tone", "warning");

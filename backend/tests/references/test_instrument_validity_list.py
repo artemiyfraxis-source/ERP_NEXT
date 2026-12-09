@@ -1,5 +1,8 @@
 """Список «Средства измерений»: статус выводится сервером из даты (московской, включительно), исчерпанный ресурс виден в списке."""
 
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
 from tests.production.test_instrument_catalog_cutover import baseline, database, config  # noqa: F401  (fixtures)
 from tests.references.test_instrument_catalog import ROOT, catalog_api, first  # noqa: F401
 
@@ -46,3 +49,34 @@ def test_exhausted_adapter_is_marked_in_the_list(catalog_api):
         assert client.post(f"/api/production/instruments/{item['id']}/matings", json=body).status_code == 200
         listed = next(row for row in client.get(ROOT + "/instruments").json()["instruments"] if row["id"] == item["id"])
         assert listed["mating_status"] == status
+
+
+def test_client_due_with_a_zone_is_stored_as_the_moscow_calendar_day(catalog_api):
+    item = measuring(catalog_api)
+    for sent in ("2026-12-09T00:00:00+03:00", "2026-12-08T21:00:00Z", "2026-12-09T15:45:00"):
+        item = set_due(catalog_api, item, sent)
+        assert item["verification_due"].startswith("2026-12-09T00:00:00"), sent
+
+
+def test_list_query_count_does_not_grow_with_exhausted_adapters(catalog_api):
+    client = catalog_api
+    rows = client.get(ROOT + "/instruments").json()["instruments"][:3]
+    queries = []
+    listener = lambda *args: queries.append(args[2])  # noqa: E731
+    event.listen(Engine, "before_cursor_execute", listener)
+    try:
+        counts = []
+        for row in rows:
+            rf = client.put(f"/api/production/instruments/{row['id']}/rf-interfaces", json={
+                "version": 0, "role": "adapter", "mating_resource": 500, "interfaces": [
+                    {"series": "SMA", "body": "вилка", "center": "штырь"}, {"series": "SMA", "body": "розетка", "center": "гнездо"}]})
+            assert rf.status_code == 200, rf.text
+            body = {"end": "A", "delta": 500, "kind": "manual", "note": ""}
+            assert client.post(f"/api/production/instruments/{row['id']}/matings", json=body).status_code == 200
+            queries.clear()
+            listed = client.get(ROOT + "/instruments").json()["instruments"]
+            counts.append(len(queries))
+        assert sum(1 for entry in listed if entry["mating_status"] == "exhausted") == 3
+    finally:
+        event.remove(Engine, "before_cursor_execute", listener)
+    assert counts[0] == counts[1] == counts[2], counts

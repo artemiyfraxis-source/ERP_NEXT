@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
@@ -94,7 +94,7 @@ from .execution import (
 )
 from .marking_sources import serial_designation
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
-from .instrument_validity import shown_status, validity_of
+from .instrument_validity import shown_status, stored_due, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
 from .norm_fact import COUNTED_SINCE, counted_window
 from .worklog import SUMMARY_KEYS, WorkTimeEntry, percent, time_fact
@@ -285,6 +285,12 @@ class RegisterInstrumentPayload(BaseModel):
     verification_number: str | None = Field(default=None, min_length=1, max_length=255)
     verified_at: datetime | None = None
     verification_due: datetime | None = None
+
+    @field_validator("verification_due")
+    @classmethod
+    def _due_is_a_date(cls, value):
+        return stored_due(value)
+
     status: InstrumentStatus = InstrumentStatus.ACTIVE
     kind: InstrumentKind = InstrumentKind.MEASURING
     parent_id: UUID | None = None
@@ -311,6 +317,12 @@ class UpdateInstrumentPayload(BaseModel):
     verification_number: str | None = Field(default=None, min_length=1, max_length=255)
     verified_at: datetime | None = None
     verification_due: datetime | None = None
+
+    @field_validator("verification_due")
+    @classmethod
+    def _due_is_a_date(cls, value):
+        return stored_due(value)
+
     status: InstrumentStatus | None = None
     kind: InstrumentKind | None = None
     parent_id: UUID | None = None

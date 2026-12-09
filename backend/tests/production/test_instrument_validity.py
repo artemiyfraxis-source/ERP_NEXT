@@ -6,7 +6,7 @@ from uuid import uuid4
 import pytest
 
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.instrument_validity import is_expired, shown_status, validity_of
+from app.modules.production.instrument_validity import due_day, is_expired, shown_status, stored_due, validity_of
 from app.modules.production.traceability import InstrumentKind, InstrumentStatus, MeasurementInstrument
 from app.shared.clock import MOSCOW
 
@@ -50,10 +50,23 @@ def test_utc_server_clock_uses_the_moscow_date():
     assert refused(datetime(2026, 12, 9, 23, 30, tzinfo=UTC)) is True
 
 
-def test_timezone_aware_due_is_compared_by_its_date():
-    aware = datetime(2026, 12, 9, tzinfo=UTC)
+def test_timezone_aware_due_is_compared_by_its_moscow_date():
+    # 2026-12-09T00:00+03:00 — 21:00 UTC 8-го, но срок «до 9-го» по Москве: 9-го ещё действует, 10-го уже нет.
+    aware = datetime(2026, 12, 9, tzinfo=MOSCOW)
     assert is_expired(aware, datetime(2026, 12, 9, 23, 30, tzinfo=MOSCOW)) is False
     assert is_expired(aware, datetime(2026, 12, 10, 0, 30, tzinfo=MOSCOW)) is True
+    # тот же момент в UTC (8-е 21:00) — всё равно 9-е по Москве
+    assert is_expired(datetime(2026, 12, 8, 21, tzinfo=UTC), datetime(2026, 12, 9, 12, tzinfo=MOSCOW)) is False
+    assert due_day(datetime(2026, 12, 8, 21, tzinfo=UTC)) == date(2026, 12, 9)
+
+
+@pytest.mark.parametrize("sent,stored", [
+    (datetime(2026, 12, 9, tzinfo=MOSCOW), datetime(2026, 12, 9)),
+    (datetime(2026, 12, 8, 21, tzinfo=UTC), datetime(2026, 12, 9)),
+    (datetime(2026, 12, 9, 15, 45), datetime(2026, 12, 9)),
+    (None, None)])
+def test_due_is_stored_as_a_calendar_date(sent, stored):
+    assert stored_due(sent) == stored
 
 
 @pytest.mark.parametrize("days,state", [(-1, "expired"), (0, "soon"), (1, "soon"), (30, "soon"), (31, "valid"), (400, "valid")])

@@ -5,7 +5,7 @@
 суток в нём ничего не значит, берётся только дата.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from typing import Literal
 
 from app.shared.clock import MOSCOW
@@ -20,7 +20,16 @@ def shop_today(moment: datetime) -> date:
 
 
 def due_day(due: datetime | date) -> date:
-    return due.date() if isinstance(due, datetime) else due
+    """Календарный день срока. Момент с поясом переводится в Москву (`2026-12-09T00:00:00+03:00` — это 9-е, а не 8-е по UTC);
+    без пояса — уже московская дата."""
+    if isinstance(due, datetime):
+        return due.astimezone(MOSCOW).date() if due.tzinfo is not None else due.date()
+    return due
+
+
+def stored_due(due: datetime | None) -> datetime | None:
+    """Срок поверки хранится календарной датой — 00:00 по Москве, без пояса, что бы ни прислал клиент."""
+    return None if due is None else datetime.combine(due_day(due), time())
 
 
 def validity_of(due: datetime | date | None, moment: datetime) -> Validity | None:
