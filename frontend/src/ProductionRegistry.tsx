@@ -168,11 +168,11 @@ export function normSource(vswr: NonNullable<KbPlan["vswr"]>): string {
 }
 
 /** Изделия КБ с колонками её плана ОТК. */
-function KbItemsTable({ card, openItem }: { card: KbCard; openItem: (serialId: string) => void }) {
+function KbItemsTable({ card, openItem }: { card: KbCard; openItem: (serialId: string, row?: RegistryItem) => void }) {
   // У архивного номера нет изделия в ОТК: клик ничего не открывает (CSS `.reg-archive` снимает курсор и подсветку).
   return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows} columns={itemColumns(card.columns, card.plan)} rowKey={(row) => row.serial_id}
     storageKey={`production-registry-items-${card.columns.join("-")}`} exportName={`Реестр изделий ${card.project} ${card.item} (текущая страница)`}
-    onRowClick={(row) => { if (!row.archive) openItem(row.serial_id); }}
+    onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row); }}
     rowClassName={(row) => row.archive ? "reg-archive" : ""}
     rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
     phoneCards={false} emptyText="По отбору списка изделий КБ нет" />;
@@ -256,7 +256,7 @@ function useKb(group: RegistryGroup, loadKb: KbLoader) {
 const shownText = (card: KbCard) => card.shown < card.items ? `Изделия по отбору: ${formatNumber(card.shown)} из ${formatNumber(card.items)}` : `Все изделия КБ: ${formatNumber(card.items)}`;
 
 /** Раскрытая группа: план одной строкой и изделия КБ. */
-function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; loadKb: KbLoader; openItem: (id: string) => void; openCard: () => void }) {
+function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; loadKb: KbLoader; openItem: (id: string, row?: RegistryItem) => void; openCard: () => void }) {
   const { card, error, more } = useKb(group, loadKb);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!card) return <p className="empty">Загрузка…</p>;
@@ -272,7 +272,7 @@ function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; 
 }
 
 /** Карточка КБ: что и как мерится (чек-лист ОТК из ЭТК) и изделия с результатами. */
-export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: (id: string) => void }) {
+export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: (id: string, row?: RegistryItem) => void }) {
   const { card, error, more } = useKb(group, loadKb);
   const plan = card?.plan ?? null;
   return <PageWindow label={`КБ ${group.item} · ${group.project}`} width={1280} dismissable close={close}>
@@ -339,7 +339,9 @@ export function ProductionRegistry() {
   const [groups, setGroups] = useState<RegistryGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [item, setItem] = useState("");
+  const [item, setItemId] = useState("");
+  const [itemRow, setItemRow] = useState<RegistryItem | undefined>();
+  const setItem = (id: string, row?: RegistryItem) => { setItemId(id); setItemRow(row); };
   const [card, setCard] = useState<RegistryGroup | null>(null);
   const request = useRef(0);
   // Один запрос карточки КБ на КБ и отбор: раскрытая строка и окно «Карточка» берут его отсюда; новый отбор — заново.
@@ -461,6 +463,6 @@ export function ProductionRegistry() {
       {page && groups.length < page.total && <LoadMore busy={loading} token={groups.length} onMore={() => void load(filters, groups.length)} />}
     </section>
     {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} />}
-    {item && <QcItemWindow serialId={item} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
+    {item && <QcItemWindow serialId={item} regRow={itemRow ? { status: itemRow.status, date: itemRow.date, grn: itemRow.goods?.grn ?? "" } : undefined} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
   </section>;
 }

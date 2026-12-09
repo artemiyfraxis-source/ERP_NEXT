@@ -169,9 +169,13 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
     <input placeholder={placeholder} value={draft[key]} onChange={(event) => edit({ [key]: event.target.value })} /></label>;
   const withLots = plans.filter((plan) => plan.shortage > 0 && plan.lots.length > 0);
 
-  return <PageWindow label="Заявка на отгрузку" close={close} width={1200}>
+  // Что-то введено (проект, строки, ручная правка полей) — закрытие спрашивает, как «Календарь цеха» (#1296).
+  const [asking, setAsking] = useState(false);
+  const filled = project.trim() !== "" || selected.length > 0 || dirty.current.size > 0 || noDocs;
+  const leave = () => { if (filled) setAsking(true); else close(); };
+  return <PageWindow label="Заявка на отгрузку" close={leave} width={1200}>
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="secondary small" onClick={leave}>Закрыть</button></header>
       <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано».</p>
       <Banners error={error || cardError} notice={notice} />
       <div className="ship-form">
@@ -219,10 +223,15 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         <span className="ship-req-summary" aria-live="polite">{summary || "Укажите, сколько отгрузить"}</span>
         <label className="check-inline"><input type="checkbox" checked={noDocs} onChange={(event) => setNoDocs(event.target.checked)} />Без отгрузочных документов (только набрать)</label>
         <span className="ship-actions-end">
-          <button type="button" className="secondary" onClick={close}>Отмена</button>
+          <button type="button" className="secondary" onClick={leave}>Отмена</button>
           <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>Создать заявку</button>
         </span>
       </div>
     </form>
+    {asking && <PageWindow label="Несохранённая заявка на отгрузку" width={580} close={() => setAsking(false)}><div className="panel">
+      <h2>Закрыть без сохранения?</h2><p>Введённое в заявке будет потеряно.</p>
+      <div className="form-actions"><button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к заявке</button>
+        <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button></div>
+    </div></PageWindow>}
   </PageWindow>;
 }

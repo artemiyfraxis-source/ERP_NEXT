@@ -54,7 +54,7 @@ export function ProductionPassports() {
     {projects === null && <p className="empty">Загрузка…</p>}
     {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — паспорт появляется, когда ОТК примет изделие («Годен») или партию («Принять партию») в карточке задания ОТК.</p>}
     {projects !== null && projects.length > 0 && <DataTable rows={projects} columns={projectColumns} rowKey={(row) => row.project} label="Паспорта по проектам"
-      storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
+      searchText={(row) => row.numbers ?? []} storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
       onRowClick={(row) => setOpen(row.project)} rowTitle={(row) => `Карточка проекта ${row.project}`} />}
     {open && <PageWindow label={`Паспорта — проект ${open}`} width={1100} dismissable close={() => { setOpen(""); void load(); }}>
       <PassportProjectView project={open} close={() => { setOpen(""); void load(); }} />

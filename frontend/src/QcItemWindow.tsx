@@ -120,7 +120,7 @@ export function QcItemWindow(props: Omit<Parameters<typeof QcItemPanel>[0], "onL
   const [serialId, setSerialId] = useState(props.serialId);
   useEffect(() => setSerialId(props.serialId), [props.serialId]);
   return <PageWindow label={label} width={1280} close={props.close}>
-    <QcItemPanel {...props} serialId={serialId} onLabel={setLabel} onNavigate={setSerialId} />
+    <QcItemPanel {...props} regRow={serialId === props.serialId ? props.regRow : undefined} serialId={serialId} onLabel={setLabel} onNavigate={setSerialId} />
   </PageWindow>;
 }
 
@@ -128,7 +128,9 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "", onNavigate }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
+  /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
+  regRow?: { status: string; date: string; grn: string };
   serialId: string;
   canQuality: boolean;
   /** «Поток»: замер на ВАЦ открывается сразу, после него — назад к скану следующего. */
@@ -202,6 +204,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
 
   const item = card?.item;
   const number = item ? itemNumber(item) : "";
+  const shippedRow = Boolean(item && item.state === "waiting" && regRow && (regRow.status === "Отгружено" || regRow.status === "Сдано на ГП"));
   useEffect(() => { if (number) onLabel?.(`ОТК · ${number}`); }, [number]);
   const editable = Boolean(canQuality && item?.can_check);
   const instrumentOf = (check: QcItemCheck) => picked[check.position] ?? check.instrument_id ?? check.suggested_instrument_id ?? "";
@@ -301,7 +304,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
       {card && item && <>
         <div className="manual-stock-head qc-item-head qci-head">
           {embedded ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
-          <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
+          {shippedRow
+            ? <span className="qci-tag state-accepted" title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : ""].filter(Boolean).join(" · ")}</span>
+            : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
           {!embedded && <span className="qci-sub" title={`Задание ${item.task.number}`}>{[item.task.project, item.task.item.split(".").pop(), item.task.name,
             card.item.etk.revision != null ? `ЭТК ред. ${card.item.etk.revision}` : ""].filter(Boolean).join(" · ")}</span>}
           {!embedded && nav && nav.total > 1 && <span className="qci-nav" role="group" aria-label="Изделия задания">
@@ -315,7 +320,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
         </div>
         {error && <div className="error-banner" role="alert">{error}</div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
-        {item.blocked && <p className="warning-inline" role="status">{item.blocked}</p>}
+        {item.blocked && !shippedRow && <p className="warning-inline" role="status">{item.blocked}</p>}
         {outside && <div className="qc-otk-outside" role="status">
           <b>{item.accepted_by_sample ? "Принято по выборке" : needsVswr ? "Вне выборки ОТК — нужен замер КСВН"
             : `Вне выборки — принимается по образцу${sampleOf ? ` ${sampleOf}` : ""}`}</b>

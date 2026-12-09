@@ -38,7 +38,7 @@ const CARD: PassportProjectCard = {
 function answer(path: string) {
   if (path.startsWith("/api/production/passports/project")) return json(CARD);
   if (path === "/api/production/passports") {
-    return json({ projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2, issued: 1, last_date: "2026-12-01" }] });
+    return json({ projects: [{ project: "591К.3", customer: "ООО «Ромашка»", items: 4, passports: 2, issued: 1, last_date: "2026-12-01", numbers: ["FRX.591К.3.КБ1.1", "FRX.591К.3.КБ1.2"] }] });
   }
   return json({ detail: "нет" }, 404);
 }
@@ -171,4 +171,13 @@ it("words a legacy border item once, by the state of its series from the server"
   expect(awaiting).toHaveTextContent("Ждёт решения контролёра");
   expect(awaiting.textContent).not.toMatch(/нужен/i);
   for (const row of [open, awaiting]) expect(row.textContent).not.toMatch(/на границе/i);
+});
+
+it("finds a project by a factory number of its items", async () => {
+  serve(answer);
+  render(<ProductionPassports />);
+  await screen.findByText("591К.3");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "FRX.591К.3.КБ1.2" } });
+  expect(await screen.findByText("591К.3")).toBeTruthy();
+  expect(screen.queryByText("Ничего не найдено")).toBeNull();
 });

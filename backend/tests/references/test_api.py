@@ -307,3 +307,10 @@ def test_gost_awg_is_not_written_through_the_maps_and_still_must_be_sent(referen
     assert saved.status_code == 200
     assert omitted.status_code == 422
     assert references_api.get("/api/references/maps").json()["gost_awg"] == []
+
+
+def test_new_terminal_needs_series_and_article(references_api):
+    blank = references_api.post("/api/references/tech-operations", json={
+        "tab": "ter", "fields": {"Производитель": "JST", "От AWG": "26", "До AWG": "24"}})
+    assert blank.status_code == 422
+    assert "«Серия»" in str(blank.json()) and "Артикул контакта" in str(blank.json())

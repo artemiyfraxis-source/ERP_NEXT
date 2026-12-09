@@ -332,6 +332,20 @@ def _check_terminal_card(tab: TechOperationTab, fields: dict[str, str]) -> None:
         raise ReferenceValidationError("; ".join(problems))
 
 
+def _check_terminal_identity(tab: TechOperationTab, fields: dict[str, str]) -> None:
+    """БД.ТЕР «Терминалы», new row: a contact with no series and no article cannot be found or ordered — refused with
+    the fields named (a row with only maker + AWG was saved blank and could not be deleted)."""
+    if tab != TechOperationTab.TERMINAL:
+        return
+    missing = []
+    if not str(fields.get("terSeries") or "").strip():
+        missing.append("«Серия»")
+    if not (str(fields.get("terArticle") or "").strip() or str(fields.get("terArticleBag") or "").strip()):
+        missing.append("«Артикул контакта (катушка)» или «Артикул контакта (пакет)»")
+    if missing:
+        raise ReferenceValidationError("Терминал без " + " и ".join(missing) + ": заполните — иначе запись не найти и не заказать")
+
+
 def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> dict[str, str]:
     """REFA-05 / REFB-02: the numbers the ETK generator and planning read (`technology.checked_numbers`) — a changed
     one is empty or a number of its field's kind («abc», «-5», «два» refused, the field named); returns `after` with
@@ -1074,6 +1088,7 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
         pad = [name for name in custom_columns(tab, uow) if name not in _dropped_columns(tab)]
         fields = _without_empty_cable_columns(tab, {**{name: "" for name in pad}, **sync_schema_fields(tab.value, fields)})
     _check_terminal_card(tab, fields)
+    _check_terminal_identity(tab, fields)
     fields = _check_numbers(tab, checked_against or {}, fields)
     _check_unique(tab, fields, uow)
     if tab == TechOperationTab.OPERATION:

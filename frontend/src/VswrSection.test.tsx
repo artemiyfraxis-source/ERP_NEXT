@@ -20,3 +20,8 @@ it("asks for the re-measure reason when the item already has a measurement", () 
   expect(uploadProblems({ ...base, remeasure: true, remeasureReason: "  " })).toEqual(["Изделие уже измерено — укажите причину повторного измерения"]);
   expect(uploadProblems({ ...base, remeasure: true, remeasureReason: "загрязнение соединителей" })).toEqual([]);
 });
+
+it("the missing-file reminder is a neutral hint, not a red error", () => {
+  expect(uploadProblems({ instrumentId: "i1", file: null, bandFrom: "", bandTo: "", verdict: "", reason: "",
+    norm: { status: "ok", reason: "", vswr_max: 1.45 } as unknown as Parameters<typeof uploadProblems>[0]["norm"] })).toEqual(["Приложите файл замера"]);
+});

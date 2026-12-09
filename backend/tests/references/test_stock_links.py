@@ -172,7 +172,7 @@ def test_reading_needs_the_references_view_and_writing_their_edit(stock_refs):
 def test_a_terminal_edit_journals_the_column_named_not_the_schema_value_derived_from_it(stock_refs):
     client, lot, _, _ = stock_refs
     terminal = client.post("/api/references/tech-operations", json={"tab": "ter", "fields": {
-        "Производитель": "Connfly", "Product Name": "", "Series": "I-DS1066"}}).json()
+        "Производитель": "Connfly", "Product Name": "", "Series": "I-DS1066", "Артикул контакта (REEL)": "I-DS1066-1"}}).json()
     assert terminal["fields"].get("terComponent", "") == ""
 
     response = client.post("/api/references/stock-links", json={"lot_id": str(lot.id), "record_id": terminal["id"],
