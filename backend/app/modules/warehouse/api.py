@@ -188,7 +188,7 @@ class StockItemInput(BaseModel):
     name: str = Field(default="", max_length=1024)
     item_type: str = Field(default="", max_length=255)
     purpose: str = Field(default="", max_length=128)  # empty → «Склад»
-    unit: str = Field(default="", max_length=32)  # empty → «шт»
+    unit: str = Field(default="", max_length=32)  # required: empty → the row's error, never a silent «шт»
     quantity: Annotated[str, Field(max_length=64)] | int | float | None = None
     storage_location: str = Field(default="", max_length=64)
     # Lot passport (SK-6), all optional. МАССА 1 ШТ: weight of 1, 10 or 100 pieces, grams, as typed.
@@ -500,6 +500,10 @@ def _totals(item) -> dict:
         "available": _number(item.available),
         "lots": item.lots,
         "units": sorted(item.units),
+        "by_unit": [
+            {"unit": unit, "balance": _number(sums[0]), "reserved": _number(sums[1]), "available": _number(sums[2])}
+            for unit, sums in sorted(item.by_unit.items())
+        ],
     }
 
 

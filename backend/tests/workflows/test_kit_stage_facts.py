@@ -34,7 +34,7 @@ def test_partial_shipment_before_erp_is_not_a_shipped_kb():
 
 
 def _kit_facts(status: FulfillmentStatus) -> dict[str, set[str]]:
-    request = SimpleNamespace(status=status, purpose="33МФ.2-КБ1 жгут")
+    request = SimpleNamespace(status=status, purpose="33МФ.2-КБ1 жгут", remainder_closed=None)
     facts, _marks = kit_stage_facts(cards=(), tasks=(), fulfillment=(request,), goods=(), marks={})
     return facts
 

@@ -175,6 +175,8 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Закрытие остатка меняет заказ: без причины не закрываем (обход склада 09.12) — она остаётся в заявке и журнале.
+  const [reason, setReason] = useState("");
   if (!request) return null;
   const issued = request.pieces_issued ?? 0;
   const total = request.kb_quantity ?? 0;
@@ -182,10 +184,14 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
   const waiting = request.lines.filter((line) => !line.lot && Number(line.issued) < Number(line.requirement) && Number(line.reserved) === 0).length;
 
   async function run() {
+    if (!reason.trim()) {
+      setError("Укажите причину: почему остаток КБ больше не выдают");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
-      const closed = await fulfillmentApi.closeRemainder(request!.id, request!.version);
+      const closed = await fulfillmentApi.closeRemainder(request!.id, request!.version, reason.trim());
       setResult(closed.message);
       done(closed.message);
     } catch (reason) {
@@ -200,9 +206,13 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     title={<>Закрыть остаток · {kbName(request)} <span className="muted">· {projectOfRequest(request)}</span></>}
     sub={<>Выдано <b>{issued}</b> из {total} шт</>} meta={<WinMeta request={request} />}>
     {result && <ResultBanner text={result} />}
-    <p className="muted">КБ станет {issued} шт — все выданы. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
+    <p className="muted">Больше не выдаём: в заявке останется «выдано {issued} из {total} шт, остаток закрыт» с причиной. Невыданный резерв вернётся на склад, ожидание недостающего снимется.</p>
     <KbTabs requests={requests} active={request.id} pick={pick} />
     {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
+    {!result && <label className="fb-reason">Причина *
+      <input name="remainder-reason" autoComplete="off" maxLength={500} value={reason} aria-invalid={error !== "" && !reason.trim()}
+        placeholder="например: заказчик сократил партию" onChange={(event) => setReason(event.target.value)} />
+    </label>}
     <h3>Вернётся в свободный остаток: {back.length} поз.</h3>
     <div className="table-wrap"><table className="grid wide" aria-label="Вернётся на склад"><thead><tr>
       <th>Позиция</th><th className="num">Количество</th><th>Ед.</th><th>ГРН / партия</th></tr></thead>
@@ -217,7 +227,7 @@ export function CloseRemainderWindow({ requests, close, done, stale }: PortionWi
     <div className="fulfillment-actions">
       {result ? <button type="button" className="primary" onClick={close}>Готово</button> : <>
         <button type="button" className="secondary" onClick={close}>Отмена</button>
-        <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Закрыть остаток</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => void run()}>Больше не выдавать</button>
       </>}
     </div>
   </Shell>;

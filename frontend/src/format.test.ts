@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   countLabel, displayCell, formatDate, formatDateTime, formatDay, formatDayMonth, formatMoment, formatNumber, formatQty,
-  kbLabel, plural, toNumber, unitLabel,
+  kbLabel, plural, toNumber, unitConflict, unitKey, unitLabel,
 } from "./format";
 
 describe("formatDate", () => {
@@ -114,4 +114,14 @@ describe("kbLabel", () => {
     expect(kbLabel("", "КБ1")).toBe("КБ1");
     expect(kbLabel(null)).toBe("");
   });
+});
+
+it("one unit table with the backend: «упак» ≡ «уп», «пог. м» ≡ «м», «Шт.» ≡ «шт»; «компл» ≠ «шт», «кг» ≠ «г»", () => {
+  expect(unitKey("упаковка")).toBe(unitKey("уп"));
+  expect(unitKey("пог. м")).toBe("м");
+  expect(unitKey("М.")).toBe("м");
+  expect(unitConflict("Шт.", "шт")).toBe(false);
+  expect(unitConflict("компл", "шт")).toBe(true);
+  expect(unitConflict("кг", "г")).toBe(true);
+  expect(unitConflict("", "м")).toBe(false);
 });

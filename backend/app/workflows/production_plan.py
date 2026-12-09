@@ -224,7 +224,8 @@ def kit_stage_facts(
         FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
     }
     for request in fulfillment:
-        if request.status in picked:
+        # A kit whose remainder was closed («Закрыть остаток») went out short of its КБ: not «набрана» (owner's walk 09.12).
+        if request.status in picked and request.remainder_closed is None:
             key = kit_key_from_purpose(request.purpose)
             if key:
                 facts["kit"].add(key)

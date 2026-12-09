@@ -23,7 +23,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 from .application import ConcurrentFulfillmentUpdate, LineUseReader, kit_key, next_request_number, request_sequence
 from .domain import (
     FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, Handout,
-    HandoutKind, KitReserve, LotSnapshot, Receiver, kb_of,
+    HandoutKind, KitReserve, LotSnapshot, Receiver, RemainderClosed, kb_of,
 )
 
 # The partial UNIQUE of migration 0089: one live (not «Отменена») MAIN request per project + КБ; «Довыдача» is free.
@@ -41,7 +41,16 @@ PIECES_CHECK = (
 )
 KB_MAIN_CHECK = "kind = 'main' OR kb_quantity IS NULL"
 PARTLY_CHECK = "status <> 'Выдана частично' OR (pieces_issued > 0 AND pieces_issued < kb_quantity)"
-LINE_NONNEG_CHECK = "requirement >= 0 AND reserved >= 0 AND issued >= 0"
+# «Закрыть остаток» (migration 0261): either nothing, or the original КБ above the issued one with who, when and a
+# reason — a closed remainder never loses its trace, and the original need is never below what is left.
+REMAINDER_CLOSED_CHECK = (
+    "(remainder_closed_kb IS NULL AND remainder_closed_by IS NULL AND remainder_closed_at IS NULL"
+    " AND remainder_closed_reason IS NULL)"
+    " OR (remainder_closed_kb IS NOT NULL AND kb_quantity IS NOT NULL AND remainder_closed_kb > kb_quantity"
+    " AND remainder_closed_by IS NOT NULL AND remainder_closed_at IS NOT NULL"
+    " AND remainder_closed_reason IS NOT NULL AND remainder_closed_reason <> '')"
+)
+LINE_NONNEG_CHECK ="requirement >= 0 AND reserved >= 0 AND issued >= 0"
 LINE_ONE_SIDE_CHECK = "reserved = 0 OR issued = 0"
 LINE_WITHIN_CHECK = "reserved + issued <= requirement"
 LINE_SETTLED_CHECK = "returned_good + defective_returned + defective_missing <= issued"
@@ -57,6 +66,7 @@ class FulfillmentRequestRow(Base):
         CheckConstraint(PIECES_CHECK, name="ck_fulfillment_requests_pieces"),
         CheckConstraint(KB_MAIN_CHECK, name="ck_fulfillment_requests_kb_main"),
         CheckConstraint(PARTLY_CHECK, name="ck_fulfillment_requests_partly"),
+        CheckConstraint(REMAINDER_CLOSED_CHECK, name="ck_fulfillment_requests_remainder_closed"),
         # One live request per КБ of a project (migration 0089): a second «Отправить на комплектацию» can't double it.
         Index(
             "uq_fulfillment_requests_live_kit", "project_key", "item_index", unique=True,
@@ -92,6 +102,11 @@ class FulfillmentRequestRow(Base):
     kb_quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     pieces_issued: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     pieces_waived: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    # «Закрыть остаток» (migration 0261): the КБ quantity before the close, who / when / why — all four or none.
+    remainder_closed_kb: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    remainder_closed_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    remainder_closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    remainder_closed_reason: Mapped[str | None] = mapped_column(Text(), nullable=True)
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -409,6 +424,10 @@ class SqlAlchemyFulfillmentRepository:
             pieces_issued=row.pieces_issued or 0,
             pieces_waived=row.pieces_waived or 0,
             handouts=tuple(_handout(handout) for handout in handouts),
+            remainder_closed=RemainderClosed(
+                kb_quantity=row.remainder_closed_kb, by=row.remainder_closed_by or "", at=row.remainder_closed_at,
+                reason=row.remainder_closed_reason or "",
+            ) if row.remainder_closed_kb is not None else None,
         )
 
     def get(self, request_id: UUID) -> FulfillmentRequest | None:
@@ -579,6 +598,11 @@ class SqlAlchemyFulfillmentRepository:
         row.kb_quantity = request.kb_quantity
         row.pieces_issued = request.pieces_issued
         row.pieces_waived = request.pieces_waived
+        closed = request.remainder_closed
+        row.remainder_closed_kb = closed.kb_quantity if closed is not None else None
+        row.remainder_closed_by = closed.by if closed is not None else None
+        row.remainder_closed_at = closed.at if closed is not None else None
+        row.remainder_closed_reason = closed.reason if closed is not None else None
         self.session.flush()
         existing = {
             line.id: line

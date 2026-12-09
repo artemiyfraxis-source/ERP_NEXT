@@ -209,8 +209,8 @@ NAMED = {"name": "Позиция", "item_type": "Соединитель"}  # a h
 def test_mixed_quick_entry_allocates_per_category_and_retries_atomically(stand):
     client, sessions = stand
     payload = {"operation_id": str(uuid4()), "items": [
-        {"article": "A", "quantity": "2", "storage_location": "2A1", "grn_category": "PPM", **NAMED},
-        {"article": "A", "quantity": "2", "storage_location": "2A2", "grn_category": "GOS",
+        {"unit": "шт", "article": "A", "quantity": "2", "storage_location": "2A1", "grn_category": "PPM", **NAMED},
+        {"unit": "шт", "article": "A", "quantity": "2", "storage_location": "2A2", "grn_category": "GOS",
          "grn_context": {"purpose": "Уборка"}, **NAMED}]}
     first = client.post("/api/stock/batches", json=payload)
     assert first.status_code == 200, first.text
@@ -225,7 +225,7 @@ def test_mixed_quick_entry_allocates_per_category_and_retries_atomically(stand):
 @pytest.mark.parametrize("all_invalid", [True, False])
 def test_quick_retry_cannot_replace_the_valid_subset(stand, all_invalid):
     client, sessions = stand
-    row = {"article": "A", "quantity": "1", "storage_location": "2A1", "grn_category": "PPM", **NAMED}
+    row = {"unit": "шт", "article": "A", "quantity": "1", "storage_location": "2A1", "grn_category": "PPM", **NAMED}
     payload = {"operation_id": str(uuid4()), "items": [row, {**row, "quantity": "0"}]}
     assert client.post("/api/stock/batches", json=payload).json()["added"] == 1
     payload["items"] = [{**row, "quantity": "0"}, {**row, "quantity": "0" if all_invalid else "1"}]

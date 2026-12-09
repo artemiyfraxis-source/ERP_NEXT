@@ -127,6 +127,10 @@ def database(tmp_path, monkeypatch):
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN kb_quantity INTEGER"))
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_issued INTEGER NOT NULL DEFAULT 0"))
         connection.execute(text("ALTER TABLE fulfillment_requests ADD COLUMN pieces_waived INTEGER NOT NULL DEFAULT 0"))
+        # 0261: «Закрыть остаток» — the КБ before the close and who / when / why.
+        for column in ("remainder_closed_kb INTEGER", "remainder_closed_by VARCHAR(255)", "remainder_closed_at DATETIME",
+                       "remainder_closed_reason TEXT"):
+            connection.execute(text(f"ALTER TABLE fulfillment_requests ADD COLUMN {column}"))
         Base.metadata.tables["fulfillment_request_counters"].create(connection)
         # 0249: «Получил» — the kit repository reads every request's handouts.
         Base.metadata.tables["fulfillment_handouts"].create(connection)

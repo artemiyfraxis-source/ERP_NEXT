@@ -40,8 +40,8 @@ HEADER = {
     "upd_number": "123", "upd_date": "2026-10-20", "purpose": "591К.3",
     "scan_file": "/api/stock/receipts/files/00000000-0000-4000-8000-000000000123",
 }
-LINE = {"article": "CON-001", "quantity": "10", "storage_location": "2A1", "labels": 3, "grn_category": "PPM",
-        "item_type": "Соединитель", "name": "Разъём"}
+LINE = {"article": "CON-001", "quantity": "10", "unit": "шт", "storage_location": "2A1", "labels": 3,
+        "grn_category": "PPM", "item_type": "Соединитель", "name": "Разъём"}
 PNG = bytes.fromhex(
     "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
     "1f15c4890000000d49444154789c63f80f00000101000518d84e0000000049454e44ae426082"

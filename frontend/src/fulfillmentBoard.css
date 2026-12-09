@@ -150,3 +150,12 @@
 /* Закрытая карточка узкая: проект и КБ переносятся, а не режутся многоточием; меню «⋯» по ширине пунктов, чтобы не обрезаться краем колонки. */
 .board.fb .board-card.is-closed .board-card-title { white-space: normal; overflow-wrap: anywhere; text-overflow: clip; }
 .board.fb .board-menu-list { min-width: 0; width: max-content; }
+/* «Закрыть остаток»: обязательная причина (обход склада 09.12) — поле во всю ширину окна под предупреждением. */
+.fb-reason { display: grid; gap: 4px; margin: 10px 0; font-size: 13px; font-weight: 600; }
+.fb-reason input { width: 100%; font-weight: 400; }
+.fb-reason input[aria-invalid="true"] { border-color: var(--tone-danger); }
+/* «Исправить единицу позиции» и партии в другой единице в выборе ГРН (ревью #1297). */
+.unit-fix p { margin: 8px 0; }
+.lot-other-unit td { color: var(--muted-foreground); }
+.lot-other-unit small { color: var(--tone-warn); }
+.unit-fix-link { margin-top: 4px; }

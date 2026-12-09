@@ -27,6 +27,7 @@ import { useCanPrint } from "./rights";
 import { countLabel, formatNumber } from "./format";
 import { parseDecimal } from "./decimalInput";
 import { parseServerTime } from "./serverTime";
+import { stockUnitTotalsText } from "./stockUnitTotals";
 import { BUSY_TITLE } from "./WarehousePlaceHint";
 import { stockQuantity, UndoLast, WarehouseScanResults, type ScanRequest } from "./WarehouseScan";
 import { WarehouseReceipt } from "./WarehouseReceipt";
@@ -170,14 +171,10 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
   );
   const totals = totalsState.data?.group === groupBy ? totalsState.data : null;
   // «В резерве N шт · свободно M шт» for the whole filter: the server sums of the groups (grouped table) or the lots when all are loaded.
+  // Per unit (walk 09.12): metres, pieces and packs are never summed under one «шт».
   const reserveTotal = useMemo(() => {
-    const rows = flat ? (cursor ? null : [{ reserved: quantity(lots, "reserved"), available: quantity(lots, "available"), units: [...new Set(lots.map((lot) => lot.unit).filter(Boolean))] }]) : totals?.groups ?? null;
-    if (!rows) return "";
-    const units = [...new Set(rows.flatMap((row) => Number(row.reserved) > 0 ? row.units : []))];
-    const round = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
-    const sum = round(rows.reduce((acc, row) => acc + Number(row.reserved), 0));
-    const free = round(rows.reduce((acc, row) => acc + Number(row.available), 0));
-    return sum > 0 && units.length === 1 ? `в резерве ${sum} ${units[0]} · свободно ${free} ${units[0]}` : "";
+    const rows = flat ? (cursor ? null : lots) : totals?.groups.flatMap((group) => group.by_unit ?? []) ?? null;
+    return rows ? stockUnitTotalsText(rows) : "";
   }, [flat, cursor, lots, totals]);
   const groupedLots = useMemo(() => warehouseGroups(lots, groupBy, sort, totals, !cursor), [lots, groupBy, sort, totals, cursor]);
   // «Колонки»: each table has its own order and set of columns, the viewer changes both. The layout is the person's own,

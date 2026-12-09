@@ -1145,7 +1145,8 @@ it("a lot card leads with the free quantity; the balance and the reserve are the
 it("the reserve of a group and of the page head come from the server sums, a row shows its own lot", async () => {
   const totals = {
     group: "series",
-    groups: [{ group: "LOT-2409", articles: 1, balance: "300", reserved: "180", available: "120", lots: 4, units: ["шт"] }],
+    groups: [{ group: "LOT-2409", articles: 1, balance: "300", reserved: "180", available: "120", lots: 4, units: ["шт"],
+      by_unit: [{ unit: "шт", balance: "300", reserved: "180", available: "120" }] }],
     articles: [{ group: "LOT-2409", article: "ghr-04v-s", balance: "300", reserved: "180", available: "120", lots: 4, units: ["шт"] }],
   };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

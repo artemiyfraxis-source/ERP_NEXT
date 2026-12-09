@@ -249,8 +249,8 @@ def test_quick_entry_writes_the_canonical_type(warehouse_api):  # noqa: F811
     client, _ = warehouse_api
 
     response = client.post("/api/stock/batches", json=quick_payload({"items": [
-        {"article": "A-1", "quantity": "1", "storage_location": "1F4", "item_type": " мультипровод "},
-        {"article": "A-2", "quantity": "1", "storage_location": "1F4", "item_type": "Реле"},
+        {"unit": "шт", "article": "A-1", "quantity": "1", "storage_location": "1F4", "item_type": " мультипровод "},
+        {"unit": "шт", "article": "A-2", "quantity": "1", "storage_location": "1F4", "item_type": "Реле"},
     ]}))
 
     assert response.status_code == 200, response.text

@@ -10,6 +10,8 @@ import re
 from typing import Sequence
 from uuid import UUID, uuid4
 
+from app.shared.units import unit_key
+
 
 class FulfillmentValidationError(ValueError):
     """A fulfillment transition would break stock traceability."""
@@ -139,13 +141,32 @@ def kb_quantity_of(run: object) -> int | None:
 
 # Counting units of a portion (mirrors techcards PIECE_UNITS — no cross-module import): no half pieces.
 _PIECE_UNITS = frozenset({"шт"})
-_UNIT_SYNONYMS = {"m": "м", "метр": "м", "метры": "м", "штука": "шт", "pcs": "шт"}
 
 
 def _unit_key(unit: str | None) -> str:
-    """«шт» ≡ «Шт.», «м» ≡ «m» (the spellings `application.same_unit` folds): a lot spelled otherwise is one position."""
-    folded = str(unit or "").strip().rstrip(".").casefold()
-    return _UNIT_SYNONYMS.get(folded, folded)
+    """The shared spelling key (`app.shared.units`): «шт» ≡ «Шт.», «м» ≡ «m» ≡ «пог. м», «уп» ≡ «упак»."""
+    return unit_key(unit)
+
+
+# НЕДОБОР / the run-change answer when a position's unit differs from the kitset's (review of #1297).
+MANUAL_UNIT_NOTE = "отличается от спецификации"
+
+
+def unit_differs_note(name: str, line_units: str, spec_unit: str) -> str:
+    """«Компаунд: единица позиции (кг, шт) отличается от спецификации (шт) — пересчитайте количество сами»."""
+    return f"{name}: единица позиции ({line_units}) {MANUAL_UNIT_NOTE} ({spec_unit}) — пересчитайте количество сами"
+UNIT_FIX_HINT = ("единица заявки неверна → «Исправить единицу позиции»; "
+                 "единица партии неверна → карточка партии на Складе")
+
+
+def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
+    """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
+    A lot never changes the unit of a need (owner's walk 09.12: wire in «шт» turned a «24 м» need into «24 шт»); the text
+    names both ways out (review of #1297) — which side is wrong only the storekeeper knows."""
+    lot_key, need_key = _unit_key(lot_unit), _unit_key(need_unit)
+    if lot_key and need_key and lot_key != need_key:
+        return f"Партия в {str(lot_unit).strip()}, потребность в {str(need_unit).strip()}: {UNIT_FIX_HINT}"
+    return ""
 
 
 def portion_group_key(line: FulfillmentLine) -> tuple[str, str, str]:
@@ -296,13 +317,15 @@ class FulfillmentLine:
         amount = _positive(quantity, "Резерв")
         if amount > self.requirement:
             raise FulfillmentValidationError("Резерв не может превышать потребность")
-        # issueAttachLot_: the bound row takes the lot's ЕД.ИЗМ; the remainder row keeps the position's own unit.
-        # A lot found for a line marked «нет на складе» (a delivery came): the bound part loses the mark, the rest
-        # keeps it.
-        lot_unit = str(unit or "").strip()
-        bound = replace(
-            self, requirement=amount, reserved=amount, lot=lot, unit=lot_unit or self.unit, absent_at=None, absent_by="",
-        )
+        # The need keeps its own unit: a lot in another unit is refused (owner's walk 09.12 — SUPPLYMAP issueAttachLot_
+        # copied the lot's ЕД.ИЗМ onto the line and turned «24 м» into «24 шт»). A lot found for a line marked «нет на
+        # складе» (a delivery came): the bound part loses the mark, the rest keeps it.
+        refused = unit_mismatch(unit, self.unit)
+        if refused:
+            raise FulfillmentValidationError(f"«{self.name or self.article}»: {refused}")
+        # A need without a unit takes the lot's (filling, not rewriting — review of #1297).
+        bound = replace(self, requirement=amount, reserved=amount, lot=lot, absent_at=None, absent_by="",
+                        unit=self.unit if self.unit.strip() else str(unit or "").strip())
         remainder = None
         if amount < self.requirement:
             remainder = replace(
@@ -551,6 +574,19 @@ class _PortionGroup:
 
 
 @dataclass(frozen=True)
+class RemainderClosed:
+    """«Закрыть остаток»: the КБ was `kb_quantity` pieces before; `by` closed it at `at` for `reason`."""
+
+    kb_quantity: int
+    by: str
+    at: datetime
+    reason: str
+
+
+REMAINDER_REASON_LIMIT = 500
+
+
+@dataclass(frozen=True)
 class FulfillmentRequest:
     id: UUID
     number: str
@@ -587,6 +623,9 @@ class FulfillmentRequest:
     pieces_waived: int = 0
     # Every handout with its receiver (migration 0249), in `seq` order; requests issued before it have none.
     handouts: tuple[Handout, ...] = ()
+    # «Закрыть остаток» (owner's walk 09.12): the КБ quantity before the close and who / when / why closed it. The kit is
+    # «Готово» with `kb_quantity` = the pieces issued, but the original need stays visible and the kit is not «набрана».
+    remainder_closed: RemainderClosed | None = None
 
     def handed_out(
         self,
@@ -686,6 +725,61 @@ class FulfillmentRequest:
         portion issued don't count. A kit with nothing left to hand out is not «reserved»."""
         pending = [line for line in self.lines if line.issued == 0]
         return bool(pending) and all(line.covered for line in pending)
+
+    def correct_line_unit(self, line_id: UUID, unit: str, quantity: Decimal) -> tuple[FulfillmentRequest, FulfillmentLine]:
+        """«Исправить единицу позиции» (review of #1297): the need was written in the wrong unit («Компаунд 1 шт», the
+        lot is in кг). Only a line with no lot, no reserve, nothing issued and no «есть, но не заведено» mark; the new
+        unit AND the new quantity are given together (100 шт are not 170 м — the number is never carried over). Other
+        parts of the same position must already be in the new unit, so a position never mixes units. The project's
+        specification is not changed. → (request, the line before)."""
+        self._require_editable()
+        line = next((item for item in self.lines if item.id == line_id), None)
+        if line is None:
+            raise FulfillmentValidationError("Позиция заявки не найдена")
+        if line.lot is not None or line.reserved > 0 or line.issued > 0 or line.off_book:
+            raise FulfillmentValidationError(
+                f"«{line.name or line.article}»: единицу исправляют только у позиции без партии, резерва и выдачи — "
+                "сначала снимите партию или отметку"
+            )
+        new_unit = " ".join(str(unit or "").split())
+        if not new_unit:
+            raise FulfillmentValidationError("Укажите новую единицу")
+        if len(new_unit) > 32:
+            raise FulfillmentValidationError("Единица — не длиннее 32 знаков")
+        if quantity is None:
+            raise FulfillmentValidationError("Укажите количество в новой единице: единицу без количества не меняют")
+        amount = _positive(quantity, "Количество")
+        if _unit_key(new_unit) == _unit_key(line.unit):
+            raise FulfillmentValidationError(f"Позиция уже в «{line.unit}» — исправлять нечего")
+        # Every other part of the position must already be in the new unit: a position never mixes units. A part in the
+        # old unit is named with the step that folds it into this one (unbind / clear a mark merge free parts, FF-6).
+        other = next((item for item in self.lines if item.requirement_id == line.requirement_id and item.id != line.id
+                      and _unit_key(item.unit) != _unit_key(new_unit)), None)
+        if other is not None:
+            name = line.name or line.article
+            if other.issued > 0:
+                raise FulfillmentValidationError(
+                    f"«{name}»: часть позиции уже выдана в «{other.unit}» — единицу позиции не исправить, "
+                    "недостающее оформите «Довыдачей»"
+                )
+            step = ("снимите партию с другой части" if other.lot is not None or other.reserved > 0
+                    else "снимите отметку «есть, но не заведено» с другой части" if other.off_book
+                    else "снимите отметку «нет на складе» с другой части" if other.absent
+                    else "снимите отметку с этой части")
+            raise FulfillmentValidationError(
+                f"«{name}»: другая часть позиции в «{other.unit}» — {step}, части сольются, затем исправьте единицу"
+            )
+        corrected = replace(line, unit=new_unit, requirement=amount)
+        lines = tuple(corrected if item.id == line_id else item for item in self.lines)
+        return replace(self, lines=lines, shortfall_note=None, version=self.version + 1), line
+
+    def noted_unit_skip(self, line_id: UUID, grn: str, lot_unit: str) -> FulfillmentRequest:
+        """An automatic binding passed a lot over because of its unit: the reason goes into НЕДОБОР («есть партия … в м —
+        единица заявки шт»), never silence (review of #1297). The next pick rewrites НЕДОБОР from the lines."""
+        line = next((item for item in self.lines if item.id == line_id), None)
+        if line is None:
+            return self
+        return self._with_notes([f"{line.name or line.article}: есть партия {grn} в {str(lot_unit).strip()} — единица заявки {line.unit}"])
 
     def bind_line(
         self,
@@ -1174,6 +1268,7 @@ class FulfillmentRequest:
             known = wanted.get(key)
             wanted[key] = item if known is None else replace(known, need=known.need + item.need)
         order = list(wanted)
+        listed = set(order)
         for line in self.lines:
             key = item_line_key(line.article, line.name)
             if key not in wanted:
@@ -1181,9 +1276,18 @@ class FulfillmentRequest:
                 order.append(key)
         lines = list(self.lines)
         changed = False
+        manual: list[str] = []
         for key in order:
             item = wanted[key]
             own = [line for line in lines if item_line_key(line.article, line.name) == key]
+            # A position with ANY part in another unit than the kitset (corrected by hand, or a legacy line that took its
+            # lot's unit — REQ.26.0000146 «Компаунд» 1 кг + 1 шт) is never compared with the kitset's need: шт, м and кг
+            # are not added — the person recounts it (review of #1297).
+            unit = _unit_key(item.unit)
+            if key in listed and unit and own and any(_unit_key(line.unit) != unit for line in own):
+                units = ", ".join(dict.fromkeys(line.unit.strip() for line in own))
+                manual.append(unit_differs_note(item.name or item.article, units, item.unit.strip()))
+                continue
             have = sum((line.requirement for line in own), Decimal("0"))
             delta = item.need - have
             if delta > 0:
@@ -1226,16 +1330,26 @@ class FulfillmentRequest:
                 )
             kb = kb_quantity if isinstance(kb_quantity, int) and not isinstance(kb_quantity, bool) and kb_quantity >= 1 else None
         if not changed:
-            return self if kb == self.kb_quantity else replace(self, kb_quantity=kb, version=self.version + 1)
+            noted = self._with_notes(manual)
+            if kb == self.kb_quantity and noted is self:
+                return self
+            return replace(noted, kb_quantity=kb, version=self.version + 1)
         if not lines:
             raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
         resized = tuple(lines)
         status = self.status
         if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
             status = FulfillmentStatus.UNDERFILLED
-        return replace(
-            self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1,
-        )
+        updated = replace(self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
+        return updated._with_notes(manual)
+
+    def _with_notes(self, notes: Sequence[str]) -> FulfillmentRequest:
+        """НЕДОБОР with `notes` added (each once); the request itself when every note is already there."""
+        current = self.shortfall
+        fresh = [note for note in notes if note not in current]
+        if not fresh:
+            return self
+        return replace(self, shortfall_note="; ".join(part for part in (current, *fresh) if part))
 
     # ── Portions: «выдать на N шт» (owner 07.12.2026) ──────────────────────────────────────────────────────────────
 
@@ -1483,17 +1597,26 @@ class FulfillmentRequest:
         """Pieces handed in by the shop that are neither issued nor confirmed yet (`over_report_pieces`)."""
         return over_report_pieces(delivered, self.pieces_issued, self.pieces_waived)
 
-    def close_remainder(self) -> tuple[FulfillmentRequest, OverReportCut]:
+    def close_remainder(self, reason: str, by: str, at: datetime) -> tuple[FulfillmentRequest, OverReportCut]:
         """«Закрыть остаток» (owner 07.12.2026): production of a partly issued КБ stopped — what is not handed out is
         not needed. Every line not issued goes: a lot line's reserve is released (the caller moves the lots, newest
         ГРН first like the over-report cut), waiting / «нет на складе» and «есть, но не заведено» need is dropped.
         The КБ becomes the pieces issued (pieces_waived unchanged) and the kit «Готово» — everything it has is out; a
-        return is «Вернуть на склад». Issued lines and their write-offs stay as they are. Only from «Выдана частично»."""
+        return is «Вернуть на склад». Issued lines and their write-offs stay as they are. Only from «Выдана частично».
+        The КБ quantity before the close, who closed it, when and why stay on the request (`remainder_closed`): a close
+        without a reason is refused (owner's walk 09.12: the kit shrank 20 → 5 without a trace)."""
         if self.status is not FulfillmentStatus.PARTLY_ISSUED:
             raise FulfillmentValidationError(
                 f"Закрыть остаток можно только у заявки «{FulfillmentStatus.PARTLY_ISSUED.value}», "
                 f"а заявка {self.number} — «{self.status.value}»"
             )
+        why = " ".join(str(reason or "").split())
+        if not why:
+            raise FulfillmentValidationError("Укажите причину: почему остаток КБ больше не выдают")
+        if len(why) > REMAINDER_REASON_LIMIT:
+            raise FulfillmentValidationError(f"Причина — не длиннее {REMAINDER_REASON_LIMIT} знаков")
+        if self.kb_quantity is None:
+            raise FulfillmentValidationError(f"У заявки {self.number} нет количества КБ — закрывать остаток нечего")
         kept = tuple(line for line in self.lines if line.issued > 0)
         if not kept:  # PARTLY always has issued lines; a miss is a broken row, never a silent empty kit
             raise FulfillmentValidationError(f"В заявке {self.number} нет выданных позиций — закрывать нечего")
@@ -1513,6 +1636,7 @@ class FulfillmentRequest:
             handout_location=None,
             shortfall_note=None,
             version=self.version + 1,
+            remainder_closed=RemainderClosed(kb_quantity=self.kb_quantity, by=str(by or "").strip(), at=at, reason=why),
         ), OverReportCut(released=released, waiting=cut_waiting, off_book=cut_off_book)
 
     def _require_editable(self) -> None:

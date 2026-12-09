@@ -32,6 +32,9 @@ from app.shared.notifications import (
 )
 from app.shared.print_sheet import PrintSheet
 
+from app.shared.units import same_unit_key
+
+from .domain import unit_mismatch
 from .domain import (
     DEFAULT_HANDOUT_PLACE,
     EXTRA_AFTER,
@@ -475,14 +478,9 @@ class HoldKitReserveCommand:
 
 
 def same_unit(left: str | None, right: str | None) -> bool:
-    """«шт» ≡ «Шт.», «м» ≡ «m» ≡ «метр»: a spec row and a lot measured differently never reserve each other (the same
-    spellings `requests.domain.normalize_unit` folds for the spec side)."""
-
-    def key(value: str | None) -> str:
-        folded = str(value or "").strip().rstrip(".").casefold()
-        return {"m": "м", "метр": "м", "метры": "м", "штука": "шт", "pcs": "шт"}.get(folded, folded)
-
-    return bool(key(left)) and key(left) == key(right)
+    """«шт» ≡ «Шт.», «м» ≡ «m» ≡ «пог. м», «уп» ≡ «упак»: a spec row and a lot measured differently never reserve each
+    other. One spelling table for kitting, procurement and the stock totals (`app.shared.units`)."""
+    return same_unit_key(left, right)
 
 
 def active_kit_reserves(uow, project: str) -> list[KitReserve]:
@@ -909,6 +907,10 @@ def create_fulfillment(
             if lot is None:
                 shortfall.append(f"{line.name}: партия не найдена на складе ({_display_number(line.requirement)})")
                 continue
+            refused = unit_mismatch(lot.unit, line.unit)
+            if refused:  # the line waits; the need keeps its unit
+                shortfall.append(f"{line.name} ({lot.grn}): {refused}")
+                continue
             # The project's «Со склада» reserve on this lot counts as the kit's own (taken over first).
             give, reserved_lot = _reserve_for_kit(request, lot, line.requirement, command.actor, command.now, uow)
             if give < line.requirement:
@@ -997,6 +999,39 @@ def create_extra_issue(command: CreateExtraIssueCommand, uow: UnitOfWork) -> Ful
     ), uow)
 
 
+@dataclass(frozen=True)
+class CorrectLineUnitCommand(VersionedFulfillmentCommand):
+    line_id: UUID
+    unit: str
+    quantity: Decimal | None
+    reason: str
+
+
+def correct_line_unit(command: CorrectLineUnitCommand, uow: UnitOfWork) -> FulfillmentRequest:
+    """«Исправить единицу позиции» (review of #1297): the need's unit and quantity together, with a reason, journalled
+    `fulfillment.line_unit_corrected` (before → after). The project's specification keeps its own unit — the window
+    says so. A version that moved on → 409."""
+    reason = " ".join(str(command.reason or "").split())
+    if not reason:
+        raise FulfillmentValidationError("Укажите причину: почему единица позиции неверна")
+    if len(reason) > 500:
+        raise FulfillmentValidationError("Причина — не длиннее 500 знаков")
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, before = request.correct_line_unit(command.line_id, command.unit, command.quantity)
+        updated = updated.stamped(command.now)
+        after = next(line for line in updated.lines if line.id == command.line_id)
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.line_unit_corrected", command.actor, command.now, {
+            "line_id": str(before.id), "article": before.article, "name": before.name,
+            "unit_before": before.unit, "unit_after": after.unit,
+            "quantity_before": _display_number(before.requirement), "quantity_after": _display_number(after.requirement),
+            "reason": reason,
+        }, uow)
+        uow.commit()
+        return updated
+
+
 def bind_lot(command: BindLotCommand, uow: UnitOfWork) -> FulfillmentRequest:
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
@@ -1006,8 +1041,12 @@ def bind_lot(command: BindLotCommand, uow: UnitOfWork) -> FulfillmentRequest:
         lot = uow.warehouse.get(command.lot_id)
         if lot is None:
             raise KeyError(f"Warehouse lot not found: {command.lot_id}")
-        # issueAttachLot_ does not compare units: any lot with a balance can be bound, its ЕД.ИЗМ goes to the line.
-        # The project's «Со склада» reserve on the lot is the kit's own: taken over before ДОСТУПНО is touched.
+        # A lot in another unit is refused and the line keeps its unit (SUPPLYMAP issueAttachLot_ copied the lot's
+        # ЕД.ИЗМ onto the line — owner's walk 09.12). The project's «Со склада» reserve on the lot is the kit's own:
+        # taken over before ДОСТУПНО is touched.
+        refused = unit_mismatch(lot.unit, line.unit)
+        if refused:
+            raise FulfillmentValidationError(f"«{line.name or line.article}»: {refused}")
         quantity, reserved_lot = _reserve_for_kit(request, lot, line.requirement, command.actor, command.now, uow)
         if quantity <= 0:
             raise FulfillmentValidationError("У выбранной партии нет доступного остатка")
@@ -1163,6 +1202,9 @@ def _fill_line_fifo(
         if need <= 0:
             break
         lot = current_lots[candidate.id]
+        if unit_mismatch(lot.unit, line.unit):  # never covers a need in another unit: the line waits, НЕДОБОР says why
+            request = request.noted_unit_skip(target, lot.grn, lot.unit)
+            continue
         wanted = need if budget is None else min(need, budget.get(lot.id, Decimal("0")))
         if wanted <= 0:
             continue
@@ -1266,6 +1308,14 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
             if lot is None:
                 raise KeyError(f"Warehouse lot not found: {lot_id}")
             lots.append(lot)
+        # «ГРН на все КБ»: a chosen lot in another unit than the need is refused outright, never bound silently.
+        for lot in lots:
+            for request in requests:
+                line = next((row for row in request.lines if waiting(row) and unit_mismatch(lot.unit, row.unit)), None)
+                if line is not None:
+                    raise FulfillmentValidationError(
+                        f"«{line.name or line.article}», {lot.grn}: {unit_mismatch(lot.unit, line.unit)}"
+                    )
         lots.sort(key=lambda lot: (_natural_key(lot.grn), _natural_key(lot.package), str(lot.id)))
         current_lots = {lot.id: lot for lot in lots}
 
@@ -1630,6 +1680,11 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
             filled_here.extend(filled)
             short += need
         if request is original:
+            continue
+        if not filled_here:
+            # Only НЕДОБОР got a new note (a lot in another unit): saved as is, no version step — whoever edits the kit
+            # meanwhile gets no 409 — and no arrival is reported for it (review of #1297).
+            uow.fulfillment.add(replace(request, version=original.version))
             continue
         request = replace(request, version=original.version + 1).stamped(command.now)
         uow.fulfillment.add(request)
@@ -2052,19 +2107,28 @@ def _cut_brief(cut: OverReportCut) -> dict:
     }
 
 
-def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> OverReportResult:
+@dataclass(frozen=True)
+class CloseRemainderCommand(VersionedFulfillmentCommand):
+    reason: str = ""
+
+
+def close_remainder(command: CloseRemainderCommand, uow: UnitOfWork) -> OverReportResult:
     """«Закрыть остаток» (owner 07.12.2026): a partly issued КБ whose production stopped becomes the pieces issued —
     every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «Готово» (a return is
-    «Вернуть на склад»). Issued lines and write-offs are untouched. A version that moved on → 409."""
+    «Вернуть на склад»). Issued lines and write-offs are untouched. The КБ before the close and who / when / why stay on
+    the request and in the journal (owner's walk 09.12). No reason → 422; a version that moved on → 409."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
-        updated, cut = request.close_remainder()
+        updated, cut = request.close_remainder(command.reason, command.actor.name, command.now)
         updated = updated.stamped(command.now)
         _release_cut(cut, uow)
         uow.fulfillment.add(updated)
         _audit(updated, "fulfillment.remainder_closed", command.actor, command.now, {
             "pieces_issued": updated.pieces_issued,
             "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
+            "kb_before": request.kb_quantity,
+            "kb_after": updated.kb_quantity,
+            "reason": updated.remainder_closed.reason,
             **_cut_brief(cut),
             "status": updated.status.value,
         }, uow)

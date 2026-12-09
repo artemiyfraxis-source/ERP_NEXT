@@ -119,6 +119,42 @@ it("opens the lot search already filtered by the position name and binds the pic
   }));
 });
 
+// Review of #1297: a lot in another unit is marked and cannot be chosen; a need in the wrong unit has its own way out.
+it("a lot in another unit is marked «другая единица» and cannot be chosen; «Исправить единицу позиции» posts unit, quantity and reason", async () => {
+  const posts: Array<{ path: string; body: unknown }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [
+      { id: "40000000-0000-0000-0000-000000000001", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", article: "CON-001", name: "Разъём", unit: "Шт.", storage_location: "1F4", available: "10" },
+      { id: "40000000-0000-0000-0000-000000000005", warehouse: "ЦАР", grn: "FRX.26.0000005", package: "", article: "CON-001", name: "Разъём", unit: "м", storage_location: "1F5", available: "40" },
+    ] });
+    if (init?.method === "POST") { posts.push({ path, body: JSON.parse(String(init.body)) }); return json({ request }); }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal} />);
+  await expand("FRX-ISS-26-0001");
+  fireEvent.click(await screen.findByRole("button", { name: "Выбрать ГРН" }));
+  expect(screen.getByRole("button", { name: "Выбрать FRX.26.0000001" })).toBeEnabled();  // «Шт.» is «шт»
+  expect(screen.getByRole("button", { name: "Выбрать FRX.26.0000005" })).toBeDisabled();
+  expect(screen.getByText("другая единица")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "Исправить единицу позиции" }));
+  const dialog = await screen.findByRole("dialog", { name: /Исправить единицу позиции/ });
+  expect(within(dialog).getByText(/В спецификации проекта единица остаётся прежней \(«шт»\) — она берётся из расчёта/)).toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText(/Новая единица/), { target: { value: "м" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить единицу" }));
+  expect(await within(dialog).findByText("Укажите количество в новой единице: единицу без количества не меняют")).toBeInTheDocument();
+  expect(posts).toHaveLength(0);
+  fireEvent.change(within(dialog).getByLabelText(/Количество в новой единице/), { target: { value: "2,5" } });
+  fireEvent.change(within(dialog).getByLabelText(/Причина/), { target: { value: "в спецификации ошибка" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить единицу" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0]).toMatchObject({ path: `/api/issues/${request.id}/lines/${request.lines[0].id}/unit`,
+    body: { version: 3, unit: "м", quantity: "2.5", reason: "в спецификации ошибка" } });
+});
+
 it("does not load lots or show editing actions to a view-only grant", async () => {
   const paths: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {

@@ -123,10 +123,16 @@ export function formatNumber(value: number | string | null | undefined, options:
     .join("");
 }
 
+/* Mirrors the backend spelling table `backend/app/shared/units.py` (a backend test keeps them equal): «уп» = «упак» =
+   «упаковка», «м» = «m» = «метр» = «пог. м», «шт» = «Шт.»; «компл» is never «шт», «кг» is never «г». */
 const UNIT_NAMES: Record<string, string> = {
   "м": "м", "мм": "мм", "см": "см", "км": "км", "шт": "шт", "кг": "кг", "г": "г", "л": "л", "мл": "мл",
   "уп": "уп", "компл": "компл", "к-т": "к-т", "пар": "пар", "рул": "рул", "бух": "бух", "лист": "лист",
-  "м2": "м²", "м²": "м²", "п.м": "п. м", "пм": "п. м",
+  "м2": "м²", "м²": "м²",
+  "m": "м", "метр": "м", "метра": "м", "метры": "м", "метров": "м", "м.п": "м", "мп": "м", "п.м": "м", "пм": "м",
+  "пог. м": "м", "пог.м": "м", "погм": "м",
+  "штука": "шт", "штуки": "шт", "штук": "шт", "pcs": "шт", "pc": "шт",
+  "упак": "уп", "упаковка": "уп", "упаковки": "уп", "упаковок": "уп",
 };
 
 /** Единица по-русски строчными и без точки: «М.» → «м», «Шт.» → «шт»; незнакомая — как есть. */
@@ -134,6 +140,18 @@ export function unitLabel(unit: string | null | undefined): string {
   const text = String(unit ?? "").trim();
   const key = text.toLowerCase().replace(/\.$/, "");
   return UNIT_NAMES[key] ?? text;
+}
+
+/** Ключ единицы для сравнения партии и потребности (как backend `unit_key`): «упак» ≡ «уп», «Шт.» ≡ «шт». */
+export function unitKey(unit: string | null | undefined): string {
+  return unitLabel(unit).toLowerCase().replace(/\.$/, "");
+}
+
+/** Партия и потребность в разных единицах (обе заданы): такую партию к потребности не привязать. */
+export function unitConflict(lotUnit: string | null | undefined, needUnit: string | null | undefined): boolean {
+  const lot = unitKey(lotUnit);
+  const need = unitKey(needUnit);
+  return Boolean(lot && need && lot !== need);
 }
 
 /** «184.8», «М.» → «184,8 м» (число и единица через неразрывный пробел); без числа — пустая строка. */

@@ -580,7 +580,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return <input
       {...common}
       inputMode={key === "quantity" ? "decimal" : undefined}
-      placeholder={isBlankLine(line) ? undefined : key === "purpose" ? header.purpose.trim() || DEFAULT_PURPOSE : key === "unit" ? "шт" : undefined}
+      placeholder={isBlankLine(line) ? undefined : key === "purpose" ? header.purpose.trim() || DEFAULT_PURPOSE : undefined}
       value={value}
       onChange={(event) => set(event.target.value)}
     />;

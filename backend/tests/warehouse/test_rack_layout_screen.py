@@ -248,6 +248,6 @@ def test_every_place_writer_takes_the_shared_lock_before_it_checks_a_place(clien
     assert len(calls) == 4
     entered = http.post("/api/stock/batches", json={"operation_id": "7d0a5a11-0000-4000-8000-0000000000aa", "items": [{
         "grn_category": "PPM", "warehouse": "ЦАР", "article": "A-1", "name": "Разъём", "item_type": "Соединитель",
-        "quantity": "1", "storage_location": "1A5"}]})
+        "quantity": "1", "unit": "шт", "storage_location": "1A5"}]})
     assert entered.status_code == 200, entered.text
     assert len(calls) == 6  # add_manual_stock before the rows, place_manual_lots before it writes

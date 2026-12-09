@@ -197,10 +197,10 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
     issued = client.post(f"/api/issues/{request.id}/issue-portion", json={"version": request.version, "pieces": 1, **RECEIVED})
     version = issued.json()["request"]["version"]
     app.dependency_overrides[authenticated_principal] = lambda: _principal({"fulfillment": "edit"})
-    assert client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version}).status_code == 403
+    assert client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version, "reason": "Производство остановлено"}).status_code == 403
     app.dependency_overrides[authenticated_principal] = lambda: _principal(HANDOUT)
 
-    closed = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version})
+    closed = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version, "reason": "Производство остановлено"})
     assert closed.status_code == 200, closed.text
     body = closed.json()
     assert (body["request"]["status"], body["request"]["kb_quantity"], body["request"]["pieces_left"]) == ("Готово", 1, 0)
@@ -208,7 +208,7 @@ def test_close_remainder_endpoint_releases_reserve_and_hides_the_pieces_columns(
         ("FRX.26.0000002", "7"), ("FRX.26.0000001", "2"),
     ]
     assert _writeoffs(factory) == 1
-    stale = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version})
+    stale = client.post(f"/api/issues/{request.id}/close-remainder", json={"version": version, "reason": "Производство остановлено"})
     assert stale.status_code == 409
 
     seen.clear()

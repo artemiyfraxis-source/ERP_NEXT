@@ -43,6 +43,7 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
       setWarning([
         res.ship_error && `«Заказано» не обновлено: ${res.ship_error}`,
         res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
+        res.kit?.note && `Заявка на комплектацию ${res.kit.no}: ${res.kit.note}`,
         res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
       ].filter(Boolean).join(" "));
       setRunRetry((current) => ({ ...current, [assembly.index]: Boolean(res.ship_error || res.kit_error || res.reserve_error) }));

@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from app.shared.document_url import normalize_document_url
 from app.shared.events import OutboxMessage
 from app.shared.identity import Actor
+from app.shared.units import unit_key
 from app.shared.project_number import normalize_project_number, project_from_purpose
 
 from .money import (
@@ -1167,7 +1168,8 @@ def _net_agrees(price: Decimal, price_with_vat: Decimal, vat_rate: Decimal) -> b
 
 
 def _unit_key(value: str | None) -> str:
-    return _text(value).casefold().rstrip(".")
+    """The shared spelling key (`app.shared.units`): «Шт.» ≡ «шт», «пог. м» ≡ «м», «упак» ≡ «уп»."""
+    return unit_key(value)
 
 
 def same_unit(line_unit: str | None, lot_unit: str | None) -> bool:
