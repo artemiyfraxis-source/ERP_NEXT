@@ -85,6 +85,7 @@
 .ob099-set input:disabled { background: var(--accent); color: var(--seg-fg); }
 .ob099-set .u { color: var(--muted-foreground); font-size: 13px; }
 .ob099-set .from { font-size: 12px; color: var(--muted-foreground); }
+.ob099-set .from.miss { color: var(--tone-warn); font-weight: 600; }
 .ob099-written { margin: 6px 2px 0; font-size: 12.5px; }
 .ob099-confirm { margin: 12px 20px 0; flex-wrap: wrap; }
 .ob099-asis { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; }

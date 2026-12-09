@@ -406,7 +406,8 @@ def _checked_deviations(session, unit: Unit, snapshot: dict, payload: Configurat
     store = SqlAlchemySetupModels(session)
     model = _effective(unit, store.models(), store.overrides())
     labels = {item.key: item.label for item in (model.parameters if model is not None else ())}
-    found = press.check(need, payload.values, payload.contact, labels)
+    found = press.check(need, payload.values, payload.contact, labels,
+                        set(labels) if model is not None and model.parameters else set())
     if found.unreadable:  # the save path would refuse it too — never a skipped check
         raise HTTPException(status_code=422, detail="; ".join(found.unreadable))
     if found.needs_as_is and not payload.as_is:

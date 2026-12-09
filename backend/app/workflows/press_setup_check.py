@@ -29,7 +29,9 @@ _NUMBER = r"(\d+(?:[.,]\d+)?)"
 MARGIN = Decimal("0.0005")
 # An ETK applicator is a list of БД.ТЕР codes («S5/M5/A2», «A1, A2»); Cyrillic «А» is the Latin «A» (the builder allows both).
 _CODES = re.compile(r"[/,;]")
-_LATIN = str.maketrans({"А": "A", "а": "A"})
+# Cyrillic look-alikes typed for Latin codes («С5/М5/A2» for «S5/M5/A2»): one table, the same as `plainKey` on the
+# screen (`Ob099Queue.tsx`). Compared after upper-casing, so the lower-case letters map too.
+_LATIN = str.maketrans("АВЕКМНОРСТХавекмнорстх", "ABEKMHOPCTXABEKMHOPCTX")
 
 
 @dataclass(frozen=True)
@@ -108,53 +110,73 @@ def _key(text: str) -> str:
     return re.sub(r"[\s_\-–.]", "", text.translate(_LATIN).upper())
 
 
+def _applicator(text: str) -> str:
+    """An applicator code's key: БД.ТЕР kinds are M / A / S (no C), so a Cyrillic «С» typed for «S» is S."""
+    return _key(text).replace("C", "S")
+
+
 def _codes(text: str) -> set[str]:
     """«S5/M5/A2» → {S5, M5, A2}: the recorded applicator is fine when it is ANY code of the ETK list (a series contact
     has all A-applicators of the series — owner's rule)."""
-    return {_key(item) for item in _CODES.split(text) if _key(item)}
+    return {_applicator(item) for item in _CODES.split(text) if _key(item)}
 
 
-def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None) -> Check:
-    """Compare the recorded values with the ETK; deviations as the journal keeps them (`on_machine` — filled later)."""
+MISSING = "не записано"
+
+
+def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None,
+          recordable: frozenset[str] | set[str] | None = None) -> Check:
+    """Compare the recorded values with the ETK; deviations as the journal keeps them (`on_machine` — filled later).
+    A value the ETK requires and the record leaves empty IS a deviation («не записано», review 09.12): a setup that
+    records only the applicator must not pass as checked. `recordable` — the parameter keys the unit's setup model can
+    record (a model without a crimp height cannot be asked for one); None — all of them. The terminal is always
+    recordable (the record's own `contact`)."""
     labels = {**DEFAULT_LABELS, **(labels or {})}
+    can = (lambda key: True) if recordable is None else (lambda key: key in recordable)
     result = Check()
 
     def deviation(key: str, need_text: str, recorded: str) -> dict:
         return {"parameter": labels[key], "required": need_text, "on_machine": "", "recorded": recorded}
     recorded_contact = _text(contact)
-    if need.terminals and recorded_contact:
+    if need.terminals:
         result.checked.add(labels[CONTACT].casefold())
-        if _key(recorded_contact) not in {_key(item) for item in need.terminals}:
+        if not recorded_contact or _key(recorded_contact) not in {_key(item) for item in need.terminals}:
             result.needs_as_is.append(deviation(CONTACT, f"{', '.join(need.terminals)} (из ЭТК)", recorded_contact))
     applicator = _text(values.get(APPLICATOR))
-    if need.applicator and applicator:
+    if need.applicator and can(APPLICATOR):
         result.checked.add(labels[APPLICATOR].casefold())
-        if _key(applicator) not in _codes(need.applicator):
+        if not applicator or _applicator(applicator) not in _codes(need.applicator):
             result.needs_as_is.append(deviation(APPLICATOR, f"{need.applicator} (из ЭТК)", applicator))
     height_text = _text(values.get(HEIGHT))
     height = _decimal(height_text) if height_text else None
     if height_text and height is None:
         result.unreadable.append(f"{labels[HEIGHT]}: «{height_text}» — не число")
-    if need.crimp_height and height is not None:
-        limits, middle = bounds(need.crimp_height), nominal(need.crimp_height)
-        if limits:
-            result.checked.add(labels[HEIGHT].casefold())
+    limits, middle = (bounds(need.crimp_height), nominal(need.crimp_height)) if need.crimp_height else (None, None)
+    if (limits or middle is not None) and can(HEIGHT):
+        result.checked.add(labels[HEIGHT].casefold())
+        words = "" if not limits or "–" in need.crimp_height or "-" in need.crimp_height else \
+            f" · допуск {_comma(limits[0])}–{_comma(limits[1])}"
+        if not height_text:
+            result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", ""))
+        elif height is None:
+            pass  # unreadable — refused above
+        elif limits:
             if not limits[0] - MARGIN <= height <= limits[1] + MARGIN:
-                words = "" if "–" in need.crimp_height or "-" in need.crimp_height else \
-                    f" · допуск {_comma(limits[0])}–{_comma(limits[1])}"
                 result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", height_text))
-        elif middle is not None:
-            result.checked.add(labels[HEIGHT].casefold())
-            if abs(height - middle) >= MARGIN:
-                result.nominal_only.append(deviation(
-                    HEIGHT, f"{need.crimp_height} мм (из ЭТК · допуск не задан, отличие {'+' if height > middle else '−'}"
-                            f"{_comma(abs(height - middle))} мм)", height_text))
+        elif abs(height - middle) >= MARGIN:
+            result.nominal_only.append(deviation(
+                HEIGHT, f"{need.crimp_height} мм (из ЭТК · допуск не задан, отличие {'+' if height > middle else '−'}"
+                        f"{_comma(abs(height - middle))} мм)", height_text))
     return result
 
 
 def refusal(found: list[dict]) -> str:
-    """The 422 an old client gets: what is outside the ETK, and what to do."""
-    words = "; ".join(f"{item['parameter']} {item['recorded']} — нужно {item['required']}" for item in found)
-    head = "Вне допуска ЭТК" if all(item["parameter"] == DEFAULT_LABELS[HEIGHT] or "допуск" in item["required"]
-                                    for item in found) else "Не как в ЭТК"
-    return f"{head}: {words} — поправьте на прессе или подтвердите «как есть» с причиной"
+    """The 422 an old client gets: what is outside the ETK or not recorded, and what to do."""
+    missing = [item for item in found if not item["recorded"]]
+    words = "; ".join(f"{item['parameter']} {MISSING} — нужно {item['required']}" if not item["recorded"]
+                      else f"{item['parameter']} {item['recorded']} — нужно {item['required']}" for item in found)
+    head = "Не записано по ЭТК" if len(missing) == len(found) else "Вне допуска ЭТК" if not missing and all(
+        item["parameter"] == DEFAULT_LABELS[HEIGHT] or "допуск" in item["required"] for item in found) else "Не как в ЭТК"
+    todo = "запишите значение с пресса" if len(missing) == len(found) else "поправьте на прессе" if not missing \
+        else "поправьте на прессе и запишите недостающее"
+    return f"{head}: {words} — {todo} или подтвердите «как есть» с причиной"

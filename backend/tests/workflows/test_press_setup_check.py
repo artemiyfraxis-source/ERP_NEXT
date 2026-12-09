@@ -30,7 +30,9 @@ def test_the_etk_says_what_is_required_and_its_own_tolerance_decides():
     assert outside.needs_as_is == [{"parameter": "Высота обжима жилы", "required": "2,50 ± 0,05 мм (из ЭТК · допуск 2,45–2,55)",
                                     "on_machine": "", "recorded": "2,58"}]
     other = press.check(need, {"applicator": "A-0218"}, "0-0350218-2")
-    assert [item["parameter"] for item in other.needs_as_is] == ["Клемма", "Аппликатор"]
+    # Another terminal and applicator, and no height recorded at all — each is a deviation.
+    assert [(item["parameter"], item["recorded"]) for item in other.needs_as_is] == [
+        ("Клемма", "0-0350218-2"), ("Аппликатор", "A-0218"), ("Высота обжима жилы", "")]
     assert press.refusal(other.needs_as_is).startswith("Не как в ЭТК: Клемма 0-0350218-2 — нужно 39-00-0039 (из ЭТК)")
     # Per-section heights are not one value: not compared.
     doc = etk("0,80")
@@ -138,7 +140,7 @@ def test_another_machines_setup_by_task_is_not_a_press_setup(press_task, monkeyp
 
 
 @pytest.mark.parametrize(("typed", "status"), [("2, 58", 422), ("2,580", 422), ("2.58", 422), ("NaN", 422),
-                                               ("2,5504", 200), ("2,5506", 422), ("", 200)])
+                                               ("2,5504", 200), ("2,5506", 422), ("", 422)])
 def test_one_parser_with_the_save_path_and_the_screens_margin(press_task, typed, status):
     """«2, 58» is 2,58 for the save path — so for the check too; NaN is a 422, never a 500 or a skipped check; the
     screen's 0,0005 margin holds here as well: 2,5504 is in 2,45–2,55, 2,5506 is not."""
@@ -149,15 +151,47 @@ def test_one_parser_with_the_save_path_and_the_screens_margin(press_task, typed,
     assert answer.status_code == status, answer.text
     if typed == "NaN":
         assert "не число" in answer.json()["detail"]
+    elif not typed:
+        assert answer.json()["detail"].startswith("Не записано по ЭТК: Высота обжима жилы не записано")
     elif status == 422:
         assert answer.json()["detail"].startswith("Вне допуска ЭТК: Высота обжима жилы")
 
 
-@pytest.mark.parametrize(("recorded", "fine"), [("A2", True), ("А2", True), ("a2", True), ("M5", True), ("A3", False)])
-def test_an_etk_applicator_list_takes_any_of_its_codes(recorded, fine):
-    need = press.required(etk("2,50 ± 0,05", applicator="S5/M5/A2"), 3)
+@pytest.mark.parametrize(("etk_list", "recorded", "fine"), [
+    ("S5/M5/A2", "A2", True), ("S5/M5/A2", "А2", True), ("S5/M5/A2", "a2", True), ("S5/M5/A2", "M5", True),
+    ("С5/М5/А2", "S5", True), ("S5/M5/A2", "с5", True), ("S5/M5/A2", "A3", False)])
+def test_an_etk_applicator_list_takes_any_of_its_codes(etk_list, recorded, fine):
+    """Any code of the list; Cyrillic look-alikes (А В Е К М Н О Р С Т Х) are their Latin letters on both sides, and in an
+    applicator code «С» is «S» (БД.ТЕР kinds are M / A / S — there is no C kind)."""
+    need = press.required(etk("2,50 ± 0,05", applicator=etk_list), 3)
     found = press.check(need, {"applicator": recorded, "crimp_height_mm": "2,50"}, "39-00-0039")
     assert (found.needs_as_is == []) is fine
     if not fine:
         assert press.refusal(found.needs_as_is) == ("Не как в ЭТК: Аппликатор A3 — нужно S5/M5/A2 (из ЭТК) — поправьте на "
                                                     "прессе или подтвердите «как есть» с причиной")
+
+
+@pytest.mark.parametrize(("missing", "values", "contact"), [
+    ("Высота обжима жилы", {"applicator": "A-0039"}, "39-00-0039"),
+    ("Аппликатор", {"crimp_height_mm": "2,50"}, "39-00-0039"),
+    ("Клемма", {"crimp_height_mm": "2,50", "applicator": "A-0039"}, "")])
+def test_a_value_the_etk_requires_and_the_record_leaves_empty_is_a_deviation(press_task, missing, values, contact):
+    """Press offline, only some fields typed: not a verified setup. Without «как есть» — refused, the task stays open;
+    with it — journaled among the deviations as not recorded."""
+    from app.modules.equipment_setup.infrastructure import SetupTaskRow
+    sessions, task, _ = press_task
+    tech = _login("tech")
+    refused = _post(tech, task, values=values, contact=contact)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["detail"] == (f"Не записано по ЭТК: {missing} не записано — нужно "
+                                        + {"Высота обжима жилы": "2,50 ± 0,05 мм (из ЭТК · допуск 2,45–2,55)",
+                                           "Аппликатор": "A-0039 (из ЭТК)", "Клемма": "39-00-0039 (из ЭТК)"}[missing]
+                                        + " — запишите значение с пресса или подтвердите «как есть» с причиной")
+    with sessions() as session:
+        assert session.get(SetupTaskRow, task).status == "New"
+    screen = [{"parameter": missing, "required": "с экрана", "on_machine": "нет связи", "recorded": ""}]
+    done = _post(tech, task, values=values, contact=contact, as_is=True, as_is_reason="пресс без связи, сверено по пульту",
+                 deviations=screen)
+    assert done.status_code == 200, done.text
+    [entry] = [item for item in tech.get(SETUP_CARD).json()["history"] if item["as_is"]]
+    assert [(item["parameter"], item["recorded"], item["on_machine"]) for item in entry["deviations"]] == [(missing, "", "нет связи")]
