@@ -374,3 +374,13 @@ def test_the_hookup_file_loads_through_the_same_endpoint_with_its_own_report(loa
                       headers=tokens["refs:write"])
     assert bad.status_code == 422
     assert client.post("/api/references/import/hookups", json=payload, headers=tokens["refs:read"]).status_code == 403
+
+
+def test_a_loaded_terminal_awg_follows_the_screen_rule(loader):
+    """#1290 review: the БД.ТЕР load and a record saved on screen agree on AWG — a whole number or 1/0…4/0."""
+    _sessions, _tokens, _client, load = loader
+    report = load("ter", [{"fields": {"terArticle": "НКИ 50-8", "awgFrom": "#1/0", "awgTo": "4/0"}},
+                          {"fields": {"terArticle": "НКИ 70-8", "awgFrom": "5/0"}}]).json()
+    assert report["created"] == ["НКИ 50-8"], report
+    [refused] = report["refused"]
+    assert refused["key"] == "НКИ 70-8" and "номер AWG" in refused["reason"]

@@ -890,16 +890,19 @@ def operation_grade_problem(value: object) -> str:
 # still saves. Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles, a cable's
 # «Число жил» («8 (4 пары)») and «Наружный диаметр» («6×4 (овал)») — text by design; D1–D3 (`cables.clean_diameter`)
 # and the wire structure (`HookupWire.create`) have own checks.
-WHOLE, POSITIVE, NON_NEGATIVE, STRIP = "whole", "positive", "non-negative", "strip"
+WHOLE, POSITIVE, NON_NEGATIVE, STRIP, AWG = "whole", "positive", "non-negative", "strip", "awg"
 NUMBER_EXPECTED = {
     WHOLE: "целое число не меньше нуля",
+    # the shop's own size table (СПР.КАБ) goes past 0 AWG: 1/0…4/0 = 50/70/95/120 мм²
+    AWG: "номер AWG — целое число не меньше нуля или 1/0, 2/0, 3/0, 4/0",
     POSITIVE: "число больше нуля (дробь — через запятую или точку)",
     NON_NEGATIVE: "число не меньше нуля (дробь — через запятую или точку)",
-    # БД.ТЕР «Длина зачистки» of a maker's drawing is often a range: 123 of 205 filled rows of the mirror
-    STRIP: "число больше нуля или диапазон «3,0 - 3,5» (дробь — через запятую или точку)",
+    # БД.ТЕР «Длина зачистки» of a maker's drawing is often a range: 123 of 205 filled rows of the mirror, one with a
+    # note after it («6,35 - 7,62 (справочно)»), kept
+    STRIP: "число больше нуля или диапазон «3,0 - 3,5», можно с пометкой в скобках (дробь — через запятую или точку)",
 }
 _TER_NUMBERS = (("Длина зачистки, мм", ("terStrip",), STRIP), ("L+", ("terLPlus",), NON_NEGATIVE),
-                ("L-", ("terLMinus",), NON_NEGATIVE), ("От AWG", ("awgFrom",), WHOLE), ("До AWG", ("awgTo",), WHOLE),
+                ("L-", ("terLMinus",), NON_NEGATIVE), ("От AWG", ("awgFrom",), AWG), ("До AWG", ("awgTo",), AWG),
                 ("От мм²", ("mm2From",), POSITIVE), ("До мм²", ("mm2To",), POSITIVE))
 _MAT_NUMBERS = (("Размер до, мм", ("Размер до, мм",), POSITIVE), ("Размер после, мм", ("Размер после, мм",), POSITIVE))
 NUMBER_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...], str], ...]] = {
@@ -944,6 +947,15 @@ def operation_number_title(name: str) -> str | None:
 
 
 _RANGE = re.compile(r"^(\S+)\s*[-–—]\s*(\S+)$")
+_NOTE = re.compile(r"^(.*?\S)\s*(\([^()]*\))$")
+_AWG = re.compile(r"^(?:\d+|[1-4]/0)$")
+
+
+def awg_text(value: object) -> str | None:
+    """An AWG size as БД.ТЕР keeps it: a whole number («22», «00» as typed) or 1/0…4/0; «#4/0», «1 / 0» are read too.
+    None — not an AWG size. The API check and the БД.ТЕР importer both go through it."""
+    text = re.sub(r"\s+", "", str(value or "").replace("#", ""))
+    return text if _AWG.match(text) else None
 
 
 def _comma_text(text: str) -> str:
@@ -954,6 +966,11 @@ def _comma_text(text: str) -> str:
 
 def _number_text(text: str, kind: str) -> str | None:
     """`text` as stored when it is a number of `kind` (`NUMBER_EXPECTED`); None — it is not."""
+    if kind == AWG:
+        return awg_text(text)
+    if kind == STRIP and (noted := _NOTE.match(text)) is not None:
+        core = _number_text(noted.group(1), STRIP)
+        return None if core is None else f"{core} {noted.group(2)}"
     number = parse_decimal(text)
     if number is not None and not text.lstrip().startswith("-"):
         fits = number > 0 if kind in (POSITIVE, STRIP) else number >= 0 and (kind != WHOLE or number == number.to_integral())
@@ -991,7 +1008,7 @@ def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str
         stored = {name: _number_text(str(after[name]).strip(), kind) for name in changed}
         bad = next((name for name in changed if stored[name] is None), None)
         if bad is not None:
-            problems.append(f"{title}: укажите {NUMBER_EXPECTED[kind]}, а не «{str(after[bad]).strip()}»")
+            problems.append(f"{title}: укажите {NUMBER_EXPECTED[kind]} или оставьте пустым, а не «{str(after[bad]).strip()}»")
         else:
             fields.update(stored)
     return fields, problems

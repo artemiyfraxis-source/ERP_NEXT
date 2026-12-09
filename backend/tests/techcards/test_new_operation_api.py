@@ -180,3 +180,15 @@ def test_issued_etk_keeps_its_stored_card_when_the_template_is_edited(operation_
     assert shown["card_source"] == "template" and shown["card_changed_at"] == ""
     assert (after["version"], after["revision"]) == (issued.json()["version"], issued.json()["revision"])
     assert revisions[-1]["document"]["operations"][0]["card"]["steps"][0]["text"] == "Выполнить операцию"
+
+
+def test_a_copy_keeps_a_legacy_norm_of_its_source_without_refusing_it(operation_library_api):
+    """#1290 review: a norm the copy takes unchanged from its source is not checked as typed input (the source may hold
+    text from the sheet); a norm the request does not touch is copied as it is."""
+    legacy = {**CUT_ROW, "Время подготовки, сек": "см. ТП", "tPrep": "см. ТП"}
+    _seed(operation_library_api, [_template("cut-wire", "CUT_WIRE")], [legacy])
+    response = operation_library_api.post("/api/techcards/operations", json={
+        "code": "CUT_WIRE_copy", "name": "Резка копия", "copy_of": "CUT_WIRE"})
+    assert response.status_code == 201, response.text
+    fields = response.json()["record"]["fields"]
+    assert (fields["Время подготовки, сек"], fields["tOp"]) == ("см. ТП", "3,50")

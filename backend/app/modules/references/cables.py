@@ -386,5 +386,6 @@ def clean_diameter(name: str, value: str) -> str:
     keeps it (REFA-05)."""
     text = str(value or "").strip()
     if text and not _DIAMETER_VALUE.match(text):
-        raise ReferenceValidationError(f"{name}: укажите число в мм не меньше нуля, например 0,5, а не «{text}»")
+        raise ReferenceValidationError(
+            f"{name}: укажите число в мм не меньше нуля, например 0,5, или оставьте пустым, а не «{text}»")
     return text.replace(".", ",")

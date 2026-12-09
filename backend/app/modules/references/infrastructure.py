@@ -17,6 +17,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Mapped, Session, declared_attr, mapped_column, sessionmaker
 from sqlalchemy.ext.declarative import AbstractConcreteBase
 
+from app.shared.advisory_lock import lock_key
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository
 
 from .cable_structure import (
@@ -664,6 +665,18 @@ _TAB_VALUES = frozenset(tab.value for tab in TechOperationTab)
 
 class SqlAlchemyTechOperationRepository:
     def __init__(self, session: Session): self.session = session
+
+    def lock_identity(self, scope: str, key: str) -> None:
+        """A transaction-scoped lock on one record identity (REFA-01: a double «Сохранить запись»): PostgreSQL — an
+        advisory lock held until commit / rollback; SQLite (tests, preview) has one writer at a time — nothing to take.
+        Any other database fails loudly rather than write without it."""
+        dialect = self.session.get_bind().dialect.name
+        if dialect == "sqlite":
+            return
+        if dialect != "postgresql":
+            raise RuntimeError(f"Блокировка записи справочника не умеет работать с базой {dialect}")
+        self.session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                             {"key": lock_key("references-identity", f"{scope}:{key}")})
 
     @staticmethod
     def _domain(row) -> TechOperationRecord:

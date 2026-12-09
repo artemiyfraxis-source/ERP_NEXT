@@ -13,9 +13,6 @@ from datetime import datetime
 from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import text
-
-from app.shared.advisory_lock import lock_key
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -60,6 +57,7 @@ class TechOperationRepository(Protocol):
     def save(self, record: TechOperationRecord) -> None: ...
     def delete(self, record_id: UUID) -> None: ...
     def deleted_mirror_records(self, records: tuple[TechOperationRecord, ...]) -> tuple[TechOperationRecord, ...]: ...
+    def lock_identity(self, scope: str, key: str) -> None: ...  # held until the transaction ends (REFA-01)
     def replace(self, records: tuple[TechOperationRecord, ...], *, schema_version: int, source_updated_at: datetime | None, imported_at: datetime, keep_tabs: tuple[TechOperationTab, ...] = (), preserve_erp_edits: bool = False, keep_mirror_keys: frozenset[tuple[TechOperationTab, str]] = frozenset()) -> dict[str, int]: ...
     def metadata(self) -> dict | None: ...
 
@@ -335,8 +333,9 @@ def _check_terminal_card(tab: TechOperationTab, fields: dict[str, str]) -> None:
 
 
 def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> dict[str, str]:
-    """REFA-05 / REFB-02: the numbers the ETK generator and the БД.ОП norms read — a written one is a number ≥ 0
-    («abc», «-5», «два» refused); returns `after` with a БД.ОП norm written with a decimal point."""
+    """REFA-05 / REFB-02: the numbers the ETK generator and planning read (`technology.checked_numbers`) — a changed
+    one is empty or a number of its field's kind («abc», «-5», «два» refused, the field named); returns `after` with
+    the changed numbers stored the sheets' way, with a decimal comma («2.5» → «2,5»)."""
     fields, problems = checked_numbers(tab.value, before, after)
     if problems:
         raise ReferenceValidationError("; ".join(problems))
@@ -359,51 +358,58 @@ def _fold(value: object) -> str:
     return "".join(str(value or "").casefold().split())
 
 
-def _identity(tab: TechOperationTab, fields: Mapping[str, str]) -> tuple[str, str] | None:
-    """REFA-01: what a record is known by in its base — (key, words for the refusal); None — nothing to compare. A
-    контакт / наконечник — its article; a БД.КОАКС row — article × cable (one row per cable of a connector); a cable
-    of a non-монтажный base — its mark (a монтажный wire: mark × colour, `_check_wire_row`); a material — its name."""
+def _identities(tab: TechOperationTab, fields: Mapping[str, str]) -> list[tuple[str, str]]:
+    """REFA-01: what a record is known by in its base — (key, words for the refusal); a record matching another on ANY
+    key is a duplicate; none — nothing to compare. A контакт / наконечник — its article; a БД.КОАКС row — article ×
+    cable (one row per cable of a connector); a cable of a non-монтажный base — its mark (a монтажный wire: mark ×
+    colour, `_check_wire_row`); a material — its name × maker, and its article × maker when it has one: a name carries
+    no maker («ТУТ 4/2 черная»), the same tube of КВТ and of Raychem are two rows (an empty maker equals an empty one)."""
     if tab in TERMINAL_TABS:
         article = str(fields.get("terArticle") or "").strip()
-        return (_fold(article), f"Запись с артикулом «{article}»") if article else None
+        return [(_fold(article), f"Запись с артикулом «{article}»")] if article else []
     if tab == TechOperationTab.COAX:
         article = str(fields.get("coaxArticle") or fields.get("Артикул") or "").strip()
         wire = str(fields.get("coaxWire") or fields.get("Провод") or "").strip()
         words = f"Разъём с артикулом «{article}»" + (f" под кабель «{wire}»" if wire else "")
-        return (f"{_fold(article)}|{cable_key(wire)}", words) if article else None
+        return [(f"{_fold(article)}|{cable_key(wire)}", words)] if article else []
     if tab in CABLE_TABS and tab != TechOperationTab.WIRE:
         mark = str(fields.get(MARK_FIELD) or "").strip()
-        return (cable_key(mark), f"Кабель «{mark}»") if cable_key(mark) else None
+        return [(cable_key(mark), f"Кабель «{mark}»")] if cable_key(mark) else []
     if tab in MATERIAL_TABS:
-        name = str(fields.get("Наименование") or "").strip()
-        return (_fold(name), f"Материал «{name}»") if name else None
-    return None
+        name, article, maker = (str(fields.get(key) or "").strip() for key in ("Наименование", "Артикул", "Производитель"))
+        of_maker = f" производителя «{maker}»" if maker else " без производителя"
+        keys = [(f"name|{_fold(name)}|{_fold(maker)}", f"Материал «{name}»{of_maker}")] if name else []
+        if article:
+            keys.append((f"article|{_fold(article)}|{_fold(maker)}", f"Материал с артикулом «{article}»{of_maker}"))
+        return keys
+    return []
 
 
 def _lock_identity(uow: UnitOfWork, tab: TechOperationTab, key: str) -> None:
-    """Serializes the writers of one record identity of a base family until the transaction ends (PostgreSQL; SQLite
-    has one writer): a double or concurrent submit waits, then reads the first one's row and is refused."""
-    session = getattr(uow, "session", None)
-    if key and session is not None and session.get_bind().dialect.name == "postgresql":
-        session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
-                        {"key": lock_key("references-identity", f"{family_root(tab).value}:{key}")})
+    """Serializes the writers of one record identity of a base family until the transaction ends (the store's lock):
+    a double or concurrent submit waits, then reads the first one's row and is refused."""
+    if key:
+        uow.tech_operations.lock_identity(family_root(tab).value, key)
 
 
 def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
                   self_id: UUID | None = None) -> None:
-    """REFA-01: no second record of the same identity (`_identity`) in the base family — a double submit or a retry
+    """REFA-01: no second record of the same identity (`_identities`) in the base family — a double submit or a retry
     after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`."""
-    identity = _identity(tab, fields)
-    if identity is None:
+    identities = dict(_identities(tab, fields))
+    if not identities:
         return
-    key, words = identity
-    _lock_identity(uow, tab, key)
+    for key in sorted(identities):  # one order for every writer: two writers never wait on each other's second key
+        _lock_identity(uow, tab, key)
     for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
         if other.id == self_id:
             continue
-        other_key = cable_key(cable_mark(other)) if tab in CABLE_TABS else (_identity(other.tab, other.fields) or ("",))[0]
-        if other_key == key:
-            raise ReferenceValidationError(f"{words} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
+        others = ({cable_key(cable_mark(other))} if tab in CABLE_TABS
+                  else {key for key, _words in _identities(other.tab, other.fields)})
+        same = next((key for key in identities if key in others), None)
+        if same is not None:
+            raise ReferenceValidationError(
+                f"{identities[same]} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
 
 
 def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
@@ -509,7 +515,7 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
     updated = replace(updated, fields=_check_numbers(record.tab, record.fields, updated.fields))
     updated = replace(updated, normalized_search=_search_text(updated))
     _check_material_group(updated.tab, updated.fields, edited)
-    if (_identity(record.tab, record.fields) or ("",))[0] != (_identity(record.tab, updated.fields) or ("",))[0]:
+    if _identities(record.tab, record.fields) != _identities(record.tab, updated.fields):
         _check_unique(record.tab, updated.fields, uow, record.id)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
         _check_wire_row(updated.fields, uow, record.id)
@@ -1027,7 +1033,9 @@ def create_operation_row_in(code: str, name: str, copy_of: str, uow: UnitOfWork)
     for key, value in ((OPERATION_CODE_KEY, code), (OPERATION_NAME_KEY, name)):
         if key in columns:
             fields[columns[key]] = value
-    return _create_in(TechOperationTab.OPERATION, _clean_new_fields(TechOperationTab.OPERATION, fields), uow)
+    # a copy's norms come from its source: only what differs from it is checked, not a legacy value nobody typed here
+    return _create_in(TechOperationTab.OPERATION, _clean_new_fields(TechOperationTab.OPERATION, fields), uow,
+                      checked_against=source.fields if source is not None else None)
 
 
 def _clean_new_fields(tab: TechOperationTab, values: dict[str, str]) -> dict[str, str]:
@@ -1037,10 +1045,12 @@ def _clean_new_fields(tab: TechOperationTab, values: dict[str, str]) -> dict[str
 
 
 def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
-               cable_kind: CableKind | None = None, ter_kind: str | None = None) -> TechOperationRecord:
+               cable_kind: CableKind | None = None, ter_kind: str | None = None, *,
+               checked_against: Mapping[str, str] | None = None) -> TechOperationRecord:
     """A new record inside an open unit of work (nothing committed); `fields` cleaned by `_clean_new_fields`. The record
     goes to `tab` (`cable_kind` / `ter_kind` — the list API before migration 0165 — name another base of its family);
-    a cable base's row takes the columns of that base."""
+    a cable base's row takes the columns of that base. `checked_against` — the record a copy is made of: its numbers
+    the copy keeps unchanged are not checked again (`_check_numbers`)."""
     tab = family_member(tab, cable_kind, ter_kind)
     if tab in EQUIPMENT_TABS:
         if not (fields.get("Тип") or fields.get("obType")):
@@ -1064,7 +1074,7 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
         pad = [name for name in custom_columns(tab, uow) if name not in _dropped_columns(tab)]
         fields = _without_empty_cable_columns(tab, {**{name: "" for name in pad}, **sync_schema_fields(tab.value, fields)})
     _check_terminal_card(tab, fields)
-    fields = _check_numbers(tab, {}, fields)
+    fields = _check_numbers(tab, checked_against or {}, fields)
     _check_unique(tab, fields, uow)
     if tab == TechOperationTab.OPERATION:
         _check_operation_code(None, fields, uow)

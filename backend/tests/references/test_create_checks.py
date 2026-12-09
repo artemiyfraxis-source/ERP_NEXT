@@ -77,7 +77,7 @@ def test_terminal_numbers_refuse_words_and_negatives_naming_the_field(references
         **fields, "От AWG": "20,5", "От мм2": "0", "Длина зачистки, мм": "3,5 - 3,0"}})
     assert kinds.status_code == 422
     assert all(words in kinds.json()["detail"] for words in (
-        "От AWG: укажите целое число", "От мм²: укажите число больше нуля", "Длина зачистки, мм: укажите число больше нуля или диапазон"))
+        "От AWG: укажите номер AWG", "От мм²: укажите число больше нуля", "Длина зачистки, мм: укажите число больше нуля или диапазон"))
 
     good = references_api.post(URL, json={"tab": "ter", "fields": {
         **fields, "От AWG": "20", "До AWG": "16", "От мм2": "0,5", "До мм2": "1.5", "L+": "2,5",
@@ -111,7 +111,7 @@ def test_coax_connector_lengths_and_shrink_sizes_are_numbers(references_api):  #
 
 # --- REFB-02: БД.ОП norms ---
 
-def test_operation_norms_refuse_words_and_negatives_and_store_a_decimal_point(references_api):  # noqa: F811
+def test_operation_norms_refuse_words_and_negatives_and_store_a_decimal_comma(references_api):  # noqa: F811
     fields = {"Номер": "TEST_OP", "Название": "Проверка", "Тип операции": "Статичный"}
     bad = references_api.post(URL, json={"tab": "op", "fields": {
         **fields, "Время Операции": "abc", "Время подготовки, сек": "-5", "Скорость проката, сек/м": "два"}})
@@ -156,8 +156,8 @@ def test_a_stored_value_is_checked_only_when_a_write_changes_it():
 
     assert number_field_problems("ter", stored, {**stored, "terStrip": "4"}) == []
     assert number_field_problems("ter", stored, {**stored, "terStrip": "-1"}) == [
-        "Длина зачистки, мм: укажите число больше нуля или диапазон «3,0 - 3,5» (дробь — через запятую или точку), "
-        "а не «-1»"]
+        "Длина зачистки, мм: укажите число больше нуля или диапазон «3,0 - 3,5», можно с пометкой в скобках (дробь — "
+        "через запятую или точку) или оставьте пустым, а не «-1»"]
     assert number_field_problems("ob", {}, {"Длина зачистки, мм": "abc"}) == []  # a base without generator numbers
     assert number_field_problems("op", {"Время Операции": "3,50"}, {"Время Операции": "3,50", "Название": "x"}) == []
 
@@ -312,3 +312,65 @@ def test_an_add_only_person_gives_a_new_record_its_own_parts_only(references_api
     assert own.status_code == 201, own.text
     assert (shared.status_code, edit_parts.status_code) == (403, 403)
     assert {row["fields"]["D1"] for row in _records(references_api, "kab_coax")} == {"0,5", "0,3"}
+
+
+# --- review of #1290 ---
+
+@pytest.mark.parametrize("awg", ["1/0", "2/0", "3/0", "4/0", "12", "0"])
+def test_awg_takes_the_sizes_of_the_shops_table(references_api, awg):  # noqa: F811
+    created = references_api.post(URL, json={"tab": "lug", "fields": {
+        "Артикул контакта (REEL)": f"НКИ {awg}", "От AWG": awg, "До AWG": awg}})
+    assert created.status_code == 201, created.text
+    assert (created.json()["fields"]["awgFrom"], created.json()["fields"]["awgTo"]) == (awg, awg)
+
+
+@pytest.mark.parametrize("awg", ["5/0", "1/2", "12,5", "-2", "AWG"])
+def test_awg_refuses_what_is_not_a_size(references_api, awg):  # noqa: F811
+    refused = references_api.post(URL, json={"tab": "lug", "fields": {"Артикул контакта (REEL)": "НКИ 50", "От AWG": awg}})
+    assert refused.status_code == 422 and refused.json()["detail"].startswith("От AWG: укажите номер AWG"), refused.text
+
+
+def test_a_strip_length_range_keeps_its_note(references_api):  # noqa: F811
+    created = references_api.post(URL, json={"tab": "ter", "fields": {
+        "Артикул контакта (REEL)": "SXH-001", "Длина зачистки, мм": "6.35-7,62 (справочно)"}})
+    assert created.status_code == 201, created.text
+    assert created.json()["fields"]["terStrip"] == "6,35 - 7,62 (справочно)"
+    bad = references_api.post(URL, json={"tab": "ter", "fields": {
+        "Артикул контакта (REEL)": "SXH-002", "Длина зачистки, мм": "abc (справочно)"}})
+    assert bad.status_code == 422 and "или оставьте пустым" in bad.json()["detail"]
+
+
+def test_a_material_is_one_row_per_name_and_maker(references_api):  # noqa: F811
+    def tube(maker: str = "", article: str = "", name: str = "ТУТ 4/2 черная"):
+        fields = {"Наименование": name, "Группа": "ТУТ", "Производитель": maker, **({"Артикул": article} if article else {})}
+        return references_api.post(URL, json={"tab": "heat_shrink", "fields": fields})
+
+    assert tube("КВТ").status_code == 201
+    assert tube("Raychem").status_code == 201  # the same tube of another maker is a row of its own
+    same = tube(" квт ")
+    assert same.status_code == 422 and "производителя «квт»" in same.json()["detail"]
+    assert tube().status_code == 201
+    assert tube().status_code == 422  # no maker equals no maker
+
+    assert tube("КВТ", "ТУТ-4/2-Ч", name="Трубка 4/2 черная").status_code == 201
+    renamed = tube("КВТ", "тут-4/2-ч", name="Трубка ТУТ 4 на 2")
+    assert renamed.status_code == 422 and "артикулом «тут-4/2-ч»" in renamed.json()["detail"]
+    assert tube("Raychem", "ТУТ-4/2-Ч", name="Трубка 4/2 черная (R)").status_code == 201
+
+
+def test_an_add_only_person_neither_structures_nor_moves_an_existing_cable(references_api):  # noqa: F811
+    from tests.references.test_add_rights import _setter
+
+    gauge = references_api.post("/api/references/wire-gauges", json={"awg": "20", "section_mm2": "0,5"}).json()
+    structure = {"series": "ПВАМ", "gauge_id": gauge["id"], "voltage_v": "380"}
+    wire = references_api.post(URL, json={"tab": "prov", "fields": {"Марка": "ПВАМ 0,50", "Цвет": "красный"},
+                                          "hookup": structure}).json()
+    _setter()
+
+    hookup = references_api.patch(f"{URL}/{wire['id']}", json={"hookup": {**structure, "voltage_v": "500", "old": structure}})
+    moved = references_api.patch(f"{URL}/{wire['id']}", json={"tab": "cab_multi"})
+    cell = references_api.patch(f"{URL}/{wire['id']}", json={"edits": [{"field": "Цвет", "old": "красный", "value": "синий"}],
+                                                           "tab": "cab_multi"})
+    assert (hookup.status_code, moved.status_code, cell.status_code) == (403, 403, 403)
+    [row] = _records(references_api, "prov")
+    assert (row["tab"], row["fields"]["Цвет"]) == ("prov", "красный")

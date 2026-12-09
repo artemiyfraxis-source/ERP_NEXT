@@ -83,7 +83,8 @@ from .domain import (
     wire_color_rows,
 )
 from .technology import (
-    _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, contact_gender, is_coax_cable_column, normalize_material,
+    AWG, NUMBER_EXPECTED, _TECH_SCHEMA, _normalized_article, _range_indexes, _resolve_schema, awg_text, contact_gender,
+    is_coax_cable_column, normalize_material,
     pull_force_newtons, schema_display_text, schema_keys, sync_schema_fields, terminal_card_fields,
     terminal_card_indexes, terminal_card_problems,
 )
@@ -761,7 +762,10 @@ def _ter_cell(name: str, value: Any) -> Any:
     if name in ("terPullForceMin", "terPullForceMax") or folded.startswith("усилие обрыва"):
         return pull_force_newtons(text)
     if name in ("awgFrom", "awgTo") or (folded.startswith(("от", "до")) and folded.endswith("awg")):
-        return text.replace("#", "").strip()
+        awg = awg_text(text)  # the same rule as a record saved on screen (REFA-05)
+        if awg is None:
+            raise RowRefused(f"{name}: укажите {NUMBER_EXPECTED[AWG]}, а не «{text}»")
+        return awg
     if name == "terMaterial" or folded.startswith("материал"):
         return normalize_material(text)
     if name == "terGender":
