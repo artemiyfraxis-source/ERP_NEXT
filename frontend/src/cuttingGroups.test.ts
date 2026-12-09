@@ -146,4 +146,9 @@ describe("machineGood", () => {
     // 40 wires cut: 10 ПФ of КБ1 (40 ÷ 4), nothing left for КБ2 — not 20 + 0 as by 40 ÷ 20.
     expect(machineGood(rows, "325", 40)).toEqual({ m0: "10", m1: "0" });
   });
+
+  it("without the server's field (an older answer) keeps blanks ÷ ПФ, never 1 wire per ПФ", () => {
+    const rows = [member(0, { cut_length_mm: 325, operation_quantity: "4", blank_quantity: "8", cables_per_assembly: undefined as unknown as string })];
+    expect(machineGood(rows, "325", 8)).toEqual({ m0: "4" });
+  });
 });
