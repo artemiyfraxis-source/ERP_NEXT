@@ -117,12 +117,14 @@ def test_a_lot_carried_over_from_the_sheets_names_the_transfer(warehouse_api):  
 
 
 def test_a_row_dated_the_receipt_day_is_never_journaled_before_the_receipt(warehouse_api):  # noqa: F811
-    """Received 20.09 at 15:00, written off «20.09» on 21.09 at 12:00: the row is 20.09 15:00, not 20.09 12:00
-    (a balance below zero at that moment). Another earlier day keeps the current time, in Moscow."""
+    """Received 20.09 at 15:00, written off «20.09» on 21.09 at 12:00: the row is 20.09 15:00:01, not 20.09 12:00
+    (a balance below zero at that moment), and the journal lists it above the receipt, not under it."""
     client, lot = warehouse_api
     _received(lot, datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW))
 
     assert _write_off(client, lot, "2026-09-20").status_code == 200
     with app.state.warehouse_uow_factory() as uow:
         [row] = uow.session.scalars(select(WriteOffEntryRow))
-        assert row.occurred_at.replace(tzinfo=None) == datetime(2026, 9, 20, 15, 0)
+        assert row.occurred_at.replace(tzinfo=None) == datetime(2026, 9, 20, 15, 0, 1)
+    rows = client.get("/api/stock/journal", params={"q": lot.grn}).json()["rows"]
+    assert [row["kind"] for row in rows] == ["Списание", "Приход"]  # newest first: the write-off after the receipt

@@ -19,6 +19,7 @@ from app.shared.notifications import (
     publish_notification,
 )
 from app.shared.print_sheet import PrintSheet
+from app.shared.rack_layout_lock import rack_layout_held
 
 from .domain import (
     ACT_KINDS,
@@ -1027,7 +1028,12 @@ def attach_shipping_documents(command: AttachShippingDocumentsCommand, uow: Unit
 def _place_line(
     current: ReceivingLine, location: str, uow: UnitOfWork, actor: Actor, now: datetime
 ) -> ReceivingLine:
-    placed = current.place(location)
+    # STK-03: the place is checked under the shared rack-layout lock against the layout read in this transaction, so a
+    # layout save either sees this line (and keeps its shelf) or committed first and the place is refused here — never
+    # a line on a removed shelf whose hand-over to the stock would then fail. The lock lasts to the end of the
+    # transaction (place_receiving and the delivery acceptance with a place both commit after it).
+    with rack_layout_held(uow):
+        placed = current.place(location)
     if placed != current:
         uow.receiving.add(placed)
         uow.audit.add(

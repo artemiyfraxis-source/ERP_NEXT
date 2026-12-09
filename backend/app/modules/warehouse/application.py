@@ -360,7 +360,10 @@ def _emit_lot_arrived(uow: UnitOfWork, lot: StockLot, incoming: StockLot, payloa
 
 
 def dispatch_next_warehouse_received(now: datetime, uow: UnitOfWork) -> StockLot | None:
-    with uow:
+    """A delivery handed over by «Приёмка» → its lot. The place is checked under the shared rack-layout lock against
+    the layout read in this transaction: a layout save waits for it, or it waits for the save and sees the new
+    layout."""
+    with uow, rack_layout_held(uow):
         message = uow.outbox.next_unpublished("warehouse.received", now)
         if message is None:
             return None
@@ -1283,9 +1286,11 @@ def _check_writeoff_date(command: WriteOffCommand, uow: UnitOfWork) -> datetime 
 
 def _dated_back(day: date, now: datetime, arrived: datetime | None) -> datetime:
     """The moment of a row dated back to `day`: that day at the current Moscow time, never before the lot's arrival
-    (a lot received at 15:00 and written off «the same day» next morning at 10:00 is journaled at 15:00)."""
+    (a lot received at 15:00 and written off «the same day» next morning at 10:00 is journaled at 15:00:01)."""
     moment = datetime.combine(day, _moscow(now).time(), tzinfo=MOSCOW)
-    return max(moment, arrived) if arrived is not None else moment
+    # One second after the arrival: the journal lists ties events first, newest first, so a write-off at the very
+    # moment of the receipt would read as if it came before it.
+    return max(moment, arrived + timedelta(seconds=1)) if arrived is not None else moment
 
 
 def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:

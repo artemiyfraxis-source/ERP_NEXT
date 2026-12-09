@@ -35,6 +35,7 @@ from .domain import (
 )
 from .label_jobs import COPIES_MAX, add_job
 from .reference_fields import listed_item_type
+from .rack_layout_save import rack_layout_held
 from .labels.settings import DEFAULT_PRINT_SETTINGS
 from .labels_application import lot_layout_in, tspl_job
 
@@ -200,7 +201,9 @@ def accept_receipt_line(
         raise WarehouseValidationError(f"Этикеток — от 1 до {COPIES_MAX}")
     if command.acceptance_id is None:
         raise WarehouseValidationError("Нужен стабильный номер операции приёмки")
-    with uow:
+    # The line's place is checked (check_line / manual_lot / place_manual_lots) against the layout read in this
+    # transaction under the shared rack-layout lock — not a cached one up to 15 s old.
+    with uow, rack_layout_held(uow):
         receipt_learning.lock_acceptance(uow.session, command.receipt_id)
         request_fingerprint = fingerprint_body({"receipt_id": str(command.receipt_id),
             "item": manual_command_fingerprint((command.item,)), "labels": command.labels,
