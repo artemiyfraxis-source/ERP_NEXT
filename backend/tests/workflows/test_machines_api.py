@@ -663,6 +663,36 @@ def test_configuring_by_task_moves_the_task_to_ready_and_clears_waiting(setup_wo
     assert card["open_tasks"] == []
 
 
+def test_an_as_is_confirmation_needs_its_own_reason_and_journals_each_deviation(setup_world):
+    """«Подтвердить, как есть» by a task (no reason of its own): refused without an as-is reason or without the
+    deviations; accepted — the journal says «as is», why, and per parameter what was required and what the machine
+    showed, and the task still goes to «Готова»."""
+    from app.modules.equipment_setup.infrastructure import SetupTaskRow
+    from app.modules.equipment_setup.setup_model_infrastructure import SetupConfigurationRow
+    sessions, admin, ob019, task = setup_world
+    tech = _login("tech")
+    deviation = {"parameter": "Высота обжима жилы", "required": "2,50 ± 0,05 мм (из ЭТК, допуск 2,45–2,55)",
+                 "on_machine": "2,58 мм", "recorded": "2,58"}
+    base = {"expected_version": 0, "task_id": str(task), "task_version": 1, "values": {"strip_mm": "5"}, "as_is": True}
+    for extra, needle in (({"deviations": [deviation]}, "причину"), ({"as_is_reason": "  "}, "причину"),
+                          ({"as_is_reason": "проба на образцах"}, "не названо")):
+        refused = tech.post(CONFIGURE, json={**base, **extra}, headers=_csrf(tech))
+        assert refused.status_code == 422 and needle in refused.json()["detail"], refused.text
+    with sessions() as session:
+        assert session.get(SetupConfigurationRow, ob019) is None and session.get(SetupTaskRow, task).status == "New"
+    done = tech.post(CONFIGURE, json={**base, "as_is_reason": "мастер разрешил, проба на образцах",
+                                      "deviations": [deviation]}, headers=_csrf(tech))
+    assert done.status_code == 200 and done.json()["task_status"] == "Ready", done.text
+    [entry] = tech.get(SETUP_CARD).json()["history"]
+    assert (entry["as_is"], entry["as_is_reason"], entry["deviations"]) == (
+        True, "мастер разрешил, проба на образцах", [deviation])
+    by_hand = tech.post(CONFIGURE, json={"expected_version": 1, "values": {"strip_mm": "6"}, "reason": "смена ножа"},
+                        headers=_csrf(tech))
+    assert by_hand.status_code == 200
+    plain = tech.get(SETUP_CARD).json()["history"][0]
+    assert (plain["as_is"], plain["as_is_reason"], plain["deviations"]) == (False, "", [])
+
+
 def test_setup_task_source_is_none_when_the_snapshot_lacks_the_operation():
     """The press card reads required values only from a complete task/operation/ETK-position triple."""
     from uuid import uuid4 as new_id

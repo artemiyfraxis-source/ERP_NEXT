@@ -86,10 +86,17 @@
 .ob099-set .u { color: var(--muted-foreground); font-size: 13px; }
 .ob099-set .from { font-size: 12px; color: var(--muted-foreground); }
 .ob099-written { margin: 6px 2px 0; font-size: 12.5px; }
-.ob099-confirm { margin: 12px 20px 0; }
+.ob099-confirm { margin: 12px 20px 0; flex-wrap: wrap; }
+.ob099-asis { display: flex; align-items: center; gap: 8px; flex: 1 1 320px; }
+.ob099-asis > span { font-weight: 600; font-size: 13.5px; }
+.ob099-asis input { flex: 1 1 auto; min-width: 0; height: 40px; border-radius: 8px; padding: 0 12px; font-size: 14px; }
+.ob099-asis input.need { border-color: var(--warn-border); box-shadow: 0 0 0 3px rgba(240, 180, 76, .18); }
+/* The main command (and its «как есть» confirmation) stays on screen while the window body scrolls: at 1366 the table
+   pushed it below the fold (review 09.12). Sticky to the bottom of `.page-window`, the window's own scroller. */
+.ob099-dock { position: sticky; bottom: 0; z-index: 3; margin-top: 16px; background: var(--card); box-shadow: 0 -6px 12px -10px rgba(0, 0, 0, .25); }
 
 /* Команда внизу */
-.ob099-act { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px; padding: 14px 20px; margin-top: 16px; border-top: 1px solid var(--border);
+.ob099-act { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px; padding: 14px 20px; margin-top: 12px; border-top: 1px solid var(--border);
   background: var(--panel-soft); }
 .ob099-act .sum { font-size: 15px; }
 /* «2 из 3 проверяемых как требуется» moves as one piece, never split over two lines (shots 09.12, 1366–1600). */

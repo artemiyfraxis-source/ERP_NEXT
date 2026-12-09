@@ -88,6 +88,8 @@ export function Ob099Folds({ card, setup }: { card: Ob099MachineCard; setup: Uni
             <span className="machine-mono">{formatMoment(item.at)}</span><span>{item.by}</span>
             <span>{item.operation ? `по заданию: ${item.operation}` : `без задания: ${item.reason}`}</span>
             <span>{Object.entries(item.values).map(([key, text]) => `${setup.parameters.find((row) => row.key === key)?.label ?? key} ${/^-?\d+\.\d+$/.test(text) ? text.replace(".", ",") : text}`).join(", ")}</span>
+            {item.as_is && <span className="tone-warn">как есть: {item.as_is_reason || EMPTY}{(item.deviations ?? []).map((row) =>
+              ` · ${row.parameter}: нужно ${row.required || EMPTY}, на прессе ${row.on_machine || EMPTY}, записано ${row.recorded || EMPTY}`).join("")}</span>}
           </li>)}</ul>}
       </section>
     </Fold>

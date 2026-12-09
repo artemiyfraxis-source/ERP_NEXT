@@ -263,3 +263,15 @@ it("incoming instruction context offers the ETK operation as the source, never a
   expect((await screen.findByRole("radio", { name: /Операция ЭТК 3 · из инструкции/ }) as HTMLInputElement).checked).toBe(true);
   expect(screen.queryByRole("button", { name: /Загрузить|Пуск|Записать в пресс/ })).not.toBeInTheDocument();
 });
+
+it("the setup journal marks an «как есть» entry with its reason and each deviation", async () => {
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+    as_is: true, as_is_reason: "проба на образцах", deviations: [{ parameter: "Высота обжима жилы", required: "2,50 ± 0,05 мм (из ЭТК · допуск 2,45–2,55)",
+      on_machine: "2,58 мм", recorded: "2,58" }] }] });
+  const { container } = render(<Ob099CardView card={card()} />);
+  await screen.findByRole("table", { name: "Параметры пресса" });
+  const fold = [...container.querySelectorAll<HTMLDetailsElement>(".ob099-folds > details")][1];
+  fireEvent.click(fold.querySelector("summary")!);
+  expect(within(fold).getByText(/^как есть: проба на образцах · Высота обжима жилы: нужно 2,50 ± 0,05 мм \(из ЭТК · допуск 2,45–2,55\), на прессе 2,58 мм, записано 2,58$/)
+    .className).toContain("tone-warn");
+});

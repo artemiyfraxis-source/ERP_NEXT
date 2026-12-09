@@ -250,7 +250,9 @@ def history(session, unit_id: UUID, now: datetime) -> list[dict]:
         details = event.details or {}
         at = event.occurred_at if event.occurred_at.tzinfo else event.occurred_at.replace(tzinfo=now.tzinfo)
         result.append({"at": at.isoformat(), "by": details.get("by", ""), "operation": details.get("operation", ""),
-                       "reason": details.get("reason", ""), "values": json.loads(details.get("values") or "{}")})
+                       "reason": details.get("reason", ""), "values": json.loads(details.get("values") or "{}"),
+                       "as_is": details.get("as_is") == "1", "as_is_reason": details.get("as_is_reason", ""),
+                       "deviations": json.loads(details.get("deviations") or "[]")})
     return result
 
 
@@ -266,6 +268,20 @@ def setup_model_card(inventory: str, principal: Reader, factory: Factory, now: N
     return result
 
 
+class Deviation(BaseModel):
+    """One parameter confirmed «как есть» outside what is required: what was required (with its tolerance, and where
+    from), what the machine showed, what is recorded."""
+    model_config = ConfigDict(extra="forbid")
+    parameter: str = Field(min_length=1, max_length=160)
+    required: str = Field(default="", max_length=200)
+    on_machine: str = Field(default="", max_length=200)
+    recorded: str = Field(default="", max_length=200)
+
+
+AS_IS_REASON = "Подтверждение «как есть»: укажите причину — почему наладка принята не как требуется"
+AS_IS_EMPTY = "Подтверждение «как есть»: не названо, что не как требуется"
+
+
 class ConfigurationPayload(BaseModel):
     """«Настроено по заданию» (`task_id`, `task_version` — the version the card showed) or «Настроено вручную» (no task,
     `reason` required): the values the machine holds now. With a setup model the keys are its parameters (numbers for
@@ -278,6 +294,11 @@ class ConfigurationPayload(BaseModel):
     wire: str = Field(default="", max_length=200)
     contact: str = Field(default="", max_length=200)
     reason: str = Field(default="", max_length=500)
+    # «Подтвердить, как есть» (ОБ.099): accepted although some parameters are not as required — the journal must say so,
+    # with its own reason (a task or a queue row gives none of its own) and each deviation.
+    as_is: bool = False
+    as_is_reason: str = Field(default="", max_length=500)
+    deviations: list[Deviation] = Field(default_factory=list, max_length=20)
 
 
 def _free_values(values: dict[str, str]) -> dict[str, str]:
@@ -320,7 +341,10 @@ def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal:
         id=uuid4(), aggregate_id=unit.id, event_type=SETUP_CONFIGURED, actor=principal.actor, occurred_at=now,
         details={"inventory": unit.inventory, "task_id": str(payload.task_id or ""), "operation": operation,
                  "reason": " ".join(payload.reason.split()), "by": principal.actor.name, "version": str(version),
-                 "values": json.dumps(values, ensure_ascii=False)}))
+                 "values": json.dumps(values, ensure_ascii=False),
+                 **({"as_is": "1", "as_is_reason": " ".join(payload.as_is_reason.split()),
+                     "deviations": json.dumps([item.model_dump() for item in payload.deviations], ensure_ascii=False)}
+                    if payload.as_is else {})}))
     return version, values
 
 
@@ -350,6 +374,10 @@ def record_configuration(inventory: str, payload: ConfigurationPayload, principa
     from app.modules.equipment_setup.application import ready_by_configuration
     from app.modules.equipment_setup.queries import may_record_by_hand
     from .equipment_setup_context import SqlAlchemySetupContext
+    if payload.as_is and not payload.as_is_reason.strip():
+        raise HTTPException(status_code=422, detail=AS_IS_REASON)
+    if payload.as_is and not payload.deviations:
+        raise HTTPException(status_code=422, detail=AS_IS_EMPTY)
     if payload.task_id is None:
         if not payload.reason.strip():
             raise HTTPException(status_code=422, detail="Настроено вручную: укажите причину")

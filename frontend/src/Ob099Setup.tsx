@@ -159,7 +159,8 @@ const needSource = (from: string) => (from === "ЭТК" ? "из ЭТК" : from.r
 const COMPARABLE = ["contact", "applicator", "crimp_height_mm"];
 const NOT_SET = "не задан на пульте";
 
-interface PressValue { shown: string; raw: string; fits: boolean | null; muted?: boolean; note?: string }
+/** `neutral` — the note is a plain difference (the ETK sets no tolerance), never an amber «вне допуска». */
+interface PressValue { shown: string; raw: string; fits: boolean | null; muted?: boolean; note?: string; neutral?: boolean }
 
 export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming, setup, error: loadError, reload, onHint, queue = null,
   queueError = "", seenAt = null }: {
@@ -179,10 +180,13 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const [etk, setEtk] = useState<EtkState>(null);
   const [picked, setPicked] = useState("");
   const [confirming, setConfirming] = useState(false);
+  // «Подтвердить, как есть» always needs its own reason: a task or a queue row gives none (review 09.12).
+  const [asIsReason, setAsIsReason] = useState("");
   // A second click while the first request is pending: `busy` is not rendered yet, the ref stops it at once.
   const sending = useRef(false);
 
   const queueRows = queue?.rows ?? [];
+  const unnamed = queue?.unnamed_crimps ?? [];
   const incomingKey = incoming ? `${incoming.taskId}:${incoming.operationId}:${incoming.action.etk_position}` : "";
   const incomingTask = incoming ? setup?.open_tasks.find((item) => item.source && rowKeyOf(item.source) === incomingKey) : undefined;
   const incomingInQueue = queueRows.some((item) => item.key === incomingKey);
@@ -240,11 +244,16 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         const height = live.crimp.height_mm;
         if (height === null) return { shown: EMPTY, raw: "", fits: null, muted: true };
         const need = requiredOf(key).value;
-        const fits = compared(heightFits(need, height, live.crimp.tolerance_mm));
-        const bounds = heightBounds(need, live.crimp.tolerance_mm);
+        // ✓ / «вне допуска» only against the ETK's own tolerance: a single number («1,15») borrowing the press's
+        // tolerance would let the press approve itself (set ±0,50 on the panel and 1,60 passes).
+        const fits = compared(heightFits(need, height));
+        const bounds = heightBounds(need);
+        const nominal = !bounds && /^\d+(?:[.,]\d+)?$/.test(need.replace(/\s*мм\s*$/, "").trim()) ? decimal(need.replace(/\s*мм\s*$/, "")) : null;
         const note = fits === false && bounds
-          ? height > bounds[1] ? `выше допуска на ${deviation(height - bounds[1])} мм` : `ниже допуска на ${deviation(bounds[0] - height)} мм` : undefined;
-        return { shown: `${mm3(height)} мм`, raw: mm3(height), fits, note };
+          ? height > bounds[1] ? `выше допуска на ${deviation(height - bounds[1])} мм` : `ниже допуска на ${deviation(bounds[0] - height)} мм`
+          : nominal !== null && fresh ? `${Math.abs(height - nominal) < EPS ? "как в ЭТК" : `${height > nominal ? "+" : "−"}${deviation(Math.abs(height - nominal))} мм от ЭТК`} · ЭТК допуск не задаёт`
+            : undefined;
+        return { shown: `${mm3(height)} мм`, raw: mm3(height), fits, note, neutral: nominal !== null };
       }
       default: return { shown: "пресс не сообщает", raw: "", fits: null, muted: true };
     }
@@ -301,7 +310,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
   const draftFits = (item: PressRow): boolean | null => {
     const value = draftOf(item).value.trim(), need = requiredOf(item.id).value;
     if (!value || !need) return null;
-    if (item.id === "crimp_height_mm") return heightFits(need, decimal(value), live?.crimp.tolerance_mm ?? null);
+    if (item.id === "crimp_height_mm") return heightFits(need, decimal(value));
     return item.id === "contact" || item.id === "applicator" ? sameName(need, value) : null;
   };
   const mismatchedRows = allRows.filter((item) => pressValue(item.id)?.fits === false || draftFits(item) === false);
@@ -332,12 +341,30 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const nominal = /^(\d+(?:[.,]\d+)?)\s*±/.exec(need)?.[1] ?? need;
     return `${labeled ? `${shortOf(item)} ` : ""}${nominal}${item.unit && /\d$/.test(nominal) ? ` ${item.unit}` : ""}`;
   };
+  /** Под «Требуется»: откуда значение и допуск словами — свой допуск ЭТК, а у одного числа — допуск пресса. */
+  function needWords(item: PressRow): string {
+    const need = requiredOf(item.id);
+    const own = item.id === "crimp_height_mm" ? heightBounds(need.value) : null;
+    const borrowed = item.id === "crimp_height_mm" && !own ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
+    const words = own && !/^\d+(?:[.,]\d+)?\s*[–-]\s*\d/.test(need.value) ? `допуск ${deviation(own[0])}–${deviation(own[1])}`
+      : borrowed ? `допуск пресса ${deviation(borrowed[0])}–${deviation(borrowed[1])}` : "";
+    return [need.from ? needSource(need.from) : "", words].filter(Boolean).join(" · ");
+  }
+  /** Что уходит в журнал при «как есть»: по каждому параметру не как требуется — требуемое с источником и допуском,
+   *  что показывал пресс (или «нет связи»), что записано. */
+  const deviations = () => mismatchedRows.map((item) => {
+    const need = requiredOf(item.id), words = needWords(item), press = pressValue(item.id);
+    const recorded = item.id === "contact" ? contact || asIs(item) : item.id === "wire" ? wire || asIs(item) : draftOf(item).value.trim() || asIs(item);
+    return { parameter: item.label, required: `${need.value}${item.unit && /\d$/.test(need.value) ? ` ${item.unit}` : ""}${words ? ` (${words})` : ""}`,
+      on_machine: !press ? "пресс не ответил" : fresh ? press.shown : `${press.shown} (нет связи)`, recorded };
+  });
   const note = !setup || !live || !differsRows.length ? ""
     : `${differsRows.map(shortOf).join(", ")} не ${differsRows.every((item) => requiredOf(item.id).from === "ЭТК") ? "по ЭТК" : "как требуется"}`;
   const hint = !setup || !live ? "" : differsRows.length === 1 ? `Выставьте ${target(differsRows[0], false)} на пульте и нажмите «${action}»`
     : differsRows.length ? `Выставьте на пульте: ${differsRows.map((item) => target(item, true)).join(", ")} — и нажмите «${action}»`
       : byTask && task?.can_confirm ? "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»"
-        : !byTask && !running ? reasonText.trim() ? "Сверьте значения и нажмите «Записать наладку»" : "Укажите причину и запишите наладку" : "";
+        // «Без задания» with nothing typed: no setup is wanted — the strip says the press is ready, not «укажите причину».
+        : !byTask && !running && reasonText.trim() ? "Сверьте значения и нажмите «Записать наладку»" : "";
   useEffect(() => { onHint?.({ note, hint }); }, [note, hint, onHint]);
 
   /** First press with differences — a confirmation listing them; «Подтвердить, как есть» records. */
@@ -356,12 +383,13 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         expected_version: setup.configuration?.version ?? 0, task_id: task ? task.id : null,
         ...(task ? { task_version: task.version } : {}), reason: reasonText.trim(),
         ...(confirmedAsIs ? {
+          as_is: true, as_is_reason: asIsReason.trim(), deviations: deviations(),
           values: { ...draft, ...Object.fromEntries(rows.map((item) => [item.key, asIs(item)]).filter(([, text]) => text)) },
           wire: wire || asIs(IDENTITY_ROWS[1]), contact: contact || asIs(IDENTITY_ROWS[0]),
         } : { values: draft, wire, contact }) });
       const at = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
       setResult({ tone: "ok", text: `Записано в ERP ${at}${answer.task_status === "Ready" ? " · задание наладки готово" : ""}` });
-      setValues({}); setReason(null); setChoice(null); setPicked("");
+      setValues({}); setReason(null); setChoice(null); setPicked(""); setAsIsReason("");
       await reload();
     } catch (reason) { setResult({ tone: "danger", text: `Отказ: ${failureText(reason, "не удалось записать наладку")}` }); }
     finally { sending.current = false; setBusy(false); }
@@ -371,7 +399,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     {loadError ? <p className="error-banner" role="alert">{loadError}</p> : <p className="empty">Загрузка наладки…</p>}
   </section>;
 
-  const pick = (value: Choice) => { setChoice(value); setValues({}); setResult(null); setReason(null); setConfirming(false); };
+  const pick = (value: Choice) => { setChoice(value); setValues({}); setResult(null); setReason(null); setConfirming(false); setAsIsReason(""); };
   const showPress = Boolean(live);
   const plc = live && fresh ? { set: live.counters.batch_set, done: live.counters.batch_done } : null;
   const cell = (item: PressRow) => {
@@ -387,10 +415,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     </span></td>;
   };
   const line = (item: PressRow, extra?: string) => {
-    const need = requiredOf(item.id), pressNow = pressValue(item.id);
-    const bounds = item.id === "crimp_height_mm" ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
-    const words = bounds && !/^\d+(?:[.,]\d+)?\s*[–-]\s*\d/.test(need.value) ? `допуск ${deviation(bounds[0])}–${deviation(bounds[1])}` : "";
-    const src = [need.from ? needSource(need.from) : "", words].filter(Boolean).join(" · ");
+    const need = requiredOf(item.id), pressNow = pressValue(item.id), src = needWords(item);
     return <tr key={item.key} className={pressNow?.fits === false ? "is-diff" : ""}>
       <th scope="row">{item.label}{extra && <small>{extra}</small>}</th>
       <td>{need.value ? <><span className="ob099-val tnum">{need.value}</span>{src && <span className="ob099-src">{src}</span>}</>
@@ -398,7 +423,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       {showPress && <td className={`ob099-live${pressNow?.muted ? " no" : ""}`}>
         <span className={`machine-mono${fresh ? "" : " machine-muted"}${pressNow?.fits === false ? " bad" : ""}`}>{pressNow?.shown ?? EMPTY}</span>
         {pressNow?.fits === true && <span className="ob099-ok" aria-label="как требуется"> ✓</span>}
-        {pressNow?.note && <span className="ob099-src need-note">{pressNow.note}</span>}
+        {pressNow?.note && <span className={`ob099-src${pressNow.neutral ? "" : " need-note"}`}>{pressNow.note}</span>}
       </td>}
       {cell(item)}
     </tr>;
@@ -433,8 +458,10 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         <span className="machine-muted">операции опрессовки из ЭТК запущенных заданий</span></div>
       {queueError && <p className="warning-inline">Очередь пресса не загрузилась: {queueError}</p>}
       <Ob099Queue options={options} choice={chosen} onPick={pick} disabled={busy} plc={plc} reasonField={reasonField}
-        empty={queue && !queueRows.length && !setup.open_tasks.length
+        empty={queue && !queueRows.length && !setup.open_tasks.length && !unnamed.length
           ? "Заданий на пресс нет: в запущенных заданиях нет операций опрессовки для этого пресса." : ""} />
+      {unnamed.length > 0 && <p className="warning-inline ob099-unnamed">В ЭТК не указан пресс: {unnamed.map((item) =>
+        `${[item.task_number, item.project, item.item].filter(Boolean).join(" · ")} · ЭТК ${item.etk_position}`).join("; ")} — в очередь пресса эти операции не попадают</p>}
       {(candidates.length > 1 || (candidates.length === 1 && !auto)) && <label className="machine-pick"><span>{choose ? (candidates.length > 1 ? "Несколько эталонов — выберите" : "Провод не известен — выберите эталон") : "Эталон"}</span>
         <select name="press_reference" value={reference?.id ?? ""} disabled={busy} onChange={(event) => { setPicked(event.target.value); setConfirming(false); }}>
           <option value="">не брать эталон</option>
@@ -465,12 +492,18 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         Записано в ERP: {configuration.set_by || EMPTY}{configuration.set_at ? `, ${formatMoment(configuration.set_at)}` : ""}</p>}
     </section>
 
+    <div className="ob099-dock">
     {confirming && !why && <div className="warning-inline machine-setup-actions ob099-confirm" role="alertdialog" aria-label="Не как требуется">
       <span>Подтвердить, как есть: {mismatched.length} {plural(mismatched.length)} не как требуется — {mismatchedRows.map((item) => {
         const kept = asIs(item);
         return `${item.label.toLocaleLowerCase("ru")}${kept ? ` (запишется как на прессе: ${kept})` : ""}`;
       }).join(", ")}</span>
-      <button type="button" className="primary" disabled={busy} onClick={() => void save(true)}>Подтвердить, как есть</button>
+      <label className="ob099-asis"><span>Причина</span>
+        <input name="press_as_is_reason" autoComplete="off" value={asIsReason} maxLength={500} disabled={busy}
+          className={asIsReason.trim() ? "" : "need"} placeholder="почему принимаете не как требуется" aria-describedby="ob099-asis-why"
+          onChange={(event) => setAsIsReason(event.target.value)} /></label>
+      {!asIsReason.trim() && <span id="ob099-asis-why" className="machine-muted">без причины не записывается — она уйдёт в журнал наладки</span>}
+      <button type="button" className="primary" disabled={busy || !asIsReason.trim()} onClick={() => void save(true)}>Подтвердить, как есть</button>
       <button type="button" className="secondary" disabled={busy} onClick={() => setConfirming(false)}>Отмена</button>
     </div>}
     {running ? <div className="ob099-act" aria-label="Команда наладки">
@@ -484,5 +517,6 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       <span className={`why ${messageTone}`} role="status">{message}</span>
       <button type="button" className="primary big" disabled={busy || Boolean(why)} onClick={press}>{busy ? "Записываю…" : action}</button>
     </div>}
+    </div>
   </>;
 }

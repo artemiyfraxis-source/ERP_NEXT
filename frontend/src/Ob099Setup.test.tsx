@@ -102,12 +102,18 @@ it("compares the ETK with the live press, highlights only the difference and con
   const confirm = screen.getByRole("alertdialog", { name: "Не как требуется" });
   expect(confirm.textContent).toContain("Подтвердить, как есть: 1 параметр не как требуется — высота обжима жилы");
   expect(calls.some((call) => call.method === "POST")).toBe(false);
-  fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
+  // A task gives no reason of its own: «как есть» waits for one, said next to the button.
+  const asIs = within(confirm).getByRole("button", { name: "Подтвердить, как есть" });
+  expect(asIs).toBeDisabled();
+  expect(confirm.textContent).toContain("без причины не записывается");
+  fireEvent.change(within(confirm).getByRole("textbox", { name: "Причина" }), { target: { value: "проба на образцах, мастер разрешил" } });
+  fireEvent.click(asIs);
   expect(await screen.findByText(/^Записано в ERP \d\d:\d\d · задание наладки готово$/)).toBeTruthy();
   const posted = calls.filter((call) => call.method !== "GET");
   expect(posted).toEqual([{ url: "/api/production/setup-model/ОБ.099.1/configuration", method: "POST", body: {
     expected_version: 4, task_id: "s1", task_version: 1, values: { applicator: "A-12", crimp_height_mm: "1,15", ins_crimp_height_mm: "1,9" },
-    wire: "", contact: "61117-4", reason: "" } }]);
+    wire: "", contact: "61117-4", reason: "", as_is: true, as_is_reason: "проба на образцах, мастер разрешил",
+    deviations: [{ parameter: "Высота обжима жилы", required: "1,10–1,20 мм (из ЭТК)", on_machine: "1,25 мм", recorded: "1,15" }] } }]);
   expect(calls.some((call) => /\/machines\/card\/|\/command|\/write|\/run/.test(call.url))).toBe(false);
   expect(reload).toHaveBeenCalled();
 });
@@ -245,9 +251,13 @@ it("a name the press holds differently stays empty, and «как есть» reco
   const confirm = screen.getByRole("alertdialog", { name: "Не как требуется" });
   expect(confirm.textContent).toContain("клемма (запишется как на прессе: 99999-1)");
   expect(confirm.textContent).toContain("аппликатор (запишется как на прессе: A-77)");
+  fireEvent.change(within(confirm).getByRole("textbox", { name: "Причина" }), { target: { value: "другая партия клемм" } });
   fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
   await screen.findByText(/^Записано в ERP/);
-  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,15" } });
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,15" },
+    as_is: true, as_is_reason: "другая партия клемм", deviations: [
+      { parameter: "Клемма", required: "61117-4 (из ЭТК)", on_machine: "99999-1", recorded: "99999-1" },
+      { parameter: "Аппликатор", required: "A-12 (из ЭТК)", on_machine: "A-77", recorded: "A-77" }] });
 });
 
 it("the confirmation closes by itself once nothing differs any more (the press was set meanwhile)", async () => {
@@ -297,4 +307,34 @@ it("offline: «Настроено» stays empty with grey samples from the ETK a
   expect(screen.getByText("Нет связи — введите «Настроено» с пульта пресса")).toBeTruthy();
   fireEvent.change(input, { target: { value: "1,15" } });
   expect(button).not.toBeDisabled();
+});
+
+it("a single ETK number takes no tolerance from the press: no ✓, no «вне допуска», the difference said plainly", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "A-12", crimpHeight: "1,15" }] } }] } } }) });
+  // The panel tolerance opened to ±0,50: 1,60 would pass against it — it must not.
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 1.6, tolerance_mm: 0.5 } } });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,15")).toBeTruthy());
+  const height = within(row("Высота обжима жилы"));
+  expect(height.getByText("из ЭТК · допуск пресса 0,65–1,65")).toBeTruthy();
+  expect(height.queryByLabelText("как требуется")).toBeNull();
+  expect(height.getByText("+0,45 мм от ЭТК · ЭТК допуск не задаёт").className).not.toContain("need-note");
+  expect(row("Высота обжима жилы").className).toBe("");
+});
+
+it("«Без задания» with nothing typed asks for nothing in the status strip", async () => {
+  serve();
+  const { hint } = mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 1.15 } } }, { ...SETUP, open_tasks: [] });
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "смена аппликатора" } });
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "Сверьте значения и нажмите «Записать наладку»" }));
+});
+
+it("crimp steps whose ETK names no press are listed by name, not hidden behind «нет операций опрессовки»", () => {
+  serve();
+  mount({ queue: { equipment_id: "u99", inventory: "ОБ.099.1", version: "v", rows: [],
+    unnamed_crimps: [{ key: "t9:o9:2", task_number: "РЗ-0040", project: "591К.3", item: "КБ1", etk_position: 2, step: "Опрессовка" }] } },
+  { ...SETUP, open_tasks: [] });
+  expect(screen.getByText(/^В ЭТК не указан пресс: РЗ-0040 · 591К\.3 · КБ1 · ЭТК 2/)).toBeTruthy();
+  expect(screen.queryByText(/нет операций опрессовки/)).toBeNull();
 });

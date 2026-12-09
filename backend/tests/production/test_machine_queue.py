@@ -190,3 +190,22 @@ def test_a_crimp_step_row_carries_the_crimp_spec_and_plan_date_and_the_version_f
     assert queue_version([plain]) != queue_version([rows[4]])
     assert queue_version([rows[4]]) != queue_version([{**rows[4], "planned_start": "2026-12-08T09:00:00"}])
     assert queue_version([plain]) == queue_version([dict(plain)])
+
+
+def test_a_crimp_step_naming_no_machine_is_listed_as_unnamed_not_dropped_silently(production_api):
+    client, _ = production_api
+    ids = seed_units()
+    doc = mixed()
+    doc["operations"][3]["fields"]["crimpEnds"] = [{"ends": ["A"], "art": "T-1", "wire": "НВ4 0,2", "section": "0,2"}]
+    doc["operations"][3]["card"]["tooling"] = []  # the ETK names no press
+    batch(client, [issue("708К.", "КБ1", doc)])
+    answer = queue(client, ids["ОБ.100.2"])
+    assert [row["etk_position"] for row in answer["rows"]] == [2]
+    [unnamed] = answer["unnamed_crimps"]
+    assert (unnamed["project"], unnamed["item"], unnamed["etk_position"]) == ("708К.", "КБ1", 4)
+    assert unnamed["task_number"] and unnamed["step"] and unnamed["key"].endswith(":4")
+    # A step with crimps that names a machine is a row, never «unnamed»; steps without crimps are never listed.
+    named = mixed()
+    named["operations"][3]["fields"]["crimpEnds"] = [{"ends": ["A"], "art": "T-1"}]
+    batch(client, [issue("708К.", "КБ2", named)])
+    assert [row["item"] for row in queue(client, ids["ОБ.100.2"])["unnamed_crimps"]] == ["КБ1"]

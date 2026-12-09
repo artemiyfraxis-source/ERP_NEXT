@@ -49,7 +49,12 @@ export interface MachineQueueRow {
   planned_start?: string | null;
 }
 
-export interface MachineQueue { equipment_id: string; inventory: string; version: string; rows: MachineQueueRow[] }
+/** Шаг опрессовки, в ЭТК которого не указан ни один станок: в очередь пресса он не попадает. */
+export interface MachineQueueUnnamed { key: string; task_number: string; project: string; item: string; etk_position: number; step: string }
+
+export interface MachineQueue { equipment_id: string; inventory: string; version: string; rows: MachineQueueRow[];
+  /** Только у ответа сервера после 09.12; старый ответ — нет поля. */
+  unnamed_crimps?: MachineQueueUnnamed[] }
 
 export const machineQueueApi = {
   queue: (equipmentId: string, signal?: AbortSignal) =>

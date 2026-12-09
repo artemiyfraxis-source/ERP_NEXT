@@ -190,6 +190,28 @@ def queue_rows(candidates: list[dict], documents: Mapping, unit: PoolUnit,
     return rows
 
 
+def unnamed_crimps(candidates: list[dict], documents: Mapping, catalog: EquipmentCatalog = EMPTY) -> list[dict]:
+    """Crimp steps (ETK `crimpEnds`) of the running tasks whose tooling names no machine at all: no press queue shows
+    them, so the press card names them («в ЭТК не указан пресс») instead of saying there is no crimping. Pure."""
+    result, seen = [], set()
+    for item in candidates:
+        task, operation, part = item["task"], item["operation"], item["part"]
+        document = documents.get((task.project, task.item, task.techcard_revision))
+        if not isinstance(document, Mapping):
+            continue
+        index = part.position - 1
+        built_ops = document.get("operations") or []
+        built = _mapping(built_ops[index]) if 0 <= index < len(built_ops) else {}
+        key = f"{task.id}:{operation.id}:{part.position}"
+        if not built or key in seen or not crimp_rows(built) or _machines(built, [], catalog):
+            continue
+        seen.add(key)
+        result.append({"key": key, "task_number": task.number, "project": row_project(task, document), "item": task.item,
+                       "etk_position": part.position, "step": _step_name(part)})
+    result.sort(key=lambda row: (row["project"], row["item"], row["task_number"], row["etk_position"]))
+    return result
+
+
 def queue_version(rows: list[dict]) -> str:
     return digest([[row["key"], row["planned"], row["done"], row["left"], row["etk"], row["warnings"], row["job"],
                     row.get("crimp"), row.get("planned_start")] for row in rows])
