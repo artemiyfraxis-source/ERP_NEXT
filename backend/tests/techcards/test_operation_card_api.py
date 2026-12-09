@@ -60,6 +60,13 @@ def operation_library_api():
     engine.dispose()
 
 
+def put_card(client, path: str, body: dict):
+    """PUT of the card edit form: it sends the version of the card it was opened on (read just before)."""
+    current = client.get(path)
+    version = current.json().get("version", "-") if current.status_code == 200 else "-"
+    return client.put(path, json={**body, "base_version": version})
+
+
 def test_lists_and_reads_lossless_operation_cards(operation_library_api):
     load_library(app.state.techcards_uow_factory, [_template("cut-wire", "CUT_WIRE")])
     listed = operation_library_api.get("/api/techcards/templates")
@@ -292,7 +299,7 @@ def test_engineer_edits_operation_record_as_supplymap_normalizes_it(operation_li
         email="engineer@example.test", roles=frozenset({"engineer"}), permissions={"techcards": "edit", "erptctpl": "edit"},
     )
 
-    saved = operation_library_api.put("/api/techcards/templates/sdr", json=EDIT)
+    saved = put_card(operation_library_api, "/api/techcards/templates/sdr", EDIT)
     reread = operation_library_api.get("/api/techcards/templates/sdr").json()
     untouched = operation_library_api.get("/api/techcards/templates/other").json()
 
@@ -319,11 +326,11 @@ def test_engineer_edits_operation_record_as_supplymap_normalizes_it(operation_li
 def test_operation_record_edit_rejects_empty_record_and_unknown_card(operation_library_api):
     load_library(app.state.techcards_uow_factory, [_template("one", "OP_ONE")])
 
-    no_steps = operation_library_api.put("/api/techcards/templates/one", json={**EDIT, "steps": []})
-    bad_kind = operation_library_api.put("/api/techcards/templates/one", json={
+    no_steps = put_card(operation_library_api, "/api/techcards/templates/one", {**EDIT, "steps": []})
+    bad_kind = put_card(operation_library_api, "/api/techcards/templates/one", {
         **EDIT, "steps": [{"kind": "Проверка", "text": "x"}],
     })
-    missing = operation_library_api.put("/api/techcards/templates/nope", json=EDIT)
+    missing = put_card(operation_library_api, "/api/techcards/templates/nope", EDIT)
 
     assert no_steps.status_code == 422
     assert no_steps.json()["detail"] == "В операции должен остаться хотя бы один шаг"
@@ -338,7 +345,7 @@ def test_operation_record_edit_needs_templates_edit(operation_library_api):
         email="master@example.test", roles=frozenset({"engineer"}), permissions={"techcards": "edit", "erptctpl": "view"},
     )
 
-    assert operation_library_api.put("/api/techcards/templates/one", json=EDIT).status_code == 403
+    assert put_card(operation_library_api, "/api/techcards/templates/one", EDIT).status_code == 403
 
 
 def test_template_list_carries_supplymap_catalog_meta_and_norms(operation_library_api):

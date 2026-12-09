@@ -3,11 +3,31 @@
 // оснастка, дефекты) и параметры строки БД.ОП, каждая часть по своему праву (erptctpl / erpref).
 import { useMemo, useState, type ReactNode } from "react";
 import { referencesApi, type OperationCardDetail, type OperationRecordEdit, type TechOperationRecord } from "./api";
-import { changedFields, groupOpFields, withCycleTimes, hasValue, linearPiece, normBasis, OP_TYPES, opTypeHint, timeUnit, type OpField, type OpGroup } from "./opFields";
+import { parseDecimal } from "./decimalInput";
+import { groupModels, OP_LINK_COLUMNS, operationField } from "./equipmentModel";
+import type { CardOpEdits } from "./operationCardApi";
+import { changedFields, groupOpFields, withCycleTimes, hasValue, linearPiece, normBasis, OP_TYPES, opTypeHint, timeByLength, timeUnit, type OpField, type OpGroup } from "./opFields";
 import { DefectsView, ToolingBySection, editDraft } from "./ProjectEtk";
 import { SAFETY_HEAD, TcCardEditForm } from "./TcCardEditForm";
 
 type Fields = Record<string, string>;
+/** Машина / инструмент / аппликатор: подпись поля → модели БД.ОБ, из которых выбирают (как в ячейке таблицы операций). */
+type EquipmentOptions = Record<string, string[]>;
+
+/** Модели БД.ОБ по полю операции («Машина», «Инструмент», «Апликаторы / модули») — тот же выбор, что в таблице операций. */
+export function equipmentOptions(equipment: TechOperationRecord[]): EquipmentOptions {
+  const models = groupModels(equipment).filter((model) => model.base && model.role !== "supporting");
+  return Object.fromEntries(OP_LINK_COLUMNS.map((column) => [column,
+    [...new Set(models.filter((model) => operationField(model.type) === column).map((model) => model.base))].sort((a, b) => a.localeCompare(b, "ru"))]));
+}
+
+/** «Время операции» и «Время машины» у погонной операции с прокатом не действуют: ЭТК считает время по длине провода. */
+const BY_LENGTH_HIDDEN = new Set(["Время операции", "Время машины"]);
+
+/** Отличается ли правка параметров от строки БД.ОП (что набрано, а не что пересчитано). */
+export function paramsChanged(fields: Fields, draft: Fields): boolean {
+  return Object.keys({ ...fields, ...draft }).some((key) => key in draft && (draft[key] ?? "") !== (fields[key] ?? ""));
+}
 
 /** Время в шапке: «3,50 с на метр»; пусто — «—». */
 function seconds(value: string | undefined, type: string, own = false) {
@@ -15,7 +35,7 @@ function seconds(value: string | undefined, type: string, own = false) {
   return text ? `${text} ${own ? "с" : timeUnit(type)}` : "—";
 }
 
-function ParamRow({ field, draft, onChange }: { field: OpField; draft?: Fields; onChange?: (key: string, value: string) => void }) {
+function ParamRow({ field, draft, onChange, equipment }: { field: OpField; draft?: Fields; onChange?: (key: string, value: string) => void; equipment?: EquipmentOptions }) {
   const editing = Boolean(draft && onChange);
   const value = draft ? (draft[field.key] ?? "") : field.value;
   const typeHint = field.opType ? opTypeHint(value) : "";
@@ -27,6 +47,20 @@ function ParamRow({ field, draft, onChange }: { field: OpField; draft?: Fields; 
   if (field.readOnly) return <div className="op-row"><dt>{field.label}</dt><dd><b>{value}</b></dd></div>;
   // Слово листа, которого нет в списке, остаётся выбранным — сохранение его не теряет.
   const types = [...OP_TYPES.map((item) => item.value), ...(value && !OP_TYPES.some((item) => item.value === value) ? [value] : [])];
+  // Оборудование — выбором из БД.ОБ, как в таблице: свободный текст молча рвал связь операции со станком.
+  const models = equipment?.[field.label];
+  if (models?.length) {
+    const current = value.trim();
+    return <div className="op-row">
+      <dt><label htmlFor={`op-${field.key}`}>{field.label}</label></dt>
+      <dd><select id={`op-${field.key}`} aria-label={label} value={current} onChange={(event) => onChange!(field.key, event.target.value)}>
+        <option value="">не задано</option>
+        {models.map((model) => <option key={model} value={model}>{model}</option>)}
+        {current && !models.includes(current) && <option value={current}>{`${current} (нет в БД.ОБ)`}</option>}
+      </select></dd>
+      {hint}
+    </div>;
+  }
   return <div className={`op-row${field.opType ? " op-type" : ""}`}>
     <dt><label htmlFor={`op-${field.key}`}>{field.label}</label></dt>
     <dd>{field.opType
@@ -38,12 +72,12 @@ function ParamRow({ field, draft, onChange }: { field: OpField; draft?: Fields; 
   </div>;
 }
 
-function ParamGroup({ group, draft, onChange, children }: { group: OpGroup; draft?: Fields; onChange?: (key: string, value: string) => void; children?: ReactNode }) {
+function ParamGroup({ group, draft, onChange, equipment, children }: { group: OpGroup; draft?: Fields; onChange?: (key: string, value: string) => void; equipment?: EquipmentOptions; children?: ReactNode }) {
   const main = ["ident", "equip", "norms"].includes(group.id);
   const rows = draft ? group.fields : group.fields.filter((field) => main || field.keep || hasValue(field.value));
   if (!rows.length) return null;
   const manual = rows.some((field) => field.label.startsWith("Ручные"));
-  return <div className="op-group" role={group.title ? "group" : undefined} aria-label={group.title || undefined}>{group.title && <h5>{group.title}</h5>}<dl>{rows.map((field) => <ParamRow key={field.key} field={field} draft={draft} onChange={onChange} />)}</dl>
+  return <div className="op-group" role={group.title ? "group" : undefined} aria-label={group.title || undefined}>{group.title && <h5>{group.title}</h5>}<dl>{rows.map((field) => <ParamRow key={field.key} field={field} draft={draft} onChange={onChange} equipment={equipment} />)}</dl>
     {children}
     {group.note && manual && <p className="op-hint">{group.note}</p>}
   </div>;
@@ -54,24 +88,30 @@ const seconds2 = (value: number) => value.toLocaleString("ru-RU", { minimumFract
 /** «Погонная» операция: время на штуку по узлам станка при длине L — то же, что ЭТК посчитает для резки провода. */
 function LinearCalc({ fields }: { fields: Fields }) {
   const [length, setLength] = useState("100");
-  const lengthMm = Number(length.replace(",", ".")) || 0;
-  const piece = linearPiece(fields, lengthMm);
+  // Запятая — десятичная («1500,5»): поле текстовое, `type=number` теряло её и считало 15005 мм.
+  const lengthMm = parseDecimal(length);
+  const invalid = lengthMm === null || lengthMm < 0;
+  const piece = linearPiece(fields, invalid ? 0 : lengthMm);
   if (!piece) return <p className="op-calc">Скорость проката не задана — время ЭТК для резки берётся из «Время операции».</p>;
   return <div className="op-calc" aria-live="polite">
-    <span>На 1 шт при <label htmlFor="op-calc-l">L</label> = <input id="op-calc-l" type="number" inputMode="decimal" min={0} step={10} value={length} onChange={(event) => setLength(event.target.value)} /> мм:{" "}
-      <b>{seconds2(piece.total)} с</b> {piece.hands > piece.feed + piece.tool
-        ? `(ручные работы ${seconds2(piece.hands)} с дольше машины ${seconds2(piece.feed + piece.tool)} с)`
-        : `(подача ${seconds2(piece.feed)} с + инструмент ${seconds2(piece.tool)} с)`}</span>
+    <span>На 1 шт при <label htmlFor="op-calc-l">L</label> = <input id="op-calc-l" type="text" inputMode="decimal" autoComplete="off" aria-invalid={invalid} value={length} onChange={(event) => setLength(event.target.value)} /> мм:{" "}
+      {invalid ? <b className="danger-text" role="alert">длина — число не меньше 0, например 1500,5</b>
+        : <><b>{seconds2(piece.total)} с</b> {piece.hands > piece.feed + piece.tool
+          ? `(ручные работы ${seconds2(piece.hands)} с дольше машины ${seconds2(piece.feed + piece.tool)} с)`
+          : `(подача ${seconds2(piece.feed)} с + инструмент ${seconds2(piece.tool)} с)`}</>}</span>
     <small>ЭТК считает время по длине провода, «Время операции» не применяется.</small>
   </div>;
 }
 
 /** «Параметры операции»: строка БД.ОП по группам; `draft` — режим правки. Исходные данные расчёта — свёрнуты. */
-function OpParams({ fields, draft, onChange, hideName }: { fields: Fields; draft?: Fields; onChange?: (key: string, value: string) => void; hideName?: boolean }) {
+function OpParams({ fields, draft, onChange, hideName, equipment }: { fields: Fields; draft?: Fields; onChange?: (key: string, value: string) => void; hideName?: boolean; equipment?: EquipmentOptions }) {
   const groups = useMemo(() => {
-    const all = groupOpFields(draft ? withCycleTimes(draft) : fields);
-    // В правке с шаблоном название правится в заголовке формы — второе поле «Название» только сбивало бы.
-    return hideName ? all.map((group) => ({ ...group, fields: group.fields.filter((field) => field.label !== "Название") })) : all;
+    const current = draft ? withCycleTimes(draft) : fields;
+    const byLength = timeByLength(current);
+    // В правке с шаблоном название правится в заголовке формы — второе поле «Название» только сбивало бы. У погонной
+    // операции старые «Время операции» / «Время машины» не показываются: время считается по длине.
+    const hidden = (field: OpField) => (hideName && field.label === "Название") || (byLength && BY_LENGTH_HIDDEN.has(field.label));
+    return groupOpFields(current).map((group) => ({ ...group, fields: group.fields.filter((field) => !hidden(field)) }));
   }, [fields, draft, hideName]);
   const main = groups.filter((group) => group.id !== "raw");
   const raw = groups.find((group) => group.id === "raw");
@@ -79,7 +119,7 @@ function OpParams({ fields, draft, onChange, hideName }: { fields: Fields; draft
   const linearType = groups.flatMap((group) => group.fields).find((field) => field.opType)?.value ?? "";
   return <section className="tr-block op-params" aria-label="Параметры операции">
     <h4>Параметры операции</h4>
-    <div className="op-groups">{main.map((group) => <ParamGroup key={group.id} group={group} draft={draft} onChange={onChange}>
+    <div className="op-groups">{main.map((group) => <ParamGroup key={group.id} group={group} draft={draft} onChange={onChange} equipment={draft ? equipment : undefined}>
       {group.id === "nodes" && normBasis(linearType) === "meter" && <LinearCalc fields={draft ?? fields} />}
     </ParamGroup>)}</div>
     {raw && (draft || rawCount > 0) && <details className="op-raw">
@@ -104,17 +144,22 @@ function Steps({ template }: { template: OperationCardDetail }) {
   </section>;
 }
 
-export function OperationCard({ code, name, template, op, canEditTemplate, canEditOp, onBack, onSaveTemplate, onOpSaved, initialEdit = false }: {
+export function OperationCard({ code, name, template, op, canEditTemplate, canEditOp, onBack, onSaveTemplate, onOpSaved, onSaved, equipment, initialEdit = false }: {
   code: string;
   name: string;
-  /** Лист БД.ТК; у операции только из БД.ОП его нет. */
-  template?: OperationCardDetail;
+  /** Лист БД.ТК с версией (`operationCardApi`); у операции только из БД.ОП его нет. */
+  template?: OperationCardDetail & { version?: string };
   op?: TechOperationRecord;
   canEditTemplate: boolean;
   canEditOp: boolean;
   onBack: () => void;
-  onSaveTemplate: (draft: OperationRecordEdit) => Promise<void>;
+  /** Шаблон вместе с правкой параметров строки БД.ОП — одной записью на сервере (`op` — строка и её поля). */
+  onSaveTemplate: (draft: OperationRecordEdit, op: CardOpEdits) => Promise<void>;
   onOpSaved: (record: TechOperationRecord) => void;
+  /** Правка записана (шаблон, параметры или то и другое): страница говорит «Карточка … сохранена». */
+  onSaved?: (code: string) => void;
+  /** Строки БД.ОБ: «Машина», «Инструмент», «Апликаторы / модули» выбираются из них. */
+  equipment?: TechOperationRecord[];
   /** Только что созданная операция открывается сразу в «Править». */
   initialEdit?: boolean;
 }) {
@@ -127,31 +172,55 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   const fields = op?.fields ?? {};
   const type = fields["Тип операции"] ?? "";
   const norms = template?.norms;
+  const byLength = timeByLength(fields);
+  const choices = useMemo(() => (equipment?.length ? equipmentOptions(equipment) : undefined), [equipment]);
+  const dirtyParams = opEditable && paramsChanged(fields, draft);
 
   function startEdit() { setDraft({ ...fields }); setError(""); setEditing(true); }
   const change = (key: string, value: string) => setDraft((current) => ({ ...current, [key]: value }));
-
-  /** Сохраняет только изменённые поля строки БД.ОП; возвращает, было ли что менять. */
-  async function saveOp(): Promise<void> {
-    if (!op || !opEditable) return;
-    const edits = changedFields(op.fields, withCycleTimes(draft));
-    if (edits.length) onOpSaved(await referencesApi.editRecord(op.id, edits));
+  /** «Отмена» с изменёнными параметрами переспрашивает, как правка шагов: молча правка не пропадает. */
+  function cancel() {
+    if (dirtyParams && !window.confirm("Выйти без сохранения? Изменённые параметры операции пропадут.")) return;
+    setEditing(false);
   }
 
+  /** Сохраняет только изменённые поля строки БД.ОП (`values` — правка с новым названием, если его меняли). */
+  async function saveOp(values: Fields = draft): Promise<boolean> {
+    if (!op || !opEditable) return false;
+    const edits = changedFields(op.fields, withCycleTimes(values));
+    if (edits.length) onOpSaved(await referencesApi.editRecord(op.id, edits));
+    return edits.length > 0;
+  }
+
+  /** Шаблон и строка БД.ОП. Шаблон менялся — одна запись на сервере: версия карточки, параметры строки БД.ОП и новое
+   *  название (его в строку переносит сервер), шаблон; отказ — ничего не записано, форма остаётся с набранным. Шаблон
+   *  не менялся — пишутся только параметры. */
   async function saveBoth(templateDraft: OperationRecordEdit, initial: OperationRecordEdit) {
-    await saveOp();
-    if (JSON.stringify(templateDraft) !== JSON.stringify(initial)) await onSaveTemplate(templateDraft);
+    const templateChanged = JSON.stringify(templateDraft) !== JSON.stringify(initial);
+    if (!templateChanged) {
+      const wrote = await saveOp();
+      setEditing(false);
+      if (wrote) onSaved?.(code);
+      return;
+    }
+    const edits = op && opEditable ? changedFields(op.fields, withCycleTimes(draft)) : [];
+    await onSaveTemplate(templateDraft, op ? { op_record_id: op.id, op_edits: edits } : { op_edits: [] });
     setEditing(false);
+    onSaved?.(code);
   }
 
   async function saveParamsOnly() {
     setBusy(true); setError("");
-    try { await saveOp(); setEditing(false); }
+    try {
+      const wrote = await saveOp();
+      setEditing(false);
+      if (wrote) onSaved?.(code);
+    }
     catch (reason) { setError(reason instanceof Error ? reason.message : "Параметры операции не сохранены"); }
     finally { setBusy(false); }
   }
 
-  const params = (edit: boolean, hideName = false): ReactNode => op ? <OpParams fields={fields} draft={edit && opEditable ? draft : undefined} onChange={change} hideName={hideName} /> : null;
+  const params = (edit: boolean, hideName = false): ReactNode => op ? <OpParams fields={fields} draft={edit && opEditable ? draft : undefined} onChange={change} hideName={hideName} equipment={choices} /> : null;
 
   if (editing && template && templateEditable) {
     const initial = editDraft(template.name, template.document);
@@ -160,7 +229,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
       initial={initial}
       saveNote="Сохранение — в библиотеку, в ТК проектов при следующей сборке"
       context={{ chips: params(true, true) }}
-      onCancel={() => setEditing(false)}
+      onCancel={cancel}
       onSave={(templateDraft) => saveBoth(templateDraft, initial)}
     />;
   }
@@ -168,7 +237,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   const head = (actions?: ReactNode) => <div className={`tr-head${actions ? " with-act" : ""}`}>
     <div><small>Операция</small><b className="tr-code">{code}</b></div>
     <div className="tr-head-name"><small>Наименование</small><b>{template?.name || name || "—"}</b></div>
-    <div><small>Время операции</small><b>{template
+    <div><small>Время операции</small><b>{byLength ? "по длине провода" : template
       ? (template.norms_known === false ? "справочник не загружен" : norms ? seconds(norms.operation_seconds || fields.tOp, type) : <span className="danger-text">нет в БД.ОП</span>)
       : seconds(fields.tOp, type)}</b></div>
     <div><small>Подготовка</small><b>{seconds(norms?.setup_seconds || fields.tPrep, type, true)}</b></div>
@@ -182,7 +251,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
       {params(true)}
       <div className="tc-bar op-bar">
         {error && <span className="error-banner tc-error" role="alert">{error}</span>}
-        <button className="secondary" type="button" onClick={() => setEditing(false)}>Отмена</button>
+        <button className="secondary" type="button" onClick={cancel}>Отмена</button>
         <button className="primary" type="button" disabled={busy} onClick={() => void saveParamsOnly()}>{busy ? "Сохраняю…" : "Сохранить"}</button>
       </div>
     </article>;

@@ -24,8 +24,9 @@ from .project_cards import (
     OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError,
     with_operation_fingerprints, with_override_fingerprints,
 )
-from .operation_cards import OperationCardTemplate, OperationRecordEdit, parse_operation_template
-from .template_sheets import TemplateDraft
+from .operation_cards import FORMER_SIDE_ID, OperationCardTemplate, OperationRecordEdit, parse_operation_template
+from .template_sheet_service import renamed_title
+from .template_sheets import DRAFT_BASE_KEY, TemplateDraft
 
 
 class ProjectTechcardRow(Base):
@@ -458,6 +459,15 @@ class SqlAlchemyOperationCardRepository:
         row.edited_at = changed_at
         row.edited_by = changed_by
         row.name = edit.name
+        # One name per operation (TCT-1 tct-02): the sheet title «КОД | Наименование» and its first cell follow the
+        # rename, so the catalog of sheets and a draft opened from it show the name in effect.
+        title = renamed_title(row.title, row.code, edit.name)
+        if title != row.title:
+            rows = [list(item) for item in row.raw_rows]
+            if rows and rows[0] and str(rows[0][0]).strip() == row.title.strip():
+                rows[0][0] = title
+                row.raw_rows = rows
+            row.title = title
         row.document = self._domain(row).document()
         return 1
 
@@ -502,7 +512,9 @@ class SqlAlchemyOperationCardRepository:
         self, card: OperationCardTemplate, *, description: str, saved_at: datetime, saved_by: str,
     ) -> bool:
         """SUPPLYMAP upsertCatalogRecord_ + writeRangeToStore_: блок и строка каталога пишутся целиком.
-        Правка записи (ИЗМЕНЕНО) шаблона не трогается — пересохранение листа её не сбрасывает. Один шаблон на код
+        Шаблон с правкой из карточки (ИЗМЕНЕНО): лист открывался вместе с ней (template_sheet_service.sheet_in_effect),
+        поэтому теперь действует то, что в листе, — правка заменяется содержимым листа (а не накрывает его, как
+        раньше, из-за чего правка листа молча пропадала); отметка «Изменено» — это сохранение. Один шаблон на код
         операции: код другого шаблона — ошибка проверки. Returns True when the template was created."""
         twin = self.session.scalars(select(OperationCardTemplateRow).where(
             func.lower(OperationCardTemplateRow.code) == card.code.lower(),
@@ -529,6 +541,13 @@ class SqlAlchemyOperationCardRepository:
         ]
         row.saved_at = saved_at
         row.saved_by = saved_by
+        if row.edited and row.edited_at is not None:
+            row.edited = OperationRecordEdit(
+                name=card.name, safety=card.safety, defects=card.defects, revision=card.revision,
+                steps=card.steps, tooling=card.tooling,
+            ).as_json()
+            row.edited_at = saved_at
+            row.edited_by = saved_by
         domain = self._domain(row)
         row.name = domain.name
         row.document = domain.document()
@@ -543,12 +562,17 @@ class SqlAlchemyOperationCardRepository:
 
     @staticmethod
     def _draft(row: OperationCardDraftRow) -> TemplateDraft:
+        # The fingerprint of the template the draft was opened from rides in the draft's JSON `images` as a reserved
+        # entry (no schema change): it is taken out here, so it never reaches the screen, a saved template or an ETK.
+        images = [dict(item) for item in row.images if not (isinstance(item, dict) and DRAFT_BASE_KEY in item)]
+        base = next((str(item[DRAFT_BASE_KEY]) for item in row.images if isinstance(item, dict) and DRAFT_BASE_KEY in item), "")
         return TemplateDraft(
             id=row.id, name=row.name, existing_template_id=row.existing_template_id or "",
             title=row.title, category=row.category, description=row.description,
             rows=tuple(tuple(str(cell) for cell in item) for item in row.rows),
-            images=tuple(dict(item) for item in row.images),
+            images=tuple(images),
             created_at=row.created_at, created_by=row.created_by, updated_at=row.updated_at,
+            base_version=base,
         )
 
     def drafts(self) -> list[TemplateDraft]:
@@ -564,6 +588,38 @@ class SqlAlchemyOperationCardRepository:
         row = self.session.scalars(select(OperationCardDraftRow).where(OperationCardDraftRow.name == name)).first()
         return self._draft(row) if row is not None else None
 
+    def draft_for_template(self, template_id: str) -> TemplateDraft | None:
+        """The open draft of an existing template (the first one opened, if an old screen left two)."""
+        row = self.session.scalars(select(OperationCardDraftRow).where(
+            OperationCardDraftRow.existing_template_id == template_id,
+        ).order_by(OperationCardDraftRow.created_at, OperationCardDraftRow.name)).first()
+        return self._draft(row) if row is not None else None
+
+    def cards_using(self, template_id: str, code: str) -> list[tuple[str, str, str, str]]:
+        """(project, item, status, card id) of the ETKs whose operations take this template — by its id, a former (A)/(B)
+        side's id (0192) or the operation code, as `etk_live.template_for` and a rebuild pick it. Reads every ETK
+        document: fine for a delete window opened by hand; an index of used templates is a follow-up if it grows."""
+        wanted = code.casefold()
+        found: list[tuple[str, str, str, str]] = []
+        rows = self.session.execute(select(
+            ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.status,
+            ProjectTechcardRow.document, ProjectTechcardRow.id,
+        ).where(ProjectTechcardRow.document.is_not(None)).order_by(
+            ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.id,
+        ))
+        for project, item, status, document, card_id in rows:
+            operations = document.get("operations") if isinstance(document, dict) else None
+            for op in operations if isinstance(operations, list) else []:
+                if not isinstance(op, dict):
+                    continue
+                own = str(op.get("template_id") or "").strip()
+                former = FORMER_SIDE_ID.match(own)
+                if own == template_id or (former and former.group(1) == template_id) or (
+                        wanted and str(op.get("code") or "").strip().casefold() == wanted):
+                    found.append((project, item, status, str(card_id)))
+                    break
+        return found
+
     def put_draft(self, draft: TemplateDraft) -> None:
         row = self.session.get(OperationCardDraftRow, draft.id)
         if row is None:
@@ -575,7 +631,8 @@ class SqlAlchemyOperationCardRepository:
         row.category = draft.category
         row.description = draft.description
         row.rows = [list(item) for item in draft.rows]
-        row.images = [dict(item) for item in draft.images]
+        row.images = [*(dict(item) for item in draft.images if DRAFT_BASE_KEY not in item),
+                      *([{DRAFT_BASE_KEY: draft.base_version}] if draft.base_version else [])]
         row.created_at = draft.created_at
         row.created_by = draft.created_by
         row.updated_at = draft.updated_at

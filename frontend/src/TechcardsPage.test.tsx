@@ -318,10 +318,10 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
 });
 
 const libraryItems = [
-  { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Сборка", steps: 2, controls: 1, tooling: 1,
+  { id: "cut", code: "CUT_WIRE_auto", side: "", title: "CUT_WIRE_auto | Резка", name: "Резка", category: "Резка линейных материалов", steps: 2, controls: 1, tooling: 1,
     first_step: "Отрезать провод", step_text: "Отрезать провод Проверить длину", norms: { operation_seconds: "3,50", setup_seconds: "180" }, norms_known: true,
     changed_at: "2026-09-28T10:00:00+03:00", changed_by: "Технолог" },
-  { id: "sdr", code: "SDR_TIN", title: "SDR_TIN | Лужение", name: "Лужение", category: "Сборка", steps: 1, controls: 0, tooling: 0,
+  { id: "sdr", code: "SDR_TIN", title: "SDR_TIN | Лужение", name: "Лужение", category: "Лужение", steps: 1, controls: 0, tooling: 0,
     first_step: "Облудить жилу флюсом", step_text: "Облудить жилу флюсом", norms: null, norms_known: true, changed_at: null, changed_by: "" },
 ];
 
@@ -353,7 +353,7 @@ it("groups the library by category chips with counts, catalog meta and step-text
 it("shows a template as a techcard sheet and saves an edit with who/when (portalTcRecordSave)", async () => {
   let sent: Record<string, unknown> | null = null;
   const detail = {
-    ...libraryItems[0], changed_at: null, changed_by: "",
+    ...libraryItems[0], changed_at: null, changed_by: "", version: "v1",
     document: {
       safety: "ВАЖНО! ТРЕБОВАНИЕ БЕЗОПАСНОСТИ:\nРаботать в очках", defects: "ТИПОВЫЕ ДЕФЕКТЫ: заусенец", revision: "",
       steps: [{ number: "1", kind: "Операция", text: "Отрезать провод", tolerance: "-" }, { number: "2", kind: "Контроль", text: "Проверить длину", tolerance: "±2 мм" }],
@@ -366,7 +366,7 @@ it("shows a template as a techcard sheet and saves an edit with who/when (portal
     if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
     if (path === "/api/techcards/templates/cut" && init?.method === "PUT") {
       sent = JSON.parse(String(init.body));
-      return json({ ...detail, changed_at: "2026-09-29T10:00:00+03:00", changed_by: "Инженер",
+      return json({ ...detail, version: "v2", changed_at: "2026-09-29T10:00:00+03:00", changed_by: "Инженер",
         document: { ...detail.document, steps: [{ number: "1", kind: "Операция", text: "Отрезать провод в размер", tolerance: "-" }, detail.document.steps[1]] } });
     }
     if (path === "/api/techcards/templates/cut") return json(detail);
@@ -382,6 +382,7 @@ it("shows a template as a techcard sheet and saves an edit with who/when (portal
 
   expect(await screen.findByText("Карточка CUT_WIRE_auto сохранена")).toBeInTheDocument();
   expect(sent).toMatchObject({
+    base_version: "v1",
     name: "Резка",
     safety: "Работать в очках",
     steps: [{ kind: "Операция", text: "Отрезать провод в размер", tolerance: "-" }, { kind: "Контроль", text: "Проверить длину", tolerance: "±2 мм" }],
@@ -451,6 +452,7 @@ it("creates a new template draft, drops a draft and deletes a template sheet", a
     if (path === "/api/techcards/template-sheets") return json({ list: sheets, drafts });
     if (path === "/api/techcards/template-sheets/drafts/d2" && method === "DELETE") { drafts = []; return json({ dropped: true }); }
     if (path === "/api/techcards/template-sheets/strip" && method === "DELETE") { sheets = []; return json({ deleted: true, id: "strip", title: sheet.title }); }
+    if (path === "/api/techcards/template-sheets/strip/usage") return json({ id: "strip", title: sheet.title, cards: [] });
     if (path === "/api/techcards/template-sheets/drafts" && method === "POST") {
       return json({ ...open, id: "d3", draftSheet: "Черновик — NEW | Новый", title: "NEW | Новый", rows: [] }, 201);
     }
@@ -463,7 +465,12 @@ it("creates a new template draft, drops a draft and deletes a template sheet", a
   await waitFor(() => expect(screen.queryByText("Открытые черновики:")).not.toBeInTheDocument());
 
   fireEvent.click(screen.getByRole("button", { name: "Удалить STRIP | Разделка" }));
+  // Подтверждение — окном ERP, после проверки, что ЭТК шаблон не используют (REFB-01).
+  const window_ = await screen.findByRole("dialog", { name: "Удалить шаблон" });
+  expect(await within(window_).findByText("ЭТК этот шаблон не используют. Он уйдёт из базы, вернуть его нельзя.")).toBeInTheDocument();
+  fireEvent.click(within(window_).getByRole("button", { name: "Удалить шаблон" }));
   expect(await screen.findByText("Шаблон удалён: STRIP | Разделка")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Удалить шаблон" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "Новый шаблон" }));
   fireEvent.change(screen.getByLabelText("Название нового шаблона"), { target: { value: "NEW | Новый" } });
@@ -472,6 +479,103 @@ it("creates a new template draft, drops a draft and deletes a template sheet", a
   expect(screen.getAllByLabelText(/^Ячейка 12:/)).toHaveLength(7);
   expect(calls).toContain("DELETE /api/techcards/template-sheets/drafts/d2");
   expect(calls).toContain("DELETE /api/techcards/template-sheets/strip");
+});
+
+it("TCT-1: a stale draft says so at open, is read-only and «Открыть лист заново» replaces it after a window", async () => {
+  const sheet = { id: "ins-cap", title: "INS_CAP | Монтаж", category: "Монтаж", description: "", size: "20×7", updatedAt: "2026-12-08T12:00:00", savedBy: "" };
+  const stale = { id: "d-old", draftSheet: "Черновик — INS_CAP | Монтаж", existingTemplateId: "ins-cap", title: "INS_CAP | Монтаж", category: "Монтаж",
+    description: "", createdAt: "2026-12-01T09:00:00", createdBy: "Орлова", updatedAt: "2026-12-01T09:30:00", rows: [["INS_CAP | Монтаж"], ["Операция", "1", "Старый шаг"]], reopened: true, stale: true };
+  const fresh = { ...stale, id: "d-new", reopened: false, stale: false, createdAt: "2026-12-09T10:00:00", rows: [["INS_CAP | Монтаж колпачка"], ["Операция", "1", "Шаг из карточки"]] };
+  const calls: string[] = [];
+  let opened = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    const method = init?.method ?? "GET";
+    calls.push(`${method} ${path}`);
+    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [] });
+    if (path === "/api/techcards/template-sheets/drafts" && method === "POST") return json(opened++ === 0 ? stale : fresh, 201);
+    if (path === "/api/techcards/template-sheets/drafts/d-old" && method === "DELETE") return json({ dropped: true });
+    throw new Error(`Unexpected request: ${method} ${path}`);
+  });
+
+  render(<TechcardsPage principal={engineer} view="templates" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Шаблоны-листы" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Редактировать INS_CAP | Монтаж" }));
+
+  expect(await screen.findByText("Черновик открыт до изменения шаблона и не может быть сохранён. Откройте лист заново; этот черновик остаётся для сверки.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Ячейка 2:3")).toHaveAttribute("readonly");
+  expect(screen.queryByRole("button", { name: "Сохранить шаблон" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Сохранить черновик" })).toBeNull();
+  expect(screen.queryByText(/Открыт ваш черновик/)).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Оставить для сверки" }));
+  expect(screen.queryByRole("button", { name: "Оставить для сверки" })).toBeNull();
+  expect(screen.getByLabelText("Ячейка 2:3")).toHaveValue("Старый шаг");
+
+  fireEvent.click(screen.getByRole("button", { name: "Открыть лист заново" }));
+  const confirm = await screen.findByRole("dialog", { name: "Открыть лист заново" });
+  expect(calls).not.toContain("DELETE /api/techcards/template-sheets/drafts/d-old");
+  fireEvent.click(within(confirm).getByRole("button", { name: "Удалить черновик и открыть лист" }));
+
+  expect(await screen.findByDisplayValue("Шаг из карточки")).not.toHaveAttribute("readonly");
+  expect(screen.getByRole("button", { name: "Сохранить шаблон" })).toBeInTheDocument();
+  expect(screen.queryByText(/не может быть сохранён/)).toBeNull();
+  expect(calls.filter((call) => call.includes("/drafts"))).toEqual([
+    "POST /api/techcards/template-sheets/drafts", "DELETE /api/techcards/template-sheets/drafts/d-old", "POST /api/techcards/template-sheets/drafts",
+  ]);
+});
+
+it("TCT-1: ✏️ on a sheet with an open draft shows «Открыт ваш черновик от …» and keeps it editable", async () => {
+  const sheet = { id: "sdr", title: "SDR_tin | Лужение", category: "Лужение", description: "", size: "20×7", updatedAt: "2026-12-08T12:00:00", savedBy: "" };
+  const kept = { id: "d1", draftSheet: "Черновик — SDR_tin | Лужение", existingTemplateId: "sdr", title: "SDR_tin | Лужение", category: "Лужение",
+    description: "", createdAt: "2026-12-08T14:05:00", createdBy: "Орлова", updatedAt: "2026-12-08T14:20:00", rows: [["SDR_tin | Лужение"], ["Инструмент", "1", "ЧЕРНОВАЯ ПРАВКА"]], reopened: true, stale: false };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [kept] });
+    if (path === "/api/techcards/template-sheets/drafts" && init?.method === "POST") return json(kept, 201);
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<TechcardsPage principal={engineer} view="templates" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Шаблоны-листы" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Редактировать SDR_tin | Лужение" }));
+
+  const line = await screen.findByRole("status");
+  expect(line).toHaveTextContent(/^Открыт ваш черновик от 08\.12\.2026, \d{2}:05 \(Орлова\) — правки в нём сохранены\.$/);
+  expect(screen.getByLabelText("Ячейка 2:3")).toHaveValue("ЧЕРНОВАЯ ПРАВКА");
+  expect(screen.getByLabelText("Ячейка 2:3")).not.toHaveAttribute("readonly");
+  expect(screen.getByRole("button", { name: "Сохранить шаблон" })).toBeInTheDocument();
+});
+
+it("REFB-01: a template sheet used by ETKs shows the cards and offers no delete", async () => {
+  const sheet = { id: "ins-tut", title: "INS_TUT | Монтаж", category: "Монтаж", description: "", size: "20×7", updatedAt: "2026-09-23T12:00:00", savedBy: "" };
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    calls.push(`${init?.method ?? "GET"} ${path}`);
+    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path === "/api/techcards/template-sheets") return json({ list: [sheet], drafts: [] });
+    if (path === "/api/techcards/template-sheets/ins-tut/usage") return json({ id: "ins-tut", title: sheet.title, cards: [
+      { id: "c1", project: "708К.2", item: "КБ1", status: "Выдана" }, { id: "c2", project: "621К.2", item: "КБ1", status: "Черновик" },
+    ] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<TechcardsPage principal={engineer} view="templates" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Шаблоны-листы" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Удалить INS_TUT | Монтаж" }));
+
+  const window_ = await screen.findByRole("dialog", { name: "Удалить шаблон" });
+  const list = await within(window_).findByRole("list", { name: "ЭТК с этим шаблоном" });
+  expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["708К.2 КБ1 — выдана", "621К.2 КБ1 — черновик"]);
+  expect(within(list).getByRole("link", { name: "708К.2 КБ1" })).toHaveAttribute("href", "?section=techcards&card=c1");
+  expect(within(window_).getByText(/Отредактируйте шаблон или выпустите ЭТК без этой операции/)).toBeInTheDocument();
+  expect(within(window_).queryByRole("button", { name: "Удалить шаблон" })).toBeNull();
+  fireEvent.click(within(window_).getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog", { name: "Удалить шаблон" })).toBeNull();
+  expect(calls.some((call) => call.startsWith("DELETE"))).toBe(false);
 });
 
 it("merges БД.ОП into the operation cards: op-only codes get a card and every card opens its БД.ОП row", async () => {
