@@ -19,7 +19,7 @@ from app.modules.requests.application import UnitOfWork as RequestsUnitOfWork
 from app.modules.shipping.application import UnitOfWork as ShippingUnitOfWork
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.shared.clock import moscow_now, moscow_today
-from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal
+from app.shared.http_auth import Principal, production_edit_principal, production_overview_principal, section_allowed
 from app.workflows import project_kitset as stage_flow
 from app.workflows import stage_cascade
 from app.workflows.production_plan import build_production_plan
@@ -45,6 +45,7 @@ from .plan_sheet import calendar_span
 from .resource_claims import ResourcesBusy
 from .plan_application import (
     AddPlanEventCommand,
+    ProjectStatusConflict,
     ReplacePlanProjectsCommand,
     StageChangeConflict,
     add_plan_event,
@@ -223,6 +224,11 @@ def production_plan(
             "project": row.project, "customer": row.customer,
             "opened_on": row.opened_on.isoformat() if row.opened_on else None,
             "deadline": row.deadline.isoformat() if row.deadline else None,
+            # Откуда срок: journal / partner (ERP партнёра) / registry / techcard; что останется без дедлайна журнала.
+            "deadline_source": row.deadline_from.source if row.deadline_from else "",
+            "deadline_fallback": None if row.deadline_from is None or row.deadline_from.fallback is None else {
+                "date": row.deadline_from.fallback.isoformat(), "source": row.deadline_from.fallback_source,
+            },
             "days_left": row.days_left,
             "work_days_left": work_days_left(row.deadline, today, holidays, weekdays), "stage": row.stage.status, "terminal": row.terminal,
             "stage_manual": row.stage.manual,
@@ -275,6 +281,17 @@ def production_plan(
     }
 
 
+PROJECT_CLOSING_DENIED = "Отменить проект или вернуть его в работу может только тот, кому «Проекты» открыты на правку."
+PROJECT_REGISTRY_DENIED = "Реестр проектов меняет только тот, кому «Проекты» открыты на правку."
+
+
+def _require_project_closing(principal: Principal, detail: str = PROJECT_CLOSING_DENIED) -> None:
+    """Отмена проекта и возврат в работу — право «Проекты: правка» (то же, что у статуса в карточке проекта), а не
+    «Производство: правка»: кладовщик и мастер ведут лист, но закрыть проект не могут."""
+    if principal.service or not section_allowed(principal, ("projects",), "edit"):
+        raise HTTPException(status_code=403, detail=detail)
+
+
 @router.put("/projects-snapshot")
 def save_project_snapshot(
     payload: PlanProjectsSnapshotPayload,
@@ -282,6 +299,9 @@ def save_project_snapshot(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_factory)],
 ) -> dict:
+    """Снимок реестра проектов (только сид демо-стенда и тесты; экраны ERP его не вызывают). Заменяет весь реестр —
+    право «Проекты: правка»; закрыть или вернуть проект снимком нельзя (409): только отменой с причиной."""
+    _require_project_closing(principal, PROJECT_REGISTRY_DENIED)
     try:
         projects = replace_plan_projects(ReplacePlanProjectsCommand(
             projects=tuple(PlanProjectSnapshot(
@@ -291,6 +311,8 @@ def save_project_snapshot(
             ) for item in payload.projects),
             actor=principal.actor, now=now,
         ), uow_factory())
+    except ProjectStatusConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (ProductionValidationError, IntegrityError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return {"projects": len(projects)}
@@ -382,6 +404,8 @@ def save_plan_event(
     fulfillment_uow_factory: Annotated[Callable[[], FulfillmentUnitOfWork] | None, Depends(fulfillment_factory)],
     shipping_uow_factory: Annotated[Callable[[], ShippingUnitOfWork] | None, Depends(shipping_factory)],
 ) -> dict:
+    if payload.kind == "status":
+        _require_project_closing(principal)
     if payload.kind == "stage":
         # Ручной этап — через единую смену этапа (история «было → стало», причина назад, одна транзакция).
         try:
@@ -389,6 +413,9 @@ def save_plan_event(
                 payload.project, payload.item_index, uow_factory, techcards_uow_factory,
                 fulfillment_uow_factory, shipping_uow_factory, payload.value,
             )
+            if state.terminal:
+                # Этап у закрытого проекта сначала возвращает его в работу — то же право, что у отмены.
+                _require_project_closing(principal)
             change = stage_flow.change_project_stage(stage_flow.ChangeProjectStageCommand(
                 project=payload.project, value=payload.value, kb=payload.item_index,
                 reason=payload.reason or payload.text, actor=principal.actor, now=now,
@@ -411,6 +438,8 @@ def save_plan_event(
             item_index=payload.item_index, value=payload.value, field=payload.field,
             known_projects=tuple(known_projects), actor=principal.actor, now=now,
         ), uow_factory())
+    except ProjectStatusConflict as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except (ProductionValidationError, IntegrityError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return {"event": _event_result(event)}

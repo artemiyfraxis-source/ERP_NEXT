@@ -19,7 +19,7 @@ vi.mock("./harness", async () => {
         const changed = { ...resource.content, customWireColors: ["#123456"] };
         await api.save(projectId, harnessId, resource.revision, changed).catch(() => undefined);
       };
-      return <div data-testid="editor" data-read-only={String(Boolean(readOnly))} data-placements={String(Boolean(placements))} data-erp-catalog={String(Boolean((catalog as unknown as { erp?: boolean })?.erp))}><span>{harnessDesignation}</span><button onClick={() => void edit()}>Правка</button></div>;
+      return <div data-testid="editor" data-read-only={String(Boolean(readOnly))} data-placements={String(Boolean(placements))} data-erp-catalog={String(Boolean((catalog as unknown as { erp?: boolean })?.erp))}><span>{harnessDesignation}</span><button onClick={() => void api.get(projectId, harnessId)}>Открыть</button><button onClick={() => void edit()}>Правка</button></div>;
     },
   };
 });
@@ -66,6 +66,22 @@ describe("HarnessPage", () => {
       .toBe("/api/techcards/kitsets/708%D0%9A.4/harness/%D0%9A%D0%911/export");
     expect(screen.getByRole("button", { name: "Загрузить .zip" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "← Назад" })).toBeTruthy();
+  });
+
+  it("новый пустой чертёж (на сервере его нет) — «Не сохранён» до первой записи, а не зелёное «Сохранено» (PRJ-21)", async () => {
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = decodeURIComponent(String(input)); const method = init?.method || "GET";
+      if (url === "/api/techcards/kitsets/708К.4") return json({ assemblies: [{ index: "КБ1", name: "Жгут питания" }] });
+      if (url.endsWith("/harness/КБ1") && method === "GET") return json({ document: null, design: null, revision: null, version: "", warnings: [] });
+      if (url.endsWith("/harness/КБ1") && method === "PUT") return json({ ...drawing(1), created: true });
+      return json({});
+    });
+    render(<HarnessPage project="708К.4" index="КБ1" canEdit />);
+    fireEvent.click(await screen.findByRole("button", { name: "Открыть" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Не сохранён"));
+    expect(screen.getByRole("button", { name: "Сохранить версию" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Правка" }));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Сохранено"));
   });
 
   it("автосохранение уходит на сервер с версией и возвращает «Сохранено»", async () => {

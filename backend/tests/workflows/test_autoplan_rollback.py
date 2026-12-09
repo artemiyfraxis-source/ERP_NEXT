@@ -94,7 +94,8 @@ def shop():
     app.state.references_uow_factory = lambda: SqlAlchemyReferencesUnitOfWork(sessions)
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(id=MASTER, name="Мастер", department="Производство"),
-        email="master@example.test", roles=frozenset({"foreman"}), permissions={"production": "edit"},
+        # «Проекты: правка» — отмена проекта в `plan_status` (право руководителя проекта, не мастера).
+        email="master@example.test", roles=frozenset({"foreman"}), permissions={"production": "edit", "projects": "edit"},
     )
     shop = Shop(TestClient(app), sessions)
     shop.clock(at(8))
@@ -153,7 +154,7 @@ class Shop:
         return response.json()
 
     def plan_status(self, project: str, value: str) -> None:
-        response = self.http.post("/api/production/plan/events", json={"project": project, "kind": "status", "value": value})
+        response = self.http.post("/api/production/plan/events", json={"project": project, "kind": "status", "value": value, "text": "заказчик отказался"})
         assert response.status_code == 201, response.text
 
     def rollback(self, *, apply: bool) -> str:

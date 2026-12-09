@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 import re
 from uuid import UUID
@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
+from app.modules.production.plan import PlanEvent
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import ProjectTechcard
@@ -336,7 +337,7 @@ def test_native_production_plan_combines_project_snapshot_techcard_task_and_jour
         uow.techcards.save(card)
         uow.commit()
 
-    snapshot = client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    snapshot = _put_registry(client, json={"projects": [{
         "project": "708к.4", "customer": "Заказчик", "opened_on": "2026-09-01",
         "deadline": "2026-10-01", "status": "Новый", "terminal": False,
     }]})
@@ -383,7 +384,7 @@ def test_native_production_plan_combines_project_snapshot_techcard_task_and_jour
 
 def test_production_plan_persists_manual_kit_stage_and_review(production_api):
     client, _operator_id = production_api
-    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    _put_registry(client, json={"projects": [{
         "project": "708К.4", "status": "Новый", "terminal": False,
     }]})
     stage = client.post("/api/production/plan/events", json={
@@ -403,7 +404,7 @@ def test_production_plan_persists_manual_kit_stage_and_review(production_api):
 def test_production_plan_sheet_columns_and_manual_marks_persist(production_api):
     client, _operator_id = production_api
     card = issue_card("708К.4", "КБ1", [("OP-1", "Резка", 60, 0)])
-    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    _put_registry(client, json={"projects": [{
         "project": "708К.4", "customer": "Заказчик", "deadline": "2026-10-01", "status": "Новый", "terminal": False,
     }]})
     client.post("/api/production/tasks", headers={"Idempotency-Key": "sheet-708k4"},
@@ -465,7 +466,7 @@ def test_production_plan_rejects_note_for_unknown_project(production_api):
 def test_bare_registry_project_without_kits_or_journal_is_not_in_the_plan(production_api):
     # PP-1, ProdPlan.gs prodPlanData_: строка реестра без состава и без журнала в план не попадает.
     client, _operator_id = production_api
-    saved = client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    saved = _put_registry(client, json={"projects": [{
         "project": "714К.", "customer": "Заказчик", "opened_on": "2026-09-01",
         "status": "Новый", "terminal": False,
     }]})
@@ -478,7 +479,7 @@ def test_bare_registry_project_without_kits_or_journal_is_not_in_the_plan(produc
 
 def test_stage_mark_without_kb_sets_stage_of_project_without_kits(production_api):
     client, _operator_id = production_api
-    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    _put_registry(client, json={"projects": [{
         "project": "70К.26.13", "customer": "Заказчик", "status": "Новый", "terminal": False,
     }]})
     stage = client.post("/api/production/plan/events", json={
@@ -773,7 +774,7 @@ def test_task_list_reports_operation_fact_state_and_wip(production_api):
 def test_production_plan_survives_a_failing_source(production_api):
     # ProdPlan.gs prodPlanData_: «Недоступный источник не валит план — его колонка будет пустой» (PP-5).
     client, _operator_id = production_api
-    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    _put_registry(client, json={"projects": [{
         "project": "714К.", "customer": "Заказчик", "status": "Новый", "terminal": False,
     }]})
     client.post("/api/production/plan/events", json={"project": "714К.", "kind": "note", "text": "в работе"})
@@ -842,6 +843,16 @@ def test_assigning_operations_one_by_one_keeps_one_time_form(production_api):
     assert task["planned_finish"] == task["operations"][1]["planned_finish"]
 
 
+def _put_registry(client, json):
+    """Снимок реестра — право «Проекты: правка» (руководитель проектов); принципал теста возвращается после вызова."""
+    previous = app.dependency_overrides[authenticated_principal]
+    _as(MASTER_ID, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    try:
+        return client.put("/api/production/plan/projects-snapshot", json=json)
+    finally:
+        app.dependency_overrides[authenticated_principal] = previous
+
+
 def _as(user_id, name, roles, permissions):
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(id=user_id, name=name, department="Производство"),
@@ -908,7 +919,7 @@ def test_staff_cannot_pass_operator_id(production_api):
 
 def test_terminal_project_status_event_and_stage_kinds_still_work_next_to_refused_status_mark(production_api):
     client, _operator_id = production_api
-    client.put("/api/production/plan/projects-snapshot", json={"projects": [{
+    _put_registry(client, json={"projects": [{
         "project": "708К.4", "customer": "Заказчик", "status": "Новый", "terminal": False,
     }]})
 
@@ -919,12 +930,82 @@ def test_terminal_project_status_event_and_stage_kinds_still_work_next_to_refuse
     block = post(kind="block", blocker="СТОП", text="ждём")
     unblock = post(kind="unblock", text="снято")
     stage = post(kind="stage", value="В работе")
-    closed = post(kind="status", value="Отменён")  # last: a stage change on a closed project would reopen it
+    _as(MASTER_ID, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    # last: a stage change on a closed project would reopen it
+    closed = post(kind="status", value="Отменён", text="заказчик отказался")
 
     assert refused.status_code == 422 and "меняйте этап" in refused.text
     assert [r.status_code for r in (closed, block, unblock, stage)] == [201] * 4
     row = client.get("/api/production/plan").json()["rows"][0]
     assert row["terminal"] is True and row["group"] == "closed"
+
+
+def _plan_project(client, project="708К.4"):
+    _put_registry(client, json={"projects": [{
+        "project": project, "customer": "Заказчик", "status": "Новый", "terminal": False,
+    }]})
+    return lambda **body: client.post("/api/production/plan/events", json={"project": project, **body})
+
+
+def test_cancel_and_return_need_projects_edit_and_cancel_needs_a_reason(production_api):
+    """Отмена проекта и возврат в работу — право «Проекты: правка»: кладовщик / мастер с «Производство: правка» — 403
+    (раньше проходил 201); отмена без причины — 422; причина в журнале «Статус проекта · Отменён — причина»."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    storekeeper = UUID("10000000-0000-0000-0000-000000000005")
+    manager = UUID("10000000-0000-0000-0000-000000000006")
+
+    _as(storekeeper, "Сидорова Мария", {"foreman"}, {"production": "edit", "warehouse": "edit"})
+    store_cancel = post(kind="status", value="Отменён", text="ошибка")
+    _as(manager, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    no_reason = post(kind="status", value="Отменён", text="  ")
+    cancelled = post(kind="status", value="Отменён", text="заказчик отказался")
+    _as(storekeeper, "Сидорова Мария", {"foreman"}, {"production": "edit", "warehouse": "edit"})
+    store_return = post(kind="stage", value="авто")
+    store_return_event = post(kind="status", value="авто")
+    still_closed = client.get("/api/production/plan").json()["rows"][0]
+    _as(manager, "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+    returned = post(kind="stage", value="авто", reason="заказчик вернулся")
+    row = client.get("/api/production/plan").json()["rows"][0]
+
+    assert store_cancel.status_code == 403 and "«Проекты» открыты на правку" in store_cancel.json()["detail"]
+    assert (no_reason.status_code, no_reason.json()["detail"]) == (422, "Напишите причину отмены проекта.")
+    assert cancelled.status_code == 201, cancelled.text
+    event = cancelled.json()["event"]
+    assert (event["kind"], event["value"], event["text"], event["reason"], event["who"]) == (
+        "Статус проекта", "Отменён", "заказчик отказался", "заказчик отказался", "Руководитель проектов")
+    assert store_return.status_code == 403 and store_return_event.status_code == 403
+    assert still_closed["terminal"] is True
+    assert returned.status_code == 201, returned.text
+    assert row["terminal"] is False and row["stage"] == "Новый"
+    assert [(item["kind"], item["value"]) for item in row["events"][:2]] == [("Статус проекта", "авто"), ("Статус проекта", "Отменён")]
+
+
+def test_open_project_stage_stays_with_production_edit(production_api):
+    """Право на отмену не задевает обычную смену этапа: мастер с «Производство: правка» двигает этап открытого проекта."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    _as(UUID("10000000-0000-0000-0000-000000000005"), "Мастер", {"foreman"}, {"production": "edit"})
+
+    moved = post(kind="stage", value="В работе")
+
+    assert moved.status_code == 201, moved.text
+
+
+def test_plan_deadline_can_be_removed_and_says_vy(production_api):
+    """Дедлайн журнала снимается записью без даты («02.01.2027 → без дедлайна»); убирать нечего — 422 на «вы»."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+
+    nothing = post(kind="deadline")
+    past = post(kind="deadline", deadline="2020-01-01")
+    removed = post(kind="deadline", deadline=None)
+    row = client.get("/api/production/plan").json()["rows"][0]
+
+    assert (nothing.status_code, nothing.json()["detail"]) == (422, "Дедлайн не ставили в журнале проекта — убирать нечего.")
+    assert past.status_code == 201  # прошлую дату подтверждает окно листа; сервер её принимает
+    assert removed.status_code == 201 and removed.json()["event"]["text"] == "01.01.2020 → без дедлайна"
+    assert row["deadline"] is None
 
 
 def test_submit_returns_box_code_and_box_search_finds_it(production_api):
@@ -995,3 +1076,88 @@ def test_task_search_target_reads_one_task_independently_of_list_pagination(prod
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(name="Другой", department="Цех"), email="other@example.test", roles=frozenset({"operator"}), permissions={"myops": "view"})
     assert client.get("/api/production/tasks", params={"task": first["id"]}).status_code == 403
+
+
+def test_registry_snapshot_needs_projects_edit_and_never_closes_or_reopens_a_project(production_api):
+    """Снимок реестра заменял реестр целиком под «Производство: правка» и мог закрыть проект без причины и без записи
+    журнала (проверка #1279). Теперь — право «Проекты: правка», а смена `terminal` существующего проекта — 409."""
+    client, _operator_id = production_api
+    row = {"project": "614К.1", "customer": "Заказчик", "status": "В работе", "terminal": False}
+    seeded = _put_registry(client, {"projects": [row]})
+    client.post("/api/production/plan/events", json={"project": "614К.1", "kind": "note", "text": "в плане"})
+
+    as_storekeeper = client.put("/api/production/plan/projects-snapshot", json={"projects": [{**row, "status": "Отменён", "terminal": True}]})
+    closing = _put_registry(client, {"projects": [{**row, "status": "Отменён", "terminal": True}]})
+    unchanged = _put_registry(client, {"projects": [{**row, "customer": "Заказчик (новое имя)"}]})
+    plan = client.get("/api/production/plan").json()["rows"][0]
+
+    assert seeded.status_code == 200, seeded.text
+    assert as_storekeeper.status_code == 403 and "Реестр проектов" in as_storekeeper.json()["detail"]
+    assert closing.status_code == 409 and "отмена с причиной" in closing.json()["detail"]
+    assert unchanged.status_code == 200
+    assert plan["terminal"] is False and plan["customer"] == "Заказчик (новое имя)"
+
+
+def test_registry_snapshot_cannot_reopen_a_project_closed_in_the_registry(production_api):
+    client, _operator_id = production_api
+    row = {"project": "614К.1", "customer": "Заказчик", "status": "Отменён", "terminal": True}
+    _put_registry(client, {"projects": [row]})
+
+    reopening = _put_registry(client, {"projects": [{**row, "status": "В работе", "terminal": False}]})
+
+    assert reopening.status_code == 409
+
+
+def test_cancel_and_return_check_the_transition_and_tokens_are_refused(production_api):
+    """«Было → станет»: второй отмены нет (409, без второй строки журнала), возврата открытого проекта нет (409);
+    руководитель возвращает проект записью «Статус проекта · авто» (201); токен API — 403."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    _as(UUID("10000000-0000-0000-0000-000000000006"), "Руководитель проектов", {"pm"}, {"projects": "edit", "production": "edit"})
+
+    open_return = post(kind="status", value="авто")
+    first = post(kind="status", value="Отменён", text="заказчик отказался")
+    second = post(kind="status", value="Отменён", text="ещё раз")
+    returned = post(kind="status", value="авто", text="заказчик вернулся")
+    row = client.get("/api/production/plan").json()["rows"][0]
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=UUID("10000000-0000-0000-0000-000000000007"), name="Токен", department="ERP"), email="token@example.test",
+        roles=frozenset(), permissions={"production": "edit", "projects": "edit"}, service=True, scopes=frozenset({"production"}),
+    )
+    token = post(kind="status", value="Отменён", text="токен")
+
+    assert open_return.status_code == 409 and "не закрыт" in open_return.json()["detail"]
+    assert first.status_code == 201
+    assert second.status_code == 409 and "уже закрыт" in second.json()["detail"]
+    assert returned.status_code == 201, returned.text
+    assert row["terminal"] is False
+    assert [item["value"] for item in row["events"] if item["kind"] == "Статус проекта"] == ["авто", "Отменён"]
+    assert token.status_code == 403
+
+
+def test_plan_row_says_where_the_deadline_comes_from_and_what_stays(production_api):
+    """Окно «Дедлайн» листа: источник срока (журнал / ERP партнёра / реестр) и срок под дедлайном журнала."""
+    client, _operator_id = production_api
+    post = _plan_project(client)
+    _put_registry(client, {"projects": [{"project": "708К.4", "customer": "Заказчик", "deadline": "2026-12-23", "status": "Новый", "terminal": False}]})
+    post(kind="note", text="в плане")
+
+    def row():
+        return client.get("/api/production/plan").json()["rows"][0]
+
+    registry = row()
+    post(kind="deadline", deadline="2027-01-17")
+    journal = row()
+    with app.state.production_uow_factory() as uow:
+        uow.plan_events.add(PlanEvent(project="708К.4", occurred_at=datetime(2026, 9, 22, 10), who="ERP партнёра",
+                                      kind="Дедлайн", text="из ERP партнёра", deadline=date(2027, 2, 1)))
+        uow.commit()
+    partner = row()
+
+    assert (registry["deadline"], registry["deadline_source"], registry["deadline_fallback"]) == ("2026-12-23", "registry", None)
+    assert (journal["deadline"], journal["deadline_source"]) == ("2027-01-17", "journal")
+    assert journal["deadline_fallback"] == {"date": "2026-12-23", "source": "registry"}
+    assert (partner["deadline"], partner["deadline_source"]) == ("2027-02-01", "partner")
+    from app.workflows.partner_projects import PARTNER_WHO
+    from app.workflows.production_plan import PARTNER_DEADLINE_WHO
+    assert PARTNER_DEADLINE_WHO == PARTNER_WHO  # строкой в плане — тот модуль импортирует план

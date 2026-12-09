@@ -26,6 +26,8 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 
 const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 
+const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+
 export function ProductionPlanPage({ principal, openProjectCard }: {
   principal: Principal;
   /** Opens the project card; absent without access. */
@@ -85,22 +87,25 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     return { operations: operations.length, tasks: live.filter((task) => task.operations.some((operation) => !operation.operator_ids.length && operation.state !== "выполнена")).length };
   }, [tasks]);
 
-  async function addEvent(payload: Parameters<typeof productionPlanApi.addEvent>[0]) {
-    if (busy) return;
+  /** `inline` — запись из окна правки листа: отказ уходит окну (оно остаётся открытым), а не плашкой наверх. */
+  async function addEvent(payload: Parameters<typeof productionPlanApi.addEvent>[0], inline = false) {
+    // Окно правки не закрывается «как будто записано», пока идёт предыдущая запись.
+    if (busy) { if (inline) throw new Error(BUSY_TEXT); return; }
     setBusy(true);
     setError("");
     try {
       await productionPlanApi.addEvent(payload);
       await reload();
     } catch (reason) {
+      if (inline) throw reason;
       setError(reason instanceof Error ? reason.message : "Запись в журнал не добавлена");
     } finally {
       setBusy(false);
     }
   }
 
-  async function addMark(mark: SheetMark) {
-    await addEvent({ project: mark.project, kind: "mark", blocker: "", text: mark.text ?? "", deadline: null, field: mark.field, value: mark.value ?? "" });
+  async function addMark(mark: SheetMark, inline = false) {
+    await addEvent({ project: mark.project, kind: "mark", blocker: "", text: mark.text ?? "", deadline: null, field: mark.field, value: mark.value ?? "" }, inline);
   }
 
   function openRow(row: ProductionPlanRow) {
@@ -121,9 +126,9 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
       {!loaded ? <div className="empty">Загрузка…</div>
         : <PlanLoadSheet userId={principal.user.id} rows={data.rows} from={sheetSpan.from} to={sheetSpan.to} today={sheetSpan.today} holidays={holidays} stages={data.stages}
           suppliedValues={data.supplied_values ?? ["НЕТ", "ДА", "Ч/Т"]}
-          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} busy={busy}
+          arrivalValues={data.arrival_values ?? ["Склад", "Ждем", "???"]} canEdit={canEdit} canCloseProjects={canAct(principal, "projects")} busy={busy}
           onStatusChanged={() => void reload()} onMark={addMark}
-          onDeadline={(project, deadline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline })}
+          onDeadline={(project, deadline, inline) => addEvent({ project, kind: "deadline", blocker: "", text: "", deadline }, inline)}
           onOpenProject={openProjectCard ? (row) => openProjectCard(row.project) : undefined} onOpenJournal={openRow} />}
     </section>
 

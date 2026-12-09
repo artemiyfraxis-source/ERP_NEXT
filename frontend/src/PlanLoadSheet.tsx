@@ -182,16 +182,19 @@ function chipTextWidth(text: string) {
 
 export const STATUS_WIDTH = { min: 84, max: 400, caret: 14 };
 
-/** Ширина колонки «Статус» по самому длинному этапу и блокеру рядом с ним (чип со стрелкой меню): слово не обрезается. */
-export function statusColumnWidth(rows: Array<Pick<ProductionPlanRow, "stage" | "blocker"> & Partial<Pick<ProductionPlanRow, "tc_ready" | "kit_picked">>>) {
+/** Ширина колонки «Статус» по самому длинному этапу и блокеру рядом с ним (чип со стрелкой меню): слово не обрезается.
+ *  `marks` — какие отметки стоят в ячейке: отметка уходит из «Статуса», когда показана её колонка («Техкарта выдана»,
+ *  «Комплект набран»), — так «Статус» не съедает место заказчика и календаря (проверка 08.12, F4). */
+export function statusColumnWidth(rows: Array<Pick<ProductionPlanRow, "stage" | "blocker"> & Partial<Pick<ProductionPlanRow, "tc_ready" | "kit_picked">>>,
+  marks: { tc: boolean; kit: boolean } = { tc: true, kit: true }) {
   let widest = 0;
   for (const row of rows) {
     const stage = chipTextWidth(statusLabel(row.stage)) + 16 + STATUS_WIDTH.caret;
     const blocker = row.blocker ? chipTextWidth(statusLabel(row.blocker.type)) + 16 + 6 : 0;
     // Отметки «ТК готова» и «КБ набрана» рядом с этапом: ширина по слову, которое сейчас на экране.
-    const marks = (row.tc_ready === undefined ? 0 : chipTextWidth(row.tc_ready ? "ТК готова" : "ТК не готова") + 22)
-      + (row.kit_picked === undefined ? 0 : chipTextWidth(row.kit_picked ? "КБ набрана" : "КБ не набрана") + 22);
-    widest = Math.max(widest, Math.ceil(stage + blocker + marks + 10));
+    const shown = (marks.tc && row.tc_ready !== undefined ? chipTextWidth(row.tc_ready ? "ТК готова" : "ТК не готова") + 22 : 0)
+      + (marks.kit && row.kit_picked !== undefined ? chipTextWidth(row.kit_picked ? "КБ набрана" : "КБ не набрана") + 22 : 0);
+    widest = Math.max(widest, Math.ceil(stage + blocker + shown + 10));
   }
   return Math.min(STATUS_WIDTH.max, Math.max(STATUS_WIDTH.min, widest));
 }
@@ -359,17 +362,22 @@ interface PlanLoadSheetProps {
   suppliedValues: string[];
   arrivalValues: string[];
   canEdit: boolean;
+  /** Отмена проекта и возврат в работу — право «Проекты: правка» (меню статуса без «Закрыть проект»). По умолчанию есть. */
+  canCloseProjects?: boolean;
   busy: boolean;
   /** Статус проекта сменили в меню ячейки «Статус» — перечитать план. */
   onStatusChanged: () => void;
-  onMark: (mark: SheetMark) => Promise<void>;
-  onDeadline: (project: string, deadline: string) => Promise<void>;
+  /** `inline` — запись из окна правки: ошибка не уходит плашкой наверх страницы, а отказом обещания — окно её покажет
+   *  и останется открытым. */
+  onMark: (mark: SheetMark, inline?: boolean) => Promise<void>;
+  /** `deadline` null — убрать дедлайн журнала. `inline` — как у `onMark`. */
+  onDeadline: (project: string, deadline: string | null, inline?: boolean) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
   /** Есть ли у проекта карточка в «Проектах» (подсказка к №); по умолчанию — есть КБ. */
 }
 
-function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, busy, onStatusChanged, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
+function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages, suppliedValues, arrivalValues, canEdit, canCloseProjects = true, busy, onStatusChanged, onMark, onDeadline, onOpenProject, onOpenJournal }: PlanLoadSheetProps) {
   const [query, setQuery] = useState("");
   const [showClosed, setShowClosed] = useState(false);
   const [showShipped, setShowShipped] = useState(false);
@@ -385,8 +393,18 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   const weeks = useMemo(() => sheetWeeks(days), [days]);
   const months = useMemo(() => sheetMonths(scale === "week" ? weeks : days), [scale, weeks, days]);
   const groups = useMemo(() => groupSheetRows(rows, stages, query), [rows, stages, query]);
-  const statusWidth = useMemo(() => statusColumnWidth(rows), [rows]);
-  const hidden = columns.autoFit ? autoHiddenColumns(space.available, space.day, coarse, statusWidth, scale === "week" ? MIN_VISIBLE_WEEKS : MIN_VISIBLE_DAYS) : columns.hidden;
+  // «Статус» без отметок, чьи колонки видны; скрытая колонка возвращает свою отметку в «Статус». «По ширине экрана»:
+  // сначала скрываем по узкому «Статусу», потом, если скрылась колонка отметки, — ещё раз по «Статусу» с ней.
+  const minVisible = scale === "week" ? MIN_VISIBLE_WEEKS : MIN_VISIBLE_DAYS;
+  const marksOf = (keys: ColumnKey[]) => ({ tc: keys.includes("tc_ready"), kit: keys.includes("kit_picked") });
+  let hidden = columns.hidden;
+  let statusWidth = statusColumnWidth(rows, marksOf(hidden));
+  if (columns.autoFit) {
+    const bare = statusColumnWidth(rows, { tc: false, kit: false });
+    hidden = autoHiddenColumns(space.available, space.day, coarse, bare, minVisible);
+    statusWidth = statusColumnWidth(rows, marksOf(hidden));
+    if (statusWidth !== bare) hidden = autoHiddenColumns(space.available, space.day, coarse, statusWidth, minVisible);
+  }
   const layout = useMemo(() => sheetLayout(hidden, columns.order, coarse, statusWidth), [hidden.join(","), columns.order, coarse, statusWidth]); // eslint-disable-line react-hooks/exhaustive-deps
   const units = scale === "week" ? weeks.length : days.length;
 
@@ -429,16 +447,29 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
       : todayScrollLeft(days, today, width);
   }, [from, to, today, scale]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Ячейка, открывшая окно правки: закрыли окно (Esc, ✕, щелчок мимо, запись) — фокус возвращается на неё, а не на страницу.
+  const opener = useRef<HTMLElement | null>(null);
+  function closeEditor() {
+    setEditing(null);
+    const cell = opener.current;
+    opener.current = null;
+    if (cell?.isConnected) cell.focus({ preventScroll: true });
+  }
+  const closeRef = useRef(closeEditor);
+  closeRef.current = closeEditor;
+
   useEffect(() => {
     if (!editing) return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setEditing(null); };
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") closeRef.current(); };
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [editing]);
 
-  function open(event: MouseEvent<HTMLElement>, project: string, field: string) {
+  /** Открыть окно правки у ячейки `cell` (щелчком или с клавиатуры); окно запоминает её, чтобы вернуть фокус. */
+  function open(cell: HTMLElement, project: string, field: string) {
     if (!canEdit) return;
-    const rect = event.currentTarget.getBoundingClientRect();
+    opener.current = cell;
+    const rect = cell.getBoundingClientRect();
     setEditing({
       project, field, top: Math.min(rect.bottom + 2, window.innerHeight - 260),
       left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
@@ -448,6 +479,13 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
   async function mark(project: string, field: string, value: string, text = "") {
     setEditing(null);
     await onMark({ project, field, value, text });
+  }
+
+  /** Запись из окна правки: окно закрывается только после успеха; отказ сервера окно показывает у себя. */
+  async function saveFromEditor(write: () => Promise<void>) {
+    if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду.");
+    await write();
+    closeEditor();
   }
 
   function choose(next: PersonalColumns) {
@@ -557,7 +595,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <tbody>
           {visible.map((group) => <SheetGroupRows key={group.key} group={group} showSpan={!group.closed && group.key !== lastStage}
             folded={collapsed.includes(group.key)} onToggle={() => toggleGroup(group.key)}
-            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged}
+            layout={layout} days={days} weeks={scale === "week" ? weeks : null} units={units} today={today} canEdit={canEdit} canClose={canCloseProjects} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged}
             open={open} mark={mark} onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} />)}
           {!shown && <tr className="zg-empty-row"><td colSpan={span} className="zg-empty">
             <span className="zg-empty-text">{query ? "Под этот поиск проектов нет." : "Проектов в плане нет — заведите проект в «Проектах»."}</span>
@@ -566,11 +604,13 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
       </table>
     </div>
     {editing && row && <>
-      <div className="zg-scrim" onClick={() => setEditing(null)} />
+      <div className="zg-scrim" onClick={closeEditor} />
       <div className="zg-pop" role="dialog" aria-label={`Правка: ${editing.project}`} style={{ top: editing.top, left: editing.left }}>
-        <SheetEditor row={row} field={editing.field} busy={busy} arrivalValues={arrivalValues}
-          mark={mark} onDeadline={async (value) => { setEditing(null); await onDeadline(row.project, value); }}
-          close={() => setEditing(null)} />
+        <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
+          save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
+          saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
+          removeDeadline={async () => { if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду."); await onDeadline(row.project, null, true); }}
+          close={closeEditor} />
       </div>
     </>}
   </div>;
@@ -591,7 +631,7 @@ function dayClass(day: SheetDay, today: string, base: string) {
   return [base, day.off && "zg-off", day.iso === today && "zg-today", day.monthStart && "zg-month"].filter(Boolean).join(" ");
 }
 
-function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
+function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks, units, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
   group: SheetGroupData;
   /** Полоса плановых работ нужна только открытым проектам не на последнем этапе. */
   showSpan: boolean;
@@ -603,9 +643,10 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
   units: number;
   today: string;
   canEdit: boolean;
+  canClose: boolean;
   busy: boolean;
   suppliedValues: string[];
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
@@ -618,8 +659,8 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
     </td></tr>
     {!folded && rows.map((row) => <tr key={row.project} className={`zg-row${group.closed ? " zg-row-closed" : ""}`} data-project={row.project}
       style={{ "--zg-color": `var(--zg-c${projectColor(row.project)})` } as CSSProperties}>
-      {layout.columns.map((column, index) => <SheetCellView key={column.key} column={column} index={index} layout={layout} row={row}
-        canEdit={canEdit} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} open={open} mark={mark}
+      {layout.columns.map((column, index) => <SheetCellView key={column.key} column={column} index={index} layout={layout} row={row} today={today}
+        canEdit={canEdit} canClose={canClose} busy={busy} suppliedValues={suppliedValues} onStatusChanged={onStatusChanged} open={open} mark={mark}
         onOpenProject={onOpenProject} onOpenJournal={onOpenJournal} />)}
       {weeks ? <WeekCells row={row} weeks={weeks} today={today} showSpan={showSpan} /> : <CalendarCells row={row} days={days} today={today} showSpan={showSpan} canEdit={canEdit} open={open} />}
     </tr>)}
@@ -643,15 +684,17 @@ function arrivalTone(value: string, late: boolean) {
   return "";
 }
 
-function SheetCellView({ column, index, layout, row, canEdit, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
+function SheetCellView({ column, index, layout, row, today, canEdit, canClose, busy, suppliedValues, onStatusChanged, open, mark, onOpenProject, onOpenJournal }: {
   column: Column;
   index: number;
   layout: Layout;
   row: ProductionPlanRow;
+  today: string;
   canEdit: boolean;
+  canClose: boolean;
   busy: boolean;
   suppliedValues: string[];
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
@@ -663,17 +706,18 @@ function SheetCellView({ column, index, layout, row, canEdit, busy, suppliedValu
   const editable = canEdit ? "zg-edit" : "";
   const td = (content: ReactNode, extra = "", props: Record<string, unknown> = {}) => {
     const base = frozen(layout, index, [`zg-col-${key}`, manual, extra].filter(Boolean).join(" "));
-    // Правимая ячейка доступна с клавиатуры: Tab — к ней, Enter или пробел — правка.
-    const onClick = props.onClick as ((event: MouseEvent<HTMLElement>) => void) | undefined;
-    const keys = canEdit && onClick ? {
+    // Правимая ячейка доступна с клавиатуры: Tab — к ней, Enter или пробел — правка (`edit` получает саму ячейку).
+    const { edit, ...rest } = props as { edit?: (cell: HTMLElement) => void } & Record<string, unknown>;
+    const keys = canEdit && edit ? {
       tabIndex: 0,
+      onClick: (event: MouseEvent<HTMLElement>) => edit(event.currentTarget),
       onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        onClick({ currentTarget: event.currentTarget } as MouseEvent<HTMLElement>);
+        edit(event.currentTarget);
       },
-    } : {};
-    return <td {...base} {...props} {...keys}>{content}</td>;
+    } : edit ? { onClick: (event: MouseEvent<HTMLElement>) => edit(event.currentTarget) } : {};
+    return <td {...base} {...rest} {...keys}>{content}</td>;
   };
   const dash = <span className="zg-empty-mark">—</span>;
 
@@ -701,7 +745,7 @@ function SheetCellView({ column, index, layout, row, canEdit, busy, suppliedValu
     // Колонка «Дн.» скрыта — светофор дедлайна переезжает в «Дедлайн».
     const tone = layout.hidden.has("days_left") ? `zg-days ${daysTone(workDays(row))}` : "";
     return td(row.deadline ? formatDayMonth(row.deadline) : dash, `zg-center ${tone} ${editable}`,
-      { title: row.deadline ? `Дедлайн ${formatDate(row.deadline)}${workDays(row) !== null ? ` · рабочих дней до дедлайна: ${workDays(row)}` : ""}` : "Без дедлайна", onClick: (event: MouseEvent<HTMLElement>) => open(event, row.project, "deadline") });
+      { title: row.deadline ? `Дедлайн ${formatDate(row.deadline)}${workDays(row) !== null ? ` · рабочих дней до дедлайна: ${workDays(row)}` : ""}` : "Без дедлайна", edit: (target: HTMLElement) => open(target, row.project, "deadline") });
   }
   const value = cell?.value ?? "";
   if (column.flag) {
@@ -726,12 +770,14 @@ function SheetCellView({ column, index, layout, row, canEdit, busy, suppliedValu
       : shownValue,
     "zg-center", { title: manualTitle(cell) ?? `${columnTitle(column)}: ${value || "НЕТ"}` });
   }
-  const click = { onClick: (event: MouseEvent<HTMLElement>) => open(event, row.project, key) };
+  const click = { edit: (target: HTMLElement) => open(target, row.project, key) };
   if (key === "status") {
     // Тот же чип и меню, что в «Проектах»: этап, блокер, закрытие проекта; расчётные слова листа — в подсказке.
     const words = orderStatuses(value).map(statusLabel).join(", ");
-    return td(<ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy}
-      tcReady={row.tc_ready} kitPicked={row.kit_picked} tcManual={row.tc_manual} kitManual={row.kit_manual}
+    // Отметка ТК / КБ — в «Статусе», только когда её колонка скрыта (иначе одно и то же дважды в строке).
+    return td(<ProjectStatus project={row.project} status={row.stage} blocker={row.blocker?.type ?? ""} canEdit={canEdit && !busy} canClose={canClose}
+      tcReady={layout.hidden.has("tc_ready") ? row.tc_ready : undefined} kitPicked={layout.hidden.has("kit_picked") ? row.kit_picked : undefined}
+      tcManual={row.tc_manual} kitManual={row.kit_manual}
       api={planStatusApi} floating onChanged={onStatusChanged} />,
     "", { title: [words, row.stage_manual ? "Этап поставлен вручную" : "", row.blocker ? `${row.blocker.type}: ${row.blocker.text}` : ""].filter(Boolean).join(" — ") || undefined });
   }
@@ -746,13 +792,36 @@ function SheetCellView({ column, index, layout, row, canEdit, busy, suppliedValu
   if (key === "kit_arrival") {
     const date = /^\d{4}-\d{2}-\d{2}$/.test(value);
     const late = date && row.deadline !== null && value > row.deadline;
-    return td(date ? formatDayMonth(value) : value || dash, `zg-center ${arrivalTone(value, late)} ${editable}`, {
-      title: manualTitle(cell, (auto) => /^\d{4}-\d{2}-\d{2}$/.test(auto) ? formatDate(auto) : auto)
-        ?? (late ? `Приход ${formatDate(value)} — позже дедлайна` : date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
+    // Дата прихода прошла, а комплекта на складе нет — приход просрочен (ручная дата поверх факта склада — по замыслу).
+    const overdue = date && value < today && row.sheet?.kit_present?.value !== "да";
+    const reason = overdue ? `Приход ожидался ${formatDate(value)} — комплекта на складе нет` : late ? `Приход ${formatDate(value)} — позже дедлайна` : "";
+    const manualNote = manualTitle(cell, (auto) => /^\d{4}-\d{2}-\d{2}$/.test(auto) ? formatDate(auto) : auto);
+    return td(date ? formatDayMonth(value) : value || dash, `zg-center ${arrivalTone(value, late || overdue)} ${editable}`, {
+      title: [reason, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
     });
   }
   // comment
   return td(<span className="zg-ellipsis">{value}</span>, editable, { title: value || undefined, ...click });
+}
+
+const CALENDAR_STEPS: Record<string, [number, number]> = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [-1, 0], ArrowDown: [1, 0] };
+
+/** Клавиши дня календаря: стрелки — соседний день или тот же день соседнего проекта, Enter / пробел — отметка дня. */
+export function calendarKey(event: ReactKeyboardEvent<HTMLElement>, edit: () => void) {
+  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); edit(); return; }
+  const step = CALENDAR_STEPS[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const cell = event.currentTarget as HTMLTableCellElement;
+  let target: Element | null | undefined = null;
+  if (step[1]) target = step[1] < 0 ? cell.previousElementSibling : cell.nextElementSibling;
+  else {
+    let line: Element | null | undefined = cell.parentElement;
+    do line = step[0] < 0 ? line?.previousElementSibling : line?.nextElementSibling;
+    while (line && !line.classList.contains("zg-row"));
+    target = line?.children[cell.cellIndex];
+  }
+  if (target instanceof HTMLElement && target.classList.contains("zg-day")) target.focus();
 }
 
 function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
@@ -761,7 +830,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
   today: string;
   showSpan: boolean;
   canEdit: boolean;
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
 }) {
   const work = new Set(row.calendar?.work ?? []);
   const starts = row.calendar?.starts ?? {};
@@ -769,6 +838,8 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
   const notes = row.calendar?.notes ?? {};
   const arrival = row.sheet?.kit_arrival?.value ?? "";
   const span = showSpan ? deadlineSpan(row, today) : null;
+  // С клавиатуры строка календаря — одна остановка Tab (сегодня, иначе первый день), дальше стрелки; Enter — отметка дня.
+  const entry = days.some((day) => day.iso === today) ? today : days[0]?.iso;
   return <>{days.map((day, index) => {
     const inSpan = Boolean(span && day.iso >= span.from && day.iso <= span.to);
     const busy = work.has(day.iso);
@@ -790,7 +861,9 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
     const note = notes[day.iso];
     const quantity = !note && labels[day.iso] ? String(labels[day.iso]) : "";
     return <td key={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
-      onClick={(event) => open(event, row.project, `day:${day.iso}`)}>
+      {...(canEdit ? { tabIndex: day.iso === entry ? 0 : -1, "aria-label": titles.join(" · "),
+        onKeyDown: (event: ReactKeyboardEvent<HTMLTableCellElement>) => calendarKey(event, () => open(event.currentTarget, row.project, `day:${day.iso}`)) } : {})}
+      onClick={(event) => open(event.currentTarget, row.project, `day:${day.iso}`)}>
       {inSpan && <i className={`zg-span-bar${span!.late ? " zg-span-late" : ""}`} />}
       {busy && <i className="zg-bar" />}
       {note && <span className="zg-day-text">{note}</span>}
@@ -858,13 +931,44 @@ function WeekCells({ row, weeks, today, showSpan }: { row: ProductionPlanRow; we
   })}</>;
 }
 
-function SheetEditor({ row, field, busy, arrivalValues, mark, onDeadline, close }: {
+/** «Готовность, %»: целое от 0 до 100 — одна проверка для кнопки и Enter; пусто — ничего не записываем. */
+export function readyError(text: string) {
+  const value = text.trim();
+  if (!value) return "";
+  return /^\d{1,3}$/.test(value) && Number(value) <= 100 ? "" : "Готовность — целое число от 0 до 100.";
+}
+
+/** Откуда срок проекта (сервер: `deadline_source`, `deadline_fallback`) — окно «Дедлайн» говорит, что можно снять. */
+type DeadlineFrom = { deadline_source?: string; deadline_fallback?: { date: string; source: string } | null };
+const DEADLINE_FROM: Record<string, string> = { registry: "из реестра проектов", techcard: "из техкарты", journal: "из журнала", partner: "из ERP партнёра" };
+
+/** Подпись под полем «Дедлайн»: откуда срок, где его менять; без источника — ничего. */
+export function deadlineNote(source: string) {
+  if (source === "registry") return "Срок из реестра проектов. Свой дедлайн здесь его перекроет.";
+  if (source === "techcard") return "Срок — ближайший из техкарт проекта, меняется в техкарте. Свой дедлайн здесь его перекроет.";
+  if (source === "partner") return "Срок из ERP партнёра: если убрать, он вернётся со следующей версией проекта партнёра.";
+  return "";
+}
+
+/** Что останется после «Убрать дедлайн»: срок реестра или техкарты под дедлайном журнала, или ничего. */
+export function deadlineAfterRemoval(fallback: DeadlineFrom["deadline_fallback"]) {
+  if (!fallback) return "дедлайна у проекта не будет";
+  const where = DEADLINE_FROM[fallback.source];
+  return `останется срок${where ? ` ${where}` : ""}: ${formatDate(fallback.date)}`;
+}
+
+function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadline, removeDeadline, close }: {
   row: ProductionPlanRow;
   field: string;
   busy: boolean;
+  today: string;
   arrivalValues: string[];
-  mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
-  onDeadline: (value: string) => Promise<void>;
+  /** Запись отметки; отказ — обещание отклонено, окно остаётся открытым и показывает ошибку у себя. */
+  save: (field: string, value: string, text?: string) => Promise<void>;
+  /** Дедлайн (окно закрывается после записи). */
+  saveDeadline: (value: string) => Promise<void>;
+  /** Убрать дедлайн журнала: окно остаётся и говорит, какой срок остался. */
+  removeDeadline: () => Promise<void>;
   close: () => void;
 }) {
   const cell = row.sheet?.[field as ProductionPlanSheetField];
@@ -874,54 +978,102 @@ function SheetEditor({ row, field, busy, arrivalValues, mark, onDeadline, close 
     if (field === "kit_arrival") return /^\d{4}-\d{2}-\d{2}$/.test(cell?.value ?? "") ? cell!.value : "";
     return cell?.value ?? "";
   });
+  const [error, setError] = useState("");
+  const [removed, setRemoved] = useState("");
+  // Дедлайн в прошлом — чаще опечатка в годе: запись только после «Да, сохранить».
+  const [pastAsked, setPastAsked] = useState(false);
+  async function attempt(write: Promise<void>) {
+    setError("");
+    try { await write; }
+    catch (reason) { setError(reason instanceof Error && reason.message ? reason.message : "Не записано"); }
+  }
+  const edit = (value: string) => { setText(value); setError(""); setPastAsked(false); setRemoved(""); };
+  const mark = (value: string, note = "") => void attempt(save(field, value, note));
   const autoShown = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : value;
-  const auto = cell?.manual ? <button className="secondary small" disabled={busy} onClick={() => void mark(row.project, field, "авто")}>
+  const auto = cell?.manual ? <button className="secondary small" disabled={busy} onClick={() => mark("авто")}>
     Вернуть расчёт ERP{cell.auto ? `: ${autoShown(cell.auto)}${field === "ready" ? "%" : ""}` : ""}
   </button> : null;
   const head = (title: string) => <div className="zg-pop-head"><strong>{title}</strong><span>{row.project}</span><button className="link-button" aria-label="Закрыть" onClick={close}>✕</button></div>;
+  const failed = error ? <div className="error-banner" role="alert">{error}</div> : null;
 
   if (field === "deadline") {
+    const past = Boolean(text) && text < today;
+    const ready = Boolean(text) && text !== row.deadline && !busy;
+    const submit = () => {
+      if (!ready) return;
+      if (past && !pastAsked) { setPastAsked(true); return; }
+      void attempt(saveDeadline(text));
+    };
+    // Снять можно только дедлайн журнала (лист, карточка, ERP партнёра); срок реестра или техкарты меняется у себя.
+    const { deadline_source: source = "", deadline_fallback: fallback = null } = row as ProductionPlanRow & DeadlineFrom;
+    const removable = Boolean(row.deadline) && (source === "journal" || source === "partner");
+    const remove = async () => {
+      const after = deadlineAfterRemoval(fallback);
+      setError("");
+      try { await removeDeadline(); setRemoved(`Дедлайн убран — ${after}.`); setText(fallback?.date ?? ""); }
+      catch (reason) { setError(reason instanceof Error && reason.message ? reason.message : "Не записано"); }
+    };
+    const note = removed ? "" : deadlineNote(source);
     return <>{head("Дедлайн")}
-      <input type="date" aria-label="Дата дедлайна" value={text} onChange={(event) => setText(event.target.value)} autoFocus />
-      <div className="zg-pop-acts"><button className="primary small" disabled={busy || !text || text === row.deadline} onClick={() => void onDeadline(text)}>
-        {text ? `Поставить дедлайн ${formatDate(text)}` : "Поставить дедлайн"}</button></div>
+      <input type="date" aria-label="Дата дедлайна" value={text} onChange={(event) => edit(event.target.value)} autoFocus
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } }} />
+      {note && <div className="muted" role="note">{note}</div>}
+      {pastAsked && <div className="warning-inline" role="alert">Срок в прошлом ({formatDate(text)}) — сохранить?</div>}
+      {removed && <div className="success-banner" role="status">{removed}</div>}
+      {failed}
+      <div className="zg-pop-acts">
+        <button className="primary small" disabled={!ready} onClick={submit}>
+          {pastAsked ? `Да, сохранить ${formatDate(text)}` : text ? `Поставить дедлайн ${formatDate(text)}` : "Поставить дедлайн"}</button>
+        {pastAsked && <button className="secondary small" onClick={() => setPastAsked(false)}>Исправить дату</button>}
+        {removable && !pastAsked && !removed && <button className="secondary small" disabled={busy} onClick={() => void remove()}
+          title={`Убрать дедлайн: ${deadlineAfterRemoval(fallback)}`}>Убрать дедлайн</button>}
+      </div>
+      {removable && !pastAsked && !removed && <div className="muted">После снятия {deadlineAfterRemoval(fallback)}.</div>}
     </>;
   }
   if (field.startsWith("day:")) {
     const day = field.slice(4);
     return <>{head(`Отметка дня ${formatDate(day)}`)}
       <input aria-label="Отметка дня" maxLength={16} value={text} autoFocus placeholder="Например: П"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Enter") void mark(row.project, field, text.trim()); }} />
+        onChange={(event) => edit(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter" && text.trim() && !busy) mark(text.trim()); }} />
+      {failed}
       <div className="zg-pop-acts">
-        <button className="primary small" disabled={busy || !text.trim()} onClick={() => void mark(row.project, field, text.trim())}>Записать</button>
-        {row.calendar?.notes[day] && <button className="secondary small" disabled={busy} onClick={() => void mark(row.project, field, "")}>Убрать отметку</button>}
+        <button className="primary small" disabled={busy || !text.trim()} onClick={() => mark(text.trim())}>Записать</button>
+        {row.calendar?.notes[day] && <button className="secondary small" disabled={busy} onClick={() => mark("")}>Убрать отметку</button>}
       </div>
     </>;
   }
   if (field === "ready") {
+    const invalid = readyError(text);
+    const ok = text.trim() !== "" && !invalid && !busy;
     return <>{head("% готовности")}
-      <input type="number" min={0} max={100} aria-label="Процент готовности" value={text} autoFocus onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => { if (event.key === "Enter" && text !== "") void mark(row.project, field, text); }} />
-      <div className="zg-pop-acts"><button className="primary small" disabled={busy || text === "" || Number(text) < 0 || Number(text) > 100} onClick={() => void mark(row.project, field, text)}>Записать {text !== "" ? `${text}%` : ""}</button>{auto}</div>
+      <input inputMode="numeric" aria-label="Процент готовности" value={text} autoFocus aria-invalid={Boolean(invalid)}
+        onChange={(event) => edit(event.target.value)}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); if (ok) mark(text.trim()); } }} />
+      {invalid && <div className="error-banner" role="alert">{invalid}</div>}
+      {failed}
+      <div className="zg-pop-acts"><button className="primary small" disabled={!ok} onClick={() => mark(text.trim())}>Записать {ok ? `${text.trim()}%` : ""}</button>{auto}</div>
     </>;
   }
   if (field === "kit_arrival") {
     return <>{head("Дата прихода комплектующих")}
       <div className="zg-pop-row">
-        <input type="date" aria-label="Дата прихода" value={text} onChange={(event) => setText(event.target.value)} autoFocus />
-        <button className="primary small" disabled={busy || !text} onClick={() => void mark(row.project, field, text)}>{text ? `Поставить ${formatDayMonth(text)}` : "Поставить дату"}</button>
+        <input type="date" aria-label="Дата прихода" value={text} onChange={(event) => edit(event.target.value)} autoFocus />
+        <button className="primary small" disabled={busy || !text} onClick={() => mark(text)}>{text ? `Поставить ${formatDayMonth(text)}` : "Поставить дату"}</button>
       </div>
-      <div className="zg-pop-acts">{arrivalValues.map((value) => <button key={value} className="secondary small" disabled={busy} onClick={() => void mark(row.project, field, value)}>{value}</button>)}{auto}</div>
+      {failed}
+      <div className="zg-pop-acts">{arrivalValues.map((value) => <button key={value} className="secondary small" disabled={busy} onClick={() => mark(value)}>{value}</button>)}{auto}</div>
     </>;
   }
   // comment
   return <>{head("Комментарий")}
-    <AutoTextarea aria-label="Комментарий" value={text} autoFocus maxLength={2000} maxRows={8} onChange={setText}
-      onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void mark(row.project, field, "", text.trim()); } }} />
+    <AutoTextarea aria-label="Комментарий" value={text} autoFocus maxLength={2000} maxRows={8} onChange={edit}
+      onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); if (!busy) mark("", text.trim()); } }} />
+    {failed}
     <div className="zg-pop-acts">
-      <button className="primary small" disabled={busy || text.trim() === (cell?.value ?? "")} onClick={() => void mark(row.project, field, "", text.trim())}>Записать</button>
-      {cell?.value && <button className="secondary small" disabled={busy} onClick={() => void mark(row.project, field, "", "")}>Очистить</button>}
+      <button className="primary small" disabled={busy || text.trim() === (cell?.value ?? "")} onClick={() => mark("", text.trim())}>Записать</button>
+      {cell?.value && <button className="secondary small" disabled={busy} onClick={() => mark("", "")}>Очистить</button>}
     </div>
   </>;
 }

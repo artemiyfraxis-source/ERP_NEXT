@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { identityApi, type ProductionPlanRow } from "./api";
-import { PlanLoadSheet } from "./PlanLoadSheet";
+import { PlanLoadSheet, readyError, statusColumnWidth } from "./PlanLoadSheet";
 import { forgetPersonalViews, SAVE_DELAY, setPersonalViewsUser } from "./personalViews";
 
 const view = "production-plan.load";
@@ -203,4 +203,147 @@ it("works without browser storage and restores the saved reset from the server",
   expect(headers()).not.toContain("Заказчик");
   fireEvent.click(menu.getByRole("button", { name: "По ширине экрана" }));
   expect(headers()).toHaveLength(16);
+});
+
+// ── Проверка плана 08.12 (пакет A): окна правки, дедлайн в прошлом, просроченный приход, клавиатура, «Статус» ──
+const cellOf = (key: string) => document.querySelector<HTMLElement>(`tr[data-project="708К.4"] td.zg-col-${key}`)!;
+
+it("«Готовность, %»: Enter checks exactly like the button, keeps the window and shows the server refusal inside it (F5)", async () => {
+  const onMark = vi.fn(async () => { throw new Error("Готовность — число от 0 до 100."); });
+  render(<PlanLoadSheet {...props} rows={[{ ...row, sheet: { ...row.sheet, ready: { value: "50", auto: "50", manual: false } } }]} onMark={onMark} />);
+  await settle();
+  expect([readyError("150"), readyError("1e2"), readyError("55,5"), readyError("100"), readyError("0"), readyError("")])
+    .toEqual(["Готовность — целое число от 0 до 100.", "Готовность — целое число от 0 до 100.", "Готовность — целое число от 0 до 100.", "", "", ""]);
+  fireEvent.click(cellOf("ready"));
+  const input = screen.getByLabelText("Процент готовности");
+  for (const bad of ["150", "1e2", "55,5"]) {
+    fireEvent.change(input, { target: { value: bad } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByRole("alert")).toHaveTextContent("целое число от 0 до 100");
+    expect(screen.getByRole("button", { name: /^Записать/ })).toBeDisabled();
+  }
+  expect(onMark).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "55" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await settle();
+  expect(onMark).toHaveBeenCalledWith({ project: "708К.4", field: "ready", value: "55", text: "" }, true);
+  expect(screen.getByRole("dialog", { name: "Правка: 708К.4" })).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Готовность — число от 0 до 100.");
+  expect(screen.getByLabelText("Процент готовности")).toHaveValue("55");
+});
+
+it("closes the window only after a successful write and returns the focus to the cell (F5, F18)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} rows={[{ ...row, sheet: { ...row.sheet, ready: { value: "50", auto: "50", manual: false } } }]} onMark={onMark} />);
+  await settle();
+  const cell = cellOf("ready");
+  cell.focus();
+  fireEvent.keyDown(cell, { key: "Enter" });
+  fireEvent.change(screen.getByLabelText("Процент готовности"), { target: { value: "70" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать 70%" }));
+  await settle();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(cell);
+  fireEvent.keyDown(cell, { key: "Enter" });
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(cell);
+});
+
+it("a deadline in the past asks before saving; the deadline can be removed (F9)", async () => {
+  const onDeadline = vi.fn(async () => {});
+  const journalRow = { ...row, deadline_source: "journal", deadline_fallback: { date: "2026-12-23", source: "registry" } } as ProductionPlanRow;
+  render(<PlanLoadSheet {...props} rows={[journalRow]} onDeadline={onDeadline} />);
+  await settle();
+  fireEvent.click(cellOf("deadline"));
+  fireEvent.change(screen.getByLabelText("Дата дедлайна"), { target: { value: "2020-01-01" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 01.01.2020" }));
+  expect(onDeadline).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert")).toHaveTextContent("Срок в прошлом (01.01.2020) — сохранить?");
+  fireEvent.click(screen.getByRole("button", { name: "Исправить дату" }));
+  expect(screen.queryByText(/Срок в прошлом/)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 01.01.2020" }));
+  fireEvent.click(screen.getByRole("button", { name: "Да, сохранить 01.01.2020" }));
+  await settle();
+  expect(onDeadline).toHaveBeenCalledWith("708К.4", "2020-01-01", true);
+
+  fireEvent.click(cellOf("deadline"));
+  fireEvent.change(screen.getByLabelText("Дата дедлайна"), { target: { value: "2026-12-01" } });
+  fireEvent.click(screen.getByRole("button", { name: "Поставить дедлайн 01.12.2026" }));
+  await settle();
+  expect(onDeadline).toHaveBeenLastCalledWith("708К.4", "2026-12-01", true);
+  fireEvent.click(cellOf("deadline"));
+  expect(screen.getByText("После снятия останется срок из реестра проектов: 23.12.2026.")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Убрать дедлайн" }));
+  await settle();
+  expect(onDeadline).toHaveBeenLastCalledWith("708К.4", null, true);
+  // Окно остаётся и говорит, какой срок остался и откуда.
+  expect(screen.getByRole("status")).toHaveTextContent("Дедлайн убран — останется срок из реестра проектов: 23.12.2026.");
+  expect(screen.queryByRole("button", { name: "Убрать дедлайн" })).toBeNull();
+});
+
+it("offers «Убрать дедлайн» only for a journal deadline and says where another one comes from (review #1279)", async () => {
+  const of = (source: string, fallback: { date: string; source: string } | null = null) =>
+    ({ ...row, deadline_source: source, deadline_fallback: fallback }) as ProductionPlanRow;
+  const mounted = render(<PlanLoadSheet {...props} rows={[of("registry")]} />);
+  await settle();
+  fireEvent.click(cellOf("deadline"));
+  expect(screen.queryByRole("button", { name: "Убрать дедлайн" })).toBeNull();
+  expect(screen.getByRole("note")).toHaveTextContent("Срок из реестра проектов. Свой дедлайн здесь его перекроет.");
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  mounted.rerender(<PlanLoadSheet {...props} rows={[of("techcard")]} />);
+  fireEvent.click(cellOf("deadline"));
+  expect(screen.getByRole("note")).toHaveTextContent("меняется в техкарте");
+  fireEvent.keyDown(window, { key: "Escape" });
+
+  mounted.rerender(<PlanLoadSheet {...props} rows={[of("partner")]} />);
+  fireEvent.click(cellOf("deadline"));
+  expect(screen.getByRole("note")).toHaveTextContent("вернётся со следующей версией проекта партнёра");
+  expect(screen.getByRole("button", { name: "Убрать дедлайн" })).toBeInTheDocument();
+  expect(screen.getByText("После снятия дедлайна у проекта не будет.")).toBeInTheDocument();
+});
+
+it("keeps the window open when a save is refused because another one is still running (review #1279)", async () => {
+  const onMark = vi.fn(async () => {});
+  render(<PlanLoadSheet {...props} busy rows={[{ ...row, sheet: { ...row.sheet, ready: { value: "50", auto: "50", manual: false } } }]} onMark={onMark} />);
+  await settle();
+  fireEvent.click(cellOf("comment"));
+  fireEvent.change(screen.getByLabelText("Комментарий"), { target: { value: "новый" } });
+  fireEvent.keyDown(screen.getByLabelText("Комментарий"), { key: "Enter" });
+  await settle();
+  expect(onMark).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Правка: 708К.4" })).toBeInTheDocument();
+});
+
+it("highlights a past arrival date while the kit is not in stock (F6)", async () => {
+  const arrival = (present: string) => ({ ...row, sheet: { ...row.sheet, kit_arrival: { value: "2026-11-01", auto: "2026-11-01", manual: false }, kit_present: { value: present, auto: present, manual: false } } });
+  const mounted = render(<PlanLoadSheet {...props} rows={[arrival("нет")]} />);
+  await settle();
+  expect(cellOf("kit_arrival")).toHaveClass("zg-late-text");
+  expect(cellOf("kit_arrival")).toHaveAttribute("title", "Приход ожидался 01.11.2026 — комплекта на складе нет");
+  mounted.rerender(<PlanLoadSheet {...props} rows={[arrival("да")]} />);
+  expect(cellOf("kit_arrival")).not.toHaveClass("zg-late-text");
+});
+
+it("reaches the calendar from the keyboard: one Tab stop per row on today, arrows move, Enter opens the day mark (F18)", async () => {
+  render(<PlanLoadSheet {...props} />);
+  await settle();
+  const days = Array.from(document.querySelectorAll<HTMLElement>('tr[data-project="708К.4"] td.zg-day'));
+  expect(days.map((day) => day.tabIndex)).toEqual([0, -1, -1]);
+  days[0].focus();
+  fireEvent.keyDown(days[0], { key: "ArrowRight" });
+  expect(document.activeElement).toBe(days[1]);
+  fireEvent.keyDown(days[1], { key: "Enter" });
+  expect(screen.getByLabelText("Отметка дня")).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(document.activeElement).toBe(days[1]);
+});
+
+it("keeps the ТК / КБ marks out of «Статус» while their columns are shown (F4)", async () => {
+  render(<PlanLoadSheet {...props} rows={[{ ...row, tc_ready: true, kit_picked: false }]} />);
+  await settle();
+  expect(cellOf("status").textContent).not.toMatch(/ТК готова|КБ не набрана/);
+  const marked = [{ stage: "В работе", blocker: null, tc_ready: true, kit_picked: false }];
+  expect(statusColumnWidth(marked, { tc: false, kit: false })).toBeLessThan(statusColumnWidth(marked));
 });
