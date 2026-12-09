@@ -114,6 +114,10 @@ export interface QcVswr {
   stand_note?: string;
   /** Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258); null — первая попытка. */
   remeasure_reason?: string | null;
+  /** Решение замера по затуханию (сервер отдаёт в `_vswr_result`): нужно плитке решённого изделия. */
+  loss_verdict?: "pass" | "fail" | "undefined" | null;
+  /** Причина вердикта словами сервера («замер не покрывает полосу нормы…») — текст брака берётся из неё, когда КСВН не выше нормы. */
+  verdict_reason?: string | null;
 }
 
 export interface QcItemLink { serial_id: string; short: string }

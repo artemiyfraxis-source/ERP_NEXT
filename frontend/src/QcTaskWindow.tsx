@@ -10,7 +10,7 @@ import { QcVnaPanel } from "./QcVnaPanel";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { qualityApi, type QcBoardGroup, type QcDisposition, type QcTaskCard } from "./qualityApi";
 import { useCanPrint } from "./rights";
-import { VswrUploadWindow } from "./VswrSection";
+import { VswrUploadWindow, vswr2 } from "./VswrSection";
 
 type TaskItem = QcTaskCard["items"][number];
 type Measurement = QcTaskCard["measurements"][number];
@@ -196,7 +196,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
   const columns: DataColumn<Measurement>[] = [
     { key: "number", title: "Изделие", value: (row) => row.number },
     { key: "date", title: "Дата", value: (row) => row.measured_at, render: (row) => formatMoment(row.measured_at) },
-    { key: "max", title: "Макс. КСВН", numeric: true, value: (row) => row.max_vswr, render: (row) => num(row.max_vswr) },
+    { key: "max", title: "Макс. КСВН", numeric: true, value: (row) => row.max_vswr, render: (row) => vswr2(row.max_vswr) },
     { key: "mhz", title: "Частота, МГц", numeric: true, value: (row) => row.max_vswr_mhz, render: (row) => num(row.max_vswr_mhz, 0) },
     { key: "verdict", title: "Вердикт", value: (row) => row.verdict_name, filter: true },
     { key: "instrument", title: "СИ", value: (row) => row.instrument },
@@ -256,7 +256,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
                 <span>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>
                 {otkMode && item.otk_sample && <span className="qc-tile-sample">образец</span>}
                 {otkMode && !item.otk_sample && item.sample_of && <small className="muted">{item.accepted_by_sample ? "Принято по выборке" : `по образцу ${item.sample_of}`}</small>}
-                <span className="tabular">{item.vswr ? `КСВН ${num(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
+                <span className="tabular">{item.vswr ? `КСВН ${vswr2(item.vswr.max_vswr)}` : measures && item.in_sample ? "КСВН —" : ""}</span>
                 {/* 03.12.2026: замер до предела стенда — оговорка рядом с КСВН (ревью #1261). */}
                 {item.vswr?.stand_note && <small className="muted">{item.vswr.stand_note}</small>}
               </button>
@@ -292,6 +292,6 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
     {upload && uploadRow && uploadItem && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow}
       label={itemNumber(uploadItem)} instruments={instruments} capture={upload.capture} flow={false} close={() => setUpload(null)}
-      onSaved={changed} onPassport={canPrint ? () => passport(uploadItem) : undefined} nextLabel="" canReject={false} onReject={() => undefined} />}
+      onSaved={changed} nextLabel="" canReject={false} onReject={() => undefined} />}
   </PageWindow>;
 }
