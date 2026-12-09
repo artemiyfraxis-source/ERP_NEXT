@@ -63,7 +63,7 @@ def test_from_stock_and_return_commit_both_sides_and_block_warehouse_undo(produc
     response = client.post(f"/api/production/instruments/{item['id']}/return-to-stock", json={"version": item["version"]})
     assert response.status_code == 200, response.text
     returned = response.json()["instrument"]
-    assert returned == {**item, "version": item["version"] + 1, "status": "Не используется"}
+    assert returned == {**item, "version": item["version"] + 1, "status": "Не используется", "display_status": "Не используется"}
     final, journal, events = snapshot(sessions, lot.id)
     assert final.balance == Decimal(10) and final.version == updated.version + 1
     assert journal[0] in entries or journal[1] in entries
