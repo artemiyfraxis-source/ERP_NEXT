@@ -252,6 +252,41 @@ def enqueue(uow, *, machine_id: str, printer: str, pdf: bytes, title: str, sourc
     return view
 
 
+def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, str, str, str]], source: str, copies: int,
+                actor, now: datetime, color: bool) -> list[dict]:
+    """Several PDFs `(pdf, title, retry key, request fingerprint)` to one МФУ queue in ONE transaction — all or none
+    («Печать чертежей» проекта, 09.12.2026: part 2 refused must not leave part 1 printing). The i-th job is created at
+    now + i µs, so the agent (`claim`, oldest first) takes them in order. Errors as `enqueue`; IntegrityError — a twin
+    request with the same keys won the unique index (nothing of this call is kept)."""
+    if not parts:
+        raise WarehouseValidationError("Нечего печатать")
+    if not 1 <= copies <= COPIES_MAX:
+        raise WarehouseValidationError(f"Копий — от 1 до {COPIES_MAX}")
+    checked = []
+    for pdf, title, key, request in parts:
+        if not pdf or len(pdf) > PDF_LIMIT:
+            raise WarehouseValidationError("Файл для печати — до 20 МБ")
+        pages = pdf_pages(pdf)
+        if not 1 <= pages <= PAGES_MAX or pages * copies > SHEETS_MAX:
+            raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
+        checked.append((pdf, " ".join(str(title or "").split())[:255] or "Документ.pdf", key, request, pages))
+    with uow:
+        session = _session(uow)
+        if _printer(session, machine_id, printer, now) is None:
+            raise WarehouseValidationError("МФУ сейчас не на связи — проверьте, что МФУ и ПК включены")
+        rows = [DocumentPrintJobRow(id=uuid4(), created_at=now + timedelta(microseconds=position),
+                                    created_by=actor.name[:255] or "—", requester_id=actor.id, title=title, source=source,
+                                    pdf=pdf, sha256=hashlib.sha256(pdf).hexdigest(), pages=pages, copies=copies,
+                                    target_machine_id=machine_id, target_printer=printer, status="pending", error="",
+                                    idempotency_key=key, fingerprint=request, color=bool(color))
+                for position, (pdf, title, key, request, pages) in enumerate(checked, start=1)]
+        session.add_all(rows)
+        session.flush()
+        views = [_view(row) for row in rows]
+        uow.commit()
+    return views
+
+
 def requested(uow, *, actor_id: UUID, key: str | None, request: str) -> dict | None:
     """The job an earlier request with this retry key made, or None. PrintJobClosed — the key was used for another
     request."""

@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Печать чертежей — макет</title>
+<link rel="stylesheet" href="../../../../frontend/src/styles.css">
+</head>
+<body>
+<section class="page projects-page kit-card" style="padding:24px">
+  <header class="page-head kit-head"><button class="secondary small">← Проекты</button><h1>663К.2</h1></header>
+</section>
+<div class="dialog-overlay">
+  <div class="page-window" role="dialog" aria-label="Печать чертежей 663К.2" style="width:min(960px,100%)">
+    <section class="panel pp-window">
+      <header class="pp-head"><h2>Печать чертежей 663К.2</h2><span class="muted">18 КБ</span></header>
+      <div class="pp-body">
+        <div class="pp-settings">
+          <label class="pp-field">Принтер
+            <select><option>SKLAD-PC · Pantum -Printer</option><option>OTK-PC · Canon LBP6030</option></select>
+          </label>
+          <div class="pp-field">Бумага
+            <div class="seg-tabs sub" role="radiogroup"><button class="on" role="radio" aria-checked="true">А4 (уменьшить по листу)</button><button role="radio" aria-checked="false">Как в файле</button></div>
+          </div>
+          <label class="pp-field">Копий <input type="number" value="1" min="1" max="50"></label>
+          <div class="pp-field">Цвет
+            <div class="seg-tabs sub" role="radiogroup"><button class="on" role="radio" aria-checked="true">Ч/б</button><button role="radio" aria-checked="false">Цветная</button></div>
+          </div>
+        </div>
+        <table class="pp-files">
+          <thead><tr><th class="pp-check"><label><input type="checkbox" checked aria-label="Все файлы"></label></th><th>КБ / файл</th><th class="pp-size">Формат</th><th class="pp-num">Листов</th></tr></thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <footer class="pp-foot">
+        <span class="pp-total"><strong>36 файлов · 56 листов</strong></span>
+        <span class="pp-spacer"></span>
+        <button class="secondary">Отмена</button>
+        <button class="primary">Печатать 56 листов</button>
+      </footer>
+    </section>
+  </div>
+</div>
+<script>
+  const rows = document.getElementById("rows");
+  for (let kb = 1; kb <= 18; kb += 1) {
+    const extra = kb === 4 || kb === 11;
+    const sb = extra ? 3 : 2;
+    const tr = (cls, cells) => { const row = document.createElement("tr"); row.className = cls; row.innerHTML = cells; rows.append(row); };
+    tr("pp-kb", `<td class="pp-check"><label><input type="checkbox" checked aria-label="КБ${kb}"></label></td><td>КБ${kb} <span class="pp-kb-name" style="font-weight:400;color:var(--muted-foreground)">· Жгут ${663 + kb}-0${kb % 3 + 1}</span></td><td class="pp-size"></td><td class="pp-num">${sb + 1}</td>`);
+    tr("", `<td class="pp-check"><label><input type="checkbox" checked aria-label="СБ"></label></td><td>ФРКС.685621.${String(600 + kb).padStart(3, "0")} СБ.pdf</td><td class="pp-size">${extra ? "А3 ×2 · А4" : "А3 · А4"}</td><td class="pp-num">${sb}</td>`);
+    tr("", `<td class="pp-check"><label><input type="checkbox" checked aria-label="Э4"></label></td><td>ФРКС.685621.${String(600 + kb).padStart(3, "0")} Э4.pdf</td><td class="pp-size">А4</td><td class="pp-num">1</td>`);
+  }
+</script>
+</body>
+</html>
