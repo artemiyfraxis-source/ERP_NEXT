@@ -1,5 +1,6 @@
 """«Печать чертежей…» из карточки проекта (владелец 09.12.2026): выбранные PDF КБ уходят в очередь печати документов
-склада по порядку КБ1 → КБn, делятся по пределам очереди, ключ повтора не печатает дважды, права не расширены."""
+склада по порядку КБ1 → КБn, делятся по пределам очереди одной транзакцией, общий потолок 600 листов / 10 заданий,
+ключ повтора не печатает дважды, право — «Проекты» просмотр + «Печать документов» правка."""
 
 import io
 from datetime import datetime, timedelta
@@ -20,12 +21,14 @@ from app.modules.techcards.kitsets import KitAssembly, KitDocument, Kitset
 from app.modules.warehouse import document_print
 from app.modules.warehouse.devices import PrinterRow
 from app.modules.warehouse.document_print import DocumentPrintJobRow
+from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
 from app.modules.warehouse.label_jobs import LabelAgentRow
 from app.modules.warehouse.scan_agents import ScanAgentRow
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
+from app.workflows import project_drawings_print as flow
 from tests.factories import Actor
 
 NOW = datetime(2026, 12, 9, 14, 0)
@@ -35,21 +38,25 @@ STATE = ("production_uow_factory", "techcards_uow_factory", "warehouse_uow_facto
 A3 = (1190.55, 841.89)
 A4 = (595.28, 841.89)
 WAREHOUSE, OTK = "pc-sklad", "pc-otk"
+MASTER = UUID("40000000-0000-0000-0000-000000000009")
+RIGHTS = {"projects": "view", "print": "edit"}
 
 
-def _pdf(*sizes) -> bytes:
+def _pdf(*sizes, owner_lock: bool = False) -> bytes:
     writer = PdfWriter()
     for width, height in sizes:
         writer.add_blank_page(width, height)
+    if owner_lock:
+        writer.encrypt(user_password="", owner_password="vendor", algorithm="RC4-128")
     buffer = io.BytesIO()
     writer.write(buffer)
     return buffer.getvalue()
 
 
-def _principal(permissions):
-    return lambda: Principal(actor=Actor(id=UUID("40000000-0000-0000-0000-000000000009"), name="Мастер",
-                                         department="Производство"),
-                             email="master@example.test", roles=frozenset({"engineer"}), permissions=permissions)
+def _as(permissions, actor_id: UUID = MASTER):
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=actor_id, name="Мастер", department="Производство"), email="master@example.test",
+        roles=frozenset({"engineer"}), permissions=permissions)
 
 
 @pytest.fixture()
@@ -60,7 +67,7 @@ def stand():
     app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)
     app.state.warehouse_uow_factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
-    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view", "scan": "edit"})
+    _as(RIGHTS)
     app.dependency_overrides[moscow_now] = lambda: NOW
     with app.state.techcards_uow_factory() as uow:
         uow.kitsets.save(Kitset(project=PROJECT, customer="Заказчик", calc_source="", updated_at=NOW, updated_by="Тест",
@@ -106,23 +113,30 @@ def _jobs(sessions) -> list[DocumentPrintJobRow]:
                                                                          DocumentPrintJobRow.id)))
 
 
+def _notes(sessions) -> list[str]:
+    with sessions() as session:
+        return list(session.scalars(select(ProductionPlanEventRow.text).where(ProductionPlanEventRow.project == PROJECT)))
+
+
 def test_the_window_lists_kb_in_order_with_pages_sizes_and_online_printers(stand):
     client, _sessions = stand
     _attach("КБ10", "Б.pdf", _pdf(A4))
     _attach("КБ1", "СБ.pdf", _pdf(A3, A4))
-    _attach("КБ1", "Б.pdf", _pdf(A4))
+    _attach("КБ1", "Б.pdf", _pdf(A4, owner_lock=True))
     _attach("КБ2", "схема.dwg", b"AC1027 not a pdf", "application/octet-stream")
     view = client.get(URL)
     assert view.status_code == 200, view.text
     data = view.json()
     assert [item["index"] for item in data["assemblies"]] == ["КБ1", "КБ2", "КБ10"]
     kb1 = data["assemblies"][0]["files"]
-    assert [(item["name"], item["pages"], item["sizes"]) for item in kb1] == [("Б.pdf", 1, "А4"), ("СБ.pdf", 2, "А3 · А4")]
+    assert [(item["name"], item["pages"], item["sizes"], item["printable"]) for item in kb1] == [
+        ("Б.pdf", 1, "А4", True), ("СБ.pdf", 2, "А3 · А4", True)], "PDF с паролем только на правку печатается"
     dwg = data["assemblies"][1]["files"][0]
     assert dwg["printable"] is False and "PDF" in dwg["reason"]
     assert {(item["pc"], item["printer"]) for item in data["printers"]} == {("SKLAD-PC", "Pantum -Printer"),
                                                                             ("OTK-PC", "Canon LBP")}
     assert data["default"] == {"machine_id": WAREHOUSE, "printer": "Pantum -Printer"}, "склад — ПК принтера этикеток"
+    assert data["limits"]["sheets"] == 600 and data["limits"]["jobs"] == 10
 
 
 def test_selection_becomes_jobs_in_kb_order_fitted_to_a4_and_journaled_once(stand):
@@ -143,12 +157,21 @@ def test_selection_becomes_jobs_in_kb_order_fitted_to_a4_and_journaled_once(stan
     again = _print(client, [late, first])
     assert again.status_code == 200 and [item["id"] for item in again.json()["jobs"]] == [str(job.id)]
     assert len(_jobs(sessions)) == 1, "повторный клик тем же ключом ничего не печатает"
-    with sessions() as session:
-        notes = list(session.scalars(select(ProductionPlanEventRow.text).where(ProductionPlanEventRow.project == PROJECT)))
-    assert len(notes) == 1 and "Печать чертежей: 2 файл., 3 л." in notes[0]
+    notes = _notes(sessions)
+    assert len(notes) == 1 and "Печать чертежей: 2 файл., 3 л." in notes[0] and "SKLAD-PC · Pantum -Printer" in notes[0]
 
     assert _print(client, [first]).status_code == 409, "тот же ключ для другой печати — отказ, не новая печать"
     assert client.get(URL).json()["default"] == {"machine_id": WAREHOUSE, "printer": "Pantum -Printer"}
+
+
+def test_a4_fit_keeps_a_5_mm_margin_so_the_gost_frame_is_printed():
+    margin = 5 / (25.4 / 72)
+    target_w, target_h, scale, x, y = flow.a4_placement(*A3)
+    assert (round(target_w), round(target_h)) == (842, 595)
+    assert x >= margin - 0.01 and y >= margin - 0.01
+    assert x + A3[0] * scale <= target_w - margin + 0.01 and y + A3[1] * scale <= target_h - margin + 0.01
+    assert min(x, y) == pytest.approx(margin, abs=0.01), "лист прижат к полям 5 мм по одной из сторон"
+    assert flow.a4_placement(300, 400)[2] == 1.0, "меньший лист не увеличивается"
 
 
 def test_original_paper_keeps_the_sheet_and_jobs_split_by_queue_limits_without_losing_pages(stand):
@@ -171,6 +194,66 @@ def test_original_paper_keeps_the_sheet_and_jobs_split_by_queue_limits_without_l
     assert claimed["id"] == str(jobs[0].id), "фальшивый агент получает первую часть первой"
 
 
+def test_more_than_600_sheets_per_request_is_refused_before_anything_is_queued(stand):
+    client, sessions = stand
+    many = _attach("КБ1", "СБ.pdf", _pdf(*[A4] * 61))
+    answer = _print(client, [many], copies=10)
+    assert answer.status_code == 422
+    assert answer.json()["detail"] == "Слишком много за один раз: 610 листов. Печатайте частями до 600 листов (например, по КБ)"
+    assert _jobs(sessions) == [] and _notes(sessions) == []
+
+
+def test_a_part_refused_between_parts_queues_nothing_and_the_retry_prints_and_journals_once(stand, monkeypatch):
+    """Принтер пропал / часть 2 из 2 отказана: часть 1 не должна уже печататься — всё или ничего."""
+    client, sessions = stand
+    big = _attach("КБ1", "СБ.pdf", _pdf(*[A4] * 120))
+    real = document_print.pdf_pages
+    calls = []
+
+    def second_refused(content):
+        calls.append(1)
+        if len(calls) == 2:
+            raise WarehouseValidationError("МФУ сейчас не на связи — проверьте, что МФУ и ПК включены")
+        return real(content)
+
+    monkeypatch.setattr(document_print, "pdf_pages", second_refused)
+    refused = _print(client, [big], paper="original")
+    assert refused.status_code == 422 and "не на связи" in refused.json()["detail"]
+    assert _jobs(sessions) == [] and _notes(sessions) == [], "часть 1 не осталась в очереди"
+    monkeypatch.setattr(document_print, "pdf_pages", real)
+    retried = _print(client, [big], paper="original")
+    assert retried.status_code == 200 and [job["pages"] for job in retried.json()["jobs"]] == [100, 20]
+    assert len(_notes(sessions)) == 1
+
+
+def test_printer_gone_refuses_the_whole_print(stand):
+    client, sessions = stand
+    big = _attach("КБ1", "СБ.pdf", _pdf(*[A4] * 120))
+    with sessions() as session:
+        session.get(PrinterRow, (WAREHOUSE, "Pantum -Printer")).present = False
+        session.commit()
+    assert _print(client, [big]).status_code == 422
+    assert _jobs(sessions) == []
+
+
+def test_a_twin_click_with_the_same_key_answers_the_winners_jobs_without_a_second_journal_note(stand, monkeypatch):
+    client, sessions = stand
+    one = _attach("КБ1", "СБ.pdf", _pdf(A4, A4))
+    first = _print(client, [one])
+    assert first.status_code == 200
+    real = flow._queued_before
+    seen = []
+
+    def late_twin(*args):  # the twin read «nothing queued yet» before the winner committed
+        seen.append(1)
+        return [] if len(seen) == 1 else real(*args)
+
+    monkeypatch.setattr(flow, "_queued_before", late_twin)
+    twin = _print(client, [one])
+    assert twin.status_code == 200 and [job["id"] for job in twin.json()["jobs"]] == [job["id"] for job in first.json()["jobs"]]
+    assert len(_jobs(sessions)) == 1 and len(_notes(sessions)) == 1
+
+
 def test_a_page_over_the_queue_limit_refuses_the_whole_print(stand, monkeypatch):
     client, sessions = stand
     one = _attach("КБ1", "СБ.pdf", _pdf(A4, A4))
@@ -180,16 +263,31 @@ def test_a_page_over_the_queue_limit_refuses_the_whole_print(stand, monkeypatch)
     assert _jobs(sessions) == []
 
 
+def test_a_project_manager_with_print_rights_prints_polls_and_cancels_only_own_jobs(stand):
+    client, sessions = stand
+    one = _attach("КБ1", "СБ.pdf", _pdf(A4))
+    _as({"projects": "view", "print": "edit"})  # без «Сканирования документов»
+    [job] = _print(client, [one]).json()["jobs"]
+    assert client.get(f"{URL}/jobs/{job['id']}").json()["status"] == "pending"
+    assert client.get(f"/api/stock/devices/prints/{job['id']}").status_code == 403, "карточка МФУ ему не открыта"
+    _as({"projects": "view", "print": "edit"}, actor_id=uuid4())
+    assert client.get(f"{URL}/jobs/{job['id']}").status_code == 404, "чужое задание не видно"
+    assert client.delete(f"{URL}/jobs/{job['id']}").status_code == 404
+    _as({"projects": "view", "print": "edit"})
+    assert client.delete(f"{URL}/jobs/{job['id']}").json()["status"] == "cancelled"
+
+
 def test_offline_printer_foreign_file_and_rights(stand):
     client, sessions = stand
     one = _attach("КБ1", "СБ.pdf", _pdf(A4))
     assert _print(client, [one], printer="Нет такого").status_code == 422
     assert _print(client, [str(uuid4())], idempotency_key="k2").status_code == 422
-    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view"})
-    refused = client.get(URL)
-    assert refused.status_code == 403 and "Сканирование документов" in refused.json()["detail"]
+    _as({"projects": "view", "scan": "edit"})
+    assert client.get(URL).status_code == 403, "«Сканирование документов» печать чертежей не даёт"
+    _as({"projects": "view"})
+    assert client.get(URL).status_code == 403
     assert _print(client, [one], idempotency_key="k3").status_code == 403
-    app.dependency_overrides[authenticated_principal] = _principal({"scan": "edit"})
+    _as({"print": "edit"})
     assert client.get(URL).status_code == 403, "без «Проектов» карточка не открывается"
     assert _jobs(sessions) == []
     with sessions() as session:

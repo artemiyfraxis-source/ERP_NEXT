@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText } from "./api";
 import { plural } from "./format";
 import { PageWindow } from "./PageWindow";
-import { warehouseDevicesApi, type DocumentPrint } from "./warehouseDevicesApi";
+import type { DocumentPrint } from "./warehouseDevicesApi";
 
 /* «Печать чертежей…» карточки проекта (владелец 09.12.2026: «надо внедрять кнопку что бы можно было печать сразу из
    проекта»): PDF, вложенные в КБ, уходят на МФУ цеха через очередь печати документов склада. Сервер сам читает файлы,
@@ -15,6 +15,8 @@ export interface DrawingsView {
   assemblies: { index: string; name: string; files: DrawingFile[] }[];
   printers: DrawingPrinter[];
   default: { machine_id: string; printer: string } | null;
+  /** Потолок одного запроса: листов (× копии) и заданий очереди; `per_job` — листов × копий в одном задании. */
+  limits: { sheets: number; jobs: number; per_job: number };
 }
 export interface DrawingsPrinted { jobs: DocumentPrint[]; files: number; sheets: number }
 type Paper = "a4" | "original";
@@ -25,11 +27,12 @@ export const drawingsPrintApi = {
   print: (project: string, body: { document_ids: string[]; machine_id: string; printer: string; paper: Paper; copies: number;
     color: boolean; idempotency_key: string }) =>
     api<DrawingsPrinted>(path(project), { method: "POST", body: JSON.stringify(body), timeoutMs: 120_000 }),
-  job: (id: string) => api<DocumentPrint>(`/api/stock/devices/prints/${encodeURIComponent(id)}`),
+  // Состояние и отмена — через маршрут проекта: только свои задания из этого окна, без права карточки МФУ.
+  job: (project: string, id: string) => api<DocumentPrint>(`${path(project)}/jobs/${encodeURIComponent(id)}`),
+  cancel: (project: string, id: string) => api<DocumentPrint>(`${path(project)}/jobs/${encodeURIComponent(id)}`, { method: "DELETE" }),
 };
 
 const COPIES_MAX = 50;
-const SHEETS_PER_JOB = 100;
 const POLL_MS = 3000;
 const PAPERS: [Paper, string][] = [["a4", "А4 (уменьшить по листу)"], ["original", "Как в файле"]];
 const COLORS: [boolean, string][] = [[false, "Ч/б"], [true, "Цветная"]];
@@ -73,7 +76,9 @@ export function ProjectPrintWindow({ project, close }: { project: string; close:
   const files = useMemo(() => view?.assemblies.flatMap((assembly) => assembly.files).filter((file) => chosen.has(file.id)) ?? [], [view, chosen]);
   const sheets = files.reduce((sum, file) => sum + file.pages, 0);
   const paperSheets = sheets * (copiesError ? 1 : copies);
-  const jobs = copiesError || !sheets ? 0 : Math.ceil(sheets / Math.floor(SHEETS_PER_JOB / copies));
+  const jobs = copiesError || !sheets || !view ? 0 : Math.ceil(sheets / Math.min(100, Math.floor(view.limits.per_job / copies)));
+  const tooMany = view && (paperSheets > view.limits.sheets || jobs > view.limits.jobs)
+    ? `Слишком много за один раз: ${paperSheets} листов. Печатайте частями до ${view.limits.sheets} листов (например, по КБ)` : "";
   const target = view?.printers.find((item) => printerKey(item) === printer) ?? null;
   const noPrinters = view && !view.printers.length ? "Ни один принтер документов сейчас не на связи — включите ПК с МФУ" : "";
 
@@ -86,7 +91,7 @@ export function ProjectPrintWindow({ project, close }: { project: string; close:
   }
 
   async function send() {
-    if (!view || !target || !files.length || copiesError || sending) return;
+    if (!view || !target || !files.length || copiesError || tooMany || sending) return;
     const body = { document_ids: files.map((file) => file.id), machine_id: target.machine_id, printer: target.printer, paper,
       copies, color };
     const request = JSON.stringify(body);
@@ -102,12 +107,15 @@ export function ProjectPrintWindow({ project, close }: { project: string; close:
   }
 
   const title = `Печать чертежей ${view?.project ?? project}`;
-  return <PageWindow label={title} close={close} width={960}>
+  // Пока запрос печати в пути, окно не закрывается (Esc и «×» тоже): человек должен увидеть ответ.
+  const closeIfIdle = () => { if (!sending) close(); };
+  return <PageWindow label={title} close={closeIfIdle} width={960}>
     <section className="panel pp-window">
       <header className="pp-head"><h2>{title}</h2>
         {view && <span className="muted">{view.assemblies.length} КБ</span>}
+        <button type="button" className="pp-close" aria-label="Закрыть" disabled={sending} onClick={closeIfIdle}>×</button>
       </header>
-      {sent ? <SentJobs sent={sent} where={target ? `${target.pc} · ${target.printer}` : ""} close={close} />
+      {sent ? <SentJobs project={view?.project ?? project} sent={sent} where={target ? `${target.pc} · ${target.printer}` : ""} close={close} />
         : <>
           <div className="pp-body">
             {loadError && <div className="error-banner" role="alert">{loadError}</div>}
@@ -148,12 +156,13 @@ export function ProjectPrintWindow({ project, close }: { project: string; close:
           </div>
           <footer className="pp-foot">
             {error ? <div className="error-banner" role="alert">{error}</div>
+              : tooMany ? <span className="pp-field-error" role="alert">{tooMany}</span>
               : <span className="pp-total" aria-live="polite"><strong>{files.length} {filesWord(files.length)} · {sheets} {sheetsWord(sheets)}</strong>
                 {!copiesError && copies > 1 && <> × {copies} {plural(copies, ["копия", "копии", "копий"])}</>}
                 {jobs > 1 && <span className="muted"> · {jobs} {plural(jobs, ["задание", "задания", "заданий"])} в очереди</span>}</span>}
             <span className="pp-spacer" />
-            <button type="button" className="secondary" onClick={close}>Отмена</button>
-            <button type="button" className="primary" disabled={!target || !files.length || Boolean(copiesError) || sending}
+            <button type="button" className="secondary" disabled={sending} onClick={close}>Отмена</button>
+            <button type="button" className="primary" disabled={!target || !files.length || Boolean(copiesError) || Boolean(tooMany) || sending}
               onClick={() => void send()}>{sending ? "Ставлю в очередь…" : `Печатать ${paperSheets} ${sheetsWord(paperSheets)}`}</button>
           </footer>
         </>}
@@ -196,7 +205,7 @@ function DrawingsTable({ view, chosen, toggle }: { view: DrawingsView; chosen: S
   </table>;
 }
 
-function SentJobs({ sent, where, close }: { sent: DrawingsPrinted; where: string; close: () => void }) {
+function SentJobs({ project, sent, where, close }: { project: string; sent: DrawingsPrinted; where: string; close: () => void }) {
   const [jobs, setJobs] = useState(sent.jobs);
   const [error, setError] = useState("");
   const [cancelling, setCancelling] = useState("");
@@ -205,7 +214,7 @@ function SentJobs({ sent, where, close }: { sent: DrawingsPrinted; where: string
     if (!open) return;
     let live = true;
     const timer = window.setInterval(() => {
-      Promise.all(open.split(",").map((id) => drawingsPrintApi.job(id)))
+      Promise.all(open.split(",").map((id) => drawingsPrintApi.job(project, id)))
         .then((fresh) => {
           if (!live) return;
           setJobs((current) => current.map((job) => fresh.find((item) => item.id === job.id) ?? job));
@@ -214,12 +223,12 @@ function SentJobs({ sent, where, close }: { sent: DrawingsPrinted; where: string
         .catch((reason) => { if (live) setError(failureText(reason, "Состояние печати не обновилось")); });
     }, POLL_MS);
     return () => { live = false; window.clearInterval(timer); };
-  }, [open]);
+  }, [open, project]);
 
   async function cancel(id: string) {
     setCancelling(id); setError("");
     try {
-      const done = await warehouseDevicesApi.cancelPrint(id);
+      const done = await drawingsPrintApi.cancel(project, id);
       setJobs((current) => current.map((job) => (job.id === id ? done : job)));
     } catch (reason) { setError(failureText(reason, "Задание не отменено")); }
     finally { setCancelling(""); }

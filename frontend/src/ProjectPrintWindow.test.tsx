@@ -1,12 +1,13 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { drawingsPrintApi, ProjectPrintWindow, type DrawingsView } from "./ProjectPrintWindow";
-import { warehouseDevicesApi, type DocumentPrint } from "./warehouseDevicesApi";
+import type { DocumentPrint } from "./warehouseDevicesApi";
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
 
 const VIEW: DrawingsView = {
   project: "663К.2",
+  limits: { sheets: 600, jobs: 10, per_job: 100 },
   default: { machine_id: "pc-sklad", printer: "Pantum -Printer" },
   printers: [{ machine_id: "pc-otk", pc: "OTK-PC", printer: "Canon LBP" }, { machine_id: "pc-sklad", pc: "SKLAD-PC", printer: "Pantum -Printer" }],
   assemblies: [
@@ -63,9 +64,9 @@ it("follows the queue: a pending job can be cancelled, a printer error shows the
   vi.spyOn(drawingsPrintApi, "view").mockResolvedValue(VIEW);
   const second = { ...JOB, id: "j2", title: "Чертежи 663К.2 · КБ2 · часть 2 из 2" };
   vi.spyOn(drawingsPrintApi, "print").mockResolvedValue({ jobs: [JOB, second], files: 3, sheets: 6 });
-  vi.spyOn(drawingsPrintApi, "job").mockImplementation(async (id) => (id === "j1"
+  vi.spyOn(drawingsPrintApi, "job").mockImplementation(async (_project, id) => (id === "j1"
     ? { ...JOB, status: "failed", error: "Нет бумаги в лотке" } : second));
-  const cancel = vi.spyOn(warehouseDevicesApi, "cancelPrint").mockResolvedValue({ ...second, status: "cancelled", error: "Отменено" });
+  const cancel = vi.spyOn(drawingsPrintApi, "cancel").mockResolvedValue({ ...second, status: "cancelled", error: "Отменено" });
   render(<ProjectPrintWindow project="663К.2" close={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "Печатать 6 листов" }));
   expect(await screen.findAllByRole("button", { name: "Отменить" })).toHaveLength(2);
@@ -73,7 +74,7 @@ it("follows the queue: a pending job can be cancelled, a printer error shows the
   expect(await screen.findByText("Ошибка принтера")).toBeTruthy();
   expect(screen.getByText("Нет бумаги в лотке")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Отменить" }));
-  await waitFor(() => expect(cancel).toHaveBeenCalledWith("j2"));
+  await waitFor(() => expect(cancel).toHaveBeenCalledWith("663К.2", "j2"));
   expect(await screen.findByText("Отменено")).toBeTruthy();
 });
 
@@ -82,4 +83,35 @@ it("says plainly when no printer is online", async () => {
   render(<ProjectPrintWindow project="663К.2" close={() => {}} />);
   expect(await screen.findByText("Ни один принтер документов сейчас не на связи — включите ПК с МФУ")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Печатать 6 листов" }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+it("refuses more than the per-request ceiling live, with the reason next to the disabled button", async () => {
+  const big = { ...VIEW, assemblies: VIEW.assemblies.map((assembly) => ({ ...assembly,
+    files: assembly.files.map((file) => (file.id === "c" ? { ...file, pages: 300 } : file)) })) };
+  vi.spyOn(drawingsPrintApi, "view").mockResolvedValue(big);
+  render(<ProjectPrintWindow project="663К.2" close={() => {}} />);
+  await screen.findByText("3 файла · 303 листа");
+  fireEvent.change(screen.getByLabelText("Копий"), { target: { value: "2" } });
+  expect(screen.getByText("Слишком много за один раз: 606 листов. Печатайте частями до 600 листов (например, по КБ)")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Печатать 606 листов" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("Копий"), { target: { value: "1" } });
+  expect(screen.queryByText(/Слишком много/)).toBeNull();
+  expect((screen.getByRole("button", { name: "Печатать 303 листа" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it("cannot be closed while the print request is in flight, and can be after the answer", async () => {
+  vi.spyOn(drawingsPrintApi, "view").mockResolvedValue(VIEW);
+  let answer: (value: { jobs: DocumentPrint[]; files: number; sheets: number }) => void = () => {};
+  vi.spyOn(drawingsPrintApi, "print").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const close = vi.fn();
+  render(<ProjectPrintWindow project="663К.2" close={close} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Печатать 6 листов" }));
+  const cross = await screen.findByRole("button", { name: "Закрыть" });
+  expect((cross as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  await act(async () => { answer({ jobs: [JOB], files: 3, sheets: 6 }); });
+  await screen.findByText("В очереди");
+  fireEvent.click(screen.getAllByRole("button", { name: "Закрыть" })[0]);
+  expect(close).toHaveBeenCalledTimes(1);
 });

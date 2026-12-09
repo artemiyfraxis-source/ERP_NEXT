@@ -25,6 +25,7 @@ from app.modules.techcards import api as techcards_api
 from app.modules.warehouse import scan_jobs_api, api as warehouse_api
 from app.shared import http_auth
 from app.shared.http_auth import Principal, authenticated_principal
+from app.workflows import project_drawings_print
 from app.workflows import coax_vswr_api, employee_card_api, factory_numbers_api, instrument_catalog_api, instrument_concessions_api, machine_writes_api, machines_api, manual_jobs_api, marking_labels, vna_screens_api, otk_passport_print
 from tests.access_levels import principal_as
 
@@ -43,6 +44,8 @@ DEPENDENCIES = {
     "marking_print": marking_labels.marking_print_principal,
     "marking_config": marking_labels.marking_config_principal,
     "marking_read": marking_labels.marking_read_principal,
+    # «Печать чертежей…» карточки проекта (09.12.2026): «Проекты» просмотр + «Печать документов» на правку.
+    "drawings_print": project_drawings_print.drawings_print_principal,
     # «Станки» (0193, after the transfer): the master (Производство) and the fitter (Задания) read the list and the card.
     "machines_view": machines_api.machines_view_principal,
     "material_owners_view": warehouse_api.material_owners_view_principal,

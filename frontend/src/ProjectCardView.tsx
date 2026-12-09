@@ -231,8 +231,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back }
         stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={setCard} onError={setError} />
       {/* Рабочие действия — в «Ещё» рядом с этапом (владелец 12.10: «много кнопок рудиментов»); «Отгрузить» убрана:
           отгрузка идёт через приёмку кладовщика на экране «Отгрузка». Без прав на правку и заявку меню нет. */}
-      {/* «Печать чертежей…» (владелец 09.12.2026): PDF КБ на МФУ цеха; право — как у печати в карточке МФУ. */}
-      {canSee(principal, "scan", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"))
+      {/* «Печать чертежей…» (владелец 09.12.2026): PDF КБ на МФУ цеха; право — «Печать документов» на правку. */}
+      {canSee(principal, "print", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"))
         && <button type="button" className="secondary small" onClick={() => setPrinting(true)}>Печать чертежей…</button>}
       {(canEdit || (canRequest && card.calc_source)) && <CardMoreMenu project={card.project}
         refreshing={refreshing} onRefresh={canEdit ? () => void refresh() : undefined}

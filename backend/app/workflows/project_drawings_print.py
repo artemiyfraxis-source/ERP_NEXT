@@ -3,28 +3,38 @@
 (`warehouse/document_print.py`) — сервер сам читает файлы, браузер их не пересылает.
 
 - `GET /api/techcards/kitsets/{project}/print-drawings` → `{project, assemblies: [{index, name, files: [{id, name,
-  pages, sizes, printable, reason}]}], printers: [{machine_id, pc, printer}], default: {machine_id, printer} | null}`.
+  pages, sizes, printable, reason}]}], printers: [{machine_id, pc, printer}], default: {machine_id, printer} | null,
+  limits: {sheets, jobs}}`. Листы и форматы файла разбираются один раз на содержимое (кэш по SHA-256 в памяти).
   Принтеры — очереди документов ПК, что на связи сейчас (без сетевых очередей и псевдонимов одного аппарата, как в
   карточке МФУ). По умолчанию — принтер последней печати этого человека, иначе МФУ склада (ПК, где стоит принтер
   этикеток склада), иначе первый.
 - `POST …/print-drawings` `{document_ids, machine_id, printer, paper: a4|original, copies, color, idempotency_key}` →
   `{jobs, files, sheets}`. Порядок — КБ1 → КБn (натурально), внутри КБ — по имени файла; выбранное браузером
-  порядок не задаёт. Задания режутся по пределам очереди (≤ 100 стр., стр. × копий ≤ 100, ≤ 20 МБ) — лист никогда не
-  пропадает молча: лист, который один больше 20 МБ, отказывает всю печать до постановки в очередь. «А4» — каждый лист
-  уменьшается на А4 той же ориентации здесь, на сервере (агент печатает SumatraPDF с настройками по умолчанию, а без
-  неё — движком Windows: подгонку под лоток не гарантирует ни один путь). Ключ повтора `key` даёт части `key#1…`:
-  повторный клик отвечает теми же заданиями и не печатает дважды. Новая печать пишется в журнал проекта.
+  порядок не задаёт. За один раз — до TOTAL_SHEETS листов (листы × копии) и до TOTAL_JOBS заданий, иначе 422 до
+  разбора файлов (очередь режет задания по 100 листов, чтобы агент не был занят минутами, — без общего потолка деление
+  это обходило бы). Части — по пределам очереди (≤ 100 стр., стр. × копий ≤ 100, ≤ 20 МБ); лист, который один больше
+  20 МБ, отказывает всю печать. Все части ставятся ОДНОЙ транзакцией (`document_print.enqueue_all`): всё или ничего.
+  «А4» — каждый лист уменьшается на А4 той же ориентации внутри полей 5 мм (рамка ГОСТ не уходит в непечатное поле
+  принтера) здесь, на сервере: агент печатает SumatraPDF с настройками по умолчанию, а без неё — движком Windows, и
+  подгонку под лоток не гарантирует ни один путь. Ключ повтора `key` даёт части `key#1…`: повторный клик (и два
+  одновременных) отвечает теми же заданиями, не печатает дважды и не пишет журнал второй раз. Новая печать пишется в
+  журнал проекта: кто, сколько, на каком ПК и принтере.
+- `GET|DELETE …/print-drawings/jobs/{id}` — состояние / отмена задания, которое этот человек поставил этим окном
+  (по названию «Чертежи <проект> · …»); чужое — 404.
 
-Права: открыть карточку проекта («Проекты» просмотр) и печатать документы, как в карточке МФУ («Сканирование
-документов» правка) — права не расширяются."""
+Права (решение координатора 09.12.2026): карточка проекта («Проекты» просмотр) и «Печать документов» (`print`) на
+правку — раздел кнопок печати документов на экранах (тот же, что у печати маркировки). «Сканирование документов» не
+нужно: состояние и отмена заданий идут через маршруты проекта, не через карточку МФУ."""
 
 from __future__ import annotations
 
 import hashlib
 import logging
 import re
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+import threading
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from datetime import datetime
 from io import BytesIO
 from typing import Annotated, Literal
 from uuid import UUID
@@ -32,26 +42,41 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.modules.techcards.kitsets import document_kind
 from app.modules.warehouse import document_print
 from app.modules.warehouse.devices import PrinterRow
+from app.modules.warehouse.document_print import DocumentPrintJobRow
 from app.modules.warehouse.domain import WarehouseValidationError
 from app.modules.warehouse.label_jobs import LabelAgentRow
 from app.modules.warehouse.mfp_names import is_network_port, physical_groups
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
 from app.shared.clock import moscow_now
-from app.shared.http_auth import Principal, projects_view_principal, section_allowed
+from app.shared.http_auth import Principal, projects_view_principal, require_section
 
 log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/techcards/kitsets", tags=["Проекты"])
 Now = Annotated[datetime, Depends(moscow_now)]
-Person = Annotated[Principal, Depends(projects_view_principal)]
-NO_PRINT = "Печать документов вам не открыта: нужен раздел «Сканирование документов» на правку"
+# Named gate of the access contract (tests/identity/test_level_gates.py DEPENDENCIES): «Печать документов» на правку.
+drawings_print_principal = require_section("print", "edit", detail="Печать документов вам не открыта.")
+
+
+def print_person(principal: Annotated[Principal, Depends(projects_view_principal)],
+                 _printing: Annotated[Principal, Depends(drawings_print_principal)]) -> Principal:
+    return principal
+
+
+Person = Annotated[Principal, Depends(print_person)]
+TOTAL_SHEETS = 600  # листов (× копии) за один запрос — решение координатора 09.12.2026
+TOTAL_JOBS = 10
+TOO_MANY = "Слишком много за один раз: {sheets} листов. Печатайте частями до 600 листов (например, по КБ)"
 POINT_MM = 25.4 / 72
+MARGIN_PT = document_print.PICTURE_MARGIN_MM / POINT_MM
 # ГОСТ 2.301 форматы, мм (короткая × длинная сторона).
 FORMATS = (("А5", 148, 210), ("А4", 210, 297), ("А3", 297, 420), ("А2", 420, 594), ("А1", 594, 841), ("А0", 841, 1189))
 A4_PT = (595.276, 841.89)
+CACHE_MAX = 2000
 
 
 def _natural(value: str) -> list:
@@ -65,11 +90,6 @@ def _factory(request: Request, name: str, *, required: bool = True):
     if required:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     return None
-
-
-def _may_print(principal: Principal) -> None:
-    if not section_allowed(principal, ("scan",), "edit"):
-        raise HTTPException(status_code=403, detail=NO_PRINT)
 
 
 def size_name(width_pt: float, height_pt: float) -> str:
@@ -86,7 +106,7 @@ class Drawing:
     id: UUID
     index: str
     name: str
-    content: bytes | None
+    content: bytes | None = None
     pages: int = 0
     sizes: str = ""
     reason: str = ""
@@ -96,43 +116,86 @@ class Drawing:
         return not self.reason
 
 
-def _read(document, content: bytes | None) -> Drawing:
+def _reader(content: bytes):
+    """PdfReader of a drawing; a PDF locked only against editing (empty user password — vendor files) is opened.
+    ValueError — protected by a password."""
     from pypdf import PdfReader
 
-    base = dict(id=document.id, index=document.item_index, name=document.file_name, content=content)
-    if content is None:
-        return Drawing(**base, reason="Файл только на Диске — в ERP его нет")
+    reader = PdfReader(BytesIO(content))
+    if reader.is_encrypted:
+        try:
+            opened = reader.decrypt("")
+        except Exception:  # noqa: BLE001 — an unsupported cipher is the same as a password for the shop
+            opened = 0
+        if not opened:
+            raise ValueError("PDF защищён паролем")
+    return reader
+
+
+_parsed: OrderedDict[str, tuple[int, str, str]] = OrderedDict()
+_parsed_lock = threading.Lock()
+
+
+def _facts(content: bytes) -> tuple[int, str, str]:
+    """(листов, форматы, причина «не печатается») одного содержимого — разбирается один раз (кэш по SHA-256)."""
+    digest = hashlib.sha256(content).hexdigest()
+    with _parsed_lock:
+        if digest in _parsed:
+            _parsed.move_to_end(digest)
+            return _parsed[digest]
+    facts = _parse(content)
+    with _parsed_lock:
+        _parsed[digest] = facts
+        while len(_parsed) > CACHE_MAX:
+            _parsed.popitem(last=False)
+    return facts
+
+
+def _parse(content: bytes) -> tuple[int, str, str]:
     if not content.lstrip()[:5].startswith(b"%PDF-"):
-        return Drawing(**base, reason="Не PDF — печатаются только PDF")
+        return 0, "", "Не PDF — печатаются только PDF"
     try:
-        reader = PdfReader(BytesIO(content))
-        if reader.is_encrypted:
-            return Drawing(**base, reason="PDF защищён паролем")
+        reader = _reader(content)
         counts: dict[str, int] = {}
         for page in reader.pages:
             box = page.mediabox
             name = size_name(float(box.width), float(box.height))
             counts[name] = counts.get(name, 0) + 1
         pages = len(reader.pages)
+    except ValueError as error:
+        if str(error) == "PDF защищён паролем":
+            return 0, "", str(error)
+        return 0, "", "Файл не читается как PDF"
     except Exception:  # noqa: BLE001 — a broken attachment is shown as such, not a 500 of the whole window
-        return Drawing(**base, reason="Файл не читается как PDF")
+        return 0, "", "Файл не читается как PDF"
     if not pages:
-        return Drawing(**base, reason="В PDF нет листов")
+        return 0, "", "В PDF нет листов"
     sizes = " · ".join(name if count == 1 or len(counts) == 1 else f"{name} ×{count}" for name, count in counts.items())
-    return Drawing(**base, pages=pages, sizes=sizes)
+    return pages, sizes, ""
 
 
-def project_drawings(request: Request, project: str) -> tuple[str, list[tuple[str, str, list[Drawing]]]]:
-    """(номер проекта, [(КБ, наименование, [файлы КБ по имени])] по КБ натурально). 404 — проекта нет."""
+def project_drawings(request: Request, project: str, only: set[UUID] | None = None,
+                     ) -> tuple[str, list[tuple[str, str, list[Drawing]]]]:
+    """(номер проекта, [(КБ, наименование, [файлы КБ по имени])] по КБ натурально). `only` — читать содержимое только
+    этих файлов (печать), остальные остаются без разбора. 404 — проекта нет."""
     with _factory(request, "techcards_uow_factory")() as uow:
         kitset = uow.kitsets.get(project)
         if kitset is None:
             raise HTTPException(status_code=404, detail={"message": f"Проекта «{project}» в ERP нет", "gone": True})
-        documents = [document for document in uow.kitsets.documents(kitset.project) if document_kind(document) == "file"]
         drawings = []
-        for document in documents:
+        for document in uow.kitsets.documents(kitset.project):
+            if document_kind(document) != "file":
+                continue
+            item = Drawing(id=document.id, index=document.item_index, name=document.file_name)
+            if only is not None and document.id not in only:
+                drawings.append(item)
+                continue
             found = uow.kitsets.document_content(kitset.project, document.id)
-            drawings.append(_read(document, found[1] if found else None))
+            if found is None:
+                drawings.append(replace(item, reason="Файл только на Диске — в ERP его нет"))
+                continue
+            pages, sizes, reason = _facts(found[1])
+            drawings.append(replace(item, content=found[1], pages=pages, sizes=sizes, reason=reason))
     by_index: dict[str, list[Drawing]] = {}
     for drawing in drawings:
         by_index.setdefault(drawing.index.strip().upper(), []).append(drawing)
@@ -165,10 +228,9 @@ def printers(warehouse_factory, actor_id: UUID | None, now: datetime) -> tuple[l
             primary = {names[0] for names in physical_groups([(row.name, row.driver) for row in mine])}
             found += [{"machine_id": machine_id, "pc": agent.pc_name or machine_id, "printer": row.name}
                       for row in mine if row.name in primary]
-        last = session.execute(select(document_print.DocumentPrintJobRow.target_machine_id,
-                                      document_print.DocumentPrintJobRow.target_printer)
-                               .where(document_print.DocumentPrintJobRow.requester_id == actor_id)
-                               .order_by(document_print.DocumentPrintJobRow.created_at.desc()).limit(1)).first() if actor_id else None
+        last = session.execute(select(DocumentPrintJobRow.target_machine_id, DocumentPrintJobRow.target_printer)
+                               .where(DocumentPrintJobRow.requester_id == actor_id)
+                               .order_by(DocumentPrintJobRow.created_at.desc()).limit(1)).first() if actor_id else None
         label_host = session.scalar(select(LabelAgentRow.host).where(LabelAgentRow.id == 1)) or ""
     pick = None
     if last is not None:
@@ -182,31 +244,38 @@ def printers(warehouse_factory, actor_id: UUID | None, now: datetime) -> tuple[l
 
 @router.get("/{project}/print-drawings")
 def print_drawings_view(project: str, request: Request, principal: Person, now: Now) -> dict:
-    _may_print(principal)
     number, assemblies = project_drawings(request, project)
     found, default = printers(_factory(request, "warehouse_uow_factory"), principal.actor.id, now)
-    return {"project": number, "printers": found, "default": default, "assemblies": [
+    return {"project": number, "printers": found, "default": default,
+            "limits": {"sheets": TOTAL_SHEETS, "jobs": TOTAL_JOBS, "per_job": document_print.SHEETS_MAX}, "assemblies": [
         {"index": index, "name": name, "files": [
             {"id": str(item.id), "name": item.name, "pages": item.pages, "sizes": item.sizes,
              "printable": item.printable, "reason": item.reason} for item in files]}
         for index, name, files in assemblies]}
 
 
+def a4_placement(width: float, height: float) -> tuple[float, float, float, float, float]:
+    """(ширина и высота А4 той же ориентации, масштаб, сдвиг x, сдвиг y) для листа width × height пт: лист уменьшен с
+    сохранением пропорций внутри полей PICTURE_MARGIN_MM (5 мм) и поставлен по центру; меньший лист не увеличивается."""
+    target_w, target_h = (A4_PT[1], A4_PT[0]) if width > height else A4_PT
+    scale = min((target_w - 2 * MARGIN_PT) / width, (target_h - 2 * MARGIN_PT) / height, 1.0)
+    return target_w, target_h, scale, (target_w - width * scale) / 2, (target_h - height * scale) / 2
+
+
 def _fit_a4(page):
-    """Лист → А4 той же ориентации: уменьшен с сохранением пропорций и поставлен по центру; меньший лист — как есть,
-    по центру А4."""
+    """Лист → А4 той же ориентации (`a4_placement`); лист, который уже А4, идёт как есть — его рамка ГОСТ и так в 5 мм
+    от края."""
     from pypdf import PageObject, Transformation
 
     page.transfer_rotation_to_content()
     box = page.mediabox
     width, height = float(box.width), float(box.height)
-    target_w, target_h = (A4_PT[1], A4_PT[0]) if width > height else A4_PT
+    target_w, target_h, scale, x, y = a4_placement(width, height)
     if abs(width - target_w) < 2 and abs(height - target_h) < 2:
         return page
-    scale = min(target_w / width, target_h / height, 1.0)
     sheet = PageObject.create_blank_page(width=target_w, height=target_h)
     sheet.merge_transformed_page(page, Transformation().scale(scale).translate(
-        (target_w - width * scale) / 2 - float(box.left) * scale, (target_h - height * scale) / 2 - float(box.bottom) * scale))
+        x - float(box.left) * scale, y - float(box.bottom) * scale))
     return sheet
 
 
@@ -233,12 +302,10 @@ class Part:
 def parts(drawings: list[Drawing], *, paper: str, copies: int) -> list[Part]:
     """Листы выбранных файлов по порядку → части очереди: ≤ PAGES_MAX листов, листов × копий ≤ SHEETS_MAX, ≤ PDF_LIMIT
     байт. Ни один лист не пропадает: часть больше 20 МБ делится пополам, лист больше 20 МБ сам по себе — отказ."""
-    from pypdf import PdfReader
-
     per_job = min(document_print.PAGES_MAX, document_print.SHEETS_MAX // copies)
     sheets: list[tuple[object, str, str]] = []  # (лист, КБ, файл)
     for drawing in drawings:
-        for page in PdfReader(BytesIO(drawing.content or b"")).pages:
+        for page in _reader(drawing.content or b"").pages:
             sheets.append((_fit_a4(page) if paper == "a4" else page, drawing.index, drawing.name))
     result: list[Part] = []
 
@@ -273,70 +340,109 @@ def _title(project: str, part: Part, number: int, total: int) -> str:
     return f"Чертежи {project} · {span}" + (f" · часть {number} из {total}" if total > 1 else "")
 
 
-@router.post("/{project}/print-drawings")
-def print_drawings(project: str, payload: PrintInput, request: Request, principal: Person, now: Now) -> dict:
-    _may_print(principal)
-    number, assemblies = project_drawings(request, project)
-    wanted = set(payload.document_ids)
-    chosen = [item for _index, _name, files in assemblies for item in files if item.id in wanted]
-    known = {item.id for item in chosen}
-    if wanted - known:
-        raise HTTPException(status_code=422, detail="Среди выбранных есть файлы не из этого проекта — обновите окно")
-    blocked = [item for item in chosen if not item.printable]
-    if blocked:
-        raise HTTPException(status_code=422, detail=f"«{blocked[0].name}» не печатается: {blocked[0].reason}")
-    warehouse = _factory(request, "warehouse_uow_factory")
-    try:
-        cut = parts(chosen, paper=payload.paper, copies=payload.copies)
-    except WarehouseValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    base = {"source": "project-drawings", "project": number, "machine_id": payload.machine_id, "printer": payload.printer,
-            "paper": payload.paper, "copies": payload.copies, "color": payload.color,
-            "documents": [str(item.id) for item in chosen],
-            "sha256": [hashlib.sha256(item.content or b"").hexdigest() for item in chosen], "parts": len(cut)}
-    actor = principal.actor
-    first_key = f"{payload.idempotency_key}#1"
-    try:
-        fresh = document_print.requested(warehouse(), actor_id=actor.id, key=first_key,
-                                         request=document_print.fingerprint({**base, "part": 1})) is None
-        jobs = []
-        for position, part in enumerate(cut, start=1):
-            # Части — по порядку: агент берёт задания по времени постановки, у каждой части своё.
-            moment = now + timedelta(microseconds=position)
+def _queued_before(warehouse, actor, key: str, base: dict) -> list[dict]:
+    """Части, которые этот ключ уже поставил (все или ни одной — `enqueue_all`). PrintJobClosed — ключ другой печати."""
+    jobs = []
+    while True:
+        found = document_print.requested(warehouse(), actor_id=actor.id, key=f"{key}#{len(jobs) + 1}",
+                                         request=document_print.fingerprint({**base, "part": len(jobs) + 1}))
+        if found is None:
+            return jobs
+        jobs.append(found)
 
-            def build(digest: str, part: Part = part, position: int = position, moment: datetime = moment) -> dict:
-                return document_print.enqueue(warehouse(), machine_id=payload.machine_id, printer=payload.printer,
-                                              pdf=part.pdf, title=_title(number, part, position, len(cut)),
-                                              source="upload", copies=payload.copies, actor=actor, now=moment,
-                                              key=f"{payload.idempotency_key}#{position}", request=digest,
-                                              color=payload.color)
 
-            jobs.append(document_print.queued(warehouse, actor=actor, key=f"{payload.idempotency_key}#{position}",
-                                              request={**base, "part": position}, build=build))
+def _answer(operation):
+    try:
+        return operation()
     except WarehouseValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except document_print.PrintJobClosed as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    sheets = sum(part.pages for part in cut)
-    if fresh:
-        _journal(request, number, actor, now, files=len(chosen), sheets=sheets, copies=payload.copies,
-                 paper=payload.paper, color=payload.color, where=f"{payload.printer}", jobs=len(jobs))
+
+
+@router.post("/{project}/print-drawings")
+def print_drawings(project: str, payload: PrintInput, request: Request, principal: Person, now: Now) -> dict:
+    wanted = set(payload.document_ids)
+    number, assemblies = project_drawings(request, project, only=wanted)
+    chosen = [item for _index, _name, files in assemblies for item in files if item.id in wanted]
+    if wanted - {item.id for item in chosen}:
+        raise HTTPException(status_code=422, detail="Среди выбранных есть файлы не из этого проекта — обновите окно")
+    blocked = [item for item in chosen if not item.printable]
+    if blocked:
+        raise HTTPException(status_code=422, detail=f"«{blocked[0].name}» не печатается: {blocked[0].reason}")
+    sheets = sum(item.pages for item in chosen)
+    per_job = min(document_print.PAGES_MAX, document_print.SHEETS_MAX // payload.copies)
+    if sheets * payload.copies > TOTAL_SHEETS or -(-sheets // per_job) > TOTAL_JOBS:
+        raise HTTPException(status_code=422, detail=TOO_MANY.format(sheets=sheets * payload.copies))
+    warehouse = _factory(request, "warehouse_uow_factory")
+    actor, key = principal.actor, payload.idempotency_key
+    base = {"source": "project-drawings", "project": number, "machine_id": payload.machine_id, "printer": payload.printer,
+            "paper": payload.paper, "copies": payload.copies, "color": payload.color,
+            "documents": [str(item.id) for item in chosen],
+            "sha256": [hashlib.sha256(item.content or b"").hexdigest() for item in chosen]}
+    before = _answer(lambda: _queued_before(warehouse, actor, key, base))
+    if before:
+        return {"jobs": before, "files": len(chosen), "sheets": sum(job["pages"] for job in before)}
+    cut = _answer(lambda: parts(chosen, paper=payload.paper, copies=payload.copies))
+    if len(cut) > TOTAL_JOBS:
+        raise HTTPException(status_code=422, detail=TOO_MANY.format(sheets=sheets * payload.copies))
+    batch = [(part.pdf, _title(number, part, position, len(cut)), f"{key}#{position}",
+              document_print.fingerprint({**base, "part": position})) for position, part in enumerate(cut, start=1)]
+    try:
+        jobs = _answer(lambda: document_print.enqueue_all(
+            warehouse(), machine_id=payload.machine_id, printer=payload.printer, parts=batch, source="upload",
+            copies=payload.copies, actor=actor, now=now, color=payload.color))
+    except IntegrityError:
+        # Два одновременных клика с одним ключом: выиграл другой — его задания, журнал пишет он.
+        jobs = _answer(lambda: _queued_before(warehouse, actor, key, base))
+        if not jobs:
+            raise
+        return {"jobs": jobs, "files": len(chosen), "sheets": sheets}
+    _journal(request, warehouse, number, actor, now, files=len(chosen), sheets=sheets, copies=payload.copies,
+             paper=payload.paper, color=payload.color, machine_id=payload.machine_id, printer=payload.printer, jobs=len(jobs))
     return {"jobs": jobs, "files": len(chosen), "sheets": sheets}
 
 
-def _journal(request: Request, project: str, actor, now: datetime, *, files: int, sheets: int, copies: int, paper: str,
-             color: bool, where: str, jobs: int) -> None:
-    """Запись в журнал проекта: кто и что отправил на печать. Не записалась — печать уже в очереди, только лог."""
+def _journal(request: Request, warehouse, project: str, actor, now: datetime, *, files: int, sheets: int, copies: int,
+             paper: str, color: bool, machine_id: str, printer: str, jobs: int) -> None:
+    """Запись в журнал проекта: кто и что отправил на печать, на каком ПК и принтере. Не записалась — печать уже в
+    очереди, только лог."""
     from app.modules.production.plan_application import AddPlanEventCommand, add_plan_event
 
     factory = _factory(request, "production_uow_factory", required=False)
     if factory is None:
         return
-    text = (f"Печать чертежей: {files} файл., {sheets} л." + (f" × {copies} экз." if copies > 1 else "")
-            + f", {'А4' if paper == 'a4' else 'формат файла'}, {'цветная' if color else 'ч/б'} — {where}"
-            + (f", заданий {jobs}" if jobs > 1 else ""))
     try:
+        with warehouse() as uow:
+            pc = uow.session.scalar(select(ScanAgentRow.pc_name).where(ScanAgentRow.machine_id == machine_id)) or machine_id
+        text = (f"Печать чертежей: {files} файл., {sheets} л." + (f" × {copies} экз." if copies > 1 else "")
+                + f", {'А4' if paper == 'a4' else 'формат файла'}, {'цветная' if color else 'ч/б'} — {pc} · {printer}"
+                + (f", заданий {jobs}" if jobs > 1 else ""))
         add_plan_event(AddPlanEventCommand(project=project, kind="note", blocker="", text=text, deadline=None,
                                            known_projects=(project,), actor=actor, now=now), factory())
     except Exception:  # noqa: BLE001
         log.warning("Печать чертежей %s: запись в журнал проекта не удалась", project, exc_info=True)
+
+
+def _own_job(request: Request, project: str, job_id: UUID, principal: Principal) -> None:
+    """Задание этого человека из окна «Печать чертежей» этого проекта; иначе 404 (чужое не видно)."""
+    with _factory(request, "techcards_uow_factory")() as uow:
+        kitset = uow.kitsets.get(project)
+    with _factory(request, "warehouse_uow_factory")() as uow:
+        row = uow.session.execute(select(DocumentPrintJobRow.requester_id, DocumentPrintJobRow.title, DocumentPrintJobRow.source)
+                                  .where(DocumentPrintJobRow.id == job_id)).first()
+    if (kitset is None or row is None or row.requester_id != principal.actor.id or row.source != "upload"
+            or not row.title.startswith(f"Чертежи {kitset.project} · ")):
+        raise HTTPException(status_code=404, detail="Задание печати не найдено")
+
+
+@router.get("/{project}/print-drawings/jobs/{job_id}")
+def print_drawings_job(project: str, job_id: UUID, request: Request, principal: Person, now: Now) -> dict:
+    _own_job(request, project, job_id, principal)
+    return document_print.job(_factory(request, "warehouse_uow_factory")(), job_id, now)
+
+
+@router.delete("/{project}/print-drawings/jobs/{job_id}")
+def cancel_print_drawings_job(project: str, job_id: UUID, request: Request, principal: Person, now: Now) -> dict:
+    _own_job(request, project, job_id, principal)
+    return document_print.cancel(_factory(request, "warehouse_uow_factory")(), job_id, now)
