@@ -54,6 +54,7 @@ from app.modules.production.traceability import DefectDisposition, DefectStatus,
 from app.modules.production.vna_profiles import stand_note_of
 from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
+from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
 from app.modules.production.vna_sessions import TERMINAL
 from sqlalchemy import select
@@ -268,13 +269,13 @@ def _item(serial: SerialUnit, review: QcReview | None, project: str,
     }
 
 
-def passport_ready(serial: SerialUnit, review: QcReview | None, measured: bool, withheld: bool = False) -> bool:
-    """Есть ли у изделия PDF паспорта (`item_passport.passport_available`, без сборки листа): изделие принято ОТК
-    («Годен» или коробка принята) — паспорт изделия; у сборки — ещё и после замера КСВН (до приёмки — лист не в архив).
-    `withheld` — ЭТК требует замер КСВН, а годного замера (или «использовать как есть») нет: принятому — паспорта нет."""
+def passport_ready(serial: SerialUnit, review: QcReview | None, withheld: bool = False) -> bool:
+    """Есть ли у изделия PDF паспорта (`item_passport.passport_available`, без сборки листа): только у принятого ОТК
+    («Годен», «использовать как есть» или коробка принята) — до решения ОТК паспорта нет (QUALITY-22, 409), замер есть
+    или нет. `withheld` — ЭТК требует замер КСВН, а годного замера нет: и принятому паспорта нет."""
     accepted = serial.status.value in OTK_ACCEPTED or (review is not None and review.final and review.accepted_outcome
                                                        and serial.status is not SerialStatus.DEFECT)
-    return not withheld if accepted else measured
+    return accepted and not withheld
 
 
 def _task_result(task) -> dict[str, Any]:
@@ -354,6 +355,10 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
         defects = [item for item in uow.defects.list() if item.status is DefectStatus.PENDING and not item.replaced_by_output_id]
         rejections = [item for item in uow.qc.list_rejections() if uow.qc.decision_for(item.id) is None]
         rejection_boxes = {item.box_id: uow.boxes.get(item.box_id) for item in rejections}
+        # QUALITY-12: кто зафиксировал брак коробки — контролёр приёмки коробки (пользователь ERP).
+        inspector_ids = list({item.inspector_id for item in rejections if item.inspector_id})
+        inspectors = ({row.id: row.name for row in uow.session.scalars(
+            select(IdentityUserRow).where(IdentityUserRow.id.in_(inspector_ids)))} if inspector_ids else {})
         defect_tasks = uow.production.get_many(list({item.task_id for item in defects}
                                                     | {box.task_id for box in rejection_boxes.values() if box}))
         operators = {item.id: item.name for item in uow.operators.list()}
@@ -424,6 +429,7 @@ def qc_board(_principal: Annotated[Principal, Depends(qc_view_principal)], now: 
                        "handed_at": _iso(rejection.inspected_at),
                        "rejection": {"id": str(rejection.id), "defect_number": rejection.defect_number,
                                      "rejected": rejection.rejected, "character": rejection.defect_character,
+                                     "inspector": inspectors.get(rejection.inspector_id, ""),
                                      "description": rejection.defect_description,
                                      "box": (box.code or box.number) if box else ""}})
     order = {"waiting": 0, "rework": 1, "rejected": 2, "accepted": 3}
@@ -490,8 +496,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
                       "accepted_by_sample": accepted_by_sample(review),
                       "passport_available": (bool(batch and batch["available"]) and item["state"] == "accepted"
                                              and serial.id not in withheld if otk.sampled else
-                                             passport_ready(serial, review, serial.id in latest_measurement,
-                                                            serial.id in withheld))})
+                                             passport_ready(serial, review, serial.id in withheld))})
     document = context["document"]
     vswr = plan["vswr"]
     handed = max((box.closed_at or box.created_at for box in boxes), default=None)
@@ -606,6 +611,10 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
     vswr_check = next((check for check in checks if check.kind == "vswr"), None)
     judged = vswr if vswr is not None else next(
         (entry for entry in measurements if vswr_check is not None and entry.id == vswr_check.vswr_measurement_id), None)
+    if judged is None and item["state"] not in ("waiting", "open") and measurements:
+        # QUALITY-19: решённое без ссылки на замер (брак, доработка, списание) — затухание того же замера, что плитка
+        # КСВН окна (последний замер изделия, `measurements[0]` ответа).
+        judged = measurements[-1]
     otk: OtkState = context["otk"]
     required = vswr_requirement(context["control"] if context["coax"] else None, context["document"])
     # ЭТК велит мерить изделие, а годного замера (или «использовать как есть») нет — карточка просит замер.
@@ -619,7 +628,7 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         "executor_points": fresh.executor,
         "item": {**item, "task": _task_result(task), "etk": plan["etk"], "handed_at": _iso(handed),
                  "status": serial.status.value, "can_check": can_check, "blocked": blocked,
-                 "passport_available": passport_ready(serial, latest, bool(measurements), missing),
+                 "passport_available": passport_ready(serial, latest, missing),
                  "state_label": STATE_NAMES.get(latest.state) if latest else "Ждёт ОТК"},
         "checks": [{
             "position": check.position, "kind": check.kind, "title": check.title,
