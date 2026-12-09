@@ -135,6 +135,15 @@ def test_a_receipt_in_the_last_second_keeps_the_row_on_its_day():
     from app.modules.warehouse.application import _dated_back
 
     arrived = datetime(2026, 9, 20, 23, 59, 59, tzinfo=MOSCOW)
-    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived) == arrived
+    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived) == datetime(
+        2026, 9, 20, 23, 59, 59, 999999, tzinfo=MOSCOW)
     assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW),
                        datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW)) == datetime(2026, 9, 20, 15, 0, 1, tzinfo=MOSCOW)
+
+
+def test_a_receipt_a_fraction_before_midnight_is_never_written_off_before_itself():
+    from app.modules.warehouse.application import _dated_back
+
+    arrived = datetime(2026, 9, 20, 23, 59, 59, 300000, tzinfo=MOSCOW)
+    moment = _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived)
+    assert moment >= arrived and moment.date() == date(2026, 9, 20)

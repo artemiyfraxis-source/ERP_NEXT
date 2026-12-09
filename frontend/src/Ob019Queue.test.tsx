@@ -120,6 +120,7 @@ it("a count below what was handed in from the run asks «N шт сданы не 
   fireEvent.click(within(window).getByRole("button", { name: "Исправить" }));
   const below = await screen.findByRole("dialog", { name: "Меньше сданного" });
   expect(within(below).getByText("Сдано 20 шт, по счёту 10 — подтвердить")).toBeInTheDocument();
+  expect(within(below).getByText(/они могут лечь на другой прогон этой длины/)).toBeInTheDocument();
   fireEvent.click(within(below).getByRole("button", { name: "Подтвердить" }));
   await waitFor(() => expect(fixed).toHaveBeenCalledTimes(1));
   expect(posts).toEqual([{ count: 10, expected: 30, reason: "КБ1 резали вручную" },

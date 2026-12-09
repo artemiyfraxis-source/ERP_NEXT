@@ -267,7 +267,9 @@ def enqueue_all(uow, *, machine_id: str, printer: str, parts: list[tuple[bytes, 
         if not pdf or len(pdf) > PDF_LIMIT:
             raise WarehouseValidationError("Файл для печати — до 20 МБ")
         pages = pdf_pages(pdf)
-        if not 1 <= pages <= PAGES_MAX or pages * copies > SHEETS_MAX:
+        if not 1 <= pages <= PAGES_MAX:
+            raise WarehouseValidationError(f"В одном задании не больше {PAGES_MAX} страниц")
+        if pages * copies > SHEETS_MAX:
             raise WarehouseValidationError(f"{pages} стр. × {copies} копий — больше {SHEETS_MAX} листов за раз")
         checked.append((pdf, " ".join(str(title or "").split())[:255] or "Документ.pdf", key, request, pages))
     with uow:

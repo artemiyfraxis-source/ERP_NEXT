@@ -36,6 +36,9 @@ def saved_rack_layout(session) -> RackLayout | None:
     """The saved layout as this transaction sees it, by the registered reader; None — never saved, no reader, or a
     SQLite schema of one module (tests) without the warehouse table. PostgreSQL always has it (migrations)."""
     if _saved_layout_reader is None:
+        if is_postgres(session):
+            # A new entry point without the reader would silently reopen the race the lock closes.
+            raise RuntimeError("rack layout reader is not registered")
         return None
     # The session's own connection: an inspector on the engine would check a pooled connection out and back in, and a
     # shared SQLite connection (StaticPool) would roll back the open transaction on check-in.

@@ -1307,8 +1307,10 @@ def _dated_back(day: date, now: datetime, arrived: datetime | None) -> datetime:
     # moment of the receipt would read as if it came before it.
     if arrived is None:
         return moment
-    # …but never past the entered day: a receipt at 23:59:59 keeps the row on its day, at 23:59:59.
-    return min(max(moment, arrived + timedelta(seconds=1)), datetime.combine(day, time(23, 59, 59), tzinfo=MOSCOW))
+    # …but never past the entered day: the cap is the last microsecond of it, and never before the receipt itself
+    # (a receipt at 23:59:59.3 must not get a write-off 0,3 s ahead of it).
+    cap = max(datetime.combine(day, time(23, 59, 59, 999999), tzinfo=MOSCOW), arrived)
+    return min(max(moment, arrived + timedelta(seconds=1)), cap)
 
 
 def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:
