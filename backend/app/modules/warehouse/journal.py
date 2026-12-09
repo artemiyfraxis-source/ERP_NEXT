@@ -8,6 +8,7 @@ kitting issues. Audit events that only mirror a `warehouse_writeoffs` row are le
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -52,7 +53,7 @@ class JournalEvent:
 @dataclass(frozen=True)
 class JournalRow:
     occurred_at: datetime
-    kind: str  # «Событие», «Списание», «Возврат», «Выдача»
+    kind: str  # «Приход», «Перемещение», «Правка», … (EVENT_KIND_LABELS), «Списание», «Возврат», «Выдача»
     lot: str  # «ГРН / ПАКЕТ»
     name: str
     event: str
@@ -73,11 +74,20 @@ class JournalReader(Protocol):
 
 
 def _number(value: object) -> str:
+    """A quantity as the journal shows it: no trailing zeros, a decimal comma («2,75»)."""
     try:
         amount = Decimal(str(value))
     except (ArithmeticError, ValueError):
         return str(value or "")
-    return format(amount.normalize(), "f")
+    return _comma(format(amount.normalize(), "f"))
+
+
+_DECIMAL = re.compile(r"-?\d+\.\d+")
+
+
+def _comma(text: str) -> str:
+    """«2.75» → «2,75»; anything that is not a plain decimal number stays as it is."""
+    return text.replace(".", ",") if _DECIMAL.fullmatch(text) else text
 
 
 def _text(details: Mapping[str, object], key: str) -> str:
@@ -99,10 +109,84 @@ def _day(value: str) -> str:
     return f"{parts[2]}.{parts[1]}.{parts[0]}" if len(parts) == 3 and all(part.isdigit() for part in parts) else value
 
 
+# STK-12: a row edit keeps «КОЛОНКА: «было» → «стало»» with the SUPPLYMAP sheet column in capitals and raw values
+# (domain.LOT_ROW_FIELDS, reference_fields, lot_names_refresh). The journal reads it back with the edit form's labels,
+# dates as ДД.ММ.ГГГГ and numbers with a decimal comma; the stored text stays as written (old rows read the same way).
+_COLUMN_LABELS = {
+    "АРТИКУЛ": "Артикул номенклатуры",
+    "АРТИКУЛ ПРОИЗВОДИТЕЛЯ": "Артикул производителя",
+    "АРТИКУЛ ПОСТАВЩИКА": "Артикул поставщика",
+    "ПАРТИЯ ПОСТАВЩИКА": "Партия поставщика",
+    "НАИМЕНОВАНИЕ": "Наименование",
+    "НАИМ. ПО УПД": "Наим. по УПД",
+    "ТИП": "Тип",
+    "ЕД.ИЗМ": "Ед. изм.",
+    "НАЗНАЧЕНИЕ": "Назначение",
+    "МЕСТО ХРАНЕНИЯ": "Место хранения",
+    "МАССА 1 ШТ, Г": "Масса 1 шт, г",
+    "СРОК ГОДНОСТИ": "Срок годности",
+    "СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН": "Срок годности обязателен",
+    "ПРОИЗВОДИТЕЛЬ": "Производитель",
+    "ОПИСАНИЕ": "Описание",
+    "УСЛОВИЯ ХРАНЕНИЯ": "Условия хранения",
+    "DATASHEET": "Datasheet",
+    "СЕРТИФИКАТ": "Сертификат",
+    "ПРИХОД": "Приход",
+    "СПИСАНО": "Списано",
+    "РЕЗЕРВ": "Резерв",
+    "БАЛАНС": "Остаток",
+}
+_DATE_COLUMNS = frozenset({"СРОК ГОДНОСТИ"})
+_NUMBER_COLUMNS = frozenset({"МАССА 1 ШТ, Г", "ПРИХОД", "СПИСАНО", "РЕЗЕРВ", "БАЛАНС"})
+# A change starts the text or follows «; »; the longest column first, so «СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН» is not read as
+# «СРОК ГОДНОСТИ».
+_COLUMN_START = re.compile(
+    r"(?:^|(?<=; ))(" + "|".join(re.escape(column) for column in sorted(_COLUMN_LABELS, key=len, reverse=True))
+    + r"): «"
+)
+_CHANGE = re.compile(r"(?s)(?P<column>.+?): «(?P<was>.*?)» → «(?P<now>.*)»")
+
+
+def _cell(column: str, value: str) -> str:
+    if column in _DATE_COLUMNS:
+        return _day(value)
+    if column in _NUMBER_COLUMNS:
+        return _comma(value)
+    return value
+
+
+def _change_text(segment: str) -> str:
+    match = _CHANGE.fullmatch(segment)
+    if match is None or match["column"] not in _COLUMN_LABELS:
+        return segment
+    column = match["column"]
+    return f"{_COLUMN_LABELS[column]}: «{_cell(column, match['was'])}» → «{_cell(column, match['now'])}»"
+
+
+def readable_changes(text: str) -> str:
+    """«МАССА 1 ШТ, Г: «—» → «2.75»; СРОК ГОДНОСТИ: «—» → «2020-01-01»» → «Масса 1 шт, г: «—» → «2,75»; Срок
+    годности: «—» → «01.01.2020»». A text that holds no sheet column («Входной контроль: …») is kept as written."""
+    starts = [match.start() for match in _COLUMN_START.finditer(text)]
+    if not starts:
+        return text
+    pieces = [text[:starts[0]]] if starts[0] else []
+    for index, start in enumerate(starts):
+        end = starts[index + 1] - 2 if index + 1 < len(starts) else len(text)  # «; » before the next change
+        pieces.append(_change_text(text[start:end]))
+    head = pieces[0] if starts[0] else ""
+    return head + "; ".join(pieces[1:] if starts[0] else pieces)
+
+
 def _document(label: str, number: str, day: str) -> str:
     if not number and not day:
         return ""
     return label + (f" {number}" if number else "") + (f" от {_day(day)}" if day else "")
+
+
+def _received_cell(key: str, value: str) -> str:
+    if not value:
+        return "—"
+    return _day(value) if key == "expiry_date" else _comma(value) if key == "unit_mass_g" else value
 
 
 def _receipt_text(details: Mapping[str, object]) -> str:
@@ -123,7 +207,7 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
     """СОБЫТИЕ of one warehouse audit event, in the words of the SUPPLYMAP Journal."""
     if event_type == "warehouse.received":
         changes = [
-            f"{label}: {_text(details, f'{key}_from') or '—'} → {_text(details, f'{key}_to') or '—'}"
+            f"{label}: {_received_cell(key, _text(details, f'{key}_from'))} → {_received_cell(key, _text(details, f'{key}_to'))}"
             for key, label in _RECEIPT_CHANGES if f"{key}_to" in details
         ]
         return "; ".join([f"Приход из приёмки: +{_number(details.get('quantity'))}", *changes])
@@ -155,7 +239,7 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
         return "Правка артикула и наименования" + (f": {'; '.join(parts)}" if parts else "")
     if event_type == "warehouse.row_edited":
         reason = _text(details, "reason")
-        return f"Правка строки: {_text(details, 'changes') or '—'}" + (f" ({reason})" if reason else "")
+        return f"Правка строки: {readable_changes(_text(details, 'changes')) or '—'}" + (f" ({reason})" if reason else "")
     if event_type == "warehouse.item_types_saved":
         return f"Справочник типов сохранён: {_text(details, 'count')}"
     if event_type == "warehouse.rack_layout_saved":
@@ -184,13 +268,40 @@ _RESERVE_EVENTS = {
 }
 
 
+# «Что» of an audit event (M1): the column tells receipts, moves, edits and settings apart, as it does write-offs,
+# returns and issues. An event type not listed here stays «Событие».
+EVENT_KIND_LABELS = {
+    "warehouse.received": "Приход",
+    "warehouse.manually_received": "Приход",
+    "warehouse.receipt_created": "Поставка",
+    "warehouse.receipt_edited": "Поставка",
+    "warehouse.legacy_imported": "Перенос",
+    "warehouse.legacy_synced": "Перенос",
+    "warehouse.moved": "Перемещение",
+    "warehouse.transferred": "Перемещение",
+    "warehouse.location_moved": "Перемещение",
+    "warehouse.location_corrected": "Правка",
+    "warehouse.identity_edited": "Правка",
+    "warehouse.row_edited": "Правка",
+    "warehouse.item_types_saved": "Настройка",
+    "warehouse.rack_layout_saved": "Настройка",
+    "warehouse.label_settings_saved": "Настройка",
+    "warehouse.upd_llm_settings_saved": "Настройка",
+    "warehouse.reserved_for_procurement": "Резерв",
+    "warehouse.procurement_reserve_released": "Резерв",
+    "warehouse.procurement_reserve_taken_by_kit": "Резерв",
+}
+EVENT_KIND_DEFAULT = "Событие"
+
+
 def _event_row(event: JournalEvent) -> JournalRow:
     details = event.details or {}
     grn = event.grn or _text(details, "grn")
     package = event.package or _text(details, "package")
     warehouse = _text(details, "to_warehouse") or event.warehouse or _text(details, "warehouse")
     return JournalRow(
-        occurred_at=event.occurred_at, kind="Событие", lot=grn + (f" / {package}" if package else ""),
+        occurred_at=event.occurred_at, kind=EVENT_KIND_LABELS.get(event.event_type, EVENT_KIND_DEFAULT),
+        lot=grn + (f" / {package}" if package else ""),
         name=event.name, event=event_text(event.event_type, details), who=event.actor_name, warehouse=warehouse,
     )
 

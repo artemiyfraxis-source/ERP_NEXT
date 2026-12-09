@@ -17,10 +17,12 @@ from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 from app.shared.unit_mass import mass_per_unit, parse_number
 from app.shared.warehouse_location import (
+    current_rack_layout,
     existing_shelf,
     next_free_number,
     places_on_shelf,
     remap_storage_location,
+    storage_location_fits,
     storage_location_has_slot,
 )
 
@@ -42,6 +44,7 @@ from .acceptance import (
     allocator_in, check_owner, claim_quick_acceptance, lot_by_grn, lot_for_identity, quick_result, quick_result_id,
 )
 from .journal import WRITEOFF_KIND_LABELS, event_text
+from .rack_layout_save import share_rack_layout_lock
 from .scan import lot_matches, parse_scan, place_matches
 from .stock_export import LegacyStockRow, LegacyWriteOffRow, parse_quantity
 
@@ -560,9 +563,24 @@ def manual_lot(item: ManualStockItem, receipt: WarehouseReceipt | None = None) -
                    expiry_required=item.expiry_required, quality_state="IQH", quality_version=1)
 
 
+MANUAL_REQUIRED_FIELDS = (("тип", "item_type"), ("наименование", "name"), ("место", "storage_location"))
+
+
+def require_manual_fields(item: ManualStockItem) -> ManualStockItem:
+    """A lot entered by hand names its «Тип», «Наименование» and «Место» (owner's audit 23.11: lots without type, name
+    or place) — the rule «Приход на склад» applies per line (`receipts_application.check_line`). Automatic arrivals
+    (a «Приёмка» line, finished goods, a reopened kit) carry what their source has and are not checked here."""
+    missing = [label for label, key in MANUAL_REQUIRED_FIELDS if not str(getattr(item, key) or "").strip()]
+    if missing:
+        raise WarehouseValidationError("Укажите " + (", ".join(missing[:-1]) + " и " if len(missing) > 1 else "")
+                                       + missing[-1])
+    return item
+
+
 def add_manual_stock(command: AddManualStockCommand, uow: UnitOfWork, *, context_validator=None) -> ManualStockResult:
     """Quick entry (stock05Add_, Stock05.gs:734-794): every row is checked on its own; a bad row is skipped and
-    reported as {i, error}, the good ones get category numbers and are committed together."""
+    reported as {i, error}, the good ones get category numbers and are committed together. A row without «Тип»,
+    «Наименование» or «Место» is a bad row (`require_manual_fields`)."""
     if command.operation_id is None:
         raise WarehouseValidationError("Нужен стабильный номер операции приёмки")
     if not command.items:
@@ -570,6 +588,7 @@ def add_manual_stock(command: AddManualStockCommand, uow: UnitOfWork, *, context
     if len(command.items) > MANUAL_STOCK_LIMIT:
         raise WarehouseValidationError(f"За раз не больше {MANUAL_STOCK_LIMIT} позиций.")
     with uow:
+        share_rack_layout_lock(uow)  # before the rows' places are checked against the layout
         claim_quick_acceptance(uow, command.operation_id, manual_command_fingerprint(command.items), command.actor, command.now)
         replay = quick_result(uow, command.operation_id)
         if replay is not None:
@@ -581,7 +600,7 @@ def add_manual_stock(command: AddManualStockCommand, uow: UnitOfWork, *, context
         errors: list[ManualStockRowError] = []
         for index, item in enumerate(command.items):
             try:
-                good.append((index, manual_lot(item)))
+                good.append((index, manual_lot(require_manual_fields(item))))
             except WarehouseValidationError as error:
                 errors.append(ManualStockRowError(i=index, error=str(error)))
         assigned = place_manual_lots(uow, good, command.actor, command.now,
@@ -640,7 +659,11 @@ def place_manual_lots(
     context_validator=None,
     request_details: dict | None = None,
 ) -> list[ManualStockAssigned]:
-    """Allocate/replay a physical acceptance in the same transaction as stock and audit."""
+    """Allocate/replay a physical acceptance in the same transaction as stock and audit. The place of a new lot is
+    checked again under the shared rack-layout lock: a draft made before the lock may name a place a layout save has
+    just removed (a replayed lot is returned as it is)."""
+    share_rack_layout_lock(uow)
+    layout = current_rack_layout()
     requests, checked = [], []
     for index, draft in drafts:
         context_data = dict(draft.grn_context)
@@ -676,6 +699,8 @@ def place_manual_lots(
         if previous is not None:
             assigned.append(ManualStockAssigned(i=index, lot=previous))
             continue
+        if not storage_location_fits(draft.storage_location, layout):
+            raise WarehouseValidationError(f"Места {draft.storage_location} нет: проверь номер стеллажа и полку.")
         grn = identity.number
         lot = replace(draft, grn=grn, grn_id=identity.id,
                       source_receiving_ids=(f"{identity.source_kind}:{identity.source_op_id}",))
@@ -1214,10 +1239,39 @@ def misreceipt_outstanding(entries) -> Decimal:
     return max(Decimal(0), out - back)
 
 
+def _day_text(day: date) -> str:
+    return day.strftime("%d.%m.%Y")
+
+
+def _received_day(uow: UnitOfWork, lot_id: UUID) -> date | None:
+    """The Moscow day the lot came on stock (its first arrival event), None — unknown."""
+    received_at = getattr(uow.warehouse, "received_at", None)
+    moment = received_at(lot_id) if received_at is not None else None
+    if moment is None:
+        return None
+    # A naive moment is the wall clock it was written with (SQLite keeps no zone); an aware one is read in Moscow.
+    return moment.date() if moment.tzinfo is None else moment.astimezone(MOSCOW).date()
+
+
+def _check_writeoff_date(command: WriteOffCommand, uow: UnitOfWork) -> None:
+    """STK-02: the ДАТА of a write-off row is neither after today nor before the lot came on stock — a later date
+    would sit on top of the journal for good, an earlier one would take out what was not there yet."""
+    day = command.entry_date
+    if day is None:
+        return
+    today = command.now.date()
+    if day > today:
+        raise WarehouseValidationError(f"Дата списания {_day_text(day)} позже сегодняшней ({_day_text(today)}).")
+    received = _received_day(uow, command.lot_id)
+    if received is not None and day < received:
+        raise WarehouseValidationError(
+            f"Дата списания {_day_text(day)} раньше прихода партии ({_day_text(received)}).")
+
+
 def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:
     """SUPPLYMAP stock05Writeoff_: НАЗНАЧЕНИЕ is required on the server, an empty ОСНОВАНИЕ is «Выдача».
     A `source_key` already in the journal refuses the whole write-off: the journal skips a known key silently, so the
-    lot must not be written off a second time either."""
+    lot must not be written off a second time either. The row's ДАТА: from the lot's receipt day to today (STK-02)."""
     reason = str(command.reason or "").strip() or WRITEOFF_DEFAULT_REASON
     disposal = reason in DISPOSAL_DESTINATIONS
     purpose = DISPOSAL_DESTINATIONS[reason] if disposal else str(command.purpose or "").strip()
@@ -1227,6 +1281,7 @@ def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:
         if command.source_key is not None and uow.writeoffs.by_source_key(command.source_key) is not None:
             raise ConcurrentWarehouseUpdate("Это списание уже проведено")
         current = _versioned(command.lot_id, command.expected_version, uow)
+        _check_writeoff_date(command, uow)
         # Scrap, loss and inventory take stock out: a quality hold / rejection / expiry must not trap it.
         if not disposal:
             _assert_csm_purpose(current, purpose, uow)
@@ -1337,6 +1392,7 @@ def move_lot(command: MoveLotCommand, uow: UnitOfWork) -> StockLot:
     if not place and not target:
         raise WarehouseValidationError("Укажи новое место или склад.")
     with uow:
+        share_rack_layout_lock(uow)
         current = _versioned(command.lot_id, command.expected_version, uow)
         if not target or target == current.warehouse:
             if not place:
@@ -1376,6 +1432,7 @@ def move_lot(command: MoveLotCommand, uow: UnitOfWork) -> StockLot:
 
 def correct_lot_location(command: CorrectLotLocationCommand, uow: UnitOfWork) -> StockLot:
     with uow:
+        share_rack_layout_lock(uow)
         current = _versioned(command.lot_id, command.expected_version, uow)
         updated = current.correct_location(command.storage_location)
         if updated == current:
@@ -1451,6 +1508,8 @@ def edit_lot_row(command: EditLotRowCommand, uow: UnitOfWork) -> tuple[StockLot,
     if set(command.changes) & set(LOT_ROW_QUANTITIES):
         raise WarehouseValidationError(ROW_EDIT_QUANTITY_REFUSAL)
     with uow:
+        if "storage_location" in command.changes:
+            share_rack_layout_lock(uow)
         current = _versioned(command.lot_id, command.expected_version, uow)
         values = dict(command.changes)
         if "item_type" in values:
@@ -1489,6 +1548,7 @@ def move_location(command: MoveLocationCommand, uow: UnitOfWork) -> list[StockLo
     if source == target:
         raise WarehouseValidationError("Новое место совпадает со старым")
     with uow:
+        share_rack_layout_lock(uow)
         current_lots = list(uow.warehouse.at_location(warehouse, source))
         if not current_lots:
             raise WarehouseValidationError(f"На месте {source} ({warehouse}) ничего не лежит")

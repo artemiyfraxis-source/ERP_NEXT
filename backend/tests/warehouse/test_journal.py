@@ -54,10 +54,10 @@ def test_events_and_writeoffs_merge_newest_first_and_ties_keep_events_before_wri
     page = journal_page(events, writeoffs)
 
     assert [(row.kind, row.event) for row in page.rows] == [
-        ("Возврат", "+1.5 шт · Возврат с участка · FRX.001 · проведено"),
-        ("Событие", "Перемещение: 1F4 → 2A1"),
+        ("Возврат", "+1,5 шт · Возврат с участка · FRX.001 · проведено"),
+        ("Перемещение", "Перемещение: 1F4 → 2A1"),
         ("Списание", "−2 шт · Брак · FRX.001 · ждёт проводки"),
-        ("Событие", "Внесено вручную: +10 · место 1F4"),
+        ("Приход", "Внесено вручную: +10 · место 1F4"),
     ]
     assert (page.total, page.truncated) == (4, 0)
     assert page.rows[0].who == "Петров" and page.rows[1].who == "Иванов"
@@ -84,7 +84,7 @@ def test_search_needs_every_word_in_grn_name_event_person_or_warehouse():
 
     assert [row.lot for row in journal_page(events, writeoffs, "old.26.0000012").rows] == ["OLD.26.0000012"]
     assert [row.kind for row in journal_page(events, writeoffs, "  ВОЗВРАТ сидоров ").rows] == ["Возврат"]
-    assert [row.kind for row in journal_page(events, writeoffs, "перемещение").rows] == ["Событие"]
+    assert [row.kind for row in journal_page(events, writeoffs, "перемещение").rows] == ["Перемещение"]
     assert [row.lot for row in journal_page(events, writeoffs, "жук").rows] == ["OLD.26.0000012"]
     assert journal_page(events, writeoffs, "разъём брак иванов").rows == ()
 
@@ -112,10 +112,41 @@ def test_only_the_last_matches_up_to_the_limit_are_sent_with_the_full_count():
         ("warehouse.row_edited", {"changes": "Тип: «—» → «Кабель»", "reason": "Импорт таблицы"},
          "Правка строки: Тип: «—» → «Кабель» (Импорт таблицы)"),
         ("warehouse.item_types_saved", {"count": "12"}, "Справочник типов сохранён: 12"),
+        # STK-12: the sheet columns of a row edit read as the edit form's labels, ДД.ММ.ГГГГ dates, decimal commas.
+        ("warehouse.row_edited", {"changes": "МАССА 1 ШТ, Г: «—» → «2.75»; СРОК ГОДНОСТИ: «—» → «2020-01-01»"},
+         "Правка строки: Масса 1 шт, г: «—» → «2,75»; Срок годности: «—» → «01.01.2020»"),
+        ("warehouse.row_edited", {"changes": "СРОК ГОДНОСТИ ОБЯЗАТЕЛЕН: «—» → «да»; МЕСТО ХРАНЕНИЯ: «1F4» → «2A1»"},
+         "Правка строки: Срок годности обязателен: «—» → «да»; Место хранения: «1F4» → «2A1»"),
+        ("warehouse.row_edited", {"changes": "АРТИКУЛ: «1.5» → «2.5»; НАИМЕНОВАНИЕ: «ООО «Альфа»; 2» → «—»"},
+         "Правка строки: Артикул номенклатуры: «1.5» → «2.5»; Наименование: «ООО «Альфа»; 2» → «—»"),
+        ("warehouse.row_edited", {"changes": "ТИП: «—» → «Кабель»; БАЛАНС: «10» → «7.5»", "reason": "Импорт"},
+         "Правка строки: Тип: «—» → «Кабель»; Остаток: «10» → «7,5» (Импорт)"),
+        ("warehouse.row_edited", {"changes": "Входной контроль: Карантин (всё место)"},
+         "Правка строки: Входной контроль: Карантин (всё место)"),
+        ("warehouse.received", {"quantity": "2.500000", "expiry_date_from": "", "expiry_date_to": "2027-01-31",
+                                "unit_mass_g_from": "1.25", "unit_mass_g_to": "2.75"},
+         "Приход из приёмки: +2,5; срок годности: — → 31.01.2027; масса 1 шт: 1,25 → 2,75"),
     ],
 )
 def test_audit_events_read_as_journal_words(event_type, details, text):
     assert event_text(event_type, details) == text
+
+
+@pytest.mark.parametrize(("event_type", "kind"), [
+    ("warehouse.received", "Приход"), ("warehouse.manually_received", "Приход"),
+    ("warehouse.receipt_created", "Поставка"), ("warehouse.legacy_imported", "Перенос"),
+    ("warehouse.moved", "Перемещение"), ("warehouse.transferred", "Перемещение"),
+    ("warehouse.location_moved", "Перемещение"), ("warehouse.location_corrected", "Правка"),
+    ("warehouse.row_edited", "Правка"), ("warehouse.identity_edited", "Правка"),
+    ("warehouse.rack_layout_saved", "Настройка"), ("warehouse.reserved_for_procurement", "Резерв"),
+    ("warehouse.something_new", "Событие"),
+])
+def test_what_column_names_the_kind_of_event(event_type, kind):
+    """M1: «Что» tells receipts, moves, edits and settings apart, as it does write-offs and returns."""
+    events = [_event(event_type, datetime(2026, 9, 22), {"grn": "FRX.26.0000001"})]
+
+    assert [row.kind for row in journal_page(events, []).rows] == [kind]
+    assert [row.kind for row in journal_page(events, [], kind.lower()).rows] == [kind]  # the search sees the kind too
 
 
 @pytest.fixture()
@@ -162,7 +193,7 @@ def test_journal_endpoint_reads_real_movements_once_newest_first(journal_api):
     body = client.get("/api/stock/journal").json()
 
     assert [(row["kind"], row["lot"], row["event"]) for row in body["rows"]] == [
-        ("Событие", "FRX.26.0000001", "Перемещение: 1F4 → 1F5"),
+        ("Перемещение", "FRX.26.0000001", "Перемещение: 1F4 → 1F5"),
         ("Списание", "FRX.26.0000001", "−2 шт · Брак · Утилизация — брак · проведено"),
     ]  # the same minute: events before write-offs; the write-off's own audit event is not listed twice
     assert body["rows"][0]["name"] == "Разъём" and body["rows"][0]["warehouse"] == "ЦАР"

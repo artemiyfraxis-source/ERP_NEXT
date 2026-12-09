@@ -8,7 +8,9 @@ storekeeper types a delivery. Read-only — no module's state changes here.
 * `procurement_line` — the procurement line of this supplier's invoice with this article;
 * `upd_document` — a closing document (УПД) purchasing already holds under the number the scan carries;
 * `known_articles` — the articles the ERP already writes (stock lots, purchasing nomenclature, reference DB), which an
-  article read off a scanned УПД snaps to.
+  article read off a scanned УПД snaps to;
+* `placed_receiving_lines` — «Приёмка» lines with a place that have not reached the stock yet (the rack layout save
+  keeps their places).
 
 A stand without one of the modules wired (factory None) simply gets nothing from it."""
 
@@ -121,6 +123,29 @@ def procurement_line(
             return {"legacy_id": row.legacy_id, "name": row.calculated_name or row.invoice_item_name or "",
                     "item_type": row.item_type or "", "unit": row.actual_unit or row.calculated_unit or ""}
     return None
+
+
+@dataclass(frozen=True)
+class PlacedReceivingLine:
+    grn: str
+    package: str
+    warehouse: str
+    storage_location: str
+
+
+def placed_receiving_lines(session) -> list[PlacedReceivingLine]:
+    """«Приёмка» lines already given a place but not handed to the stock yet (status «Принято», not emitted — e.g.
+    waiting for the incoming-control release). Their place becomes the lot's place when they reach the stock, so a
+    rack layout save (STK-03) must not remove it. Read in the caller's session: the layout save's transaction."""
+    rows = session.execute(
+        select(RC.grn, RC.legacy_id, RC.package, RC.warehouse, RC.storage_location).where(
+            RC.status == ReceivingStatus.ACCEPTED.value,
+            RC.storage_location.is_not(None),
+            RC.warehouse_event_emitted.is_(False),
+        )
+    )
+    return [PlacedReceivingLine(grn or legacy_id, package or "", warehouse, place)
+            for grn, legacy_id, package, warehouse, place in rows if str(place or "").strip()]
 
 
 def _quantity(value: Decimal | None) -> str:

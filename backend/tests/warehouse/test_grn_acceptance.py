@@ -203,12 +203,15 @@ def test_csm_acceptance_validates_owner_project_and_transfer_document(stand, fai
         assert session.query(GrnRegistryRow).count() == session.query(StockLotRow).count() == 0
 
 
+NAMED = {"name": "Позиция", "item_type": "Соединитель"}  # a hand-entered lot names its type and name
+
+
 def test_mixed_quick_entry_allocates_per_category_and_retries_atomically(stand):
     client, sessions = stand
     payload = {"operation_id": str(uuid4()), "items": [
-        {"article": "A", "quantity": "2", "storage_location": "2A1", "grn_category": "PPM"},
+        {"article": "A", "quantity": "2", "storage_location": "2A1", "grn_category": "PPM", **NAMED},
         {"article": "A", "quantity": "2", "storage_location": "2A2", "grn_category": "GOS",
-         "grn_context": {"purpose": "Уборка"}}]}
+         "grn_context": {"purpose": "Уборка"}, **NAMED}]}
     first = client.post("/api/stock/batches", json=payload)
     assert first.status_code == 200, first.text
     assert [lot["grn"] for lot in first.json()["lots"]] == ["PPM.26.000001", "GOS.26.000001"]
@@ -222,7 +225,7 @@ def test_mixed_quick_entry_allocates_per_category_and_retries_atomically(stand):
 @pytest.mark.parametrize("all_invalid", [True, False])
 def test_quick_retry_cannot_replace_the_valid_subset(stand, all_invalid):
     client, sessions = stand
-    row = {"article": "A", "quantity": "1", "storage_location": "2A1", "grn_category": "PPM"}
+    row = {"article": "A", "quantity": "1", "storage_location": "2A1", "grn_category": "PPM", **NAMED}
     payload = {"operation_id": str(uuid4()), "items": [row, {**row, "quantity": "0"}]}
     assert client.post("/api/stock/batches", json=payload).json()["added"] == 1
     payload["items"] = [{**row, "quantity": "0"}, {**row, "quantity": "0" if all_invalid else "1"}]
@@ -300,7 +303,7 @@ def test_identical_quick_commands_concurrently_commit_one_result(tmp_path):
     create_schema(engine)
     sessions = sessionmaker(engine, expire_on_commit=False)
     command = AddManualStockCommand(operation_id=uuid4(), actor=Actor(name="Склад", department="Склад"), now=NOW, items=(ManualStockItem(
-        warehouse="ЦАР", article="A", name="", item_type="", purpose="", unit="шт", quantity="2",
+        warehouse="ЦАР", article="A", name="Позиция", item_type="Соединитель", purpose="", unit="шт", quantity="2",
         storage_location="2A1", grn_category="PPM"),))
     barrier = Barrier(2)
     def run():

@@ -502,7 +502,7 @@ def test_receipt_of_a_grn_that_sits_in_the_other_warehouse_opens_its_own_lot():
 
 
 @pytest.mark.parametrize(("location", "error"), [
-    ("", "укажи стеллаж, полку и № на полке"),
+    ("", "Укажите место"),
     ("A-01", "Место хранения должно иметь вид 1F4, 17C120 или 12C7B"),
 ])
 def test_manual_stock_still_needs_a_full_rack_address(location, error, manual_sessions):
@@ -512,7 +512,7 @@ def test_manual_stock_still_needs_a_full_rack_address(location, error, manual_se
         operation_id=uuid4(),
         items=(ManualStockItem(
             grn_category="PPM",
-            warehouse="ЦАР", name="Разъём", item_type="", purpose="Склад", unit="шт",
+            warehouse="ЦАР", name="Разъём", item_type="Соединитель", purpose="Склад", unit="шт",
             quantity=Decimal("1"), storage_location=location,
         ),),
         actor=Actor(name="Кладовщик", department="Склад"),
