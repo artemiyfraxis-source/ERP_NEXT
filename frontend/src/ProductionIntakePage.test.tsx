@@ -458,6 +458,20 @@ describe("доска по стадиям", () => {
     expect(dialog.getByRole("button", { name: "Открыть 828К. КБ3" })).toBeInTheDocument();
   });
 
+  it("вкладка «Данные отправок» пишется в адрес и открывается снова после F5 (SHELL-21)", async () => {
+    window.history.replaceState({}, "", "/?section=intake");
+    shipments = SHIPMENTS();
+    await load(manager);
+    fireEvent.click(screen.getByRole("tab", { name: "Данные отправок" }));
+    expect(window.location.search).toBe("?section=intake&view=data");
+    cleanup();
+    render(<ProductionIntakePage principal={manager} />);
+    expect(await screen.findByRole("tab", { name: "Данные отправок" })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByRole("tab", { name: "Доска" }));
+    expect(window.location.search).toBe("?section=intake");
+    window.history.replaceState({}, "", "/");
+  });
+
   it("?filter=gaps (старая ссылка «Данные отправок») включает чип «Только с пробелами»", async () => {
     window.history.replaceState({}, "", "/?section=intake&filter=gaps");
     shipments = SHIPMENTS();

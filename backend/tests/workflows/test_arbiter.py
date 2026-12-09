@@ -12,6 +12,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import outbox_worker
+# `warehouse_label_jobs.batch_id` ссылается на таблицу этого модуля: без импорта файл в одиночку не строит схему.
+from app.modules.warehouse import marking_profiles as _marking_profiles  # noqa: F401
 from app.modules.fulfillment.application import (
     BindLotCommand,
     CreateFulfillmentCommand,

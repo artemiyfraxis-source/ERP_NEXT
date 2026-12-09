@@ -11,7 +11,7 @@ import { dispatchBoard, kbKey, num, permittedPack, round2 } from "./intakeStages
 import { acceptable, acceptPlan, buildBoard, refindCard, type BoardCard, type CardAction, type ColumnId } from "./intakeBoard";
 import { IntakeBoard, type MenuItem } from "./IntakeBoardView";
 import { focusOf, IntakeCardWindow, type FocusField } from "./IntakeCardWindow";
-import { canAct, canSee, hasFullAccess, urlParam } from "./navigation";
+import { canAct, canSee, hasFullAccess, urlParam, useUrlChoice } from "./navigation";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeAct, type IntakeRow as ApiIntakeRow } from "./productionIntakeApi";
 import { IntakeWindow, RollbackActWindow } from "./IntakeWindow";
 import { printResultText, useAgentStatus, type PrintResult } from "./LabelPrint";
@@ -43,6 +43,7 @@ type Opened = { kind: "pack" | "ship"; project: string } | { kind: "noupd" | "ba
 type RollingBack = { row: IntakeRow; act: IntakeAct; onStock: number };
 
 const TOAST_MS = 6000;
+const INTAKE_VIEWS = ["board", "data"] as const;
 type Label = { grn: string; result: PrintResult | null; error: string; busy: boolean };
 
 /** Итог печати этикетки ГРН — тост внизу (владелец 02.12): «Этикетка … отправлена на принтер «…»» и «Ещё раз»; через 6 с гаснет, ошибка остаётся до «Закрыть». */
@@ -105,7 +106,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [permissionProject, setPermissionProject] = useState<string | null>(null);
   const [shipmentData, setShipmentData] = useState<string | null>(null);
   // Владелец 02.12: «Данные отправок» — таблица всех пробелов отправок рядом с доской, правка прямо в ячейке.
-  const [view, setView] = useState<"board" | "data">(() => linked.current.get("view") === "data" ? "data" : "board");
+  // Вид в адресе (`?view=data`): F5 и «Назад» возвращают ту же вкладку (SHELL-21).
+  const [view, setView] = useUrlChoice<"board" | "data">("view", INTAKE_VIEWS, "board");
   const [shipProgress, setShipProgress] = useState<{ done: number; total: number } | null>(null);
   const { error: docError, link: docLink } = useDocLink();
   /** Правка на месте вернула отправку: она заменяет прежнюю без перезагрузки всего списка. */

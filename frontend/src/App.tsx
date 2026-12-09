@@ -31,6 +31,9 @@ import {
   ALIAS_PARAMS,
   visibleBlocks,
   visibleNav as visibleNavFor,
+  BLOCKS,
+  NAV,
+  PROCUREMENT_TABS,
   type BlockId,
   type NavItem,
   type Section,
@@ -74,10 +77,11 @@ import { TsdEntry, TsdLogin, TsdScreen } from "./TsdPage";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { CommandPalette, openSearch, SearchEntry } from "./CommandPalette";
 import { ViewAsBanner } from "./ViewAs";
+import { FOREIGN_LAYER } from "./PageWindow";
 
 /** `user`: with `section=card` — whose card (empty — own); with `section=staff` — whose edit form opens at once.
  *  `tsd`: the ТСД screen (`?section=tsd`) — full screen, its own PIN sign-in. */
-type Place = { section: Section; block: BlockId | null; user?: string | null; tab?: string | null; harness?: { project: string; index: string; library?: boolean }; tsd?: boolean };
+type Place = { section: Section; block: BlockId | null; user?: string | null; tab?: string | null; harness?: { project: string; index: string; library?: boolean }; tsd?: boolean; unknown?: string };
 
 function placeFromUrl(): Place {
   const params = new URLSearchParams(window.location.search);
@@ -103,7 +107,9 @@ function placeFromUrl(): Place {
   }
   if (isSection(value)) return { section: value, block: null, user: params.get("user") || null, tab: value === "procurement" ? params.get("tab") : null };
   const block = params.get("block");
-  return { section: "cabinet", block: isBlock(block) ? block : null };
+  // A section or block the ERP does not have (a mistyped or outdated link): home, with a line saying so.
+  const unknown = value || (block && !isBlock(block) ? block : null);
+  return { section: "cabinet", block: isBlock(block) ? block : null, ...(unknown ? { unknown } : {}) };
 }
 
 function bindPersonalState(userId: string | null) {
@@ -126,6 +132,9 @@ export function App() {
   const [shellError, setShellError] = useState("");
   // On a tablet the sidebar is a drawer behind «☰»; any navigation closes it.
   const [navOpen, setNavOpen] = useState(false);
+  // A link to a section closed to this person or unknown to the ERP (SHELL-20): the line above the home screen.
+  const [denied, setDenied] = useState("");
+  const compactShell = useMediaQuery(COMPACT_SHELL);
   // The first «who am I» failed without a 401 (no network, deadline): the error and «Повторить», not the login form.
   const [bootError, setBootError] = useState("");
   // A background 401 (bell poll, any page) while signed in: the page stays mounted under the sign-in dialog.
@@ -167,7 +176,7 @@ export function App() {
   }, [principal, place.section]);
 
   useEffect(() => {
-    const listener = () => { setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); };
+    const listener = () => { setPlace(placeFromUrl()); setVisit((count) => count + 1); setNavOpen(false); setDenied(""); };
     window.addEventListener("popstate", listener);
     return () => window.removeEventListener("popstate", listener);
   }, []);
@@ -201,28 +210,58 @@ export function App() {
   const visibleNav = useMemo(() => (principal ? visibleNavFor(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
 
-  function go(next: Place) {
+  // A section or block this person cannot open, or one the ERP does not have: home with a line saying which and why,
+  // and the address bar corrected to home — not a silent home screen under the old address (SHELL-20).
+  useEffect(() => {
+    if (!principal || place.tsd) return;
+    const section = NAV.find(({ id }) => id === place.section);
+    const text = place.unknown ? `Такого раздела в ERP нет («${place.unknown}») — открыта главная.`
+      : section && !["cabinet", "manualjobs", "equipmentsetup"].includes(place.section) && !visibleNav.some(({ id }) => id === place.section)
+        ? `Нет доступа к разделу «${section.label}» — обратитесь к администратору.`
+        : place.section === "cabinet" && place.block && !blocks.some(({ id }) => id === place.block)
+          ? `Нет доступа к блоку «${BLOCKS.find(({ id }) => id === place.block)?.title ?? place.block}» — обратитесь к администратору.`
+          : "";
+    if (!text) return;
+    setDenied(text);
     const url = new URL(window.location.href);
-    url.searchParams.delete("section");
-    url.searchParams.delete("block");
-    url.searchParams.delete("project");
-    url.searchParams.delete("user");
-    url.searchParams.delete("tab");
-    url.searchParams.delete("si");
-    url.searchParams.delete("q");
-    url.searchParams.delete("harness");
-    url.searchParams.delete("library");
-    // Equipment source and journal filters belong to the opened page, not the next menu destination.
-    for (const key of ["view", "equipment", "task", "operation", "load", "equipment_id", "task_id", "operation_id", "etk_position", "group_id", "member_id", "date_from", "date_to", "waiting"]) {
-      url.searchParams.delete(key);
-    }
+    url.search = "";
+    window.history.replaceState(window.history.state, "", url);
+    setPlace({ section: "cabinet", block: null });
+  }, [principal, place, visibleNav, blocks]);
+
+  // The browser tab names the screen (SHELL-15): «Склад — Fraxis ERP», so several open tabs and the history differ.
+  useEffect(() => {
+    document.title = `${placeTitle(place, principal, blocks)} — Fraxis ERP`;
+  }, [place, principal, blocks]);
+
+  // Esc closes the drawer — unless a window or a popup is open over the page: that layer owns its Esc (PageWindow rule).
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(ESC_LAYERS)) return;
+      setNavOpen(false);
+      document.querySelector<HTMLElement>(".nav-toggle")?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [navOpen]);
+
+  function go(next: Place) {
+    // The address carries only the new place (SHELL-16): every parameter of the screen we leave (`rfq`, `filter`, `upd`,
+    // `printer`…) stays behind, so a bookmark or a copied link opens exactly this screen.
+    const url = new URL(window.location.href);
+    url.search = "";
     if (next.section !== "cabinet") url.searchParams.set("section", next.section);
     else if (next.block) url.searchParams.set("block", next.block);
     if (next.user) url.searchParams.set("user", next.user);
-    if (next.tab) { url.searchParams.set("tab", next.tab); setVisit((count) => count + 1); }
-    window.history.pushState({}, "", url);
-    setPlace(next);
-    setNavOpen(false);
+    if (next.tab) url.searchParams.set("tab", next.tab);
+    // The same address again (a second click on the open item) is no new step for «Назад».
+    if (url.href === window.location.href) window.history.replaceState({}, "", url);
+    else window.history.pushState({}, "", url);
+    // Through the shell's own popstate listener: the place, a fresh visit (a page keyed by it starts on its first tab)
+    // and the closed drawer; pages that keep a tab in the address (`useUrlChoice`) re-read it too.
+    window.dispatchEvent(new PopStateEvent("popstate"));
   }
   const navigate = (section: Section) => go({ section, block: null });
   const openItem = (item: NavItem) => go({ section: item.id, block: null, tab: item.tab ?? null });
@@ -342,6 +381,7 @@ export function App() {
   // «Наладка оборудования» — вкладка «Запросы на наладку» «Оборудования» (владелец 19.11.2026): её старая ссылка
   // открывает «Оборудование» на этой вкладке (там же окно задания со всеми шагами наладки).
   const seesMachines = visibleNav.some(({ id }) => id === "machines");
+  const seesNotifications = visibleNav.some(({ id }) => id === "notifications");
   const activeSection = place.section === "manualjobs" ? "manualjobs"
     : place.section === "equipmentsetup" && seesMachines ? "machines"
     : place.section === "equipmentsetup" || visibleNav.some(({ id }) => id === place.section) ? place.section : "cabinet";
@@ -380,13 +420,15 @@ export function App() {
         <strong className="wordmark">FRAXIS</strong>
         <span className="mod">ERP</span>
         <button className="topbar-search" aria-label="Поиск по ERP" onClick={openSearch}>Поиск</button>
+        {/* Tablet: the bell stays in sight, not inside the closed drawer (SHELL-12); one bell at a time — one poll. */}
+        {compactShell && seesNotifications && <NotificationBell open={() => navigate("notifications")} />}
       </div>
       {navOpen && <div className="nav-scrim" aria-hidden="true" onClick={() => setNavOpen(false)} />}
       <aside className="sidebar side">
         <div className="brand">
           <strong className="wordmark">FRAXIS</strong>
           <span className="mod">ERP</span>
-          {visibleNav.some(({ id }) => id === "notifications") && <NotificationBell open={() => navigate("notifications")} />}
+          {!compactShell && seesNotifications && <NotificationBell open={() => navigate("notifications")} />}
         </div>
         <SearchEntry />
         <nav aria-label="Основная навигация">
@@ -433,6 +475,7 @@ export function App() {
         {shellError && <div className="shell-error error-banner" role="alert">{shellError}</div>}
         {runsTheSystem(principal) && <UpdateFailure />}
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
+        {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {activeSection === "cabinet" && !activeBlock && <Home principal={principal} blocks={blocks} openBlock={openBlock} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => go({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
@@ -493,6 +536,40 @@ export function App() {
     {relogin}
     </DraftProvider>
   );
+}
+
+/** The screen's name for the browser tab: the menu item («Склад», «Запросы КП»), the block, «Главная», «Моя карточка». */
+function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBlock[]): string {
+  if (!principal) return "Вход";
+  if (place.tsd) return "ТСД склада";
+  if (place.harness) return place.harness.library ? "Библиотека компонентов" : `Чертёж жгута ${place.harness.project} ${place.harness.index}`;
+  if (place.section === "cabinet") return blocks.find(({ id }) => id === place.block)?.title ?? "Главная";
+  if (place.section === "card") return !place.user || place.user === principal.user.id ? "Моя карточка" : "Карточка сотрудника";
+  if (place.section === "manualjobs") return "Журнал работ";
+  if (place.section === "procurement") {
+    const tab = procurementMenuTab(place.tab, !canAct(principal, "procurement"));
+    return PROCUREMENT_TABS.find(([key]) => key === tab)?.[1] ?? "Снабжение";
+  }
+  return NAV.find(({ id }) => id === place.section)?.label ?? "Fraxis ERP";
+}
+
+/** Layers that own their Esc over the page: any window plus PageWindow's own list of popups, menus, lists and dialogs. */
+const ESC_LAYERS = `[data-page-window], ${FOREIGN_LAYER}`;
+
+/** The width at which the sidebar becomes a drawer behind «☰» (styles.css, «Tablet and narrower»). */
+const COMPACT_SHELL = "(max-width: 1280px), (pointer: coarse) and (max-width: 1600px)";
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => typeof window.matchMedia === "function" && window.matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const list = window.matchMedia(query);
+    const update = () => setMatches(list.matches);
+    update();
+    list.addEventListener?.("change", update);
+    return () => list.removeEventListener?.("change", update);
+  }, [query]);
+  return matches;
 }
 
 function NavButton({

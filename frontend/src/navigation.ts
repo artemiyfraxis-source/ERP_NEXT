@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AccessMode, Principal } from "./api";
 
 /* NAV-1: the portal is four blocks you drill into, as in SUPPLYMAP (PortalApp.html HOME_BLOCKS_, labels
@@ -313,12 +314,40 @@ export function openUpdCard(id: string) {
   openPlace("primarydocs", { tab: "upd", upd: id });
 }
 
-/** Go to another section the way the menu does: `?section=…` in the address bar plus a popstate for the shell. */
+/** Go to another section the way the menu does: only `?section=…` and `extra` in the address bar (the previous screen's
+ *  parameters stay behind), plus a popstate for the shell. */
 export function openSection(section: string, extra: Record<string, string> = {}) {
+  openPlace(section, extra);
+}
+
+/** Write one parameter of the current screen into the address bar without a history step (a tab, a filter chip):
+ *  F5 and a copied link open the same view. `null` or `fallback` removes it — the default view keeps a short address. */
+export function setUrlParam(name: string, value: string | null, fallback?: string) {
   const url = new URL(window.location.href);
-  url.searchParams.set("section", sectionOfTab(section, extra.tab));
-  url.searchParams.delete("block");
-  for (const [key, value] of Object.entries(extra)) url.searchParams.set(key, value);
-  window.history.pushState({}, "", url);
-  window.dispatchEvent(new PopStateEvent("popstate"));
+  if (value === null || value === "" || value === fallback) url.searchParams.delete(name);
+  else url.searchParams.set(name, value);
+  if (url.search === window.location.search) return;
+  window.history.replaceState(window.history.state, "", url);
+}
+
+/** A tab or a one-of filter kept in the address bar (`?tab=…`, `?view=…`): read on open and on Back/Forward, written on
+ *  change. An unknown value in the address opens `fallback`. */
+export function useUrlChoice<T extends string>(name: string, allowed: readonly T[], fallback: T): [T, (next: T) => void] {
+  const read = () => {
+    const value = urlParam(name);
+    return (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+  };
+  const [value, setValue] = useState<T>(read);
+  const latest = useRef({ read, fallback });
+  latest.current = { read, fallback };
+  useEffect(() => {
+    const listener = () => setValue(latest.current.read());
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
+  const choose = useCallback((next: T) => {
+    setValue(next);
+    setUrlParam(name, next, latest.current.fallback);
+  }, [name]);
+  return [value, choose];
 }

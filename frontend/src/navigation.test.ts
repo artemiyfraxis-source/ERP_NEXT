@@ -1,8 +1,9 @@
-import { expect, it } from "vitest";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, expect, it } from "vitest";
 import { ACCESS_LEVEL_LABELS, accessLevelLabel, type AccessMode, type Principal } from "./api";
 import {
   ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, procurementMenuTab, runsTheSystem, sectionOfTab,
-  openUpdCard, visibleBlocks, visibleNav,
+  openSection, openUpdCard, setUrlParam, useUrlChoice, visibleBlocks, visibleNav,
 } from "./navigation";
 
 const user = { id: "1", email: "u@example.test", name: "Сотрудник", department: "КБ" };
@@ -434,4 +435,40 @@ it("opens the printer equipment entry for warehouse users and redirects the form
   const keeper=as("operator",{warehouse:"edit"});
   expect(visibleNav(keeper).some(item=>item.id==="machines")).toBe(true);
   expect(sectionOfTab("labeldesigner",null)).toBe("machines");
+});
+
+afterEach(() => window.history.replaceState({}, "", "/"));
+
+it("openSection opens the section with its own parameters only (SHELL-16)", () => {
+  window.history.replaceState({}, "", "/?section=procurement&tab=rfq&rfq=r1&block=supply");
+  openSection("receiving");
+  expect(window.location.search).toBe("?section=receiving");
+  openSection("procurement", { tab: "orders", order: "З-1" });
+  expect(new URLSearchParams(window.location.search).get("rfq")).toBeNull();
+  expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ section: "procurement", tab: "orders", order: "З-1" });
+});
+
+it("setUrlParam writes a view into the address without a history step; the default view keeps it short", () => {
+  window.history.replaceState({}, "", "/?section=intake");
+  const before = window.history.length;
+  setUrlParam("view", "data", "board");
+  expect(window.location.search).toBe("?section=intake&view=data");
+  setUrlParam("view", "board", "board");
+  expect(window.location.search).toBe("?section=intake");
+  expect(window.history.length).toBe(before);
+});
+
+it("useUrlChoice reads the tab from the address, writes it back and follows Back (SHELL-21)", () => {
+  window.history.replaceState({}, "", "/?section=card&tab=documents");
+  const { result } = renderHook(() => useUrlChoice("tab", ["overview", "documents", "skills"] as const, "overview"));
+  expect(result.current[0]).toBe("documents");
+  act(() => result.current[1]("skills"));
+  expect(window.location.search).toBe("?section=card&tab=skills");
+  act(() => result.current[1]("overview"));
+  expect(window.location.search).toBe("?section=card");
+  act(() => {
+    window.history.replaceState({}, "", "/?section=card&tab=nonsense");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(result.current[0]).toBe("overview");
 });

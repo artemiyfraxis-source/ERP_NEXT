@@ -160,10 +160,10 @@ def set_status(erp, request, status):
         uow.commit()
 
 
-def project_task(erp, module, *, title="Поставить в план", status_open=True):
+def project_task(erp, module, *, title="Поставить в план", status_open=True, project=PROJECT, created_at=datetime(2026, 10, 9, 9, 0)):
     task = ProjectTask.create(
-        project=PROJECT, item_index="КБ1", module=module, kind="plan_item", title=title, source_event_id=uuid4(),
-        source_type="test.event", subject_id=None, created_at=datetime(2026, 10, 9, 9, 0),
+        project=project, item_index="КБ1", module=module, kind="plan_item", title=title, source_event_id=uuid4(),
+        source_type="test.event", subject_id=None, created_at=created_at,
     )
     with erp.operations() as uow:
         uow.project_tasks.add(task if status_open else task.close(NOW, "Арбитр ERP"))
@@ -546,6 +546,21 @@ def test_tasks_are_the_open_ones_in_sections_the_person_edits(erp):
     }
     assert card(erp, ADMIN)["tasks"]["count"] == 2
     assert card(erp, FITTER)["tasks"] == {"count": 0, "items": []}
+
+
+def test_tasks_are_newest_first_and_skip_projects_closed_in_the_registry(erp):
+    # SHELL-14: «Задачи 108» с октябрьскими сверху — в карточке первыми то, что пришло последним, а задачи закрытых
+    # проектов не показываются; проект вне снимка плана остаётся (закрыт он или нет — неизвестно).
+    project_task(erp, "production", title="Старая", created_at=datetime(2026, 10, 6, 9, 0))
+    project_task(erp, "production", title="Новая", created_at=datetime(2026, 10, 12, 9, 0))
+    project_task(erp, "production", title="Закрытый проект", project="500К.1", created_at=datetime(2026, 10, 13, 9, 0))
+    project_task(erp, "production", title="Вне плана", project="900К.1", created_at=datetime(2026, 10, 11, 9, 0))
+    plan(erp, PlanProjectSnapshot(project=PROJECT, status="В работе"), PlanProjectSnapshot(project="500К.1", status="Закрыт"))
+
+    tasks = card(erp, ADMIN)["tasks"]
+
+    assert tasks["count"] == 3
+    assert [item["title"] for item in tasks["items"]] == ["Новая", "Вне плана", "Старая"]
 
 
 def test_a_personal_exception_changes_the_sections_of_the_card(erp):

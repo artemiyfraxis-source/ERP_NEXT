@@ -170,6 +170,23 @@ it("keeps the КБ the server found by a factory number or a project that no col
   }
 });
 
+it("keeps the status tab in the address and reopens it after F5 (SHELL-21)", async () => {
+  window.history.replaceState({}, "", "/?section=registry");
+  const calls = serve();
+  const first = render(<ProductionRegistry />);
+  await screen.findByText("Кабель ВЧ RG-316, SMA–SMA");
+  fireEvent.click(screen.getByRole("tab", { name: /Принято ОТК/ }));
+  expect(new URLSearchParams(window.location.search).get("status")).toBe("Принято ОТК");
+  first.unmount();
+
+  render(<ProductionRegistry />);
+  await waitFor(() => expect(calls.at(-1)).toContain("status=Принято+ОТК"));
+  expect(await screen.findByRole("tab", { name: /Принято ОТК/ })).toHaveAttribute("aria-selected", "true");
+  fireEvent.click(screen.getByRole("tab", { name: /Все/ }));
+  expect(window.location.search).toBe("?section=registry");
+  window.history.replaceState({}, "", "/");
+});
+
 it("words the period, the VSWR mode and the plan line", () => {
   expect(periodText("", "")).toBe("за всё время");
   expect(periodText("2026-11-01", "2026-11-30")).toBe("01.11.2026 — 30.11.2026");

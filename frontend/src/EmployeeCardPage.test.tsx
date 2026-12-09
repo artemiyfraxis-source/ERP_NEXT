@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { EmployeeCardPage } from "./EmployeeCardPage";
 import type { EmployeeCard, Principal } from "./api";
@@ -379,4 +379,51 @@ it("a non-admin sees no approval PIN block on another card", async () => {
 
   expect(await screen.findByRole("heading", { level: 1, name: "Сидоров Олег" })).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Разрешительный ПИН" })).toBeNull();
+});
+
+it("keeps the open tab in the address, so F5 and Back return to it (SHELL-21)", async () => {
+  window.history.replaceState({}, "", "/?section=card");
+  serve(FULL);
+  render(<EmployeeCardPage principal={principal()} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "Компетенции" }));
+  expect(window.location.search).toBe("?section=card&tab=skills");
+  fireEvent.click(screen.getByRole("tab", { name: "Обзор" }));
+  expect(window.location.search).toBe("?section=card");
+  window.history.replaceState({}, "", "/");
+});
+
+it("closes a task from the card and shows the list the server gives back (SHELL-14)", async () => {
+  const calls: string[] = [];
+  let closed = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    calls.push(`${init?.method ?? "GET"} ${path}`);
+    if (path === "/api/project-tasks/t1/close") { closed = true; return json({ task: { id: "t1" } }); }
+    if (path === "/api/employee-card/me") return json(closed ? { ...FULL, tasks: { count: 0, items: [] } } : FULL);
+    return json({ count: 0 });
+  });
+  render(<EmployeeCardPage principal={principal()} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть задачу «Согласовать замену терминала»" }));
+
+  expect(await screen.findByText("Открытых задач нет")).toBeInTheDocument();
+  expect(calls).toContain("POST /api/project-tasks/t1/close");
+});
+
+it("shows the refusal when a task is not closed and offers no «Закрыть» while viewing as someone", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/project-tasks/t1/close") return json({ detail: "Задача уже закрыта" }, 409);
+    if (path === "/api/employee-card/me") return json(FULL);
+    return json({ count: 0 });
+  });
+  const view = render(<EmployeeCardPage principal={principal()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть задачу «Согласовать замену терминала»" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Задача уже закрыта"));
+  view.unmount();
+
+  const viewing = { ...principal({}, "admin"), viewing: { viewer: { id: OTHER, name: "Админ" } } } as unknown as Principal;
+  render(<EmployeeCardPage principal={viewing} />);
+  await screen.findByText("Согласовать замену терминала");
+  expect(screen.queryByRole("button", { name: /Закрыть задачу/ })).not.toBeInTheDocument();
 });
