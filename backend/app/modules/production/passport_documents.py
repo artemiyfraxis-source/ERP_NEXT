@@ -345,6 +345,7 @@ class RegisterItem:
     # замер есть, но только в другой попытке (`qc_items.Fact`); (None, False, False) — изделие не мерили.
     standing: tuple[str | None, bool, bool] = (None, False, False)
     as_sample: tuple[str | None, bool, bool] = (None, False, False)
+    by_batch: bool = False       # последняя попытка ОТК — «Принято партией ОТК» (паспорт — на партию принятых партией)
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -356,7 +357,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionTaskRow,
         ProductionVswrMeasurementRow,
     )
-    from .qc_items import ReviewState, sample_vswr, stands
+    from .qc_items import BY_BATCH, ReviewState, sample_vswr, stands
     from .traceability import DefectDisposition, SerialStatus
     from .vswr import is_incomplete, readiness
 
@@ -403,11 +404,13 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}
     standing_of: dict[UUID, tuple[datetime | None, bool]] = {}
+    by_batch: dict[UUID, bool] = {}
     decisions: dict[UUID, list[SimpleNamespace]] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, state, disposition, opened_at, decided_at in session.execute(select(
+        for serial_id, attempt, state, disposition, opened_at, decided_at, reason in session.execute(select(
                 ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt, ProductionQcReviewRow.state,
                 ProductionQcReviewRow.disposition, ProductionQcReviewRow.opened_at, ProductionQcReviewRow.decided_at,
+                ProductionQcReviewRow.reason,
         ).where(ProductionQcReviewRow.serial_id.in_(ids[start:start + 500]))):
             decisions.setdefault(serial_id, []).append(SimpleNamespace(state=state, decided_at=decided_at))
             if serial_id not in last_review or attempt > last_review[serial_id][0]:
@@ -415,6 +418,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                 last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or conceded, conceded)
                 standing_of[serial_id] = (opened_at, state == ReviewState.REWORK.value
                                           or disposition == DefectDisposition.REWORK.value)
+                by_batch[serial_id] = state == ReviewState.ACCEPTED.value and str(reason or "").startswith(BY_BATCH)
 
     def standing(serial_id: UUID) -> SimpleNamespace | None:
         """Свой замер текущей попытки ОТК (`qc_items.stands`)."""
@@ -444,6 +448,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                       else (None, False, serial.id in facts)),
             as_sample=((sample.outcome, sample.incomplete, False) if sample is not None
                        else (None, False, serial.id in facts)),
+            by_batch=by_batch.get(serial.id, False),
         )
 
     return [item(serial, task) for serial, task in pairs]

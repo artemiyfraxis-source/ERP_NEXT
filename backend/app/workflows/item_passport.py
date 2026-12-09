@@ -27,7 +27,7 @@ from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.qc_items import (SAMPLE_MODES, QcReview, ReviewState, VswrWitness, accepted_by_batch,
-                                             item_witness, latest_reviews)
+                                             conceded, item_witness, latest_reviews)
 from app.modules.techcards.etk_builder import otk_control
 from app.shared.clock import MOSCOW
 from app.workflows.coax_passport_archive import ITEM, OTK_ACCEPTED, accepted_by_otk, issued_pdf, passport_file_name
@@ -112,6 +112,14 @@ def _user_name(uow, user_id: UUID | None) -> str:
     return _text(row.name) if row is not None else ""
 
 
+def concession_facts(review: QcReview) -> dict[str, Any]:
+    """Решение «использовать как есть» для паспорта (QUALITY-05): № решения о несоответствии, основание, кто и когда
+    решил, отклонение (характер и место дефекта из решения ОТК «Брак»)."""
+    defect = "; ".join(part for part in (_text(review.defect_character), _text(review.defect_description)) if part)
+    return {"defect_number": _text(review.defect_number), "act_reference": _text(review.act_reference),
+            "disposed_by": _text(review.disposed_by), "disposed_at": _iso(_local(review.disposed_at)), "defect": defect}
+
+
 def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factory, task, serial,
                   now: datetime) -> dict[str, Any] | None:
     """Приёмка изделия ОТК: {mode: items | batch, review_id | box, decided_at, inspector, checklist}. По изделиям — его
@@ -122,7 +130,10 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
         return None
     with uow_factory() as uow:
         review = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id)
-        if review is not None and review.final and review.accepted_outcome and serial.status.value != "Брак":
+        # «Использовать как есть» — приёмка и пока коробка не закрыта (изделие ещё «Брак»): паспорт — со строкой допуска,
+        # а не лист «требованиям не соответствует» (QUALITY-05).
+        if (review is not None and review.final and review.accepted_outcome
+                and (serial.status.value != "Брак" or conceded(review))):
             instruments = {check.instrument_id: uow.instruments.get(check.instrument_id)
                            for check in review.checks if check.instrument_id}
             result = {"mode": "items", "review_id": str(review.id), "attempt": review.attempt,
@@ -130,10 +141,7 @@ def acceptance_of(uow_factory: Callable[[], Any], techcards_factory, refs_factor
                       "checklist": review_rows(review, instruments)}
             if review.state is ReviewState.REJECTED:
                 # «Использовать как есть»: изделие допущено решением о несоответствии, а не соответствием чертежу.
-                result["concession"] = {"defect_number": _text(review.defect_number),
-                                        "act_reference": _text(review.act_reference),
-                                        "disposed_by": _text(review.disposed_by),
-                                        "disposed_at": _iso(_local(review.disposed_at))}
+                result["concession"] = concession_facts(review)
             return result
         if serial.status.value not in OTK_ACCEPTED or serial.current_box_id is None:
             return None
@@ -392,7 +400,9 @@ def passport_available(passport: Mapping[str, Any]) -> bool:
     соответствие» до решения ОТК — неправда; до приёмки — 409); сборке — ещё и с замером или выборкой партии и без
     задержки по КСВН; паспорт на партию — когда принято хоть одно изделие партии."""
     if passport.get("kind") == BATCH:
-        return bool(passport.get("quantity")) and not (passport.get("item") or {}).get("withheld")
+        # Отказ паспорта на партию (`batch_passport.refusal_of`): изделия партии без годного замера КСВН (QUALITY-06).
+        return (bool(passport.get("quantity")) and not (passport.get("item") or {}).get("withheld")
+                and not passport.get("refused"))
     if not (passport.get("acceptance") or accepted_by_otk(passport)):
         return False
     if passport.get("kind") == ITEM:
@@ -423,13 +433,37 @@ def archived_pdf(uow_factory, serial_id: UUID | None) -> tuple[bytes, str] | Non
 def refusal_of(passport: Mapping[str, Any]) -> str:
     """Почему паспорт сегодня не выдаётся (текст 409): нет годного замера КСВН (`withheld`), не принято ОТК."""
     if passport.get("kind") == BATCH:
-        from .batch_passport import NOT_AVAILABLE
+        from .batch_passport import NOT_AVAILABLE, refused_of
 
+        if refused_of(passport):
+            return refused_of(passport)
         return NO_MEASUREMENT if (passport.get("item") or {}).get("withheld") else NOT_AVAILABLE
     if passport.get("withheld"):
         return str(passport["withheld"])
     measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none" and passport.get("acceptance")
     return NO_MEASUREMENT if measured else NOT_ACCEPTED
+
+
+def _archived_batch(uow_factory, task, passport: Mapping[str, Any]) -> tuple[bytes, str] | None:
+    """Просмотр «PDF» (история, как у паспорта изделия): выданный раньше паспорт на партию, куда изделие входило."""
+    from .batch_passport import archived_batch_pdf
+
+    number = str((passport.get("item") or {}).get("factory_number") or "")
+    found = archived_batch_pdf(uow_factory, task) if number else None
+    if found is None or not _within(number, found[1].first_factory_number, found[1].last_factory_number):
+        return None
+    return found[0], found[1].file_name
+
+
+def _within(number: str, first: str, last: str) -> bool:
+    """Заводской номер в диапазоне выданного паспорта на партию (тот же префикс, хвост между первым и последним)."""
+    def split(text: str) -> tuple[str, int | None]:
+        head, _, tail = text.rpartition(".")
+        return head, int(tail) if tail.isdigit() else None
+    (head, k), (low_head, low), (high_head, high) = split(number), split(first), split(last)
+    if k is None or low is None or high is None or not head == low_head == high_head:
+        return number in (first, last)
+    return low <= k <= high
 
 
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
@@ -444,6 +478,8 @@ def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position
         serial = uow.serials.by_position(task.id, position)
     if not passport_available(passport):
         if history and (archived := archived_pdf(uow_factory, serial.id if serial is not None else None)) is not None:
+            return archived
+        if history and passport.get("kind") == BATCH and (archived := _archived_batch(uow_factory, task, passport)):
             return archived
         raise HTTPException(status_code=409, detail=refusal_of(passport))
     if passport.get("kind") == BATCH:

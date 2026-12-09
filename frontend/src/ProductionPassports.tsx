@@ -52,7 +52,7 @@ export function ProductionPassports() {
   return <section className="panel passports" aria-label="Паспорта">
     {error && <div className="error-banner" role="alert">{error}</div>}
     {projects === null && <p className="empty">Загрузка…</p>}
-    {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — они появляются после замера КСВН изделия в ОТК → «Замеры КСВН».</p>}
+    {projects !== null && !projects.length && !error && <p className="empty">Паспортов пока нет — паспорт появляется, когда ОТК примет изделие («Годен») или партию («Принять партию») в карточке задания ОТК.</p>}
     {projects !== null && projects.length > 0 && <DataTable rows={projects} columns={projectColumns} rowKey={(row) => row.project} label="Паспорта по проектам"
       storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
       onRowClick={(row) => setOpen(row.project)} rowTitle={(row) => `Карточка проекта ${row.project}`} />}
@@ -135,7 +135,7 @@ function PassportBatchTable({ batches, print, reissue }: { batches: PassportBatc
       <td><StatusChip status={BATCH_STATUS[batch.status].text} tone={BATCH_STATUS[batch.status].tone} />
         {batch.version && batch.version > 1 ? <span className="muted"> · версия {batch.version}</span> : null}</td>
       <td className="num">{formatDay(batch.issued_at)}</td>
-      <td>{batch.pdf_url ? <span className="passport-actions">
+      <td className="passport-note">{batch.pdf_url ? <span className="passport-actions">
         {batch.public_url && <a className="link-button" href={batch.public_url} target="_blank" rel="noopener noreferrer">Открыть</a>}
         <a className="link-button" href={batch.pdf_url} target="_blank" rel="noopener">PDF</a>
         <button type="button" className="link-button" aria-label={`Печать ${batch.number}`} onClick={() => print(batch)}>Печать</button>

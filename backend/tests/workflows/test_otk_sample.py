@@ -625,7 +625,7 @@ def test_accept_without_check_does_not_bypass_the_vswr_the_etk_requires(producti
     vswr = next(check for check in _card(client, _item(card, 1)["serial_id"])["checks"] if check["kind"] == "vswr")
     assert vswr["result"] == "ok"
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
-    assert passport["quantity"] == 2 and passport["control"]["line"] == "без проверки — приёмка по ЭТК; КСВН — замер каждой сборки на ВАЦ"
+    assert passport["quantity"] == 2 and passport["control"]["line"] == "без проверки — приёмка по ЭТК; КСВН измерен у каждого изделия"
     assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == numbers
     assert {row["result"] for row in passport["checklist"]} == {"pass"}
 
@@ -773,9 +773,11 @@ def test_use_as_is_for_a_minor_defect_takes_the_item_out_of_defect_at_once(produ
     passport = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()
     assert passport["kind"] == "coax" and passport["passport_available"] is True
     assert passport["acceptance"]["concession"]["defect_number"] == number
-    text = _text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content)
-    assert f"допущено к поставке по решению о несоответствии № {number} (основание: Акт 03.12-11)" in text
-    assert "требованиям не соответствует" not in text
+    text = " ".join(_text(client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").content).split())
+    # Строка допуска (QUALITY-05, #1288): кто и когда решил, отклонение, № решения, основание.
+    assert f"Решение о несоответствии № {number} — «использовать как есть», основание: Акт 03.12-11" in text
+    assert "Допущено с отклонением по решению " in text
+    assert "требованиям не соответствует" not in text and "подтверждает соответствие" not in text
 
 
 def test_an_item_outside_the_otk_sample_gets_its_batch_passport_without_its_own_measurement(production_api):  # noqa: F811

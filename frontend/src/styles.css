@@ -5722,6 +5722,8 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .passport-items tbody tr:nth-child(even) td { background: var(--accent); }
 .passport-items .fn { font-weight: 600; white-space: nowrap; }
 .passport-items .num { white-space: nowrap; }
+/* Причина отказа паспорта на партию — длинная фраза с номерами: переносится внутри окна, не уходит за край. */
+.passport-items td.passport-note { white-space: normal; min-width: 260px; }
 .passport-actions { display: inline-flex; gap: 18px; flex-wrap: wrap; align-items: center; }
 .passport-actions .link-button { padding: 0; font: inherit; font-weight: 600; text-decoration: none; cursor: pointer; }
 .passport-actions .link-button:hover { text-decoration: underline; }

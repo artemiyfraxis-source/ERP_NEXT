@@ -183,9 +183,11 @@ def reissue_pdf(uow_factory: Callable[[], Any], serial_id: UUID, passport: Mappi
         raise ReissueRefused(REASON_REQUIRED)
     batch = passport.get("kind") == "batch"
     if batch:
-        from app.workflows.batch_passport import available, batch_passport_pdf, public_url
+        from app.workflows.batch_passport import available, batch_passport_pdf, public_url, refused_of
 
         key = passport.get("basis_key")
+        if refused_of(passport):
+            raise ReissueRefused(refused_of(passport))
         if not available(passport):
             raise ReissueRefused(NOT_ACCEPTED)
         if not key:

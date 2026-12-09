@@ -25,8 +25,9 @@ from .instrument_norms import (Assessment, LossAssessment, Norm, _num, ghz_text,
                                spread_text, transfer_points)
 from .instrument_public import PublicPassport, split_method_line
 from .instrument_serials import article_of
-from .rf_interfaces import ROLE_LABELS, RfDetails, is_adapter_name, parse_interfaces
-from .traceability import MeasurementInstrument
+from .rf_interfaces import NORM_ROLES, ROLE_LABELS, RfDetails, is_adapter_name, parse_interfaces
+from .traceability import (CATEGORY_TITLES, InstrumentCategory, InstrumentKind, InstrumentStatus,
+                           MeasurementInstrument)
 from .vna_bench import verdict_of
 from .vna_files import vna_header
 
@@ -100,6 +101,10 @@ class Sheet:
     signed_on: str = ""
     generated: str = ""
     card_url: str = ""
+    card: bool = False                                              # карточка СИ, не лист контроля на ВАЦ
+    verification_rows: tuple[tuple[tuple[str, Cell], ...], ...] = ()
+    verification_title: str = ""
+    conclusion: str = ""
 
 
 # ---- what the sheet says -------------------------------------------------------------------------------------------
@@ -130,6 +135,81 @@ def kind_of(item: MeasurementInstrument, rf: RfDetails) -> str:
     if is_adapter_name(item.name) or len(rf.interfaces or parse_interfaces(item.name)) == 2:
         return ROLE_LABELS["adapter"]
     return item.instrument_type.strip()
+
+
+def vna_controlled(item: MeasurementInstrument, rf: RfDetails) -> bool:
+    """Контролируется ли запись на ВАЦ по СТО ФРАК-002 (лист «Контроль технических характеристик», строки КСВН на
+    этикетке): переход или тестовый кабель по роли карточки, а без роли — переход по наименованию или два разъёма (как
+    `kind_of`). Анализатор, АКМ, нагрузки, штангенциркуль, мультиметр — нет (QUALITY-10)."""
+    if rf.role in NORM_ROLES:
+        return True
+    if rf.role != "unknown":
+        return False
+    return is_adapter_name(item.name) or len(rf.interfaces or parse_interfaces(item.name)) == 2
+
+
+def verification_word(item: MeasurementInstrument) -> str:
+    """«Поверка» у СИ, «Аттестация» у ИО; принадлежность, средство контроля и ВО — "" (подтверждение не требуется)."""
+    if item.kind is not InstrumentKind.MEASURING or item.category is InstrumentCategory.AUXILIARY:
+        return ""
+    return "Аттестация" if item.category is InstrumentCategory.TEST else "Поверка"
+
+
+def verification_state(item: MeasurementInstrument, today: date) -> str:
+    """Состояние записи словами для этикетки и заключения карточки: «Поверен» / «Поверка просрочена» / «Срок поверки не
+    указан» (у ИО — аттестация), «Поверка не требуется», «Не используется», «Поверка не подтверждена»."""
+    if item.status is InstrumentStatus.INACTIVE:
+        return "Не используется"
+    word = verification_word(item)
+    if not word:
+        return "Поверка не требуется"
+    if item.status is InstrumentStatus.UNVERIFIED:
+        return f"{word} не подтверждена"
+    due = item.verification_due
+    if due is None:
+        return f"Срок {'аттестации' if word == 'Аттестация' else 'поверки'} не указан"
+    if due.date() < today:
+        return f"{word} просрочена"
+    return "Аттестован" if word == "Аттестация" else "Поверен"
+
+
+def _day(moment: datetime | None) -> str:
+    return f"{moment:%d.%m.%Y}" if moment is not None else ""
+
+
+def card_sheet(item: MeasurementInstrument, rf: RfDetails, *, generated: datetime, card_url: str = "") -> Sheet:
+    """Лист записи реестра, которую не контролируют на ВАЦ (QUALITY-10): что это за прибор, его номера и поверка —
+    без нормы КСВН, «Замер не проведён» и подписи контролёра (контроля не было)."""
+    today = generated.date()
+    word = verification_word(item)
+    model = item.article.strip() or article_of(item) or item.doc_designation.strip()
+    kind = (ROLE_LABELS[rf.role] if rf.role not in ("unknown", "adapter", "test_cable") else "") or item.instrument_type.strip()
+    rows = (
+        (("Тип", _cell(kind)), ("Категория", _cell(CATEGORY_TITLES.get(item.category, "")))),
+        (("Модель / артикул", _cell(model)), ("Изготовитель", _cell(item.manufacturer))),
+        (("Заводской №", _cell(item.serial_number)), ("Инв. №", _cell(item.inventory_number))),
+        (("Статус", _cell(item.status.value)),),
+    )
+    checks: tuple[tuple[tuple[str, Cell], ...], ...] = ()
+    if word:
+        test = word == "Аттестация"
+        checks = (
+            (("Аттестат №" if test else "Свидетельство №", _cell(item.verification_number or "")),
+             ("Дата аттестации" if test else "Дата поверки", _cell(_day(item.verified_at), "не указана"))),
+            (("Действительна до", _cell(_day(item.verification_due), "не указана")),),
+        )
+    state = verification_state(item, today)
+    conclusion = state
+    if state in ("Поверен", "Аттестован"):
+        conclusion = f"{word} действительна до {_day(item.verification_due)}"
+    elif state.endswith("просрочена"):
+        conclusion = f"{word} просрочена: срок истёк {_day(item.verification_due)}"
+    elif state == "Поверка не требуется":
+        conclusion = f"Поверка не требуется ({(CATEGORY_TITLES.get(item.category) or item.kind.value).lower()})"
+    return Sheet(number=f"Карточка {item.inventory_number}", dated=f"от {today:%d.%m.%Y}",
+                 document_id=f"КР-{item.inventory_number}-{today:%Y-%m-%d}", title=item.name.strip() or item.inventory_number,
+                 method="", item_rows=rows, measured=False, generated=f"Fraxis ERP {generated:%d.%m.%Y %H:%M}",
+                 card_url=card_url, card=True, verification_rows=checks, verification_title=word, conclusion=conclusion)
 
 
 def title_of(item: MeasurementInstrument, rf: RfDetails) -> str:
@@ -432,6 +512,9 @@ def condition_rows(measurement: Characterization, projection: PublicPassport, re
 def sheet(item: MeasurementInstrument, rf: RfDetails, measurement: Characterization | None, projection: PublicPassport,
           *, generated: datetime, card_url: str = "", registry=(), matings_now: int | None = None,
           calibration_profile: str = "") -> Sheet:
+    if measurement is None and not vna_controlled(item, rf):
+        # Анализатор, штангенциркуль, мультиметр: не лист контроля перехода, а карточка с поверкой (QUALITY-10).
+        return card_sheet(item, rf, generated=generated, card_url=card_url)
     norm = projection.norm_check.norm if projection.norm_check else norm_for(item.name, item.doc_designation or "", rf)
     day = measurement.measured_on if measurement else generated.date()
     common = dict(number=f"Паспорт {item.inventory_number}", dated=f"от {day:%d.%m.%Y}",
@@ -547,7 +630,7 @@ def _header(pdf: FraxisPdf, data: Sheet) -> float:
     right = LEFT + WIDTH
     if data.card_url:
         pdf.image(png_qr(data.card_url), x=right - qr_size, y=TOP, w=qr_size, h=qr_size, link=data.card_url)
-        caption = f"карточка {data.number.removeprefix('Паспорт ')}"
+        caption = f"карточка {data.number.removeprefix('Паспорт ').removeprefix('Карточка ')}"
         pdf.set_font(FONT, size=6)
         pdf.set_text_color(*SOFT)
         pdf.text(right - qr_size / 2 - pdf.get_string_width(caption) / 2, TOP + qr_size + 2.2, caption)
@@ -993,11 +1076,34 @@ def _footer(pdf: FraxisPdf, data: Sheet) -> None:
         pdf.cell(pdf.get_string_width(shown), 3.2, shown, link=data.card_url)
 
 
+def _card(pdf: FraxisPdf, y: float, data: Sheet) -> bytes:
+    """Карточка записи реестра (`card_sheet`): наименование, сведения, поверка или аттестация, заключение словами."""
+    _fit(pdf, data.title, "B", 13, WIDTH, 8)
+    pdf.set_text_color(*INK)
+    pdf.text(LEFT, y + 6.8, data.title)
+    pdf.set_font(FONT, size=8.4)
+    pdf.set_text_color(*MUTED)
+    pdf.text(LEFT, y + 11.8, "Сведения из реестра средств измерений и оборудования ERP")
+    y = _heading(pdf, y + 14.4, "Сведения")
+    y = _fields(pdf, y, data.item_rows)
+    if data.verification_rows:
+        y = _heading(pdf, y + 2.4, data.verification_title)
+        y = _fields(pdf, y, data.verification_rows)
+    y = _heading(pdf, y + 2.4, "Заключение")
+    _fit(pdf, data.conclusion, "B", 14, WIDTH, 9)
+    pdf.set_text_color(*INK)
+    pdf.text(LEFT, y + 7, data.conclusion)
+    _footer(pdf, data)
+    return bytes(pdf.output())
+
+
 def render(data: Sheet, measurement: Characterization | None, norm: Norm | None, *, created: datetime | None = None) -> bytes:
     pdf = _SheetPdf(form="", created=created)
     pdf.set_auto_page_break(False)
     pdf.set_title(f"{data.number} — {data.title}")
     y = _header(pdf, data)
+    if data.card:
+        return _card(pdf, y, data)
     y = _title(pdf, y + 1.2, data)
     y = _heading(pdf, y + 1.6, "Изделие")
     y = _fields(pdf, y, data.item_rows)
