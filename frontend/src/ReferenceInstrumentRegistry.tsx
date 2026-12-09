@@ -50,7 +50,7 @@ const columns: DataColumn<InstrumentRow>[] = ([
   { key: "kind", title: "Вид", value: (item) => item.kind, filter: true, width: 132, hidden: true, export: true },
   { key: "quantity", title: "Кол-во, шт.", value: (item) => Number(item.quantity), numeric: true, width: 80, hidden: true, export: true },
   { key: "serial_number", title: "Зав. №", value: (item) => item.serial_number, width: 88 },
-  { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 132 },
+  { key: "verification_due", title: "Поверка до", hint: "У ИО — аттестация до", value: (item) => item.verification_due, render: (item) => <DueDate item={item} />, width: 200 },
   { key: "status", title: "Статус", hint: "Действующее СИ с истёкшим сроком — «Просрочена»; срок считается по московской дате, «до» включительно",
     value: (item) => shownStatus(item), filter: true, width: 144,
     render: (item) => <StatusChip status={shownStatus(item)} tone={statusTones[shownStatus(item)]} title={item.status}>{shownStatus(item) === "Поверка не подтверждена" ? "Не подтверждена" : shownStatus(item)}</StatusChip> },
