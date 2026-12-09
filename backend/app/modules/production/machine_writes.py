@@ -466,8 +466,17 @@ def length_correction_value(words: dict) -> Decimal | None:
     return Decimal(raw - 0x100000000 if raw >= 0x80000000 else raw) * STEP
 
 
+LENGTH_CORRECTION_CHANGED = ("Поправка длины на станке изменилась после пробы — отрежьте 1 шт, перемерьте и введите "
+                             "новый замер")
+
+
 def enqueue_length_correction(session: Session, *, equipment_id: UUID, measured: Decimal, seen: Decimal,
-                              actor_id: UUID, actor_name: str, now: datetime) -> tuple[MachineWriteRow, list]:
+                              actor_id: UUID, actor_name: str, now: datetime,
+                              seen_correction: Decimal) -> tuple[MachineWriteRow, list]:
+    """The length pulse D658 + D600.6: the PLC recomputes its own correction D54 from the measured length. `seen` — the
+    length D32 the card showed; `seen_correction` — the D54 it showed when the piece was measured: the PLC accumulates
+    D54, so the same measurement applied over a changed D54 (a repeat after a lost answer, a second screen) would
+    correct twice — refused."""
     link = session.get(rules.MachineLinkRow, equipment_id)
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     problem = idle_problem(link, snapshot, now)
@@ -485,6 +494,8 @@ def enqueue_length_correction(session: Session, *, equipment_id: UUID, measured:
         raise MachineCommandRefused("Нет свежих данных длины и поправки станка — обновите данные")
     if Decimal(length) * STEP != seen:
         raise MachineCommandRefused("Длина на станке изменилась — обновите данные и повторите")
+    if correction != seen_correction.quantize(STEP):
+        raise MachineCommandRefused(LENGTH_CORRECTION_CHANGED)
     if not measured.is_finite() or not 0 < measured <= Decimal("999999.99") or measured != measured.quantize(STEP):
         raise rules.MachineWriteInvalid("Получилось: число больше нуля, не более 999999,99 мм, с точностью 0,01 мм")
     if runner_outdated(equipment_id, now, RUNNER_CORRECTION):

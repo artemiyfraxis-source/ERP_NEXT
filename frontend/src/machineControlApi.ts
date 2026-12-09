@@ -102,6 +102,8 @@ export interface MachineControl {
   runner_keys?: string[];
 }
 
+export interface OperatorCount { run_id: string; count: number; tirage: number | null; closed_at: string; closed_by: string }
+
 export interface TransferChoice {
   key: string;
   group_id: string;
@@ -110,6 +112,20 @@ export interface TransferChoice {
   wire: string;
   length_mm: string;
   quantity: string;
+  /** Штуки зафиксированы вручную из «потерянного» продолжения прогона (без счёта станка). */
+  frozen?: number;
+  /** Есть закрытый или замороженный прогон с неизвестным счётом: «сделано N + ?». */
+  done_unknown?: boolean;
+  /** Закрытые прогоны резки этого задания со счётом, введённым оператором (новые первыми, до 20): их счёт можно исправить. */
+  operator_counts?: OperatorCount[];
+  /** Сколько штук этой группы и длины уже отрезано на этом станке (прогоны, считая открытый); null — неизвестно. */
+  done?: number | null;
+  /** Маркировка из ЭТК: режим и текст (null — неизвестно). */
+  marking_mode?: "none" | "edges" | "full" | null;
+  marking_text?: string | null;
+  /** Зачистка начала и конца по ЭТК, мм, строкой как у сервера («5», «6.5»; null — не задана). */
+  strip_front_mm?: string | null;
+  strip_back_mm?: string | null;
 }
 
 /** Монтажный провод для «Провод вручную»: Ø жилы из базы проводов, есть ли записанная настройка на этом станке. */
@@ -154,6 +170,8 @@ export interface TransferPlan {
   quantity: number | null;
   planned?: number;
   done?: number;
+  /** Есть прогон задания без счёта станка: тираж плана не пишется, оператор вводит свой (`typed_tirage`). */
+  done_unknown?: boolean;
   rows: TransferRow[];
   job: { total_set: number | null; order_quantity: number | null; order_number: string; product: string };
   missing: string[];
@@ -188,6 +206,9 @@ export interface CorrectionBody {
   measured?: string;
   /** Значение станка, которое показал предпросмотр, мм: на станке уже другое — сервер откажет (409). */
   seen?: string;
+  /** Длина: поправка длины станка (D54), которую карточка показывала при замере; на станке уже другая — сервер откажет
+   *  (409): тот же замер не должен поправить длину дважды. */
+  seen_correction?: string;
   note?: string;
 }
 
@@ -221,6 +242,12 @@ export interface MachineRun {
   closed_why: string;
   machine_count: number | null;
   closed_reset: boolean;
+  /** Счётчик станка свежий сейчас; false — при завершении количество вводит оператор («Сколько нарезано, шт»). */
+  count_known?: boolean;
+  /** Потерянное продолжение прогона: закрывается тем же завершением. */
+  lost?: boolean;
+  /** Штуки потерянного продолжения, зафиксированные при заморозке; null — заморожено без счёта. */
+  frozen_count?: number | null;
   created_by: string;
   created_at: string;
   stage: RunStage;
@@ -247,13 +274,17 @@ export interface MachineRunState {
 }
 
 export type RunRequest =
-  | { kind: "cutting"; group_id: string; length_mm: string; values?: Record<string, string> }
+  | { kind: "cutting"; group_id: string; length_mm: string; values?: Record<string, string>;
+    /** «Тираж» в `values` введён оператором, не взят из плана: только так пишется задание с неизвестным «сделано». */
+    typed_tirage?: boolean }
   | { kind: "wire"; wire: string; values?: Record<string, string> }
   | { kind: "manual"; job_id: string; values?: Record<string, string> };
 
-export type ConfirmedRunRequest =
+export type ConfirmedRunRequest = (
   | (Extract<RunRequest, { kind: "cutting" }> & TransferConfirmation)
-  | (Extract<RunRequest, { kind: "manual" | "wire" }> & { expected_active_run_id: string | null });
+  | (Extract<RunRequest, { kind: "manual" | "wire" }> & { expected_active_run_id: string | null })
+) & { /** The excess over the job's remainder the operator confirmed (server answers 422 «Сверх задания +E шт — подтвердите» otherwise). */
+  over_confirm?: number };
 
 export interface RunClose {
   run_id: string;
@@ -263,7 +294,14 @@ export interface RunClose {
   defect_reason?: string;
   material?: "pending" | "not_issued";
   material_note?: string;
+  /** Сколько нарезано, когда счёт станка неизвестен (обязательно в этом случае). */
+  counted?: number;
+  /** Подтверждённое превышение тиража прогона (сервер: 422 «Больше тиража прогона на +E шт — подтвердите»). */
+  count_over_confirm?: number;
 }
+
+/** Исправление счёта, введённого оператором: `expected` — число, которое карточка видела. */
+export interface CountFix { count: number; expected: number; reason: string; over_confirm?: number }
 
 /** Закрытый прогон группы резки, ещё не сданный: «Сдать группу» подставляет его число. */
 export interface CuttingMachineRun {
@@ -303,6 +341,8 @@ export const machineControlApi = {
     api<MachineCommand>(`${card(inventory)}/run`, post({ ...body, confirm_state: confirmState })),
   closeRun: (inventory: string, body: RunClose) =>
     api<{ run: MachineRun; manual: ManualJob | null }>(`${card(inventory)}/run/close`, post(body)),
+  fixCount: (inventory: string, runId: string, body: CountFix) =>
+    api<MachineRun>(`${card(inventory)}/runs/${encodeURIComponent(runId)}/count`, post(body)),
   resetRun: (inventory: string, expectedActiveRunId: string | null, confirmState: number | null, counters?: { total: number; batch: number }) =>
     api<MachineCommand>(`${card(inventory)}/run/reset`, post({ expected_active_run_id: expectedActiveRunId, confirm_state: confirmState,
       ...(counters ? { reset_counters: true, seen_total: counters.total, seen_batch: counters.batch } : {}) })),
@@ -312,6 +352,9 @@ export const machineControlApi = {
   cuttingRuns: (groupId: string, signal?: AbortSignal) =>
     api<{ runs: CuttingMachineRun[] }>(`/api/production/machines/runs/cutting/${encodeURIComponent(groupId)}`, { signal }),
   correct: (inventory: string, body: CorrectionBody) => api<CorrectionResult>(`${card(inventory)}/correction`, post(body)),
+  /** Пачка поправок одним запросом: всё или ничего; строки зачистки первыми, длина (импульс ПЛК) последней. */
+  correctBatch: (inventory: string, items: CorrectionBody[]) =>
+    api<{ items: CorrectionResult[] }>(`${card(inventory)}/corrections`, post({ items })),
 };
 
 /** Состояния, в которых служба станка пишет настройки и ролики (сервер: machine_writes.IDLE_STATES). */
@@ -379,6 +422,6 @@ export const CONTROL_STATES: Record<PulseCommand, number[] | null> = {
 };
 
 export const CONTROL_NAMES: Record<ControlCommand, string> = {
-  stop: "Стоп", reset: "Сброс", start: "Пуск", alarm_clear: "Сброс аварии",
+  stop: "Стоп по сети", reset: "Сброс", start: "Пуск", alarm_clear: "Сброс аварии",
   hmi_close: "Закрыть пульт на ПК", hmi_open: "Открыть пульт на ПК",
 };

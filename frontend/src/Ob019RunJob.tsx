@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { failureText } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { ApiError, failureText } from "./api";
+import { PageWindow } from "./PageWindow";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import { machineControlApi, type MachineRun, type MachineRunState, type TransferChoice } from "./machineControlApi";
 import type { Ob019Live } from "./machinesApi";
@@ -19,6 +20,8 @@ export const manualKey = (id: string) => `manual:${id}`;
 const NORMAL_ALARMS = [0, 4, 5];
 
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);
+const COUNT_MAX = 100000;
+const OVER_RUN = /^Больше тиража прогона на \+(\d+) шт — подтвердите$/;
 const count = (value: number | null | undefined) => (value === null || value === undefined ? EMPTY : formatNumber(value));
 
 function choiceText(item: TransferChoice): string {
@@ -62,8 +65,14 @@ function Progress({ run }: { run: MachineRun }) {
 function Finish({ inventory, run, manual, onDone, onCancel }: {
   inventory: string; run: MachineRun; manual: ManualJob | null; onDone: (text: string) => void; onCancel: () => void;
 }) {
-  const counted = run.done !== null && run.stage !== "reset" && run.stage !== "nolink";
-  const [good, setGood] = useState(counted ? String(run.done) : "");
+  // A lost continuation counts what the server says (its frozen count, else the pieces since its start) only when known.
+  const machineCount = run.lost ? (run.count_known ? run.frozen_count ?? run.done : null)
+    : run.stage !== "reset" && run.stage !== "nolink" ? run.done : null;
+  const counted = machineCount !== null;
+  // Without a machine count the operator says how many were cut — the server requires it.
+  const needCount = run.kind === "cutting" && run.count_known === false;
+  const [cut, setCut] = useState("");
+  const [good, setGood] = useState(counted ? String(machineCount) : "");
   const [defect, setDefect] = useState("0");
   const [reason, setReason] = useState("");
   const [material, setMaterial] = useState<"pending" | "not_issued">("pending");
@@ -73,21 +82,37 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
   const isManual = run.kind === "manual";
   const goodValue = whole(good);
   const defectValue = defect.trim() ? whole(defect) : 0;
-  const problem = !isManual ? ""
+  const cutValue = whole(cut);
+  // Why the typed «Сколько нарезано» is not taken, in words (the server's own bound text is never shown raw).
+  const cutProblem = !needCount ? "" : !cut.trim() ? "Укажите, сколько нарезано, шт"
+    : cutValue === null ? "Только целое число штук, без дробей и букв"
+      : cutValue > COUNT_MAX ? `Не больше ${formatNumber(COUNT_MAX)} шт — проверьте число на пульте станка` : "";
+  // The run's own tirage — `quantity`, the pieces it was set to cut from its start (never `total_set`: that is the live
+  // D22 target, counter + pieces): a typed count above it asks for a confirmation first, as the server does.
+  const tirage = typeof run.quantity === "number" ? run.quantity : null;
+  const excess = needCount && cutValue !== null && tirage !== null && cutValue <= COUNT_MAX && cutValue > tirage ? cutValue - tirage : 0;
+  const [overDue, setOverDue] = useState<number | null>(null);
+  const sending = useRef(false);
+  const problem = !isManual ? cutProblem
     : !manual ? "Работа не найдена — обновите карточку"
       : goodValue === null ? "Укажите годные, шт"
         : defectValue === null ? "Брак — целое число"
           : defectValue > 0 && !reason.trim() ? "Укажите причину брака"
             : material === "not_issued" && !note.trim() ? "Укажите, почему материал не списывается" : "";
 
-  const save = async () => {
+  const save = async (overConfirm?: number) => {
+    // One press = one request: a second press before the screen re-renders is dropped.
+    if (sending.current) return;
+    if (overConfirm === undefined && excess > 0) { setOverDue(excess); return; }
+    sending.current = true;
     setBusy(true);
     setError("");
     try {
       const answer = await machineControlApi.closeRun(inventory, isManual && manual
         ? { run_id: run.id, version: manual.version, good: goodValue ?? 0, defect: defectValue ?? 0, defect_reason: reason,
           material, material_note: note }
-        : { run_id: run.id });
+        : { run_id: run.id, ...(needCount && cutValue !== null ? { counted: cutValue } : {}),
+          ...(needCount && overConfirm !== undefined ? { count_over_confirm: overConfirm } : {}) });
       const total = answer.run.machine_count;
       onDone(isManual
         ? `Работа ${manual?.number ?? ""} завершена: годных ${goodValue}${total === null ? ", количество вручную" : ""}`
@@ -95,9 +120,13 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
         : total === null
           ? `Задание завершено. Счётчик станка не прочитан — в «Мои задания» → «Сдать группу» введите количество вручную`
           : `Задание завершено: по станку ${formatNumber(total)} шт — подтвердите в «Мои задания» → «Сдать группу»`);
+      setOverDue(null);
     } catch (reason) {
-      setError(failureText(reason, "Задание не завершено"));
+      const over = reason instanceof ApiError && reason.status === 422 ? OVER_RUN.exec(reason.message) : null;
+      if (over) setOverDue(Number(over[1]));
+      else { setOverDue(null); setError(failureText(reason, "Задание не завершено")); }
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
@@ -105,7 +134,7 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
   return <div className="machine-confirm machine-run-finish" role="group" aria-label="Завершение задания">
     <p>
       <strong>{isManual ? "Завершить работу" : "Завершить задание резки"}</strong>
-      <span>{counted ? `По станку: ${formatNumber(run.done ?? 0)} шт` : "Счётчик станка сброшен или не прочитан — количество вручную"}</span>
+      <span>{counted ? `По станку: ${formatNumber(machineCount ?? 0)} шт` : "Счётчик станка сброшен или не прочитан — количество вручную"}</span>
     </p>
     {isManual ? <div className="machine-form">
       <label><span>Годные, шт</span>
@@ -122,8 +151,13 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
       {material === "not_issued" && <label className="wide"><span>Почему не списывать</span>
         <input value={note} maxLength={300} onChange={(event) => setNote(event.target.value)} /></label>}
     </div> : run.kind === "wire" ? <p className="machine-muted">Результат сохранится в журнале станка.</p>
-      : <p className="machine-muted">Материалы не двигаются: число попадёт в «Сдать группу» в «Мои задания», там его
-      подтверждают годными и браком.</p>}
+      : <>
+        {needCount && <label className="machine-input"><span className="machine-input-label">Сколько нарезано, шт</span>
+          <input inputMode="numeric" autoComplete="off" value={cut} aria-describedby="run-cut-hint" aria-invalid={!!cut.trim() && !!cutProblem}
+            onChange={(event) => setCut(event.target.value)} /></label>}
+        {needCount && <p id="run-cut-hint" className="machine-muted">Число со счётчика «Сделано» на пульте станка; от 0 до {formatNumber(COUNT_MAX)} шт</p>}
+        <p className="machine-muted">Материалы не двигаются: число попадёт в «Сдать группу» в «Мои задания», там его
+      подтверждают годными и браком.</p></>}
     {problem && <p className="warning-inline">{problem}</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="machine-actions">
@@ -131,6 +165,18 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
         {busy ? "Сохранение…" : isManual ? "Завершить работу" : "Завершить задание"}</button>
       <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>
     </div>
+    {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
+      <section className="panel machine-card ob019-touch">
+        <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
+        <p className="ob019-dialog-note">Проверка счёта: сколько станок должен был нарезать в прогоне.</p>
+        <p>Вы ввели {formatNumber(cutValue ?? 0)} шт{tirage === null ? "" : `, а прогон был на ${formatNumber(tirage)} шт`}. Лишние штуки запишутся в журнал
+          как «больше тиража прогона». Если число списано со счётчика неверно — отмените и проверьте пульт станка.</p>
+        <div className="machine-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={() => setOverDue(null)}>Отмена</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => void save(overDue)}>Подтвердить</button>
+        </div>
+      </section>
+    </PageWindow>}
   </div>;
 }
 
@@ -169,6 +215,9 @@ export function Ob019RunJob({ inventory, state, live, choices, choice, onPick, r
   const manual = state?.manual ?? null;
   const open = run && run.stage !== "closed";
   const done = run?.stage === "finished" || run?.stage === "reset";
+  // A lost re-send (its write failed or turned void: stage «failed» / «moved») still holds pieces of its job: «Завершить»
+  // closes it with its count, whatever its stage. Otherwise nothing to close while writing, failed or void.
+  const closable = !!run && (run.lost === true || !["writing", "failed", "moved"].includes(run.stage));
 
   // The machine reported the run finished (or its counter went back): the finish opens by itself.
   useEffect(() => { if (done) setFinishing(true); }, [done, run?.id]);
@@ -198,13 +247,13 @@ export function Ob019RunJob({ inventory, state, live, choices, choice, onPick, r
       </p>
       {open && <Progress run={run} />}
       {open && alarm && <p className="tone-danger">Авария: {alarm.text}</p>}
-      {open && !finishing && state?.can_edit && !["writing", "failed", "moved"].includes(run.stage) &&
+      {open && !finishing && state?.can_edit && closable &&
         <div className="machine-actions machine-run-actions">
           <button type="button" className="secondary" onClick={() => setFinishing(true)}>Завершить</button>
         </div>}
     </div>}
 
-    {finishing && run && open && run.stage !== "writing" && run.stage !== "failed" && run.stage !== "moved" &&
+    {finishing && run && open && closable &&
       <Finish key={run.id} inventory={inventory} run={run} manual={manual && manual.id === run.job_id ? manual : null}
         onCancel={() => setFinishing(false)}
         onDone={(text) => { setFinishing(false); setMessage({ tone: "ok", text }); reload(); }} />}

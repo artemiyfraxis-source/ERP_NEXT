@@ -15,7 +15,7 @@ from tests.workflows.test_machines_api import WORDS, _bridge, _report, machines_
 
 RUNNER = {**AGENT, "runner_version": "1.5.1"}
 SEEN = {"32": WORDS["32"], "33": 0, "54": 100, "55": 0}
-INPUT = {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325"}
+INPUT = {"parameter": "length_mm", "case": "machine", "measured": "320", "seen": "325", "seen_correction": "1,00"}
 
 
 def prepare(admin):

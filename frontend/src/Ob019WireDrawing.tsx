@@ -84,7 +84,7 @@ export function Ob019WireDrawing({ sizes, middle, field, marks, markRow }: {
     <div className="wire-cell wire-front-top">{field("strip_front_mm", "Зачистка начала")}</div>
     <div className="wire-cell wire-knife">
       <Blade />
-      {field("diameter_mm", "Диаметр провода")}
+      {field("diameter_mm", "Нож смыкается до Ø")}
       {field("knife_back_mm", "Отвод ножа")}
     </div>
     <div className="wire-cell wire-back-top">{field("strip_back_mm", "Зачистка конца")}</div>
@@ -101,7 +101,7 @@ export function Ob019WireDrawing({ sizes, middle, field, marks, markRow }: {
     </svg>
     <div className="wire-cell wire-front-bottom">{field("pull_front_mm", "Стягивание начала")}</div>
     <div className="wire-cell wire-middle-bottom">
-      {middle && <span className="machine-muted">Средняя зачистка включена — задаётся на пульте</span>}
+      <span className="machine-muted">{middle ? "Средняя зачистка включена — задаётся на пульте" : "средняя зачистка выключена"}</span>
     </div>
     <div className="wire-cell wire-back-bottom">{field("pull_back_mm", "Стягивание конца")}</div>
     {markRow}

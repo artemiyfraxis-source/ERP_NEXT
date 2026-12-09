@@ -46,6 +46,8 @@ from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
+from .ob019_marking import group_laser_mark
+
 router = APIRouter(prefix="/api/production/equipment-setup/ob019", tags=["production"])
 Factory = Annotated[Callable, Depends(setup_uow_factory)]
 # «Наладка оборудования» (`eqsetup`, owner 20.11.2026): reads on view, corrections and versions on edit; the
@@ -120,8 +122,27 @@ def group_nominal(recipe: dict) -> EtkNominal | None:
     return EtkNominal(wire_label(recipe.get("cable", "")), None, front, back, partial_front, partial_back)
 
 
-def group_choices(groups, members) -> list[dict]:
-    """One choice per group and cut length (only length and labels vary inside a group)."""
+# ETK laser marking (workflows/ob019_marking.py) → the card's words: «Без маркировки», «По краям», «По всей длине».
+MARKING_MODES = {"none": "none", "ends": "edges", "full": "full"}
+
+
+def group_marking(recipe: dict) -> tuple[str | None, str | None]:
+    """What the ETK asks the laser to mark on the wire: (mode, text). No marking in the ETK — «none» (the transfer
+    switches the machine's marking off); an unknown mode — (None, None)."""
+    mark = group_laser_mark(recipe or {})
+    if mark is None:
+        return "none", None
+    mode = MARKING_MODES.get(str(mark.get("mode") or "none").strip().lower())
+    if mode in (None, "none"):
+        return mode, None
+    sides = ("middle",) if mode == "full" else ("front", "back")
+    texts = list(dict.fromkeys(text for text in (" ".join(str(mark.get(side) or "").split()) for side in sides) if text))
+    return mode, " / ".join(texts) or None
+
+
+def group_choices(groups, members, done: Callable[[UUID, str], int | None] | None = None) -> list[dict]:
+    """One choice per group and cut length (only length and labels vary inside a group). `done(group_id, length)` —
+    pieces this machine already cut of that job (None — unknown, or no machine asked)."""
     by_group: dict[UUID, list] = {}
     for member in members:
         by_group.setdefault(member.group_id, []).append(member)
@@ -130,6 +151,7 @@ def group_choices(groups, members) -> list[dict]:
         nominal = group_nominal(group.recipe or {})
         if nominal is None:
             continue
+        marking_mode, marking_text = group_marking(group.recipe or {})
         lengths: dict[str, Decimal] = {}
         for member in by_group.get(group.id, []):
             length = decimal_value((member.row_snapshot or {}).get("cut_length_mm"))
@@ -140,7 +162,9 @@ def group_choices(groups, members) -> list[dict]:
             choices.append({"key": f"{group.id}:{text}", "group_id": str(group.id), "number": group.number,
                 "project": group.project_key, "cable": (group.recipe or {}).get("cable", ""), "wire": nominal.wire,
                 "length_mm": text, "quantity": format(quantity.normalize(), "f"),
-                "strip_front_mm": _text(nominal.strip_front_mm), "strip_back_mm": _text(nominal.strip_back_mm)})
+                "done": None if done is None else done(group.id, text),
+                "strip_front_mm": _text(nominal.strip_front_mm), "strip_back_mm": _text(nominal.strip_back_mm),
+                "marking_mode": marking_mode, "marking_text": marking_text})
     return choices
 
 

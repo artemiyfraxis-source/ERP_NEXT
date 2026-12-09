@@ -5,6 +5,7 @@ import {
   type MachineCommand, type MachineControl, type MachineRun, type MachineWindow, type PulseCommand,
   type PultCommand,
 } from "./machineControlApi";
+import { formatMoment } from "./format";
 import { usePolled, type MachineCard, type Tone } from "./machinesApi";
 
 /** Команды ОБ.019 одной строкой вверху карточки (навык erp-machine-hmi): Стоп · Сброс · Пуск · Сброс аварии · ролики.
@@ -47,7 +48,7 @@ export function blocked(command: PulseCommand, card: MachineCard, open: MachineC
   const allowed = CONTROL_STATES[command];
   if (allowed && (state === null || !allowed.includes(state))) {
     if (state === 101) return "идёт сброс";
-    if (state === 103) return command === "reset" ? "станок режет — сначала «Стоп»" : "уже режет";
+    if (state === 103) return command === "reset" ? "станок режет — сначала «Стоп по сети»" : "уже режет";
     if (command === "start") return state === 100 || state === 105 || state === 107 ? "сначала «Сброс»" : "станок не готов";
     return state === 102 ? "уже сброшен" : "не нужен сейчас";
   }
@@ -127,9 +128,13 @@ export function Ob019Pult({ card, control }: { card: MachineCard; control: Machi
 /** `run` — прогон станка из «Выполнения задания» (undefined — не загружен); `onStartWhy` — почему «Пуск» не пойдёт
  *  ('' — пойдёт; undefined — без права пуска): та же причина — следующим шагом в строке состояния. `onControl` —
  *  опрос команд станка для кнопки пульта в строке состояния (Ob019Pult). */
-export function Ob019Controls({ card, run, onStartWhy, onControl }: {
+export function Ob019Controls({ card, run, pending = 0, onStartWhy, onControl, onRollers }: {
   card: MachineCard; run?: MachineRun | null; onStartWhy?: (why: string | undefined) => void;
+  /** Сколько отличий от станка ещё не записано (Ob019SettingsPanel): «Пуск» ждёт их запись. */
+  pending?: number;
   onControl?: (control: MachineControl | null) => void;
+  /** Положение подающих роликов, прочитанное со станка (true — подняты; null — неизвестно): строка состояния его повторяет. */
+  onRollers?: (lifted: boolean | null) => void;
 }) {
   const [fast, setFast] = useState(false);
   const load = useCallback((signal: AbortSignal) => machineControlApi.control(card.inventory, signal), [card.inventory]);
@@ -188,8 +193,10 @@ export function Ob019Controls({ card, run, onStartWhy, onControl }: {
       setBusy(false);
     }
   }
-  const startWhy = canControl ? blocked("start", card, open, lifted, run) : undefined;
+  useEffect(() => { onRollers?.(lifted); }, [lifted, onRollers]);
+  const startWhy = canControl ? (pending > 0 ? "сначала «Записать в станок»" : blocked("start", card, open, lifted, run)) : undefined;
   useEffect(() => { onStartWhy?.(startWhy); }, [startWhy, onStartWhy]);
+  const readAt = card.reported_at ? formatMoment(card.reported_at).slice(-5) : "";
   const rollersWhy = card.link.code !== "ok" || !card.live ? "нет связи"
     : !data ? "" : !data.can_edit ? "нет права записи"
     : data.state === null || !IDLE_STATES.includes(data.state) ? "только когда станок готов или тираж готов"
@@ -207,20 +214,28 @@ export function Ob019Controls({ card, run, onStartWhy, onControl }: {
       </span>
     </div>;
   };
-  return <section className="machine-controls" aria-label="Управление станком">
-    <div className="machine-controls-bar">
-      {data?.can_stop !== false && cell("stop", <button type="button" className="primary danger machine-stop" onClick={() => void sendCommand("stop")}>Стоп</button>,
-        card.link.code !== "ok" ? "без связи может не дойти" : "")}
-      {canControl && ACTIONS.map((command) => {
-        const why = command === "start" ? startWhy ?? "" : blocked(command, card, open, lifted, run);
-        return cell(command, <button type="button" className="secondary machine-command" disabled={Boolean(why) || busy}
-          onClick={() => void sendCommand(command)}>{CONTROL_NAMES[command]}</button>, why);
-      })}
-      {cell(ROLLERS, <button type="button" className="secondary machine-command machine-rollers" aria-pressed={lifted === true}
-        disabled={Boolean(rollersWhy) || busy || !data} onClick={() => void toggleRollers()}>
-        {lifted === null ? "Ролики: положение неизвестно" : lifted ? <>Ролики подняты <span>· опустить</span></>
-          : <>Ролики опущены <span>· поднять</span></>}
-      </button>, rollersWhy)}
-    </div>
+  if (noLink) {
+    return <section className="machine-controls ob019-cmds-off" aria-label="Управление станком">
+      <p><b>Команды недоступны — нет связи со станком.</b> Сброс, Пуск и ролики — когда станок на связи.</p>
+      {data?.can_stop !== false && cell("stop", <button type="button" className="secondary danger machine-stop" onClick={() => void sendCommand("stop")}>{CONTROL_NAMES.stop}</button>,
+        "без связи может не дойти")}
+      {/* The screen stop is least reliable exactly here: the physical E-stop is said here too. */}
+      <div className="ob019-estop">Аварийно — <b>красный грибок на станке.</b><br />Он выключает и ПК станка.</div>
+    </section>;
+  }
+  return <section className="machine-controls ob019-cmds" aria-label="Управление станком">
+    {data?.can_stop !== false && cell("stop", <button type="button" className="secondary danger machine-stop" onClick={() => void sendCommand("stop")}>{CONTROL_NAMES.stop}</button>,
+      "")}
+    {canControl && ACTIONS.map((command) => {
+      const why = command === "start" ? startWhy ?? "" : blocked(command, card, open, lifted, run);
+      return cell(command, <button type="button" className="secondary machine-command" disabled={Boolean(why) || busy}
+        onClick={() => void sendCommand(command)}>{CONTROL_NAMES[command]}</button>, why);
+    })}
+    {cell(ROLLERS, <button type="button" className="secondary machine-command machine-rollers" aria-pressed={lifted === true}
+      disabled={Boolean(rollersWhy) || busy || !data} onClick={() => void toggleRollers()}>
+      {lifted === null ? "Ролики: положение неизвестно" : lifted ? <>Ролики подняты <span>· опустить</span></>
+        : <>Ролики опущены <span>· поднять</span></>}
+    </button>, rollersWhy || (lifted !== null && readAt ? `прочитано со станка ${readAt}` : ""))}
+    <div className="ob019-estop">Аварийно — <b>красный грибок на станке.</b><br />Он выключает и ПК станка.</div>
   </section>;
 }

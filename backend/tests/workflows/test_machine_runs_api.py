@@ -114,6 +114,8 @@ def test_a_cutting_run_counts_from_the_verified_write_and_prefills_the_hand_in(m
 
 
 def test_a_reset_counter_or_a_failed_write_never_gives_a_machine_count(machines_api):
+    """A failed write runs nothing; a counter that went back gives no machine count — «Завершить» then asks the
+    operator «сколько нарезано» and keeps it marked as his."""
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions)
@@ -131,9 +133,17 @@ def test_a_reset_counter_or_a_failed_write_never_gives_a_machine_count(machines_
     cutting = _post(admin, RUN + "/close", {"run_id": second})  # never closed under a cutting machine
     assert cutting.status_code == 409 and cutting.json()["detail"] == runs.CUTTING
     machine.report(_counter(4, state=102))  # «Стоп» pressed
-    closed = _post(admin, RUN + "/close", {"run_id": second}).json()["run"]
-    assert closed["machine_count"] is None and closed["closed_reset"] is True and closed["closed_unread"] is False
-    assert admin.get(f"/api/production/machines/runs/cutting/{group_id}").json()["runs"][0]["count"] is None
+    assert admin.get(RUN).json()["run"]["count_known"] is False
+    refused = _post(admin, RUN + "/close", {"run_id": second})
+    assert (refused.status_code, refused.json()["detail"]) == (422, "Счёт станка неизвестен — введите, сколько нарезано")
+    closed = _post(admin, RUN + "/close", {"run_id": second, "counted": 3}).json()["run"]
+    assert (closed["machine_count"], closed["count_source"], closed["closed_reset"], closed["closed_unread"]) == (
+        3, "operator", True, False)
+    assert admin.get(f"/api/production/machines/runs/cutting/{group_id}").json()["runs"][0]["count"] == 3
+    with sessions() as session:
+        texts = [row.details["text"] for row in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "production.machine_run_closed"))]
+    assert texts[-1].endswith("введено оператором 3 шт (счётчик станка сброшен)")
 
 
 def test_the_same_job_keeps_its_start_and_another_length_requires_closing_it_first(machines_api):
@@ -224,7 +234,7 @@ def test_the_operator_panel_open_on_the_pc_is_said_in_plain_words(machines_api):
     bridge = _bridge(admin)
     body_error = "mbd: busy: PXS_HMI is running, bus refused"
     answer = TestClient(app).post("/api/production/machines/agent/report", headers=bridge, json={
-        "proto": 1, "inventory": "ОБ.019", "machine_id": "guid-108", "pc_name": "PC-108", "ip_lan": "192.168.1.108",
+        "proto": 1, "inventory": "ОБ.019", "machine_id": "guid-108", "pc_name": "PC-TEST", "ip_lan": "192.0.2.8",
         "bridge_version": "1.0.0", "service_version": "mbd 1", "boot": "boot-1", "seq": 1, "link": "port_busy",
         "error": body_error, "registers": {}})
     assert answer.status_code == 200, answer.text
@@ -234,7 +244,9 @@ def test_the_operator_panel_open_on_the_pc_is_said_in_plain_words(machines_api):
     assert admin.get(RUN).json()["problem"] == rules.HMI_OPEN
     assert rules.agent_error("Access to the port 'COM8' is denied.") == rules.HMI_OPEN
     assert rules.agent_error("PLC: no reply") == "ПЛК не отвечает"
-    assert rules.agent_error("что-то своё") == "что-то своё"
+    # An unknown line never reaches the operator as it came: the raw text is the engineer's detail («Подключение»).
+    assert rules.agent_error("что-то своё") == rules.AGENT_ERROR_UNKNOWN == "Станок не отвечает — подробности в «Подключении»"
+    assert card["error_raw"] == body_error
 
 
 def test_tirazh_is_pieces_in_this_job_written_as_a_target_over_the_machine_counter(machines_api):
@@ -633,7 +645,9 @@ def test_a_tirazh_re_send_of_n_minus_done_ends_with_the_job_quantity_and_start_a
     body = {"kind": "cutting", "group_id": str(group_id), "length_mm": "325", "confirm_state": 102}
     machine.written(_post(admin, RUN, body).json()["id"])
     machine.report(_counter(START + 2))
-    sent = _post(admin, RUN, {**body, "values": {"total_set": "13"}})  # N 15 for the job, 2 done
+    over = _post(admin, RUN, {**body, "values": {"total_set": "13"}})  # N 15 for the job of 12, 2 done: 3 over
+    assert (over.status_code, over.json()["detail"]) == (422, "Сверх задания +3 шт — подтвердите")
+    sent = _post(admin, RUN, {**body, "values": {"total_set": "13"}, "over_confirm": 3})
     assert sent.status_code == 200, sent.text
     machine.written(sent.json()["id"])
     run = admin.get(RUN).json()["run"]

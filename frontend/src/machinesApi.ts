@@ -155,6 +155,10 @@ interface MachineCardBase {
   reported_at: string | null;
   age_seconds: number | null;
   error: string;
+  /** Сырой текст ошибки агента или связи — для инженера, в «Подключении»; null — нет (старый сервер). */
+  error_raw?: string | null;
+  /** Когда ПЛК отвечал в последний раз (ISO); null — не отвечал. */
+  plc_seen_at?: string | null;
 }
 
 export interface MachineCard extends MachineCardBase {

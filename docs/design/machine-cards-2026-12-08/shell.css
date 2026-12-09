@@ -1,0 +1,76 @@
+/* Общая оболочка карточки станка — макет 08.12.2026, токены ERP (frontend/src/styles.css :root). */
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --primary-ink: #0b7a6c; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c;
+  --warn-soft: #fff7e6; --warn-border: #f0b44c; --seg-bg: #e9eeee; --seg-fg: #4b5a58; --panel-soft: #f4f7f7;
+  --ok-soft: #ecfdf3; --ok-line: #b7e4c7; --danger-soft: #fdecea; --danger-line: #f5b5ae; --table-head: #f3f6f6;
+  --table-zebra: #f3f6f7; --sheet-line: #e7ebee;
+  font-family: "Open Sans", -apple-system, "Segoe UI", Roboto, Arial, sans-serif; color: var(--foreground);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: #a7b0ae; min-height: 100vh; padding: 20px 24px; font-size: 14px; }
+.tnum { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+button { font: inherit; cursor: pointer; }
+input, select { font: inherit; }
+
+/* Окно */
+.win { background: var(--card); border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.25); max-width: 1280px; margin: 0 auto; overflow: hidden; }
+.head { display: flex; align-items: center; gap: 10px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+.head h2 { font-size: 17px; margin: 0; font-weight: 700; }
+.head .model { color: var(--muted-foreground); font-size: 14px; font-weight: 400; }
+.head .sp { flex: 1; }
+
+/* Кнопки */
+.btn { border: 1px solid var(--border); border-radius: 8px; padding: 0 14px; height: 36px; font-size: 14px; font-weight: 600; background: var(--card); color: var(--foreground); }
+.btn.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn.big { height: 48px; font-size: 16px; padding: 0 22px; border-radius: 10px; }
+.btn:disabled { background: #eef1f1; border-color: #eef1f1; color: #8a9896; cursor: not-allowed; }
+.btn.danger { background: var(--tone-danger); border-color: var(--tone-danger); color: #fff; }
+.link { color: var(--primary-ink); font-weight: 600; background: none; border: 0; padding: 0; text-decoration: underline; text-underline-offset: 3px; }
+.icon { width: 32px; height: 32px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #8a9896; font-size: 16px; }
+.icon:hover { background: var(--accent); color: var(--foreground); }
+
+/* Полоса состояния: одна строка, цвет только при отклонении */
+.status { display: flex; align-items: center; gap: 14px; padding: 10px 20px; border-bottom: 1px solid var(--border); min-height: 52px; }
+.status .st { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; white-space: nowrap; }
+.status .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tone-ok); }
+.status .facts { color: var(--muted-foreground); font-size: 13.5px; }
+.status .facts b { color: var(--foreground); font-weight: 600; }
+.status .next { margin-left: auto; font-size: 14px; font-weight: 600; text-align: right; }
+.status.warn { background: var(--warn-soft); border-bottom-color: var(--warn-border); }
+.status.warn .dot { background: var(--tone-warn); } .status.warn .st { color: var(--tone-warn); }
+.status.danger { background: var(--danger-soft); border-bottom-color: var(--danger-line); }
+.status.danger .dot { background: var(--tone-danger); } .status.danger .st { color: var(--tone-danger); }
+.status.run .dot { background: var(--primary); box-shadow: 0 0 0 4px rgba(0,176,155,.18); }
+
+/* Тело */
+.body { padding: 16px 20px 0; }
+.sec-title { font-size: 15px; font-weight: 700; margin: 0; }
+.seg { display: inline-flex; background: var(--seg-bg); border-radius: 9px; padding: 3px; gap: 2px; }
+.seg button { border: 0; background: transparent; color: var(--seg-fg); padding: 0 14px; height: 34px; border-radius: 7px; font-weight: 600; font-size: 14px; }
+.seg button.on { background: #fff; color: var(--primary-ink); box-shadow: 0 1px 2px rgba(0,0,0,.12); }
+.seg .cnt { margin-left: 6px; font-size: 12px; background: #fff; color: var(--seg-fg); border-radius: 999px; padding: 1px 7px; }
+.seg button.on .cnt { background: #e8f6f4; color: var(--primary-ink); }
+.chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; padding: 2px 9px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.chip.ok { background: var(--ok-soft); color: var(--tone-ok); border: 1px solid var(--ok-line); }
+.chip.warn { background: var(--warn-soft); color: var(--tone-warn); border: 1px solid var(--warn-border); }
+.chip.grey { background: var(--accent); color: var(--seg-fg); }
+
+/* Полоса действия внизу */
+.act { display: flex; align-items: center; gap: 12px; padding: 14px 20px; margin-top: 16px; border-top: 1px solid var(--border); background: var(--panel-soft); }
+.act .sum { font-size: 15px; }
+.act .sum b { font-size: 17px; }
+.act .sp { flex: 1; }
+.act .why { color: var(--tone-danger); font-weight: 600; font-size: 14px; }
+.act .res { font-size: 13.5px; color: var(--tone-ok); font-weight: 600; }
+
+/* Свёрнутые блоки внизу */
+.folds { padding: 0 20px 14px; display: grid; gap: 0; }
+.fold { border-top: 1px solid var(--border); padding: 11px 2px; font-weight: 600; color: var(--seg-fg); display: flex; gap: 10px; align-items: center; }
+.fold::before { content: "▸"; color: #8a9896; }
+.fold .muted { font-weight: 400; font-size: 13px; }
+
+/* Подписи к макету (не часть экрана) */
+.note { max-width: 1280px; margin: 14px auto 0; background: #fffbe8; border: 1px dashed #d9c36a; border-radius: 8px; padding: 10px 14px; font-size: 13px; line-height: 1.5; }
+.note b { font-weight: 700; }

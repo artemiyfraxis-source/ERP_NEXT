@@ -10,7 +10,7 @@ function json(body: unknown, status = 200) {
 
 function card(state: number, stateText: string, overrides: Partial<MachineCard> = {}, alarm = 0): MachineCard {
   return {
-    equipment_id: "u19", inventory: "ОБ.019", name: "Линия резки", pc: "PC-OB019", ip: "192.168.1.71", service: "Мост ERP",
+    equipment_id: "u19", inventory: "ОБ.019", name: "Линия резки", pc: "PC-TEST", ip: "192.0.2.71", service: "Мост ERP",
     service_version: "mbd 1", bridge_version: "1.1.0", link: { code: "ok", text: "На связи", tone: "ok" },
     reported_at: "2026-11-19T10:00:00+03:00", age_seconds: 1, error: "",
     live: {
@@ -27,7 +27,7 @@ function card(state: number, stateText: string, overrides: Partial<MachineCard> 
 
 const RUNNING: MachineCommand = {
   id: "k1", status: "taken", status_text: "Выполняется", tone: "info", purpose: "control", command: "start",
-  state_before: null, state_after: null, summary: "Пуск", fields: [], error: "", created_by: "Слава",
+  state_before: null, state_after: null, summary: "Пуск", fields: [], error: "", created_by: "Оператор Тест",
   created_at: "2026-11-19T10:00:05+03:00", finished_at: null,
 };
 
@@ -64,7 +64,7 @@ it("Stop is there for everyone who sees the card and goes in one click; the rest
   await waitFor(() => expect(globalThis.fetch).toHaveBeenCalled());
   expect(screen.queryByRole("button", { name: "Пуск" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Сброс" })).toBeNull();
-  fireEvent.click(button("Стоп"));
+  fireEvent.click(button("Стоп по сети"));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].url).toBe("/api/production/machines/card/ОБ.019/command");
   expect(posts[0].body).toEqual({ command: "stop" });
@@ -73,7 +73,7 @@ it("Stop is there for everyone who sees the card and goes in one click; the rest
 it("ОТК reads the card but gets no Stop or any other command (review of #999)", async () => {
   mockApi(control({ can_control: false, can_stop: false, can_edit: false }));
   render(<Ob019Controls card={card(103, "Работает")} />);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Стоп" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Стоп по сети" })).toBeNull());
   for (const name of ["Пуск", "Сброс", "Сброс аварии"]) expect(screen.queryByRole("button", { name })).toBeNull();
 });
 
@@ -91,18 +91,43 @@ it("Start goes in one click with the state the card saw, no «руки убра�
   await waitFor(() => expect(noteOf("Пуск")).toBe("отправлено…"));
 });
 
-it("a disabled command says why on the row; no link — only Stop", async () => {
+it("a disabled command says why on the row; no link — one grey line instead of the buttons", async () => {
   mockApi(control());
   const { rerender } = render(<Ob019Controls card={card(100, "Не сброшен — нужен сброс", {}, 6)} />);
   await waitFor(() => expect(button("Сброс").disabled).toBe(false));
   expect(button("Пуск").disabled).toBe(true);
   expect(noteOf("Пуск")).toBe("сначала «Сброс»");
   expect(button("Сброс аварии").disabled).toBe(false);
+  expect(screen.getByText("красный грибок на станке.")).toBeVisible();
   rerender(<Ob019Controls card={card(100, "Не сброшен — нужен сброс", {
     link: { code: "stale", text: "Нет связи с ПК станка", tone: "danger" } })} />);
-  for (const name of ["Сброс", "Пуск", "Сброс аварии"]) expect(button(name).disabled).toBe(true);
-  expect(button("Стоп").disabled).toBe(false);
-  expect(noteOf("Стоп")).toBe("без связи может не дойти");
+  expect(screen.getByText(/Команды недоступны — нет связи со станком/)).toBeVisible();
+  // «Стоп по сети» stays even without a link — with the warning that it may not arrive.
+  expect(screen.getAllByRole("button")).toHaveLength(1);
+  expect(noteOf("Стоп по сети")).toBe("без связи может не дойти");
+  expect(screen.queryByRole("button", { name: "Пуск" })).toBeNull();
+  // The screen stop may not arrive: the physical E-stop is named here too (erp-machine-hmi §3).
+  expect(screen.getByText("красный грибок на станке.")).toBeVisible();
+});
+
+it("Start waits for «Записать в станок» while differences are unwritten, and says so on the row and upward", async () => {
+  mockApi(control());
+  const why: (string | undefined)[] = [];
+  const run = { id: "w1", kind: "cutting", label: "ГР-0007", stage: "ready" } as MachineRun;
+  const { rerender } = render(<Ob019Controls card={card(102, "Готов, ждёт пуска")} run={run} pending={2} onStartWhy={(text) => why.push(text)} />);
+  await waitFor(() => expect(noteOf("Пуск")).toBe("сначала «Записать в станок»"));
+  expect(button("Пуск")).toBeDisabled();
+  rerender(<Ob019Controls card={card(102, "Готов, ждёт пуска")} run={run} pending={0} onStartWhy={(text) => why.push(text)} />);
+  await waitFor(() => expect(button("Пуск")).toBeEnabled());
+  expect(why).toEqual(expect.arrayContaining(["сначала «Записать в станок»", ""]));
+});
+
+it("the rollers toggle says when the position was read from the machine and reports it upward", async () => {
+  mockApi(control());
+  const seen: (boolean | null)[] = [];
+  render(<Ob019Controls card={card(102, "Готов, ждёт пуска", { reported_at: "2026-11-19T10:00:05+03:00" })} onRollers={(value) => seen.push(value)} />);
+  await waitFor(() => expect(noteOf(/Ролики опущены/)).toMatch(/^прочитано со станка \d\d:\d\d$/));
+  expect(seen).toContain(false);
 });
 
 it("a refused command shows the server's reason under its button", async () => {
@@ -118,7 +143,7 @@ it("while a command runs the others wait and its progress is under it; a done on
   const { unmount } = render(<Ob019Controls card={card(102, "Готов, ждёт пуска")} />);
   await waitFor(() => expect(noteOf("Пуск")).toBe("отправлено…"));
   expect(button("Пуск").disabled).toBe(true);
-  expect(button("Стоп").disabled).toBe(false);
+  expect(button("Стоп по сети").disabled).toBe(false);
   unmount();
   vi.restoreAllMocks();
   const posts = mockApi(control({ commands: [{ ...RUNNING, id: "new", status: "done", status_text: "Выполнено",
