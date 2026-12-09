@@ -85,8 +85,8 @@ it("compares the ETK with the live press, highlights only the difference and con
   expect((screen.getByRole("radio", { name: /Опрессовка терминалов · ЭТК 3/ }) as HTMLInputElement).checked).toBe(true);
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
   expect(row("Высота обжима жилы").className).toBe("is-diff");
-  expect(within(row("Высота обжима жилы")).getByText("1,250 мм ± 0,050")).toBeTruthy();
-  expect(within(row("Высота обжима жилы")).getByText("пределы пресса 0,500–4,000 мм")).toBeTruthy();
+  expect(within(row("Высота обжима жилы")).getByText("1,25 мм")).toBeTruthy();
+  expect(within(row("Высота обжима жилы")).getByText("пределы пресса 0,50–4,00 мм")).toBeTruthy();
   expect(row("Аппликатор").className).toBe("");
   expect(row("Клемма").className).toBe("");
   // Not in the ETK: the newest эталон of the same terminal says it, with its date.
@@ -123,7 +123,7 @@ it("records a setup without a task only with a reason and fills from the press, 
   fireEvent.click(button);
   await screen.findByText(/^Записано в ERP \d\d:\d\d$/);
   expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ task_id: null, reason: "смена аппликатора",
-    contact: "61117-4", values: { applicator: "A-12", crimp_height_mm: "1,150" } });
+    contact: "61117-4", values: { applicator: "A-12", crimp_height_mm: "1,15" } });
   expect(calls.some((call) => call.url.endsWith("/etk"))).toBe(false);
 });
 
@@ -132,7 +132,7 @@ it("does not prefill «Настроено» from stale press words and greys the
   mount({ fresh: false }, { ...SETUP, open_tasks: [], configuration: null, references: [] });
   expect((within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement).value).toBe("");
   expect(screen.getByRole("columnheader", { name: "На прессе · последние" })).toBeTruthy();
-  expect(within(row("Высота обжима жилы")).getByText("1,250 мм ± 0,050").className).toContain("machine-muted");
+  expect(within(row("Высота обжима жилы")).getByText("1,25 мм").className).toContain("machine-muted");
 });
 
 it("says why the command waits: no right, or a task of another technician", () => {
@@ -166,7 +166,7 @@ it("without a setup model shows the press rows and saves them by their names", a
   fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "проверка" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
   await screen.findByText(/^Записано в ERP/);
-  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ values: { "Аппликатор": "A-12", "Высота обжима жилы, мм": "1,250", "Программа пресса": "61117-4" } });
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ values: { "Аппликатор": "A-12", "Высота обжима жилы, мм": "1,25", "Программа пресса": "61117-4" } });
 });
 
 const REF = SETUP.references[0];
@@ -247,7 +247,7 @@ it("a name the press holds differently stays empty, and «как есть» reco
   expect(confirm.textContent).toContain("аппликатор (запишется как на прессе: A-77)");
   fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
   await screen.findByText(/^Записано в ERP/);
-  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,150" } });
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,15" } });
 });
 
 it("the confirmation closes by itself once nothing differs any more (the press was set meanwhile)", async () => {
@@ -281,7 +281,7 @@ it("says in words what the press holds: ✓ on a match, how far outside the tole
   expect(within(row("Высота обжима изоляции")).getByText("пресс не сообщает")).toBeTruthy();
   const bar = screen.getByLabelText("Команда наладки");
   expect(bar.textContent).toContain("2 из 3 проверяемых как требуется");
-  expect(bar.textContent).toContain("Высота жилы 2,580 мм вне допуска — поправьте на пульте");
+  expect(bar.textContent).toContain("Высота жилы 2,58 мм вне допуска — поправьте на пульте");
 });
 
 it("offline: «Настроено» stays empty with grey samples from the ETK and the command says to type it from the press panel", async () => {

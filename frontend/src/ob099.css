@@ -92,6 +92,8 @@
 .ob099-act { display: flex; flex-wrap: nowrap; align-items: center; gap: 8px 12px; padding: 14px 20px; margin-top: 16px; border-top: 1px solid var(--border);
   background: var(--panel-soft); }
 .ob099-act .sum { font-size: 15px; }
+/* «2 из 3 проверяемых как требуется» moves as one piece, never split over two lines (shots 09.12, 1366–1600). */
+.ob099-act .sum .tnum { white-space: nowrap; }
 .ob099-act .sum b { font-size: 17px; }
 .ob099-act .sp { flex: 1; }
 .ob099-act .why { flex: 0 1 auto; min-width: 0; max-width: 46%; font-size: 14px; font-weight: 600; text-align: right; }

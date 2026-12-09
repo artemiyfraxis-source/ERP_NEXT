@@ -81,7 +81,8 @@ export function heightBounds(required: string, tolerance: number | null = null):
 const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? "параметр"
   : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? "параметра" : "параметров";
 
-const mm3 = (value: number) => formatNumber(value, { digits: 3, minDigits: 3 });
+/** Миллиметры пресса: два знака, третий — только когда он есть («2,58», «2,583»), как требуемое в ЭТК. */
+const mm3 = (value: number) => formatNumber(value, { digits: 3, minDigits: 2 });
 
 /** Строка таблицы: `id` — что это на прессе и в ЭТК; `key` — ключ записи (параметр модели наладки, без модели —
  *  подпись с единицей; «contact»/«wire» — клемма и провод записи). */
@@ -238,13 +239,12 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
       case "crimp_height_mm": {
         const height = live.crimp.height_mm;
         if (height === null) return { shown: EMPTY, raw: "", fits: null, muted: true };
-        const tolerance = live.crimp.tolerance_mm === null ? "" : ` ± ${mm3(live.crimp.tolerance_mm)}`;
         const need = requiredOf(key).value;
         const fits = compared(heightFits(need, height, live.crimp.tolerance_mm));
         const bounds = heightBounds(need, live.crimp.tolerance_mm);
         const note = fits === false && bounds
           ? height > bounds[1] ? `выше допуска на ${deviation(height - bounds[1])} мм` : `ниже допуска на ${deviation(bounds[0] - height)} мм` : undefined;
-        return { shown: `${mm3(height)} мм${tolerance}`, raw: mm3(height), fits, note };
+        return { shown: `${mm3(height)} мм`, raw: mm3(height), fits, note };
       }
       default: return { shown: "пресс не сообщает", raw: "", fits: null, muted: true };
     }
