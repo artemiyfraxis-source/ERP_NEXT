@@ -49,3 +49,18 @@ table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 1
 .cutting-assign-sum { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .cutting-assign-date { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cutting-assign-date > span { width: 70px; color: var(--muted-foreground); }
+/* Tablet 1024 (walk 09.12): the started combined group was 1245 px wide — «Готово», «Простой», «Подробно» off screen.
+   Below 1280 the wire and item names and the headers wrap; on touch every control of the card is ≥ 44 px (as #1292). */
+@media (max-width: 1279px) {
+  .cutting-batch-table th { white-space: normal; vertical-align: bottom; }
+  .cutting-batch-table th, .cutting-batch-table td { padding-left: 6px; padding-right: 6px; }
+  .cutting-batch-table td.cutting-line-name, .cutting-batch-table td.cutting-line-item { white-space: normal; min-width: 120px; }
+  .cutting-batch-bar input[type="search"] { width: 200px; }
+}
+@media (pointer: coarse) {
+  .cutting-line-act button, .cutting-line-act input, .cutting-chip, .cutting-batch-bar input[type="search"],
+  .cutting-defect-form select, .cutting-defect-form input { min-height: 44px; }
+  .cutting-line-act button { min-width: 44px; }
+}
+.cutting-defect-form output { display: block; padding: 8px 0; font-weight: 600; }
+.cutting-machine-wait { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }

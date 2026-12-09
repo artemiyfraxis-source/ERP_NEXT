@@ -39,7 +39,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const [group, setGroup] = useState(initialGroup);
   useEffect(() => setGroup(initialGroup), [initialGroup]);
   const rows = cuttingRows(group);
-  const [view, setView] = useState<"" | "submit" | "ready" | "instruction" | "labels" | "downtime" | "remaining" | "outside" | "assign">("");
+  const [view, setView] = useState<"" | "submit" | "defect" | "ready" | "instruction" | "labels" | "downtime" | "remaining" | "outside" | "assign">("");
   const look = cuttingLook(group);
   const canPrint = useCanPrint();
   // «Печать этикеток»: printed / remaining per КБ from the print queue; reloaded after the print window closes.
@@ -90,7 +90,31 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const left = (row: CuttingMember) => Math.max(0, Number(row.operation_quantity) - Number(row.good) - Number(row.defects));
   // Ключ с уже сданным: после «Готово» поле возвращается к остатку само.
   const qtyKey = (row: CuttingMember) => `${row.id}:${row.good}:${row.defects}`;
-  const qtyOf = (row: CuttingMember) => rowQty[qtyKey(row)] ?? String(left(row));
+  // ОБ.019 count of a strict cut group fills «Готово» of the КБ of that length (it used to fill «Сдать группу», which
+  // «Брак…» opened — walk 09.12). Keyed like the typed value: after a hand-in the field returns to the remainder.
+  // Read again after every hand-in (group.version): the server takes the handed-in pieces per КБ, so the line and the
+  // pre-fill never stay from before. «Готово» waits for the answer — pressed earlier it would send the whole remainder.
+  const [machine, setMachine] = useState<{ state: "idle" | "loading" | "ready" | "failed"; runs: CuttingMachineRun[]; filled: Record<string, string> }>(
+    { state: "idle", runs: [], filled: {} });
+  const live = !readOnly && Boolean(session) && ownsSession && session?.status === "В работе" && !group.partial_view;
+  const machineCounted = (view === "ready" || view === "instruction") && perRow && !batch && live;
+  useEffect(() => {
+    if (!machineCounted) return;
+    let alive = true;
+    setMachine({ state: "loading", runs: [], filled: {} });
+    machineControlApi.cuttingRuns(group.id).then((answer) => {
+      if (!alive) return;
+      if (!Array.isArray(answer?.runs)) { setMachine({ state: "failed", runs: [], filled: {} }); return; }
+      const members = cuttingRows(group);
+      const byId: Record<string, string> = Object.assign({}, ...answer.runs.filter((item) => item.count !== null)
+        .map((item) => machineGood(members, item.length_mm, item.count ?? 0)));
+      const filled = Object.fromEntries(members.filter((row) => row.id in byId).map((row) => [qtyKey(row), byId[row.id]]));
+      setMachine({ state: "ready", runs: answer.runs, filled });
+    }).catch(() => { if (alive) setMachine({ state: "failed", runs: [], filled: {} }); });
+    return () => { alive = false; };
+  }, [machineCounted, group.id, group.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const machineWait = machineCounted && machine.state !== "ready" && machine.state !== "failed";
+  const qtyOf = (row: CuttingMember) => rowQty[qtyKey(row)] ?? machine.filled[qtyKey(row)] ?? String(left(row));
   const qtyOk = (row: CuttingMember) => { const n = Number(qtyOf(row)); return Number.isInteger(n) && n > 0 && n <= left(row); };
   function rowDone(row: CuttingMember) {
     if (!qtyOk(row)) return;
@@ -131,8 +155,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       : <input type="number" name={`ready-${row.id}`} autoComplete="off" min="1" max={left(row)} step="1" inputMode="numeric" aria-label={`Сколько готово ${row.item}`}
         disabled={!working || disabled} value={qtyOf(row)} onChange={(event) => setRowQty((current) => ({ ...current, [qtyKey(row)]: event.target.value }))} /> },
     { key: "act", title: "", value: () => "", render: (row) => row.state === "done" ? <span className="cutting-row-done">Сдано</span>
-      : <button type="button" className="primary small" disabled={!working || disabled || !qtyOk(row)} aria-label={`Готово ${row.item}`}
-        title={waitHint} onClick={() => rowDone(row)}>Готово</button> },
+      : <button type="button" className="primary small" disabled={!working || disabled || !qtyOk(row) || machineWait} aria-label={`Готово ${row.item}`}
+        title={waitHint ?? (machineWait ? "Читается счётчик станка…" : undefined)} onClick={() => rowDone(row)}>Готово</button> },
   ];
   const kindColumns: Record<"cut" | "labels" | "tubes", DataColumn<CuttingMember>[]> = {
     cut: [
@@ -206,7 +230,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
           {working && perRow && !batch && <button type="button" className="primary" disabled={disabled} aria-haspopup="dialog"
             onClick={() => { setError(""); setView("ready"); }}>Готово…</button>}
           <button type="button" className="secondary" disabled={disabled || !ownsSession || session?.status !== "В работе" || group.partial_view}
-            aria-haspopup="dialog" onClick={() => { setError(""); setView("submit"); }}>{perRow ? "Брак…" : "Сдать…"}</button>
+            aria-haspopup="dialog" onClick={() => { setError(""); setView(perRow ? "defect" : "submit"); }}>{perRow ? "Брак…" : "Сдать…"}</button>
           {group.downtime ? <button type="button" className="secondary" disabled={disabled || !ownsSession || group.partial_view}
             onClick={() => void act(() => productionApi.cuttingDowntime(group.id, group.version, "stop", {}, work("downtime-stop")))}>Закончить простой</button>
             : <button type="button" className="secondary" disabled={disabled || !ownsSession || group.partial_view} aria-haspopup="dialog"
@@ -255,9 +279,11 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       {group.downtime && <> · {group.downtime.reason_name}{group.downtime.comment ? ` · ${group.downtime.comment}` : ""}</>}</div>}
     {group.partial_view && <div className="warning-inline">Показаны только назначенные вам КБ. Этикетки — для показанных КБ.</div>}
     {(group.machine_warnings ?? []).map((warning) => <div key={warning} className="warning-inline" role="status">{warning}</div>)}
-    {error && !["submit", "downtime", "ready"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
+    {error && !["submit", "defect", "downtime", "ready"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
     {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
     {view === "submit" && <GroupSubmit group={group} busy={disabled} error={error} close={() => setView("")}
+      submit={(values, key) => act(() => productionApi.submitCuttingGroup(group.id, group.version, values, { onBehalfOf, key }))} />}
+    {view === "defect" && <GroupDefect group={group} batch={batch} busy={disabled} error={error} close={() => setView("")}
       submit={(values, key) => act(() => productionApi.submitCuttingGroup(group.id, group.version, values, { onBehalfOf, key }))} />}
     {view === "downtime" && <GroupDowntime busy={disabled} error={error} close={() => setView("")}
       submit={(reason, comment, key) => act(() => productionApi.cuttingDowntime(group.id, group.version, "start", { reason, comment }, { onBehalfOf, key }))} />}
@@ -274,6 +300,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
           <button type="button" className="secondary" disabled={disabled} onClick={() => setView("")}>Закрыть</button></div>
         {error && <div className="error-banner" role="alert">{error}</div>}
         {waitHint && <div className="warning-inline">{waitHint}</div>}
+        <MachineState machine={machine} counted={machineCounted} />
         <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look as "cut" | "labels" | "tubes"]} rowKey={rowKey} label="Готово по КБ группы" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
       </div>
     </PageWindow>}
@@ -282,6 +309,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       {error && <div className="error-banner" role="alert">{error}</div>}
       {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
       {perRow && !readOnly && waitHint && <div className="warning-inline">{waitHint}</div>}
+      <MachineState machine={machine} counted={machineCounted} />
       {look === "batch" ? null : look === "tubes"
         ? <DataTable rows={tubeRows} columns={tubeColumns} rowKey={(row) => row.id} label="Трубки по КБ" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
         : <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look]} rowKey={rowKey} label={look === "labels" ? "Этикетки по КБ группы" : "КБ группы резки"} compactBelow={Infinity} pageSize={1000} phoneCards={false} />}
@@ -337,13 +365,7 @@ function GroupSubmit({ group, close, submit, busy, error }: { group: CuttingGrou
     <div className="panel cutting-submit">
       <h2>Сдать группу · {group.project} · {rows.length} КБ</h2>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      {machineRuns.map((item) => <p key={item.run_id} className={item.count === null || item.unknown ? "warning-inline" : "cutting-machine-count"} role="status">
-        {item.count === null
-          ? `${item.inventory}: счётчик станка сброшен — введите годные длины ${item.length_mm.replace(".", ",")} мм вручную`
-          : `Счётчик ${item.inventory}: ${formatNumber(item.count)} шт провода ${item.length_mm.replace(".", ",")} мм`
-            + `${item.runs > 1 ? `, прогонов: ${item.runs}` : ""} (последний — ${formatMoment(at(item.closed_at))}) — годные заполнены, проверьте и укажите брак`
-            + `${item.unknown ? "; часть прогонов без счётчика станка — добавьте их вручную" : ""}`}
-      </p>)}
+      <MachineCounts runs={machineRuns} filled="годные заполнены, проверьте и укажите брак" />
       <DataTable rows={rows} rowKey={rowKey} label="Сдача по КБ" compactBelow={Infinity} pageSize={1000} columns={[
         { key: "item", title: "КБ", value: (row) => row.item },
         { key: "name", title: "Изделие", value: (row) => row.name, grow: true },
@@ -359,6 +381,84 @@ function GroupSubmit({ group, close, submit, busy, error }: { group: CuttingGrou
       ]} />
       <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Закрыть</button>
         <button type="button" className="primary" disabled={busy || !valid} onClick={save}>{busy ? "Сохранение…" : "Сдать группу"}</button></div>
+    </div>
+  </PageWindow>;
+}
+
+/** Closed ОБ.019 runs of the group not yet handed in: the count per wire length, or why it must be typed by hand. */
+function MachineCounts({ runs, filled }: { runs: CuttingMachineRun[]; filled: string }) {
+  return <>{runs.map((item) => <p key={item.run_id} className={item.count === null || item.unknown ? "warning-inline" : "cutting-machine-count"} role="status">
+    {item.count === null
+      ? `${item.inventory}: счётчик станка сброшен — введите годные длины ${item.length_mm.replace(".", ",")} мм вручную`
+      : `Счётчик ${item.inventory}: ${formatNumber(item.count)} шт провода ${item.length_mm.replace(".", ",")} мм`
+        + `${item.runs > 1 ? `, прогонов: ${item.runs}` : ""} (последний — ${formatMoment(at(item.closed_at))}) — ${filled}`
+        + `${item.unknown ? "; часть прогонов без счётчика станка — добавьте их вручную" : ""}`}
+  </p>)}</>;
+}
+
+/** The ОБ.019 count in «Готово по КБ» / «Инструкция»: the runs once read; unavailable — said, nothing pre-filled. */
+function MachineState({ machine, counted }: { machine: { state: string; runs: CuttingMachineRun[] }; counted: boolean }) {
+  if (!counted) return null;
+  if (machine.state === "failed") return <p className="warning-inline" role="status">Счётчик станка недоступен — «Готово» заполнено остатком КБ, проверьте количество</p>;
+  if (machine.state !== "ready") return <p className="cutting-machine-wait" role="status">Читается счётчик станка…</p>;
+  return <MachineCounts runs={machine.runs} filled="«Готово» заполнено, проверьте" />;
+}
+
+const lineText = (line: CuttingLine) => [[...new Set([line.art, line.name, line.text].filter(Boolean))].join(" "),
+  line.length_mm == null ? "" : `${formatNumber(line.length_mm)} мм`].filter(Boolean).join(" · ");
+
+/** «Брак…» of a group with per-row / per-line «Готово» (walk 09.12): records a defect only — one КБ, which cut, how many
+ *  sets, its character and description. Good is handed in by «Готово»; this window never hands in good. */
+function GroupDefect({ group, batch, close, submit, busy, error }: { group: CuttingGroup; batch: boolean; close: () => void;
+  busy: boolean; error: string; submit: (rows: CuttingSubmission[], key: string) => Promise<void> }) {
+  const leftOf = (row: CuttingMember) => Math.max(0, Number(row.operation_quantity) - Number(row.good) - Number(row.defects));
+  const rows = cuttingRows(group).filter((row) => leftOf(row) > 0);
+  const [memberId, setMemberId] = useState(rows[0]?.id ?? "");
+  const [lineKey, setLineKey] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [character, setCharacter] = useState("");
+  const [description, setDescription] = useState("");
+  const retry = useRef({ payload: "", key: crypto.randomUUID() });
+  const row = rows.find((item) => item.id === memberId);
+  const lines = batch ? batchLines(group).filter((line) => line.member_id === memberId) : [];
+  const line = lines.find((item) => item.key === lineKey);
+  const count = Number(quantity);
+  const max = row ? leftOf(row) : 0;
+  const valid = Boolean(row) && Number.isInteger(count) && count > 0 && count <= max && Boolean(character.trim())
+    && Boolean(description.trim()) && (!lines.length || Boolean(line));
+  function save() {
+    if (!row || !valid) return;
+    const text = line ? `Отрезок: ${lineText(line)}. ${description.trim()}` : description.trim();
+    const result: CuttingSubmission[] = [{ member_id: row.id, good_quantity: "0", defect_quantity: String(count),
+      defect_character: character.trim(), defect_description: text.slice(0, 2000) }];
+    const payload = JSON.stringify({ version: group.version, rows: result });
+    if (retry.current.payload !== payload) retry.current = { payload, key: crypto.randomUUID() };
+    void submit(result, retry.current.key);
+  }
+  return <PageWindow label="Брак группы резки" width={640} close={() => { if (!busy) close(); }}>
+    <div className="panel cutting-defect-form">
+      <h2>Брак · {group.project} · {group.number}</h2>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      {!rows.length && <div className="empty">Все КБ группы сданы — брак записывать некуда.</div>}
+      {rows.length > 0 && <div className="form-grid">
+        <label className="wide">КБ<select name="defect-member" disabled={busy} value={memberId}
+          onChange={(event) => { setMemberId(event.target.value); setLineKey(""); }}>
+          {rows.map((item) => <option key={item.id} value={item.id}>{item.item} · {item.name}</option>)}
+        </select></label>
+        {lines.length > 0 && <label className="wide">Отрезок<select name="defect-line" disabled={busy} value={lineKey} onChange={(event) => setLineKey(event.target.value)}>
+          <option value="">Выберите отрезок…</option>
+          {lines.map((item) => <option key={item.key} value={item.key}>{lineText(item)}</option>)}
+        </select></label>}
+        <label>Брак, шт ПФ<input type="number" name="defect-quantity" autoComplete="off" min="1" max={max} step="1" inputMode="numeric"
+          disabled={busy} value={quantity} onChange={(event) => setQuantity(event.target.value)} /></label>
+        <label>Осталось сдать, шт ПФ<output className="num">{formatNumber(max)}</output></label>
+        <label className="wide">Характер брака<input name="defect-character" autoComplete="off" maxLength={255} disabled={busy}
+          value={character} onChange={(event) => setCharacter(event.target.value)} /></label>
+        <label className="wide">Описание брака<input name="defect-description" autoComplete="off" maxLength={1700} disabled={busy}
+          value={description} onChange={(event) => setDescription(event.target.value)} /></label>
+      </div>}
+      <div className="form-actions"><button type="button" className="secondary" disabled={busy} onClick={close}>Закрыть</button>
+        <button type="button" className="primary" disabled={busy || !valid} onClick={save}>{busy ? "Сохранение…" : "Записать брак"}</button></div>
     </div>
   </PageWindow>;
 }

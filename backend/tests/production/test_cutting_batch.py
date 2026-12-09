@@ -10,6 +10,7 @@ from sqlalchemy import select
 
 from app.main import app
 from app.modules.production.cutting import BATCH_RECIPE_VERSION, digest
+from app.modules.production.cutting_batch import good_allowed
 from app.modules.production.cutting_infrastructure import CuttingOutputRow
 from app.modules.production.domain import ProductionValidationError
 from app.modules.techcards.project_cards import ProjectTechcard
@@ -552,6 +553,38 @@ def test_a_defect_set_counts_as_made_pieces_on_every_line_and_the_rest_still_pos
                     member_id=row["id"], line_key="1:2", quantity=3)
     assert replay.status_code == 200, replay.text
     assert outputs() == 2
+
+
+def test_the_kb_window_never_hands_in_good_beyond_the_ticked_cuts(started):
+    """Walk 09.12: «Брак…» handed in a whole КБ with 3 of 14 cuts ticked. Good through the КБ window is refused beyond
+    the sets the ticked lines cover; a defect alone still goes through."""
+    client, operator, group = started
+    one = post_line(client, operator, group, "КБ1", "1:1", 8)  # 1:2 untouched: no set is cut yet
+    assert one.status_code == 200, one.text
+    group = one.json()["group"]
+    row = next(r for r in group["rows"] if r["item"] == "КБ1")
+    refused = action(client, operator, group, "submit", rows=[{
+        "member_id": row["id"], "good_quantity": "4", "defect_quantity": "0"}])
+    assert refused.status_code == 422 and "годных больше, чем отмечено отрезков (0 шт)" in refused.json()["detail"]
+    assert outputs() == 0
+    two = post_line(client, operator, group, "КБ1", "1:2", 2)  # 2 sets covered → posted by the lines themselves
+    assert two.status_code == 200, two.text
+    group = two.json()["group"]
+    assert Decimal(next(r for r in group["rows"] if r["item"] == "КБ1")["good"]) == 2
+    more = action(client, operator, group, "submit", rows=[{
+        "member_id": row["id"], "good_quantity": "1", "defect_quantity": "0"}])
+    assert more.status_code == 422 and "КБ1" in more.json()["detail"]
+    defect = submit_defect(client, operator, group, "КБ1", 1)
+    assert defect.status_code == 200, defect.text
+    assert outputs() == 2
+
+
+def test_good_allowed_counts_only_sets_the_lines_cover_beyond_the_handed_in():
+    lines = [{"key": "a", "per_unit": "2"}, {"key": "b", "per_unit": "1"}]
+    assert good_allowed(lines, {"a": Decimal(8)}, Decimal(4), Decimal(0)) == 0
+    assert good_allowed(lines, {"a": Decimal(8), "b": Decimal(3)}, Decimal(4), Decimal(1)) == 2
+    assert good_allowed(lines, {"a": Decimal(8), "b": Decimal(4)}, Decimal(4), Decimal(4)) == 0
+    assert good_allowed([], {}, Decimal(4), Decimal(0)) is None
 
 
 def test_a_return_stops_at_what_the_kb_handed_in(started):

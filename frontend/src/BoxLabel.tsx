@@ -121,7 +121,9 @@ export function BoxLabelPanel({ number, box, stage = "", fixed = false, final = 
     <div className="box-label-actions">
       <button type="button" className="secondary" disabled={!box} onClick={() => void copy()}>Копировать код</button>
       <button type="button" className="secondary" disabled={!box} onClick={print}>Печать этикетки</button>
-      <button type="button" className="primary" ref={done} onClick={close}>Подписал</button>
+      {/* Walk 09.12: «Подписал» only closed the panel and recorded nothing — the ERP keeps no signing of a box (the
+          signature is the code written on it), so the button closes and says so. */}
+      <button type="button" className="primary" ref={done} onClick={close}>Закрыть</button>
     </div>
     <small className="box-label-status" role="status" aria-live="polite">{copied}</small>
   </div>;

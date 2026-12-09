@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { BoxLabelPanel, BoxName, boxCodeKey, boxMatches, boxTitle, buildBoxLabelHtml } from "./BoxLabel";
 import type { ProductionBox } from "./api";
@@ -40,7 +40,7 @@ it("label holds the code, quantity, stage and the accounting number, escaped", (
   expect(html).toContain("size: 58mm 40mm");
 });
 
-it("after «Сдать» shows the code big, copies it and closes on «Подписал»", async () => {
+it("after «Сдать» shows the code big, copies it and closes on «Закрыть» (nothing to sign in the ERP)", async () => {
   const writeText = vi.fn().mockResolvedValue(undefined);
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
   const close = vi.fn();
@@ -49,13 +49,14 @@ it("after «Сдать» shows the code big, copies it and closes on «Подп�
   expect(screen.getByLabelText("Код коробки")).toHaveTextContent("180К.11·КБ1·13.10·Б07·3");
   expect(dialog).toHaveTextContent("В коробке 12 шт");
   expect(dialog).toHaveTextContent("КБ1 · Сборка");
-  expect(screen.getByRole("button", { name: "Подписал" })).toHaveFocus();
+  expect(within(dialog).getByRole("button", { name: "Закрыть" })).toHaveFocus();
+  expect(screen.queryByRole("button", { name: "Подписал" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Копировать код" }));
   expect(writeText).toHaveBeenCalledWith("180К.11·КБ1·13.10·Б07·3");
   expect(await screen.findByText("Скопировано")).toBeInTheDocument();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(close).toHaveBeenCalledTimes(1);
-  fireEvent.click(screen.getByRole("button", { name: "Подписал" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   expect(close).toHaveBeenCalledTimes(2);
 });
 
