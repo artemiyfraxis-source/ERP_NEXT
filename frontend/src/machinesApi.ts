@@ -87,9 +87,14 @@ export interface UnitSetup {
   open_tasks: { id: string; version: number; status: string; operation: string; planned_start: string | null; planned_finish: string | null; mine: boolean; can_confirm: boolean;
     /** Операция задания и позиция ЭТК, для которой наладка (пресс читает из неё клемму, аппликатор, высоту обжима). */
     source?: { task_id: string; operation_id: string; etk_position: number } | null }[];
-  history: { at: string; by: string; operation: string; reason: string; values: Record<string, string> }[];
+  history: { at: string; by: string; operation: string; reason: string; values: Record<string, string>;
+    /** «Подтвердить, как есть»: принято не как требуется — своя причина и каждое отличие. */
+    as_is?: boolean; as_is_reason?: string; deviations?: SetupDeviation[] }[];
   online: boolean;
 }
+
+/** Параметр, принятый «как есть»: что требовалось (с допуском и источником), что было на станке, что записано. */
+export interface SetupDeviation { parameter: string; required: string; on_machine: string; recorded: string }
 
 export interface ConfigurationDraft {
   expected_version: number;
@@ -100,6 +105,10 @@ export interface ConfigurationDraft {
   wire?: string;
   contact?: string;
   reason: string;
+  /** «Подтвердить, как есть»: причина обязательна, отличия — каждое. */
+  as_is?: boolean;
+  as_is_reason?: string;
+  deviations?: SetupDeviation[];
 }
 
 export interface Ob019Live {

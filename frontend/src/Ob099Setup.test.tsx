@@ -9,7 +9,7 @@ function json(body: unknown, status = 200) {
 
 const LIVE: Ob099Live = {
   state: { text: "Готов", tone: "ok" }, alarms: [],
-  job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "260122-A2" },
+  job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "ТЕСТ-0001" },
   crimp: { height_mm: 1.25, tolerance_mm: 0.05, height_min_mm: 0.5, height_max_mm: 4, cfm_on: true, work_mode: true },
   counters: { total_set: 1400, batch_set: 700, total_done: 156, batch_done: 156 }, tools: [],
 };
@@ -82,20 +82,19 @@ it("compares the ETK with the live press, highlights only the difference and con
   const calls = serve();
   const { reload, hint } = mount();
   expect(screen.getByText(PRESS_READ_ONLY)).toBeTruthy();
-  expect(screen.getByText(/На прессе: клемма 61117-4 · аппликатор A-12 · провод A · высота 1,250 мм/)).toBeTruthy();
   expect((screen.getByRole("radio", { name: /Опрессовка терминалов · ЭТК 3/ }) as HTMLInputElement).checked).toBe(true);
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
   expect(row("Высота обжима жилы").className).toBe("is-diff");
-  expect(within(row("Высота обжима жилы")).getByText("1,250 мм ± 0,050")).toBeTruthy();
-  expect(within(row("Высота обжима жилы")).getByText("мм · пределы пресса 0,500–4,000")).toBeTruthy();
+  expect(within(row("Высота обжима жилы")).getByText("1,25 мм")).toBeTruthy();
+  expect(within(row("Высота обжима жилы")).getByText("пределы пресса 0,50–4,00 мм")).toBeTruthy();
   expect(row("Аппликатор").className).toBe("");
   expect(row("Клемма").className).toBe("");
   // Not in the ETK: the newest эталон of the same terminal says it, with its date.
-  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,9 · эталон 18.11");
+  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,9из эталона 18.11");
   // The press differs from the ETK: its value is not copied into «Настроено».
   expect((within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement).value).toBe("");
-  await waitFor(() => expect(hint).toHaveBeenLastCalledWith(
-    "Пресс не как требуется: высота обжима жилы — выставьте на пульте пресса и нажмите «Подтвердить наладку»"));
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "высота жилы не по ЭТК",
+    hint: "Выставьте 1,10–1,20 мм на пульте и нажмите «Подтвердить наладку»" }));
 
   fireEvent.change(within(row("Высота обжима жилы")).getByRole("textbox"), { target: { value: "1,15" } });
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить наладку" }));
@@ -103,12 +102,18 @@ it("compares the ETK with the live press, highlights only the difference and con
   const confirm = screen.getByRole("alertdialog", { name: "Не как требуется" });
   expect(confirm.textContent).toContain("Подтвердить, как есть: 1 параметр не как требуется — высота обжима жилы");
   expect(calls.some((call) => call.method === "POST")).toBe(false);
-  fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
+  // A task gives no reason of its own: «как есть» waits for one, said next to the button.
+  const asIs = within(confirm).getByRole("button", { name: "Подтвердить, как есть" });
+  expect(asIs).toBeDisabled();
+  expect(confirm.textContent).toContain("без причины не записывается");
+  fireEvent.change(within(confirm).getByRole("textbox", { name: "Причина" }), { target: { value: "проба на образцах, мастер разрешил" } });
+  fireEvent.click(asIs);
   expect(await screen.findByText(/^Записано в ERP \d\d:\d\d · задание наладки готово$/)).toBeTruthy();
   const posted = calls.filter((call) => call.method !== "GET");
   expect(posted).toEqual([{ url: "/api/production/setup-model/ОБ.099.1/configuration", method: "POST", body: {
     expected_version: 4, task_id: "s1", task_version: 1, values: { applicator: "A-12", crimp_height_mm: "1,15", ins_crimp_height_mm: "1,9" },
-    wire: "A", contact: "61117-4", reason: "" } }]);
+    wire: "", contact: "61117-4", reason: "", as_is: true, as_is_reason: "проба на образцах, мастер разрешил",
+    deviations: [{ parameter: "Высота обжима жилы", required: "1,10–1,20 мм (из ЭТК)", on_machine: "1,25 мм", recorded: "1,15" }] } }]);
   expect(calls.some((call) => /\/machines\/card\/|\/command|\/write|\/run/.test(call.url))).toBe(false);
   expect(reload).toHaveBeenCalled();
 });
@@ -124,7 +129,7 @@ it("records a setup without a task only with a reason and fills from the press, 
   fireEvent.click(button);
   await screen.findByText(/^Записано в ERP \d\d:\d\d$/);
   expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ task_id: null, reason: "смена аппликатора",
-    contact: "61117-4", values: { applicator: "A-12", crimp_height_mm: "1,150" } });
+    contact: "61117-4", values: { applicator: "A-12", crimp_height_mm: "1,15" } });
   expect(calls.some((call) => call.url.endsWith("/etk"))).toBe(false);
 });
 
@@ -133,7 +138,7 @@ it("does not prefill «Настроено» from stale press words and greys the
   mount({ fresh: false }, { ...SETUP, open_tasks: [], configuration: null, references: [] });
   expect((within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement).value).toBe("");
   expect(screen.getByRole("columnheader", { name: "На прессе · последние" })).toBeTruthy();
-  expect(within(row("Высота обжима жилы")).getByText("1,250 мм ± 0,050").className).toContain("machine-muted");
+  expect(within(row("Высота обжима жилы")).getByText("1,25 мм").className).toContain("machine-muted");
 });
 
 it("says why the command waits: no right, or a task of another technician", () => {
@@ -167,7 +172,7 @@ it("without a setup model shows the press rows and saves them by their names", a
   fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "проверка" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
   await screen.findByText(/^Записано в ERP/);
-  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ values: { "Аппликатор": "A-12", "Высота обжима жилы, мм": "1,250", "Программа пресса": "61117-4" } });
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ values: { "Аппликатор": "A-12", "Высота обжима жилы, мм": "1,25", "Программа пресса": "61117-4" } });
 });
 
 const REF = SETUP.references[0];
@@ -181,7 +186,7 @@ it("several эталоны of one terminal, wire and applicator are never picked
   expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("—");
   expect((within(row("Высота обжима изоляции")).getByRole("textbox") as HTMLInputElement).value).toBe("");
   fireEvent.change(pick, { target: { value: "r2" } });
-  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,8 · эталон 20.11");
+  expect(within(row("Высота обжима изоляции")).getAllByRole("cell")[0].textContent).toBe("1,8из эталона 20.11");
   // An эталон of another applicator is not a candidate at all.
   expect(within(pick).getAllByRole("option").map((option) => option.textContent)).toEqual(["не брать эталон", "20.11 · МГТФ 0,35", "18.11 · МГТФ 0,35"]);
 });
@@ -218,7 +223,7 @@ it("a single-number norm without any tolerance is neutral: no highlight, no «в
   const { hint } = mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, tolerance_mm: null } } });
   await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,15")).toBeTruthy());
   expect(row("Высота обжима жилы").className).toBe("");
-  await waitFor(() => expect(hint).toHaveBeenLastCalledWith("Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»"));
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "Сверьте пресс с ЭТК и нажмите «Подтвердить наладку»" }));
 });
 
 it("matches a wire size by whole tokens: a number by value, AWG by its own token", () => {
@@ -246,9 +251,13 @@ it("a name the press holds differently stays empty, and «как есть» reco
   const confirm = screen.getByRole("alertdialog", { name: "Не как требуется" });
   expect(confirm.textContent).toContain("клемма (запишется как на прессе: 99999-1)");
   expect(confirm.textContent).toContain("аппликатор (запишется как на прессе: A-77)");
+  fireEvent.change(within(confirm).getByRole("textbox", { name: "Причина" }), { target: { value: "другая партия клемм" } });
   fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
   await screen.findByText(/^Записано в ERP/);
-  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,150" } });
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ contact: "99999-1", values: { applicator: "A-77", crimp_height_mm: "1,15" },
+    as_is: true, as_is_reason: "другая партия клемм", deviations: [
+      { parameter: "Клемма", required: "61117-4 (из ЭТК)", on_machine: "99999-1", recorded: "99999-1" },
+      { parameter: "Аппликатор", required: "A-12 (из ЭТК)", on_machine: "A-77", recorded: "A-77" }] });
 });
 
 it("the confirmation closes by itself once nothing differs any more (the press was set meanwhile)", async () => {
@@ -264,4 +273,68 @@ it("the confirmation closes by itself once nothing differs any more (the press w
   // A new difference later does not bring the old «yes» back.
   rerender(<Ob099Setup {...props} live={LIVE} />);
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("says in words what the press holds: ✓ on a match, how far outside the tolerance, a stub wire and values it cannot report", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "A-12", crimpHeight: "2,50 ± 0,05" }] } }] } } }) });
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 2.58 } } });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("2,50 ± 0,05")).toBeTruthy());
+  const height = within(row("Высота обжима жилы"));
+  expect(height.getByText("из ЭТК · допуск 2,45–2,55")).toBeTruthy();
+  expect(height.getByText("выше допуска на 0,03 мм")).toBeTruthy();
+  expect(height.queryByLabelText("как требуется")).toBeNull();
+  expect(within(row("Клемма")).getByLabelText("как требуется")).toBeTruthy();
+  expect(within(row("Аппликатор")).getByLabelText("как требуется")).toBeTruthy();
+  // The stub «A» is not a wire; the press cannot report the insulation height.
+  expect(within(row("Провод")).getByText("не задан на пульте")).toBeTruthy();
+  expect(within(row("Высота обжима изоляции")).getByText("пресс не сообщает")).toBeTruthy();
+  const bar = screen.getByLabelText("Команда наладки");
+  expect(bar.textContent).toContain("2 из 3 проверяемых как требуется");
+  expect(bar.textContent).toContain("Высота жилы 2,58 мм вне допуска — поправьте на пульте");
+});
+
+it("offline: «Настроено» stays empty with grey samples from the ETK and the command says to type it from the press panel", async () => {
+  serve();
+  mount({ fresh: false });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
+  const input = within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement;
+  expect(input.value).toBe("");
+  expect(input.placeholder).toBe("1,10–1,20");
+  expect(within(row("Аппликатор")).getByText("введите с пульта")).toBeTruthy();
+  const button = screen.getByRole("button", { name: "Подтвердить наладку" });
+  expect(button).toBeDisabled();
+  expect(screen.getByText("Нет связи — введите «Настроено» с пульта пресса")).toBeTruthy();
+  fireEvent.change(input, { target: { value: "1,15" } });
+  expect(button).not.toBeDisabled();
+});
+
+it("a single ETK number takes no tolerance from the press: no ✓, no «вне допуска», the difference said plainly", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "A-12", crimpHeight: "1,15" }] } }] } } }) });
+  // The panel tolerance opened to ±0,50: 1,60 would pass against it — it must not.
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 1.6, tolerance_mm: 0.5 } } });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,15")).toBeTruthy());
+  const height = within(row("Высота обжима жилы"));
+  expect(height.getByText("из ЭТК · допуск пресса 0,65–1,65")).toBeTruthy();
+  expect(height.queryByLabelText("как требуется")).toBeNull();
+  expect(height.getByText("+0,45 мм от ЭТК · ЭТК допуск не задаёт").className).not.toContain("need-note");
+  expect(row("Высота обжима жилы").className).toBe("");
+});
+
+it("«Без задания» with nothing typed asks for nothing in the status strip", async () => {
+  serve();
+  const { hint } = mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 1.15 } } }, { ...SETUP, open_tasks: [] });
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "смена аппликатора" } });
+  await waitFor(() => expect(hint).toHaveBeenLastCalledWith({ note: "", hint: "Сверьте значения и нажмите «Записать наладку»" }));
+});
+
+it("crimp steps whose ETK names no press are listed by name, not hidden behind «нет операций опрессовки»", () => {
+  serve();
+  mount({ queue: { equipment_id: "u99", inventory: "ОБ.099.1", version: "v", rows: [],
+    unnamed_crimps: [{ key: "t9:o9:2", task_number: "РЗ-0040", project: "591К.3", item: "КБ1", etk_position: 2, step: "Опрессовка" }] } },
+  { ...SETUP, open_tasks: [] });
+  expect(screen.getByText(/^В ЭТК не указан пресс: РЗ-0040 · 591К\.3 · КБ1 · ЭТК 2/)).toBeTruthy();
+  expect(screen.queryByText(/нет операций опрессовки/)).toBeNull();
 });

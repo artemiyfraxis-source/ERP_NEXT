@@ -162,7 +162,7 @@ it("finishes a manual job with the machine count when the machine says «Тир�
     defect: 1, defect_reason: "надрез", material: "pending", material_note: "" } });
 });
 
-it("asks for a manual count when the machine counter was reset, and sends a cutting job to «Сдать группу»", async () => {
+it("asks for a manual count when the machine counter was reset, and sends a cutting job to «Готово…» of its cutting group", async () => {
   const posts = server({ run: makeRun("reset", { done: null, counter: 3, reset: true, state: 100 }) });
   render(<Ob019SettingsPanel inventory="ОБ.019" live={live(100, "Не сброшен — нужен сброс")} />);
   expect(await screen.findByText(/Счётчик станка сброшен — введите количество вручную; «Пуск» — только после новой передачи/)).toBeInTheDocument();
@@ -172,7 +172,7 @@ it("asks for a manual count when the machine counter was reset, and sends a cutt
   fireEvent.click(within(finish).getByRole("button", { name: "Завершить задание" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toEqual({ run_id: "w1" });
-  expect(await screen.findByText(/подтвердите в «Мои задания» → «Сдать группу»/)).toBeInTheDocument();
+  expect(await screen.findByText(/подтвердите в «Задания» → группа резки → «Готово…»/)).toBeInTheDocument();
 });
 
 it("without a machine count (also a lost re-send, failed or void) «Завершить» needs «Сколько нарезано, шт» and sends it as counted", async () => {

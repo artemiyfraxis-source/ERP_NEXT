@@ -36,4 +36,5 @@ def queue(equipment_id: UUID, principal: Annotated[Principal, Depends(production
     documents = cutting_api._documents(techcards_factory, keys)
     rows = machine_queue.queue_rows(candidates, documents, unit, catalog)
     return {"equipment_id": str(equipment_id), "inventory": unit.number,
-            "version": machine_queue.queue_version(rows), "rows": rows}
+            "version": machine_queue.queue_version(rows), "rows": rows,
+            "unnamed_crimps": machine_queue.unnamed_crimps(candidates, documents, catalog)}
