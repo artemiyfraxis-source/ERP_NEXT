@@ -28,6 +28,7 @@ const group: CuttingGroup = {
 };
 const ranges = Object.fromEntries(group.rows.map((row) => [row.id, { first: 1, last: 15 }]));
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+const plain = (rows: CuttingGroup["rows"]) => rows.map((row) => ({ ...row, labels: [] }));
 const working: CuttingGroup = { ...group, version: 2, state: "frozen", session: {
   id: "session-1", task_id: "task-0", operation_id: "op-0", operator_id: "operator", cutting_group_id: group.id,
   started_at: new Date(Date.now() - 120000).toISOString(), status: "В работе", pause_started_at: null, pause_seconds: 0,
@@ -51,13 +52,41 @@ it("starts one group and renders a working timer with separate PF and blank quan
   expect(fetch).toHaveBeenCalledTimes(1);
   expect(String(fetch.mock.calls[0][0])).toContain("/cutting-groups/group-1/start");
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1 });
+  // Walk 09.12: «Брак…» records a defect only — no «Годные», no «Сдать группу».
   fireEvent.click(screen.getByRole("button", { name: "Брак…" }));
-  const dialog = screen.getByRole("dialog", { name: "Сдать группу резки" });
-  for (const row of group.rows) {
-    expect(within(dialog).getByLabelText(`Годные ${row.item}`)).toHaveValue(15);
-    expect(within(dialog).getByLabelText(`Брак ${row.item}`)).toHaveValue(0);
-  }
-  expect(within(dialog).getByRole("button", { name: "Сдать группу" })).toBeEnabled();
+  const dialog = screen.getByRole("dialog", { name: "Брак группы резки" });
+  expect(within(dialog).queryByLabelText(/Годные/)).toBeNull();
+  expect(within(dialog).queryByRole("button", { name: "Сдать группу" })).toBeNull();
+  expect(within(dialog).getByRole("button", { name: "Записать брак" })).toBeDisabled();
+});
+
+it("«Брак…» posts one КБ with good 0 and the chosen cut in the description; it needs a cut on a combined group", async () => {
+  const lines = [
+    { member_id: "member-0", task_id: "task-0", task_number: "ПЗ-1", item: "КБ1", item_name: "Кабель 1", key: "1:1", kind: "cut" as const,
+      setup_key: "a", setup_change: true, setup_text: "Заправьте HB4", art: "HB4 0,75", name: "белый", length_mm: 220,
+      strip_a: null, strip_b: null, text: "", place: "", plan: 30, done: 10, left: 20, warnings: [] },
+    { member_id: "member-0", task_id: "task-0", task_number: "ПЗ-1", item: "КБ1", item_name: "Кабель 1", key: "1:2", kind: "cut" as const,
+      setup_key: "a", setup_change: false, setup_text: "", art: "HB4 0,75", name: "синий", length_mm: 180,
+      strip_a: null, strip_b: null, text: "", place: "", plan: 30, done: 0, left: 30, warnings: [] },
+  ];
+  const combined: CuttingGroup = { ...working, recipe_version: 3, kind: "cut", lines, rows: [{ ...plain(group.rows)[0], lines }] };
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group: combined, outputs: [] }));
+  render(<CuttingGroupCard group={combined} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Брак…" }));
+  const dialog = screen.getByRole("dialog", { name: "Брак группы резки" });
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "2" } });
+  fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Длина" } });
+  fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Короткий рез" } });
+  expect(within(dialog).getByRole("button", { name: "Записать брак" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Отрезок"), { target: { value: "1:2" } });
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "16" } });
+  expect(within(dialog).getByRole("button", { name: "Записать брак" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Брак, шт ПФ"), { target: { value: "2" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Записать брак" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Брак группы резки" })).toBeNull());
+  expect(String(fetch.mock.calls[0][0])).toBe("/api/production/cutting-groups/group-1/submit?on_behalf_of=operator");
+  expect(JSON.parse(String(fetch.mock.calls[0][1]?.body)).rows).toEqual([{ member_id: "member-0", good_quantity: "0", defect_quantity: "2",
+    defect_character: "Длина", defect_description: "Отрезок: HB4 0,75 синий · 180 мм. Короткий рез" }]);
 });
 
 it("submits all KB quantities atomically and keeps the retry key and form after an error", async () => {
@@ -65,8 +94,9 @@ it("submits all KB quantities atomically and keeps the retry key and form after 
   const all = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) =>
     String(input).includes("/machines/runs/") ? json({ runs: [] }) : answers.shift()!);
   const submits = () => all.mock.calls.filter(([input]) => !String(input).includes("/machines/runs/"));
-  render(<CuttingGroupCard group={working} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
-  fireEvent.click(screen.getByRole("button", { name: "Брак…" }));
+  // «Сдать…» stays the hand-in of a group without per-row «Готово» (tubes, labels).
+  render(<CuttingGroupCard group={{ ...working, kind: "tubes", rows: plain(group.rows) }} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Сдать…" }));
   fireEvent.change(screen.getByLabelText("Годные КБ1"), { target: { value: "4" } });
   fireEvent.change(screen.getByLabelText("Брак КБ1"), { target: { value: "1" } });
   expect(screen.getByRole("button", { name: "Сдать группу" })).toBeDisabled();
@@ -87,16 +117,16 @@ it("submits all KB quantities atomically and keeps the retry key and form after 
   expect(payload.rows[1].good_quantity).toBe("15");
 });
 
-it("fills «Годные» of the КБ of that length from the ОБ.019 count, wires per ПФ taken into account", async () => {
+it("fills «Готово» of the КБ of that length from the ОБ.019 count, wires per ПФ taken into account", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/cutting/group-1")
     ? json({ runs: [{ run_id: "w1", inventory: "ОБ.019", length_mm: "700", count: 20, runs: 2, unknown: false,
       closed_at: "2026-11-19T10:05:00+03:00", closed_by: "Слава" }] })
     : json({ group: working, outputs: [] }));
-  render(<CuttingGroupCard group={working} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
-  fireEvent.click(screen.getByRole("button", { name: "Брак…" }));
-  await waitFor(() => expect(screen.getByLabelText("Годные КБ1")).toHaveValue(5));
-  expect(screen.getByText(/Счётчик ОБ.019: 20 шт провода 700 мм, прогонов: 2/)).toBeInTheDocument();
-  expect(screen.getByLabelText("Годные КБ2")).toHaveValue(15);
+  render(<CuttingGroupCard group={{ ...working, kind: "cut", rows: plain(group.rows) }} readOnly={false} onBehalfOf="operator" renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(5));
+  expect(screen.getByText(/Счётчик ОБ.019: 20 шт провода 700 мм, прогонов: 2.*«Готово» заполнено/)).toBeInTheDocument();
+  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(15);
 });
 
 it("starts and stops group downtime and prevents submission during it", async () => {
@@ -245,8 +275,6 @@ it("shows «Обновить из ЭТК» only for a stale open group and re-pi
   expect(String(fetch.mock.calls[0][0])).toContain("/cutting-groups/group-1/refresh-etk");
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toEqual({ version: 1 });
 });
-
-const plain = (rows: CuttingGroup["rows"]) => rows.map((row) => ({ ...row, labels: [] }));
 
 it("shows label progress failures inside the group instruction", async () => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ detail: "Прогресс печати недоступен" }, 503));

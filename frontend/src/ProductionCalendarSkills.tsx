@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { productionApi, type ProductionAbsence, type ProductionOperator, type ProductionShift, type ProductionSkill } from "./api";
 import { formatDay } from "./format";
+import { PageWindow } from "./PageWindow";
 
 export function CalendarForm({ operators, close }: { operators: ProductionOperator[]; close: () => void }) {
   const [holidays, setHolidays] = useState<string[]>([]);
@@ -17,12 +18,23 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
     breaks: [["13:00", "13:30"]], effective_hours: "7",
   });
 
+  // Walk 09.12: an absence added and the window closed without «Сохранить календарь» was lost silently — closing with
+  // changes asks in an ERP window.
+  const [loaded, setLoaded] = useState("");
+  const [asking, setAsking] = useState(false);
+  const snapshot = JSON.stringify([holidays, absences, shift]);
+  const dirty = loaded !== "" && snapshot !== loaded;
+  const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
   useEffect(() => {
     productionApi.calendar()
-      .then((result) => { setHolidays(result.holidays); setAbsences(result.absences); if (result.shift) setShift(result.shift); })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "Календарь не загружен"))
+      .then((result) => {
+        const shiftNow = result.shift ?? shift;
+        setHolidays(result.holidays); setAbsences(result.absences); setShift(shiftNow);
+        setLoaded(JSON.stringify([result.holidays, result.absences, shiftNow]));
+      })
+      .catch((reason) => { setLoaded(JSON.stringify([[], [], shift])); setError(reason instanceof Error ? reason.message : "Календарь не загружен"); })
       .finally(() => setBusy(false));
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function save() {
     setBusy(true);
@@ -52,8 +64,8 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const operatorName = (id: string) => operators.find((operator) => operator.id === id)?.name ?? "Сотрудник не в списке";
   const toggleDay = (day: number) => setShift({ ...shift, weekdays: shift.weekdays.includes(day) ? shift.weekdays.filter((value) => value !== day) : [...shift.weekdays, day].sort() });
 
-  return <div className="panel production-calendar">
-    <div className="manual-stock-head"><h2>Календарь цеха</h2><button className="link-button" onClick={close}>Закрыть</button></div>
+  return <PageWindow label="Календарь цеха" close={requestClose}><div className="panel production-calendar">
+    <div className="manual-stock-head"><h2>Календарь цеха</h2><button className="link-button" onClick={requestClose}>Закрыть</button></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     <section className="calendar-block" aria-label="Смена">
       <h3>Смена</h3>
@@ -94,7 +106,13 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
         : !busy && <small className="cal-empty">Отсутствий нет — отпуска и больничные добавляются выше.</small>}
     </section>
     <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void save()}>Сохранить календарь</button></div>
-  </div>;
+    {asking && <PageWindow label="Несохранённые изменения календаря" width={580} close={() => setAsking(false)}><div className="panel">
+      <h2>Закрыть без сохранения?</h2><p>Изменения календаря цеха (смена, нерабочие дни, отсутствия) будут потеряны.</p>
+      <div className="form-actions"><button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться к календарю</button>
+        <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
+        <button type="button" className="primary" disabled={busy} onClick={() => { setAsking(false); void save(); }}>Сохранить календарь</button></div>
+    </div></PageWindow>}
+  </div></PageWindow>;
 }
 
 // Компетенции (prodSkillsModal_): коды операций выданных техкарт; «—» — строки нет, допуск по коду не проверяется.

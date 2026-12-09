@@ -15,7 +15,7 @@ from .domain import ProductionStatus, ProductionValidationError
 from .downtime import Downtime, DowntimeReason
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
 from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, operation_quantity, record_work_output
-from .cutting_batch import units_ready
+from .cutting_batch import good_allowed, units_ready
 from .traceability import MaterialInput, WorkSession, WorkStatus
 from .worklog import WorkEvent
 
@@ -128,6 +128,8 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
             raise ProductionValidationError("Материалы указывают только для сданных КБ")
     if not positive:
         raise ProductionValidationError("Укажите количество хотя бы для одного КБ")
+    if fill_lines and group.recipe_version == BATCH_RECIPE_VERSION:
+        _good_within_lines(positive, uow)
     elapsed = session.running_seconds(now)
     interval = max(0, elapsed - work.accounted_seconds)
     remaining = interval
@@ -157,6 +159,21 @@ def _submit(group, members, work, session, payload, actor, worker, now, key, uow
         uow.work.save(session.complete(now))
         work.closed = True
     return results
+
+
+def _good_within_lines(positive, uow):
+    """A combined group hands in good sets through its lines («Готово» per cut); the КБ window adds good only for sets
+    the ticked cuts already cover — never the whole КБ on a few ticked cuts. Defects stay free (a spoiled set)."""
+    for (member, task, op), _, good, _ in positive:
+        if not good:
+            continue
+        done = {key: value for (owner, key), value in uow.cutting.line_progress([member.id]).items() if owner == member.id}
+        allowed = good_allowed(member.row_snapshot.get("lines") or [], done, operation_quantity(task, op),
+                               uow.outputs.total_for_operation(op.id))
+        if allowed is not None and good > allowed:
+            raise ProductionValidationError(
+                f"{task.item}: годных больше, чем отмечено отрезков ({allowed.normalize():f} шт) — "
+                "отметьте «Готово» у строк группы")
 
 
 def fill_member_lines(member, target, posted, now, uow):

@@ -362,6 +362,15 @@ def units_ready(lines: Sequence[Mapping], done: Mapping[str, Decimal]) -> Decima
                for line in lines)
 
 
+def good_allowed(lines: Sequence[Mapping], done: Mapping[str, Decimal], target: Decimal, posted: Decimal) -> Decimal | None:
+    """Good PF units a КБ-window hand-in of a combined group may add (walk 09.12: «Брак…» handed in 10 good with 3 of 14
+    cuts ticked): only the sets the ticked lines cover beyond what the КБ already handed in (good + defects). None — a
+    member without lines, where the window is the only hand-in."""
+    if not lines:
+        return None
+    return max(Decimal(0), min(units_ready(lines, done), target) - posted)
+
+
 def combined_recipe(project: str, site: str, document: Mapping | None, operations: Sequence[ProductionOperation],
                     pf: ProductionOperation, *, machine_row: Callable[[Mapping], bool] | None = None,
                     ) -> tuple[CuttingRecipe | None, str]:

@@ -398,6 +398,39 @@ it("shows a registered leave request in the calendar without a way to remove it 
   expect(payload?.absences).toEqual([]);
 });
 
+it("asks before closing the shop calendar with an unsaved absence and saves it from the question (walk 09.12)", async () => {
+  let payload: { absences: unknown[] } | undefined;
+  masterFetch((path, init) => {
+    if (path === "/api/production/calendar" && init?.method === "PUT") {
+      payload = JSON.parse(String(init.body));
+      return new Response(null, { status: 204 });
+    }
+    return path === "/api/production/calendar" ? json({ holidays: [], absences: [], shift: null }) : null;
+  });
+  render(<ProductionPage principal={principal} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  const offDays = await screen.findByRole("region", { name: "Нерабочие дни и отсутствия" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить календарь" })).toBeEnabled());
+  // Nothing changed — closes at once.
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Календарь цеха" })).getByRole("button", { name: "Закрыть" }));
+  expect(screen.queryByRole("dialog", { name: "Календарь цеха" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Календарь цеха" }));
+  const again = await screen.findByRole("region", { name: "Нерабочие дни и отсутствия" });
+  expect(again).not.toBe(offDays);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить календарь" })).toBeEnabled());
+  fireEvent.change(within(again).getByLabelText("С"), { target: { value: "2026-12-15" } });
+  fireEvent.click(within(again).getByRole("button", { name: "Добавить отсутствие" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Календарь цеха" })).getByRole("button", { name: "Закрыть" }));
+  const ask = screen.getByRole("dialog", { name: "Несохранённые изменения календаря" });
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к календарю" }));
+  expect(screen.queryByRole("dialog", { name: "Несохранённые изменения календаря" })).toBeNull();
+  expect(within(again).getAllByRole("row")).toHaveLength(2);
+  fireEvent.keyDown(screen.getByRole("dialog", { name: "Календарь цеха" }), { key: "Escape" });
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Несохранённые изменения календаря" })).getByRole("button", { name: "Сохранить календарь" }));
+  await waitFor(() => expect(payload?.absences).toHaveLength(1));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Календарь цеха" })).toBeNull());
+});
+
 it("starts the first operation from an issued GRN and package", async () => {
   let payload: unknown;
   const operatorPrincipal: Principal = {
@@ -526,7 +559,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   expect(dialog).toHaveTextContent("№ учёта 000007-5");
   expect(within(dialog).getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
   expect(requests[0].body).toEqual({ inputs: ["000001-8", "000002-6"], materials: [] });
-  fireEvent.click(screen.getByRole("button", { name: "Подписал" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 

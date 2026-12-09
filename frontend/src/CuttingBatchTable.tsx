@@ -58,7 +58,7 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
           return <tr key={item.key} className={done ? "cutting-line-done" : undefined}>
             <td><b>{line.item}</b></td>
             <td className="cutting-line-name">{name || "—"}{line.warnings.map((warning) => <span key={warning} className="cutting-warn" title={warning}>{warning}</span>)}</td>
-            <td>{kind === "labels" ? [line.art, line.name].filter(Boolean).join(" · ") || "—" : line.item_name}</td>
+            <td className="cutting-line-item">{kind === "labels" ? [line.art, line.name].filter(Boolean).join(" · ") || "—" : line.item_name}</td>
             <td className="num">{mm(line.length_mm)}</td>
             {cut && <><td className="num">{strip(line.strip_a)}</td><td className="num">{strip(line.strip_b)}</td></>}
             <td className="num"><b>{formatNumber(line.plan)}</b></td>

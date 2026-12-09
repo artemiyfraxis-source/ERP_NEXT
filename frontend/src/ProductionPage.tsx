@@ -217,7 +217,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         <button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button>
       </span></div>}
     {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
-    {showCalendar && canEdit && <PageWindow label="Календарь цеха" close={() => setShowCalendar(false)}><CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} /></PageWindow>}
+    {showCalendar && canEdit && <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} />}
     {showSkills && canEdit && <PageWindow label="Компетенции" width={1280} close={() => { setShowSkills(false); void reload(); }}><SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></PageWindow>}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
