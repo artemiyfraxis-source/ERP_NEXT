@@ -2850,6 +2850,26 @@ class SqlAlchemyVswrRepository:
         ).order_by(ProductionVswrMeasurementRow.attempt.desc()).limit(1)).first()
         return self._domain(found[0], found[1]) if found is not None else None
 
+    def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]:
+        """Замеры задания (или изделий) без трасс и файлов — для правила свидетеля КСВН одним запросом."""
+        from .vswr import VswrOutcome, is_incomplete
+
+        row = ProductionVswrMeasurementRow
+        query = select(row.serial_id, row.attempt, row.measured_at, row.verdict, row.loss_verdict, row.verdict_manual,
+                       row.file_meta, row.max_vswr, row.norm_vswr_max)
+        if task_id is not None:
+            query = query.join(ProductionSerialRow, ProductionSerialRow.id == row.serial_id).where(
+                ProductionSerialRow.task_id == task_id)
+        else:
+            ids = list(serial_ids)
+            if not ids:
+                return []
+            query = query.where(row.serial_id.in_(ids))
+        return [VswrOutcome(serial_id=serial_id, attempt=attempt, measured_at=at,
+                            outcome=VswrVerdict(readiness(verdict, loss or "undefined", manual, meta)),
+                            incomplete=is_incomplete(verdict, top, norm))
+                for serial_id, attempt, at, verdict, loss, manual, meta, top, norm in self.session.execute(query)]
+
     def latest_verdicts(self, serial_ids: Sequence[UUID]) -> dict[UUID, VswrVerdict]:
         """serial_id → готовность по последнему замеру — худшее из КСВН и затухания (0226); не мерянных изделий в
         ответе нет."""

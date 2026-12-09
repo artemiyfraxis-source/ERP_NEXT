@@ -20,12 +20,13 @@ from app.shared.http_auth import authenticated_principal
 from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api
 from tests.production.test_api import production_api  # noqa: F401
-from tests.production.test_qc_items import QUALITY, _caliper, _card, _decide, _hand, _pass_manual_checks
+from tests.production.test_qc_items import QUALITY, _at, _caliper, _card, _decide, _hand, _pass_manual_checks
 from tests.workflows.test_coax_passport_pdf import TEST_SECRET
 from tests.workflows.test_coax_vswr_api import BAD, GOOD, _as, _body, _hold, _instrument, _launch
 from tests.workflows.test_item_passport import _archive, _minor_defect, _multimeter, _pass_checks
-from tests.workflows.test_otk_sample import (_box_qc, _coax_etk, _dispose, _harness, _item, _legacy_box_accept,
-                                             _serial_status, _task_card)
+from tests.workflows.test_otk_passport_print import otk  # noqa: F401
+from tests.workflows.test_otk_sample import (_coax_etk, _dispose, _harness, _item, _legacy_box_accept, _serial_status,
+                                             _task_card)
 
 
 @pytest.fixture(autouse=True)
@@ -91,7 +92,8 @@ def test_a_item_outside_the_vswr_sample_is_not_accepted_while_its_sample_is_unme
     assert f"образец выборки {first['factory_number']}: не измерен" in refused.json()["detail"]
     card = _card(client, second["serial_id"])["item"]
     assert card["vswr_missing"] is True and card["vswr_witness"] == {
-        "position": 1, "number": first["factory_number"], "own": False, "outcome": None, "passes": False}
+        "position": 1, "number": first["factory_number"], "own": False, "outcome": None, "incomplete": False,
+        "passes": False}
     assert _passport(client, task, 2)["passport_available"] is False and _pdf(client, task, 2).status_code == 409
     assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
     accepted = _accept(client, second["serial_id"], caliper)
@@ -287,15 +289,19 @@ def test_use_as_is_of_a_box_rejection_follows_the_defect_class(production_api, c
 # --- п. 4: ВАЦ — по роли ВЧ-карточки ------------------------------------------------------------------------------
 
 
-def test_is_vna_reads_the_rf_card_role_never_the_name_alone():
-    plain = SimpleNamespace(kind=InstrumentKind.MEASURING, name="Прибор П-1", doc_designation="", vna_app="")
-    assert is_vna(plain, "vna") is True and is_vna(plain) is False
-    kit = SimpleNamespace(kind=InstrumentKind.MEASURING, name="Набор мер для ВАЦ", doc_designation="", vna_app="")
-    assert is_vna(kit, "solt_kit") is False and is_vna(kit) is False   # «ВАЦ» в названии ничего не решает
-    caliper = SimpleNamespace(kind=InstrumentKind.MEASURING, name="Штангенциркуль ШЦ-150", doc_designation="", vna_app="")
-    assert is_vna(caliper) is False
-    arinst = SimpleNamespace(kind=InstrumentKind.MEASURING, name="Arinst VNA-DL", doc_designation="", vna_app="Arinst VL")
-    assert is_vna(arinst) is True and is_vna(arinst, "adapter") is False
+def _si(name, vna_app=""):
+    return SimpleNamespace(kind=InstrumentKind.MEASURING, name=name, doc_designation="", vna_app=vna_app,
+                           instrument_type="ВАЦ")
+
+
+def test_is_vna_never_decides_by_words_in_the_name():
+    """Без роли ВЧ-карточки ВАЦ — по программе ВАЦ или модели из справочника; «ВАЦ» / «анализатор цепей» в названии и
+    вид «ВАЦ» не решают (роль — через API, тест ниже)."""
+    assert is_vna(_si("Набор мер для ВАЦ")) is False
+    assert is_vna(_si("Анализатор цепей векторный (без модели)")) is False
+    assert is_vna(_si("Штангенциркуль ШЦ-150")) is False
+    assert is_vna(_si("Arinst VNA-DL", vna_app="Arinst VL")) is True
+    assert is_vna(_si("Анализатор цепей Planar S50180")) is True   # модель из справочника ВАЦ
 
 
 def _rf(instrument_id, role):
@@ -363,3 +369,131 @@ def test_the_item_card_names_the_measurement_reason_and_which_instruments_are_vn
     assert "verdict_reason" in measurement and isinstance(measurement["verdict_reason"], str)
     flags = {entry["id"]: entry["is_vna"] for entry in card["instruments"]}
     assert flags[analyser["id"]] is True and flags[caliper["id"]] is False
+
+
+# --- раунд 2 ревью: образец — только замер первой попытки; поздний замер не отмывает старое «как есть» ---------------
+
+
+def _rework_and_back(client, serial_id, hours):
+    reworked = _decide(client, serial_id, _card(client, serial_id)["item"]["version"], "rework", reason="перепаять разъём")
+    assert reworked.status_code == 200, reworked.text
+    _at(hours)
+    _as({"myops": "edit", "production": "edit"}, name="Мастер")
+    assert client.post(f"/api/production/my/serials/{serial_id}/rework-done").status_code == 200
+    _as(QUALITY)
+
+
+def test_a_sample_failed_in_its_first_attempt_does_not_cover_its_group_after_rework_and_re_measure(production_api):  # noqa: F811
+    """ЭТК «КСВН 1 из 50», ОТК «каждое»: №1 негоден → «На доработку» → перемерен годно. Группа собрана такой, каким был
+    №1 до доработки: «Годен» №2 без своего замера — 409; со своим годным замером — принят. Сам №1 — по своему замеру."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ53", vswr={"mode": "sample", "every": 50}), key="witness-rework", quantity=3)
+    _hand(task, 3)
+    caliper, analyser = _caliper(client), _instrument(client)
+    first, second = (_item(_task_card(client, task), position) for position in (1, 2))
+    assert _upload(client, task, analyser, BAD, 1, "sn1.csv").status_code == 200
+    _rework_and_back(client, first["serial_id"], 1)
+    _at(2)
+    assert _upload(client, task, analyser, GOOD, 1, "sn1-after-rework.csv").status_code == 200
+    refused = _accept(client, second["serial_id"], caliper)
+    assert refused.status_code == 409, refused.text
+    assert f"образец выборки {first['factory_number']}: замер КСВН негоден в первой попытке ОТК" in refused.json()["detail"]
+    assert _accept(client, first["serial_id"], caliper).status_code == 200   # №1 — своим годным замером попытки 2
+    assert _tab(client, second["factory_number"])["status"] == "rejected"
+    assert _upload(client, task, analyser, GOOD, 2, "sn2.csv").status_code == 200
+    assert _accept(client, second["serial_id"], caliper).status_code == 200
+
+
+def test_a_sample_rejected_for_another_defect_with_a_passing_first_measurement_still_covers(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ54", vswr={"mode": "sample", "every": 50}), key="witness-other", quantity=2)
+    _hand(task, 2)
+    caliper, analyser = _caliper(client), _instrument(client)
+    first, second = (_item(_task_card(client, task), position)["serial_id"] for position in (1, 2))
+    assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
+    _at(1)
+    rejected = _decide(client, first, _checked(client, first, caliper), "reject",
+                       defect_character="Трубка-маркер", defect_description="вмятины от роликов")
+    assert rejected.status_code == 200, rejected.text
+    assert _accept(client, second, caliper).status_code == 200
+    assert _passport(client, task, 2)["passport_available"] is True
+
+
+def _legacy_as_is(client, task, defect_class):
+    """«Использовать как есть» до этого PR (данные прода): брак без замера, решение записано мимо нынешних проверок,
+    коробка принята — «Принято ОТК» без паспорта."""
+    from app.modules.production.infrastructure import (ProductionQcReviewDefectRow, ProductionQcReviewRow,
+                                                       ProductionSerialRow)
+    from uuid import uuid4
+
+    _hand(task, 1)
+    serial_id = _item(_task_card(client, task), 1)["serial_id"]
+    rejected = _decide(client, serial_id, _checked(client, serial_id, _caliper(client)), "reject",
+                       defect_character="4.4.2.3 Избыток припоя", defect_description="перемычка у конца А")
+    assert rejected.status_code == 200, rejected.text
+    with app.state.production_uow_factory() as uow:
+        review = uow.session.scalars(select(ProductionQcReviewRow).where(
+            ProductionQcReviewRow.serial_id == UUID(serial_id))).one()
+        review.disposition, review.disposed_by, review.act_reference = "Использовать как есть", "Мастер", "Акт 01.12-1"
+        review.disposed_at = review.decided_at
+        uow.session.add(ProductionQcReviewDefectRow(
+            id=uuid4(), review_id=review.id, position=1, code="4.4.2.3" if defect_class != "Малозначительный" else "4.6.16",
+            name="дефект", defect_class=defect_class, location="конец А"))
+        uow.session.get(ProductionSerialRow, UUID(serial_id)).status = "Принято ОТК"
+        uow.commit()
+    return serial_id
+
+
+@pytest.mark.parametrize("defect_class, allowed", [("Критический", False), ("Малозначительный", True)])
+def test_a_late_measurement_does_not_launder_an_old_use_as_is_of_a_heavy_defect(production_api, defect_class, allowed):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, f"КБ5{5 + allowed}"), key=f"witness-launder-{allowed}", quantity=1)
+    _legacy_as_is(client, task, defect_class)
+    assert _pdf(client, task, 1).status_code == 409
+    late = _upload(client, task, _instrument(client), GOOD, 1, "sn1.csv")
+    if allowed:
+        assert late.status_code == 200, late.text
+        assert _passport(client, task, 1)["passport_available"] is True
+    else:
+        assert late.status_code == 422 and "Поздний замер не записывается" in late.json()["detail"], late.text
+        assert "5.3.7" in late.json()["detail"] and _pdf(client, task, 1).status_code == 409
+
+
+def test_a_late_measurement_never_replaces_the_item_s_own_failed_measurement(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ57"), key="witness-own-failed", quantity=1)
+    _legacy_box_accept(_hand(task, 1), 1)   # принято до правила без замера
+    analyser = _instrument(client)
+    assert _upload(client, task, analyser, BAD, 1, "sn1.csv").status_code == 200   # поздний замер — негоден
+    late = _upload(client, task, analyser, GOOD, 1, "sn1-again.csv")   # «перемерять, пока не пройдёт» — нельзя
+    assert late.status_code == 422 and "свой замер" in late.json()["detail"], late.text
+    assert _pdf(client, task, 1).status_code == 409
+
+
+def test_a_withheld_item_s_archived_passport_is_history_only_never_printed_or_reissued(otk):  # noqa: F811
+    client, _sessions, _warehouse = otk
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ58"), key="witness-history", quantity=1)
+    _hand(task, 1)
+    assert _upload(client, task, _instrument(client), GOOD, 1, "sn1.csv").status_code == 200
+    assert _accept(client, _item(_task_card(client, task), 1)["serial_id"], _caliper(client)).status_code == 200
+    issued = _pdf(client, task, 1)
+    assert issued.status_code == 200
+    _hold(task, 1)
+    passport = _passport(client, task, 1)
+    assert passport["passport_available"] is False
+    assert passport["archived"]["version"] == 1 and passport["archived"]["current"] is False
+    assert "ждёт подтверждения ОТК" in passport["archived"]["reason"]
+    assert _pdf(client, task, 1).content == issued.content   # история читается
+    printed = client.post(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/print",
+                          json={"idempotency_key": "history-print-1"})
+    assert printed.status_code == 409 and "ждёт подтверждения ОТК" in printed.json()["detail"], printed.text
+    reissued = client.post(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport/reissue", json={"reason": "проверка"})
+    assert reissued.status_code == 409 and "ждёт подтверждения ОТК" in reissued.json()["detail"], reissued.text
+    number = _item(_task_card(client, task), 1)["factory_number"]
+    _page, public_pdf = _public(client, number)
+    assert public_pdf.status_code == 404

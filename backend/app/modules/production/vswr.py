@@ -184,6 +184,11 @@ class VswrMeasurement:
             return VswrVerdict.FAIL
         return VswrVerdict.HELD if awaits_confirmation(self) else self.verdict
 
+    @property
+    def incomplete(self) -> bool:
+        """«Брак» по КСВН, хотя наибольший КСВН в норме: замер не покрыл полосу нормы или конец (QUALITY-04)."""
+        return is_incomplete(self.verdict.value, self.max_vswr, self.norm_vswr_max)
+
 
 # СТО ФРАК-002 (#1151): a КБ measured through a simple adapter whose maker data are unconfirmed (plan «Требуется
 # согласование метода») — the bench «Годно» is advisory: `file_meta[CONFIRMATION_KEY]` holds why, and only the ОТК
@@ -193,6 +198,21 @@ CONFIRMATION_NAME = "Требует подтверждения контролё�
 
 
 HELD = VswrVerdict.HELD.value   # stored PASS waiting for the controller (`readiness`); never a stored verdict
+
+
+def is_incomplete(verdict: str, max_vswr, norm_vswr_max) -> bool:
+    return verdict == VswrVerdict.FAIL.value and norm_vswr_max is not None and max_vswr <= norm_vswr_max
+
+
+@dataclass(frozen=True)
+class VswrOutcome:
+    """Замер без трасс и файлов — для правила свидетеля КСВН (`qc_items.witness_of`) по всему заданию одним запросом
+    (`VswrRepository.outcomes`): чей, какая попытка, когда, готовность (`readiness`), неполный ли."""
+    serial_id: UUID
+    attempt: int
+    measured_at: datetime
+    outcome: VswrVerdict
+    incomplete: bool = False
 HELD_NAME = "Ждёт подтверждения контролёра"
 
 
@@ -223,6 +243,7 @@ class VswrRepository(Protocol):
     def next_attempt(self, serial_id: UUID) -> int: ...
     def add(self, measurement: VswrMeasurement, content: bytes) -> None: ...
     def list_for_task(self, task_id: UUID) -> Sequence[VswrMeasurement]: ...
+    def outcomes(self, *, task_id: UUID | None = None, serial_ids: Sequence[UUID] = ()) -> list["VswrOutcome"]: ...
     def list_for_serial(self, serial_id: UUID) -> Sequence[VswrMeasurement]: ...
     def latest_for_serial(self, serial_id: UUID) -> VswrMeasurement | None: ...
     def file(self, measurement_id: UUID, end: str | None = None) -> tuple[str, bytes] | None: ...
@@ -379,8 +400,8 @@ def rf_role(uow, instrument_id: UUID) -> str:
 
 def vna_refusal(instrument) -> str:
     return (f"Замер КСВН — только векторным анализатором цепей (СТО ФРАК-002-2026): «{instrument.inventory_number} "
-            f"{instrument.name}» — не ВАЦ. Выберите ВАЦ стенда; если это ВАЦ — укажите в карточке СИ вид «ВАЦ» "
-            "или программу ВАЦ")
+            f"{instrument.name}» — не ВАЦ. Выберите ВАЦ стенда; если это ВАЦ — задайте роль «ВАЦ» в ВЧ-карточке прибора "
+            "или программу ВАЦ в карточке СИ")
 
 
 def vna_uncertainty(instrument, mhz: Decimal, limit: Decimal) -> Decimal | None:

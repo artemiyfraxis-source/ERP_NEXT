@@ -79,12 +79,12 @@ def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, 
 
 
 def _witness(item: RegisterItem, planned: Planned, by_position: Mapping[int, RegisterItem]) -> VswrWitness | None:
-    """Правило свидетеля КСВН (`qc_items.witness_of`) по строкам реестра: свой замер — `standing`, образец — его
-    последний замер (`verdict`)."""
-    def sample(position: int) -> tuple[str, str | None]:
+    """Правило свидетеля КСВН (`qc_items.witness_of`) по строкам реестра: свой замер — `standing`, образец — его замер
+    первой попытки ОТК (`as_sample`)."""
+    def sample(position: int) -> tuple[str, tuple[str | None, bool]]:
         found = by_position.get(position)
         return ((found.factory_number or f"№ {position}") if found is not None else f"№ {position}",
-                found.verdict if found is not None else None)
+                found.as_sample if found is not None else (None, False))
 
     return witness_of(item.position, item.factory_number or f"№ {item.position}",
                       planned(SimpleNamespace(position=item.position)), item.standing, sample)
@@ -153,8 +153,9 @@ def _batches(uow_factory, ids: Mapping[Any, Any]) -> dict[Any, dict[str, Any]]:
             if task is None:
                 continue
             serials = list(uow.serials.list_for_task(task_id))
-            latest = latest_reviews(list(uow.qc_reviews.for_task(task_id)))
-            withheld = vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task_id)), ids[task_id])
+            reviews = list(uow.qc_reviews.for_task(task_id))
+            latest = latest_reviews(reviews)
+            withheld = vswr_withheld(serials, reviews, uow.vswr.outcomes(task_id=task_id), ids[task_id])
             summary = batch_summary(uow, task, serials, latest, withheld)
             accepted = {serial.factory_number for serial in serials if serial.factory_number
                         and _accepted(serial, latest.get(serial.id)) and serial.id not in withheld}

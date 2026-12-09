@@ -402,43 +402,55 @@ def passport_available(passport: Mapping[str, Any]) -> bool:
     return bool(passport.get("checks")) or _sample_measured(passport)
 
 
-def archived_pdf(uow_factory, serial_id: UUID | None) -> tuple[bytes, str] | None:
-    """Последний выданный паспорт изделия из архива (0226) — (PDF, имя файла); не выдавался — None."""
+def archived_document(uow_factory, serial_id: UUID | None):
+    """Последняя выданная версия паспорта изделия (без PDF) или None."""
     if serial_id is None:
         return None
     with uow_factory() as uow:
-        document = uow.passport_documents.latest_by_serial([serial_id]).get(serial_id)
-        found = uow.passport_documents.find(serial_id, document.basis_key) if document is not None else None
+        return uow.passport_documents.latest_by_serial([serial_id]).get(serial_id)
+
+
+def archived_pdf(uow_factory, serial_id: UUID | None) -> tuple[bytes, str] | None:
+    """Последний выданный паспорт изделия из архива (0226) — (PDF, имя файла); не выдавался — None."""
+    document = archived_document(uow_factory, serial_id)
+    if document is None:
+        return None
+    with uow_factory() as uow:
+        found = uow.passport_documents.find(serial_id, document.basis_key)
     return (found[1], found[0].file_name) if found is not None else None
 
 
+def refusal_of(passport: Mapping[str, Any]) -> str:
+    """Почему паспорт сегодня не выдаётся (текст 409): нет годного замера КСВН (`withheld`), не принято ОТК."""
+    if passport.get("kind") == BATCH:
+        from .batch_passport import NOT_AVAILABLE
+
+        return NO_MEASUREMENT if (passport.get("item") or {}).get("withheld") else NOT_AVAILABLE
+    if passport.get("withheld"):
+        return str(passport["withheld"])
+    measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none" and passport.get("acceptance")
+    return NO_MEASUREMENT if measured else NOT_ACCEPTED
+
+
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
-                    now: datetime) -> tuple[bytes, str]:
-    """(PDF паспорта изделия, имя файла) — тот же лист для «PDF», печати через ERP (0229) и печати коробки. Правило
-    сегодняшнего дня решает ВЫДАЧУ, а не чтение истории: паспорт, уже выданный в архив, отдаётся из архива, даже если
-    сегодня его бы не выдали (координатор 08.12.2026). Иначе 409 — паспорта нет: нет годного замера КСВН, которого
-    требует ЭТК (`withheld`), или изделие не принято ОТК."""
+                    now: datetime, history: bool = False) -> tuple[bytes, str]:
+    """(PDF паспорта изделия, имя файла) — тот же лист для «PDF», печати через ERP (0229) и печати коробки. Паспорта
+    сегодня нет — 409 с причиной (`refusal_of`): нет годного замера КСВН, которого требует ЭТК, или не принято ОТК.
+    `history` — только просмотр «PDF» в ERP: паспорт, выданный раньше, читается из архива как история, хотя сегодня
+    его бы не выдали (ревью #1289, п. 3); печать, автопечать и перевыпуск такой паспорт не берут — 409 с причиной,
+    электронный паспорт его тоже не отдаёт."""
     passport = serial_passport(uow_factory, techcards_factory, refs_factory, task, position, now)
     with uow_factory() as uow:
         serial = uow.serials.by_position(task.id, position)
+    if not passport_available(passport):
+        if history and (archived := archived_pdf(uow_factory, serial.id if serial is not None else None)) is not None:
+            return archived
+        raise HTTPException(status_code=409, detail=refusal_of(passport))
     if passport.get("kind") == BATCH:
-        from .batch_passport import NOT_AVAILABLE, file_name, issued_batch_pdf
+        from .batch_passport import file_name, issued_batch_pdf
 
-        if not passport_available(passport):
-            if (archived := archived_pdf(uow_factory, serial.id if serial is not None else None)) is not None:
-                return archived
-            if (passport.get("item") or {}).get("withheld"):
-                raise HTTPException(status_code=409, detail=NO_MEASUREMENT)
-            raise HTTPException(status_code=409, detail=NOT_AVAILABLE)
         content, document = issued_batch_pdf(uow_factory, task, passport, issued_by=issued_by, now=now)
         return content, document.file_name if document is not None else file_name(passport)
-    if not passport_available(passport):
-        if (archived := archived_pdf(uow_factory, serial.id if serial is not None else None)) is not None:
-            return archived
-        if passport.get("withheld"):
-            raise HTTPException(status_code=409, detail=passport["withheld"])
-        measured = passport.get("kind") == COAX and (passport.get("control") or {}).get("mode") != "none" and passport.get("acceptance")
-        raise HTTPException(status_code=409, detail=NO_MEASUREMENT if measured else NOT_ACCEPTED)
     factory_number = passport["product"]["factory_number"] or ""
     content, _archived = issued_pdf(uow_factory, serial.id, passport, issued_by=issued_by, now=now)
     return content, passport_file_name(factory_number or passport["product"]["serial_number"] or task.number)

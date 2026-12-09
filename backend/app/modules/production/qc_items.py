@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import Enum
 from typing import Callable, Collection, Mapping, Protocol, Sequence
@@ -128,35 +128,46 @@ class QcReviewRepository(Protocol):
 
 # --- Свидетель КСВН: одно правило для приёмки ОТК и паспорта ---------------------------------------------------------
 #
-# Владелец 03.12.2026 (через координатора; координатор 08.12.2026 — обход проверок PR #1289): паспорта — ни изделия, ни
+# Владелец 03.12.2026 (через координатора; координатор 08–09.12.2026 — ревью PR #1289): паспорта — ни изделия, ни
 # партии — и приёмки, которая к нему ведёт, нет без годного замера КСВН, которого требует ЭТК. «КСВН каждое» — свой
 # замер изделия; «КСВН 1 из N» и изделие вне выборки ОТК — замер образца его группы (свидетель), измеренный и годный;
 # КБ, у которой ЭТК КСВН не проверяет (жгут, 708К. «не проверять»), — без замера. Правило одно (`witness_of`): его
-# зовут «Годен», «Использовать как есть», приёмка по выборке и партией, проверка коробки, закрытие коробок, паспорт
-# изделия и партии, электронный паспорт, вкладка «Паспорта», карточки ОТК. Где взять позицию свидетеля по ЭТК — слой
-# workflows (`otk_sample.vswr_rule`); здесь — только решение.
+# зовут «Годен», «Использовать как есть», приёмка по выборке и партией, проверка коробки, закрытие коробок, поздний
+# замер, паспорт изделия и партии, электронный паспорт, вкладка «Паспорта», карточки ОТК. Где взять позицию свидетеля
+# по ЭТК — слой workflows (`otk_sample.vswr_rule`); здесь — только решение.
 #
 # 1. Свой замер изделия, если он есть, решает всегда: годен (PASS — худшее из КСВН и затухания, подтверждён контролёром)
-#    — покрыто; негоден, ждёт подтверждения, старый «на границе» — нет, чей бы замер ни покрывал группу. «Использовать
-#    как есть» негодный замер годным не делает. Свой — замер текущей попытки ОТК (`standing_vswr`: после «На доработку»
-#    нужен новый).
+#    — покрыто; негоден, неполный, ждёт подтверждения, старый «на границе» — нет, чей бы замер ни покрывал группу.
+#    «Использовать как есть» негодный замер годным не делает. Свой — замер текущей попытки ОТК (`standing_vswr`: после
+#    «На доработку» нужен новый).
 # 2. Своего замера нет: ЭТК не требует КСВН изделия — покрыто; свидетель — само изделие — нет; свидетель — образец
-#    группы — покрыто, если последний замер образца годен. Решает замер образца, а не решение ОТК по нему: образец,
-#    отправленный на доработку по другому дефекту, годный замер группы сохраняет; новый замер образца заменяет прежний.
+#    группы — покрыто, только если годен замер образца в его ПЕРВОЙ попытке ОТК (`sample_vswr`: последний замер до
+#    первого «На доработку» / «Брак» образца) — замер изделия таким, каким собрана группа. Образец, забракованный в
+#    первой попытке по другому дефекту, с годным замером группу покрывает; образец, чей замер первой попытки негоден, —
+#    нет, и перемер после доработки этого не меняет: тогда каждое изделие группы — только своим годным замером.
 
 PASS_VALUE = VswrVerdict.PASS.value
 _OUTCOME_GAPS = {VswrVerdict.FAIL.value: "замер КСВН негоден", VswrVerdict.HELD.value: "замер КСВН ждёт подтверждения ОТК",
                  VswrVerdict.BORDER.value: "старый замер КСВН «на границе» — нужен новый замер"}
+# QUALITY-04: КСВН в норме, а замер «Брак» — он не покрыл полосу нормы (или конец): не дефект 5.8.1, а неполный замер.
+# Одна формулировка у «Годен», «Принять партию», «как есть», паспорта и вкладки (ревью #1289).
+INCOMPLETE_WHAT = "замер КСВН неполный — нужен новый замер"
+INCOMPLETE = "последний " + INCOMPLETE_WHAT
+
+
+def _value(outcome) -> str | None:
+    return getattr(outcome, "value", outcome)
 
 
 @dataclass(frozen=True)
 class VswrWitness:
-    """Чей замер КСВН стоит за изделием (`position`, `number`; `own` — его собственный) и его готовность (`outcome`:
-    pass | fail | held | border; None — не измерен)."""
+    """Чей замер КСВН стоит за изделием (`position`, `number`; `own` — его собственный), его готовность (`outcome`:
+    pass | fail | held | border; None — не измерен) и неполный ли он (`incomplete`)."""
     position: int
     number: str
     own: bool
     outcome: str | None
+    incomplete: bool = False
 
     @property
     def passes(self) -> bool:
@@ -167,27 +178,39 @@ class VswrWitness:
         """Почему изделие не покрыто; None — покрыто."""
         if self.passes:
             return None
-        what = _OUTCOME_GAPS.get(self.outcome or "", "нет замера КСВН")
+        what = INCOMPLETE_WHAT if self.incomplete else _OUTCOME_GAPS.get(self.outcome or "", "нет замера КСВН")
         if self.own:
             return "нет годного замера КСВН" if self.outcome is None else f"последний {what}"
-        return f"образец выборки {self.number}: " + ("не измерен" if self.outcome is None else what)
+        if self.outcome is None:
+            return f"образец выборки {self.number}: не измерен"
+        return f"образец выборки {self.number}: {what} в первой попытке ОТК"
 
     def as_json(self) -> dict:
         return {"position": self.position, "number": self.number, "own": self.own, "outcome": self.outcome,
-                "passes": self.passes}
+                "incomplete": self.incomplete, "passes": self.passes}
 
 
-def witness_of(position: int, number: str, witness_position: int | None, own_outcome: str | None,
-               sample: Callable[[int], tuple[str, str | None]]) -> VswrWitness | None:
+Fact = tuple[str | None, bool]   # (готовность замера, неполный ли); (None, False) — замера нет
+
+
+def _fact(measurement) -> Fact:
+    """`VswrMeasurement` или `VswrOutcome` → (готовность, неполный ли)."""
+    if measurement is None:
+        return None, False
+    return _value(measurement.outcome), bool(getattr(measurement, "incomplete", False))
+
+
+def witness_of(position: int, number: str, witness_position: int | None, own: Fact,
+               sample: Callable[[int], tuple[str, Fact]]) -> VswrWitness | None:
     """Свидетель КСВН изделия `position` (правило см. выше). `witness_position` — по ЭТК (None — КСВН не требуется);
-    `own_outcome` — готовность своего замера текущей попытки; `sample(позиция)` — (номер, готовность последнего замера)
-    образца. None — изделие КСВН не держит."""
-    if own_outcome is not None or witness_position == position:
-        return VswrWitness(position, number, True, own_outcome)
+    `own` — свой замер текущей попытки; `sample(позиция)` — (номер образца, его замер первой попытки ОТК). None —
+    изделие КСВН не держит."""
+    if own[0] is not None or witness_position == position:
+        return VswrWitness(position, number, True, own[0], own[1])
     if witness_position is None:
         return None
-    sample_number, outcome = sample(witness_position)
-    return VswrWitness(witness_position, sample_number, False, outcome)
+    sample_number, (outcome, incomplete) = sample(witness_position)
+    return VswrWitness(witness_position, sample_number, False, outcome, incomplete)
 
 
 def stands(attempt: int, opened_at: datetime | None, reworked: bool, measured_at: datetime) -> bool:
@@ -198,23 +221,46 @@ def stands(attempt: int, opened_at: datetime | None, reworked: bool, measured_at
     return attempt <= 1 or opened_at is None or _aware(measured_at) > _aware(opened_at)
 
 
-def standing_vswr(review: "QcReview | None", last: VswrMeasurement | None) -> VswrMeasurement | None:
-    """Свой замер изделия для правила свидетеля: последний замер, если он стоит за текущей попыткой (`stands`)."""
+def standing_vswr(review, last):
+    """Свой замер изделия для правила свидетеля: последний замер, если он стоит за текущей попыткой (`stands`).
+    `review` — последняя попытка ОТК (`QcReview`), `last` — последний замер (`VswrMeasurement` / `VswrOutcome`)."""
     if last is None or review is None:
         return last
     reworked = review.state is ReviewState.REWORK or review.disposition is DefectDisposition.REWORK
     return last if stands(review.attempt, review.opened_at, reworked, last.measured_at) else None
 
 
+def first_decision(reviews) -> datetime | None:
+    """Когда первая попытка ОТК изделия кончилась «На доработку» или «Брак» (`state` — значение или ReviewState)."""
+    return min((_aware(review.decided_at) for review in reviews if review.decided_at is not None
+                and _value(review.state) in (ReviewState.REWORK.value, ReviewState.REJECTED.value)), default=None)
+
+
+def sample_vswr(reviews, measurements):
+    """Замер образца для его группы: последний замер его ПЕРВОЙ попытки ОТК — до первого «На доработку» / «Брак»
+    (`first_decision`); решения такого нет — последний замер. Замеры после — уже другого изделия (после доработки)."""
+    cutoff = first_decision(reviews)
+    eligible = [item for item in measurements if cutoff is None or _aware(item.measured_at) <= cutoff]
+    return max(eligible, key=lambda item: item.attempt, default=None)
+
+
 @dataclass(frozen=True)
 class VswrRule:
     """Позиция свидетеля КСВН изделия по ЭТК задания (`otk_sample.vswr_rule`): `witness` — для приёмки (с учётом
     сплошного контроля после негодного образца — тогда каждое изделие выборки КСВН мерится само); `planned` — по плану
-    ЭТК без него, для паспорта и закрытия коробок (принятое раньше по выборке паспорт не теряет). None — КСВН не нужен."""
+    ЭТК без него, для паспорта и закрытия коробок (принятое раньше по выборке паспорт не теряет). None — КСВН не нужен.
+    `refresh(uow, task_id)` — то же правило со сплошным контролем, прочитанным в транзакции под замком задания
+    (`locked`): решение не опирается на признак, посчитанный до замка."""
     witness: Callable[[SerialUnit], int | None] = lambda _serial: None
     planned: Callable[[SerialUnit], int | None] = lambda _serial: None
+    refresh: Callable[[object, UUID], "VswrRule"] | None = None
+
+    def locked(self, uow, task_id: UUID) -> "VswrRule":
+        return self.refresh(uow, task_id) if self.refresh is not None else self
 
 
+# Явно «КСВН не проверяется» (не коаксиальная сборка, «не проверять»): команды ОТК требуют правило всегда — забытое
+# правило не должно молча его отключать (ревью #1289, п. 5).
 NO_VSWR = VswrRule()
 
 
@@ -222,46 +268,51 @@ def _label(serial: SerialUnit) -> str:
     return serial.factory_number or f"№ {serial.position}"
 
 
-def vswr_witnesses(serials: Sequence[SerialUnit], latest: Mapping[UUID, "QcReview"],
-                   last: Mapping[UUID, VswrMeasurement],
+def vswr_witnesses(serials: Sequence[SerialUnit], reviews: Sequence["QcReview"], measurements: Sequence,
                    witness: Callable[[SerialUnit], int | None]) -> dict[UUID, VswrWitness | None]:
-    """Свидетель каждого изделия задания (`witness_of`) по его попыткам ОТК и последним замерам (`latest_measurements`)."""
+    """Свидетель каждого изделия задания (`witness_of`) по всем его попыткам ОТК и замерам (`VswrMeasurement` или
+    лёгкие `VswrOutcome` из `uow.vswr.outcomes(task_id=…)`) — без запросов на изделие."""
     by_position = {serial.position: serial for serial in serials}
+    latest = latest_reviews(reviews)
+    reviews_of: dict[UUID, list] = {}
+    for review in reviews:
+        reviews_of.setdefault(review.serial_id, []).append(review)
+    measured: dict[UUID, list] = {}
+    for item in measurements:
+        measured.setdefault(item.serial_id, []).append(item)
+    last = {serial_id: max(items, key=lambda item: item.attempt) for serial_id, items in measured.items()}
 
-    def sample(position: int) -> tuple[str, str | None]:
+    def sample(position: int) -> tuple[str, Fact]:
         found = by_position.get(position)
-        measurement = last.get(found.id) if found is not None else None
-        return (_label(found) if found is not None else f"№ {position}",
-                measurement.outcome.value if measurement is not None else None)
+        if found is None:
+            return f"№ {position}", (None, False)
+        return _label(found), _fact(sample_vswr(reviews_of.get(found.id, ()), measured.get(found.id, ())))
 
-    result = {}
-    for serial in serials:
-        own = standing_vswr(latest.get(serial.id), last.get(serial.id))
-        result[serial.id] = witness_of(serial.position, _label(serial), witness(serial),
-                                       own.outcome.value if own is not None else None, sample)
-    return result
+    return {serial.id: witness_of(serial.position, _label(serial), witness(serial),
+                                  _fact(standing_vswr(latest.get(serial.id), last.get(serial.id))), sample)
+            for serial in serials}
 
 
 def item_witness(uow, serial: SerialUnit, review: "QcReview | None",
                  witness: Callable[[SerialUnit], int | None]) -> VswrWitness | None:
-    """`witness_of` одного изделия в открытой транзакции: свой последний замер и (нужно — ) готовность образца."""
-    own = standing_vswr(review, uow.vswr.latest_for_serial(serial.id))
+    """`witness_of` одного изделия в открытой транзакции: свой последний замер и (нужно — ) замер образца в первой
+    попытке ОТК (лёгкие запросы `uow.vswr.outcomes`)."""
+    own = max(uow.vswr.outcomes(serial_ids=[serial.id]), key=lambda item: item.attempt, default=None)
 
-    def sample(position: int) -> tuple[str, str | None]:
+    def sample(position: int) -> tuple[str, Fact]:
         found = uow.serials.by_position(serial.task_id, position)
         if found is None:
-            return f"№ {position}", None
-        outcome = uow.vswr.latest_verdicts([found.id]).get(found.id)
-        return _label(found), outcome.value if outcome is not None else None
+            return f"№ {position}", (None, False)
+        return _label(found), _fact(sample_vswr(list(uow.qc_reviews.for_serial(found.id)),
+                                                uow.vswr.outcomes(serial_ids=[found.id])))
 
-    return witness_of(serial.position, _label(serial), witness(serial), own.outcome.value if own is not None else None,
-                      sample)
+    return witness_of(serial.position, _label(serial), witness(serial), _fact(standing_vswr(review, own)), sample)
 
 
-def vswr_withheld(serials: Sequence[SerialUnit], latest: Mapping[UUID, "QcReview"],
-                  measurements: Sequence[VswrMeasurement], witness: Callable[[SerialUnit], int | None]) -> set[UUID]:
+def vswr_withheld(serials: Sequence[SerialUnit], reviews: Sequence["QcReview"], measurements: Sequence,
+                  witness: Callable[[SerialUnit], int | None]) -> set[UUID]:
     """Изделия без паспорта по правилу свидетеля (по плану ЭТК — `VswrRule.planned`)."""
-    found = vswr_witnesses(serials, latest, latest_measurements(measurements), witness)
+    found = vswr_witnesses(serials, reviews, measurements, witness)
     return {serial_id for serial_id, item in found.items() if item is not None and not item.passes}
 
 
@@ -309,7 +360,7 @@ class DecideItemCommand:
     automatic: bool = False
     operator: Actor | None = None
     # Свидетель КСВН по ЭТК задания: «Годен» без годного замера, которого требует ЭТК, — отказ 409 (`VswrMissing`).
-    vswr: VswrRule = NO_VSWR
+    vswr: VswrRule = field(kw_only=True)   # обязательно: NO_VSWR — только явно
 
 
 AUTOMATIC_ACCEPTANCE = "автоматическая приёмка по замеру ВАЦ"
@@ -325,7 +376,7 @@ class DisposeItemCommand:
     actor: Actor
     now: datetime
     # Свидетель КСВН по ЭТК задания: «как есть» без годного замера, которого требует ЭТК, — отказ (`use_as_is_refusal`).
-    vswr: VswrRule = NO_VSWR
+    vswr: VswrRule = field(kw_only=True)   # обязательно: NO_VSWR — только явно
 
 
 # --- Чтение: кто из изделий задания сейчас в ОТК -------------------------------------------------------------------
@@ -524,14 +575,6 @@ def _aware(moment: datetime) -> datetime:
 # С 04.12.2026 решает один замер (≤ норма + U — годно, СТО ФРАК-002-2026 п. 13.3, #1191/#1198); «на границе» бывает
 # только у замера, записанного раньше, и годным он не становится — решает новый замер изделия (`vswr.py`, `repeat_of`).
 LEGACY_BORDER = "КСВН: старый замер «на границе» (до 04.12.2026) — нужен новый замер"
-# QUALITY-04: КСВН в норме, а замер негоден — он не покрыл полосу нормы (или концы): не дефект 5.8.1, а неполный замер.
-INCOMPLETE = "последний замер КСВН неполный — нужен новый замер"
-
-
-def incomplete(measurement: VswrMeasurement) -> bool:
-    """Замер «Брак» по КСВН, хотя наибольший КСВН в норме: не покрыта полоса нормы или конец сборки."""
-    return (measurement.verdict is VswrVerdict.FAIL and measurement.norm_vswr_max is not None
-            and measurement.max_vswr <= measurement.norm_vswr_max)
 
 
 def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[str]:
@@ -547,7 +590,7 @@ def acceptance_problems(review: QcReview, vswr: VswrMeasurement | None) -> list[
             elif vswr.verdict is VswrVerdict.BORDER:
                 problems.append(LEGACY_BORDER)
             elif vswr.verdict is not VswrVerdict.PASS:
-                problems.append("КСВН не годен")
+                problems.append(INCOMPLETE if vswr.incomplete else "КСВН не годен")
             elif awaits_confirmation(vswr):
                 problems.append("КСВН годен через переход без подтверждённых данных — нужно подтверждение контролёра")
             elif vswr.outcome is not VswrVerdict.PASS:
@@ -594,7 +637,7 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
             if problems:
                 raise ProductionValidationError("«Годен» нельзя: " + "; ".join(problems))
             # Строка КСВН чек-листа обязательна только у изделия выборки; свидетель — у любого (правило одно, см. выше).
-            witness = item_witness(uow, serial, review, command.vswr.witness)
+            witness = item_witness(uow, serial, review, command.vswr.locked(uow, task.id).witness)
             if witness is not None and not witness.passes:
                 raise VswrMissing(f"«Годен» нельзя: {witness.gap} — паспорт без годного замера КСВН, которого требует "
                                   "ЭТК, не выдаётся (решение владельца 03.12.2026). Сначала замер на стенде ВАЦ")
@@ -627,7 +670,7 @@ def decide_item(command: DecideItemCommand, uow) -> QcReview:
             uow.qc_reviews.add_defects(updated.id, defects)
         _audit(uow, serial.id, "production.qc_item_decided", command.actor, command.now, details)
         if updated.final:
-            finalize_task_boxes(uow, task, command.actor, command.now, command.vswr)
+            finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return updated
 
@@ -658,7 +701,7 @@ def use_as_is_refusal(review: QcReview, defects: Sequence["ReviewDefect"], vswr:
     свидетель `witness`), а годного нет — «Сначала измерьте КСВН»."""
     number = review.defect_number or "брак"
     if vswr is not None and vswr.outcome is VswrVerdict.FAIL:
-        if incomplete(vswr):
+        if vswr.incomplete:
             return f"«Использовать как есть» по {number} нельзя: {INCOMPLETE}. {MEASURE_FIRST}"
         what = "КСВН вне нормы (5.8.1)" if vswr.verdict is VswrVerdict.FAIL else "затухание выше нормы (5.8.2)"
         return (f"«Использовать как есть» по {number} нельзя: последний замер — {what}, дефект критический. "
@@ -692,7 +735,7 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
             refusal = use_as_is_refusal(review, uow.qc_reviews.defects([review.id]).get(review.id, ()),
                                         current_vswr(uow.vswr.latest_for_serial(serial.id),
                                                      vswr_since(reviews, review.attempt)),
-                                        item_witness(uow, serial, review, command.vswr.witness))
+                                        item_witness(uow, serial, review, command.vswr.locked(uow, task.id).witness))
             if refusal:
                 raise QcRefused(refusal)
         updated = replace(review, disposition=command.disposition, disposed_by=command.actor.name,
@@ -708,7 +751,7 @@ def dispose_item(command: DisposeItemCommand, uow) -> QcReview:
             "attempt": review.attempt, "defect_number": review.defect_number,
             "disposition": command.disposition.value, "act_reference": act})
         if updated.final:
-            finalize_task_boxes(uow, task, command.actor, command.now, command.vswr)
+            finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return updated
 
@@ -920,7 +963,7 @@ class AcceptBySampleCommand:
     strict: bool = False                  # кнопка ОТК: нечего принимать / сплошной контроль — отказ с причиной
     # Свидетель КСВН по ЭТК задания: изделие без годного замера, которого требует ЭТК (своего или образца группы КСВН),
     # по выборке не принимается (`witness_of`).
-    vswr: VswrRule = NO_VSWR
+    vswr: VswrRule = field(kw_only=True)   # обязательно: NO_VSWR — только явно
 
 
 def _sample_text(mode: str, every: int | None) -> str:
@@ -957,8 +1000,9 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
                 raise ProductionValidationError("Принимать по выборке нечего: нет сданных изделий с годным образцом")
             return []
         last = latest_measurements(measurements)
-        latest = latest_reviews(list(uow.qc_reviews.for_task(task.id)))
-        witnesses = vswr_witnesses(serials, latest, last, command.vswr.witness)
+        task_reviews = list(uow.qc_reviews.for_task(task.id))
+        latest = latest_reviews(task_reviews)
+        witnesses = vswr_witnesses(serials, task_reviews, measurements, command.vswr.locked(uow, task.id).witness)
         missing = [item.serial for item in covered
                    if (found := witnesses.get(item.serial.id)) is not None and not found.passes]
         if missing and command.strict:
@@ -1002,7 +1046,7 @@ def accept_by_sample(command: AcceptBySampleCommand, uow) -> list[UUID]:
                 "sample_serial_id": str(item.sample.id) if item.sample else None,
                 "sample": (item.sample.factory_number or item.sample.serial_number) if item.sample else None})
             accepted.append(item.serial.id)
-        finalize_task_boxes(uow, task, command.actor, command.now, command.vswr)
+        finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return accepted
 
@@ -1022,8 +1066,7 @@ def task_complete(serials: Sequence[SerialUnit], reviews: Sequence[QcReview], qu
     return True
 
 
-def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime,
-                        vswr: VswrRule = NO_VSWR) -> list[UUID]:
+def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime, *, vswr: VswrRule) -> list[UUID]:
     """Окончательные решения по изделиям — в коробки ОТК: каждое ещё не привязанное занимает место в первой по сдаче
     коробке; коробка, все места которой заняты решёнными изделиями, принимается ОТК (`inspect_box_in_transaction`) с
     этими номерами — годные и «использовать как есть» годными, списанные браком (решение «Списание» пишется и на
@@ -1041,11 +1084,14 @@ def finalize_task_boxes(uow, task: ProductionTask, actor: Actor, now: datetime,
         if review.box_id in bound:
             bound[review.box_id].append(review)
 
+    # Свидетели всех изделий задания — одним запросом замеров (без трасс), а не запросами на каждое изделие.
+    witnesses = (vswr_witnesses(list(serials.values()), reviews, uow.vswr.outcomes(task_id=task.id), vswr.planned)
+                 if any(review.final and review.accepted_outcome and review.box_id is None for review in latest.values())
+                 else {})
+
     def held(review: QcReview) -> bool:
-        if not review.accepted_outcome:
-            return False
-        found = item_witness(uow, serials[review.serial_id], review, vswr.planned)
-        return found is not None and not found.passes
+        found = witnesses.get(review.serial_id)
+        return review.accepted_outcome and found is not None and not found.passes
 
     pending = sorted((review for review in latest.values()
                       if review.final and review.box_id is None and serials[review.serial_id].current_box_id is None
@@ -1159,7 +1205,7 @@ def batch_block(review: QcReview | None, measurement: VswrMeasurement | None) ->
     if measurement is not None and measurement.outcome is VswrVerdict.HELD:
         return BatchBlock("замер КСВН ждёт подтверждения ОТК")
     if measurement is not None and measurement.outcome is VswrVerdict.FAIL:
-        if incomplete(measurement):
+        if measurement.incomplete:
             # QUALITY-04: неполный замер — нужен новый, подсказки дефекта нет (та же формулировка, что у «как есть»).
             return BatchBlock(INCOMPLETE, None, measurement.verdict_reason or "замер не покрывает полосу нормы")
         if measurement.verdict is VswrVerdict.FAIL:
@@ -1286,7 +1332,7 @@ class AcceptBatchCommand:
     missing_of: Callable[[SerialUnit, Sequence[ReviewCheck], VswrMeasurement | None], tuple[str, ...]] = (
         lambda _serial, _checks, _measurement: ())
     # Свидетель КСВН по ЭТК задания (`otk_sample.vswr_rule`, `witness_of`); NO_VSWR — КСВН не проверяется.
-    vswr: VswrRule = NO_VSWR
+    vswr: VswrRule = field(kw_only=True)   # обязательно: NO_VSWR — только явно
 
 
 @dataclass(frozen=True)
@@ -1389,7 +1435,8 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             sifted[item.serial_id] = (item, _validated_sift(item, serial))
         if not candidates:
             raise ProductionValidationError("Принимать нечего: сданных в ОТК и не решённых изделий задания нет")
-        last = latest_measurements(list(uow.vswr.list_for_task(task.id)))
+        measurements = list(uow.vswr.list_for_task(task.id))
+        last = latest_measurements(measurements)
         blocked = [(serial, block) for serial in candidates if serial.id not in sifted
                    and (block := batch_block(queue.latest.get(serial.id), attempt_measurement(
                        serial, queue.latest.get(serial.id), reviews, last.get(serial.id)))) is not None]
@@ -1398,7 +1445,8 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
             raise QcRefused(
                 "Принять нельзя — " + "; ".join(f"{_number(serial)}: {block.reason}" for serial, block in blocked[:5])
                 + (f" и ещё {len(blocked) - 5}" if len(blocked) > 5 else "") + ". Отсейте их с дефектом")
-        witnesses = vswr_witnesses(list(serials.values()), queue.latest, last, command.vswr.witness)
+        witnesses = vswr_witnesses(list(serials.values()), reviews, measurements,
+                                   command.vswr.locked(uow, task.id).witness)
         gaps = vswr_gaps([serial for serial in candidates if serial.id not in sifted], witnesses)
         if gaps:
             raise VswrMissing(vswr_gaps_message(gaps))
@@ -1453,6 +1501,6 @@ def accept_batch(command: AcceptBatchCommand, uow) -> BatchAcceptResult:
                 "sifted": len(sifted), "vswr_measurement_id": str(measurement.id) if measurement else None,
                 "unmeasured": list(missing)})
             accepted.append(serial.id)
-        finalize_task_boxes(uow, task, command.actor, command.now, command.vswr)
+        finalize_task_boxes(uow, task, command.actor, command.now, vswr=command.vswr)
         uow.commit()
         return BatchAcceptResult(tuple(accepted), tuple(rework), tuple(rejected), tuple(numbers), tuple(unmeasured))

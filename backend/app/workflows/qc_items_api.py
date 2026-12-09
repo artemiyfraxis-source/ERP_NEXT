@@ -468,7 +468,7 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         queue = task_queue(boxes, serials, reviews)
         control = context.get("control") if context["coax"] else None
         # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
-        withheld = vswr_withheld(serials, queue.latest, measurements, context_vswr_rule(context).planned)
+        withheld = vswr_withheld(serials, reviews, measurements, context_vswr_rule(context).planned)
         # «Контроль ОТК» каждое изделие — паспорт на партию только у принятых «партией ОТК» (если такие есть).
         by_batch = not otk.sampled and any(accepted_by_batch(review) for review in queue.latest.values())
         batch = (batch_summary(uow, task, serials, queue.latest, withheld, by_batch=by_batch)

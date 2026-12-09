@@ -800,11 +800,18 @@ def serial_passport(
     """Паспорт изделия (`item_passport.serial_passport`): коаксиальная сборка с замером — изделие и ЭТК, кабель и концы,
     норма с основанием, проверки ОТК (`kind: "coax"`); любое другое изделие, принятое ОТК, — паспорт изделия
     (`kind: "item"`: технические данные из ЭТК, чек-лист ОТК, приёмка). `passport_available` — выдаётся ли PDF."""
-    from .item_passport import passport_available, serial_passport as passport_of
+    from .item_passport import archived_document, passport_available, refusal_of, serial_passport as passport_of
 
     task = _task(uow_factory, task_id)
     passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     passport["passport_available"] = passport_available(passport)
+    if not passport["passport_available"]:
+        with uow_factory() as uow:
+            serial = uow.serials.by_position(task.id, position)
+        document = archived_document(uow_factory, serial.id if serial is not None else None)
+        # Выданный раньше паспорт — история: «PDF» его покажет, печать и перевыпуск — нет (ревью #1289, п. 3).
+        passport["archived"] = ({"version": document.version, "issued_at": document.issued_at.isoformat(),
+                                 "current": False, "reason": refusal_of(passport)} if document is not None else None)
     factory_number = passport["product"]["factory_number"]
     # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.
     passport["public_url"] = item_passport_url(factory_number) if factory_number else ""
@@ -827,7 +834,7 @@ def serial_passport_pdf(
     права правки."""
     task = _task(uow_factory, task_id)
     content, file_name = passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position,
-                                         issued_by=principal.actor.name, now=now)
+                                         issued_by=principal.actor.name, now=now, history=True)
     return file_response(content, file_name, download=download)
 
 
@@ -858,6 +865,13 @@ def serial_passport_reissue(
     if serial is None:
         raise HTTPException(status_code=404, detail="Изделия с таким номером нет")
     passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
+    withheld = ((passport.get("item") or {}).get("withheld") if passport.get("kind") == "batch"
+                else passport.get("withheld"))
+    if withheld:
+        # Сегодня паспорта нет (правило свидетеля КСВН) — перевыпуска тоже (ревью #1289, п. 3).
+        from .item_passport import refusal_of
+
+        raise HTTPException(status_code=409, detail=refusal_of(passport))
     try:
         return reissue_pdf(uow_factory, serial.id, passport, actor=principal.actor, reason=payload.reason, now=now,
                            task=task)
@@ -869,12 +883,13 @@ NO_MEASUREMENT = "Паспорт выдаётся после замера КСВ
 
 
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
-                    now: datetime) -> tuple[bytes, str]:
+                    now: datetime, history: bool = False) -> tuple[bytes, str]:
     """(PDF паспорта изделия, имя файла) — `item_passport.passport_pdf_of`: сборка, ещё не измеренная, — 409 «нет
     замера»; изделие без замера КСВН до приёмки ОТК — 409 «после приёмки ОТК»."""
     from .item_passport import passport_pdf_of as pdf_of
 
-    return pdf_of(uow_factory, techcards_factory, refs_factory, task, position, issued_by=issued_by, now=now)
+    return pdf_of(uow_factory, techcards_factory, refs_factory, task, position, issued_by=issued_by, now=now,
+                  history=history)
 
 
 def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], latest) -> Any:

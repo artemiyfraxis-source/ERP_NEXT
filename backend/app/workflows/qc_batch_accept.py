@@ -27,6 +27,7 @@ from app.modules.production.api import (
     production_uow_factory,
     techcards_uow_factory,
 )
+from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.qc_checklist import number_text
 from app.modules.production.qc_items import (
@@ -34,7 +35,7 @@ from app.modules.production.qc_items import (
     ReviewDefect,
     ReviewState,
     SiftedItem,
-    VswrMissing,
+    QcRefused,
     vswr_text,
     accept_batch,
     attempt_measurement,
@@ -199,7 +200,7 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     # (решает замер образца). POST всё равно перепроверяет всё под замком задания.
     blocks = {serial.id: batch_block(queue.latest.get(serial.id), attempt_measurement(
         serial, queue.latest.get(serial.id), reviews, last.get(serial.id))) for serial in candidates}
-    witnesses = vswr_witnesses(serials, queue.latest, last, context_vswr_rule(context).witness)
+    witnesses = vswr_witnesses(serials, reviews, measurements, context_vswr_rule(context).witness)
     gaps = vswr_gaps([serial for serial in candidates if blocks[serial.id] is None], witnesses)
     gap_of = {gap.serial.id: gap.text for gap in gaps}
     for serial in candidates:
@@ -322,26 +323,44 @@ def _sifted(payload: BatchAcceptInput, catalogue: Mapping[str, Mapping[str, str]
                             defects=catalogued_defects(entry.defects, catalogue)) for entry in payload.sifted)
 
 
+REFUSAL_VERSION, REFUSAL_RULE = "version", "rule"
+
+
+class _Coded(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code, self.message = code, message
+
+
+def _refusal_coded(operation):
+    """409 «Принять партию» с машинным кодом: устаревшее окно (`version`) или отказ по правилу (`rule`)."""
+    try:
+        return operation()
+    except ConcurrentProductionUpdate as error:
+        raise _Coded(REFUSAL_VERSION, str(error)) from error
+    except QcRefused as error:   # и `VswrMissing`: ЭТК требует замер КСВН, годного нет — ничего не принято
+        raise _Coded(REFUSAL_RULE, str(error)) from error
+
+
 def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
                     principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
                     factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
     """«Принять партию»: отсеянные — «На доработку» / «Брак» с дефектами, остальные сданные — «Годен» партией ОТК, одной
-    транзакцией под замком задания. Версия задания (или набор изделий окна) изменилась, негодное не отсеяно, нет годного
-    замера КСВН, которого требует ЭТК (правило свидетеля) — 409 (отказ по состоянию); отсеянное не в очереди, дефекта
-    нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там
-    включено «сразу»."""
+    транзакцией под замком задания. 409 — `detail: {code, message}`: `version` — версия задания или набор изделий окна
+    изменились (окно устарело, обновить); `rule` — отказ по правилу (негодное не отсеяно, нет годного замера КСВН,
+    которого требует ЭТК): окно не устарело, отсев контролёра остаётся (ревью #1289, п. 4). Отсеянное не в очереди,
+    дефекта нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там включено «сразу»."""
     task, plan, context, _serials, _reviews, _boxes, _measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
     sifted = _sifted(payload, catalogue_by_code(plan))
     try:
-        result = _execution(lambda: accept_batch(AcceptBatchCommand(
+        result = _execution(lambda: _refusal_coded(lambda: accept_batch(AcceptBatchCommand(
             task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
             etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
             expected_items=frozenset(payload.items) if payload.items is not None else None,
-            missing_of=_missing_of(context), vswr=context_vswr_rule(context)), factory()))
-    except VswrMissing as error:
-        # QUALITY-06: ЭТК требует замер КСВН, годного нет (своего или образца) — ничего не принято, паспорта нет.
-        raise HTTPException(status_code=409, detail=str(error)) from error
+            missing_of=_missing_of(context), vswr=context_vswr_rule(context)), factory())))
+    except _Coded as error:
+        raise HTTPException(status_code=409, detail={"code": error.code, "message": error.message}) from error
     passport = ""
     if result.accepted:
         otk: OtkState = context["otk"]

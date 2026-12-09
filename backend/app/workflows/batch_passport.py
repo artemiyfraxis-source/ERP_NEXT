@@ -145,7 +145,8 @@ def withheld_of(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any], d
     """Принятые изделия, которых нет в паспорте на партию: правило свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК)
     не выполнено — ни своего годного замера, ни годного замера образца группы, которых требует ЭТК. В открытой
     транзакции производства."""
-    return vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task.id)), document_vswr_rule(document).planned)
+    return vswr_withheld(serials, list(uow.qc_reviews.for_task(task.id)), uow.vswr.outcomes(task_id=task.id),
+                         document_vswr_rule(document).planned)
 
 
 def _tail(number_text: str) -> int | None:
@@ -313,7 +314,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         if review is None:
             continue
         by_sample = accepted_by_sample(review)
-        if by_sample and not any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)                 and late_measurement(review, measurements) is None:
+        linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
+        if by_sample and not linked and late_measurement(review, measurements) is None:
             continue
         label = serial.factory_number or f"№ {serial.position}"
         # Принято партией ОТК: в паспорте — только проверенное по изделию (строки «обязательно» остались у него) и
@@ -329,7 +331,6 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             tool = tool or " ".join(str(check.tools or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
-        linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
         measurement = (accepted_measurement(review, measurements) if linked or not (batched or by_sample)
                        else late_measurement(review, measurements))
         if measurement is not None:

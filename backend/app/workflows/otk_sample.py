@@ -25,13 +25,14 @@ from app.modules.production.qc_items import (
     VswrMissing,
     VswrRule,
     accept_by_sample,
+    conceded,
     covering_sample,
+    defect_class_refusal,
     item_witness,
-    latest_measurements,
-    latest_reviews,
     task_escalation,
     vswr_witnesses,
 )
+from app.modules.production.domain import ProductionValidationError
 from app.modules.production.traceability import SerialUnit
 from app.modules.techcards.etk_builder import (
     VSWR_SAMPLE_EVERY,
@@ -146,12 +147,15 @@ def vswr_rule(vswr: Mapping[str, Any] | None, otk: OtkState) -> VswrRule:
     КСВН» коаксиальной сборки; None (не коаксиальная, «не проверять», 708К.) — КСВН не требуется."""
     if vswr is None or vswr.get("mode") == "none":
         return NO_VSWR
-    return VswrRule(witness=_witness(vswr, otk), planned=_witness(vswr, OtkState(otk.control)))
 
+    def refresh(uow, task_id: UUID) -> VswrRule:
+        """Сплошной контроль — по попыткам и замерам, прочитанным под замком задания (ревью #1289, п. 7)."""
+        control = otk.control
+        escalated = (task_escalation(uow, task_id, control["mode"], control.get("every"))
+                     if otk.mode in SAMPLE_MODES else NOT_ESCALATED)
+        return VswrRule(witness=_witness(vswr, OtkState(control, escalated)), planned=_witness(vswr, OtkState(control)))
 
-def vswr_witness(vswr: Mapping[str, Any] | None, otk: OtkState) -> Callable[[SerialUnit], int | None]:
-    """Позиция свидетеля КСВН для приёмки (`vswr_rule(...).witness`) — стабильное имя для других модулей."""
-    return vswr_rule(vswr, otk).witness
+    return VswrRule(witness=_witness(vswr, otk), planned=_witness(vswr, OtkState(otk.control)), refresh=refresh)
 
 
 def document_vswr_rule(document: Mapping[str, Any] | None, otk: OtkState | None = None) -> VswrRule:
@@ -165,13 +169,26 @@ def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
 
 
 def late_vswr_gap(document: Mapping[str, Any] | None) -> Callable[[Any, SerialUnit, Any], str | None]:
-    """Для `vswr.RecordVswrCommand.vswr_gap`: у принятого ОТК изделия годного замера, которого требует ЭТК, нет
-    (свидетель по плану ЭТК не годен) — текст пробела, замер разрешён как поздний; иначе None."""
+    """Для `vswr.RecordVswrCommand.vswr_gap` — поздний замер изделия, уже принятого ОТК (ревью #1289, п. 2, 6): можно,
+    только если годного замера, которого требует ЭТК, нет и СВОЕГО замера у изделия нет (непокрыто — нет замера или
+    образец группы не годен) → текст пробела. Свой замер есть и не годен — решение ОТК принято по нему: отказ с причиной.
+    Принятое «как есть» — ещё и класс дефектов (`defect_class_refusal`, СТО-001 п. 5.3.7): старое «как есть» по
+    критическому или значительному дефекту поздним замером паспорт не получает. Покрыто — None (после решения не мерят)."""
     planned = document_vswr_rule(document).planned
 
     def gap(uow, serial: SerialUnit, review) -> str | None:
         found = item_witness(uow, serial, review, planned)
-        return found.gap if found is not None and not found.passes else None
+        if found is None or found.passes:
+            return None
+        if found.own and found.outcome is not None:
+            raise ProductionValidationError(
+                f"Поздний замер не записывается: у изделия свой замер — {found.gap}; решение ОТК принято по нему")
+        if conceded(review):
+            refusal = defect_class_refusal(review.defect_number or "брак",
+                                           uow.qc_reviews.defects([review.id]).get(review.id, ()))
+            if refusal:
+                raise ProductionValidationError(f"Поздний замер не записывается: {refusal}")
+        return found.gap
 
     return gap
 
@@ -223,10 +240,9 @@ def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit
         document, _etk, _current = _task_etk(techcards_factory, task)
         rule = document_vswr_rule(document, otk_state_in(uow, task.id, document))
         reviews = getattr(uow, "qc_reviews", None)
-        latest = latest_reviews(list(reviews.for_task(task.id))) if reviews is not None else {}
+        task_reviews = list(reviews.for_task(task.id)) if reviews is not None else []
         everyone = list(uow.serials.list_for_task(task.id))
-        witnesses = vswr_witnesses(everyone, latest, latest_measurements(list(uow.vswr.list_for_task(task.id))),
-                                   rule.witness)
+        witnesses = vswr_witnesses(everyone, task_reviews, uow.vswr.outcomes(task_id=task.id), rule.witness)
         missing = [serial for serial in serials if (found := witnesses.get(serial.id)) is not None and not found.passes]
         if missing:
             raise VswrMissing("ЭТК требует замер КСВН, годного нет: " + "; ".join(
