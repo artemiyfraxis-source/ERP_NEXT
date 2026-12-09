@@ -54,7 +54,7 @@ def test_catalogs_own_physical_rows_and_family_read_preserves_ids(references_api
     client = references_api
     shrink = create(client, "mat", "ТУТ 4/2", **{"Артикул": "SKU-1", "Группа": "ТУТ", "Неизвестное поле": "сохранить"})
     cover = create(client, "mat", "Оплётка 10", **{"Группа": "оплётка"})
-    other = create(client, "mat", "Клеевой состав")
+    other = create(client, "mat", "Клеевой состав", **{"Группа": "Клей"})
     assert (shrink["tab"], cover["tab"], other["tab"]) == ("heat_shrink", "cov", "mat")
     assert [row["id"] for row in listed(client, "heat_shrink")["records"]] == [shrink["id"]]
     assert {row["id"] for row in listed(client, "mat", family="true")["records"]} == {shrink["id"], cover["id"], other["id"]}

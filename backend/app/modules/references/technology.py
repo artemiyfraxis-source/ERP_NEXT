@@ -881,6 +881,144 @@ def operation_grade_problem(value: object) -> str:
     return f"Разряд — целое число от 1 до 6, а не «{text}»"
 
 
+# The numbers the ETK generator and planning read from a record (REFA-05 / REFB-02): base → (title on screen, the record
+# fields that hold it, the kind of number). A БД.ТЕР schema value is checked with its sheet-column twins (terLPlus with
+# «L+», `terminal_field_twins`). A written value is empty or a number of its kind as `frontend/src/decimalInput.ts`
+# `parseDecimal` reads it (a decimal comma or point, digit groups «1 000»), stored the way the sheets keep numbers: a
+# decimal comma, no digit groups, no «+» («2.5» → «2,5»); every reader takes a comma (`_decimal`, `nt`, `number`).
+# Only the cells a write changes are checked: a stored legacy value stays readable, and a row with one in ANOTHER cell
+# still saves. Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles, a cable's
+# «Число жил» («8 (4 пары)») and «Наружный диаметр» («6×4 (овал)») — text by design; D1–D3 (`cables.clean_diameter`)
+# and the wire structure (`HookupWire.create`) have own checks.
+WHOLE, POSITIVE, NON_NEGATIVE, STRIP, AWG = "whole", "positive", "non-negative", "strip", "awg"
+NUMBER_EXPECTED = {
+    WHOLE: "целое число не меньше нуля",
+    # the shop's own size table (СПР.КАБ) goes past 0 AWG: 1/0…4/0 = 50/70/95/120 мм²
+    AWG: "номер AWG — целое число не меньше нуля или 1/0, 2/0, 3/0, 4/0",
+    POSITIVE: "число больше нуля (дробь — через запятую или точку)",
+    NON_NEGATIVE: "число не меньше нуля (дробь — через запятую или точку)",
+    # БД.ТЕР «Длина зачистки» of a maker's drawing is often a range: 123 of 205 filled rows of the mirror, one with a
+    # note after it («6,35 - 7,62 (справочно)»), kept
+    STRIP: "число больше нуля или диапазон «3,0 - 3,5», можно с пометкой в скобках (дробь — через запятую или точку)",
+}
+_TER_NUMBERS = (("Длина зачистки, мм", ("terStrip",), STRIP), ("L+", ("terLPlus",), NON_NEGATIVE),
+                ("L-", ("terLMinus",), NON_NEGATIVE), ("От AWG", ("awgFrom",), AWG), ("До AWG", ("awgTo",), AWG),
+                ("От мм²", ("mm2From",), POSITIVE), ("До мм²", ("mm2To",), POSITIVE))
+_MAT_NUMBERS = (("Размер до, мм", ("Размер до, мм",), POSITIVE), ("Размер после, мм", ("Размер после, мм",), POSITIVE))
+NUMBER_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...], str], ...]] = {
+    "ter": _TER_NUMBERS, "lug": _TER_NUMBERS,
+    "coax": (("L1", ("L1", "l1"), NON_NEGATIVE), ("L2", ("L2", "l2"), NON_NEGATIVE), ("L3", ("L3", "l3"), NON_NEGATIVE),
+             ("L+", ("L+", "lPlus"), NON_NEGATIVE), ("L-", ("L-", "L−", "lMinus"), NON_NEGATIVE)),
+    "mat": _MAT_NUMBERS, "heat_shrink": _MAT_NUMBERS, "cov": _MAT_NUMBERS,
+}
+# БД.ОП norms (REFB-02): the sheet columns of «Нормы времени» and «Узлы станка и ручные работы» of the operation card
+# (`frontend/src/opFields.ts` `spec`, the same header prefixes, the specific before the general) and the schema values
+# tOp / tPrep / tMachine. An explicit 0 is a given norm (`etk_builder`), so a norm is a number ≥ 0.
+OPERATION_NUMBERS = (
+    ("время операции", "Время операции"), ("время подготовки", "Время подготовки"), ("время машины", "Время машины"),
+    ("скорость проката", "Скорость проката"), ("скорость работы инструмента", "Скорость работы инструмента"),
+    ("кол-во операций инструмента", "Кол-во операций инструмента"),
+    ("время ручных работ для взятия", "Ручные работы: взять ПФ"),
+    ("время ручных работ для снятия", "Ручные работы: снять ПФ"), ("время ручных работ", "Ручные работы"),
+    ("расход на настройку", "Расход на настройку"),
+)
+_OPERATION_WHOLE = frozenset({"Кол-во операций инструмента"})
+_OPERATION_SCHEMA_NUMBERS = {"tOp": "время операции", "tPrep": "время подготовки", "tMachine": "время машины"}
+_DECIMAL_PLAIN = re.compile(r"^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$")
+_DECIMAL_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$")
+_DIGIT_GROUPS = re.compile(r"[ \u00a0\u202f]")
+
+
+def parse_decimal(value: object) -> Decimal | None:
+    """`decimalInput.ts` `parseDecimal`: «12,5», «12.5», «1 000», «1 000,5» → a number; empty or not a number → None."""
+    text = str(value or "").strip()
+    if not _DECIMAL_PLAIN.match(text) and not _DECIMAL_GROUPED.match(text):
+        return None
+    try:
+        return Decimal(_DIGIT_GROUPS.sub("", text).replace(",", "."))
+    except InvalidOperation:
+        return None
+
+
+def operation_number_title(name: str) -> str | None:
+    """The БД.ОП norm a record field holds (its title on the operation card); None — not a norm."""
+    header = _OPERATION_SCHEMA_NUMBERS.get(name) or re.sub(r"\s+", " ", str(name or "").casefold()).strip()
+    return next((title for prefix, title in OPERATION_NUMBERS if header.startswith(prefix)), None)
+
+
+_RANGE = re.compile(r"^(\S+)\s*[-–—]\s*(\S+)$")
+_NOTE = re.compile(r"^(.*?\S)\s*(\([^()]*\))$")
+_AWG = re.compile(r"^(?:\d+|[1-4]/0)$")
+
+
+def awg_text(value: object) -> str | None:
+    """An AWG size as БД.ТЕР keeps it: a whole number («22», «00» as typed) or 1/0…4/0; «#4/0», «1 / 0» are read too.
+    None — not an AWG size. The API check and the БД.ТЕР importer both go through it."""
+    text = re.sub(r"\s+", "", str(value or "").replace("#", ""))
+    return text if _AWG.match(text) else None
+
+
+def _comma_text(text: str) -> str:
+    """A number as `parse_decimal` read it, the way the sheets keep it: «1 000.50» → «1000,50», «+3» → «3», «,5» → «0,5»."""
+    plain = _DIGIT_GROUPS.sub("", text).replace(".", ",").lstrip("+").rstrip(",")
+    return f"0{plain}" if plain.startswith(",") else plain
+
+
+def _number_text(text: str, kind: str) -> str | None:
+    """`text` as stored when it is a number of `kind` (`NUMBER_EXPECTED`); None — it is not."""
+    if kind == AWG:
+        return awg_text(text)
+    if kind == STRIP and (noted := _NOTE.match(text)) is not None:
+        core = _number_text(noted.group(1), STRIP)
+        return None if core is None else f"{core} {noted.group(2)}"
+    number = parse_decimal(text)
+    if number is not None and not text.lstrip().startswith("-"):
+        fits = number > 0 if kind in (POSITIVE, STRIP) else number >= 0 and (kind != WHOLE or number == number.to_integral())
+        return _comma_text(text) if fits else None
+    match = _RANGE.match(text) if kind == STRIP else None
+    if match is None:
+        return None
+    low, high = (_number_text(part, POSITIVE) for part in match.groups())
+    if low is None or high is None or parse_decimal(low) > parse_decimal(high):
+        return None
+    return f"{low} - {high}"
+
+
+def _number_groups(tab: str, after: Mapping[str, str]) -> list[tuple[str, tuple[str, ...], str]]:
+    if tab == "op":
+        groups: dict[str, list[str]] = {}
+        for name in after:
+            if (title := operation_number_title(name)) is not None:
+                groups.setdefault(title, []).append(name)
+        return [(title, tuple(names), WHOLE if title in _OPERATION_WHOLE else NON_NEGATIVE)
+                for title, names in groups.items()]
+    twins = terminal_field_twins(after) if tab in ("ter", "lug") else {}
+    return [(title, tuple(dict.fromkeys(name for key in keys for name in twins.get(key, (key,)))), kind)
+            for title, keys, kind in NUMBER_FIELDS.get(tab, ())]
+
+
+def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The numbers of a write: each field of `NUMBER_FIELDS[tab]` (БД.ОП: `OPERATION_NUMBERS`) changed from `before` to
+    `after` must be empty or a number of its kind — one reason per field, naming it and the expected form. Returns
+    `after` with the changed numbers written the sheets' way (`_comma_text`) and the reasons."""
+    fields, problems = dict(after), []
+    for title, names, kind in _number_groups(tab, after):
+        changed = [name for name in names
+                   if (text := str(after.get(name) or "").strip()) and text != str(before.get(name) or "").strip()]
+        stored = {name: _number_text(str(after[name]).strip(), kind) for name in changed}
+        bad = next((name for name in changed if stored[name] is None), None)
+        if bad is not None:
+            problems.append(f"{title}: укажите {NUMBER_EXPECTED[kind]} или оставьте пустым, а не «{str(after[bad]).strip()}»")
+        else:
+            fields.update(stored)
+    return fields, problems
+
+
+def number_field_problems(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    """`checked_numbers` without the written fields: the reasons only."""
+    return checked_numbers(tab, before, after)[1]
+
+
 def schema_keys(tab: str) -> frozenset[str]:
     """Record fields that are schema values, not sheet columns (for ОБ/ОП/ТЕР/КОАКС); empty for other tabs."""
     if tab not in _TECH_SCHEMA:

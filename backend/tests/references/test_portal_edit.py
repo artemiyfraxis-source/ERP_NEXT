@@ -178,6 +178,9 @@ def test_terminal_complete_mirror_header_has_only_equal_value_twins(references_a
             "terInsOdFrom": "0,2" if old == "0,1" else "0,1",
             "terInsOdTo": "100" if old == "99" else "99",
             "terDatasheet": old + "/changed" if old else "https://example.test/changed",
+            # the numbers the ETK generator reads take a number only (REFA-05)
+            **dict.fromkeys(("terStrip", "terLPlus", "terLMinus", "awgFrom", "awgTo", "mm2From", "mm2To"),
+                            "8" if old == "7" else "7"),
         }.get(key, (old + " changed").strip())
         if key == "terType":
             value = old + " changed" if old else "Обжимной контакт"
@@ -242,7 +245,7 @@ def test_terminal_missing_derived_keys_remain_editable(references_api, tab, key,
 
 
 def test_creates_row_needs_a_filled_field_and_rejects_view_only_bases(references_api):
-    created = references_api.post("/api/references/tech-operations", json={"tab": "mat", "fields": {"Наименование": " Трубка ", "Группа": ""}})
+    created = references_api.post("/api/references/tech-operations", json={"tab": "mat", "fields": {"Наименование": " Трубка ", "Группа": " Трубки "}})
     empty = references_api.post("/api/references/tech-operations", json={"tab": "mat", "fields": {"Наименование": "  "}})
     formula = references_api.post("/api/references/tech-operations", json={"tab": "mat", "fields": {"Наименование": "=1+1"}})
     kab = references_api.post("/api/references/tech-operations", json={"tab": "spr_kab", "fields": {"a": "1"}})

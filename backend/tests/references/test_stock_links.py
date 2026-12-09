@@ -60,7 +60,7 @@ def stock_refs():
 
 def _seed(client) -> dict:
     created = client.post("/api/references/tech-operations", json={"tab": "mat", "fields": {
-        "Наименование": "Контакт SXH", "Производитель": "", "Серия": "XH"}})
+        "Наименование": "Контакт SXH", "Группа": "Контакты", "Производитель": "", "Серия": "XH"}})
     assert created.status_code == 201
     return created.json()
 

@@ -382,8 +382,10 @@ def cable_counts(rows: Iterable[CableRow]) -> dict[str, int]:
 
 
 def clean_diameter(name: str, value: str) -> str:
-    """A D value is empty or a number in mm with a comma or a dot («0,5»), as the sheet keeps it."""
+    """A D value is empty or a number in mm, a comma or a dot taken; stored with a comma («1.6» → «1,6»), as the sheet
+    keeps it (REFA-05)."""
     text = str(value or "").strip()
     if text and not _DIAMETER_VALUE.match(text):
-        raise ReferenceValidationError(f"{name}: укажите число в мм, например 0,5")
-    return text
+        raise ReferenceValidationError(
+            f"{name}: укажите число в мм не меньше нуля, например 0,5, или оставьте пустым, а не «{text}»")
+    return text.replace(".", ",")
