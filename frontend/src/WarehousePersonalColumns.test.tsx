@@ -159,8 +159,8 @@ it("the layout is the person's own: read from the server, a change is saved ther
   const calls = mockServer([lot], { "stock.grouped": { order: ["name", "maker", "grn", "available"], hidden: ["type", "reserved", "lots", "place", "article", "warehouse", "balance"] } });
   render(<WarehousePage />);
   await screen.findByText("Amphenol RF");
-  // The stock stays in the first screen: «Свободно» and «Места» come just before the name, whatever the saved order.
-  expect(headerNames()).toEqual(["Свободно", "Места", "Наименование", "Производитель", "ГРН"]);
+  // The stock stays in the first screen: «Свободно» and «Место» come just before the name, whatever the saved order.
+  expect(headerNames()).toEqual(["Свободно", "Место", "Наименование", "Производитель", "ГРН"]);
 
   fireEvent.click(openChooser().getByLabelText("Склад"));
   await waitFor(() => expect(writes(calls)).toHaveLength(1), { timeout: 2000 });
@@ -233,8 +233,8 @@ it("the server's layout wins over this browser's; without the server the browser
   const { unmount } = render(<WarehousePage />);
   await screen.findByText("SMA-KWE-RG402");
   await waitFor(() => expect(offline.length).toBe(1));
-  // The browser's order leads with «Склад»; «Свободно» and «Места» stand just before the name.
-  expect(headerNames().slice(0, 4)).toEqual(["Склад", "Свободно", "Места", "Наименование"]);
+  // The browser's order leads with «Склад»; «Свободно» and «Место» stand just before the name.
+  expect(headerNames().slice(0, 4)).toEqual(["Склад", "Свободно", "Место", "Наименование"]);
   expect(writes(offline)).toHaveLength(0);
   unmount();
 
@@ -242,16 +242,16 @@ it("the server's layout wins over this browser's; without the server the browser
   vi.restoreAllMocks();
   mockServer([lot], { "stock.grouped": { order: ["grn", "name"], hidden: ["type", "available", "reserved", "lots", "place", "article", "warehouse"] } });
   render(<WarehousePage />);
-  await waitFor(() => expect(headerNames()).toEqual(["ГРН", "Свободно", "Места", "Наименование"]));
+  await waitFor(() => expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Наименование"]));
 });
 
 it("«По умолчанию» drops the person's layout on the server", async () => {
   const calls = mockServer([lot], { "stock.grouped": { order: ["name", "grn"], hidden: ["type"] } });
   render(<WarehousePage />);
-  await waitFor(() => expect(headerNames().slice(0, 3)).toEqual(["Свободно", "Места", "Наименование"]));
+  await waitFor(() => expect(headerNames().slice(0, 3)).toEqual(["Свободно", "Место", "Наименование"]));
   await screen.findByText(lot.article);
   fireEvent.click(openChooser().getByRole("button", { name: "По умолчанию" }));
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   await waitFor(() => expect(writes(calls)).toEqual([{ method: "DELETE", path: "/api/auth/ui-settings/stock.grouped", body: undefined }]));
 });
 
@@ -272,7 +272,7 @@ it.each(["grouped", "flat"] as const)("restores required quantity and place in a
   render(<WarehousePage />);
   await screen.findByText(lot.name);
   if (kind === "flat") fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
-  const place = kind === "flat" ? "Место" : "Места";
+  const place = "Место";
   expect(headerNames()).toEqual(["ГРН", "Свободно", place, "Наименование"]);
   expect(screen.getByText("0 шт")).toBeInTheDocument();
   const chooser = openChooser();
@@ -301,7 +301,7 @@ it("omits every empty optional column even if the saved view enables it, while n
   const calls = mockServer([empty], { "stock.grouped": { ...layout, hidden: [] } });
   render(<WarehousePage />);
   await screen.findByText(lot.name);
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Места", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Наименование", "Склад"]);
   const chooser = openChooser();
   for (const label of ["Тип", "Серия", "Артикул номенклатуры", "Артикул производителя", "Артикул поставщика", "Назначение", "Производитель", "Наим. по УПД", "Наим. по счёту", "№ счёта", "Дата счёта", "№ УПД", "Дата УПД", "№ ПРД", "Дата ПРД", "Файл УПД"]) {
     expect(chooser.queryByLabelText(label)).not.toBeInTheDocument();

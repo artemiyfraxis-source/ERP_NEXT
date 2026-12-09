@@ -194,7 +194,7 @@ it("returns a write-off to the lot with where it comes back from", async () => {
   render(<WarehousePage />);
   fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
   fireEvent.click(await screen.findByRole("button", { name: "Вернуть на склад" }));
-  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("max", "4");
+  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("placeholder", "не больше 4");
   expect(screen.getByLabelText("Откуда возврат")).toBeRequired();
   fireEvent.change(screen.getByLabelText("Количество возврата"), { target: { value: "3" } });
   fireEvent.change(screen.getByLabelText("Откуда возврат"), { target: { value: " FRX.001 " } });
@@ -241,7 +241,6 @@ it("lists where the lot was issued to and caps the return by the chosen destinat
   fireEvent.click(within(group).getByRole("button", { name: /Иванов/ }));
 
   expect(screen.getByLabelText("Откуда возврат")).toHaveValue("Иванов");
-  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("max", "1");
   expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("placeholder", "не больше 1");
 });
 
@@ -250,7 +249,7 @@ it("preselects the only destination of the lot", async () => {
   await openReturn();
 
   await waitFor(() => expect(screen.getByLabelText("Откуда возврат")).toHaveValue("FRX.001"));
-  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("max", "3");
+  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("placeholder", "не больше 3");
 });
 
 it("keeps «Откуда» free text over the whole lot when it has no issue history", async () => {
@@ -260,7 +259,7 @@ it("keeps «Откуда» free text over the whole lot when it has no issue his
   await waitFor(() => expect(screen.getByLabelText("Откуда возврат")).toBeRequired());
   expect(screen.queryByRole("group", { name: "Куда выдавали" })).not.toBeInTheDocument();
   expect(screen.getByLabelText("Откуда возврат")).toHaveValue("");
-  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("max", "4");
+  expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("placeholder", "не больше 4");
 });
 
 it("offers no return on a lot that was never written off", async () => {
@@ -316,7 +315,7 @@ it("renders the target stock table and sends its filters to the native API", asy
   render(<WarehousePage />);
   expect(await screen.findByRole("columnheader", { name: "ГРН" })).toBeInTheDocument();
   expect(screen.getByRole("columnheader", { name: /^Артикул/ })).toHaveAttribute("aria-sort", "ascending");
-  expect(screen.getByRole("columnheader", { name: "Места" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: "Место" })).toBeInTheDocument();
   expect(await screen.findByText("FRX.26.0000001")).toBeInTheDocument();
 
   fireEvent.change(screen.getByLabelText("Поиск по складу"), {
@@ -796,10 +795,11 @@ it("keeps the daily actions in the row and the reference tools behind «Ещё �
 
   const menu = await openMore();
   expect(trigger).toHaveAttribute("aria-expanded", "true");
-  expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Стеллажи", "Типы", "Выгрузить", "Загрузить правки"]);
+  // «Загрузить правки» is the administrator's: the server answers a storekeeper 403, so the storekeeper does not see it.
+  expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Стеллажи", "Типы", "Выгрузить"]);
 });
 
-it("«Ещё ▾» holds «Журнал склада» and «Распознавание УПД» too for the administrator", async () => {
+it("«Ещё ▾» holds «Загрузить правки», «Журнал склада» and «Распознавание УПД» too for the administrator", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
 
   render(<WarehousePage admin />);
@@ -810,7 +810,7 @@ it("«Ещё ▾» holds «Журнал склада» and «Распознав�
 it("a menu item runs its action and closes the menu; Escape and a tap outside close it as well", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
 
-  render(<WarehousePage />);
+  render(<WarehousePage admin />);
   fireEvent.click((await openMore()).getByRole("menuitem", { name: "Загрузить правки" }));
   expect(screen.getByRole("region", { name: "Загрузить правки склада" })).toBeInTheDocument();
   expect(screen.queryByRole("menu")).not.toBeInTheDocument();
@@ -867,16 +867,17 @@ function openChooser() {
   return within(screen.getByRole("group", { name: "Показывать колонки" }));
 }
 
-it("the default order is the one of the SUPPLYMAP stock view: тип, ГРН, остаток, партий, места, серия, артикул, наименование, склад", async () => {
+it("the default order is the one of the SUPPLYMAP stock view: тип, ГРН, остаток, место, серия, артикул, наименование, склад", async () => {
   mockStock([lot]);
 
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  // Grouped by series (the default): «Серия» is the group header, not a column.
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  // Grouped by series (the default): «Серия» is the group header, not a column. «Партий» is off: a row is one lot, it
+  // would read 1 everywhere; the place is one «Место».
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
 
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "" } });
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("«Колонки» switches the optional columns off and remembers the choice; the name stays", async () => {
@@ -887,18 +888,18 @@ it("«Колонки» switches the optional columns off and remembers the choic
   const chooser = openChooser();
   expect(chooser.getByLabelText("Наименование")).toBeDisabled();
   expect(chooser.queryByLabelText("Партия поставщика")).not.toBeInTheDocument();
-  expect(chooser.getByLabelText("Места")).toBeChecked();
-  expect(chooser.getByLabelText("Места")).toBeDisabled();
+  expect(chooser.getByLabelText("Место")).toBeChecked();
+  expect(chooser.getByLabelText("Место")).toBeDisabled();
   expect(chooser.getByLabelText("Свободно")).toBeChecked();
   expect(chooser.getByLabelText("Свободно")).toBeDisabled();
   fireEvent.click(chooser.getByLabelText("Тип"));
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   expect(screen.getByText("GHR-04V-S")).toBeInTheDocument();
   unmount();
 
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("↑/↓ in «Колонки» move a column one step; the order is remembered in this browser", async () => {
@@ -913,20 +914,20 @@ it("↑/↓ in «Колонки» move a column one step; the order is remembere
   expect(chooser.getByRole("button", { name: "Ниже: Склад" })).toBeDisabled();
 
   fireEvent.click(chooser.getByRole("button", { name: "Ниже: Тип" }));
-  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   // Three steps: past purpose, the name and our article; empty articles are absent.
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Склад" }));
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Склад" }));
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Склад" }));
-  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Партий", "Места", "Склад", "Артикул номенклатуры", "Наименование"]);
+  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Место", "Склад", "Артикул номенклатуры", "Наименование"]);
   // The list of the chooser follows the table, with the name in its place.
-  expect(chooser.getAllByRole("listitem").map((item) => item.textContent?.replace(/[↑↓]/g, ""))).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Остаток", "Партий", "Места", "Склад", "Артикул номенклатуры",
+  expect(chooser.getAllByRole("listitem").map((item) => item.textContent?.replace(/[↑↓]/g, ""))).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Склад", "Артикул номенклатуры",
     "Наименование", "Назначение"]);
   unmount();
 
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Партий", "Места", "Склад", "Артикул номенклатуры", "Наименование"]);
+  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Место", "Склад", "Артикул номенклатуры", "Наименование"]);
 });
 
 it("a column moves past the one that is switched off, and the group column keeps its place meanwhile", async () => {
@@ -935,14 +936,14 @@ it("a column moves past the one that is switched off, and the group column keeps
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
   const chooser = openChooser();
-  fireEvent.click(chooser.getByLabelText("Партий"));
-  // «Партий» is off, but still in the list: «Места» steps over it and over «Доступно», «Резерв», «Остаток» and «ГРН» to the front.
-  for (let step = 0; step < 6; step += 1) fireEvent.click(chooser.getByRole("button", { name: "Выше: Места" }));
-  expect(headerNames()).toEqual(["Места", "Тип", "ГРН", "Свободно", "Резерв", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(chooser.getByLabelText("Партий")).not.toBeChecked();
+  // «Партий» is off (by default), but still in the list: «Место» steps over it and over «Доступно», «Резерв», «Остаток» and «ГРН» to the front.
+  for (let step = 0; step < 6; step += 1) fireEvent.click(chooser.getByRole("button", { name: "Выше: Место" }));
+  expect(headerNames()).toEqual(["Место", "Тип", "ГРН", "Свободно", "Резерв", "Артикул номенклатуры", "Наименование", "Склад"]);
 
   // «Серия» is the group header now: grouping by type frees it, and it stands where the default order put it.
   fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "type" } });
-  expect(headerNames()).toEqual(["Места", "ГРН", "Свободно", "Резерв", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Место", "ГРН", "Свободно", "Резерв", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("the chooser of «Колонки» keeps the focus on the arrow that was pressed; Escape and a tap outside close it", async () => {
@@ -978,15 +979,15 @@ it("«По умолчанию» puts the order and the shown columns back", asyn
   fireEvent.click(chooser.getByLabelText("Тип"));
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Склад" }));
   fireEvent.click(chooser.getByRole("button", { name: "Выше: Склад" }));
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Склад", "Наименование"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Склад", "Наименование"]);
 
   fireEvent.click(chooser.getByRole("button", { name: "По умолчанию" }));
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   unmount();
 
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 it("a damaged or old saved set gives the default order; a column the saved order does not know is added", async () => {
@@ -997,15 +998,15 @@ it("a damaged or old saved set gives the default order; a column the saved order
 
   const { unmount } = render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   unmount();
 
   window.localStorage.setItem("erp-table:stock-columns:v3", JSON.stringify({ grouped: { order: ["warehouse", "name", "bogus", "grn", "grn"], hidden: ["name", "type", "bogus"] } }));
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
   // The name cannot be hidden by a saved set; the unknown ones are dropped, the missing ones follow in the default order;
-  // «Свободно» and «Места» never stand right of the name.
-  expect(headerNames()).toEqual(["Склад", "Свободно", "Места", "Наименование", "ГРН", "Резерв", "Партий", "Артикул номенклатуры"]);
+  // «Свободно» and «Место» never stand right of the name.
+  expect(headerNames()).toEqual(["Склад", "Свободно", "Место", "Наименование", "ГРН", "Резерв", "Артикул номенклатуры"]);
 });
 
 it("the first column stays in view when the table is scrolled sideways: Тип, or ГРН when the rows are grouped by type", async () => {
@@ -1051,7 +1052,7 @@ it("a click on a header still sorts the rows; the sort column keeps its sort aft
 
   // Moving the sorted column does not drop the sort.
   fireEvent.click(openChooser().getByRole("button", { name: "Ниже: Свободно" }));
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Резерв", "Свободно", "Партий", "Места", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Резерв", "Свободно", "Место", "Партия поставщика", "Артикул номенклатуры", "Наименование", "Склад"]);
   expect(screen.getByRole("columnheader", { name: /^Свободно/ })).toHaveAttribute("aria-sort", "ascending");
 });
 
@@ -1091,7 +1092,7 @@ it("the lot table has its own order and set of columns; «Назначение»
 
   // Back to the article table: its own order is as the viewer left it.
   fireEvent.click(screen.getByRole("button", { name: "Остатки по позициям" }));
-  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Тип", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
 });
 
 const kitHolder = { kind: "kit", label: "REQ.26.0000012 · 719К.2 КБ12", quantity: "100", unit: "шт" };
@@ -1190,7 +1191,7 @@ it("a saved set that does not know «Резерв» or «Свободно» gets
 
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Места", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
   expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).toEqual(["Склад", "Остаток", "Место", "Партия поставщика", "Артикул номенклатуры", "Свободно", "Резерв", "Наименование", "ГРН", "Тип"]);
 });
