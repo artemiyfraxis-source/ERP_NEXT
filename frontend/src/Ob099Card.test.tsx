@@ -275,3 +275,16 @@ it("the setup journal marks an «как есть» entry with its reason and eac
   expect(within(fold).getByText(/^как есть: проба на образцах · Высота обжима жилы: нужно 2,50 ± 0,05 мм \(из ЭТК · допуск 2,45–2,55\), на прессе 2,58 мм, записано 2,58$/)
     .className).toContain("tone-warn");
 });
+
+it("the setup journal shows a difference from an ETK nominal without tolerance plainly, not as «как есть»", async () => {
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+    as_is: false, as_is_reason: "", deviations: [{ parameter: "Высота обжима жилы", required: "2,50 мм (из ЭТК · допуск не задан, отличие +0,08 мм)",
+      on_machine: "", recorded: "2,58" }] }] });
+  const { container } = render(<Ob099CardView card={card()} />);
+  await screen.findByRole("table", { name: "Параметры пресса" });
+  const fold = [...container.querySelectorAll<HTMLDetailsElement>(".ob099-folds > details")][1];
+  fireEvent.click(fold.querySelector("summary")!);
+  expect(within(fold).getByText("отличие от ЭТК: Высота обжима жилы 2,58 — 2,50 мм (из ЭТК · допуск не задан, отличие +0,08 мм)").className)
+    .toContain("machine-muted");
+  expect(within(fold).queryByText(/как есть/)).toBeNull();
+});

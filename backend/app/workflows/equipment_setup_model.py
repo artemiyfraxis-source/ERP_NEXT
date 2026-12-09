@@ -38,7 +38,7 @@ from app.modules.equipment_setup.setup_model import (REQUIRES_LABELS, SOURCE_LAB
                                                      effective, model_and_overrides, read_proposal)
 from app.modules.equipment_setup.setup_model_infrastructure import SqlAlchemySetupModels
 from app.modules.production import machines as rules
-from app.modules.production.api import production_uow_factory
+from app.modules.production.api import production_uow_factory, techcards_uow_factory
 from app.modules.references.equipment import INV_KEY, NAME_KEYS, field
 from app.modules.references.equipment_catalogs import CATALOG_TYPES
 from app.modules.references.infrastructure import EQUIPMENT_ROWS
@@ -280,6 +280,7 @@ class Deviation(BaseModel):
 
 AS_IS_REASON = "Подтверждение «как есть»: укажите причину — почему наладка принята не как требуется"
 AS_IS_EMPTY = "Подтверждение «как есть»: не названо, что не как требуется"
+AS_IS_STALE = "Отличия от ЭТК на экране устарели — обновите карточку пресса и подтвердите снова"
 
 
 class ConfigurationPayload(BaseModel):
@@ -322,7 +323,7 @@ def _unit(session, inventory: str) -> Unit:
 
 
 def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal: Principal, now: datetime,
-           operation: str) -> tuple[int, dict[str, str]]:
+           operation: str, deviations: list[dict] | None = None) -> tuple[int, dict[str, str]]:
     """Validate the values, store them as the unit's current configuration (version check) and journal them."""
     from app.modules.equipment_setup.setup_model import setup_values
     from app.shared.events import AuditEvent
@@ -342,9 +343,12 @@ def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal:
         details={"inventory": unit.inventory, "task_id": str(payload.task_id or ""), "operation": operation,
                  "reason": " ".join(payload.reason.split()), "by": principal.actor.name, "version": str(version),
                  "values": json.dumps(values, ensure_ascii=False),
-                 **({"as_is": "1", "as_is_reason": " ".join(payload.as_is_reason.split()),
-                     "deviations": json.dumps([item.model_dump() for item in payload.deviations], ensure_ascii=False)}
-                    if payload.as_is else {})}))
+                 # `deviations` — the server's own check of a setup by task (press_setup_check) when it ran; a
+                 # difference from an ETK nominal without tolerance is journaled even without «как есть».
+                 **({"as_is": "1", "as_is_reason": " ".join(payload.as_is_reason.split())} if payload.as_is else {}),
+                 **({"deviations": json.dumps(listed, ensure_ascii=False)} if (listed := (
+                     deviations if deviations is not None
+                     else [item.model_dump() for item in payload.deviations] if payload.as_is else [])) else {})}))
     return version, values
 
 
@@ -364,9 +368,47 @@ def _http(action):
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+def _task_document(session, source: dict, techcards_factory) -> dict | None:
+    """The pinned issued ETK document of the setup task's production task (the press queue's reader)."""
+    from app.modules.production import cutting_api
+    from app.modules.production.infrastructure import ProductionTaskRow
+    row = session.get(ProductionTaskRow, UUID(source["task_id"]))
+    if row is None:
+        return None
+    key = (row.project, row.item, row.techcard_revision)
+    return cutting_api._documents(techcards_factory, {key}).get(key)
+
+
+def _checked_deviations(session, unit: Unit, snapshot: dict, payload: ConfigurationPayload,
+                        techcards_factory) -> list[dict] | None:
+    """A setup by task, compared by the server with its ETK operation. Out of the ETK (tolerance, terminal, applicator)
+    without «как есть» — 422; with it — the journal keeps the server's deviations (the screen's list must name each of
+    them, else it is stale), plus what the screen compared and the server cannot (an эталон value). A difference from
+    a nominal without tolerance is journaled, never refused. None — the task names no ETK operation: nothing to check."""
+    from . import press_setup_check as press
+    source = operation_source(snapshot)
+    if source is None:
+        return None
+    need = press.required(_task_document(session, source, techcards_factory), source["etk_position"])
+    store = SqlAlchemySetupModels(session)
+    model = _effective(unit, store.models(), store.overrides())
+    labels = {item.key: item.label for item in (model.parameters if model is not None else ())}
+    found = press.check(need, payload.values, payload.contact, labels)
+    if found.needs_as_is and not payload.as_is:
+        raise HTTPException(status_code=422, detail=press.refusal(found.needs_as_is))
+    screen = {item.parameter.casefold(): item.model_dump() for item in payload.deviations} if payload.as_is else {}
+    if any(item["parameter"].casefold() not in screen for item in found.needs_as_is):
+        raise HTTPException(status_code=422, detail=AS_IS_STALE)
+    own = [{**item, "on_machine": screen.get(item["parameter"].casefold(), {}).get("on_machine", "")}
+           for item in found.needs_as_is + found.nominal_only]
+    unchecked = [item for name, item in screen.items() if name not in found.checked]
+    return own + unchecked
+
+
 @router.post("/{inventory}/configuration")
 def record_configuration(inventory: str, payload: ConfigurationPayload, principal: Editor, factory: Factory,
-                         request: Request, now: Now) -> dict:
+                         request: Request, now: Now,
+                         techcards_factory: Annotated[Callable | None, Depends(techcards_uow_factory)]) -> dict:
     """The machine is set: what it holds now is stored as its current configuration (who / when), journaled with the
     task's operation or the reason. By task — the assigned technician or the master of the machine's site; the task goes
     to «Готова» through the existing transitions in the same transaction (that clears «Ждёт наладки»); by hand — an
@@ -402,9 +444,11 @@ def record_configuration(inventory: str, payload: ConfigurationPayload, principa
         unit = _unit(uow.session, inventory)
         if unit.id != task.machine_id:
             raise HTTPException(status_code=409, detail="Это задание наладки — для другого станка")
-        operation = operation_text(uow.session, task_payload(task))
+        snapshot = task_payload(task)
+        operation = operation_text(uow.session, snapshot)
+        deviations = _checked_deviations(uow.session, unit, snapshot, payload, techcards_factory)
         written["version"], written["values"] = _write(uow.session, uow.audit, unit, payload, principal, now,
-                                                       operation)
+                                                       operation, deviations)
 
     task = _http(lambda: ready_by_configuration(payload.task_id, payload.task_version, setup(), principal=principal,
                                                 now=now, record=record))
