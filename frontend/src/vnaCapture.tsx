@@ -142,7 +142,10 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
   // Прибор по умолчанию: единственный ВАЦ с программой или тот, которым этот сотрудник снимал в прошлый раз.
   const preset = () => configured.length === 1 ? configured[0].id
     : configured.find((item) => item.id === lastInstrument(userId))?.id ?? "";
-  const [opened, setOpened] = useState(() => autoOpen && !disabled);
+  // Окно «Снять с ВАЦ» монтируется ПОСЛЕ окна, в котором стоит кнопка: порталы окон кладутся в body по порядку монтирования,
+  // и окно, смонтированное в том же проходе, лежало бы под родителем (QUALITY-08: «ВАЦ не в сети» было не видно).
+  const [opened, setOpened] = useState(false);
+  useEffect(() => { if (autoOpen && !disabled) setOpened(true); }, []);
   const [instrumentId, setInstrumentId] = useState(() => (autoOpen ? preset() : ""));
   const instrument = configured.find((item) => item.id === instrumentId);
   const [busy, setBusy] = useState(false);
