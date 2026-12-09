@@ -93,7 +93,7 @@ def test_a_item_outside_the_vswr_sample_is_not_accepted_while_its_sample_is_unme
     card = _card(client, second["serial_id"])["item"]
     assert card["vswr_missing"] is True and card["vswr_witness"] == {
         "position": 1, "number": first["factory_number"], "own": False, "outcome": None, "incomplete": False,
-        "passes": False}
+        "other_attempt": False, "passes": False}
     assert _passport(client, task, 2)["passport_available"] is False and _pdf(client, task, 2).status_code == 409
     assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
     accepted = _accept(client, second["serial_id"], caliper)
@@ -497,3 +497,53 @@ def test_a_withheld_item_s_archived_passport_is_history_only_never_printed_or_re
     number = _item(_task_card(client, task), 1)["factory_number"]
     _page, public_pdf = _public(client, number)
     assert public_pdf.status_code == 404
+
+
+# --- финальное ревью: свой замер прежней попытки не уступает место образцу ----------------------------------------
+
+
+def test_an_item_measured_before_rework_needs_its_own_new_measurement_not_the_sample(production_api):  # noqa: F811
+    """ЭТК «КСВН 1 из 50», ОТК «каждое»: №7 вне выборки, но мерен — негоден → «На доработку» → сдан после доработки.
+    Образец №1 годен, но №7 мерили: «Годен» без нового замера — 409 «нужен новый замер после доработки», во вкладке —
+    «не измерено»; после годного перемера — принят, паспорт показывает новый замер, не старый негодный."""
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ59", vswr={"mode": "sample", "every": 50}), key="witness-own-rework", quantity=8)
+    _hand(task, 8)
+    caliper, analyser = _caliper(client), _instrument(client)
+    seventh = _item(_task_card(client, task), 7)
+    assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
+    assert _upload(client, task, analyser, BAD, 7, "sn7.csv").status_code == 200
+    _rework_and_back(client, seventh["serial_id"], 1)
+    refused = _accept(client, seventh["serial_id"], caliper)
+    assert refused.status_code == 409 and "нужен новый замер после доработки" in refused.json()["detail"], refused.text
+    assert _card(client, seventh["serial_id"])["item"]["vswr_witness"] == {
+        "position": 7, "number": seventh["factory_number"], "own": True, "outcome": None, "incomplete": False,
+        "other_attempt": True, "passes": False}
+    assert _tab(client, seventh["factory_number"])["status"] == "unmeasured"
+    assert _passport(client, task, 7)["checks"] == []   # старый негодный замер в лист не идёт
+    _at(2)
+    measured = _upload(client, task, analyser, GOOD, 7, "sn7-after-rework.csv")
+    assert measured.status_code == 200, measured.text
+    assert _accept(client, seventh["serial_id"], caliper).status_code == 200
+    passport = _passport(client, task, 7)
+    [check] = passport["checks"]
+    assert passport["passport_available"] is True and check["verdict"] == "pass"
+    assert check["measurement"]["id"] == measured.json()["measurement"]["id"]
+    assert _tab(client, seventh["factory_number"])["status"] == "ready"
+
+
+def test_a_sample_measured_only_after_its_rework_asks_to_measure_the_item(production_api):  # noqa: F811
+    client, _ = production_api
+    _as(QUALITY)
+    task = _launch(client, _coax_etk(None, "КБ60", vswr={"mode": "sample", "every": 50}), key="witness-sample-late", quantity=2)
+    _hand(task, 2)
+    caliper, analyser = _caliper(client), _instrument(client)
+    first, second = (_item(_task_card(client, task), position) for position in (1, 2))
+    _rework_and_back(client, first["serial_id"], 1)   # образец ушёл на доработку, не измерен
+    _at(2)
+    assert _upload(client, task, analyser, GOOD, 1, "sn1.csv").status_code == 200
+    refused = _accept(client, second["serial_id"], caliper)
+    assert refused.status_code == 409, refused.text
+    assert (f"образец выборки {first['factory_number']}: замер первой попытки отсутствует, измерьте изделие"
+            in refused.json()["detail"])

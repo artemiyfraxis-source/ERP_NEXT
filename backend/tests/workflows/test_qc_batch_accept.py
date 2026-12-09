@@ -431,12 +431,12 @@ def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(pr
     with app.state.production_uow_factory() as uow:
         measurements = list(uow.vswr.list_for_task(UUID(task["id"])))
     assert {measurement.outcome.value for measurement in measurements} == {"held", "border", "fail"}
-    none = (None, False)
+    none = (None, False, False)
     for measurement in measurements:
-        own = witness_of(1, "№ 1", 1, (measurement.outcome.value, False), lambda _position: ("", none))
+        own = witness_of(1, "№ 1", 1, (measurement.outcome.value, False, False), lambda _position: ("", none))
         assert own is not None and own.own and not own.passes
         # Свой замер решает всегда — годный образец группы его не перекрывает.
-        assert not witness_of(2, "№ 2", 1, (measurement.outcome.value, False), lambda _position: ("№ 1", ("pass", False))).passes
+        assert not witness_of(2, "№ 2", 1, (measurement.outcome.value, False, False), lambda _position: ("№ 1", ("pass", False, False))).passes
     assert not witness_of(1, "№ 1", 1, none, lambda _position: ("", none)).passes
     assert witness_of(1, "№ 1", None, none, lambda _position: ("", none)) is None   # КСВН не требуется
 
@@ -460,7 +460,7 @@ def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_meas
     window = _window(client, task)
     [item] = window["items"]
     assert (item["values"], item["blocked"], item["suggest"]) == ({}, None, None)
-    assert item["vswr_gap"] == "нет годного замера КСВН"
+    assert item["vswr_gap"] == "нужен новый замер после доработки"   # мерили до доработки — нужен свой новый
     refused = _post(client, task, window["task"]["version"], items=[item["serial_id"]])
     assert refused.status_code == 409 and item["number"] in _message(refused), refused.text
     _at(2)   # перемер — после «Сдать после доработки»
@@ -539,9 +539,9 @@ def test_a_sampled_batch_is_accepted_only_behind_a_measured_and_accepted_sample(
     sample_gap = f"образец выборки {first['number']}: не измерен"
     assert [item["vswr_gap"] for item in window["items"]] == ["нет годного замера КСВН", sample_gap, sample_gap]
     assert [item["vswr_witness"] for item in window["items"]] == [
-        {"position": 1, "number": first["number"], "own": True, "outcome": None, "incomplete": False, "passes": False},
-        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "passes": False},
-        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "passes": False}]
+        {"position": 1, "number": first["number"], "own": True, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False}]
     refused = _post(client, task, window["task"]["version"])
     assert refused.status_code == 409, refused.text
     assert f"{sample_gap} (за ним {second['number']}, {third['number']})" in _message(refused)

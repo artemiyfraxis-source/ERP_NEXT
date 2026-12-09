@@ -162,12 +162,15 @@ def _value(outcome) -> str | None:
 @dataclass(frozen=True)
 class VswrWitness:
     """Чей замер КСВН стоит за изделием (`position`, `number`; `own` — его собственный), его готовность (`outcome`:
-    pass | fail | held | border; None — не измерен) и неполный ли он (`incomplete`)."""
+    pass | fail | held | border; None — замера, который в счёт, нет), неполный ли он (`incomplete`) и есть ли замер
+    другой попытки (`other_attempt`: у своего — только до «На доработку», нужен новый; у образца — только после его
+    первой попытки, группу он не покрывает)."""
     position: int
     number: str
     own: bool
     outcome: str | None
     incomplete: bool = False
+    other_attempt: bool = False
 
     @property
     def passes(self) -> bool:
@@ -180,37 +183,45 @@ class VswrWitness:
             return None
         what = INCOMPLETE_WHAT if self.incomplete else _OUTCOME_GAPS.get(self.outcome or "", "нет замера КСВН")
         if self.own:
-            return "нет годного замера КСВН" if self.outcome is None else f"последний {what}"
+            if self.outcome is None:
+                return "нужен новый замер после доработки" if self.other_attempt else "нет годного замера КСВН"
+            return f"последний {what}"
         if self.outcome is None:
-            return f"образец выборки {self.number}: не измерен"
+            return (f"образец выборки {self.number}: замер первой попытки отсутствует, измерьте изделие"
+                    if self.other_attempt else f"образец выборки {self.number}: не измерен")
         return f"образец выборки {self.number}: {what} в первой попытке ОТК"
 
     def as_json(self) -> dict:
         return {"position": self.position, "number": self.number, "own": self.own, "outcome": self.outcome,
-                "incomplete": self.incomplete, "passes": self.passes}
+                "incomplete": self.incomplete, "other_attempt": self.other_attempt, "passes": self.passes}
 
 
-Fact = tuple[str | None, bool]   # (готовность замера, неполный ли); (None, False) — замера нет
+# (готовность замера, неполный ли, есть ли замер другой попытки); (None, False, False) — изделие не мерили вовсе.
+Fact = tuple[str | None, bool, bool]
+NO_FACT: Fact = (None, False, False)
 
 
-def _fact(measurement) -> Fact:
-    """`VswrMeasurement` или `VswrOutcome` → (готовность, неполный ли)."""
+def _fact(measurement, measured: bool = False) -> Fact:
+    """`VswrMeasurement` / `VswrOutcome`, который в счёт, → факт; его нет, но изделие мерили (`measured`) — замер есть
+    только в другой попытке."""
     if measurement is None:
-        return None, False
-    return _value(measurement.outcome), bool(getattr(measurement, "incomplete", False))
+        return None, False, measured
+    return _value(measurement.outcome), bool(getattr(measurement, "incomplete", False)), False
 
 
 def witness_of(position: int, number: str, witness_position: int | None, own: Fact,
                sample: Callable[[int], tuple[str, Fact]]) -> VswrWitness | None:
     """Свидетель КСВН изделия `position` (правило см. выше). `witness_position` — по ЭТК (None — КСВН не требуется);
-    `own` — свой замер текущей попытки; `sample(позиция)` — (номер образца, его замер первой попытки ОТК). None —
-    изделие КСВН не держит."""
-    if own[0] is not None or witness_position == position:
-        return VswrWitness(position, number, True, own[0], own[1])
+    `own` — свой замер текущей попытки (или признак, что изделие мерили в прежней попытке); `sample(позиция)` — (номер
+    образца, его замер первой попытки ОТК). Изделие, которое мерили, решает своим замером всегда: замер прежней попытки
+    (до «На доработку») не в счёт — нужен новый, образец группы его не заменяет (финальное ревью #1289). None — изделие
+    КСВН не держит."""
+    if own[0] is not None or own[2] or witness_position == position:
+        return VswrWitness(position, number, True, own[0], own[1], own[2])
     if witness_position is None:
         return None
-    sample_number, (outcome, incomplete) = sample(witness_position)
-    return VswrWitness(witness_position, sample_number, False, outcome, incomplete)
+    sample_number, (outcome, incomplete, later) = sample(witness_position)
+    return VswrWitness(witness_position, sample_number, False, outcome, incomplete, later)
 
 
 def stands(attempt: int, opened_at: datetime | None, reworked: bool, measured_at: datetime) -> bool:
@@ -285,11 +296,13 @@ def vswr_witnesses(serials: Sequence[SerialUnit], reviews: Sequence["QcReview"],
     def sample(position: int) -> tuple[str, Fact]:
         found = by_position.get(position)
         if found is None:
-            return f"№ {position}", (None, False)
-        return _label(found), _fact(sample_vswr(reviews_of.get(found.id, ()), measured.get(found.id, ())))
+            return f"№ {position}", NO_FACT
+        return _label(found), _fact(sample_vswr(reviews_of.get(found.id, ()), measured.get(found.id, ())),
+                                    bool(measured.get(found.id)))
 
     return {serial.id: witness_of(serial.position, _label(serial), witness(serial),
-                                  _fact(standing_vswr(latest.get(serial.id), last.get(serial.id))), sample)
+                                  _fact(standing_vswr(latest.get(serial.id), last.get(serial.id)),
+                                        serial.id in last), sample)
             for serial in serials}
 
 
@@ -302,11 +315,12 @@ def item_witness(uow, serial: SerialUnit, review: "QcReview | None",
     def sample(position: int) -> tuple[str, Fact]:
         found = uow.serials.by_position(serial.task_id, position)
         if found is None:
-            return f"№ {position}", (None, False)
-        return _label(found), _fact(sample_vswr(list(uow.qc_reviews.for_serial(found.id)),
-                                                uow.vswr.outcomes(serial_ids=[found.id])))
+            return f"№ {position}", NO_FACT
+        outcomes = uow.vswr.outcomes(serial_ids=[found.id])
+        return _label(found), _fact(sample_vswr(list(uow.qc_reviews.for_serial(found.id)), outcomes), bool(outcomes))
 
-    return witness_of(serial.position, _label(serial), witness(serial), _fact(standing_vswr(review, own)), sample)
+    return witness_of(serial.position, _label(serial), witness(serial), _fact(standing_vswr(review, own), own is not None),
+                      sample)
 
 
 def vswr_withheld(serials: Sequence[SerialUnit], reviews: Sequence["QcReview"], measurements: Sequence,

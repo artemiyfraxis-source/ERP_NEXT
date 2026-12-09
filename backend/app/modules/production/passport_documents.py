@@ -341,10 +341,10 @@ class RegisterItem:
     conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
     repeat: bool = False         # последний замер — перемер старой серии «на границе» (`repeat_of`): ждёт контролёра, если и он border
     # Правило свидетеля КСВН (`qc_items.witness_of`): (готовность, неполный ли) своего замера текущей попытки ОТК
-    # (`qc_items.stands`) и замера ПЕРВОЙ попытки, когда изделие — образец группы (`qc_items.sample_vswr`); (None, False)
-    # — замера нет.
-    standing: tuple[str | None, bool] = (None, False)
-    as_sample: tuple[str | None, bool] = (None, False)
+    # (`qc_items.stands`) и замера ПЕРВОЙ попытки, когда изделие — образец группы (`qc_items.sample_vswr`), третье —
+    # замер есть, но только в другой попытке (`qc_items.Fact`); (None, False, False) — изделие не мерили.
+    standing: tuple[str | None, bool, bool] = (None, False, False)
+    as_sample: tuple[str | None, bool, bool] = (None, False, False)
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -440,8 +440,10 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
             item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
             conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
             repeat=latest[serial.id][3] if serial.id in latest else False,
-            standing=(own.outcome, own.incomplete) if own is not None else (None, False),
-            as_sample=(sample.outcome, sample.incomplete) if sample is not None else (None, False),
+            standing=((own.outcome, own.incomplete, False) if own is not None
+                      else (None, False, serial.id in facts)),
+            as_sample=((sample.outcome, sample.incomplete, False) if sample is not None
+                       else (None, False, serial.id in facts)),
         )
 
     return [item(serial, task) for serial, task in pairs]

@@ -81,10 +81,10 @@ def _etk_facts(techcards_factory, items: list[RegisterItem]) -> tuple[dict[Any, 
 def _witness(item: RegisterItem, planned: Planned, by_position: Mapping[int, RegisterItem]) -> VswrWitness | None:
     """Правило свидетеля КСВН (`qc_items.witness_of`) по строкам реестра: свой замер — `standing`, образец — его замер
     первой попытки ОТК (`as_sample`)."""
-    def sample(position: int) -> tuple[str, tuple[str | None, bool]]:
+    def sample(position: int) -> tuple[str, tuple[str | None, bool, bool]]:
         found = by_position.get(position)
         return ((found.factory_number or f"№ {position}") if found is not None else f"№ {position}",
-                found.as_sample if found is not None else (None, False))
+                found.as_sample if found is not None else (None, False, False))
 
     return witness_of(item.position, item.factory_number or f"№ {item.position}",
                       planned(SimpleNamespace(position=item.position)), item.standing, sample)

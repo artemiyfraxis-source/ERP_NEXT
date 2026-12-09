@@ -514,17 +514,24 @@ def _serial_measurements(uow_factory, task, position: int) -> tuple[Any, list[Vs
 
 
 def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, Any]:
-    """Выборка партии задания (позиции 1, 1+N, …) с последним вердиктом каждого изделия; без замера — verdict None."""
-    latest: dict[UUID, VswrMeasurement] = {}
+    """Выборка партии задания (позиции 1, 1+N, …): у каждого образца — замер, которым он покрывает группу по правилу
+    свидетеля (`qc_items.sample_vswr`: последний замер его первой попытки ОТК); без такого замера — verdict None."""
+    from app.modules.production.qc_items import sample_vswr
+
+    measured: dict[UUID, list[VswrMeasurement]] = {}
     for item in list_vswr_for_task(task.id, uow_factory()):
-        latest[item.serial_id] = item
+        measured.setdefault(item.serial_id, []).append(item)
     units = []
     with uow_factory() as uow:
+        reviews: dict[UUID, list] = {}
+        for review in uow.qc_reviews.for_task(task.id):
+            reviews.setdefault(review.serial_id, []).append(review)
         for position in range(1, task.quantity + 1):
             if not vswr_in_sample(control, position):
                 continue
             serial = uow.serials.by_position(task.id, position)
-            item = latest.get(serial.id) if serial is not None else None
+            item = (sample_vswr(reviews.get(serial.id, ()), measured.get(serial.id, ()))
+                    if serial is not None else None)
             units.append({
                 "position": position, "serial_number": serial.serial_number if serial else None,
                 "factory_number": serial.factory_number if serial else None,
@@ -911,6 +918,14 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
                 else undefined_norm(NO_ETK_REASON))
     latest = rows[-1] if rows else None
+    if latest is not None:
+        # Строка КСВН паспорта — только замер, который в счёт по правилу свидетеля (`qc_items.standing_vswr`): замер
+        # прежней попытки (до «На доработку») в паспорт не идёт никогда (финальное ревью #1289).
+        from app.modules.production.qc_items import latest_reviews, standing_vswr
+
+        with uow_factory() as uow:
+            review = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id)
+        latest = standing_vswr(review, latest)
     # Норма паспорта — та, по которой судили последний замер (снимок); замера ещё нет — норма из ЭТК задания.
     norm = latest.norm if latest is not None else etk_side
     cable = etk_side.get("cable") if isinstance(etk_side.get("cable"), Mapping) else {}
