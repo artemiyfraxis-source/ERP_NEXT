@@ -21,10 +21,10 @@ from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
 TODAY = date(2026, 9, 21)  # the warehouse_api clock: 21.09.2026 12:00
 
 
-def _received(lot: StockLot, at: datetime) -> None:
-    """The lot's arrival event, as the quick entry / «Приёмка» writes it."""
+def _received(lot: StockLot, at: datetime, event_type: str = "warehouse.manually_received") -> None:
+    """The lot's arrival event, as the quick entry / «Приёмка» / the SUPPLYMAP transfer writes it."""
     with app.state.warehouse_uow_factory() as uow:
-        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=lot.id, event_type="warehouse.manually_received",
+        uow.audit.add(AuditEvent(id=uuid4(), aggregate_id=lot.id, event_type=event_type,
                                  actor=Actor(name="Кладовщик", department="Склад"), occurred_at=at,
                                  details={"grn": lot.grn, "quantity": "10"}))
         uow.commit()
@@ -76,7 +76,8 @@ def test_a_date_from_the_receipt_day_to_today_is_written(warehouse_api, day):  #
     (None, None),
 ])
 def test_the_receipt_day_is_the_moscow_day(moment, day):
-    uow = SimpleNamespace(warehouse=SimpleNamespace(received_at=lambda lot_id: moment))
+    uow = SimpleNamespace(warehouse=SimpleNamespace(
+        arrival=lambda lot_id: None if moment is None else (moment, "warehouse.received")))
 
     assert _received_day(uow, uuid4()) == day
     assert _received_day(SimpleNamespace(warehouse=SimpleNamespace()), uuid4()) is None  # a repository without it
@@ -103,3 +104,27 @@ def test_without_a_date_a_workflow_write_off_is_dated_now(warehouse_api):  # noq
     with pytest.raises(WarehouseValidationError, match="позже сегодняшней"):
         write_off(replace(command, expected_version=updated.version, entry_date=date(2026, 9, 22), writeoff_id=uuid4()),
                   app.state.warehouse_uow_factory())
+
+
+def test_a_lot_carried_over_from_the_sheets_names_the_transfer(warehouse_api):  # noqa: F811
+    client, lot = warehouse_api
+    _received(lot, datetime(2026, 9, 5, 10, 0, tzinfo=MOSCOW), "warehouse.legacy_imported")
+
+    response = _write_off(client, lot, "2026-09-01")
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Дата списания 01.09.2026 раньше переноса партии в ERP (05.09.2026)."
+
+
+def test_a_row_dated_the_receipt_day_is_never_journaled_before_the_receipt(warehouse_api):  # noqa: F811
+    """Received 20.09 at 15:00, written off «20.09» on 21.09 at 12:00: the row is 20.09 15:00:01, not 20.09 12:00
+    (a balance below zero at that moment), and the journal lists it above the receipt, not under it."""
+    client, lot = warehouse_api
+    _received(lot, datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW))
+
+    assert _write_off(client, lot, "2026-09-20").status_code == 200
+    with app.state.warehouse_uow_factory() as uow:
+        [row] = uow.session.scalars(select(WriteOffEntryRow))
+        assert row.occurred_at.replace(tzinfo=None) == datetime(2026, 9, 20, 15, 0, 1)
+    rows = client.get("/api/stock/journal", params={"q": lot.grn}).json()["rows"]
+    assert [row["kind"] for row in rows] == ["Списание", "Приход"]  # newest first: the write-off after the receipt

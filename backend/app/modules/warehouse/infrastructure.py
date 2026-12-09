@@ -841,6 +841,18 @@ class SqlAlchemyWarehouseRepository:
             )
         )
 
+    def arrival(self, lot_id: UUID) -> tuple[datetime, str] | None:
+        """(when, event type) of the lot's first arrival event — `warehouse.legacy_imported` for a lot carried over from
+        the SUPPLYMAP sheets. None — no such event."""
+        self.session.flush()
+        row = self.session.execute(
+            select(AuditEventRow.occurred_at, AuditEventRow.event_type).where(
+                AuditEventRow.aggregate_id == lot_id,
+                AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS),
+            ).order_by(AuditEventRow.occurred_at, AuditEventRow.id).limit(1)
+        ).first()
+        return None if row is None else (row[0], row[1])
+
     def article_lots(self, article: str, limit: int = 200) -> list[tuple[StockLot, datetime | None]]:
         """Lots of one article (case aside, zero balance too) with the moment each came on stock, newest first: the
         source of «Приход на склад» autofill and of the places the article already lies on."""

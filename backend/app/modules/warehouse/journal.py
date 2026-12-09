@@ -290,6 +290,17 @@ EVENT_KIND_LABELS = {
     "warehouse.reserved_for_procurement": "Резерв",
     "warehouse.procurement_reserve_released": "Резерв",
     "warehouse.procurement_reserve_taken_by_kit": "Резерв",
+    "warehouse.procurement_reserve_returned_by_kit": "Резерв",
+    "warehouse.kit_reserve_held": "Резерв",
+    "warehouse.kit_reserve_released": "Резерв",
+    "warehouse.kit_reserve_taken_by_kit": "Резерв",
+    "warehouse.kit_reserve_returned_by_kit": "Резерв",
+    "warehouse.misreceipt": "Ошибочный приход",
+    "warehouse.misreceipt_to_finished": "Ошибочный приход",
+    "warehouse.misreceipt_undone": "Ошибочный приход",
+    "warehouse.misreceipt_lot_to_finished": "Ошибочный приход",
+    "warehouse.misreceipt_lot_returned": "Ошибочный приход",
+    "warehouse.supplier_return_requested": "Возврат поставщику",
 }
 EVENT_KIND_DEFAULT = "Событие"
 
