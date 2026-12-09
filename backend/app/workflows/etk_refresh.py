@@ -75,7 +75,7 @@ REFERENCE_TABLES = frozenset({
     "equipment_applicators", "equipment_dies", "equipment_tools",
     "heat_shrink_records", "covering_records", "lug_records", "terminal_records", "coax_connector_records",
     "wire_records", "coax_cable_records", "multi_cable_records", "lan_cable_records",
-    "coax_dia_records", "awg_dia_records",
+    "coax_dia_records", "awg_dia_records", "consumable_records",
 })
 TEMPLATE_TABLES = frozenset({"techcard_operation_templates", "techcard_operation_template_snapshots"})
 # Keys that only say WHICH record a row is (the equipment model of an «Оборудование» row and of the coax machine,

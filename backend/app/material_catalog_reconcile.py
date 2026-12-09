@@ -9,6 +9,9 @@ The files contain counts and hashes, not customer/stock payloads. Database URLs 
 Verification covers every pre-existing table, complete material payloads and UUIDs, stock journal
 targets, metadata copies, and frozen archive membership. An application edit after cutover is
 expected to fail this before/after comparison: take evidence before reopening the database.
+
+Retired after 0260 (live «Материалы» rows in `consumable_records`; a move to a material catalog deletes its source
+row instead of archiving it): run it only for the 0181/0183 cutover window on a database below 0260.
 """
 
 from __future__ import annotations
@@ -26,6 +29,10 @@ PAYLOAD = ("id", "display_text", "normalized_search", "source_sheet", "sort_key"
            "mirror_key", "edited_in_erp", "equipment_model_id")
 TARGETS = {"record_id": "tech_operation_records", "equipment_unit_id": "equipment_units",
            "heat_shrink_id": "heat_shrink_records", "covering_id": "covering_records"}
+# 0260: the live «Материалы» rows left the shared table for their own; it stores no model, group or status — a live row
+# is always unclassified, so it reads as one.
+LIVE_MATERIALS = "consumable_records"
+LIVE_FIXED = {"equipment_model_id": None, "material_group": "other", "classification_status": "unknown"}
 
 
 def _json(value):
@@ -39,6 +46,13 @@ def _hash(value):
 def _rows(connection, name):
     table = sa.Table(name, sa.MetaData(), autoload_with=connection)
     return [dict(row) for row in connection.execute(sa.select(table)).mappings()]
+
+
+def _live_materials(connection, names):
+    """The live «Материалы» rows of their own table (0260+), shaped like the shared-table rows they were."""
+    if LIVE_MATERIALS not in names:
+        return []
+    return [{**row, **LIVE_FIXED, "material_archived": False} for row in _rows(connection, LIVE_MATERIALS)]
 
 
 def _payload(row):
@@ -65,7 +79,10 @@ def snapshot(connection):
         rows = _rows(connection, name)
         tables[name] = {"count": len(rows), "sha256": _hash(sorted(_json(_normalized(name, row)) for row in rows))}
         if name == "tech_operation_records":
-            materials = {str(row["id"]): _payload(row) for row in rows if row["tab"] == "mat" and not row.get("material_archived")}
+            materials.update((str(row["id"]), _payload(row)) for row in rows
+                             if row["tab"] == "mat" and not row.get("material_archived"))
+        if name == LIVE_MATERIALS:
+            materials.update((str(row["id"]), _payload(row)) for row in _live_materials(connection, names))
         if name == "reference_entries":
             entries = {str(row["id"]): _hash(row) for row in rows}
     return {"version": 1, "tables": tables, "materials": materials, "entries": entries}
@@ -103,6 +120,7 @@ def verify(connection, before):
     legacy = _rows(connection, "tech_operation_records")
     archive = {str(row["id"]): row for row in legacy if row.get("material_archived")}
     active = {str(row["id"]): row for row in legacy if row["tab"] == "mat" and not row.get("material_archived")}
+    active.update((str(row["id"]), row) for row in _live_materials(connection, names))
     partition = {"mat": len(active)}
     copied = {}
     for tab, name in TABLES.items():
@@ -126,6 +144,7 @@ def verify(connection, before):
         if row.get("classification_status") not in ("classified", "unknown"):
             errors.append(f"Missing classification flag: {identifier}")
     existing = {column: {str(row["id"]) for row in _rows(connection, table)} for column, table in TARGETS.items()}
+    existing["record_id"] |= {str(row["id"]) for row in _live_materials(connection, names)}
     links = _rows(connection, "reference_stock_links")
     for row in links:
         targets = [(column, str(row[column])) for column in TARGETS if row.get(column)]

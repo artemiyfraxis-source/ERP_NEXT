@@ -89,6 +89,10 @@ def seed(engine: Engine, rows: int = ROWS) -> dict[str, int]:
                 for index, value in enumerate(values):  # before the registry too: every second record is a БД.ОП operation
                     if index % 2:
                         value["tab"] = "op"
+            if table.name == "tech_operation_records" and "material_group" in table.c:
+                for value in values:  # a live «Материалы» row is unclassified since 0183; 0260 moves only such rows
+                    if value.get("tab") == "mat" and not value.get("material_archived"):
+                        value.update(material_group="other", classification_status="unknown")
             if table.name == "tech_operation_records" and units is not None and not cutover:
                 # At additive 0177 all equipment still lives here; the cutover must have valid source units.
                 for index, value in enumerate(values):
@@ -126,8 +130,9 @@ def _literals(connection, table: str, name: str) -> list[str]:
 
 def _shared_record_tab(connection, metadata, checks) -> None:
     """Registry era (0251+): seeded `tech_operation_records` rows look like live records. Their base is not one that has
-    a table of its own since (0252 «Наконечники», 0253 «Терминалы», … — PostgreSQL refuses it there by CHECK
-    `ck_tech_operation_records_not_<tab>`; nor the frozen БД.ОБ archive): the first such base of the registry. The
+    a table of its own since (0252 «Наконечники», 0253 «Терминалы», …, 0260 live «Материалы» — PostgreSQL refuses it
+    there by CHECK `ck_tech_operation_records_not_<tab>` / `…_live_mat_moved`; nor the frozen БД.ОБ archive): the first
+    such base of the registry. The
     generic registry rows are under that same base — the shared table adopts their ids (`_adopt_registry`), so no
     registry row is left without its record. Every other row is a БД.ОП operation (`_adopt_registry`), the only rows
     `equipment_operation_links` may point at (ON DELETE CASCADE: a moved base must have none)."""
@@ -568,7 +573,10 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "warehouse_passport_printer": 0,
               # A stock lot needs its registry GRN (category, contract, quality NOT NULL) and «передано» = Σ transfers, a
               # transfer its own 'transfer' move of the КБ (0233_finished_stock_lots); empty is a valid stock.
-              "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0}
+              "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0,
+              # A move to finished goods: Σ lot pieces = the act's pieces, each lot line a 'writeoff' (and, once undone,
+              # a 'return') of the journal, «отменён» = the act's net 0 (0259_misreceipt_to_finished); empty is valid.
+              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({
     "warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings", "techcard_partner_feed_state",

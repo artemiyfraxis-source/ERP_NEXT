@@ -358,6 +358,16 @@ class AwgDiaRecordRow(_ReferenceRecordRow):
     RECORD_TAB = "kab_awg"
 
 
+class ConsumableRecordRow(_ReferenceRecordRow):
+    """«Материалы» (БД.МАТ, migration 0260): its live rows — on screen «Расходники» (Группа «припой/флюс»), the others
+    kept hidden. A live «Материалы» row is always unclassified, so the table has no group / status columns: the record
+    reads them as `FIXED`. The rows 0183 handed to «Термоусадка» / «Оболочки» stay frozen in `tech_operation_records`
+    (`material_archived`, outside the registry) — never this table's."""
+    __tablename__ = "consumable_records"
+    RECORD_TAB = "mat"
+    FIXED = {"material_group": "other", "classification_status": "unknown"}
+
+
 class TechOperationRecordRow(Base):
     __tablename__ = "tech_operation_records"
     __table_args__ = (
@@ -431,7 +441,9 @@ RECORD_ROWS: dict[str, type[_ReferenceRecordRow]] = {"ter": TerminalRecordRow, "
                                                      "coax": CoaxConnectorRecordRow, "prov": WireRecordRow,
                                                      "cab_coax": CoaxCableRecordRow, "cab_multi": MultiCableRecordRow,
                                                      "cab_lan": LanCableRecordRow, "kab_coax": CoaxDiaRecordRow,
-                                                     "kab_awg": AwgDiaRecordRow}
+                                                     "kab_awg": AwgDiaRecordRow, "mat": ConsumableRecordRow}
+# «Материалы» (0260): the live rows are `consumable_records`; the frozen 0183 archive (`material_archived`) stays in the
+# shared table, unregistered — read by nobody but the reconciliation tools, never moved back.
 
 
 def _registry_owner(tab: str) -> type:
@@ -470,8 +482,10 @@ def _sync_record_registry(session: Session, _context, _instances) -> None:
     if not touched:
         return
     for row in touched:
-        if isinstance(row, TechOperationRecordRow) and row not in deleted and row.tab in RECORD_ROWS:
-            # A base with a table of its own never gets a row back in the shared table (it would be no one's record).
+        if (isinstance(row, TechOperationRecordRow) and row not in deleted and row.tab in RECORD_ROWS
+                and not (row.tab == "mat" and row.material_archived)):
+            # A base with a table of its own never gets a live row back in the shared table (it would be no one's
+            # record); the frozen «Материалы» archive of 0183 is not a live row.
             raise ReferenceValidationError(
                 f"Запись {row.id} базы {row.tab} хранится в таблице {RECORD_ROWS[row.tab].__tablename__}")
     with session.no_autoflush:
@@ -613,10 +627,17 @@ def _write_row(row, record: TechOperationRecord, edited_in_erp: bool) -> None:
     row.edited_in_erp = edited_in_erp
 
 
+def _fixed(row, name: str, default=""):
+    """A record column the table of `row` does not store: its constant there (`ConsumableRecordRow.FIXED`) or `default`."""
+    return getattr(row, "FIXED", {}).get(name, default)
+
+
 def _union_column(row, name: str):
     if hasattr(row, name):
         return getattr(row, name)
-    return null().cast(Uuid(as_uuid=True)).label(name) if name == "equipment_model_id" else literal("").label(name)
+    if name == "equipment_model_id":
+        return null().cast(Uuid(as_uuid=True)).label(name)
+    return literal(_fixed(row, name)).label(name)
 
 
 def _record_union():
@@ -669,8 +690,9 @@ class SqlAlchemyTechOperationRepository:
     def _domain(row) -> TechOperationRecord:
         return TechOperationRecord(row.id, TechOperationTab(row.tab), row.display_text, row.normalized_search,
                                    row.source_sheet, row.sort_key, row.fields, row.mirror_key, row.edited_in_erp,
-                                   getattr(row, "equipment_model_id", None), getattr(row, "material_group", ""),
-                                   getattr(row, "classification_status", ""))
+                                   getattr(row, "equipment_model_id", None),
+                                   getattr(row, "material_group", None) or _fixed(row, "material_group"),
+                                   getattr(row, "classification_status", None) or _fixed(row, "classification_status"))
 
     def list(self, *, tab: TechOperationTab | Sequence[TechOperationTab] | None, query: str, limit: int):
         """One global UNION ordering and limit, excluding frozen equipment and material archives."""
@@ -855,7 +877,8 @@ class SqlAlchemyTechOperationRepository:
         if row is not None and row.tab != record.tab.value:
             return self._move(row, model, record)
         target = model(id=record.id) if row is None else row
-        target.equipment_model_id = None
+        if hasattr(target, "equipment_model_id"):
+            target.equipment_model_id = None
         _write_row(target, record, record.edited_in_erp)
         if row is None:
             self.session.add(target)
@@ -863,8 +886,9 @@ class SqlAlchemyTechOperationRepository:
 
     def _move(self, row, model, record):
         """The record goes to the table of another base under the same id: the new row is written first (the registry
-        follows it), the journal is retargeted when the base keeps its links in another column, then the old row goes —
-        a legacy «Материалы» row stays frozen in the archive, as 0183 left them; any other is deleted."""
+        follows it), the journal is retargeted when the base keeps its links in another column, then the old row is
+        deleted. A live «Материалы» row moves out of `consumable_records` like any other (0260); the frozen 0183
+        archive in the shared table is never a source — `_row` finds no archived row (unregistered)."""
         target = model(id=record.id)
         if hasattr(target, "equipment_model_id"):
             target.equipment_model_id = None
@@ -879,10 +903,7 @@ class SqlAlchemyTechOperationRepository:
                 setattr(link, new_key, row.id)
                 link.record_tab = target.tab
             self.session.flush()
-        if isinstance(row, TechOperationRecordRow) and row.tab == TechOperationTab.MATERIAL.value:
-            row.material_archived = True
-        else:
-            self.session.delete(row)
+        self.session.delete(row)
         self.session.flush()
         return target
 
