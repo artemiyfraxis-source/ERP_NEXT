@@ -10,6 +10,8 @@ import { machineControlApi, type TransferChoice } from "./machineControlApi";
 
 const COUNT_MAX = 100000;
 const OVER_RUN = /^Больше тиража прогона на \+(\d+) шт — подтвердите$/;
+/** Счёт ниже сданного из прогона (КБ, нарезанный вручную, сдан, пока шёл этот прогон): только с подтверждением. */
+const BELOW_HANDED = /^Из прогона сдано (\d+) шт, по счёту (\d+) — (\d+) шт сданы не с этого прогона — подтвердите$/;
 const whole = (text: string) => (/^\d+$/.test(text.trim()) ? Number(text.trim()) : null);
 
 export function Ob019CountFix({ inventory, row, close, changed }: {
@@ -22,6 +24,9 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
   const [value, setValue] = useState("");
   const [reason, setReason] = useState("");
   const [overDue, setOverDue] = useState<number | null>(null);
+  const [belowDue, setBelowDue] = useState<{ taken: number; count: number; below: number } | null>(null);
+  // What was already confirmed for this value: the second question re-sends the first answer too.
+  const confirmed = useRef<{ over?: number; below?: number }>({});
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sending = useRef(false);
@@ -35,22 +40,27 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
           : next === picked.count ? "Новый счёт совпадает с прежним"
             : !reason.trim() ? "Укажите причину исправления" : "";
 
-  async function save(overConfirm?: number) {
+  async function save(answer: { over?: number; below?: number } = {}) {
     if (!picked || next === null || problem || sending.current) return;
-    if (overConfirm === undefined && excess > 0) { setOverDue(excess); return; }
+    const sent = answer.over === undefined && answer.below === undefined ? {} : { ...confirmed.current, ...answer };
+    confirmed.current = sent;
+    if (sent.over === undefined && excess > 0) { setOverDue(excess); return; }
     sending.current = true;
     setBusy(true);
     setError("");
+    setOverDue(null);
+    setBelowDue(null);
     try {
       await machineControlApi.fixCount(inventory, picked.run_id, { count: next, expected: picked.count, reason: reason.trim(),
-        ...(overConfirm !== undefined ? { over_confirm: overConfirm } : {}) });
+        ...(sent.over !== undefined ? { over_confirm: sent.over } : {}), ...(sent.below !== undefined ? { below_confirm: sent.below } : {}) });
       changed();
       close();
     } catch (failure) {
-      const over = failure instanceof ApiError && failure.status === 422 ? OVER_RUN.exec(failure.message) : null;
+      const text = failure instanceof ApiError && failure.status === 422 ? failure.message : "";
+      const over = OVER_RUN.exec(text), below = BELOW_HANDED.exec(text);
       if (over) setOverDue(Number(over[1]));
+      else if (below) setBelowDue({ taken: Number(below[1]), count: Number(below[2]), below: Number(below[3]) });
       else {
-        setOverDue(null);
         setError(failureText(failure, "Счёт не исправлен"));
         if (failure instanceof ApiError && failure.status === 409) changed();
       }
@@ -88,6 +98,18 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
           {busy ? "Сохранение…" : "Исправить"}</button>
       </div>
     </section>
+    {belowDue !== null && <PageWindow label="Меньше сданного" close={() => { if (!busy) setBelowDue(null); }} width={520}>
+      <section className="panel machine-card ob019-touch">
+        <h2>Сдано {formatNumber(belowDue.taken)} шт, по счёту {formatNumber(belowDue.count)} — подтвердить</h2>
+        <p>{formatNumber(belowDue.below)} шт сданы не с этого прогона (например, КБ нарезан вручную, пока шёл прогон). Прогон
+          будет считаться {formatNumber(belowDue.count)} шт, эти {formatNumber(belowDue.below)} шт с него больше не спишутся;
+          исправление запишется в журнал.</p>
+        <div className="machine-actions">
+          <button type="button" className="secondary" disabled={busy} onClick={() => setBelowDue(null)}>Отмена</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => void save({ below: belowDue.below })}>Подтвердить</button>
+        </div>
+      </section>
+    </PageWindow>}
     {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
       <section className="panel machine-card ob019-touch">
         <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
@@ -96,7 +118,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
           запишутся в журнал как «больше тиража прогона».</p>
         <div className="machine-actions">
           <button type="button" className="secondary" disabled={busy} onClick={() => setOverDue(null)}>Отмена</button>
-          <button type="button" className="primary" disabled={busy} onClick={() => void save(overDue)}>Подтвердить</button>
+          <button type="button" className="primary" disabled={busy} onClick={() => void save({ over: overDue })}>Подтвердить</button>
         </div>
       </section>
     </PageWindow>}

@@ -37,3 +37,17 @@
 /* «Станок» в «Все станки»: длинное имя модели БД.ОБ — одна строка (прод 21.11: таблица на 21 px шире блока на 1920). */
 .cq-table .cq-machine .cq-clip { max-width: 160px; }
 .cq-table td.cq-setup-cell { max-width: 0; width: 100%; }
+/* Планшет 1024 (карточка станка): таблица в ширину карточки — заголовки и провод переносятся, поля ячеек уже,
+   «Сколько готово» и «Готово» встают друг под другом (как у групп резки, cuttingGroups.css, #1296). */
+@media (max-width: 1279px) {
+  .cq-table thead th { white-space: normal; vertical-align: bottom; }
+  .cq-table th, .cq-table td { padding-left: 4px; padding-right: 4px; }
+  .cq-table td:nth-child(3) { white-space: normal; min-width: 72px; }
+  .cq-table .cq-wire .cq-clip, .cq-table .cq-warn .cq-clip { max-width: 120px; }
+  .cq-table .cq-act { white-space: normal; }
+  .cq-table .cq-act button { margin: 4px 0 0; }
+}
+@media (pointer: coarse) {
+  .cq-table .cq-act input, .cq-table .cq-act button, .cq-head select, .cq-refresh button { min-height: 44px; }
+  .cq-table .cq-act button { min-width: 44px; }
+}

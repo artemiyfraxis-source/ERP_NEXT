@@ -301,7 +301,9 @@ export interface RunClose {
 }
 
 /** Исправление счёта, введённого оператором: `expected` — число, которое карточка видела. */
-export interface CountFix { count: number; expected: number; reason: string; over_confirm?: number }
+export interface CountFix { count: number; expected: number; reason: string; over_confirm?: number;
+  /** Счёт ниже сданного из прогона: разница, подтверждённая в окне («N шт сданы не с этого прогона»). */
+  below_confirm?: number }
 
 /** Закрытый прогон группы резки, ещё не сданный: «Сдать группу» подставляет его число. */
 export interface CuttingMachineRun {

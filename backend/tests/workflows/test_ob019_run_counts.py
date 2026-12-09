@@ -479,7 +479,8 @@ def test_a_count_already_handed_in_is_not_corrected(machines_api):
             started_at=clock.now, finished_at=clock.now, pause_seconds=0, good_quantity=Decimal(12),
             defect_quantity=Decimal(0), output_box_id=uuid4()))
     refused = _post(admin, f"{CARD}/runs/{run_id}/count", {"count": 2, "expected": 12, "reason": "ошибся"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_HANDED_IN)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422, machine_runs_api.FIX_BELOW_HANDED.format(taken=12, count=2, below=10))  # only with a confirmation
     plan = _plan(admin, group_id)
     assert (plan["done"], plan["quantity"], plan["operator_counts"]) == (12, 38, [])
     assert _choices(admin)[KEY]["operator_counts"] == []
@@ -517,7 +518,8 @@ def test_a_run_shared_by_two_kb_of_one_length_is_taken_per_kb(machines_api):
     assert [item["run_id"] for item in _plan(admin, group_id)["operator_counts"]] == [run_id]
     fix = f"{CARD}/runs/{run_id}/count"
     below = _post(admin, fix, {"count": 15, "expected": 30, "reason": "пересчитали"})
-    assert (below.status_code, below.json()["detail"]) == (409, machine_runs_api.FIX_BELOW_HANDED.format(taken=20))
+    assert (below.status_code, below.json()["detail"]) == (
+        422, machine_runs_api.FIX_BELOW_HANDED.format(taken=20, count=15, below=5))
     fixed = _post(admin, fix, {"count": 25, "expected": 30, "reason": "пересчитали"})
     assert fixed.status_code == 200, fixed.text
     [entry] = _hand_in(admin, group_id)
@@ -526,7 +528,9 @@ def test_a_run_shared_by_two_kb_of_one_length_is_taken_per_kb(machines_api):
     assert _hand_in(admin, group_id) == []
     assert _plan(admin, group_id)["operator_counts"] == []
     refused = _post(admin, fix, {"count": 24, "expected": 25, "reason": "ещё раз"})
-    assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_HANDED_IN)
+    assert (refused.status_code, refused.json()["detail"]) == (
+        422, machine_runs_api.FIX_BELOW_HANDED.format(taken=25, count=24, below=1))
+    assert _post(admin, fix, {"count": 26, "expected": 25, "reason": "ещё раз"}).status_code == 409  # all handed in
     _output(sessions, clock, group_id, 2, 15)  # КБ2 cut by hand after: takes nothing from the run, offers nothing
     assert _hand_in(admin, group_id) == []
 
@@ -589,3 +593,53 @@ def test_a_hand_in_taken_by_a_run_of_unknown_count_is_not_charged_to_the_next_ru
     _output(sessions, clock, group_id, 1, 8)
     [entry] = _hand_in(admin, group_id)
     assert (entry["count"], entry["unknown"], entry["runs"]) == (12, False, 1)
+
+
+def test_a_run_without_a_count_takes_a_hand_in_only_up_to_its_tirage(machines_api):
+    """09.12.2026 (review of #1299): a run without a count, «Тираж» 8, then a run of 12; КБ1 hands in 20 at once: the
+    first run takes 8, the counted one the other 12 — КБ2 is offered nothing, not 12 pieces that do not exist."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 20), ("325", 20)))
+    body = _body(group_id)
+    first = _post(admin, RUN, {**body, "values": {"total_set": "8"}})
+    assert first.status_code == 200, first.text
+    machine.written(first.json()["id"])
+    assert admin.get(RUN).json()["run"]["quantity"] == 8
+    machine.report(_counter(START + 8, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": first.json()["id"]}).status_code == 200
+    _forget_count(sessions, first.json()["id"])
+    second = _post(admin, RUN, {**body, "values": {"total_set": "12"}, "typed_tirage": True})
+    assert second.status_code == 200, second.text
+    machine.written(second.json()["id"])
+    machine.report(_counter(START + 20, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": second.json()["id"]}).status_code == 200
+    _output(sessions, clock, group_id, 1, 20)
+    assert _hand_in(admin, group_id) == []
+
+
+def test_a_count_below_the_hand_ins_is_corrected_with_a_confirmation(machines_api):
+    """09.12.2026: КБ1 cut by hand and handed in (20) while the run of КБ2 was open; the run closed with 30, really 10.
+    «Исправить счёт» to 10 asks to confirm «10 шт сданы не с этого прогона»; confirmed, the run is 10, journalled, and
+    the uncovered 10 are no longer charged to it."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 20), ("325", 20)))
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 10, state=102))
+    _output(sessions, clock, group_id, 1, 20)
+    clock.now += timedelta(seconds=30)  # no link: «Завершить» takes the operator's count
+    run_id = admin.get(RUN).json()["run"]["id"]
+    assert _post(admin, RUN + "/close", {"run_id": run_id, "counted": 30}).status_code == 200
+    machine.report(_counter(START + 10, state=102))
+    fix = f"{CARD}/runs/{run_id}/count"
+    asked = _post(admin, fix, {"count": 10, "expected": 30, "reason": "пересчитали"})
+    assert (asked.status_code, asked.json()["detail"]) == (
+        422, machine_runs_api.FIX_BELOW_HANDED.format(taken=20, count=10, below=10))
+    assert _post(admin, fix, {"count": 10, "expected": 30, "reason": "пересчитали", "below_confirm": 9}).status_code == 422
+    fixed = _post(admin, fix, {"count": 10, "expected": 30, "reason": "пересчитали", "below_confirm": 10})
+    assert fixed.status_code == 200, fixed.text
+    assert fixed.json()["machine_count"] == 10
+    assert any(kind == "production.machine_run_count_fixed" and "было 30 → стало 10 шт" in text
+               and "из них 10 шт сданы не с этого прогона" in text for kind, text in _events(sessions, ob019))
+    assert _hand_in(admin, group_id) == []

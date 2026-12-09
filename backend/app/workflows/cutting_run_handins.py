@@ -30,6 +30,7 @@ class RunLeft:
     moment: datetime
     count: int | None
     started: datetime  # the run's start: its transfer write
+    planned: int | None = None  # the run's «Тираж»: what a run without a count may take at most
     taken: Decimal = Decimal(0)
     # A run of unknown count with a hand-in of its length after it: taken as a whole (its pieces are not known).
     handed: bool = False
@@ -64,6 +65,13 @@ def hand_ins(session, group_id) -> dict[str, list[tuple[datetime, Decimal]]]:
     return result
 
 
+def _planned(value) -> int | None:
+    try:
+        return int(value) if value is not None and int(value) > 0 else None
+    except (TypeError, ValueError):
+        return None
+
+
 def run_moment(run: dict) -> str:
     """A run frozen with a count had its pieces fixed when it froze: a hand-in after that took them, even if «Завершить»
     closes the run later. Frozen without a count, its pieces became known only at «Завершить»."""
@@ -87,7 +95,7 @@ def group_runs(session, group_id) -> list[RunLeft]:
         if counted is None or counted["live"]:
             continue
         found.append(RunLeft(row, runs.length_key(run["length_mm"]), datetime.fromisoformat(run_moment(run)),
-                             counted["count"], runs.aware(row.created_at)))
+                             counted["count"], runs.aware(row.created_at), _planned(run.get("quantity"))))
     handed = hand_ins(session, group_id)
     for length in {item.length for item in found}:
         pool = sorted((item for item in found if item.length == length), key=lambda item: item.moment)
@@ -98,11 +106,15 @@ def group_runs(session, group_id) -> list[RunLeft]:
                 if item.started > moment or pieces <= 0:
                     continue
                 if item.count is None:
-                    if item.handed:
+                    # Its pieces are not known: it takes the hand-in up to its «Тираж» (all of it without one), the rest
+                    # goes on to the counted runs — never more than the run could have cut (09.12.2026).
+                    room = None if item.planned is None else max(Decimal(0), Decimal(item.planned) - item.taken)
+                    if item.handed and (room is None or room <= 0):
                         continue
-                    # Its pieces are not known: the hand-in is taken as its whole, never charged to another run.
+                    take = pieces if room is None else min(room, pieces)
                     item.handed = True
-                    pieces = Decimal(0)
+                    item.taken += take
+                    pieces -= take
                     continue
                 take = min(item.left, pieces)
                 item.taken += take
