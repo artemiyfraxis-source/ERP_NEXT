@@ -35,6 +35,8 @@ def queue(equipment_id: UUID, principal: Annotated[Principal, Depends(production
     keys = {(item["task"].project, item["task"].item, item["task"].techcard_revision) for item in candidates}
     documents = cutting_api._documents(techcards_factory, keys)
     rows = machine_queue.queue_rows(candidates, documents, unit, catalog)
-    return {"equipment_id": str(equipment_id), "inventory": unit.number,
-            "version": machine_queue.queue_version(rows), "rows": rows,
-            "unnamed_crimps": machine_queue.unnamed_crimps(candidates, documents, catalog)}
+    answer = {"equipment_id": str(equipment_id), "inventory": unit.number,
+              "version": machine_queue.queue_version(rows), "rows": rows}
+    if unit.number in machine_queue.PRESSES:  # only the press card names crimp steps whose ETK names no machine
+        answer["unnamed_crimps"] = machine_queue.unnamed_crimps(candidates, documents, catalog)
+    return answer

@@ -5,7 +5,7 @@ import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
-import { Ob099Queue, pressOptions, rowKeyOf } from "./Ob099Queue";
+import { applicatorCodes, applicatorKey, nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
 
 /** Наладка пресса ОБ.099 (владелец 23.11.2026: «тут не готов всё ещё экран настройки»; навык erp-machine-hmi):
  *  одна главная команда — «Подтвердить наладку» с результатом рядом, «Что обжимаем» (задание наладки, операция из
@@ -44,12 +44,17 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
 /** Заглушка пульта пресса вместо провода: «A» или пусто — это не провод. */
 const stubWire = (text: string | null | undefined) => !(text ?? "").trim() || /^A$/i.test((text ?? "").trim());
 
-const plainKey = (text: string) => text.toUpperCase().replace(/[\s_\-–.]/g, "");
 
-/** Одно из перечисленных («A, B» / «A; B») совпадает со значением пресса; без требования — не сравнивается. */
+/** Одно из перечисленных («A, B» / «A; B» / «S5/M5/A2») совпадает со значением пресса; без требования — не сравнивается. */
+/** Аппликатор: любой код списка ЭТК («S5/M5/A2»), набранная кириллицей «С5» — это S5. */
+function sameApplicator(required: string, live: string | null): boolean | null {
+  if (!required || !live || required.includes(":")) return null;
+  return applicatorCodes(required).has(applicatorKey(live));
+}
+
 function sameName(required: string, live: string | null): boolean | null {
   if (!required || !live || required.includes(":")) return null;
-  return required.split(/[,;]/).map(plainKey).filter(Boolean).includes(plainKey(live));
+  return nameCodes(required).has(plainKey(live));
 }
 
 const decimal = (text: string) => Number(text.replace(",", "."));
@@ -135,10 +140,10 @@ export function referenceCandidates(references: Reference[], contact: string, wi
   const sizes = new Set(wires.flatMap((wire) => [...wireTokens(wire)]));
   const wireKeys = wires.map(plainKey).filter(Boolean);
   const wireFits = (wire: string) => sizes.size ? [...wireTokens(wire)].some((token) => sizes.has(token)) : wireKeys.includes(plainKey(wire));
-  const applicatorKey = plainKey(applicator);
+  const wanted = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
     .filter((item) => !wireKeys.length || wireFits(item.wire))
-    .filter((item) => !applicatorKey || !item.values.applicator || plainKey(item.values.applicator) === applicatorKey)
+    .filter((item) => !wanted || !item.values.applicator || applicatorCodes(applicator).has(applicatorKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 
@@ -238,7 +243,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     switch (key) {
       case "contact": return { ...text(live.job.terminal), fits: compared(sameName(required?.terminal ?? "", live.job.terminal)) };
       case "wire": return { ...text(live.job.wire, stubWire(live.job.wire)), fits: null };
-      case "applicator": return { ...text(live.job.applicator), fits: compared(sameName(requiredOf("applicator").value, live.job.applicator)) };
+      case "applicator": return { ...text(live.job.applicator), fits: compared(sameApplicator(requiredOf("applicator").value, live.job.applicator)) };
       case "program": return { ...text(live.job.product), fits: null };
       case "crimp_height_mm": {
         const height = live.crimp.height_mm;
@@ -311,15 +316,23 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const value = draftOf(item).value.trim(), need = requiredOf(item.id).value;
     if (!value || !need) return null;
     if (item.id === "crimp_height_mm") return heightFits(need, decimal(value));
-    return item.id === "contact" || item.id === "applicator" ? sameName(need, value) : null;
+    return item.id === "contact" ? sameName(need, value) : item.id === "applicator" ? sameApplicator(need, value) : null;
   };
-  const mismatchedRows = allRows.filter((item) => pressValue(item.id)?.fits === false || draftFits(item) === false);
-  const mismatched = mismatchedRows.map((item) => item.label);
   /** «Как есть»: строка, где пресс расходится с требуемым, а «Настроено» пусто, — записывается значение пресса. */
   const asIs = (item: PressRow) => {
     const press = fresh ? pressValue(item.id) : null;
     return press?.fits === false && !draftOf(item).value.trim() ? press.raw.trim() : "";
   };
+  /** ЭТК требует одно значение (клемма, аппликатор, высота числом или с допуском), а «Настроено» пусто и «как есть» с
+   *  пресса его не подставит — «не записано»: это отличие, запись идёт через «как есть» (сервер считает так же). */
+  const notRecorded = (item: PressRow) => {
+    const need = requiredOf(item.id);
+    if (!COMPARABLE.includes(item.id) || need.from !== "ЭТК" || !need.value || /[;:]/.test(need.value)) return false;
+    if (item.id === "crimp_height_mm" && !heightBounds(need.value) && !/^\d+(?:[.,]\d+)?$/.test(need.value.replace(/\s*мм\s*$/, "").trim())) return false;
+    return !draftOf(item).value.trim() && !asIs(item);
+  };
+  const mismatchedRows = allRows.filter((item) => pressValue(item.id)?.fits === false || draftFits(item) === false || notRecorded(item));
+  const mismatched = mismatchedRows.map((item) => item.label);
   // The dialog lists the differences; with none left it closes by itself.
   useEffect(() => { if (!mismatched.length) setConfirming(false); }, [mismatched.length]);
   const byTask = Boolean(task);
@@ -411,7 +424,8 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
         disabled={!canWrite || busy || running} inputMode={item.numeric ? "decimal" : "text"}
         onChange={(event) => { setValues({ ...values, [item.key]: event.target.value }); setConfirming(false); }} />
       {item.unit && <span className="u">{item.unit}</span>}
-      <span className="from">{own.value ? own.from : !fresh && !running ? "введите с пульта" : ""}</span>
+      {notRecorded(item) && !running ? <span className="from miss">{fresh ? "не записано" : "не записано — введите с пульта"}</span>
+        : <span className="from">{own.value ? own.from : !fresh && !running ? "введите с пульта" : ""}</span>}
     </span></td>;
   };
   const line = (item: PressRow, extra?: string) => {
@@ -496,7 +510,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     {confirming && !why && <div className="warning-inline machine-setup-actions ob099-confirm" role="alertdialog" aria-label="Не как требуется">
       <span>Подтвердить, как есть: {mismatched.length} {plural(mismatched.length)} не как требуется — {mismatchedRows.map((item) => {
         const kept = asIs(item);
-        return `${item.label.toLocaleLowerCase("ru")}${kept ? ` (запишется как на прессе: ${kept})` : ""}`;
+        return `${item.label.toLocaleLowerCase("ru")}${kept ? ` (запишется как на прессе: ${kept})` : notRecorded(item) ? " (не записано)" : ""}`;
       }).join(", ")}</span>
       <label className="ob099-asis"><span>Причина</span>
         <input name="press_as_is_reason" autoComplete="off" value={asIsReason} maxLength={500} disabled={busy}

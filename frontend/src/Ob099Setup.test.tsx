@@ -301,7 +301,8 @@ it("offline: «Настроено» stays empty with grey samples from the ETK a
   const input = within(row("Высота обжима жилы")).getByRole("textbox") as HTMLInputElement;
   expect(input.value).toBe("");
   expect(input.placeholder).toBe("1,10–1,20");
-  expect(within(row("Аппликатор")).getByText("введите с пульта")).toBeTruthy();
+  // The ETK requires it and nothing is recorded yet: «не записано», typed from the press panel.
+  expect(within(row("Аппликатор")).getByText("не записано — введите с пульта")).toBeTruthy();
   const button = screen.getByRole("button", { name: "Подтвердить наладку" });
   expect(button).toBeDisabled();
   expect(screen.getByText("Нет связи — введите «Настроено» с пульта пресса")).toBeTruthy();
@@ -337,4 +338,42 @@ it("crimp steps whose ETK names no press are listed by name, not hidden behind �
   { ...SETUP, open_tasks: [] });
   expect(screen.getByText(/^В ЭТК не указан пресс: РЗ-0040 · 591К\.3 · КБ1 · ЭТК 2/)).toBeTruthy();
   expect(screen.queryByText(/нет операций опрессовки/)).toBeNull();
+});
+
+it("an ETK applicator list «S5/M5/A2» takes any of its codes, Cyrillic «А» as Latin; another code differs", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "S5/M5/A2", crimpHeight: "1,10-1,20" }] } }] } } }) });
+  const { unmount } = render(<Ob099Setup inventory="ОБ.099.1" live={{ ...LIVE, job: { ...LIVE.job, applicator: "А2" }, crimp: { ...LIVE.crimp, height_mm: 1.15 } }}
+    fresh canWrite setup={SETUP} error="" reload={async () => undefined} />);
+  await waitFor(() => expect(within(row("Аппликатор")).getByText("S5/M5/A2")).toBeTruthy());
+  expect(within(row("Аппликатор")).getByLabelText("как требуется")).toBeTruthy();
+  expect(row("Аппликатор").className).toBe("");
+  unmount();
+  render(<Ob099Setup inventory="ОБ.099.1" live={{ ...LIVE, job: { ...LIVE.job, applicator: "A3" }, crimp: { ...LIVE.crimp, height_mm: 1.15 } }}
+    fresh canWrite setup={SETUP} error="" reload={async () => undefined} />);
+  await waitFor(() => expect(row("Аппликатор").className).toBe("is-diff"));
+});
+
+it("a value the ETK requires and «Настроено» leaves empty is «не записано» and goes the «как есть» way", async () => {
+  const calls = serve();
+  mount({ fresh: false });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("1,10–1,20")).toBeTruthy());
+  fireEvent.change(within(row("Аппликатор")).getByRole("textbox"), { target: { value: "A-12" } });
+  expect(within(row("Высота обжима жилы")).getByText("не записано — введите с пульта")).toBeTruthy();
+  fireEvent.change(within(row("Клемма")).getByRole("textbox"), { target: { value: "61117-4" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить наладку" }));
+  const confirm = screen.getByRole("alertdialog", { name: "Не как требуется" });
+  expect(confirm.textContent).toContain("высота обжима жилы (не записано)");
+  fireEvent.change(within(confirm).getByRole("textbox", { name: "Причина" }), { target: { value: "пресс без связи" } });
+  fireEvent.click(within(confirm).getByRole("button", { name: "Подтвердить, как есть" }));
+  await screen.findByText(/^Записано в ERP/);
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ as_is: true, deviations: [
+    { parameter: "Высота обжима жилы", required: "1,10–1,20 мм (из ЭТК)", recorded: "" }] });
+});
+
+it("Cyrillic look-alikes are their Latin letters; «С5» typed for an applicator is S5", async () => {
+  const { plainKey, applicatorKey } = await import("./Ob099Queue");
+  expect(plainKey("СМ-5 а")).toBe(plainKey("CM5A"));
+  expect(applicatorKey("С5")).toBe("S5");
+  expect(applicatorKey("с5")).toBe(applicatorKey("S5"));
 });

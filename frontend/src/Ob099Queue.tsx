@@ -47,7 +47,19 @@ export function crimpFacts(crimp: MachineQueueCrimp[] | undefined) {
   };
 }
 
-const plainKey = (text: string) => text.toUpperCase().replace(/[\s_\-–.]/g, "");
+/** Имя для сравнения: без пробелов и разделителей, кириллическая «А» = латинская «A» (коды аппликаторов БД.ТЕР). */
+export const plainKey = (text: string) => [...text.toUpperCase()].map((char) => LATIN[char] ?? char).join("").replace(/[\s_\-–.]/g, "");
+
+/** Кириллица, похожая на латиницу (А В Е К М Н О Р С Т Х), — одна таблица с сервером (`press_setup_check._LATIN`). */
+const LATIN: Record<string, string> = Object.fromEntries([..."АВЕКМНОРСТХ"].map((char, index) => [char, "ABEKMHOPCTX"[index]]));
+
+/** Код аппликатора: виды БД.ТЕР — M / A / S, вида C нет, поэтому набранная кириллицей «С» — это S (как на сервере). */
+export const applicatorKey = (text: string) => plainKey(text).replace(/C/g, "S");
+export const applicatorCodes = (text: string) => new Set(text.split(/[/,;]/).map(applicatorKey).filter(Boolean));
+
+/** Коды из списка ЭТК: «S5/M5/A2», «A1, A2», «A1; A2» → ключи; подходит ЛЮБОЙ (у контакта серии — все аппликаторы
+ *  серии, правило владельца). Тот же разбор, что у сервера (`press_setup_check._codes`). */
+export const nameCodes = (text: string) => new Set(text.split(/[/,;]/).map(plainKey).filter(Boolean));
 
 /** Ключ строки очереди = источник задания наладки: задание · операция · позиция ЭТК. */
 export const rowKeyOf = (source: { task_id: string; operation_id: string; etk_position: number }) =>
@@ -56,7 +68,7 @@ export const rowKeyOf = (source: { task_id: string; operation_id: string; etk_po
 function rowOption(row: MachineQueueRow, task: OpenTask | undefined, pressApplicator: string): PressOption {
   const facts = crimpFacts(row.crimp);
   const swap = Boolean(facts.applicator && pressApplicator
-    && !facts.applicator.split(",").map(plainKey).includes(plainKey(pressApplicator)));
+    && !applicatorCodes(facts.applicator).has(applicatorKey(pressApplicator)));
   const parts: ReactNode[] = [];
   if (facts.terminal) parts.push(<Fragment key="t">клемма <b>{facts.terminal}</b></Fragment>);
   if (facts.wire) parts.push(<Fragment key="w">провод <b>{facts.wire}</b></Fragment>);

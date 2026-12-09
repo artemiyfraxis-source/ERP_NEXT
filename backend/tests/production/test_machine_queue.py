@@ -192,7 +192,10 @@ def test_a_crimp_step_row_carries_the_crimp_spec_and_plan_date_and_the_version_f
     assert queue_version([plain]) == queue_version([dict(plain)])
 
 
-def test_a_crimp_step_naming_no_machine_is_listed_as_unnamed_not_dropped_silently(production_api):
+def test_a_crimp_step_naming_no_machine_is_listed_as_unnamed_not_dropped_silently(production_api, monkeypatch):
+    from app.modules.production import machine_queue, ob099
+    assert machine_queue.PRESSES == ob099.INVENTORIES
+    monkeypatch.setattr(machine_queue, "PRESSES", ("ОБ.100.2",))  # the test БД.ОБ has no press: ОБ.100.2 plays one
     client, _ = production_api
     ids = seed_units()
     doc = mixed()
@@ -209,3 +212,5 @@ def test_a_crimp_step_naming_no_machine_is_listed_as_unnamed_not_dropped_silentl
     named["operations"][3]["fields"]["crimpEnds"] = [{"ends": ["A"], "art": "T-1"}]
     batch(client, [issue("708К.", "КБ2", named)])
     assert [row["item"] for row in queue(client, ids["ОБ.100.2"])["unnamed_crimps"]] == ["КБ1"]
+    # Any other machine's queue carries no such list at all.
+    assert "unnamed_crimps" not in queue(client, ids["ОБ.100.1"])

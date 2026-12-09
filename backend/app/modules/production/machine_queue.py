@@ -22,6 +22,8 @@ from .launchable import stage_name
 from .manual_jobs import ManualJobRow, number_text
 
 SOURCE = "source"
+# The crimping presses: only their queue lists the crimp steps whose ETK names no machine (`unnamed_crimps`).
+PRESSES = ("ОБ.099.1", "ОБ.099.2")
 MACHINE_SECTION = "Оборудование"
 NO_MODE = "нет в ЭТК: режим станка"
 NOT_RUNNING = "Задание не запущено — работу по нему начать нельзя"

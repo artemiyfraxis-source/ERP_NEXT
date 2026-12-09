@@ -90,6 +90,10 @@ export function Ob099Folds({ card, setup }: { card: Ob099MachineCard; setup: Uni
             <span>{Object.entries(item.values).map(([key, text]) => `${setup.parameters.find((row) => row.key === key)?.label ?? key} ${/^-?\d+\.\d+$/.test(text) ? text.replace(".", ",") : text}`).join(", ")}</span>
             {item.as_is && <span className="tone-warn">как есть: {item.as_is_reason || EMPTY}{(item.deviations ?? []).map((row) =>
               ` · ${row.parameter}: нужно ${row.required || EMPTY}, на прессе ${row.on_machine || EMPTY}, записано ${row.recorded || EMPTY}`).join("")}</span>}
+            {item.not_checked && <span className="tone-warn">не сверено с ЭТК — {item.not_checked}</span>}
+            {/* Без «как есть» сервер пишет только отличие от числа ЭТК без допуска — это не нарушение, просто след. */}
+            {!item.as_is && (item.deviations ?? []).length > 0 && <span className="machine-muted">отличие от ЭТК: {(item.deviations ?? []).map((row) =>
+              `${row.parameter} ${row.recorded || EMPTY} — ${row.required || EMPTY}`).join("; ")}</span>}
           </li>)}</ul>}
       </section>
     </Fold>
