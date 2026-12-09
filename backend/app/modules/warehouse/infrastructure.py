@@ -21,12 +21,13 @@ from app.shared.persistence import (
 from app.shared.clock import as_utc
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
-from app.shared.warehouse_location import RackLayout, forget_rack_layout, rack_layout_from_config, storage_location_has_slot
+from app.shared.warehouse_location import RackLayout, rack_layout_from_config, storage_location_has_slot
 
 from .domain import RECEIPT_TEXT_LIMITS, WAREHOUSES, ReceiptConflict, StockLot, WarehouseReceipt, WriteOffEntry
 from .grn_registry import PREFIX_SQL, GrnRegistryRow  # Registers warehouse-owned GRN tables in Base.metadata.
 from .journal import MIRRORED_BY_WRITEOFFS, JournalEvent
 from .labels.settings import DEFAULT_PRINT_SETTINGS, LABEL_SIZES, PrintSettings
+from .scan import keyboard_twin
 from .word_search import words_matcher
 
 
@@ -560,8 +561,15 @@ _SEARCH_COLUMNS = (
 
 def lot_matcher(query: str) -> Callable[[object], bool]:
     """The stock search (`word_search`) as a predicate over anything with the searched attributes (a lot or a row of
-    `_SEARCH_COLUMNS`); the query is folded once, not once per lot."""
-    return words_matcher(query)
+    `_SEARCH_COLUMNS`); the query is folded once, not once per lot. A ГРН or place typed on the Russian layout
+    («ЗЗЬю26ю000005») also finds what its Latin reading («PPM.26.000005») finds — the same fallback the scan card uses
+    (`scan.keyboard_twin`, STK-09), so the list behind the card agrees with it."""
+    typed = words_matcher(query)
+    twin = keyboard_twin(query)
+    if twin is None:
+        return typed
+    converted = words_matcher(twin)
+    return lambda lot: typed(lot) or converted(lot)
 
 
 def _domain(row: StockLotRow) -> StockLot:
@@ -1055,6 +1063,9 @@ class WarehouseRackLayoutRow(Base):
 
 
 class SqlAlchemyRackLayoutStore:
+    """Reads the saved layout (the loader of `current_rack_layout`). The save is `rack_layout_save.save_rack_layout_checked`:
+    one transaction with the occupancy check, under the layout lock."""
+
     def __init__(self, session_factory: sessionmaker[Session]):
         self.session_factory = session_factory
 
@@ -1064,18 +1075,3 @@ class SqlAlchemyRackLayoutStore:
             if row is None:
                 return None
             return rack_layout_from_config({"racks": row.racks, "shelves": row.shelves, "perRack": row.per_rack or {}})
-
-    def save(self, layout: RackLayout, event: AuditEvent) -> None:
-        with self.session_factory() as session:
-            row = session.get(WarehouseRackLayoutRow, 1)
-            if row is None:
-                row = WarehouseRackLayoutRow(id=1)
-                session.add(row)
-            row.racks = layout.racks
-            row.shelves = layout.shelves
-            row.per_rack = {str(rack): count for rack, count in sorted(layout.per_rack.items())}
-            row.updated_at = event.occurred_at
-            row.updated_by = event.actor.name
-            SqlAlchemyAuditRepository(session).add(event)
-            session.commit()
-        forget_rack_layout()

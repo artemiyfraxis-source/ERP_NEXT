@@ -53,7 +53,7 @@ def test_a_word_without_digits_matches_from_a_word_start():
 def _add(client):
     response = client.post("/api/stock/batches", json={"operation_id": "7d0a5a11-0000-4000-8000-000000000003", "items": [{
         "grn_category": "PPM", "warehouse": "ЦАР", "article": "0430250600", "name": "Разъём Molex", "quantity": "2",
-        "storage_location": "2A1",
+        "storage_location": "2A1", "item_type": "Соединитель",
     }]})
     assert response.status_code == 200, response.text
 
@@ -71,3 +71,27 @@ def test_the_stock_list_searches_by_words_with_article_normalization(warehouse_a
     assert len(_found(client, "molex разъем")) == 1
     assert len(_found(client, "43-0250-600 2a1")) == 1
     assert _found(client, "430250600 1f4") == []
+
+
+def test_a_code_typed_on_the_russian_layout_finds_what_its_latin_reading_finds():
+    """STK-09: the list search agrees with the scan card — «ЗЗЬю26ю000005» is PPM.26.000005 typed with the Russian layout
+    on; a word stays a word («разъём» is not read as «hfp]`v»)."""
+    from app.modules.warehouse.infrastructure import lot_matcher
+
+    ppm = lot(grn="PPM.26.000005", package="", storage_location="2A1")
+    assert lot_matcher("ЗЗЬю26ю000005")(ppm)
+    assert lot_matcher("ззью26ю00000")(ppm)  # still being typed
+    assert lot_matcher("2Ф1")(ppm)  # a place: 2A1
+    assert not lot_matcher("ЗЗЬю26ю000006")(ppm)
+    assert lot_matcher("разъём")(ppm) and not lot_matcher("кабель")(ppm)
+
+
+def test_the_stock_list_and_totals_take_the_russian_layout_code(warehouse_api):  # noqa: F811
+    client, _ = warehouse_api
+    _add(client)
+    [found] = _found(client, "ЗЗЬю26ю000001")
+
+    assert found["grn"] == "PPM.26.000001"
+    assert client.get("/api/stock", params={"q": "ЗЗЬю26ю000001"}).json()["total"] == 1
+    totals = client.get("/api/stock/totals", params={"q": "ЗЗЬю26ю000001"}).json()
+    assert [row["lots"] for row in totals["groups"]] == [1]

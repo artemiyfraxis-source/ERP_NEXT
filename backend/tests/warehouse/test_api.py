@@ -20,9 +20,11 @@ from tests.factories import Actor
 
 
 def quick_payload(payload):
-    """Existing quick-entry scenarios explicitly opt into the new receipt contract."""
+    """Existing quick-entry scenarios explicitly opt into the new receipt contract (a ГРН category) and name what a
+    hand-entered lot must name: «Тип» and «Наименование» (the article when the scenario types none)."""
     return {"operation_id": str(uuid4()), **payload,
-            "items": [{"grn_category": "PPM", **item} for item in payload["items"]]}
+            "items": [{"grn_category": "PPM", "item_type": "Соединитель", "name": item.get("article") or "Позиция", **item}
+                      for item in payload["items"]]}
 
 
 @pytest.fixture()

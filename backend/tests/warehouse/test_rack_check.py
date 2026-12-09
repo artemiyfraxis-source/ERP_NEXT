@@ -6,7 +6,8 @@ from decimal import Decimal
 import pytest
 
 from app.modules.warehouse.domain import StockLot
-from app.modules.warehouse.rack_check import orphaned_lots, orphaned_text, plural
+from app.modules.warehouse.rack_check import orphaned_lots, orphaned_receiving, orphaned_text, plural
+from app.workflows.stock_receipt import PlacedReceivingLine
 from app.shared.warehouse_location import RackLayout
 
 
@@ -60,6 +61,22 @@ def test_one_lot_reads_in_the_singular():
     orphans = orphaned_lots([_lot("PPM.26.000009", "4A1", package="П2")], RackLayout(racks=2, shelves=2))
     assert orphaned_text(orphans) == ("На стеллажах и полках, которых не будет в новой раскладке, лежит 1 партия: "
                                       "PPM.26.000009 / П2 — 4A1 (ЦАР). Сначала переместите их.")
+
+
+def test_receiving_lines_placed_on_removed_places_are_listed_after_the_lots():
+    """A «Приёмка» line placed but not handed to the stock yet would be refused as a missing place when it is: the
+    layout keeps its place too (STK-03, part 2)."""
+    lines = [PlacedReceivingLine("PPM.26.000020", "", "ЦАР", "4A2"), PlacedReceivingLine("PPM.26.000021", "1", "ЖУК", "1A1"),
+             PlacedReceivingLine("ПР-17", "", "ЦАР", "Стеллаж у окна")]
+    waiting = orphaned_receiving(lines, RackLayout(racks=2, shelves=2))
+    orphans = orphaned_lots([_lot("PPM.26.000009", "4A1")], RackLayout(racks=2, shelves=2))
+
+    assert [(item.grn, item.place) for item in waiting] == [("PPM.26.000020", "4A2")]
+    assert orphaned_text(orphans, waiting) == (
+        "На стеллажах и полках, которых не будет в новой раскладке, лежит 1 партия: PPM.26.000009 — 4A1 (ЦАР). "
+        "Сначала переместите их. Строк «Приёмки» с местом там, ещё не переданных на склад: 1 — "
+        "PPM.26.000020 — 4A2 (ЦАР). Сначала смените им место в «Приёмке».")
+    assert orphaned_text([], waiting).startswith("Строк «Приёмки» с местом там")
 
 
 @pytest.mark.parametrize(("count", "form"), [

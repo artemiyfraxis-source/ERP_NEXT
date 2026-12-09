@@ -153,3 +153,101 @@ def test_the_layout_and_its_journal_line_are_written_together(client):
     with sessions() as session:
         row = session.get(WarehouseRackLayoutRow, 1)
         assert (row.racks, row.shelves, row.updated_by, row.updated_at) == (5, 7, "Кладовщик", NOW)
+
+
+def _receiving_line(sessions, grn, place, *, status="Принято", emitted=False):
+    from uuid import uuid4
+
+    from app.modules.receiving.infrastructure import ReceivingLineRow
+
+    with sessions() as session:
+        session.add(ReceivingLineRow(
+            id=uuid4(), source_event_id=uuid4(), source_idempotency_key=f"test:{grn}", procurement_line_id=uuid4(),
+            legacy_id=f"ПР-{grn[-2:]}", status=status, version=1, created_at=NOW, warehouse="ЦАР", article="A-1",
+            series="", name="Позиция", item_type="Соединитель", purpose="Склад", goal="", source_link="", supplier="",
+            ordered_quantity=Decimal("5"), unit="шт", quality_document_required=False, nonconformities=[],
+            backorder_quantity=Decimal("0"), package="", warehouse_event_emitted=emitted, grn=grn,
+            storage_location=place,
+        ))
+        session.commit()
+
+
+def test_a_receiving_line_placed_on_a_removed_place_refuses_the_layout(client):
+    """A «Приёмка» line given a place but not on stock yet (e.g. waiting for the ВК release) would be refused as a
+    missing place when handed over: the layout keeps it. Lines on stock already, or without a live place, do not."""
+    http, sessions = client
+    _receiving_line(sessions, "PPM.26.000020", "4A2")
+    _receiving_line(sessions, "PPM.26.000021", "4A3", emitted=True)  # on stock: its lot is checked instead
+    _receiving_line(sessions, "PPM.26.000022", "4A4", status="Карантин")  # not going to stock with that place
+
+    refused = http.put("/api/stock/rack-layout", json={"racks": 2, "shelves": 2})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "Строк «Приёмки» с местом там, ещё не переданных на склад: 1 — PPM.26.000020 — 4A2 (ЦАР). "
+        "Сначала смените им место в «Приёмке».")
+    assert http.get("/api/stock/rack-layout").json()["layout"]["racks"] == 32
+    assert http.put("/api/stock/rack-layout", json={"racks": 4, "shelves": 1}).status_code == 200
+
+
+class _Session:
+    """A PostgreSQL-looking session that records what it runs."""
+
+    def __init__(self, dialect="postgresql"):
+        self.dialect, self.sql = dialect, []
+
+    def get_bind(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(dialect=SimpleNamespace(name=self.dialect))
+
+    def execute(self, statement, params=None):
+        self.sql.append((str(statement), params))
+
+
+def test_a_place_writer_takes_the_layout_lock_shared_and_rereads_the_layout(monkeypatch):
+    """Place writers hold `pg_advisory_xact_lock_shared` on the key the layout save takes exclusively, and drop the
+    cached layout so a save committed a moment ago in another process is read back; SQLite and test doubles skip it."""
+    from types import SimpleNamespace
+
+    from app.modules.warehouse import rack_layout_save
+
+    forgotten = []
+    monkeypatch.setattr(rack_layout_save, "forget_rack_layout", lambda: forgotten.append(True))
+    session = _Session()
+
+    rack_layout_save.share_rack_layout_lock(SimpleNamespace(session=session))
+
+    assert session.sql == [("SELECT pg_advisory_xact_lock_shared(:key)", {"key": rack_layout_save.RACK_LAYOUT_LOCK_KEY})]
+    assert forgotten == [True]
+    sqlite = _Session("sqlite")
+    rack_layout_save.share_rack_layout_lock(SimpleNamespace(session=sqlite))
+    rack_layout_save.share_rack_layout_lock(SimpleNamespace())
+    assert sqlite.sql == [] and forgotten == [True]
+
+
+def test_every_place_writer_takes_the_shared_lock_before_it_checks_a_place(client, monkeypatch):
+    """move_lot, correct_lot_location, edit_lot_row (place only), move_location and the quick entry / «Приход на
+    склад» (place_manual_lots) lock before the place is read against the layout."""
+    http, sessions = client
+    from app.modules.warehouse import application
+
+    calls = []
+    monkeypatch.setattr(application, "share_rack_layout_lock", lambda uow: calls.append(type(uow).__name__))
+    _put_lots(sessions, ("FRX.26.0000001", "1A1", "5"), ("FRX.26.0000002", "1B1", "5"))
+    lots = {lot["grn"]: lot for lot in http.get("/api/stock").json()["lots"]}
+    first, second = lots["FRX.26.0000001"], lots["FRX.26.0000002"]
+
+    assert http.post(f"/api/stock/batches/{first['id']}/move", json={"version": first["version"], "storage_location": "1A2"}).status_code == 200
+    assert http.put(f"/api/stock/batches/{second['id']}/location", json={"version": second["version"], "storage_location": "1B2"}).status_code == 200
+    second_version = second["version"] + 1
+    assert http.put(f"/api/stock/batches/{second['id']}/row", json={"version": second_version, "name": "Другое"}).status_code == 200
+    assert len(calls) == 2  # a row edit without a place takes no lock
+    assert http.put(f"/api/stock/batches/{second['id']}/row", json={"version": second_version + 1, "storage_location": "1B3"}).status_code == 200
+    assert http.post("/api/stock/locations/move", json={"warehouse": "ЦАР", "source_location": "1A2", "target_location": "1A4"}).status_code == 200
+    assert len(calls) == 4
+    entered = http.post("/api/stock/batches", json={"operation_id": "7d0a5a11-0000-4000-8000-0000000000aa", "items": [{
+        "grn_category": "PPM", "warehouse": "ЦАР", "article": "A-1", "name": "Разъём", "item_type": "Соединитель",
+        "quantity": "1", "storage_location": "1A5"}]})
+    assert entered.status_code == 200, entered.text
+    assert len(calls) == 6  # add_manual_stock before the rows, place_manual_lots before it writes

@@ -29,7 +29,7 @@ from app.modules.references.domain import TERMINAL_TABS, TechOperationTab
 from app.workflows.lot_names_refresh import name_needs_full
 from app.workflows.stock_name import build_stock_name
 from app.workflows.stock_name_types import LotHints
-from app.workflows.stock_receipt import expected_in_receiving, procurement_line, purchasing_item
+from app.workflows.stock_receipt import expected_in_receiving, placed_receiving_lines, procurement_line, purchasing_item
 from app.workflows.warehouse_article import infer_article_identity
 from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 
@@ -610,12 +610,12 @@ def save_rack_layout(
         + "."
     )
     # STK-03: the occupancy check and the save are one transaction (rack_layout_save); a layout that drops racks or
-    # shelves where lots still lie is refused with the lots and their places.
+    # shelves where lots still lie, or where «Приёмка» lines placed there wait for the stock, is refused with the list.
     _guarded(lambda: save_rack_layout_checked(uow_factory(), layout, AuditEvent(
         id=uuid4(), aggregate_id=UUID(int=0), event_type="warehouse.rack_layout_saved",
         actor=principal.actor, occurred_at=now,
         details={**_layout_dict(layout), "message": f"раскладка стеллажей — {message}"},
-    )))
+    ), receiving_places=placed_receiving_lines))
     return {"layout": _layout_dict(layout), "message": message}
 
 

@@ -23,7 +23,8 @@ from tests.factories import Actor
 from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
 from tests.warehouse.test_application import Uow, message, manual_sessions  # noqa: F401
 
-ROW = {"warehouse": "ЦАР", "article": "CON-001", "quantity": "1", "storage_location": "2A1"}
+ROW = {"warehouse": "ЦАР", "article": "CON-001", "name": "Разъём", "item_type": "Соединитель", "quantity": "1",
+       "storage_location": "2A1"}
 
 
 def _command(*items):
@@ -34,7 +35,7 @@ def _command(*items):
 
 
 def _item(**fields):
-    base = dict(warehouse="ЦАР", name="", item_type="", purpose="", unit="", quantity="1",
+    base = dict(warehouse="ЦАР", name="Разъём", item_type="Соединитель", purpose="", unit="", quantity="1",
                 storage_location="1F4", article="CON-001", grn_category="PPM")
     return ManualStockItem(**{**base, **fields})
 
@@ -58,11 +59,11 @@ def test_bad_rows_are_skipped_and_the_good_ones_get_consecutive_numbers(manual_s
         (7, "PPM.26.000002", "A-2", Decimal("2.5")),
     ]
     assert [(row.i, row.error) for row in result.errors] == [
-        (1, "пустой артикул"),
+        (1, "Укажите наименование"),
         (2, "кол-во должно быть больше нуля"),
         (3, "кол-во должно быть больше нуля"),
         (4, "неизвестный склад «СКЛ»"),
-        (5, "укажи стеллаж, полку и № на полке"),
+        (5, "Укажите место"),
         (6, "Места 33A1 нет: проверь номер стеллажа и полку."),
     ]
     with manual_sessions() as session:
@@ -82,6 +83,22 @@ def test_all_bad_rows_record_retry_fingerprint_but_reserve_no_number(manual_sess
         assert session.query(GrnCounterRow).count() == 0
         assert {row.event_type for row in session.scalars(select(AuditEventRow))} == {
             "grn.quick_acceptance", "grn.quick_accepted"}
+
+
+def test_a_hand_entered_row_names_its_type_name_and_place(manual_sessions):
+    """Owner's audit 23.11: no lot without «Тип», «Наименование» or «Место» — the rule «Приход на склад» already applies
+    per line, now the quick entry too. Only the hand-entered paths: automatic arrivals keep what their source has."""
+    result = add_manual_stock(_command(
+        _item(item_type=" "), _item(name=""), _item(storage_location=""),
+        _item(item_type="", name="", storage_location=""), _item(name="", item_type=""), _item(article="A-9"),
+    ), SqlAlchemyWarehouseUnitOfWork(manual_sessions))
+
+    assert [(row.i, row.error) for row in result.errors] == [
+        (0, "Укажите тип"), (1, "Укажите наименование"), (2, "Укажите место"),
+        (3, "Укажите тип, наименование и место"), (4, "Укажите тип и наименование"),
+    ]
+    assert [(row.i, row.lot.article, row.lot.item_type, row.lot.name) for row in result.assigned] == [
+        (5, "A-9", "Соединитель", "Разъём")]
 
 
 def test_empty_article_takes_the_name_and_empty_defaults_follow_supplymap(manual_sessions):
@@ -119,7 +136,7 @@ def test_http_mixed_batch_returns_assigned_and_errors_and_journals_only_the_ente
 
     response = client.post("/api/stock/batches", json=quick_payload({"items": [
         ROW,
-        {**ROW, "article": "", "name": ""},
+        {**ROW, "article": "", "name": "", "item_type": ""},
         {**ROW, "article": "", "name": "Корпус", "quantity": 3},
         {**ROW, "storage_location": "99A1"},
     ]}))
@@ -132,10 +149,10 @@ def test_http_mixed_batch_returns_assigned_and_errors_and_journals_only_the_ente
         (2, "PPM.26.000002", "Корпус", "3"),
     ]
     assert body["errors"] == [
-        {"i": 1, "error": "пустой артикул"},
+        {"i": 1, "error": "Укажите тип и наименование"},
         {"i": 3, "error": "Места 99A1 нет: проверь номер стеллажа и полку."},
     ]
-    assert [lot["name"] for lot in body["lots"]] == ["", "Корпус"]
+    assert [lot["name"] for lot in body["lots"]] == ["Разъём", "Корпус"]
     assert _manual_audit() == ["PPM.26.000001", "PPM.26.000002"]
 
 
@@ -177,3 +194,23 @@ def test_http_whitespace_article_with_a_name_enters_the_name_as_article(warehous
 
     assert response.status_code == 200, response.text
     assert (response.json()["lots"][0]["article"], response.json()["lots"][0]["name"]) == ("Разъём", "Разъём")
+
+
+def test_a_draft_whose_place_a_layout_save_removed_is_refused_when_placed(manual_sessions):
+    """«Приход на склад» makes the draft before `place_manual_lots` takes the shared layout lock: the place of a new
+    lot is checked again there, against the layout as it is under the lock."""
+    from app.modules.warehouse.application import manual_lot, place_manual_lots
+    from app.shared.warehouse_location import RackLayout, set_rack_layout_loader
+
+    draft = manual_lot(_item(storage_location="4A1"))  # the default 32 × 26 layout has 4A1
+    set_rack_layout_loader(lambda: RackLayout(racks=2, shelves=2))
+    try:
+        with SqlAlchemyWarehouseUnitOfWork(manual_sessions) as uow:
+            with pytest.raises(WarehouseValidationError, match="Места 4A1 нет"):
+                place_manual_lots(uow, [(0, draft)], Actor(name="Кладовщик", department="Склад"),
+                                  datetime(2026, 9, 22, 12, 0), operation_ids={0: f"{uuid4()}:000"})
+    finally:
+        set_rack_layout_loader(None)
+    with manual_sessions() as session:
+        assert session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "warehouse.manually_received")).all() == []

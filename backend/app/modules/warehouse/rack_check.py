@@ -1,5 +1,6 @@
 """What a new «Раскладка» would leave behind (STK-03): lots with a balance on racks or shelves the layout no longer
-has. Pure: the caller reads the lots; nothing here touches the database."""
+has, and «Приёмка» lines placed there that have not reached the stock yet. Pure: the caller reads the lots and lines;
+nothing here touches the database."""
 
 from __future__ import annotations
 
@@ -39,13 +40,35 @@ def orphaned_lots(lots: Iterable[object], layout: RackLayout) -> list[OrphanedLo
     return sorted(found, key=lambda item: (item.place, item.grn, item.package, item.warehouse))
 
 
-def orphaned_text(orphans: list[OrphanedLot]) -> str:
-    """The refusal: how many lots, the first SHOWN_LOTS of them with their places, what to do first."""
-    count = len(orphans)
+def orphaned_receiving(lines: Iterable[object], layout: RackLayout) -> list[OrphanedLot]:
+    """«Приёмка» lines placed on a rack code that does not fit `layout` and not on stock yet: handed over, they would
+    be refused as a missing place. Same order as `orphaned_lots`."""
+    found = [
+        OrphanedLot(line.grn, line.package, line.warehouse, line.storage_location.strip())
+        for line in lines
+        if line.storage_location and not storage_location_fits(line.storage_location, layout)
+    ]
+    return sorted(found, key=lambda item: (item.place, item.grn, item.package, item.warehouse))
+
+
+def _listed(items: list[OrphanedLot]) -> str:
     shown = "; ".join(
         f"{item.grn}{f' / {item.package}' if item.package else ''} — {item.place} ({item.warehouse})"
-        for item in orphans[:SHOWN_LOTS]
+        for item in items[:SHOWN_LOTS]
     )
-    rest = f" и ещё {count - SHOWN_LOTS}" if count > SHOWN_LOTS else ""
-    return (f"На стеллажах и полках, которых не будет в новой раскладке, {plural(count, ('лежит', 'лежат', 'лежат'))} {count} "
-            f"{plural(count, ('партия', 'партии', 'партий'))}: {shown}{rest}. Сначала переместите их.")
+    return shown + (f" и ещё {len(items) - SHOWN_LOTS}" if len(items) > SHOWN_LOTS else "")
+
+
+def orphaned_text(orphans: list[OrphanedLot], receiving: list[OrphanedLot] | None = None) -> str:
+    """The refusal: how many lots (and «Приёмка» lines waiting with a place), the first SHOWN_LOTS of each with their
+    places, what to do first."""
+    parts = []
+    count = len(orphans)
+    if count:
+        parts.append(f"На стеллажах и полках, которых не будет в новой раскладке, {plural(count, ('лежит', 'лежат', 'лежат'))} "
+                     f"{count} {plural(count, ('партия', 'партии', 'партий'))}: {_listed(orphans)}. Сначала переместите их.")
+    waiting = len(receiving or ())
+    if waiting:
+        parts.append(f"Строк «Приёмки» с местом там, ещё не переданных на склад: {waiting} — {_listed(receiving)}. "
+                     "Сначала смените им место в «Приёмке».")
+    return " ".join(parts)
