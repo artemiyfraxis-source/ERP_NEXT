@@ -465,10 +465,11 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
     return () => window.removeEventListener("keydown", close);
   }, [editing]);
 
-  function open(event: MouseEvent<HTMLElement>, project: string, field: string) {
+  /** Открыть окно правки у ячейки `cell` (щелчком или с клавиатуры); окно запоминает её, чтобы вернуть фокус. */
+  function open(cell: HTMLElement, project: string, field: string) {
     if (!canEdit) return;
-    opener.current = event.currentTarget;
-    const rect = event.currentTarget.getBoundingClientRect();
+    opener.current = cell;
+    const rect = cell.getBoundingClientRect();
     setEditing({
       project, field, top: Math.min(rect.bottom + 2, window.innerHeight - 260),
       left: Math.max(8, Math.min(rect.left, window.innerWidth - 300)),
@@ -482,6 +483,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
 
   /** Запись из окна правки: окно закрывается только после успеха; отказ сервера окно показывает у себя. */
   async function saveFromEditor(write: () => Promise<void>) {
+    if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду.");
     await write();
     closeEditor();
   }
@@ -607,6 +609,7 @@ function PersonalPlanLoadSheet({ userId, rows, from, to, today, holidays, stages
         <SheetEditor key={`${editing.project}:${editing.field}`} row={row} field={editing.field} busy={busy} today={today} arrivalValues={arrivalValues}
           save={(field, value, text = "") => saveFromEditor(() => onMark({ project: row.project, field, value, text }, true))}
           saveDeadline={(value) => saveFromEditor(() => onDeadline(row.project, value, true))}
+          removeDeadline={async () => { if (busy) throw new Error("Идёт предыдущая запись — повторите через секунду."); await onDeadline(row.project, null, true); }}
           close={closeEditor} />
       </div>
     </>}
@@ -643,7 +646,7 @@ function SheetGroupRows({ group, showSpan, folded, onToggle, layout, days, weeks
   canClose: boolean;
   busy: boolean;
   suppliedValues: string[];
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
@@ -691,7 +694,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   canClose: boolean;
   busy: boolean;
   suppliedValues: string[];
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
   mark: (project: string, field: string, value: string, text?: string) => Promise<void>;
   onOpenProject?: (row: ProductionPlanRow) => void;
   onOpenJournal: (row: ProductionPlanRow) => void;
@@ -703,17 +706,18 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
   const editable = canEdit ? "zg-edit" : "";
   const td = (content: ReactNode, extra = "", props: Record<string, unknown> = {}) => {
     const base = frozen(layout, index, [`zg-col-${key}`, manual, extra].filter(Boolean).join(" "));
-    // Правимая ячейка доступна с клавиатуры: Tab — к ней, Enter или пробел — правка.
-    const onClick = props.onClick as ((event: MouseEvent<HTMLElement>) => void) | undefined;
-    const keys = canEdit && onClick ? {
+    // Правимая ячейка доступна с клавиатуры: Tab — к ней, Enter или пробел — правка (`edit` получает саму ячейку).
+    const { edit, ...rest } = props as { edit?: (cell: HTMLElement) => void } & Record<string, unknown>;
+    const keys = canEdit && edit ? {
       tabIndex: 0,
+      onClick: (event: MouseEvent<HTMLElement>) => edit(event.currentTarget),
       onKeyDown: (event: ReactKeyboardEvent<HTMLElement>) => {
         if (event.key !== "Enter" && event.key !== " ") return;
         event.preventDefault();
-        onClick({ currentTarget: event.currentTarget } as MouseEvent<HTMLElement>);
+        edit(event.currentTarget);
       },
-    } : {};
-    return <td {...base} {...props} {...keys}>{content}</td>;
+    } : edit ? { onClick: (event: MouseEvent<HTMLElement>) => edit(event.currentTarget) } : {};
+    return <td {...base} {...rest} {...keys}>{content}</td>;
   };
   const dash = <span className="zg-empty-mark">—</span>;
 
@@ -741,7 +745,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     // Колонка «Дн.» скрыта — светофор дедлайна переезжает в «Дедлайн».
     const tone = layout.hidden.has("days_left") ? `zg-days ${daysTone(workDays(row))}` : "";
     return td(row.deadline ? formatDayMonth(row.deadline) : dash, `zg-center ${tone} ${editable}`,
-      { title: row.deadline ? `Дедлайн ${formatDate(row.deadline)}${workDays(row) !== null ? ` · рабочих дней до дедлайна: ${workDays(row)}` : ""}` : "Без дедлайна", onClick: (event: MouseEvent<HTMLElement>) => open(event, row.project, "deadline") });
+      { title: row.deadline ? `Дедлайн ${formatDate(row.deadline)}${workDays(row) !== null ? ` · рабочих дней до дедлайна: ${workDays(row)}` : ""}` : "Без дедлайна", edit: (target: HTMLElement) => open(target, row.project, "deadline") });
   }
   const value = cell?.value ?? "";
   if (column.flag) {
@@ -766,7 +770,7 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
       : shownValue,
     "zg-center", { title: manualTitle(cell) ?? `${columnTitle(column)}: ${value || "НЕТ"}` });
   }
-  const click = { onClick: (event: MouseEvent<HTMLElement>) => open(event, row.project, key) };
+  const click = { edit: (target: HTMLElement) => open(target, row.project, key) };
   if (key === "status") {
     // Тот же чип и меню, что в «Проектах»: этап, блокер, закрытие проекта; расчётные слова листа — в подсказке.
     const words = orderStatuses(value).map(statusLabel).join(", ");
@@ -826,7 +830,7 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
   today: string;
   showSpan: boolean;
   canEdit: boolean;
-  open: (event: MouseEvent<HTMLElement>, project: string, field: string) => void;
+  open: (cell: HTMLElement, project: string, field: string) => void;
 }) {
   const work = new Set(row.calendar?.work ?? []);
   const starts = row.calendar?.starts ?? {};
@@ -858,8 +862,8 @@ function CalendarCells({ row, days, today, showSpan, canEdit, open }: {
     const quantity = !note && labels[day.iso] ? String(labels[day.iso]) : "";
     return <td key={day.iso} className={classes.join(" ")} title={titles.join(" · ")}
       {...(canEdit ? { tabIndex: day.iso === entry ? 0 : -1, "aria-label": titles.join(" · "),
-        onKeyDown: (event: ReactKeyboardEvent<HTMLTableCellElement>) => calendarKey(event, () => open({ currentTarget: event.currentTarget } as MouseEvent<HTMLElement>, row.project, `day:${day.iso}`)) } : {})}
-      onClick={(event) => open(event, row.project, `day:${day.iso}`)}>
+        onKeyDown: (event: ReactKeyboardEvent<HTMLTableCellElement>) => calendarKey(event, () => open(event.currentTarget, row.project, `day:${day.iso}`)) } : {})}
+      onClick={(event) => open(event.currentTarget, row.project, `day:${day.iso}`)}>
       {inSpan && <i className={`zg-span-bar${span!.late ? " zg-span-late" : ""}`} />}
       {busy && <i className="zg-bar" />}
       {note && <span className="zg-day-text">{note}</span>}
@@ -934,7 +938,26 @@ export function readyError(text: string) {
   return /^\d{1,3}$/.test(value) && Number(value) <= 100 ? "" : "Готовность — целое число от 0 до 100.";
 }
 
-function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadline, close }: {
+/** Откуда срок проекта (сервер: `deadline_source`, `deadline_fallback`) — окно «Дедлайн» говорит, что можно снять. */
+type DeadlineFrom = { deadline_source?: string; deadline_fallback?: { date: string; source: string } | null };
+const DEADLINE_FROM: Record<string, string> = { registry: "из реестра проектов", techcard: "из техкарты", journal: "из журнала", partner: "из ERP партнёра" };
+
+/** Подпись под полем «Дедлайн»: откуда срок, где его менять; без источника — ничего. */
+export function deadlineNote(source: string) {
+  if (source === "registry") return "Срок из реестра проектов. Свой дедлайн здесь его перекроет.";
+  if (source === "techcard") return "Срок — ближайший из техкарт проекта, меняется в техкарте. Свой дедлайн здесь его перекроет.";
+  if (source === "partner") return "Срок из ERP партнёра: если убрать, он вернётся со следующей версией проекта партнёра.";
+  return "";
+}
+
+/** Что останется после «Убрать дедлайн»: срок реестра или техкарты под дедлайном журнала, или ничего. */
+export function deadlineAfterRemoval(fallback: DeadlineFrom["deadline_fallback"]) {
+  if (!fallback) return "дедлайна у проекта не будет";
+  const where = DEADLINE_FROM[fallback.source];
+  return `останется срок${where ? ` ${where}` : ""}: ${formatDate(fallback.date)}`;
+}
+
+function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadline, removeDeadline, close }: {
   row: ProductionPlanRow;
   field: string;
   busy: boolean;
@@ -942,8 +965,10 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
   arrivalValues: string[];
   /** Запись отметки; отказ — обещание отклонено, окно остаётся открытым и показывает ошибку у себя. */
   save: (field: string, value: string, text?: string) => Promise<void>;
-  /** Дедлайн; null — убрать дедлайн журнала. */
-  saveDeadline: (value: string | null) => Promise<void>;
+  /** Дедлайн (окно закрывается после записи). */
+  saveDeadline: (value: string) => Promise<void>;
+  /** Убрать дедлайн журнала: окно остаётся и говорит, какой срок остался. */
+  removeDeadline: () => Promise<void>;
   close: () => void;
 }) {
   const cell = row.sheet?.[field as ProductionPlanSheetField];
@@ -954,6 +979,7 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
     return cell?.value ?? "";
   });
   const [error, setError] = useState("");
+  const [removed, setRemoved] = useState("");
   // Дедлайн в прошлом — чаще опечатка в годе: запись только после «Да, сохранить».
   const [pastAsked, setPastAsked] = useState(false);
   async function attempt(write: Promise<void>) {
@@ -961,7 +987,7 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
     try { await write; }
     catch (reason) { setError(reason instanceof Error && reason.message ? reason.message : "Не записано"); }
   }
-  const edit = (value: string) => { setText(value); setError(""); setPastAsked(false); };
+  const edit = (value: string) => { setText(value); setError(""); setPastAsked(false); setRemoved(""); };
   const mark = (value: string, note = "") => void attempt(save(field, value, note));
   const autoShown = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? formatDate(value) : value;
   const auto = cell?.manual ? <button className="secondary small" disabled={busy} onClick={() => mark("авто")}>
@@ -978,18 +1004,31 @@ function SheetEditor({ row, field, busy, today, arrivalValues, save, saveDeadlin
       if (past && !pastAsked) { setPastAsked(true); return; }
       void attempt(saveDeadline(text));
     };
+    // Снять можно только дедлайн журнала (лист, карточка, ERP партнёра); срок реестра или техкарты меняется у себя.
+    const { deadline_source: source = "", deadline_fallback: fallback = null } = row as ProductionPlanRow & DeadlineFrom;
+    const removable = Boolean(row.deadline) && (source === "journal" || source === "partner");
+    const remove = async () => {
+      const after = deadlineAfterRemoval(fallback);
+      setError("");
+      try { await removeDeadline(); setRemoved(`Дедлайн убран — ${after}.`); setText(fallback?.date ?? ""); }
+      catch (reason) { setError(reason instanceof Error && reason.message ? reason.message : "Не записано"); }
+    };
+    const note = removed ? "" : deadlineNote(source);
     return <>{head("Дедлайн")}
       <input type="date" aria-label="Дата дедлайна" value={text} onChange={(event) => edit(event.target.value)} autoFocus
         onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } }} />
+      {note && <div className="muted" role="note">{note}</div>}
       {pastAsked && <div className="warning-inline" role="alert">Срок в прошлом ({formatDate(text)}) — сохранить?</div>}
+      {removed && <div className="success-banner" role="status">{removed}</div>}
       {failed}
       <div className="zg-pop-acts">
         <button className="primary small" disabled={!ready} onClick={submit}>
           {pastAsked ? `Да, сохранить ${formatDate(text)}` : text ? `Поставить дедлайн ${formatDate(text)}` : "Поставить дедлайн"}</button>
         {pastAsked && <button className="secondary small" onClick={() => setPastAsked(false)}>Исправить дату</button>}
-        {row.deadline && !pastAsked && <button className="secondary small" disabled={busy} onClick={() => void attempt(saveDeadline(null))}
-          title="Убрать дедлайн, поставленный здесь или в карточке проекта">Убрать дедлайн</button>}
+        {removable && !pastAsked && !removed && <button className="secondary small" disabled={busy} onClick={() => void remove()}
+          title={`Убрать дедлайн: ${deadlineAfterRemoval(fallback)}`}>Убрать дедлайн</button>}
       </div>
+      {removable && !pastAsked && !removed && <div className="muted">После снятия {deadlineAfterRemoval(fallback)}.</div>}
     </>;
   }
   if (field.startsWith("day:")) {

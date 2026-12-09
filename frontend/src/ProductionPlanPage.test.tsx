@@ -686,7 +686,7 @@ it("hides the moved sections without view access to «Ресурсное пла�
 });
 
 it("a foreman keeps the sheet but cannot close a project, and a refused deadline stays inside its window (F3, F9)", async () => {
-  const bare = row({ project: "709К.1", group: "active", stage: "Новый", blocker: null, deadline: "2026-12-20" });
+  const bare = { ...row({ project: "709К.1", group: "active", stage: "Новый", blocker: null, deadline: "2026-12-20" }), deadline_source: "journal", deadline_fallback: null };
   mockFetch(async (input, init) => {
     const url = String(input);
     if (url === "/api/production/plan/events" && init?.method === "POST") return json({ detail: "Дедлайн не ставили в журнале проекта — убирать нечего." }, 422);

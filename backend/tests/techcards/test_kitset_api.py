@@ -602,8 +602,16 @@ def test_project_status_in_one_click(kitset_api):
     # Отмена проекта — только с причиной (окно подтверждения); причина — в журнале проекта.
     silent = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отменён"})
     assert (silent.status_code, silent.json()["detail"]) == (422, "Напишите причину отмены проекта.")
+    # «Производство: правка» без «Проектов» отменить проект из карточки не может.
+    app.dependency_overrides[authenticated_principal] = _principal({"production": "edit"})
+    foreman = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отменён", "text": "x"})
+    assert foreman.status_code == 403
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
     closed = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отменён", "text": "заказчик отказался"}).json()["card"]
     assert closed["status"] == "Отменён"
+    # Вторая отмена — 409, второй строки журнала нет.
+    again = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отменён", "text": "ещё раз"})
+    assert again.status_code == 409 and "уже закрыт" in again.json()["detail"]
     # Этап у закрытого проекта сначала возвращает его в работу.
     reopened = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "авто"}).json()["card"]
     assert reopened["status"] == "Новый"

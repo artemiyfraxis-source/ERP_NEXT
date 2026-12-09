@@ -190,12 +190,14 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   const keeping = preview?.keep ?? [];
   const closeCount = preview?.totals?.close ?? closing.length;
   const forward = preview?.direction === "forward";
-  const title = `${current || "—"} → ${stageValueLabel(value)}`;
+  // Возврат закрытого проекта — одно действие одним словом: «Вернуть проект в работу»; этап — строкой пояснения.
+  const title = reopening ? `Этап после возврата: ${stageValueLabel(value)}` : `${current || "—"} → ${stageValueLabel(value)}`;
+  const heading = reopening ? "Вернуть проект в работу" : "Смена этапа";
 
   return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label="Смена этапа"
+    <form className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label={heading}
       onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h2>Смена этапа · {project}{kb ? ` · ${kb}` : ""}</h2>
+      <h2>{heading} · {project}{kb ? ` · ${kb}` : ""}</h2>
       <div className="stage-dialog-change" aria-label="Что меняется">{title}</div>
       {!preview && !loadError && <div className="empty">Загрузка…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
@@ -239,7 +241,7 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="move-actions page-actions">
         <button type="submit" className="primary" disabled={busy || blocked}>{forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}`
-          : reopening && preview?.direction === "none" ? "Вернуть в работу" : "Сменить этап"}</button>
+          : reopening ? "Вернуть в работу" : "Сменить этап"}</button>
         <button type="button" className="secondary" onClick={onClose}>Отмена</button>
       </div>
     </form>

@@ -29,7 +29,7 @@ from app.modules.production.plan import (
     KIT_STAGES, PLAN_BLOCKERS, PROJECT_TERMINALS, TC_REVIEW_VALUES, normalize_project_number, project_markers,
     stage_plan_message, summarize_journal, summarize_plan_marks,
 )
-from app.modules.production.plan_application import AddPlanEventCommand, StageChangeConflict, add_plan_event
+from app.modules.production.plan_application import AddPlanEventCommand, ProjectStatusConflict, StageChangeConflict, add_plan_event
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal
 from app.shared.stored_files import file_response
@@ -130,6 +130,8 @@ def _run(operation):
     except DuplicateKitRequest as error:  # every КБ already has its kit request
         raise HTTPException(status_code=409, detail=str(error)) from error
     except flow.KitsetPartnerManaged as error:  # «Обновить из расчёта» on a project the partner's feed leads
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ProjectStatusConflict as error:  # cancelling a cancelled project / returning an open one
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (
         KitsetValidationError, TechcardValidationError, ProductionValidationError, FulfillmentValidationError,

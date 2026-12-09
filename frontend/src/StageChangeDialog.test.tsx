@@ -310,6 +310,9 @@ describe("StageChangeDialog — возврат отменённого проек
     render(<StageChangeDialog project="621К.2" current="Отменён" value="авто" apply={apply} onClose={vi.fn()}
       loadPreview={async () => preview({ direction: "none", terminal: "Отменён", message: "Этап и так по факту", kbs: [], warnings: ["Проект закрыт («Отменён») — смена этапа вернёт его в работу."] })} />);
     const back = await screen.findByRole("button", { name: "Вернуть в работу" });
+    expect(screen.getByRole("heading", { name: "Вернуть проект в работу · 621К.2" })).toBeInTheDocument();
+    expect(screen.getByText("Этап после возврата: Авто (по фактам)")).toBeInTheDocument();
+    expect(screen.queryByText("Отменён → Авто (по фактам)")).toBeNull();
     expect(screen.getByText("Проект закрыт («Отменён») — смена этапа вернёт его в работу.")).toBeInTheDocument();
     expect(screen.queryByText("Этап и так по факту")).toBeNull();
     expect(back).toBeEnabled();

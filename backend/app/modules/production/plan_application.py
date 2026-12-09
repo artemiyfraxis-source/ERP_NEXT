@@ -23,8 +23,10 @@ from .plan import (
     kit_label,
     normalize_project_number,
     plan_mark_value,
+    project_terminal,
     stage_change_text,
     summarize_journal,
+    terminal_alias,
     change_kb_progress as plan_kb_progress,
     validate_plan_note,
 )
@@ -92,6 +94,17 @@ class DeleteProjectPlanEventsCommand:
     apply: bool = True
 
 
+class ProjectStatusConflict(ProductionValidationError):
+    """Закрытие проекта не меняет его состояния: отменяют уже отменённый, возвращают открытый (409, не 422)."""
+
+
+def _closed(snapshot: PlanProjectSnapshot | None, journal) -> bool:
+    """Проект закрыт — как лист его показывает (`build_production_plan`): запись журнала сильнее снимка реестра."""
+    if project_terminal(snapshot, journal):
+        return True
+    return (journal is None or journal.status is None) and bool(snapshot and snapshot.terminal)
+
+
 def replace_plan_projects(
     command: ReplacePlanProjectsCommand, uow: PlanUnitOfWork,
 ) -> tuple[PlanProjectSnapshot, ...]:
@@ -112,6 +125,15 @@ def replace_plan_projects(
     if len({project.project for project in normalized}) != len(normalized):
         raise ProductionValidationError("В снимке реестра есть дубль проекта")
     with uow:
+        # Снимок реестра не закрывает и не возвращает проекты: это делает только отмена с причиной (запись журнала).
+        before = {normalize_project_number(item.project): item for item in uow.plan_projects.list()}
+        for project in normalized:
+            old = before.get(project.project)
+            if old is not None and (bool(old.terminal) != bool(project.terminal)
+                                    or (project.terminal and terminal_alias(old.status) != terminal_alias(project.status))):
+                raise ProjectStatusConflict(
+                    f"Снимок реестра не закрывает и не возвращает проект «{project.project}»: "
+                    "это делается в меню статуса — отмена с причиной или «Вернуть в работу».")
         uow.plan_projects.replace(normalized)
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=command.actor.id,
@@ -151,6 +173,15 @@ def add_plan_event(command: AddPlanEventCommand, uow: PlanUnitOfWork) -> PlanEve
     if cancelling and not text:
         raise ProductionValidationError("Напишите причину отмены проекта.")
     with uow:
+        if command.kind == "status":
+            # «Было → станет» на сервере: второй отмены и возврата открытого проекта нет (лишняя строка журнала).
+            journal = summarize_journal(uow.plan_events.list(project=project)).get(project)
+            snapshot = next((item for item in uow.plan_projects.list() if normalize_project_number(item.project) == project), None)
+            closed = _closed(snapshot, journal)
+            if cancelling and closed:
+                raise ProjectStatusConflict(f"Проект «{project}» уже закрыт — обновите страницу.")
+            if not cancelling and not closed:
+                raise ProjectStatusConflict(f"Проект «{project}» не закрыт — возвращать в работу нечего.")
         if command.kind == "deadline":
             current = summarize_journal(uow.plan_events.list(project=project)).get(project)
             if command.deadline is None and not (current and current.deadline):

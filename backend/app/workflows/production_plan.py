@@ -15,6 +15,7 @@ from app.modules.procurement.domain import ProcurementLine
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.launchable import kb_runs
 from app.modules.production.plan import (
+    PLAN_KINDS,
     PlanEvent,
     KitMark,
     KitReview,
@@ -99,6 +100,8 @@ class ProductionPlanRow:
     calendar: SheetCalendar = SheetCalendar()
     # «ТК готова» / «КБ набрана» проекта (owner 29.10): вычисленные + ручной переключатель (отметка плана).
     markers: ProjectMarkers | None = None
+    # Откуда срок и что останется без дедлайна журнала (окно «Дедлайн» листа, проверка плана 08.12).
+    deadline_from: DeadlineSource | None = None
 
 
 def _project_for_request(request: Request) -> str:
@@ -349,6 +352,39 @@ def project_deadline(
     )
 
 
+# Кто пишет дедлайн проекта из ERP партнёра (`partner_projects.PARTNER_WHO`; здесь строкой — тот модуль импортирует этот).
+PARTNER_DEADLINE_WHO = "ERP партнёра"
+
+
+@dataclass(frozen=True)
+class DeadlineSource:
+    """Откуда срок проекта и что останется, если снять дедлайн журнала (окно «Дедлайн» листа).
+
+    ``source``: journal — поставлен в листе или карточке; partner — записан из ERP партнёра (вернётся со следующей
+    версией проекта партнёра); registry — срок реестра проектов; techcard — ближайший срок техкарт; "" — срока нет.
+    ``fallback`` / ``fallback_source`` — срок под дедлайном журнала (реестр, затем техкарты)."""
+
+    source: str = ""
+    fallback: date | None = None
+    fallback_source: str = ""
+
+
+def deadline_source(journal: ProjectJournal | None, snapshot: PlanProjectSnapshot | None, cards: Iterable) -> DeadlineSource:
+    """Тот же порядок, что у `project_deadline`: журнал → реестр → техкарты."""
+    card_deadlines = [card.deadline for card in cards if card.deadline]
+    if snapshot is not None and snapshot.deadline:
+        below, below_source = snapshot.deadline, "registry"
+    elif card_deadlines:
+        below, below_source = min(card_deadlines), "techcard"
+    else:
+        below, below_source = None, ""
+    if journal is not None and journal.deadline:
+        last = next((event for event in journal.events if event.kind == PLAN_KINDS["deadline"]), None)
+        source = "partner" if last is not None and last.who == PARTNER_DEADLINE_WHO else "journal"
+        return DeadlineSource(source, below, below_source)
+    return DeadlineSource(below_source)
+
+
 def build_production_plan(
     *,
     cards: Iterable[ProjectTechcard],
@@ -411,6 +447,7 @@ def build_production_plan(
         snapshot = project_snapshots.get(project)
         project_journal = journal.get(project, ProjectJournal(None, None, ()))
         deadline = project_deadline(project_journal, snapshot, project_cards)
+        deadline_from = deadline_source(project_journal, snapshot, project_cards)
         project_goods = [good for good in goods if normalize_project_number(good.project) == project]
         customer = (snapshot.customer if snapshot else "") or next(
             (good.customer for good in project_goods if good.customer), "",
@@ -440,7 +477,7 @@ def build_production_plan(
         ))
         rows.append(ProductionPlanRow(
             project=project, customer=customer, opened_on=opened_on,
-            deadline=deadline, days_left=days_left(deadline, today),
+            deadline=deadline, days_left=days_left(deadline, today), deadline_from=deadline_from,
             stage=stage, supply=supply.get(project), plan=project_plan,
             journal=project_journal,
             terminal=is_terminal,

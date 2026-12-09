@@ -26,6 +26,8 @@ const WEEKDAYS = ["вс", "пн", "вт", "ср", "чт", "пт", "сб"];
 
 const shortDate = (value: string | null) => formatDate(value) || EMPTY;
 
+const BUSY_TEXT = "Идёт предыдущая запись — повторите через секунду.";
+
 export function ProductionPlanPage({ principal, openProjectCard }: {
   principal: Principal;
   /** Opens the project card; absent without access. */
@@ -87,7 +89,8 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
 
   /** `inline` — запись из окна правки листа: отказ уходит окну (оно остаётся открытым), а не плашкой наверх. */
   async function addEvent(payload: Parameters<typeof productionPlanApi.addEvent>[0], inline = false) {
-    if (busy) return;
+    // Окно правки не закрывается «как будто записано», пока идёт предыдущая запись.
+    if (busy) { if (inline) throw new Error(BUSY_TEXT); return; }
     setBusy(true);
     setError("");
     try {
