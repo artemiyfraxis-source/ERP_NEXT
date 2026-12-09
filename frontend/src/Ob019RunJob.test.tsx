@@ -24,14 +24,14 @@ const MANUAL: ManualJob = {
   status: "running", status_text: "Идёт", tone: "info", purpose: "Проба для ОТК", wire: "ПВАМ 0,35", contact: "", length_mm: "100",
   quantity_planned: 5, reference_id: null, count_source: "manual", count_text: "Вручную", good: null, defect: null, defect_reason: "",
   machine_count: null, material: "pending", material_text: "", material_tone: "warn", material_note: "", cancel_reason: "",
-  operator: "Слава", finished_by: "", started_at: "2026-11-19T09:40:00+03:00", finished_at: null, version: 2,
+  operator: "Оператор Тест", finished_by: "", started_at: "2026-11-19T09:40:00+03:00", finished_at: null, version: 2,
 };
 
 function makeRun(stage: MachineRun["stage"], extra: Partial<MachineRun> = {}): MachineRun {
   return { id: "w1", kind: "cutting", label: "ГР-0007 · ПВАМ 0,35 · 325,00 мм", group_id: "g1", length_mm: "325", job_id: null,
     quantity: 12, write: { status: "done", status_text: "Записано и проверено", tone: "ok", error: "" },
     verified_at: "2026-11-19T09:58:00+03:00", closed_at: null, closed_why: "", machine_count: null, closed_reset: false,
-    created_by: "Слава", created_at: "2026-11-19T09:58:00+03:00", stage, counter_start: 100, counter: 100, done: 0, reset: false,
+    created_by: "Оператор Тест", created_at: "2026-11-19T09:58:00+03:00", stage, counter_start: 100, counter: 100, done: 0, reset: false,
     state: 102, alarm: 0, total_set: 12, ...extra };
 }
 
@@ -51,7 +51,7 @@ function server(state: Partial<MachineRunState> = {}) {
       posts.push({ url, body: JSON.parse(String(init.body)) });
       if (url.endsWith("/run/close")) return json({ run: { ...run.run, stage: "closed", machine_count: 5 }, manual: null });
       return json({ id: "c1", status: "queued", status_text: "Ждёт агента станка", tone: "info", purpose: "transfer",
-        summary: "Передать на станок", fields: [], error: "", created_by: "Слава", created_at: "2026-11-19T10:00:00+03:00", finished_at: null });
+        summary: "Передать на станок", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-19T10:00:00+03:00", finished_at: null });
     }
     if (url.endsWith("/control")) return json(CONTROL);
     if (url.endsWith("/run")) return json(run);

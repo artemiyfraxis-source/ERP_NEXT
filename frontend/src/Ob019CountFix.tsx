@@ -61,7 +61,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
   }
 
   return <PageWindow label="Исправить счёт" close={() => { if (!busy) close(); }} width={620}>
-    <section className="panel machine-card ob019-countfix">
+    <section className="panel machine-card ob019-countfix ob019-touch">
       <h2>Исправить счёт · {row.number}</h2>
       <p className="machine-muted">Прогоны, где «Сколько нарезано» вводили вручную. Исправление остаётся в журнале с причиной.</p>
       <div className="countfix-runs" role="radiogroup" aria-label="Прогон">
@@ -89,8 +89,9 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
       </div>
     </section>
     {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
-      <section className="panel machine-card">
+      <section className="panel machine-card ob019-touch">
         <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
+        <p className="ob019-dialog-note">Проверка счёта: сколько станок должен был нарезать в прогоне.</p>
         <p>Новый счёт {formatNumber(next ?? 0)} шт больше тиража прогона ({formatNumber(picked?.tirage ?? 0)} шт). Лишние штуки
           запишутся в журнал как «больше тиража прогона».</p>
         <div className="machine-actions">

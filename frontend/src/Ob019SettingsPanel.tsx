@@ -1330,8 +1330,9 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       </section>
     </PageWindow>}
     {overDue && <PageWindow label="Сверх задания" close={() => { if (!sending) setOverDue(null); }} width={520}>
-      <section className="panel machine-card">
+      <section className="panel machine-card ob019-touch">
         <h2>Сверх задания +{overDue.excess} шт — подтвердить</h2>
+        <p className="ob019-dialog-note">Проверка тиража: сколько ещё осталось нарезать по группе резки.</p>
         <p>Введённый тираж больше, чем осталось сделать по заданию. Лишние штуки запишутся в журнал как «сверх задания».</p>
         <div className="machine-actions">
           <button type="button" className="secondary" disabled={sending} onClick={() => setOverDue(null)}>Отмена</button>

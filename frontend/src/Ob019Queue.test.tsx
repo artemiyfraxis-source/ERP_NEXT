@@ -51,7 +51,7 @@ it("«Исправить счёт» opens only on its own button, lists the oper
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   });
   const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
-    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Слава" },
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" },
       { run_id: "r1", count: 4, tirage: 4, closed_at: "2026-12-07T10:00:00+03:00", closed_by: "Ваня" }] };
   const plain = { ...row, key: "b", group_id: "b", number: "ГР-0008", operator_counts: [] };
   const pick = vi.fn();
@@ -86,7 +86,7 @@ it("a count above the run's tirage asks «Больше тиража прогон
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   });
   const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
-    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Слава" }] };
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" }] };
   render(<Ob019Queue choices={[row]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
   const window = await screen.findByRole("dialog", { name: "Исправить счёт" });
@@ -98,4 +98,46 @@ it("a count above the run's tirage asks «Больше тиража прогон
   expect(within(over).getByText("Больше тиража прогона на +3 шт — подтвердить")).toBeInTheDocument();
   fireEvent.click(within(over).getByRole("button", { name: "Подтвердить" }));
   await waitFor(() => expect(posts).toEqual([{ count: 11, expected: 7, reason: "ошибся", over_confirm: 3 }]));
+});
+
+const FIXABLE: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
+  done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" }] };
+
+it("Esc closes «Больше тиража прогона» first, then «Исправить счёт»; the card's queue stays", async () => {
+  const fetchSpy = vi.spyOn(globalThis, "fetch");
+  render(<Ob019Queue choices={[FIXABLE]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
+  const fix = await screen.findByRole("dialog", { name: "Исправить счёт" });
+  fireEvent.change(within(fix).getByLabelText("Новый счёт, шт"), { target: { value: "11" } });
+  fireEvent.change(within(fix).getByLabelText("Причина исправления"), { target: { value: "ошибся" } });
+  fireEvent.click(within(fix).getByRole("button", { name: "Исправить" }));
+  await screen.findByRole("dialog", { name: "Больше тиража прогона" });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });  // where the keyboard sends it
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Больше тиража прогона" })).toBeNull());
+  expect(screen.getByRole("dialog", { name: "Исправить счёт" })).toBeInTheDocument();
+  expect(within(screen.getByRole("dialog", { name: "Исправить счёт" })).getByLabelText("Новый счёт, шт")).toHaveValue("11");
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });  // where the keyboard sends it
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Исправить счёт" })).toBeNull());
+  expect(screen.getByRole("radiogroup", { name: "Очередь станка" })).toBeInTheDocument();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it.each([
+  "На станке открыт прогон этого задания — сначала «Завершить», потом исправляйте счёт",
+  "Счёт уже исправлен — обновите карточку",
+  "Прогон уже сдан в «Сдать группу» с этим счётом — исправление разошлось бы со сданным количеством, а план станка изменился бы",
+])("a 409 «%s» shows inside the window, the typed values stay and the queue is read again", async (detail) => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ detail }), { status: 409, headers: { "Content-Type": "application/json" } }));
+  const fixed = vi.fn();
+  render(<Ob019Queue choices={[FIXABLE]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={fixed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
+  const fix = await screen.findByRole("dialog", { name: "Исправить счёт" });
+  fireEvent.change(within(fix).getByLabelText("Новый счёт, шт"), { target: { value: "6" } });
+  fireEvent.change(within(fix).getByLabelText("Причина исправления"), { target: { value: "пересчитали" } });
+  fireEvent.click(within(fix).getByRole("button", { name: "Исправить" }));
+  expect(await within(fix).findByRole("alert")).toHaveTextContent(detail);
+  expect(within(fix).getByLabelText("Новый счёт, шт")).toHaveValue("6");
+  expect(within(fix).getByLabelText("Причина исправления")).toHaveValue("пересчитали");
+  expect(screen.getByRole("dialog", { name: "Исправить счёт" })).toBeInTheDocument();
+  expect(fixed).toHaveBeenCalledTimes(1);
 });

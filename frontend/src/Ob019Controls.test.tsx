@@ -27,7 +27,7 @@ function card(state: number, stateText: string, overrides: Partial<MachineCard> 
 
 const RUNNING: MachineCommand = {
   id: "k1", status: "taken", status_text: "Выполняется", tone: "info", purpose: "control", command: "start",
-  state_before: null, state_after: null, summary: "Пуск", fields: [], error: "", created_by: "Слава",
+  state_before: null, state_after: null, summary: "Пуск", fields: [], error: "", created_by: "Оператор Тест",
   created_at: "2026-11-19T10:00:05+03:00", finished_at: null,
 };
 

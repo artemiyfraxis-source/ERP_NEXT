@@ -60,7 +60,7 @@ function server({ control = CONTROL, transferPlan = plan(null), refuseTransfer =
       }
       const id = `c${posts.length}`;
       commands.unshift({ id, status: "done", status_text: "Записано", tone: "ok", purpose: "settings", summary: "Запись", fields: [], error: "",
-        created_by: "Слава", created_at: "2026-11-20T10:00:00+03:00", finished_at: "2026-11-20T10:00:02+03:00" });
+        created_by: "Оператор Тест", created_at: "2026-11-20T10:00:00+03:00", finished_at: "2026-11-20T10:00:02+03:00" });
       return json({ ...commands[0], status: "queued", status_text: "Ждёт агента станка" });
     }
     if (url.endsWith("/control")) return json({ ...control, commands });

@@ -166,8 +166,9 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
       <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>
     </div>
     {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
-      <section className="panel machine-card">
+      <section className="panel machine-card ob019-touch">
         <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
+        <p className="ob019-dialog-note">Проверка счёта: сколько станок должен был нарезать в прогоне.</p>
         <p>Вы ввели {formatNumber(cutValue ?? 0)} шт{tirage === null ? "" : `, а прогон был на ${formatNumber(tirage)} шт`}. Лишние штуки запишутся в журнал
           как «больше тиража прогона». Если число списано со счётчика неверно — отмените и проверьте пульт станка.</p>
         <div className="machine-actions">

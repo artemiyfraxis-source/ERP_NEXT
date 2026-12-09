@@ -16,7 +16,7 @@ const CONTROL: MachineControl = { problem: "", state: 102, commands: [], offsets
 const MACHINE = { length_mm: 300, strip_front_mm: 5, strip_back_mm: 5, pull_front_mm: 7, pull_back_mm: 0, diameter_mm: 0.8, knife_back_mm: 0.1 };
 const CHANGED = "Поправка длины на станке изменилась после пробы — отрежьте 1 шт, перемерьте и введите новый замер";
 const LENGTH_COMMAND: MachineCommand = { id: "length-1", status: "queued", status_text: "Ждёт агента станка", tone: "info",
-  purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Слава", created_at: "2026-11-23T10:00:00+03:00", finished_at: null };
+  purpose: "settings", summary: "Поправка длины", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:00+03:00", finished_at: null };
 
 function server(answer: unknown, status = 200) {
   const posts: { url: string; body: unknown }[] = [];

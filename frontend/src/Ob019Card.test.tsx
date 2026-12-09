@@ -18,7 +18,7 @@ const CARD = { equipment_id: "e1", inventory: "ОБ.019", name: "ОБ.019", pc: 
   error: "", live: LIVE } as unknown as MachineCard;
 const CONTROL: MachineControl = { problem: "", state: 107, commands: [], offsets: [], can_edit: true };
 const RESET: MachineCommand = { id: "r1", status: "done", status_text: "Записано и проверено", tone: "ok", purpose: "settings",
-  summary: "Обнулить счётчики", fields: [], error: "", created_by: "Слава", created_at: "2026-11-23T10:00:01+03:00",
+  summary: "Обнулить счётчики", fields: [], error: "", created_by: "Оператор Тест", created_at: "2026-11-23T10:00:01+03:00",
   finished_at: "2026-11-23T10:00:02+03:00",
   reset_counters: { before: { total: 2056, batch: 6 }, after: { total: 0, batch: 0 } } };
 
