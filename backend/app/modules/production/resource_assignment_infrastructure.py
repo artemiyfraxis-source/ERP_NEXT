@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.clock import MOSCOW
 from app.shared.persistence import Base
 
-from .resource_assignments import PhysicalAllocation
+from .resource_assignments import MachineBinding, PhysicalAllocation
 from .resource_claims import ResourceConflict, ResourceKey, ResourceKind, ResourceOwner, ResourceWindow
 from .resource_infrastructure import ResourceReservationRow, SqlAlchemyResourceClaims
 
@@ -176,6 +176,21 @@ class SqlAlchemyProductionResources:
             machines = ()
         self.configure(task, PhysicalAllocation(task.id, operation_id, tuple(operator_ids), tuple(machines), crew=crew),
                        allow_missing=allow_missing)
+
+    def machines_for(self, task, operation_id, unit_id=None):
+        """Machines for a worker who joins the PF by «Готово» in a cutting queue: the PF's current allocation (its other
+        assignees' machines), else every ETK machine position the unit that did the work serves. None — nothing known
+        (the assignment then asks for an explicit machine, as before)."""
+        current = self.session.scalar(select(ResourceAllocationMemberRow.allocation_id).where(
+            ResourceAllocationMemberRow.operation_id == operation_id, ResourceAllocationMemberRow.current.is_(True)).limit(1))
+        if current is not None and (machines := self._machines(current)):
+            return tuple(MachineBinding(item["etk_position"], item["machine_id"]) for item in machines)
+        unit = next((item for item in self.resolver.catalog() if unit_id is not None and str(item.id) == str(unit_id)), None)
+        if unit is None:
+            return None
+        requirements = self.resolver.requirements(task, task.operation(operation_id))
+        return tuple(MachineBinding(position, str(unit.id)) for position, models in sorted(requirements.items())
+                     if unit.model_id in models) or None
 
     def _machines(self, allocation_id):
         """[{etk_position, machine_id: canonical unit UUID}] of an allocation, by ETK position."""

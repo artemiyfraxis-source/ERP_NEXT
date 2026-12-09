@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseServerTime } from "./serverTime";
+import { formatServerClock, formatServerMoment, localInputMoment, nextLocalWorkingDay, parseServerTime } from "./serverTime";
 
 const at = (value: string) => parseServerTime(value)?.getTime();
 
@@ -35,5 +35,20 @@ describe("parseServerTime", () => {
     for (const bad of ["", "   ", "вчера", "2026-13-01T10:00:00", "2026-12-08T25:00:00", "12:00", null, undefined]) {
       expect(parseServerTime(bad)).toBeNull();
     }
+  });
+});
+
+describe("machine card and setup times (09.12.2026: one clock on one screen)", () => {
+  it("formats a naive server time and an aware one alike, by the viewer's clock", () => {
+    expect(formatServerMoment("2026-12-09T15:05:00")).toBe("09.12 15:05");
+    expect(formatServerMoment("2026-12-09T12:05:00Z")).toBe("09.12 15:05");
+    expect(formatServerClock("2026-12-09T15:05:00+03:00")).toBe("15:05");
+    expect(formatServerClock("вчера")).toBe("");
+  });
+
+  it("sends a typed datetime-local with the viewer's zone and skips weekends for the default day", () => {
+    expect(localInputMoment("2026-12-10T08:00")).toBe("2026-12-10T08:00:00+03:00");
+    expect(localInputMoment("2026-12-10")).toBe("");
+    expect(nextLocalWorkingDay(new Date(2026, 11, 11, 23, 30))).toBe("2026-12-14");
   });
 });

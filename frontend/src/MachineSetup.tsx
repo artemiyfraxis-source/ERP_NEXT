@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { failureText } from "./api";
-import { EMPTY, formatMoment } from "./format";
+import { EMPTY } from "./format";
+import { formatServerMoment as formatMoment } from "./serverTime";
 import { machinesApi, type UnitSetup } from "./machinesApi";
 
 /** Часть «Наладка» карточки станка (владелец 19.11.2026): что требует задание или что стоит сейчас — параметры модели

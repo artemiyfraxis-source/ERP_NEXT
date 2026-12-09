@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchItems, batchLines, cuttingLook, taskRange, type CuttingLine, cuttingProjects, cuttingRows, labelTotals, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type CuttingMember, type MarkingProgress } from "./cuttingGroups";
+import { batchItems, batchLines, cuttingLook, machineGood, taskRange, type CuttingLine, cuttingProjects, cuttingRows, labelTotals, sharesText, tubeProjectHint, tubeTotals, type CuttingGroup, type CuttingMember, type MarkingProgress } from "./cuttingGroups";
 
 const member = (index: number, extra: Partial<CuttingMember> = {}): CuttingMember => ({
   id: `m${index}`, task_id: `t${index}`, operation_id: `o${index}`, task_version: 1, task_number: `ПЗ-${index}`, project: "708К.",
@@ -136,5 +136,14 @@ describe("combined group lines", () => {
   it("names the task range numerically", () => {
     expect(taskRange([member(10, { task_number: "ПЗ-0101" }), member(2, { task_number: "ПЗ-0085" })])).toBe("ПЗ-0085…ПЗ-0101");
     expect(taskRange([member(0)])).toBe("ПЗ-0");
+  });
+});
+
+describe("machineGood", () => {
+  it("divides the machine count by the server's wires per ПФ, not by the ПФ quantity (2 ПФ per item, 09.12.2026)", () => {
+    const rows = [member(0, { cut_length_mm: 325, assembly_quantity: 10, operation_quantity: "20", blank_quantity: "40", cables_per_assembly: "4" }),
+      member(1, { cut_length_mm: 325, assembly_quantity: 10, operation_quantity: "20", blank_quantity: "40", cables_per_assembly: "4" })];
+    // 40 wires cut: 10 ПФ of КБ1 (40 ÷ 4), nothing left for КБ2 — not 20 + 0 as by 40 ÷ 20.
+    expect(machineGood(rows, "325", 40)).toEqual({ m0: "10", m1: "0" });
   });
 });

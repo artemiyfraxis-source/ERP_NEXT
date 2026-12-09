@@ -30,3 +30,33 @@ export function parseServerTime(value: string | null | undefined): Date | null {
   const result = new Date(`${day}T${fixed}${offset}`);
   return Number.isNaN(result.getTime()) ? null : result;
 }
+
+const two = (value: number) => String(value).padStart(2, "0");
+
+/** Момент сервера по часам смотрящего: «09.12 15:05»; нераспознанное — как есть. */
+export function formatServerMoment(value: string | null | undefined): string {
+  const date = parseServerTime(value);
+  return date ? `${two(date.getDate())}.${two(date.getMonth() + 1)} ${two(date.getHours())}:${two(date.getMinutes())}` : String(value ?? "");
+}
+
+/** Только часы и минуты момента сервера по часам смотрящего: «15:05»; нераспознанное — пусто. */
+export function formatServerClock(value: string | null | undefined): string {
+  const date = parseServerTime(value);
+  return date ? `${two(date.getHours())}:${two(date.getMinutes())}` : "";
+}
+
+/** Поле `datetime-local` («2026-12-10T08:00») — время смотрящего — в момент с его поясом: «2026-12-10T08:00:00+01:00».
+ *  Нераспознанное — пусто. */
+export function localInputMoment(value: string): string {
+  const date = new Date(value);
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) || Number.isNaN(date.getTime())) return "";
+  const offset = -date.getTimezoneOffset(), size = Math.abs(offset);
+  return `${value}:00${offset < 0 ? "-" : "+"}${two(Math.floor(size / 60))}:${two(size % 60)}`;
+}
+
+/** Ближайший рабочий день (пн–пт) после сегодняшнего по часам смотрящего: «2026-12-10». */
+export function nextLocalWorkingDay(now = new Date()): string {
+  const date = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  do { date.setDate(date.getDate() + 1); } while ([0, 6].includes(date.getDay()));
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())}`;
+}

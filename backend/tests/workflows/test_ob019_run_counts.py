@@ -279,8 +279,8 @@ def test_a_lost_re_send_seen_on_another_wire_only_while_cutting_asks_the_operato
 
 
 def test_a_run_frozen_without_a_count_is_handed_in_after_it_is_closed_with_one(machines_api):
-    """Frozen with no count, the hand-in shows it unknown; a hand-in made, then «Завершить» with 6 typed later: «Сдать группу» offers those 6
-    (the moment is the close, not the earlier freeze)."""
+    """Frozen with no count, the hand-in shows it unknown; a hand-in of 1 made, then «Завершить» with 6 typed later:
+    «Сдать группу» offers the 5 left — the hand-in came after the run started, so it took from it (09.12.2026)."""
     sessions, clock, admin, ob019, _ = machines_api
     machine = Machine(admin, clock)
     group_id = _job(sessions)
@@ -302,7 +302,7 @@ def test_a_run_frozen_without_a_count_is_handed_in_after_it_is_closed_with_one(m
     closed = _post(admin, RUN + "/close", {"run_id": run["id"], "counted": 6})
     assert closed.status_code == 200, closed.text
     [entry] = _hand_in(admin, group_id)
-    assert (entry["count"], entry["unknown"]) == (6, False)
+    assert (entry["count"], entry["unknown"]) == (5, False)
 
 
 def test_the_hand_in_prefill_counts_like_the_queue(machines_api):
@@ -550,3 +550,42 @@ def test_the_run_group_filter_compiles_to_the_production_proven_accessor():
     on_sqlite = str(statement.compile(dialect=sqlite.dialect(), compile_kwargs={"literal_binds": True}))
     assert "JSON_EXTRACT(JSON_QUOTE(JSON_EXTRACT(production_machine_writes.payload, '$.\"run\"')), '$.\"group_id\"')" \
         in on_sqlite
+
+
+def test_a_kb_handed_in_while_the_run_is_open_takes_from_that_run(machines_api):
+    """09.12.2026: cut 20, КБ1 (20) handed in before «Завершить», cut 10 more, closed with 30 — КБ2 is offered the 10
+    left, not 20: a hand-in after the run started takes from it."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 20), ("325", 20)))
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 20, state=103))
+    _output(sessions, clock, group_id, 1, 20)
+    clock.now += timedelta(minutes=5)
+    machine.report(_counter(START + 30, state=102))
+    run_id = admin.get(RUN).json()["run"]["id"]
+    assert _post(admin, RUN + "/close", {"run_id": run_id}).status_code == 200
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["run_id"]) == (10, run_id)
+
+
+def test_a_hand_in_taken_by_a_run_of_unknown_count_is_not_charged_to_the_next_run(machines_api):
+    """A run closed without a count, then a run of 12, КБ1 handed in after both: the hand-in is taken by the unknown run
+    as its whole, never charged to the next run — that one still offers all its 12."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 20), ("325", 20)))
+    body = _body(group_id)
+    first = _post(admin, RUN, body).json()["id"]
+    machine.written(first)
+    machine.report(_counter(START + 8, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": first}).status_code == 200
+    _forget_count(sessions, first)
+    second = _post(admin, RUN, {**body, "values": {"total_set": "12"}, "typed_tirage": True})
+    assert second.status_code == 200, second.text
+    machine.written(second.json()["id"])
+    machine.report(_counter(START + 20, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": second.json()["id"]}).status_code == 200
+    _output(sessions, clock, group_id, 1, 8)
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["unknown"], entry["runs"]) == (12, False, 1)

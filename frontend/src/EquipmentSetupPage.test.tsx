@@ -75,8 +75,8 @@ it("requires explicit physical machine and submits the pinned recipe and visible
   await screen.findByRole("option", { name: "Ручная настройка · версия 1" });
   fireEvent.change(screen.getByLabelText("Наладчик"), { target: { value: "person" } });
   fireEvent.change(screen.getByLabelText("Ручной рецепт и версия"), { target: { value: "recipe:1" } });
-  fireEvent.change(screen.getByLabelText("Начало наладки · МСК"), { target: { value: "2026-11-05T10:00" } });
-  fireEvent.change(screen.getByLabelText("Окончание наладки · МСК"), { target: { value: "2026-11-05T11:00" } });
+  fireEvent.change(screen.getByLabelText("Начало наладки"), { target: { value: "2026-11-05T10:00" } });
+  fireEvent.change(screen.getByLabelText("Окончание наладки"), { target: { value: "2026-11-05T11:00" } });
   fireEvent.click(screen.getByRole("button", { name: "Назначить на 05.11.2026" }));
   await waitFor(() => expect(equipmentSetupApi.assign).toHaveBeenCalled());
   expect(vi.mocked(equipmentSetupApi.assign).mock.calls[0][0]).toMatchObject({ operation: task.operation, machine_id: task.machine_id, recipe: task.recipe, planned_start: "2026-11-05T10:00:00+03:00", planned_finish: "2026-11-05T11:00:00+03:00" });

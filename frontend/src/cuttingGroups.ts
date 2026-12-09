@@ -270,7 +270,9 @@ export function machineGood(rows: CuttingMember[], lengthMm: string, count: numb
   for (const row of rows) {
     if (lengthKey(row.cut_length_mm) !== lengthKey(lengthMm)) continue;
     const planned = Number(row.operation_quantity);
-    const perUnit = planned > 0 ? Number(row.blank_quantity) / planned || 1 : 1;
+    // Проводов на ПФ — как сервер считает сдачу (`cables_per_assembly`), не заготовки ÷ ПФ: у КБ с несколькими ПФ на
+    // изделие это дало бы больше годных, чем нарезано.
+    const perUnit = Number(row.cables_per_assembly) > 0 ? Number(row.cables_per_assembly) : 1;
     const remaining = Math.max(0, planned - Number(row.good) - Number(row.defects));
     const units = Math.max(0, Math.min(remaining, Math.floor(left / perUnit + 1e-9)));
     result[row.id] = String(units);

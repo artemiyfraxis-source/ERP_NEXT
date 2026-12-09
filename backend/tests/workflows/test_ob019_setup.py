@@ -91,6 +91,24 @@ def test_context_lists_reference_wires_and_marks_the_recorded_one(world):
     assert body["groups"] == []
 
 
+def test_context_lists_cutting_groups_read_inside_the_session(world):
+    # 09.12.2026: the rows were read after the unit of work had rolled back and closed — DetachedInstanceError, 500.
+    from app.modules.production.cutting_infrastructure import CuttingGroupRow, CuttingMemberRow
+    group = _group()
+    with Session(world.engine) as db:
+        db.add(CuttingGroupRow(id=group.id, number=group.number, idempotency_key="g1", project_key=group.project_key,
+                               site="ЦАР", recipe_key="r", recipe_version=1, recipe=group.recipe, state="open",
+                               created_at=NOW))
+        db.flush()
+        db.add(CuttingMemberRow(id=uuid4(), group_id=group.id, task_id=uuid4(), operation_id=uuid4(), position=1,
+                                assembly_quantity=10, blank_quantity=Decimal(20), row_snapshot={"cut_length_mm": "120"}))
+        db.commit()
+    response = world.client.get(f"{ROOT}/{world.machine}/context")
+    assert response.status_code == 200, response.text
+    assert [(item["number"], item["length_mm"], item["quantity"]) for item in response.json()["groups"]] == [
+        ("ГР-0007", "120", "20")]
+
+
 def test_proposal_takes_the_seeded_recipe_and_a_saved_version_is_picked_next_time(world):
     _seed(world, apply=True)
     first = world.client.get(f"{ROOT}/{world.machine}/proposal",

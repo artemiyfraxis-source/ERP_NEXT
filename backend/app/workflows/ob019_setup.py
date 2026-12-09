@@ -211,7 +211,8 @@ def context(machine_id: UUID, principal: SetupReader, factory: Factory) -> dict:
         versions = _versions(machine_id, factory, principal)
         with factory() as uow:
             wires = _wires(uow.session)
-            groups, members = _groups(uow.session, machine.site)
+            # Rows are read here: the unit of work rolls back and closes on exit, so they are detached after it.
+            choices = group_choices(*_groups(uow.session, machine.site))
         recorded = {}
         for version in versions:
             label = recipe_wire(version)
@@ -223,7 +224,7 @@ def context(machine_id: UUID, principal: SetupReader, factory: Factory) -> dict:
             "parameters": _parameters(),
             "wires": [{"label": label, "conductor_mm": _text(_conductor(wires, label)),
                        "has_recipe": key in recorded} for key, label in sorted(names.items(), key=lambda item: item[1])],
-            "groups": group_choices(groups, members),
+            "groups": choices,
         }
     return _http(run)
 

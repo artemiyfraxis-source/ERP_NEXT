@@ -2,8 +2,9 @@
 
 A run counts pieces of one cut length; КБ of that length hand them in one by one («Готово по КБ»). Accounted per length
 as a pool, oldest run first: every hand-in of a КБ of the length takes its pieces ((good + defects) × wires per ПФ) from
-the runs closed not later than it. A run stays offered to the hand-in while some of its pieces are left, and its count
-may be corrected down to what was already taken from it. Before, any hand-in of the length took the whole run: with two
+the runs started before it (09.12.2026: also while the run is still open — its count at «Завершить» holds those
+pieces). A run stays offered to the hand-in while some of its pieces are left, and its count may be corrected down to
+what was already taken from it. Before, any hand-in of the length took the whole run: with two
 КБ of 180 мм and a run of 30, handing in КБ1 (20) dropped the 10 pieces left for КБ2."""
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ class RunLeft:
     length: str
     moment: datetime
     count: int | None
+    started: datetime  # the run's start: its transfer write
     taken: Decimal = Decimal(0)
     # A run of unknown count with a hand-in of its length after it: taken as a whole (its pieces are not known).
     handed: bool = False
@@ -85,16 +87,22 @@ def group_runs(session, group_id) -> list[RunLeft]:
         if counted is None or counted["live"]:
             continue
         found.append(RunLeft(row, runs.length_key(run["length_mm"]), datetime.fromisoformat(run_moment(run)),
-                             counted["count"]))
+                             counted["count"], runs.aware(row.created_at)))
     handed = hand_ins(session, group_id)
     for length in {item.length for item in found}:
         pool = sorted((item for item in found if item.length == length), key=lambda item: item.moment)
         for moment, pieces in handed.get(length, []):
             for item in pool:
-                if item.moment > moment:
-                    break
+                # A hand-in takes from a run started before it, even one still open then: the run's count holds those
+                # pieces too (cut 20, hand in КБ1 = 20, cut 10 more, close with 30 → 10 left for КБ2, 09.12.2026).
+                if item.started > moment or pieces <= 0:
+                    continue
                 if item.count is None:
+                    if item.handed:
+                        continue
+                    # Its pieces are not known: the hand-in is taken as its whole, never charged to another run.
                     item.handed = True
+                    pieces = Decimal(0)
                     continue
                 take = min(item.left, pieces)
                 item.taken += take
