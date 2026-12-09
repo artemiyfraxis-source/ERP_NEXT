@@ -78,7 +78,25 @@ it("edits the designator and the length in place; the splice list takes a wire o
   fireEvent.change(table.getByLabelText("Обозначение разъёма А1"), { target: { value: "XS1.1" } });
   expect(end(table, "А", "3").selectedOptions[0].textContent).toBe("XS1.1 · контакт 1");
   fireEvent.change(table.getByLabelText("Длина провода № 3"), { target: { value: "460" } });
-  expect(table.getByLabelText("Длина провода № 3")).toHaveValue(460);
+  expect(table.getByLabelText("Длина провода № 3")).toHaveValue("460");
+  // Обход 08.12: поле было type="number" — «150,5» в браузере с английским интерфейсом становилось 1505.
+  const length = table.getByLabelText("Длина провода № 3");
+  expect(length).toHaveAttribute("type", "text");
+  fireEvent.focus(length);
+  fireEvent.change(length, { target: { value: "150," } });
+  fireEvent.change(length, { target: { value: "150,5" } });
+  expect(length).toHaveValue("150,5");
+  fireEvent.blur(length);
+  expect(length).toHaveValue("150,5");
+  expect(length).not.toHaveAttribute("aria-invalid");
+  fireEvent.focus(length);
+  fireEvent.change(length, { target: { value: "1,000" } });
+  fireEvent.blur(length);
+  expect(length).toHaveAttribute("aria-invalid", "true");
+  expect(length).toHaveValue("1,000");
+  fireEvent.focus(length);
+  fireEvent.change(length, { target: { value: "460" } });
+  fireEvent.blur(length);
   fireEvent.click(table.getByLabelText(/Убрать № 3 конец В из С1/));
   expect(table.getByText("4 конца")).toBeInTheDocument();
   fireEvent.click(table.getByLabelText("Разъединить С2"));

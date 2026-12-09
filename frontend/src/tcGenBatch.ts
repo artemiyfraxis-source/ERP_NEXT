@@ -10,6 +10,7 @@ import {
   coaxDiaFromRecords,
   coaxFromFields,
   initState,
+  KIT_NOT_IN_OPERATIONS_KEY_,
   makeGen,
   opFromFields,
   terFromFields,
@@ -50,7 +51,8 @@ export type BatchBom = {
 };
 
 export type BatchInput = { refs: BatchRefs; items: Array<{ key: string; bom: BatchBom }> };
-export type BatchResult = { key: string; config: Record<string, unknown> | null; error: string; warnings: string[] };
+/** `hold` — ЭТК собрать черновиком и не выдавать: причина для отчёта (обход 08.12 — пакет выдавал ЭТК без контактов). */
+export type BatchResult = { key: string; config: Record<string, unknown> | null; error: string; warnings: string[]; hold?: string };
 
 type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "cableRecords" | "lugRecords">;
 
@@ -83,16 +85,21 @@ export function generatorData(refs: Refs, bom: BatchBom): GenData {
   };
 }
 
-/** Форма, открытая на сборке и ни разу не тронутая: засев, залипание шаблонов, «Создать техкарты». */
-export function autoConfig(D: GenData): { config: Record<string, unknown> | null; error: string; warnings: string[] } {
+/** Форма, открытая на сборке и ни разу не тронутая: засев, залипание шаблонов, «Создать техкарты». Неверное число — ошибка,
+ *  сборки нет; позиции состава вне операций — сборка черновиком с `hold` (не выдавать), список — в build_config, как у
+ *  «Создать без них» формы. */
+export function autoConfig(D: GenData): { config: Record<string, unknown> | null; error: string; warnings: string[]; hold?: string } {
   let S = initState(D);
   for (let pass = 0; pass < 10; pass++) {
     const next = makeGen(D, S).stickTemplates();
     if (!next) break;
     S = { ...S, selectedTemplates: next };
   }
-  const { cfg, error, warnings } = makeGen(D, S).validate();
-  return error ? { config: null, error, warnings: [] } : { config: cfg, error: "", warnings };
+  const { cfg, error, warnings, unusedKit } = makeGen(D, S).validate();
+  if (error) return { config: null, error, warnings: [] };
+  if (!unusedKit?.length) return { config: cfg, error: "", warnings };
+  return { config: { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: unusedKit }, error: "", warnings,
+    hold: `Состав КБ не вошёл в операции: ${unusedKit.join("; ")}` };
 }
 
 export function runBatch(input: BatchInput): { items: BatchResult[] } {

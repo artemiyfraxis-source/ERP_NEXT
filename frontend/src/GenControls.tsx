@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useId, useRef, useState, type ChangeEvent, type InputHTMLAttributes, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { COAX_SHIELD_OPTIONS, parseNumberInput_ } from "./tcGenLogic";
+import { COAX_SHIELD_OPTIONS, numberInputProblem_, type NumberRule } from "./tcGenLogic";
 import "./genControls.css";
 
 /* Элементы формы генератора техкарт (владелец 04.10: «дизайн генератора топорный»): сегменты вместо радиокнопок
@@ -47,8 +47,8 @@ export function Chip({ checked, onChange, children, title }: { checked: boolean;
  *  с английским интерфейсом молча выкидывает запятую («150,5» → 1505, обход 08.12). */
 export function UnitInput({ unit, type, ...props }: InputHTMLAttributes<HTMLInputElement> & { unit: string }) {
   if (type === "number") {
-    const { value, min, ...rest } = props;
-    return <NumInput {...rest} unit={unit} value={value as string | number | undefined} min={min === undefined ? undefined : Number(min)} />;
+    const { value, min, max, ...rest } = props;
+    return <NumInput {...rest} unit={unit} value={value as string | number | undefined} min={min === undefined ? undefined : Number(min)} max={max === undefined ? undefined : Number(max)} />;
   }
   return <span className="gunit" data-unit={unit}><input type={type} {...props} /></span>;
 }
@@ -60,27 +60,27 @@ export const NumGuard = createContext<Map<string, NumFieldError> | null>(null);
 /** Подпись поля, на которое указала проверка «Создать» (пустая длина): оно с красной рамкой до правки формы. */
 export const NumNeed = createContext("");
 
-/** Ошибка числа в поле: не число («15,0,5», «150,», буквы), дробь в поле целого, меньше `min` у целого. Пусто — "". */
-export function numberInputError(text: string, integer?: boolean, min?: number): string {
-  const { value, error } = parseNumberInput_(text);
-  if (error) return integer ? `«${text.trim()}» — не число: введите целое число` : error;
-  if (value === null) return "";
-  if (integer && !Number.isInteger(value)) return `«${text.trim()}» — введите целое число`;
-  if (integer && min !== undefined && value < min) return `не меньше ${min}`;
-  return "";
+/** Ошибка числа в поле по его правилу (tcGenLogic.numberInputProblem_): не число, дробь в целом, вне границ, «1,000» в
+ *  длине. Пусто — "". */
+export function numberInputError(text: string, rule: NumberRule = {}): string {
+  return numberInputProblem_(text, rule);
 }
 
 /** Число с точкой из базы или из прошлой формы («3.50») — с русской запятой («3,50»). */
 const ruDecimal = (text: string) => (/^\d+\.\d+$/.test(text) ? text.replace(".", ",") : text);
 
-type NumInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "min" | "inputMode"> & {
-  value: string | number | undefined; unit?: string; integer?: boolean; min?: number;
+type NumInputProps = Omit<InputHTMLAttributes<HTMLInputElement>, "type" | "value" | "min" | "max" | "inputMode"> & {
+  value: string | number | undefined; unit?: string; integer?: boolean; min?: number; max?: number;
+  /** Длина реза (1 мм … 50 м; «1,000» — переспросить, 1 или 1000 мм). */
+  length?: boolean;
 };
 
 /** Числовое поле генератора: текст с `inputMode` числа, «150,5» и «150.5» — 150,5, пробелы тысяч убираются при выходе из
  *  поля. Неверное число не подменяется догадкой: поле красное с подсказкой, «Создать» стоит (NumGuard). Пока поле в
  *  фокусе, в нём ровно то, что набрано (у полей с числом в форме — длина, кол-во — набранное «150,» не съедается). */
-export function NumInput({ value, unit, integer, min, onChange, onFocus, onBlur, className, ...props }: NumInputProps) {
+export function NumInput({ value, unit, integer, min, max, length, onChange, onFocus, onBlur, className, ...props }: NumInputProps) {
+  const rule: NumberRule = { integer, min, max, length };
+  const hintId = useId();
   const guard = useContext(NumGuard);
   const need = useContext(NumNeed);
   const key = useId();
@@ -93,7 +93,7 @@ export function NumInput({ value, unit, integer, min, onChange, onFocus, onBlur,
   // Значение сменилось снаружи (подстановка, сброс формы), а поле не в фокусе: показываем новое значение.
   useEffect(() => { if (!focused) setDraft(null); }, [outer]); // eslint-disable-line react-hooks/exhaustive-deps
   const text = draft ?? ruDecimal(outer);
-  const error = numberInputError(text, integer, min);
+  const error = numberInputError(text, rule);
   const label = String(props["aria-label"] ?? "");
   useEffect(() => {
     if (!guard) return;
@@ -104,20 +104,20 @@ export function NumInput({ value, unit, integer, min, onChange, onFocus, onBlur,
   const shown = !!error && (!focused || draft === focusText);
   const missing = !!need && need === label && !text.trim();
   const input = <input {...props} ref={ref} type="text" inputMode={integer ? "numeric" : "decimal"} autoComplete="off" value={text}
-    className={className} aria-invalid={shown || missing || props["aria-invalid"] || undefined}
+    className={className} aria-invalid={shown || missing || props["aria-invalid"] || undefined} aria-describedby={shown ? hintId : props["aria-describedby"]}
     onFocus={(event) => { setFocused(true); setDraft(text); setFocusText(text); onFocus?.(event); }}
     onChange={(event) => { setDraft(event.target.value); onChange?.(event); }}
     onBlur={(event) => {
       setFocused(false);
       const typed = draft ?? text;
-      if (!numberInputError(typed, integer, min)) {
+      if (!numberInputError(typed, rule)) {
         // «1 000,5» → «1000,5»: дальше по форме число читается без пробелов.
         if (/\s/.test(typed.trim())) emit(typed.trim().replace(/[\s  ]/g, ""));
         setDraft(null);
       }
       onBlur?.(event);
     }} />;
-  const note = shown ? <small className="gnum-err" role="alert">{error}</small> : null;
+  const note = shown ? <small className="gnum-err" id={hintId} role="alert">{error}</small> : null;
   return <span className={unit ? "gunit gnum" : "gnum"} data-unit={unit}>{input}{note}</span>;
 }
 

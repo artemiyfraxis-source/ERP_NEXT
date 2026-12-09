@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { LENGTH_MISSING_, canonNumber_, initState, makeGen, parseDecimal_, parseNumberInput_, type GenData, type GenState } from "./tcGenLogic";
+import { KIT_NOT_IN_OPERATIONS_KEY_, LENGTH_MISSING_, canonNumber_, initState, makeGen, parseDecimal_, parseNumberInput_, type GenData, type GenState } from "./tcGenLogic";
+import { autoConfig } from "./tcGenBatch";
 
 // Обход 08.12 (TC-GEN): «150,5» в «Длине по чертежу» становилось 1505 и ЭТК выдавалась с 10-кратной длиной реза; ЭТК 713К.4
 // выдавалась без опрессовки — 8 контактов SXH («Клемма» в составе) не попадали ни в одну операцию.
@@ -176,5 +177,67 @@ describe("контакты состава вне операций", () => {
   it("«Клеммник» is a connector, not a crimp contact", () => {
     const D = data([...kit713, { id: "k", type: "Клеммник", name: "Клеммник винтовой 2P", art: "DG301-5.0-02P", qty: 1 }]);
     expect(makeGen(D, initState(D)).bomLists().terms.map((c) => c.art)).toEqual(["SXH-001T-P0.6"]);
+  });
+});
+
+describe("ревью #1278: опрессовка, «Клемма» без БД.ТЕР, пакет, границы длины", () => {
+  it("a contact chosen in «Терминал» whose crimp operation has no card counts as unused — «Монтаж в разъём» does not take it", () => {
+    const D = { ...data(kit713), templates: templates.filter((t) => t.id !== "prs") };
+    const S = typeLength(inter(D), "150");
+    expect(S.endpoints.every((ep) => ep.termId === "t")).toBe(true);
+    const check = makeGen(D, S).validate();
+    expect(check.error).toBe("");
+    const types = (check.cfg.ops as Array<{ type: string }>).map((op) => op.type);
+    expect(types).toContain("insTerm");
+    expect(types).not.toContain("prsTerm");
+    expect(check.unusedKit).toEqual(["SXH-001T-P0.6 × 8 — контакт"]);
+  });
+
+  it("a «Клемма» row without a БД.ТЕР record (WAGO) is not seeded into crimping and is named as not in operations", () => {
+    const wago = { id: "g", type: "Клемма", name: "Клемма WAGO 221-412", art: "221-412", qty: 2 };
+    const D = data([...kit713, wago]);
+    const opened = initState(D);
+    expect(makeGen(D, opened).bomLists().terms.map((c) => c.art)).toEqual(["SXH-001T-P0.6"]);
+    expect(opened.endpoints.map((ep) => ep.termId)).toEqual(["t", "t"]);
+    const check = makeGen(D, typeLength(inter(D), "150")).validate();
+    expect(check.unusedKit).toEqual(["221-412 × 2 — клемма, нет в БД.ТЕР"]);
+    expect((check.cfg.ops as Array<{ ep?: { termArt?: string } }>).some((op) => op.ep?.termArt === "221-412")).toBe(false);
+  });
+
+  it("bulk generation holds an ETK whose kit rows are in no operation: draft config with the list, not issued", () => {
+    // Длина — из наименования сборки, как у пакетной генерации по расчёту.
+    const named = (D: GenData): GenData => ({ ...D, assemblyInfo: { ...D.assemblyInfo, "Наименование": "Жгут XHP-4 150мм" } });
+    const D = named({ ...data(kit713), templates: templates.filter((t) => t.id !== "prs") });
+    const result = autoConfig(D);
+    expect(result.error).toBe("");
+    expect(result.hold).toBe("Состав КБ не вошёл в операции: SXH-001T-P0.6 × 8 — контакт");
+    expect(result.config?.[KIT_NOT_IN_OPERATIONS_KEY_]).toEqual(["SXH-001T-P0.6 × 8 — контакт"]);
+    const clean = autoConfig(named(data(kit713)));
+    expect(clean.hold).toBeUndefined();
+    expect(clean.config).not.toHaveProperty(KIT_NOT_IN_OPERATIONS_KEY_);
+  });
+
+  it.each([
+    ["0,5", "Поле «Длина по чертежу»: «0,5» — не меньше 1."],
+    ["100000", "Поле «Длина по чертежу»: «100000» — не больше 50000."],
+    ["1,000", "Поле «Длина по чертежу»: Уточните длину: 1 мм или 1000 мм — введите без разделителя тысяч."],
+  ])("«%s» in «Длина по чертежу» stops «Создать»", (text, error) => {
+    const D = data(kit713);
+    const check = makeGen(D, typeLength(inter(D), text)).validate();
+    expect(check.error).toBe(error);
+    expect(check.field).toBe("Длина по чертежу");
+  });
+
+  it("a per-cable length out of bounds stops «Создать» too (same w.length as «Распиновка и сростки»)", () => {
+    const D = data(kit713);
+    const S: GenState = { ...inter(D), advancedLength: true };
+    const check = makeGen(D, { ...S, wires: S.wires.map((w) => ({ ...w, length: 0.5 })) }).validate();
+    expect(check.error).toBe("Поле «Длина кабеля 1»: «0,5» — не меньше 1.");
+  });
+
+  it("coax lengths are checked under the labels the screen uses", () => {
+    const D = data(kit713);
+    const S: GenState = { ...inter(D), tab: "coax", coax: { ...inter(D).coax, lengthBasis: "cut", len: "1,000" } };
+    expect(makeGen(D, S).validate().field).toBe("Длина коакс-кабеля");
   });
 });

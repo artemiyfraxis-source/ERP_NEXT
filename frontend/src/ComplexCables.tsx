@@ -29,7 +29,7 @@ export function ComplexCables({ wires, anyCores, coresOf, select, update }: {
       const canFill = w.length > 0 && wires.slice(n + 1).some((x) => !(x.length > 0));
       return <div className={cls} key={w.idx}>
         {select(w, n)}
-        <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" placeholder="—" value={w.length || ""}
+        <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" length placeholder="—" value={w.length || ""}
           onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseNumberInput_(event.target.value).value || 0 }))}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); focusLength(n + 1); } }} />
         <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />

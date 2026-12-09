@@ -101,9 +101,39 @@ it("the field «Создать» pointed at is red while empty", () => {
   expect(screen.getByLabelText("Длина по чертежу")).toHaveAttribute("aria-invalid", "true");
 });
 
-it("integer fields refuse fractions and values under the minimum", () => {
-  expect(numberInputError("2,5", true, 1)).toBe("«2,5» — введите целое число");
-  expect(numberInputError("1", true, 2)).toBe("не меньше 2");
-  expect(numberInputError("3", true, 2)).toBe("");
+it("integer fields refuse fractions and values under the minimum; decimal fields keep their bounds too", () => {
+  expect(numberInputError("2,5", { integer: true, min: 1 })).toBe("«2,5» — введите целое число");
+  expect(numberInputError("1", { integer: true, min: 2 })).toBe("«1» — не меньше 2");
+  expect(numberInputError("3", { integer: true, min: 2 })).toBe("");
   expect(numberInputError("2,5")).toBe("");
+  expect(numberInputError("0,005", { min: 0.01 })).toBe("«0,005» — не меньше 0,01");
+  expect(numberInputError("12", { max: 10 })).toBe("«12» — не больше 10");
+});
+
+it("a cut length is 1 mm … 50 m, and «1,000» is asked back instead of becoming 1 mm", () => {
+  expect(numberInputError("0,5", { length: true })).toBe("«0,5» — не меньше 1");
+  expect(numberInputError("100000", { length: true })).toBe("«100000» — не больше 50000");
+  expect(numberInputError("50000", { length: true })).toBe("");
+  expect(numberInputError("1,000", { length: true })).toBe("Уточните длину: 1 мм или 1000 мм — введите без разделителя тысяч");
+  expect(numberInputError("150,500", { length: true })).toBe("Уточните длину: 150,5 мм или 150500 мм — введите без разделителя тысяч");
+  expect(numberInputError("1,000")).toBe("");
+  expect(numberInputError("1000", { length: true })).toBe("");
+  expect(numberInputError("1 000", { length: true })).toBe("");
+});
+
+it("a length field shows the ambiguity at the field and links the hint to the input", () => {
+  const guard = new Map<string, NumFieldError>();
+  function LengthField() {
+    const [text, setText] = useState("");
+    return <NumGuard.Provider value={guard}><NumInput unit="мм" length aria-label="Длина по чертежу" value={text} onChange={(event) => setText(event.target.value)} /></NumGuard.Provider>;
+  }
+  render(<LengthField />);
+  const input = screen.getByLabelText("Длина по чертежу");
+  type(input, "1,000");
+  fireEvent.blur(input);
+  expect(input).toHaveAttribute("aria-invalid", "true");
+  const hint = screen.getByRole("alert");
+  expect(hint).toHaveTextContent("Уточните длину: 1 мм или 1000 мм");
+  expect(input).toHaveAttribute("aria-describedby", hint.id);
+  expect([...guard.values()][0].error).toContain("Уточните длину");
 });

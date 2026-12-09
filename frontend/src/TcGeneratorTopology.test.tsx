@@ -171,7 +171,7 @@ it("preserves topology through another mode, autosave, and reopening the draft",
   await mount(harness663(), true);
   expect(screen.getByRole("tab", { name: "Межплатная" })).toHaveAttribute("aria-selected", "true");
   fireEvent.click(screen.getByRole("tab", { name: "Сложная сборка" }));
-  expect(screen.getByLabelText("Длина трубки 1, мм")).toHaveValue(22);
+  expect(screen.getByLabelText("Длина трубки 1, мм")).toHaveValue("22");
   expect(screen.getByLabelText("Место трубки 1")).toHaveValue("splice:s1");
 });
 

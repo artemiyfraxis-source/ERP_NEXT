@@ -46,6 +46,7 @@ import {
   opOrderFromConfig,
   parseDecimal_,
   parseNumberInput_,
+  KIT_NOT_IN_OPERATIONS_KEY_,
   restoreCoaxState,
   sideRu_,
   switchGenTab,
@@ -947,7 +948,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return true;
   }
 
-  function typicalPayload(): Record<string, unknown> | null {
+  /** skipped — позиции состава вне операций, с которыми технолог нажал «Создать без них»: остаются в build_config ревизии
+   *  (`kitNotInOperations`) — по истории карты видно, что и кем собрано без них. */
+  function typicalPayload(skipped: string[] = []): Record<string, unknown> | null {
     const { cfg, error, warnings, field } = gen.validate();
     if (error) { showProblem(error, field); return null; }
     // Ручная схема уходит как build_config.route; без неё сервер выводит схему сам.
@@ -963,7 +966,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       setStatus({ text: "Сборка отменена — техкарта осталась ручной сборкой.", error: true });
       return null;
     }
-    return typicalConfig(cfg);
+    return typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg);
   }
 
   // Схема ПФ (владелец 22.10: «как на 713К»): то, что соберёт «Создать», без вопросов и записи. Форма ещё не
@@ -1010,6 +1013,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
    *  контактах состава вне операций. Сначала поля формы (неверное число, пустая длина), потом вопросы (обход 08.12: вопрос
    *  о распиновке открывался раньше сообщения о пустой длине). */
   async function generate(pinoutSeen = false, contactsSeen = false) {
+    let skipped: string[] = [];
     if (!manualTab) {
       if (numberProblem()) { setPinAsk(false); setContactsAsk(null); return; }
       const check = gen.validate();
@@ -1020,9 +1024,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       if (!reworkTab && !pinoutSeen && pinOpenEnds.length) { setPinAsk(true); return; }
       setPinAsk(false);
       if (!contactsSeen && check.unusedKit?.length) { setContactsAsk(check.unusedKit); return; }
+      skipped = check.unusedKit || [];
     }
     setPinAsk(false); setContactsAsk(null);
-    const payload = manualTab ? manualPayload() : typicalPayload();
+    const payload = manualTab ? manualPayload() : typicalPayload(skipped);
     if (!payload) return;
     const fromDraft = manualTab ? draftId : "";
     if (card.status === "Выдана" && !window.confirm(`Техкарта ${card.item_index} уже выдана.\n\nПересобрать? ЭТК пересоберётся новой ревизией.`)) {
@@ -1634,7 +1639,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       </div>
       <Seg label="Как задана длина" value={S.measureMode} options={MEASURE_MODES} onChange={(measureMode) => update({ measureMode })} />
       {!complex && !S.advancedLength && <div className="cut-row">
-        <Field label="Длина по чертежу" className="short"><NumInput unit="мм" aria-label="Длина по чертежу" min={1} placeholder="—" value={S.sharedLengthText}
+        <Field label="Длина по чертежу" className="short"><NumInput unit="мм" aria-label="Длина по чертежу" length placeholder="—" value={S.sharedLengthText}
           onChange={(event) => update({ sharedLengthText: event.target.value, drawingLength: parseNumberInput_(event.target.value).value || 0 })} /></Field>
         {cut.tone !== "none" && <div className={cut.tone === "warn" ? "cut-result warn" : "cut-result"}>
           <span>Длина реза <b>{cut.value}</b></span><small>{cut.formula}</small></div>}
@@ -1651,7 +1656,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           const cores = gen.wireCores_(w);
           return <div className={wireCols} key={w.idx}>
             {selectComps(wireOptions, w.compId, (id) => update((current) => updateWire(current, w.idx, { compId: id })), `Кабель ${n + 1}`, "— выберите —")}
-            {S.advancedLength && <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} min={1} value={w.length || ""} onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseNumberInput_(event.target.value).value || 0 }))} />}
+            {S.advancedLength && <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} length value={w.length || ""} onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseNumberInput_(event.target.value).value || 0 }))} />}
             <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
             {anyCores && <>
               <NumInput integer min={1} aria-label={`Жил в кабеле ${n + 1}`} value={cores} onChange={(event) => update((current) => setWireCores(current, w.idx, parseDecimal_(event.target.value) || 1, cores))} />
@@ -1958,7 +1963,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         <option value="">Выберите из состава</option>
         {components.map((c) => <option key={c.id} value={c.id}>{c.art || c.name}{c.art && c.name && c.art !== c.name ? ` — ${c.name}` : ""}</option>)}
       </select></Field>
-      <Field label="Длина реза"><NumInput unit="мм" aria-label="Длина реза" name="rework-length" value={rework.length} onChange={(event) => setRework({ length: event.target.value })} /></Field>
+      <Field label="Длина реза"><NumInput unit="мм" aria-label="Длина реза" length name="rework-length" value={rework.length} onChange={(event) => setRework({ length: event.target.value })} /></Field>
       <Field label="Готовых изделий"><NumInput unit="шт" integer aria-label="Готовых изделий" name="rework-quantity" value={rework.quantity} onChange={(event) => setRework({ quantity: event.target.value })} /></Field>
       <Field label="Обработка концов" className="span2"><select name="rework-treatment" autoComplete="off" value={rework.treatment} onChange={(event) => setRework({ treatment: event.target.value as ReworkState["treatment"] })}>
         <option value="none">Без обработки</option><option value="strip">Зачистка</option><option value="tin">Зачистка и лужение</option>
