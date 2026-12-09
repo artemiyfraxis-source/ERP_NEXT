@@ -387,3 +387,13 @@ it("falls back to the instruments of the task and the stand analyser when the re
   expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите прибор —", "СИ.002 · Planar S50180"]);
   expect(within(dialog).getByText("поверка до 01.09.2027")).toBeInTheDocument();
 });
+
+it("opened from the registry, an item the registry calls shipped does not say «Ждёт ОТК»", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({}, { can_check: false, blocked: "Изделие ещё не сдано в ОТК: сданных изделий задания нет или все уже на проверке" }));
+  render(<QcItemWindow serialId="s3" canQuality={false} instruments={[]} close={() => {}} onChanged={() => {}}
+    regRow={{ status: "Отгружено", date: "2026-12-05", grn: "GRN.26.000001" }} />);
+  const dialog = await screen.findByRole("dialog", { name: "ОТК · FRX.831К.КБ1.3" });
+  expect(within(dialog).getByText(/Отгружено · 05\.12\.2026 · ГРН GRN\.26\.000001/)).toBeInTheDocument();
+  expect(within(dialog).queryByText("Ждёт ОТК")).not.toBeInTheDocument();
+  expect(within(dialog).queryByText(/ещё не сдано в ОТК/)).not.toBeInTheDocument();
+});

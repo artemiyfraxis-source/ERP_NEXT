@@ -65,7 +65,7 @@ def test_parts_of_another_base_are_refused_with_nothing_written(references_api):
 # --- REFA-05 / 16: numbers ---
 
 def test_terminal_numbers_refuse_words_and_negatives_naming_the_field(references_api):  # noqa: F811
-    fields = {"Product Name": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3"}
+    fields = {"Product Name": "НВИ", "Series": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3"}
     bad = references_api.post(URL, json={"tab": "ter", "fields": {**fields, "От AWG": "abc", "До мм2": "-5", "L+": "два"}})
 
     assert bad.status_code == 422
@@ -165,8 +165,8 @@ def test_a_stored_value_is_checked_only_when_a_write_changes_it():
 # --- REFA-01: duplicates ---
 
 def test_a_second_record_of_the_same_article_is_refused(references_api):  # noqa: F811
-    first = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3"}})
-    again = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Артикул контакта (REEL)": " нви 1.5-3 "}})
+    first = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Series": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3"}})
+    again = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Series": "НВИ", "Артикул контакта (REEL)": " нви 1.5-3 "}})
     as_lug = references_api.post(URL, json={"tab": "lug", "fields": {"Артикул контакта (REEL)": "НВИ 1.5-3"}})
 
     assert first.status_code == 201, first.text
@@ -184,7 +184,7 @@ def test_a_second_record_of_the_same_article_is_refused(references_api):  # noqa
     assert references_api.post(URL, json={"tab": "cab_lan", "fields": {"Марка": "шввп 2×0,5"}}).status_code == 422
 
     # an edit to another row's article is refused too
-    other = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-4"}})
+    other = references_api.post(URL, json={"tab": "ter", "fields": {"Product Name": "НВИ", "Series": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-4"}})
     renamed = references_api.patch(f"{URL}/{other.json()['id']}", json={"edits": [
         {"field": "Артикул контакта (REEL)", "old": "НВИ 1.5-4", "value": "НВИ 1.5-3"}]})
     assert renamed.status_code == 422 and "уже есть" in renamed.json()["detail"]
@@ -222,7 +222,7 @@ def _seed_fields(record_id: str, **fields: str) -> None:
 
 def test_a_row_with_legacy_text_in_another_number_saves_its_other_cells(references_api):  # noqa: F811
     created = references_api.post(URL, json={"tab": "ter", "fields": {
-        "Product Name": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3", "До AWG": "16"}}).json()
+        "Product Name": "НВИ", "Series": "НВИ", "Артикул контакта (REEL)": "НВИ 1.5-3", "До AWG": "16"}}).json()
     _seed_fields(created["id"], terLPlus="см. чертёж", **{"L+": "см. чертёж"})
 
     edited = references_api.patch(f"{URL}/{created['id']}", json={"edits": [{"field": "До AWG", "old": "16", "value": "14"}]})
@@ -332,11 +332,11 @@ def test_awg_refuses_what_is_not_a_size(references_api, awg):  # noqa: F811
 
 def test_a_strip_length_range_keeps_its_note(references_api):  # noqa: F811
     created = references_api.post(URL, json={"tab": "ter", "fields": {
-        "Артикул контакта (REEL)": "SXH-001", "Длина зачистки, мм": "6.35-7,62 (справочно)"}})
+        "Series": "SXH", "Артикул контакта (REEL)": "SXH-001", "Длина зачистки, мм": "6.35-7,62 (справочно)"}})
     assert created.status_code == 201, created.text
     assert created.json()["fields"]["terStrip"] == "6,35 - 7,62 (справочно)"
     bad = references_api.post(URL, json={"tab": "ter", "fields": {
-        "Артикул контакта (REEL)": "SXH-002", "Длина зачистки, мм": "abc (справочно)"}})
+        "Series": "SXH", "Артикул контакта (REEL)": "SXH-002", "Длина зачистки, мм": "abc (справочно)"}})
     assert bad.status_code == 422 and "или оставьте пустым" in bad.json()["detail"]
 
 

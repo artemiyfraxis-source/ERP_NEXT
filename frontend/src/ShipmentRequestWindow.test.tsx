@@ -144,3 +144,14 @@ it("refuses «Доставка ТК» without a carrier inline and sends nothing
   expect(await screen.findByText("выберите ТК")).toBeTruthy();
   expect(posts).toHaveLength(0);
 });
+
+it("asks before closing a filled request on Esc and keeps it on «Вернуться к заявке»", async () => {
+  await open();
+  fill("Отгрузить КБ1", "10");
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  expect(await screen.findByRole("dialog", { name: "Несохранённая заявка на отгрузку" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Заявка на отгрузку" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Вернуться к заявке" }));
+  expect(screen.queryByRole("dialog", { name: "Несохранённая заявка на отгрузку" })).toBeNull();
+  expect(screen.getByRole("dialog", { name: "Заявка на отгрузку" })).toBeTruthy();
+});

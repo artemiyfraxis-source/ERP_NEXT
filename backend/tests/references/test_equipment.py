@@ -432,7 +432,7 @@ def test_edit_refuses_a_taken_number_and_an_emptied_name(references_api):
 
 
 def _terminal(client, applicator, article):
-    client.post(BASE, json={"tab": "ter", "fields": {"Артикул контакта (REEL)": article, "Аппликатор": applicator, "Product Name": article}})
+    client.post(BASE, json={"tab": "ter", "fields": {"Series": "S", "Артикул контакта (REEL)": article, "Аппликатор": applicator, "Product Name": article}})
 
 
 def test_crimp_tool_links_terminals_through_the_code(references_api):

@@ -153,13 +153,16 @@ const modelOf = (name: string) => name.split(/\s+[—–]\s+/)[0];
 
 const parseMhz = (text: string) => (text.trim() === "" ? null : Number(text.replace(",", ".")));
 
+/** Пока файла нет, это подсказка, а не ошибка: красным показываем только настоящие замечания к заполненному. */
+const FILE_HINT = "Приложите файл замера";
+
 /** Ошибки заполнения формы замера; пустой список — форму можно отправлять. */
 export function uploadProblems(input: { instrumentId: string; file: File | null; bandFrom: string; bandTo: string; norm: VswrNorm; verdict: string; reason: string;
   /** Изделие уже измерено: повторный замер — только с причиной (СТО ФРАК-002 п. 12.4.1, 0258). */
   remeasure?: boolean; remeasureReason?: string }): string[] {
   const problems: string[] = [];
   if (!input.instrumentId) problems.push("Выберите прибор");
-  if (!input.file) problems.push("Приложите файл замера");
+  if (!input.file) problems.push(FILE_HINT);
   const from = parseMhz(input.bandFrom);
   const to = parseMhz(input.bandTo);
   if ((from !== null && !Number.isFinite(from)) || (to !== null && !Number.isFinite(to))) problems.push("Полоса — числа в МГц");
@@ -312,7 +315,8 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
         {remeasure && <div className="wide"><RemeasurePresets reason={remeasureReason} onPick={setRemeasureReason} /></div>}
       </div>
       {captureSettings && <VnaSettings settings={captureSettings} norm={norm} />}
-      {problems.length > 0 && <small className="danger-text vswr-problems">{problems.join(". ")}.</small>}
+      {problems.length > 0 && <small className={problems.every((text) => text === FILE_HINT) ? "muted vswr-problems" : "danger-text vswr-problems"}
+        role={problems.every((text) => text === FILE_HINT) ? "status" : undefined}>{problems.join(". ")}.</small>}
       <div className="form-actions">
         <button className="secondary small" onClick={close}>Отмена</button>
         <button className="primary small" disabled={busy || capturing || problems.length > 0 || refusals.length > 0} onClick={() => void submit()}>{busy ? "Загрузка…" : "Загрузить замер"}</button>

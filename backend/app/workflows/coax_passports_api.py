@@ -233,6 +233,8 @@ def passport_projects(
             "project": project, "customer": customer_of(project),
             "items": len(rows), "passports": sum(status in PASSPORT_STATUSES for _item, status, _witness_ in rows),
             "issued": sum(status == ISSUED for _item, status, _witness_ in rows), "last_date": _last(rows),
+            # Заводские номера изделий — для поиска по FRX… во вкладке «Паспорта» (в таблице не показываются).
+            "numbers": sorted({item.factory_number for item, _status, _witness_ in rows if item.factory_number}),
         })
     projects.sort(key=lambda row: (row["last_date"] or "", row["project"]), reverse=True)
     return {"projects": projects}

@@ -213,6 +213,7 @@ def test_the_passports_register_lists_an_accepted_harness_and_tells_the_rest(pro
     _as({"quality": "view"})
     listed = client.get("/api/production/passports").json()["projects"]
     assert [(row["project"], row["items"], row["passports"], row["issued"]) for row in listed] == [("591K.3", 3, 2, 0)]
+    assert len(listed[0]["numbers"]) == 3 and all(number.startswith("FRX.") for number in listed[0]["numbers"])
     [kb] = client.get("/api/production/passports/project", params={"project": "591K.3"}).json()["kbs"]
     assert kb["item"] == "КБ7"
     statuses = [(item["status"], item["reason"], bool(item["pdf_url"])) for item in kb["items"]]
