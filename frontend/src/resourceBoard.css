@@ -76,6 +76,8 @@
 .rb-bar.late { background: var(--danger-soft); border-color: var(--rb-late-b); color: var(--tone-danger); }
 .rb-bar.thin { padding: 0 6px; line-height: 22px; }
 .rb-bar.away { border: 2px dashed var(--tone-danger); }
+.rb-bar.rb-cluster { text-align: center; padding: 0 2px; }
+.rb-bar.mix { background: var(--card); border-color: var(--border); color: var(--foreground); }
 .rb-bar.sel { outline: 2px solid var(--foreground); outline-offset: 1px; }
 .rb-bar.kb { outline: 2px solid var(--rb-focus); outline-offset: -1px; }
 .rb-bar.focus { outline: 3px solid var(--primary); outline-offset: 1px; }
@@ -112,6 +114,9 @@
 .rb-pop-form select { width: auto; max-width: 160px; }
 .rb-pop-form input[inputmode="numeric"] { width: 72px; }
 .rb-pop-hint { font-size: 12px; }
+.rb-pop-list { list-style: none; margin: 6px 0 0; padding: 0; }
+.rb-pop-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--sheet-line); }
+.rb-pop-list .link-button { padding: 0; text-align: left; font-size: 13px; }
 
 /* Отдано площадке целиком: под Гантом, с возвратом на распределение */
 .rb-handed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 13px; }

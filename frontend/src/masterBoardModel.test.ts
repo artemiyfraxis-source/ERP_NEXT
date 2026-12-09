@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ProductionOperation, ProductionShift, ProductionTask } from "./api";
 import {
-  absenceOver, appendStart, dayHours, opProgress, daySlots, defaultPieces, earliestStart, handOverLoss, loadWindow, localClock, overrunsOn, planWindowText,
+  absenceOver, appendStart, packLanes, dayHours, opProgress, daySlots, defaultPieces, earliestStart, handOverLoss, loadWindow, localClock, overrunsOn, planWindowText,
   remainderOf, requestedAt, shiftHours, shopDay, subLanes, timeToFraction, workFinish, type LoadClock,
 } from "./masterBoardModel";
 
@@ -280,5 +280,23 @@ describe("«Отдать в ЖУК»: что снимется", () => {
       made: ["этап 1 — 100 из 100", "этап 2 — 60 из 100"] });
     expect([loss.from, loss.to]).toEqual([Date.parse("2026-12-08T09:00:00+03:00"), Date.parse("2026-12-09T10:03:00+03:00")]);
     expect(handOverLoss({ ...task, operations: [] } as unknown as ProductionTask, [])).toMatchObject({ shares: 0, from: null, made: [] });
+  });
+});
+
+describe("кучки наложенных полос", () => {
+  it("до трёх подстрок — подстроками, плотнее — одна полоса «N работ» не уже минимума", () => {
+    const three = [{ start: 0.1, finish: 0.2 }, { start: 0.12, finish: 0.2 }, { start: 0.14, finish: 0.2 }, { start: 0.5, finish: 0.6 }];
+    expect(packLanes(three, 3, 0.03)).toMatchObject({ count: 3 });
+    expect(packLanes(three, 3, 0.03).items.every((item) => item.members.length === 1)).toBe(true);
+    const pile = [...Array.from({ length: 6 }, () => ({ start: 0.5, finish: 0.51 })), { start: 0.7, finish: 0.8 }];
+    const packed = packLanes(pile, 3, 0.03);
+    expect(packed.count).toBe(1);
+    expect(packed.items).toHaveLength(2);
+    expect(packed.items[0]).toMatchObject({ members: [0, 1, 2, 3, 4, 5], start: 0.5 });
+    expect(packed.items[0].finish).toBeCloseTo(0.53);
+    // План, работа и предложения не сливаются: своей подстрокой рядом с «N работ» сделанного.
+    const kept = packLanes(pile, 3, 0.03, (index) => index === 2);
+    expect(kept.count).toBe(2);
+    expect(kept.items.map((item) => item.members)).toEqual(expect.arrayContaining([[2], [0, 1, 3, 4, 5], [6]]));
   });
 });

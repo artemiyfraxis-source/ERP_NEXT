@@ -334,3 +334,22 @@ describe("Гант по людям — walk 08.12 (PB-A)", () => {
     expect(barLeft).toBeLessThan(nowLeft);
   });
 });
+
+describe("кучка «N работ» (walk 08.12, PB-A)", () => {
+  it("больше трёх наложенных полос — одна полоса «N работ», её список открывает окно каждой", () => {
+    const pile = Array.from({ length: 5 }, (_, index) => operation({ id: `d${index}`, position: index + 1, stage: `Этап ${index + 1}`, operator_ids: ["p1"], state: "выполнена",
+      shares: [share("p1", "2026-12-08T17:19:00", "2026-12-08T17:19:00", { finished_at: "2026-12-08T17:19:00" })] }));
+    render(<ResourceGantt {...props({ tasks: [task("7", "AAA", pile)] })} />);
+    const cluster = screen.getByRole("button", { name: "5 работ в одно время" });
+    expect(cluster).toHaveClass("rb-cluster", "done");
+    expect(screen.queryByRole("button", { name: /Этап 1/ })).toBeNull();
+    fireEvent.click(cluster);
+    const list = screen.getByRole("dialog", { name: "5 работ в одно время" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    fireEvent.click(within(list).getByRole("button", { name: "AAA · КБ1 · Этап 3" }));
+    expect(screen.getByRole("dialog", { name: /Этап 3/ })).toHaveTextContent("Сделано");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(cluster);
+  });
+});

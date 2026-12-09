@@ -1,11 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { BoardTask, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { formatDayMonth } from "./format";
 import {
   DEFAULT_SHIFT, absenceOver, defaultPieces, dayHours, fractionToMoment, handOverLoss, inRange, loadWindow, localClock, madeLeft, momentsText,
-  opProgress, planWindowText, remainderOf, sharesOf, shiftHours, shopDay, subLanes, timeToFraction, workingDay, type LoadClock,
+  opProgress, packLanes, planWindowText, remainderOf, sharesOf, shiftHours, shopDay, timeToFraction, workingDay, type LoadClock, type PackedItem,
 } from "./masterBoardModel";
 import { PageWindow } from "./PageWindow";
 import { operationName } from "./PfTaskBlocks";
@@ -76,6 +76,10 @@ const works = (count: number) => {
 const GEOMETRY = { fine: { single: 34, step: 26, minPx: 12 }, coarse: { single: 40, step: 44, minPx: 40 } };
 const PAD = 6;
 const ABSENT_LABEL = 14;
+/** Больше трёх наложенных полос в одном месте — одна полоса «N работ» со списком (шириной не меньше 28 px). */
+const MAX_LANES = 3;
+const CLUSTER_PX = 28;
+const STATE_WORD: Record<BarModel["state"], string> = { done: "сделано", late: "затянулось", run: "в работе", plan: "план", ghost: "предложено" };
 
 type BarModel = {
   id: string;
@@ -181,7 +185,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
       const width = Math.max(timeToFraction(bar.finish, days, shift) - start, minWidth);
       return { start: Math.max(0, Math.min(start, 1 - width)), finish: Math.max(0, Math.min(start, 1 - width)) + width };
     });
-    const { lane: subLane, count } = subLanes(spans);
+    const { items, count } = packLanes(spans, MAX_LANES, Math.max(minWidth, lane.width > 0 ? CLUSTER_PX / lane.width : 0.01), (index) => all[index].state !== "done");
     const away = absences.filter((item) => item.operator_id === person.id && item.from_date <= last && item.to_date >= first);
     let free = 0;
     for (const day of days) {
@@ -192,14 +196,17 @@ export function ResourceGantt(props: ResourceGanttProps) {
     const top = PAD + (away.length ? ABSENT_LABEL : 0);
     const barHeight = count === 1 ? geometry.single : geometry.step - 2;
     const height = top + (count === 1 ? barHeight : count * geometry.step - 2) + PAD;
-    return { person, bars, all, spans, subLane, count, away, free, top, barHeight, height };
+    return { person, bars, all, items, count, away, free, top, barHeight, height };
   });
 
   const popBar = popup ? rows.flatMap((row) => row.bars).find((bar) => bar.id === popup) ?? null : null;
+  const popCluster = popup?.startsWith("cluster|") ? rows.flatMap((row) => row.items.filter((item) => item.members.length > 1)
+    .map((item) => ({ id: clusterId(row.person.id, row.all[item.members[0]].id), bars: item.members.map((index) => row.all[index]) })))
+    .find((item) => item.id === popup) ?? null : null;
   const handingTask = handing ? tasks.find((item) => item.id === handing && !item.handed_to && item.status === "Запущено") : undefined;
   const handed = tasks.filter((item) => item.handed_to && item.status === "Запущено");
 
-  useEffect(() => { if (popup && !popBar) setPopup(null); }, [popup, popBar]);
+  useEffect(() => { if (popup && !popBar && !popCluster) setPopup(null); }, [popup, popBar, popCluster]);
 
   function momentAt(event: { clientX: number }, laneNode: HTMLElement) {
     const rect = laneNode.getBoundingClientRect();
@@ -255,25 +262,36 @@ export function ResourceGantt(props: ResourceGanttProps) {
       popup === bar.id ? "sel" : "", focus ? "focus" : "", kb ? "kb" : ""].filter(Boolean).join(" ");
   }
 
-  function barNode(row: (typeof rows)[number], index: number) {
-    const bar = row.all[index];
-    const span = row.spans[index];
-    const width = span.finish - span.start;
+  function place(row: (typeof rows)[number], item: PackedItem): CSSProperties {
+    return {
+      left: `calc(${pct(item.start)} + 1px)`, width: `calc(${pct(item.finish - item.start)} - 2px)`,
+      top: row.top + item.lane * geometry.step, height: row.barHeight,
+    };
+  }
+
+  function remember(ids: string[], node: HTMLElement | null) {
+    for (const id of ids) {
+      if (node) barNodes.current.set(id, node);
+      else barNodes.current.delete(id);
+    }
+  }
+
+  function itemNode(row: (typeof rows)[number], item: PackedItem) {
+    if (item.members.length > 1) return clusterNode(row, item);
+    const bar = row.all[item.members[0]];
+    const width = item.finish - item.start;
     const thin = row.count > 1;
     // Подпись по ширине полосы: две строки «КБ · ПФ», только КБ или пусто (подробности — в подсказке и окне полосы).
     const wide = width >= 0.14 && !thin;
     const mid = width >= 0.045;
-    const style: CSSProperties = {
-      left: `calc(${pct(span.start)} + 1px)`, width: `calc(${pct(width)} - 2px)`,
-      top: row.top + row.subLane[index] * geometry.step, height: row.barHeight,
-    };
+    const style = place(row, item);
     const draggable = canEdit && !bar.ghost && bar.state !== "done" && !bar.taken && !bar.crew && !busy;
     const body = bar.ghost
       ? <span className="rb-bar-s">{wide ? "предложено" : ""}</span>
       : <>{(wide || mid) && <b>{bar.label}</b>}{wide && <span className="rb-bar-s">{bar.pf}</span>}</>;
     if (bar.ghost) return <div key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} data-testid="ghost-bar">{body}</div>;
     return <button type="button" key={bar.id} className={barClasses(bar, thin)} style={style} title={bar.title} draggable={draggable}
-      ref={(node) => { if (node) barNodes.current.set(bar.id, node); else barNodes.current.delete(bar.id); }}
+      ref={(node) => remember([bar.id], node)}
       aria-label={`${bar.label} · ${bar.pf}${bar.away ? " · в отсутствие" : ""}`} aria-haspopup="dialog" aria-expanded={popup === bar.id}
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAG_BAR, bar.id); event.dataTransfer.effectAllowed = "move";
@@ -281,6 +299,23 @@ export function ResourceGantt(props: ResourceGanttProps) {
       }}
       onDragEnd={() => { setDragging(null); setDropRow(""); }}
       onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === bar.id ? null : bar.id); }}>{body}</button>;
+  }
+
+  /** «N работ»: плотная кучка наложенных полос (например, сделанное одним разом) — одна полоса, по щелчку — список. */
+  function clusterNode(row: (typeof rows)[number], item: PackedItem) {
+    const bars = item.members.map((index) => row.all[index]);
+    const id = clusterId(row.person.id, bars[0].id);
+    const projects = new Set(bars.map((bar) => bar.task.project));
+    const state = bars.some((bar) => bar.state === "late") ? "late" : bars.every((bar) => bar.state === "done") ? "done" : bars.some((bar) => bar.state === "run") ? "run" : "plan";
+    const width = item.finish - item.start;
+    const classes = ["rb-bar", "rb-cluster", projects.size === 1 ? `p${colors[bars[0].task.project] ?? 1}` : "mix", state, row.count > 1 ? "thin" : "",
+      bars.some((bar) => bar.away) ? "away" : "", popup === id || bars.some((bar) => bar.id === popup) ? "sel" : ""].filter(Boolean).join(" ");
+    return <button type="button" key={id} className={classes} style={place(row, item)} ref={(node) => remember([id, ...bars.map((bar) => bar.id)], node)}
+      title={`${works(bars.length)}: ${bars.map((bar) => `${bar.label} · ${bar.pf}`).join("; ")}`}
+      aria-label={`${works(bars.length)} в одно время`} aria-haspopup="dialog" aria-expanded={popup === id}
+      onClick={(event) => { if (pickMode) return; event.stopPropagation(); setPopup(popup === id ? null : id); }}>
+      <b>{width >= 0.045 ? works(bars.length) : bars.length}</b>
+    </button>;
   }
 
   return <>
@@ -331,10 +366,10 @@ export function ResourceGantt(props: ResourceGanttProps) {
                 const clash = row.bars.filter((bar) => bar.away === item).length;
                 return <div key={item.id ?? `${item.from_date}:${item.kind}`} className="rb-absent" data-testid="absence"
                   style={{ left: pct(from / days.length), width: pct((to - from + 1) / days.length) }}>
-                  <span className="rb-absent-l">{item.kind} до {formatDayMonth(item.to_date)}{clash ? <b> · {works(clash)} в отсутствие</b> : null}</span>
+                  <span className="rb-absent-l" title={`${item.kind} до ${formatDayMonth(item.to_date)}${clash ? ` · ${works(clash)} в отсутствие` : ""}`}>{item.kind} до {formatDayMonth(item.to_date)}{clash ? <b> · {works(clash)} в отсутствие</b> : null}</span>
                 </div>;
               })}
-              {row.all.map((_, index) => barNode(row, index))}
+              {row.items.map((item) => itemNode(row, item))}
               {refused && <span className="rb-drop-no" role="status">уже в этой операции</span>}
             </div>
           </div>;
@@ -350,6 +385,8 @@ export function ResourceGantt(props: ResourceGanttProps) {
           aria-label={`Вернуть на распределение ${item.number}`} onClick={() => props.onHandOver(item, "")}>Вернуть на распределение</button>}
       </span>)}
     </div>}
+    {popCluster && <ClusterPopover key={popCluster.id} bars={popCluster.bars} anchor={barNodes.current.get(popCluster.id) ?? null}
+      close={() => setPopup(null)} open={(bar) => setPopup(bar.id)} />}
     {popBar && <BarPopover key={popBar.id} bar={popBar} anchor={barNodes.current.get(popBar.id) ?? null} people={people} canEdit={canEdit} busy={Boolean(busy)}
       actions={props} close={() => setPopup(null)} now={now} onHandOver={(task) => setHanding(task.id)} />}
     {handingTask && <HandOverWindow task={handingTask} people={people} busy={Boolean(busy)} close={() => setHanding(null)}
@@ -357,8 +394,87 @@ export function ResourceGantt(props: ResourceGanttProps) {
   </>;
 }
 
-/** Окно полосы — поверх страницы (не обрезается панелью Ганта): под полосой, а если не влезает — над ней; Esc и щелчок мимо
- *  закрывают, Esc возвращает фокус на полосу. `data-esc-layer`: окно под ним (PageWindow) от этого Esc не закрывается. */
+const clusterId = (personId: string, firstBar: string) => `cluster|${personId}|${firstBar}`;
+
+/** Всплывающее окно у полосы — поверх страницы (не обрезается панелью Ганта): под полосой, а если не влезает — над ней, в
+ *  пределах экрана; Esc и щелчок мимо закрывают, Esc и × возвращают фокус на полосу. `data-esc-layer`: окно под ним
+ *  (PageWindow) от этого Esc не закрывается. layoutKey — содержимое поменяло высоту, пересчитать место. */
+function Floating({ anchor, label, close, layoutKey, children }: {
+  anchor: HTMLElement | null; label: string; close: () => void; layoutKey?: string; children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [place, setPlace] = useState<CSSProperties>({ top: 0, left: 0, visibility: "hidden" });
+  const closeRef = useRef(close);
+  closeRef.current = close;
+
+  useLayoutEffect(() => {
+    function position() {
+      const node = box.current;
+      if (!node) return;
+      const rect = anchor?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0 };
+      const margin = 8;
+      const gap = 6;
+      const width = node.offsetWidth;
+      const height = node.scrollHeight;
+      const viewWidth = window.innerWidth;
+      const viewHeight = window.innerHeight;
+      const left = Math.max(margin, Math.min(rect.left, viewWidth - width - margin));
+      let top = rect.bottom + gap;
+      let maxHeight: number | undefined;
+      if (top + height > viewHeight - margin) {
+        const above = rect.top - gap - height;
+        if (above >= margin) top = above;
+        else if (height <= viewHeight - 2 * margin) top = viewHeight - height - margin;
+        else { top = margin; maxHeight = viewHeight - 2 * margin; }
+      }
+      setPlace({ top, left, maxHeight });
+    }
+    position();
+    window.addEventListener("resize", position);
+    window.addEventListener("scroll", position, true);
+    return () => { window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
+  }, [anchor, layoutKey]);
+
+  useEffect(() => {
+    box.current?.focus({ preventScroll: true });
+    function onKey(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      closeRef.current();
+      anchor?.focus({ preventScroll: true });
+    }
+    function onDown(event: Event) {
+      const target = event.target instanceof Node ? event.target : null;
+      if (!target || box.current?.contains(target) || anchor?.contains(target)) return;
+      closeRef.current();
+    }
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown, true);
+    return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDown, true); };
+  }, [anchor]);
+
+  return createPortal(<div ref={box} className="rb-pop" role="dialog" data-esc-layer="" tabIndex={-1} aria-label={label} style={place}>
+    <button type="button" className="rb-pop-x" aria-label="Закрыть" onClick={() => { close(); anchor?.focus({ preventScroll: true }); }}>×</button>
+    {children}
+  </div>, document.body);
+}
+
+/** Список полос кучки «N работ»: каждая строка открывает окно своей полосы. */
+function ClusterPopover({ bars, anchor, close, open }: { bars: BarModel[]; anchor: HTMLElement | null; close: () => void; open: (bar: BarModel) => void }) {
+  return <Floating anchor={anchor} label={`${works(bars.length)} в одно время`} close={close}>
+    <h3>{works(bars.length)} в одно время</h3>
+    <ul className="rb-pop-list">
+      {bars.map((bar) => <li key={bar.id}>
+        <button type="button" className={`link-button${bar.away ? " danger-text" : ""}`} onClick={() => open(bar)}>
+          {bar.label} · {bar.pf}
+        </button>
+        <span className="rb-pop-l">{momentsText(bar.start, bar.finish)} · {STATE_WORD[bar.state]}{bar.away ? " · в отсутствие" : ""}</span>
+      </li>)}
+    </ul>
+  </Floating>;
+}
+
+/** Окно полосы: план, факт и действия. */
 function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, onHandOver }: {
   bar: BarModel; anchor: HTMLElement | null; people: ProductionOperator[]; canEdit: boolean; busy: boolean; actions: BarActions; close: () => void;
   now: number; onHandOver: (task: ProductionTask) => void;
@@ -381,64 +497,7 @@ function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, o
   const madeOk = madeCount !== null && madeCount > 0 && madeCount <= left;
   const piecesOk = piecesCount !== null && piecesCount > 0 && piecesCount <= task.quantity;
   const free = remainderOf(task, operation);
-  const box = useRef<HTMLDivElement>(null);
-  const [place, setPlace] = useState<CSSProperties>({ top: 0, left: 0, visibility: "hidden" });
-  const closeRef = useRef(close);
-  closeRef.current = close;
-
-  useLayoutEffect(() => {
-    function position() {
-      const node = box.current;
-      if (!node) return;
-      const rect = anchor?.getBoundingClientRect() ?? { top: 0, bottom: 0, left: 0 };
-      const margin = 8;
-      const gap = 6;
-      const width = node.offsetWidth;
-      const height = node.scrollHeight;
-      const viewWidth = window.innerWidth;
-      const viewHeight = window.innerHeight;
-      const leftAt = Math.max(margin, Math.min(rect.left, viewWidth - width - margin));
-      let top = rect.bottom + gap;
-      let maxHeight: number | undefined;
-      if (top + height > viewHeight - margin) {
-        const above = rect.top - gap - height;
-        if (above >= margin) top = above;
-        else if (height <= viewHeight - 2 * margin) top = viewHeight - height - margin;
-        else { top = margin; maxHeight = viewHeight - 2 * margin; }
-      }
-      setPlace({ top, left: leftAt, maxHeight });
-    }
-    position();
-    window.addEventListener("resize", position);
-    window.addEventListener("scroll", position, true);
-    return () => { window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
-  }, [anchor, mode]);
-
-  useEffect(() => {
-    box.current?.focus({ preventScroll: true });
-    function onKey(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
-      event.preventDefault();
-      closeRef.current();
-      anchor?.focus({ preventScroll: true });
-    }
-    function onDown(event: Event) {
-      const target = event.target instanceof Node ? event.target : null;
-      if (!target || box.current?.contains(target) || anchor?.contains(target)) return;
-      closeRef.current();
-    }
-    document.addEventListener("keydown", onKey);
-    document.addEventListener("pointerdown", onDown, true);
-    return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("pointerdown", onDown, true); };
-  }, [anchor]);
-
-  function dismiss() {
-    close();
-    anchor?.focus({ preventScroll: true });
-  }
-
-  return createPortal(<div ref={box} className="rb-pop" role="dialog" data-esc-layer="" tabIndex={-1} aria-label={`Полоса ${bar.label} · ${bar.pf}`} style={place}>
-    <button type="button" className="rb-pop-x" aria-label="Закрыть" onClick={dismiss}>×</button>
+  return <Floating anchor={anchor} label={`Полоса ${bar.label} · ${bar.pf}`} close={close} layoutKey={mode}>
     <h3>{bar.label} · {bar.pf}</h3>
     <div className="rb-pop-l">{person?.name ?? "Монтажник"} · {task.number} × {task.quantity} шт</div>
     <div className="rb-pop-l">План <b>{planWindowText(share?.planned_start ?? operation.planned_start, share?.planned_finish ?? operation.planned_finish)}</b></div>
@@ -475,7 +534,7 @@ function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, o
       <button type="button" className="primary small" disabled={busy || !who || !piecesOk}
         onClick={() => { if (piecesOk) { actions.onAddShare(task, operation, who, piecesCount); close(); } }}>Добавить</button>
     </div>}
-  </div>, document.body);
+  </Floating>;
 }
 
 /** «Отдать в ЖУК»: что снимется (все назначения и план по часам задания), что останется (сданное) и как вернуть. */
