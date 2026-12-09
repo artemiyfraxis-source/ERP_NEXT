@@ -1,8 +1,7 @@
 import { useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import type { ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShare, ProductionShift, ProductionTask } from "./api";
 import { kbLabel } from "./format";
-import { deadlineEnd } from "./Gantt";
-import { DEFAULT_SHIFT, loadWindow, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
+import { DEFAULT_SHIFT, loadWindow, serverMoment, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
 import { periodWords } from "./PlanLoadSheet";
 import { feedsText } from "./productionGraph";
 
@@ -126,7 +125,13 @@ export function LoadLegend({ capacity, late = true, off = true }: { capacity: nu
   </div>;
 }
 
-const dayStart = (day: string) => new Date(`${day}T00:00:00`).getTime();
+// Полночь дня по часам цеха: окна долей — моменты из времени сервера (+03:00), граница дня — в тех же часах.
+const dayStart = (day: string) => serverMoment(`${day}T00:00:00`) ?? Number.NaN;
+// Конец дня ДЛ — следующая полночь цеха («позже дедлайна» сравнивает с окнами в моментах цеха).
+const deadlineEnd = (deadline: string | null | undefined) => {
+  const day = /^(\d{4}-\d{2}-\d{2})/.exec(deadline ?? "")?.[1];
+  return day ? dayStart(day) + DAY_MS : null;
+};
 const itemsOnDay = (items: LoadItem[], day: string) => items.filter((item) => item.finish > dayStart(day) && item.start < dayStart(day) + DAY_MS);
 
 /** Загрузка человека по дням: часы пересечения окон его долей со сменой (как «Монтажники» в Ресурсном планировании);
@@ -146,7 +151,7 @@ export function peopleLoad(operators: ProductionOperator[], tasks: ProductionTas
           items.push({
             key: `${task.id}-${op.id}-${items.length}`, pz: `${task.number} · ${itemId(task)}`, operation: `${op.position}. ${op.stage || op.description}`,
             feeds: feedsText(task, op), start, finish, done, overrun,
-            late: Boolean(!done && end && finish > end.getTime()), deadline: task.deadline, quantity: share.quantity, task, op, share,
+            late: Boolean(!done && end != null && finish > end), deadline: task.deadline, quantity: share.quantity, task, op, share,
           });
         }
       }

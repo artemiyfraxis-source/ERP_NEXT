@@ -1,6 +1,6 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ProductionOperation, ProductionOperator, ProductionTask } from "./api";
+import { ApiError, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { rangeDays } from "./masterBoardModel";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 import { ResourceGantt, type ResourceGanttProps } from "./ResourceGantt";
@@ -157,9 +157,11 @@ describe("Гант по людям", () => {
     fireEvent.click(screen.getByRole("button", { name: /Опрессовка/ }));
     fireEvent.click(screen.getByRole("button", { name: "Снять" }));
     expect(actions.onRemove).toHaveBeenCalledWith(base, planned, "p1");
+    // «Отдать в ЖУК…» — сначала окно подтверждения (walk 08.12, PB-A), см. ниже.
     fireEvent.click(screen.getByRole("button", { name: /Опрессовка/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК" }));
-    expect(actions.onHandOver).toHaveBeenCalledWith(base, "ЖУК");
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    expect(actions.onHandOver).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" })).toBeInTheDocument();
   });
 
   it("«Уже сделано» по умолчанию на остаток этапа, «Добавить исполнителя по штукам» — на нераспределённое", () => {
@@ -168,7 +170,7 @@ describe("Гант по людям", () => {
     fireEvent.click(screen.getByRole("button", { name: /Опрессовка/ }));
     fireEvent.click(screen.getByRole("button", { name: "Уже сделано" }));
     const made = screen.getByRole("group", { name: "Уже сделано без терминала" });
-    expect(within(made).getByLabelText("Готовых штук")).toHaveValue(100);
+    expect(within(made).getByLabelText("Готовых штук")).toHaveValue("100");
     fireEvent.change(within(made).getByLabelText("Готовых штук"), { target: { value: "40" } });
     fireEvent.click(within(made).getByRole("button", { name: "Записать готовыми 40 шт" }));
     expect(actions.onMade).toHaveBeenCalledWith(base, planned, "p1", 40, false);
@@ -177,7 +179,7 @@ describe("Гант по людям", () => {
     fireEvent.click(screen.getByRole("button", { name: "Добавить исполнителя по штукам" }));
     const add = screen.getByRole("group", { name: "Добавить исполнителя по штукам" });
     expect(within(add).getByLabelText("Кто добавляется")).toHaveValue("p2");
-    expect(within(add).getByLabelText("Штук исполнителю")).toHaveValue(50);
+    expect(within(add).getByLabelText("Штук исполнителю")).toHaveValue("50");
     fireEvent.click(within(add).getByRole("button", { name: "Добавить" }));
     expect(actions.onAddShare).toHaveBeenCalledWith(base, planned, "p2", 50);
   });
@@ -188,5 +190,205 @@ describe("Гант по людям", () => {
     expect(screen.queryByRole("button", { name: "Снять" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Уже сделано" })).toBeNull();
     expect(screen.getByRole("button", { name: "Открыть задание" })).toBeInTheDocument();
+  });
+});
+
+describe("Гант по людям — walk 08.12 (PB-A)", () => {
+  const barOf = (name: RegExp) => screen.getByRole("button", { name });
+
+  it("окно полосы — поверх страницы, не внутри панели Ганта; Esc закрывает и возвращает фокус на полосу", () => {
+    const { container } = render(<ResourceGantt {...props()} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    const pop = screen.getByRole("dialog", { name: /Полоса AAA/ });
+    expect(container.contains(pop)).toBe(false);
+    expect(pop.parentElement).toBe(document.body);
+    expect(pop).toHaveAttribute("data-esc-layer");
+    expect(within(pop).getByRole("button", { name: "Отдать в ЖУК…" })).toBeVisible();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(barOf(/Опрессовка/));
+  });
+
+  it("щелчок мимо окна закрывает его, щелчок внутри — нет", () => {
+    render(<><h1>Ресурсное планирование</h1><ResourceGantt {...props()} /></>);
+    fireEvent.click(barOf(/Опрессовка/));
+    const pop = screen.getByRole("dialog", { name: /Полоса AAA/ });
+    fireEvent.pointerDown(within(pop).getByText(/Факт: сдано/));
+    expect(screen.getByRole("dialog", { name: /Полоса AAA/ })).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByRole("heading", { name: "Ресурсное планирование" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("у нижнего края экрана окно встаёт над полосой и не выходит за правый край", () => {
+    const size = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("rb-pop") ? 300 : 0; });
+    const width = vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("rb-pop") ? 380 : 0; });
+    Object.defineProperty(window, "innerHeight", { configurable: true, value: 864 });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1536 });
+    render(<ResourceGantt {...props()} />);
+    const bar = barOf(/Опрессовка/);
+    bar.getBoundingClientRect = () => ({ top: 800, bottom: 834, left: 1400, right: 1500, width: 100, height: 34, x: 1400, y: 800, toJSON: () => ({}) });
+    fireEvent.click(bar);
+    const pop = screen.getByRole("dialog", { name: /Полоса AAA/ });
+    expect(pop.style.top).toBe("494px");
+    expect(pop.style.left).toBe("1148px");
+    size.mockRestore();
+    width.mockRestore();
+  });
+
+  it("«Отдать в ЖУК»: окно называет, что снимется, и отдаёт только после подтверждения", () => {
+    const onHandOver = vi.fn();
+    render(<ResourceGantt {...props({ onHandOver })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    const confirm = screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" });
+    expect(confirm).toHaveTextContent("Снимутся все назначения: 1 (Иванов Иван)");
+    expect(confirm).toHaveTextContent("Сотрётся план по часам: 08.12 09:00–12:00");
+    expect(confirm).toHaveTextContent("назначения и план не восстановятся");
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отмена" }));
+    expect(onHandOver).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" })).getByRole("button", { name: "Отдать в ЖУК" }));
+    expect(onHandOver).toHaveBeenCalledWith(base, "ЖУК");
+  });
+
+  it("«Отдать в ЖУК»: окно ждёт ответа сервера, отказ показывает у себя и остаётся открытым", async () => {
+    let fail: (reason: Error) => void = () => {};
+    const onHandOver = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(<ResourceGantt {...props({ onHandOver })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    const confirm = screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отдать в ЖУК" }));
+
+    expect(within(confirm).getByRole("button", { name: "Отдаю…" })).toBeDisabled();
+    await act(async () => { fail(new Error("Нельзя отдать: задание выполнено")); });
+
+    expect(screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" })).toBeInTheDocument();
+    expect(within(confirm).getByRole("alert")).toHaveTextContent(/^Нельзя отдать: задание выполнено$/);
+    expect(within(confirm).getByRole("button", { name: "Отдать в ЖУК" })).toBeEnabled();
+
+    // 409 — задание изменилось: доска перечитана, кнопка активна — текст зовёт проверить и повторить.
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отдать в ЖУК" }));
+    await act(async () => { fail(new ApiError("Задание изменилось после загрузки формы", 409)); });
+    expect(within(confirm).getByRole("alert")).toHaveTextContent("Задание изменилось после загрузки формы — проверьте и повторите");
+  });
+
+  it("«Отдать в ЖУК»: начатая работа держит передачу, выданный комплект — напоминанием", async () => {
+    const checkHandOver = vi.fn(async () => ({ kit_issued: true, open_work: [{ operator_id: "p1", operator_name: "Иванов Иван", operation_id: planned.id, position: 1, stage: "Опрессовка" }] }));
+    const onHandOver = vi.fn();
+    render(<ResourceGantt {...props({ onHandOver, checkHandOver })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    const confirm = screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" });
+    expect(within(confirm).getByRole("button", { name: "Проверяю…" })).toBeDisabled();
+    expect(await within(confirm).findByText(/Сначала завершите/)).toBeInTheDocument();
+    expect(checkHandOver).toHaveBeenCalledWith(base);
+
+    expect(confirm).toHaveTextContent("Сначала завершите или отмените начатую работу: Иванов Иван — этап 1 «Опрессовка».");
+    expect(confirm).toHaveTextContent("Комплект уже выдан в ЦАР — передайте его в ЖУК физически.");
+    expect(within(confirm).getByRole("button", { name: "Отдать в ЖУК" })).toBeDisabled();
+    expect(onHandOver).not.toHaveBeenCalled();
+  });
+
+  it("отданное в ЖУК видно списком под Гантом с «Вернуть на распределение»; сданное площадкой не возвращается", () => {
+    const onHandOver = vi.fn();
+    const handed = task("2", "BBB", [operation({ id: "o9", position: 1, stage: "Пайка" })], { handed_to: "ЖУК", number: "ПЗ-0004", quantity: 20, deadline: "2026-12-15" });
+    const delivered = task("3", "BBB", [operation({ id: "o8", position: 1, stage: "Пайка" })], { handed_to: "ЖУК", number: "ПЗ-0005", delivered: 5 });
+    render(<ResourceGantt {...props({ onHandOver, tasks: [base, handed, delivered] })} />);
+    const list = screen.getByRole("group", { name: "Отдано в ЖУК" });
+    expect(list).toHaveTextContent("BBB · КБ1 ПЗ-0004 × 20 шт · срок 15.12");
+    expect(screen.queryByRole("button", { name: /Пайка/ })).toBeNull();
+    fireEvent.click(within(list).getByRole("button", { name: "Вернуть на распределение ПЗ-0004" }));
+    expect(onHandOver).toHaveBeenCalledWith(handed, "");
+    expect(within(list).queryByRole("button", { name: "Вернуть на распределение ПЗ-0005" })).toBeNull();
+  });
+
+  it("пересекающиеся полосы одного человека — в разных подстроках, строка выше; каждая нажимается", () => {
+    const crimp = operation({ id: "o2", position: 2, stage: "Пайка", operator_ids: ["p1"], shares: [share("p1", "2026-12-08T10:00:00", "2026-12-08T11:00:00")] });
+    render(<ResourceGantt {...props({ tasks: [task("1", "AAA", [planned, crimp])] })} />);
+    const first = barOf(/Опрессовка/);
+    const second = barOf(/Пайка/);
+    expect(first.style.top).not.toBe(second.style.top);
+    expect([first, second].every((bar) => bar.classList.contains("thin"))).toBe(true);
+    expect(parseInt((rowOf("Иванов Иван").querySelector(".rb-lane") as HTMLElement).style.height, 10)).toBeGreaterThan(46);
+    expect(parseInt((rowOf("Петров Пётр").querySelector(".rb-lane") as HTMLElement).style.height, 10)).toBe(46);
+    fireEvent.click(first);
+    expect(screen.getByRole("dialog", { name: /Опрессовка/ })).toBeInTheDocument();
+  });
+
+  it("работа в дни отсутствия — красной рамкой, у отсутствия читаемая подпись «1 работа в отсутствие»", () => {
+    render(<ResourceGantt {...props({ absences: [{ operator_id: "p1", from_date: "2026-12-08", to_date: "2026-12-08", kind: "Отгул" }] })} />);
+    expect(barOf(/Опрессовка/)).toHaveClass("away");
+    expect(screen.getByTestId("absence")).toHaveTextContent("Отгул до 08.12 · 1 работа в отсутствие");
+    fireEvent.click(barOf(/Опрессовка/));
+    expect(screen.getByRole("dialog", { name: /Опрессовка/ })).toHaveTextContent("Иванов Иван: отгул до 08.12 — работа в дни отсутствия");
+  });
+
+  it("масштаб «День»: часы смены отметками и линиями", () => {
+    const { container } = render(<ResourceGantt {...props({ days: rangeDays("day", "2026-12-08") })} />);
+    expect(Array.from(container.querySelectorAll(".rb-hour-l")).map((item) => item.textContent)).toEqual(["09:00", "10:00", "11:00", "12:00", "13:00", "14:00", "15:00", "16:00", "17:00"]);
+    expect(rowOf("Иванов Иван").querySelectorAll(".rb-hour")).toHaveLength(9);
+  });
+
+  it("полосу нельзя бросить на того, кто уже в этой операции: строка не принимает, перенос не зовётся", () => {
+    const onDropBar = vi.fn();
+    const crew = operation({ id: "o1", position: 1, stage: "Опрессовка", operator_ids: ["p1", "p2"], shares: [
+      share("p1", "2026-12-08T09:00:00", "2026-12-08T12:00:00", { quantity: 60 }), share("p2", "2026-12-08T09:00:00", "2026-12-08T10:00:00", { quantity: 40 })] });
+    render(<ResourceGantt {...props({ onDropBar, tasks: [task("1", "AAA", [crew])] })} />);
+    const [mine] = within(rowOf("Иванов Иван")).getAllByRole("button", { name: /Опрессовка/ });
+    fireEvent.dragStart(mine, dt({}));
+    const over = new Event("dragover", { bubbles: true, cancelable: true });
+    Object.assign(over, { dataTransfer: { types: [DRAG_BAR] } });
+    act(() => { rowOf("Петров Пётр").dispatchEvent(over); });
+    expect(over.defaultPrevented).toBe(false);
+    expect(rowOf("Петров Пётр")).toHaveClass("dropno");
+    expect(within(rowOf("Петров Пётр")).getByText("уже в этой операции")).toBeInTheDocument();
+    fireEvent.drop(rowOf("Петров Пётр"), dt({ [DRAG_BAR]: "1|o1|p1" }));
+    expect(onDropBar).not.toHaveBeenCalled();
+  });
+
+  it("«Уже сделано»: «2,5» не становится 25 — штуки только целые", () => {
+    const onMade = vi.fn();
+    render(<ResourceGantt {...props({ onMade })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Уже сделано" }));
+    const made = screen.getByRole("group", { name: "Уже сделано без терминала" });
+    fireEvent.change(within(made).getByLabelText("Готовых штук"), { target: { value: "2,5" } });
+    expect(within(made).getByRole("button", { name: "Записать готовыми" })).toBeDisabled();
+    expect(made).toHaveTextContent("целое от 1 до 100");
+    fireEvent.change(within(made).getByLabelText("Готовых штук"), { target: { value: "25" } });
+    fireEvent.click(within(made).getByRole("button", { name: "Записать готовыми 25 шт" }));
+    expect(onMade).toHaveBeenCalledWith(base, planned, "p1", 25, false);
+  });
+  it("«сейчас» и полосы — одни часы: сделанное в 17:19 МСК левее линии 18:01 МСК, подпись линии — время смотрящего", () => {
+    const doneOp = operation({ id: "o5", position: 5, stage: "Сборка", operator_ids: ["p1"], state: "выполнена",
+      shares: [share("p1", "2026-12-08T17:19:00", "2026-12-08T17:19:00", { finished_at: "2026-12-08T17:19:00" })] });
+    render(<ResourceGantt {...props({ now: Date.parse("2026-12-08T18:01:00+03:00"), tasks: [task("5", "AAA", [doneOp])], days: rangeDays("day", "2026-12-08") })} />);
+    expect(screen.getByText("18:01")).toBeInTheDocument();
+    const nowLeft = parseFloat(screen.getByTestId("gantt-now").style.left);
+    const barLeft = parseFloat(barOf(/Сборка/).style.left.replace("calc(", ""));
+    expect(barLeft).toBeLessThan(nowLeft);
+  });
+});
+
+describe("кучка «N работ» (walk 08.12, PB-A)", () => {
+  it("больше трёх наложенных полос — одна полоса «N работ», её список открывает окно каждой", () => {
+    const pile = Array.from({ length: 5 }, (_, index) => operation({ id: `d${index}`, position: index + 1, stage: `Этап ${index + 1}`, operator_ids: ["p1"], state: "выполнена",
+      shares: [share("p1", "2026-12-08T17:19:00", "2026-12-08T17:19:00", { finished_at: "2026-12-08T17:19:00" })] }));
+    render(<ResourceGantt {...props({ tasks: [task("7", "AAA", pile)] })} />);
+    const cluster = screen.getByRole("button", { name: "5 работ в одно время" });
+    expect(cluster).toHaveClass("rb-cluster", "done");
+    expect(screen.queryByRole("button", { name: /Этап 1/ })).toBeNull();
+    fireEvent.click(cluster);
+    const list = screen.getByRole("dialog", { name: "5 работ в одно время" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(5);
+    fireEvent.click(within(list).getByRole("button", { name: "AAA · КБ1 · Этап 3" }));
+    expect(screen.getByRole("dialog", { name: /Этап 3/ })).toHaveTextContent("Сделано");
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(cluster);
   });
 });

@@ -423,9 +423,21 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
     void mutate(`made:${op.id}`, () => productionApi.manualOutput(task.id, op.id, pieces, personId, fill));
   }
 
-  function handOver(task: ProductionTask, target: string) {
+  async function handOver(task: ProductionTask, target: string) {
+    if (!target) {
+      if (selectedKb?.taskId === task.id) setSelectedKb(null);
+      void mutate(`handover:${task.id}`, () => productionApi.handOver(task.id, task.version, target));
+      return;
+    }
+    // «Отдать в ЖУК» — из окна подтверждения: отказ сервера показывает окно (у себя), доску только перечитываем.
+    try {
+      await productionApi.handOver(task.id, task.version, target);
+    } catch (reason) {
+      if (reason instanceof ApiError && reason.status === 409) void mutate(`handover:${task.id}`, async () => ({}));
+      throw reason;
+    }
     if (selectedKb?.taskId === task.id) setSelectedKb(null);
-    void mutate(`handover:${task.id}`, () => productionApi.handOver(task.id, task.version, target));
+    void mutate(`handover:${task.id}`, async () => ({}));
   }
 
   const draft = autoplan.draft;
@@ -494,7 +506,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           onOpenTask={(task, op) => openTask(task.id, op.id)}
           onMade={recordMade}
           onAddShare={addShare}
-          onHandOver={handOver}
+          onHandOver={handOver} checkHandOver={(task) => productionApi.handOverCheck(task.id)}
         />
         <div className="rb-legend">
           {Object.entries(colors).map(([project, index]) => <span key={project}><i className={`p${index}`} />{project}</span>)}
@@ -516,7 +528,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
         ? <ResourceScheme kb={kb} nodes={nodes} ghosts={ghostsForScheme} selected={selectedPf} onSelect={setSelectedPf} onDragStart={startDragPf}
           candidates={candidates} onPickCandidate={(key, candidate) => placePf(key, candidate.operatorId, candidate.start)} onShowOnGantt={showOnGantt}
           onAutoplan={() => previewScope({ project: kb.task.project, kb: { taskId: kb.isFuture ? null : kb.task.id, techcardId: kb.task.techcard_id ?? null } })}
-          autoplanBusy={autoplan.busy} canEdit={canEdit} />
+          autoplanBusy={autoplan.busy} canEdit={canEdit && !kb.task.handed_to} />
         : <div className="panel rb-scheme-empty">Выберите КБ в панели «Проекты» — здесь появится схема её ПФ: кто что делает и когда.</div>}
     </div>
 

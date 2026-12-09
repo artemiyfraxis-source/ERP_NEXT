@@ -4622,9 +4622,16 @@ export const vnaCaptureApi = {
     api<{ captures: VnaCaptureFile[] }>(`${VNA_JOBS}?instrument_id=${encodeURIComponent(instrumentId)}&limit=${limit}`),
 };
 
+export interface HandOverCheck {
+  open_work: { operator_id: string; operator_name: string; operation_id: string; position: number; stage: string }[];
+  kit_issued: boolean;
+}
+
 export const productionApi = {
   /** Доска мастера: задания с группой оборудования операций, будущие задания КБ и КБ, которые не собрались. */
   board: (project = "") => api<BoardData>(`/api/production/board${project ? `?project=${encodeURIComponent(project)}` : ""}`),
+  /** Перед «Отдать в ЖУК»: начатые и не сданные работы (держат передачу) и выдан ли комплект задания в цех. */
+  handOverCheck: (taskId: string) => api<HandOverCheck>(`/api/production/board/tasks/${encodeURIComponent(taskId)}/handover`),
   boardAssign: (payload: { operator_id: string; requested_start: string | null; items: BoardAssignItem[] }) =>
     api<BoardAssignResult>("/api/production/board/assign", { method: "POST", body: JSON.stringify(payload) }),
   boardResources: (payload: { operator_id: string; items: BoardAssignItem[] }) =>
