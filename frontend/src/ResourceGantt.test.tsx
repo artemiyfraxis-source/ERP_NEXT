@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { ProductionOperation, ProductionOperator, ProductionTask } from "./api";
+import { ApiError, type ProductionOperation, type ProductionOperator, type ProductionTask } from "./api";
 import { rangeDays } from "./masterBoardModel";
 import { DRAG_BAR, DRAG_PF } from "./resourceBoardTypes";
 import { ResourceGantt, type ResourceGanttProps } from "./ResourceGantt";
@@ -264,11 +264,16 @@ describe("Гант по людям — walk 08.12 (PB-A)", () => {
     fireEvent.click(within(confirm).getByRole("button", { name: "Отдать в ЖУК" }));
 
     expect(within(confirm).getByRole("button", { name: "Отдаю…" })).toBeDisabled();
-    await act(async () => { fail(new Error("Конкурентное изменение: обновите данные")); });
+    await act(async () => { fail(new Error("Нельзя отдать: задание выполнено")); });
 
     expect(screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" })).toBeInTheDocument();
-    expect(within(confirm).getByRole("alert")).toHaveTextContent("Конкурентное изменение: обновите данные");
+    expect(within(confirm).getByRole("alert")).toHaveTextContent(/^Нельзя отдать: задание выполнено$/);
     expect(within(confirm).getByRole("button", { name: "Отдать в ЖУК" })).toBeEnabled();
+
+    // 409 — задание изменилось: доска перечитана, кнопка активна — текст зовёт проверить и повторить.
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отдать в ЖУК" }));
+    await act(async () => { fail(new ApiError("Задание изменилось после загрузки формы", 409)); });
+    expect(within(confirm).getByRole("alert")).toHaveTextContent("Задание изменилось после загрузки формы — проверьте и повторите");
   });
 
   it("«Отдать в ЖУК»: начатая работа держит передачу, выданный комплект — напоминанием", async () => {

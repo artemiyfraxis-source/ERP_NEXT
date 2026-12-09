@@ -114,3 +114,9 @@ it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("граница д
     expect(item.late).toBe(true);
   });
 });
+
+it("inBrowserZone — только синхронный run: асинхронный получил бы настоящий Date уже после первого await", () => {
+  // @ts-expect-error — промис как результат run запрещён и типом.
+  expect(() => inBrowserZone(BERLIN, async () => 1)).toThrow("run должен быть синхронным");
+  expect(new Date("2026-10-05T09:00:00").getTime()).toBe(Date.parse("2026-10-05T09:00:00+03:00"));
+});

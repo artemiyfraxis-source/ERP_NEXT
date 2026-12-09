@@ -1103,7 +1103,11 @@ def _erased_plan(task: ProductionTask, uow) -> list[dict]:
 
 
 def hand_over_production(command: HandOverProductionCommand, uow: UnitOfWork) -> ProductionTask:
+    """Отдать площадке / вернуть на распределение. Сначала замок проекта и строки задания (тот же, что берёт «Начать»
+    монтажника, lock_reflow_projects → FOR UPDATE), и только потом чтение, версия и начатая работа: иначе «Начать»
+    между проверкой и записью оставит работу без назначения (её не сдать), а второй мастер потеряет свою правку."""
     with uow:
+        uow.production.lock(command.task_id)
         task = _task(command.task_id, command.expected_version, uow)
         site = str(command.site or "").strip()
         if site:

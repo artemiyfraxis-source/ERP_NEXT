@@ -3,7 +3,8 @@
  *  поясом UTC+offset — ровно тот разбор, на котором ломается код, не знающий о времени сервера. */
 const NAIVE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/;
 
-export function inBrowserZone<T>(offsetHours: number, run: () => T): T {
+/** Только синхронный run: подмена Date снимается в finally до первого await асинхронного кода. */
+export function inBrowserZone<T>(offsetHours: number, run: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T {
   const Real = Date;
   class Zoned extends Real {
     constructor(...args: unknown[]) {
@@ -14,7 +15,9 @@ export function inBrowserZone<T>(offsetHours: number, run: () => T): T {
   }
   globalThis.Date = Zoned as DateConstructor;
   try {
-    return run();
+    const result = run();
+    if (result && typeof (result as { then?: unknown }).then === "function") throw new Error("inBrowserZone: run должен быть синхронным");
+    return result;
   } finally {
     globalThis.Date = Real;
   }

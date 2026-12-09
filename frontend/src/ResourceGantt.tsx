@@ -579,7 +579,10 @@ function HandOverWindow({ task, people, busy, close, confirm, load }: {
     try {
       await confirm();
     } catch (reason) {
-      setError(reason instanceof Error && reason.message ? reason.message : `Не удалось отдать в ${HANDOVER_SITE}`);
+      // 409 — задание успело измениться: доска перечитывается, кнопка снова активна — пусть мастер посмотрит и повторит.
+      const stale = (reason as { status?: unknown } | null)?.status === 409;
+      const text = reason instanceof Error && reason.message ? reason.message : `Не удалось отдать в ${HANDOVER_SITE}`;
+      setError(stale ? `${text} — проверьте и повторите` : text);
       setSending(false);
     }
   }

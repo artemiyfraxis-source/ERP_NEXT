@@ -144,8 +144,8 @@ export function ResourceProjects(props: ResourceProjectsProps) {
           {future && task.warnings?.length ? <small className="rb-kb-warn">{task.warnings.join("; ")}</small> : null}
           {lock && <small className="rb-kb-lock">в {task.handed_to}: назначает площадка</small>}
           <span className="rb-kb-acts">
-            {canEdit && !finished && (freeCount > 0 || Boolean(lock)) && <button type="button" className="secondary small" disabled={autoplanBusy || busy || Boolean(lock)}
-              title={lock || undefined} aria-label={`Автораспределить ${label}`} onClick={() => props.onAutoplan({ project, kb: { taskId: future ? null : task.id, techcardId: task.techcard_id ?? null } })}>Автораспределить</button>}
+            {canEdit && !finished && !lock && freeCount > 0 && <button type="button" className="secondary small" disabled={autoplanBusy || busy}
+              aria-label={`Автораспределить ${label}`} onClick={() => props.onAutoplan({ project, kb: { taskId: future ? null : task.id, techcardId: task.techcard_id ?? null } })}>Автораспределить</button>}
             {canEdit && task.handed_to && !task.delivered && <button type="button" className="secondary small" disabled={busy}
               onClick={() => props.onHandBack(task)}>Вернуть на распределение</button>}
           </span>

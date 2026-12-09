@@ -10,7 +10,7 @@ from sqlalchemy import select, update
 from app.main import app
 from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
-from app.modules.production.infrastructure import ProductionTaskRow, ProductionWorkSessionRow
+from app.modules.production.infrastructure import ProductionTaskRow, ProductionWorkSessionRow, SqlAlchemyProductionUnitOfWork
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow
@@ -148,6 +148,7 @@ def test_the_hand_over_check_says_when_the_task_kit_is_already_issued(client):
     http, sessions = client
     task = launch(http, "КБ1")
     assert handover_check(http, task)["kit_issued"] is False
+    # «Готово» — так комплектация закрывает запрос, выданный целиком: материал уже в цеху ЦАР.
     request_id = uuid4()
     with sessions() as session:
         session.add(FulfillmentRequestRow(
@@ -159,3 +160,88 @@ def test_the_hand_over_check_says_when_the_task_kit_is_already_issued(client):
         session.commit()
 
     assert handover_check(http, task)["kit_issued"] is True
+
+
+def test_a_kit_issued_in_part_counts_as_issued_too(client):
+    http, sessions = client
+    task = launch(http, "КБ1")
+    request_id = uuid4()
+    with sessions() as session:
+        session.add(FulfillmentRequestRow(
+            id=request_id, number="REQ.26.0002", source_idempotency_key="kit-part", source_fingerprint="f" * 64,
+            version=1, created_at=datetime(2026, 9, 21, 9, 0), requester="Инженер", purpose="708К КБ1",
+            deadline=None, status=FulfillmentStatus.PARTLY_ISSUED.value, handout_location=None, return_location=None,
+            kb_quantity=50, pieces_issued=10,
+        ))
+        session.execute(update(ProductionTaskRow).where(ProductionTaskRow.id == UUID(task["id"])).values(fulfillment_request_id=request_id))
+        session.commit()
+
+    assert handover_check(http, task)["kit_issued"] is True
+
+
+def spied(sessions, on_lock=None):
+    """Фабрика единиц работы, которая пишет порядок вызовов хранилища заданий; on_lock(uow) — в момент замка проекта
+    (так моделируется «Начать» монтажника, успевшее закоммитить работу, пока передача ждала замок)."""
+    calls: list[str] = []
+
+    class Spy(SqlAlchemyProductionUnitOfWork):
+        def __enter__(self):
+            entered = super().__enter__()
+            store = self.production
+            for name in ("lock", "get", "add"):
+                original = getattr(store, name)
+
+                def wrapped(*args, _name=name, _original=original, **kwargs):
+                    calls.append(_name)
+                    return _original(*args, **kwargs)
+                setattr(store, name, wrapped)
+            locking = store._lock_projects
+
+            def lock_projects(*args, **kwargs):
+                if on_lock is not None and "locked" not in calls:
+                    calls.append("locked")
+                    on_lock(self)
+                return locking(*args, **kwargs)
+            store._lock_projects = lock_projects
+            return entered
+
+    return (lambda: Spy(sessions)), calls
+
+
+def test_hand_over_takes_the_task_lock_before_it_reads_the_task(client):
+    http, sessions = client
+    task = assigned(http, launch(http, "КБ1"))
+    factory, calls = spied(sessions)
+    app.state.production_uow_factory = factory
+
+    for site, current in (("ЖУК", task), ("", None)):
+        calls.clear()
+        response = hand_over(http, current or tasks_of(http)[task["id"]], site)
+        assert response.status_code == 200, response.text
+        # Отдать и вернуть: первым — замок (проект + строка задания), потом чтение и запись.
+        assert calls[0] == "lock" and calls.index("lock") < calls.index("get") < calls.index("add"), calls
+
+
+def test_work_started_while_the_hand_over_waited_for_the_lock_refuses_it_and_keeps_the_assignments(client):
+    """Гонка: «Начать» монтажника закоммитил работу, пока передача ждала замок проекта. Проверка идёт после замка —
+    видит работу: 409, назначения целы (раньше проверка шла до замка и передача стирала назначение начатой работы)."""
+    http, sessions = client
+    task = assigned(http, launch(http, "КБ1"))
+
+    def operator_starts(uow):
+        uow.session.add(ProductionWorkSessionRow(
+            id=uuid4(), task_id=UUID(task["id"]), operation_id=UUID(task["operations"][0]["id"]), operator_id=ANNA,
+            started_at=datetime(2026, 9, 22, 8, 59), status="В работе", pause_started_at=None, pause_seconds=0,
+        ))
+        uow.session.flush()
+
+    factory, _ = spied(sessions, on_lock=operator_starts)
+    app.state.production_uow_factory = factory
+
+    refused = hand_over(http, task, "ЖУК")
+
+    assert refused.status_code == 409, refused.text
+    assert "Сначала завершите или отмените начатую работу" in refused.json()["detail"]
+    after = tasks_of(http)[task["id"]]
+    assert (after["handed_to"], after["version"]) == ("", task["version"])
+    assert after["operations"][0]["operator_ids"] == [str(ANNA)]
