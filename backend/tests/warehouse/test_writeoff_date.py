@@ -128,3 +128,13 @@ def test_a_row_dated_the_receipt_day_is_never_journaled_before_the_receipt(wareh
         assert row.occurred_at.replace(tzinfo=None) == datetime(2026, 9, 20, 15, 0, 1)
     rows = client.get("/api/stock/journal", params={"q": lot.grn}).json()["rows"]
     assert [row["kind"] for row in rows] == ["Списание", "Приход"]  # newest first: the write-off after the receipt
+
+
+def test_a_receipt_in_the_last_second_keeps_the_row_on_its_day():
+    """Received 20.09 at 23:59:59: «+1 s» would cross into 21.09 — the row stays at 20.09 23:59:59."""
+    from app.modules.warehouse.application import _dated_back
+
+    arrived = datetime(2026, 9, 20, 23, 59, 59, tzinfo=MOSCOW)
+    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW), arrived) == arrived
+    assert _dated_back(date(2026, 9, 20), datetime(2026, 9, 21, 10, 0, tzinfo=MOSCOW),
+                       datetime(2026, 9, 20, 15, 0, tzinfo=MOSCOW)) == datetime(2026, 9, 20, 15, 0, 1, tzinfo=MOSCOW)

@@ -17,6 +17,7 @@ from app.modules.warehouse.infrastructure import (
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
+from app.shared.rack_layout_lock import set_saved_rack_layout_reader
 from app.shared.warehouse_location import existing_storage_location, set_rack_layout_loader
 from tests.factories import Actor
 
@@ -32,6 +33,7 @@ def client():
     app.state.rack_layout_store = store
     app.state.warehouse_uow_factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
     set_rack_layout_loader(store.load)
+    set_saved_rack_layout_reader(SqlAlchemyRackLayoutStore.read)  # as app/database.py does at start
     app.dependency_overrides[authenticated_principal] = lambda: Principal(
         actor=Actor(name="Кладовщик", department="Склад"), email="keeper@example.test",
         roles=frozenset({"receiver"}), permissions={"warehouse": "edit"},
@@ -39,6 +41,7 @@ def client():
     app.dependency_overrides[moscow_now] = lambda: NOW
     yield TestClient(app), sessions
     set_rack_layout_loader(None)
+    set_saved_rack_layout_reader(None)
     app.dependency_overrides.pop(authenticated_principal, None)
     app.dependency_overrides.pop(moscow_now, None)
     del app.state.rack_layout_store
@@ -221,7 +224,6 @@ def test_a_place_writer_takes_the_layout_lock_shared():
         pass
 
     assert session.sql[0] == ("SELECT pg_advisory_xact_lock_shared(:key)", {"key": rack_layout_save.RACK_LAYOUT_LOCK_KEY})
-    assert [sql for sql, _ in session.sql[1:]] == ["SELECT racks, shelves, per_rack FROM warehouse_rack_layout WHERE id = 1"]
 
 
 
@@ -367,6 +369,7 @@ def test_receiving_places_a_line_by_the_layout_read_in_its_own_transaction(clien
     from types import SimpleNamespace
 
     from app.modules.receiving.application import _place_line
+    from app.shared.rack_layout_lock import rack_layout_held
 
     _, sessions = client
     assert existing_storage_location("5C1") == "5C1"
@@ -378,6 +381,95 @@ def test_receiving_places_a_line_by_the_layout_read_in_its_own_transaction(clien
 
     with sessions() as session:
         uow = SimpleNamespace(session=session)
-        with pytest.raises(ValueError, match="Места 5C1 нет"):
+        with rack_layout_held(uow), pytest.raises(ValueError, match="Места 5C1 нет"):
             _place_line(line, "5C1", uow, None, NOW)
-        assert _place_line(line, "4C1", uow, None, NOW) is line
+        with rack_layout_held(uow):
+            assert _place_line(line, "4C1", uow, None, NOW) is line
+
+
+def test_the_shared_lock_reads_the_layout_by_the_reader_the_warehouse_registered(client):
+    """ST-1d: app/shared knows no warehouse table — the layout in force comes from the registered reader."""
+    from types import SimpleNamespace
+
+    from app.shared.rack_layout_lock import rack_layout_held
+    from app.shared.warehouse_location import RackLayout, current_rack_layout
+
+    _, sessions = client
+    seen = []
+
+    def reader(session):
+        seen.append(session)
+        return RackLayout(racks=3, shelves=4)
+
+    set_saved_rack_layout_reader(reader)
+    with sessions() as session, rack_layout_held(SimpleNamespace(session=session)):
+        assert (current_rack_layout().racks, current_rack_layout().shelves) == (3, 4)
+    assert seen == [session]
+    set_saved_rack_layout_reader(None)
+    with sessions() as session, rack_layout_held(SimpleNamespace(session=session)):
+        assert current_rack_layout().racks == 32  # nothing registered: the cached / default layout
+
+
+def test_a_refused_place_tells_how_to_recover_and_an_empty_queue_takes_no_lock(client, monkeypatch):
+    """The dead-lettered delivery says what to do: put the place back in the layout, then «Повторить» (the
+    handed-over line is closed for placement). Polling an empty outbox never takes the layout lock."""
+    from app.modules.warehouse import application
+    from app.modules.warehouse.application import PoisonWarehouseMessage, dispatch_next_warehouse_received
+    from app.shared.persistence import OutboxMessageRow
+
+    _, sessions = client
+    taken = []
+    real_held = application.rack_layout_held
+
+    def held(uow, enabled=True):
+        taken.append(True)
+        return real_held(uow, enabled)
+
+    monkeypatch.setattr(application, "rack_layout_held", held)
+    assert dispatch_next_warehouse_received(NOW, SqlAlchemyWarehouseUnitOfWork(sessions)) is None
+    assert taken == []
+    with sessions() as session:
+        session.add(WarehouseRackLayoutRow(id=1, racks=4, shelves=26, per_rack={}, updated_at=NOW, updated_by="Другой"))
+        session.commit()
+    _received_message(sessions, "PPM.26.000042", "5C1")
+
+    with pytest.raises(PoisonWarehouseMessage):
+        dispatch_next_warehouse_received(NOW, SqlAlchemyWarehouseUnitOfWork(sessions))
+
+    assert taken == [True]
+    with sessions() as session:
+        [error] = [row.last_error for row in session.query(OutboxMessageRow)]
+    assert error == ("Места 5C1 нет: проверь номер стеллажа и полку. Верните место в «Раскладку» склада и нажмите "
+                     "«Повторить» в «Операциях».")
+
+
+def test_receiving_takes_the_layout_lock_before_it_reads_the_line(monkeypatch):
+    """One lock order everywhere: place_receiving holds the rack-layout lock before it touches the receiving line."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.modules.receiving import application as receiving
+    from app.modules.receiving.application import PlaceReceivingCommand, place_receiving
+
+    order = []
+
+    @contextmanager
+    def held(uow, enabled=True):
+        order.append("lock")
+        yield
+
+    class Uow:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        receiving = SimpleNamespace(get=lambda line_id: order.append("line"))
+
+    monkeypatch.setattr(receiving, "rack_layout_held", held)
+    with pytest.raises(KeyError):
+        place_receiving(PlaceReceivingCommand(line_id=uuid4(), expected_version=1, storage_location="1A1",
+                                              actor=None, now=NOW), Uow())
+    assert order == ["lock", "line"]
