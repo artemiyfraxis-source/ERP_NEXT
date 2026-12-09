@@ -5,7 +5,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { referencesApi, type OperationCardDetail, type OperationRecordEdit, type TechOperationRecord } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { groupModels, OP_LINK_COLUMNS, operationField } from "./equipmentModel";
-import { CARD_CHANGED, operationCardApi } from "./operationCardApi";
+import type { CardOpEdits } from "./operationCardApi";
 import { changedFields, groupOpFields, withCycleTimes, hasValue, linearPiece, normBasis, OP_TYPES, opTypeHint, timeByLength, timeUnit, type OpField, type OpGroup } from "./opFields";
 import { DefectsView, ToolingBySection, editDraft } from "./ProjectEtk";
 import { SAFETY_HEAD, TcCardEditForm } from "./TcCardEditForm";
@@ -27,13 +27,6 @@ const BY_LENGTH_HIDDEN = new Set(["Время операции", "Время м�
 /** Отличается ли правка параметров от строки БД.ОП (что набрано, а не что пересчитано). */
 export function paramsChanged(fields: Fields, draft: Fields): boolean {
   return Object.keys({ ...fields, ...draft }).some((key) => key in draft && (draft[key] ?? "") !== (fields[key] ?? ""));
-}
-
-/** Новое название операции — в строку БД.ОП («opName» и «Название», какие у строки есть), чтобы у кода было одно имя. */
-export function renamedFields(fields: Fields, draft: Fields, name: string): Fields {
-  const next = { ...draft };
-  for (const key of ["opName", "Название"]) if (key in fields) next[key] = name;
-  return next;
 }
 
 /** Время в шапке: «3,50 с на метр»; пусто — «—». */
@@ -160,7 +153,8 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   canEditTemplate: boolean;
   canEditOp: boolean;
   onBack: () => void;
-  onSaveTemplate: (draft: OperationRecordEdit) => Promise<void>;
+  /** Шаблон вместе с правкой параметров строки БД.ОП — одной записью на сервере (`op` — строка и её поля). */
+  onSaveTemplate: (draft: OperationRecordEdit, op: CardOpEdits) => Promise<void>;
   onOpSaved: (record: TechOperationRecord) => void;
   /** Правка записана (шаблон, параметры или то и другое): страница говорит «Карточка … сохранена». */
   onSaved?: (code: string) => void;
@@ -198,20 +192,21 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
     return edits.length > 0;
   }
 
-  /** Шаблон и строка БД.ОП. Сначала — не изменили ли карточку с открытия правки (иначе ничего не пишется), потом строка
-   *  БД.ОП (её старые значения сверяет сервер) вместе с новым названием, потом шаблон со своей версией. Отказ — форма
-   *  остаётся с набранным. */
+  /** Шаблон и строка БД.ОП. Шаблон менялся — одна запись на сервере: версия карточки, параметры строки БД.ОП и новое
+   *  название (его в строку переносит сервер), шаблон; отказ — ничего не записано, форма остаётся с набранным. Шаблон
+   *  не менялся — пишутся только параметры. */
   async function saveBoth(templateDraft: OperationRecordEdit, initial: OperationRecordEdit) {
     const templateChanged = JSON.stringify(templateDraft) !== JSON.stringify(initial);
-    if (templateChanged && template?.version) {
-      const fresh = await operationCardApi.card(template.id);
-      if (fresh.version !== template.version) throw new Error(CARD_CHANGED);
+    if (!templateChanged) {
+      const wrote = await saveOp();
+      setEditing(false);
+      if (wrote) onSaved?.(code);
+      return;
     }
-    const renamed = templateDraft.name.trim() && templateDraft.name.trim() !== initial.name.trim();
-    const wrote = await saveOp(renamed ? renamedFields(op?.fields ?? {}, draft, templateDraft.name.trim()) : draft);
-    if (templateChanged) await onSaveTemplate(templateDraft);
+    const edits = op && opEditable ? changedFields(op.fields, withCycleTimes(draft)) : [];
+    await onSaveTemplate(templateDraft, op ? { op_record_id: op.id, op_edits: edits } : { op_edits: [] });
     setEditing(false);
-    if (templateChanged || wrote) onSaved?.(code);
+    onSaved?.(code);
   }
 
   async function saveParamsOnly() {

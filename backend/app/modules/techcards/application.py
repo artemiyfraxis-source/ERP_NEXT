@@ -586,7 +586,10 @@ def edit_operation_record(command: EditOperationRecordCommand, uow: UnitOfWork) 
         if current is None:
             raise KeyError(f"Operation card not found: {command.source_id}")
         if command.base_version != card_version(current):
-            when = f" ({current.changed_at:%d.%m.%Y %H:%M}{', ' + current.changed_by if current.changed_by else ''})"                 if current.changed_at else ""
+            when = ""
+            if current.changed_at:
+                who = f", {current.changed_by}" if current.changed_by else ""
+                when = f" ({current.changed_at:%d.%m.%Y %H:%M}{who})"
             raise OperationCardChanged(
                 f"Карточку операции {current.code} изменили после того, как вы открыли правку{when}. Ваша правка не "
                 "записана и осталась в форме: скопируйте нужное, нажмите «Отмена» и откройте карточку заново.")

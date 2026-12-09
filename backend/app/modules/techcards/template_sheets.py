@@ -18,6 +18,9 @@ from uuid import UUID
 
 
 DRAFT_PREFIX = "Черновик — "
+# Ключ служебной записи в JSON `images` черновика: отпечаток шаблона, из которого черновик открыт. Не картинка —
+# репозиторий снимает её при чтении, в шаблон, ЭТК и на экран она не попадает.
+DRAFT_BASE_KEY = "erpTemplateBase"
 MAX_DRAFT_ROWS = 400
 MAX_DRAFT_COLUMNS = 40
 
@@ -35,6 +38,9 @@ class TemplateDraft:
     created_at: datetime
     created_by: str
     updated_at: datetime
+    # Отпечаток шаблона, из которого черновик открыт (`template_sheet_service.sheet_fingerprint`): черновик открыт
+    # таким, каким шаблон действует (с правкой из карточки). Пусто — новый шаблон или черновик старого экрана.
+    base_version: str = ""
 
 
 def draft_name(title: str) -> str:

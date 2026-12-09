@@ -26,7 +26,7 @@ from .project_cards import (
 )
 from .operation_cards import FORMER_SIDE_ID, OperationCardTemplate, OperationRecordEdit, parse_operation_template
 from .template_sheet_service import renamed_title
-from .template_sheets import TemplateDraft
+from .template_sheets import DRAFT_BASE_KEY, TemplateDraft
 
 
 class ProjectTechcardRow(Base):
@@ -562,12 +562,17 @@ class SqlAlchemyOperationCardRepository:
 
     @staticmethod
     def _draft(row: OperationCardDraftRow) -> TemplateDraft:
+        # The fingerprint of the template the draft was opened from rides in the draft's JSON `images` as a reserved
+        # entry (no schema change): it is taken out here, so it never reaches the screen, a saved template or an ETK.
+        images = [dict(item) for item in row.images if not (isinstance(item, dict) and DRAFT_BASE_KEY in item)]
+        base = next((str(item[DRAFT_BASE_KEY]) for item in row.images if isinstance(item, dict) and DRAFT_BASE_KEY in item), "")
         return TemplateDraft(
             id=row.id, name=row.name, existing_template_id=row.existing_template_id or "",
             title=row.title, category=row.category, description=row.description,
             rows=tuple(tuple(str(cell) for cell in item) for item in row.rows),
-            images=tuple(dict(item) for item in row.images),
+            images=tuple(images),
             created_at=row.created_at, created_by=row.created_by, updated_at=row.updated_at,
+            base_version=base,
         )
 
     def drafts(self) -> list[TemplateDraft]:
@@ -590,18 +595,19 @@ class SqlAlchemyOperationCardRepository:
         ).order_by(OperationCardDraftRow.created_at, OperationCardDraftRow.name)).first()
         return self._draft(row) if row is not None else None
 
-    def cards_using(self, template_id: str, code: str) -> list[tuple[str, str, str]]:
-        """(project, item, status) of the ETKs whose operations take this template — by its id, a former (A)/(B)
-        side's id (0192) or the operation code, as `etk_live.template_for` and a rebuild pick it."""
+    def cards_using(self, template_id: str, code: str) -> list[tuple[str, str, str, str]]:
+        """(project, item, status, card id) of the ETKs whose operations take this template — by its id, a former (A)/(B)
+        side's id (0192) or the operation code, as `etk_live.template_for` and a rebuild pick it. Reads every ETK
+        document: fine for a delete window opened by hand; an index of used templates is a follow-up if it grows."""
         wanted = code.casefold()
-        found: list[tuple[str, str, str]] = []
+        found: list[tuple[str, str, str, str]] = []
         rows = self.session.execute(select(
             ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.status,
-            ProjectTechcardRow.document,
+            ProjectTechcardRow.document, ProjectTechcardRow.id,
         ).where(ProjectTechcardRow.document.is_not(None)).order_by(
             ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.id,
         ))
-        for project, item, status, document in rows:
+        for project, item, status, document, card_id in rows:
             operations = document.get("operations") if isinstance(document, dict) else None
             for op in operations if isinstance(operations, list) else []:
                 if not isinstance(op, dict):
@@ -610,7 +616,7 @@ class SqlAlchemyOperationCardRepository:
                 former = FORMER_SIDE_ID.match(own)
                 if own == template_id or (former and former.group(1) == template_id) or (
                         wanted and str(op.get("code") or "").strip().casefold() == wanted):
-                    found.append((project, item, status))
+                    found.append((project, item, status, str(card_id)))
                     break
         return found
 
@@ -625,7 +631,8 @@ class SqlAlchemyOperationCardRepository:
         row.category = draft.category
         row.description = draft.description
         row.rows = [list(item) for item in draft.rows]
-        row.images = [dict(item) for item in draft.images]
+        row.images = [*(dict(item) for item in draft.images if DRAFT_BASE_KEY not in item),
+                      *([{DRAFT_BASE_KEY: draft.base_version}] if draft.base_version else [])]
         row.created_at = draft.created_at
         row.created_by = draft.created_by
         row.updated_at = draft.updated_at

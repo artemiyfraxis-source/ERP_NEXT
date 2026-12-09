@@ -7,7 +7,7 @@ import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialo
 import { StatusChip } from "./StatusChip";
 import { pfPending } from "./pfPropose";
 import { categoryOrder, recordCategory } from "./etkOperation";
-import { operationCardApi, type VersionedOperationCard } from "./operationCardApi";
+import { operationCardApi, type CardOpEdits, type VersionedOperationCard } from "./operationCardApi";
 import {
   referencesApi,
   techcardsApi,
@@ -326,10 +326,11 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   }, [selectedTemplateId]);
 
   // Правка уходит с версией, на которой карточку открыли: правку поверх чужой сервер отклоняет (409), форма остаётся.
-  async function saveTemplate(draft: OperationRecordEdit) {
+  async function saveTemplate(draft: OperationRecordEdit, op: CardOpEdits) {
     if (!templateDetail) return;
-    const saved = await operationCardApi.save(templateDetail.id, draft, templateDetail.version);
+    const { op_records: records, ...saved } = await operationCardApi.save(templateDetail.id, draft, templateDetail.version, op);
     setTemplateDetail(saved);
+    (records ?? []).forEach(replaceOp);
     const library = await techcardsApi.templates();
     setTemplates(library.items);
   }

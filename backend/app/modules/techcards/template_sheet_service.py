@@ -15,7 +15,9 @@ tcTemplateDropDraft, deleteTemplate. Лист-черновик Google Sheets з�
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
 import re
 from typing import Any, Sequence
 from uuid import UUID, uuid4
@@ -102,6 +104,44 @@ def last_change(row: Any) -> tuple[datetime, str]:
 
 def _changed_since(row: Any, draft: TemplateDraft) -> bool:
     return _later(last_change(row)[0], draft.created_at)
+
+
+# Время ERP — московское; SQLite отдаёт его без пояса, PostgreSQL и ответы API — с поясом.
+MOSCOW = timezone(timedelta(hours=3))
+
+
+def _instant(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=MOSCOW)
+
+
+def sheet_fingerprint(row: Any) -> str:
+    """Отпечаток шаблона, каким его открывает черновик: сетка листа, правка из карточки, заголовок, раздел, описание и
+    картинки. Черновик хранит отпечаток своего открытия; другой отпечаток при сохранении — шаблон изменили после."""
+    content = {"title": row.title, "category": row.category, "description": row.description or "",
+               "raw_rows": row.raw_rows, "images": row.images or [], "edited": row.edited}
+    text = json.dumps(content, ensure_ascii=False, sort_keys=True, default=str)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
+
+
+def draft_problem(row: Any, draft: TemplateDraft) -> str | None:
+    """Почему черновик нельзя сохранить в шаблон `row` (None — можно). Черновик, открытый этим экраном, несёт отпечаток
+    шаблона (`base_version`): другой отпечаток — шаблон изменили после открытия. Черновик без отпечатка (новый шаблон с
+    тем же названием или открытый старым экраном — из листа без правки из карточки) не сохраняется поверх шаблона с
+    правкой из карточки: правка молча откатилась бы. Без правки из карточки — сверка по отметкам времени."""
+    when, who = last_change(row)
+    by = f", {who}" if who else ""
+    changed = (f"Шаблон «{row.title}» изменили после того, как открыли черновик ({when:%d.%m.%Y %H:%M}{by}): черновик "
+               "не может быть сохранён — он затёр бы ту правку. Откройте лист заново; этот черновик остаётся для сверки.")
+    if draft.base_version and draft.existing_template_id == row.id:
+        return None if sheet_fingerprint(row) == draft.base_version else changed
+    if row.edited and row.edited_at is not None:
+        edited = f"{row.edited_at:%d.%m.%Y %H:%M}{', ' + row.edited_by if row.edited_by else ''}"
+        if not draft.existing_template_id:
+            return (f"Шаблон «{row.title}» правили в карточке операции ({edited}) — новый черновик с тем же названием "
+                    "стёр бы эту правку. Сохраните его под другим названием или откройте лист через ✏️.")
+        return (f"Черновик шаблона «{row.title}» открыт без правки из карточки операции ({edited}) — его сохранение "
+                "стёрло бы её. Откройте лист заново: он откроется вместе с правкой; этот черновик остаётся для сверки.")
+    return changed if _changed_since(row, draft) else None
 
 
 def renamed_title(title: str, code: str, name: str) -> str:
@@ -206,10 +246,6 @@ def _comparable(card: OperationCardTemplate) -> tuple:
     return (card.code, card.name, card.designation, card.revision, card.safety, card.defects, card.steps, card.tooling)
 
 
-def _edited_fields(card: OperationCardTemplate) -> tuple:
-    return (card.name, card.safety, card.defects, card.revision, card.steps, card.tooling)
-
-
 def sheet_in_effect(row: Any) -> tuple[str, list[list[str]], list[dict]]:
     """Заголовок, сетка и картинки листа такими, какими шаблон действует: правка из карточки операции (БД.ОП-ТК
     «ИЗМЕНЕНО») переносится в ячейки — название в заголовок, ревизия, требование безопасности, дефекты, оснастка по
@@ -293,7 +329,7 @@ def template_sheet_catalog(uow) -> dict[str, Any]:
 
 def _draft_stale(draft: TemplateDraft, by_id: dict[str, Any]) -> bool:
     row = by_id.get(draft.existing_template_id) if draft.existing_template_id else None
-    return row is not None and _changed_since(row, draft)
+    return row is not None and draft_problem(row, draft) is not None
 
 
 def open_template_draft(
@@ -312,7 +348,7 @@ def open_template_draft(
                 raise TemplateSheetNotFound(f'Шаблон "{template_id}" не найден.')
             old = repo.draft_for_template(row.id)
             if old is not None:
-                return old, True, _changed_since(row, old)
+                return old, True, draft_problem(row, old) is not None
             sheet_title, rows, images = sheet_in_effect(row)
             name = draft_name(sheet_title)
             if repo.draft_by_name(name) is not None:
@@ -323,7 +359,7 @@ def open_template_draft(
                 category=row.category or "", description=row.description or "",
                 rows=tuple(tuple(cell for cell in item) for item in rows),
                 images=tuple(images),
-                created_at=now, created_by=actor.name, updated_at=now,
+                created_at=now, created_by=actor.name, updated_at=now, base_version=sheet_fingerprint(row),
             )
         else:
             clean = new_draft_title(title, now)
@@ -346,7 +382,7 @@ def get_template_draft(uow, draft_id: UUID) -> tuple[TemplateDraft, bool]:
         if draft is None:
             raise TemplateSheetNotFound("Черновик не найден (уже сохранён или удалён?).")
         row = uow.operation_cards.sheet(draft.existing_template_id) if draft.existing_template_id else None
-        return draft, row is not None and _changed_since(row, draft)
+        return draft, row is not None and draft_problem(row, draft) is not None
 
 
 def edit_template_draft(
@@ -363,7 +399,7 @@ def edit_template_draft(
         draft = uow.operation_cards.draft(draft_id)
         if draft is None:
             raise TemplateSheetNotFound("Черновик не найден (уже сохранён или удалён?).")
-        if base_updated_at and normalize_text(base_updated_at) != draft.updated_at.isoformat():
+        if base_updated_at and _instant(_parsed_time(base_updated_at)) != _instant(draft.updated_at):
             raise TemplateDraftConflict(
                 "Черновик сохранили из другого окна после того, как вы его открыли. Ваша сетка не записана — "
                 "откройте черновик заново и перенесите правку.")
@@ -373,29 +409,12 @@ def edit_template_draft(
         return draft
 
 
-def _refuse_stale_draft(existing: Any, draft: TemplateDraft, card: OperationCardTemplate) -> None:
-    """Черновик открыт до последней правки шаблона — его сохранение затёрло бы её; черновик правки шаблона, в
-    котором нет и следа правки из карточки (открыт старой версией экрана), — тоже. Черновик остаётся."""
-    when, who = last_change(existing)
-    if _changed_since(existing, draft):
-        by = f", {who}" if who else ""
-        raise TemplateDraftConflict(
-            f"Шаблон «{existing.title}» изменили после того, как открыли черновик ({when:%d.%m.%Y %H:%M}{by}). "
-            "Черновик не сохранён, чтобы не затереть ту правку, и остался в «Открытых черновиках»: удалите его "
-            "и откройте лист заново.")
-    if draft.existing_template_id != existing.id or not (existing.edited and existing.edited_at is not None):
-        return
-    raw = parse_operation_template(source_id=existing.id, title=existing.title, category=existing.category,
-                                   rows=existing.raw_rows)
-    edited = raw.with_edit(OperationRecordEdit.from_json(existing.edited), changed_at=existing.edited_at,
-                           changed_by=existing.edited_by or "")
-    differs = [index for index, (left, right) in enumerate(zip(_edited_fields(raw), _edited_fields(edited)))
-               if left != right]
-    sheet = _edited_fields(card)
-    if differs and all(sheet[index] == _edited_fields(raw)[index] for index in differs):
-        raise TemplateDraftConflict(
-            f"Черновик шаблона «{existing.title}» открыт без правки из карточки операции — его сохранение "
-            "стёрло бы её. Удалите черновик и откройте лист заново: он откроется вместе с правкой.")
+def _parsed_time(text: str) -> datetime:
+    """«updatedAt» черновика, как его отдал API («…+03:00»), или без пояса (московское время)."""
+    try:
+        return datetime.fromisoformat(normalize_text(text).replace("Z", "+00:00"))
+    except ValueError as error:
+        raise TechcardValidationError("Не удалось прочитать время черновика — откройте черновик заново.") from error
 
 
 def save_template_draft(
@@ -428,8 +447,9 @@ def save_template_draft(
             )
         except ValueError as error:
             raise TechcardValidationError(str(error)) from error
-        if existing is not None:
-            _refuse_stale_draft(existing, draft, card)
+        problem = draft_problem(existing, draft) if existing is not None else None
+        if problem:
+            raise TemplateDraftConflict(problem)
         created = repo.save_sheet(card, description=normalize_text(description), saved_at=now, saved_by=actor.name)
         repo.delete_draft(draft.id)
         uow.audit.add(AuditEvent(
@@ -463,8 +483,8 @@ def drop_template_draft(uow, draft_id: UUID, *, actor: Actor, now: datetime) -> 
     return {"dropped": bool(dropped)}
 
 
-def usage_text(title: str, cards: Sequence[tuple[str, str, str]]) -> str:
-    named = ", ".join(f"{project} {item} ({status.lower()})" for project, item, status in cards[:USAGE_NAMED])
+def usage_text(title: str, cards: Sequence[tuple[str, str, str, str]]) -> str:
+    named = ", ".join(f"{project} {item} ({status.lower()})" for project, item, status, _card in cards[:USAGE_NAMED])
     more = f" и ещё {len(cards) - USAGE_NAMED}" if len(cards) > USAGE_NAMED else ""
     return (f"Шаблон «{title}» используют ЭТК ({len(cards)}): {named}{more}. Удалять его нельзя — карточки потеряют "
             "шаги, требование безопасности и дефекты этой операции. Отредактируйте шаблон или выпустите ЭТК без "
@@ -480,7 +500,8 @@ def template_sheet_usage(uow, template_id: str) -> dict[str, Any]:
             raise TemplateSheetNotFound(f"Шаблон «{template_id}» не найден.")
         cards = uow.operation_cards.cards_using(row.id, row.code)
         return {"id": row.id, "title": row.title,
-                "cards": [{"project": project, "item": item, "status": status} for project, item, status in cards]}
+                "cards": [{"id": card, "project": project, "item": item, "status": status}
+                          for project, item, status, card in cards]}
 
 
 def delete_template_sheet(uow, template_id: str, *, actor: Actor, now: datetime) -> dict[str, Any]:

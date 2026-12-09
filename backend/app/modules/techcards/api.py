@@ -30,9 +30,11 @@ from app.shared.http_auth import (
     tctemplates_edit_principal, tctemplates_view_principal, section_allowed,
 )
 from app.modules.references.application import UnitOfWork as ReferencesUnitOfWork
-from app.modules.references.domain import TERMINAL_TABS, TechOperationTab
+from app.modules.references.application import FieldEdit
+from app.modules.references.domain import TERMINAL_TABS, ReferenceValidationError, StaleRecordError, TechOperationTab
 from app.workflows.etk_lots import IssuedKitLots
 from app.workflows.new_operation import NewOperationUnitOfWork, create_operation
+from app.workflows.operation_card_save import SaveOperationCard, save_operation_card
 from app.workflows.techcard_build import coax_customer_problem, with_technology
 from app.workflows.item_names import ReferenceNames, reference_records
 from app.workflows.warehouse_article import infer_article_identity
@@ -42,7 +44,6 @@ from .application import (
     ChangeProjectTechcardCommand,
     AutoBuildProjectTechcardCommand,
     CreateProjectTechcardCommand,
-    EditOperationRecordCommand,
     EditTechcardOperationCommand,
     RebuildProjectTechcardCommand,
     SaveTechcardRouteCommand,
@@ -51,7 +52,6 @@ from .application import (
     auto_build_project_techcard,
     card_version,
     preview_project_techcard,
-    edit_operation_record,
     new_operation,
     discard_project_techcard_draft,
     edit_project_operation,
@@ -162,6 +162,12 @@ class RecordToolPayload(BaseModel):
     unit: str = Field(default="", max_length=64)
 
 
+class OperationFieldEditPayload(BaseModel):
+    field: str = Field(min_length=1, max_length=255)
+    old: str = Field(default="", max_length=10_000)
+    value: str = Field(default="", max_length=10_000)
+
+
 class OperationRecordPayload(BaseModel):
     """SUPPLYMAP tcCardEditForm_ → portalTcRecordSave: name, safety (without the form heading), defects, steps,
     tooling. Empty rows are dropped server-side (tcRecordNormalize_)."""
@@ -174,6 +180,10 @@ class OperationRecordPayload(BaseModel):
     tooling: list[RecordToolPayload] = Field(default_factory=list, max_length=200)
     # `version` of the card the form was opened on: another save since then — 409, nothing is overwritten.
     base_version: str = Field(min_length=1, max_length=64)
+    # The form's БД.ОП parameters, written in the same transaction (old values checked); the rename of the row is
+    # derived from `name` on the server.
+    op_record_id: UUID | None = None
+    op_edits: list[OperationFieldEditPayload] = Field(default_factory=list, max_length=60)
 
 
 class NewOperationPayload(BaseModel):
@@ -598,19 +608,35 @@ def edit_operation_card_template(
         Depends(optional_references_uow_factory),
     ],
 ) -> dict:
+    """«Править» карточки операции: шаблон и строка БД.ОП (параметры, новое название) одной транзакцией
+    (`workflows/operation_card_save.py`): чужая правка с открытия формы — 409, нет права на «Справочник» при
+    переименовании или правке параметров — 403, ничего не записано."""
+    command = SaveOperationCard(
+        source_id=source_id, record=payload.model_dump(exclude={"base_version", "op_record_id", "op_edits"}),
+        base_version=payload.base_version, actor=principal.actor, now=now,
+        can_edit_references=section_allowed(principal, ("erpref",), "edit"),
+        op_record_id=payload.op_record_id,
+        op_edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.op_edits),
+    )
     try:
-        card = _sheet_run(lambda: _run(lambda: edit_operation_record(EditOperationRecordCommand(
-            source_id=source_id,
-            record=payload.model_dump(exclude={"base_version"}),
-            actor=principal.actor,
-            now=now,
-            base_version=payload.base_version,
-        ), uow_factory())))
+        saved = _sheet_run(lambda: _run(lambda: save_operation_card(command, NewOperationUnitOfWork(uow_factory()))))
     except HTTPException as error:
         if error.status_code == 404:
             raise HTTPException(status_code=404, detail="Карточка операции не найдена") from error
         raise
-    return _operation_card_result(card, detail=True, norms=_operation_norms(references_factory))
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
+    except StaleRecordError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except ReferenceValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="Строка БД.ОП не найдена — откройте карточку заново") from error
+    return {
+        **_operation_card_result(saved.card, detail=True, norms=_operation_norms(references_factory)),
+        "op_records": [{"id": str(record.id), "tab": record.tab.value, "display_text": record.display_text,
+                        "fields": record.fields} for record in saved.records],
+    }
 
 
 @router.post("/techcards/operations", status_code=201)

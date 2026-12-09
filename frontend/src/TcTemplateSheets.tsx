@@ -4,6 +4,7 @@ import { techcardsApi, type TemplateSheet, type TemplateSheetDraft } from "./api
 import { formatDate } from "./format";
 import { operationCardApi, type TemplateSheetUsage } from "./operationCardApi";
 import { PageWindow } from "./PageWindow";
+import { parseServerTime } from "./serverTime";
 
 const DRAFT_PREFIX = "Черновик — ";
 const MIN_COLUMNS = 7;
@@ -20,10 +21,26 @@ function rectangle(rows: string[][]): string[][] {
   return source.map((row) => Array.from({ length: width }, (_, index) => row[index] ?? ""));
 }
 
-/** Правка черновика: то, что в SUPPLYMAP инженер делал в листе «Черновик — …» файла-хранилища. */
-function DraftEditor({ draft, catalog, onClose, onSaved }: {
-  draft: TemplateSheetDraft; catalog: TemplateSheet[]; onClose: () => void; onSaved: (text: string) => void;
+/** Черновик, как его отдаёт сервер: `reopened` — ✏️ открыл уже открытый черновик; `stale` — шаблон изменили после его
+ *  открытия (или он открыт без правки из карточки), сохранить его нельзя. */
+type OpenedDraft = TemplateSheetDraft & { reopened?: boolean; stale?: boolean };
+
+const STALE_TEXT = "Черновик открыт до изменения шаблона и не может быть сохранён. Откройте лист заново; этот черновик остаётся для сверки.";
+
+function openedAt(value: string): string {
+  const moment = parseServerTime(value);
+  return moment ? moment.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : value;
+}
+
+/** Правка черновика: то, что в SUPPLYMAP инженер делал в листе «Черновик — …» файла-хранилища. Устаревший черновик
+ *  открывается только для сверки (сетка не правится) — об этом сказано сразу, до того как в нём что-то набрали. */
+function DraftEditor({ draft, catalog, onClose, onSaved, onReplaced }: {
+  draft: OpenedDraft; catalog: TemplateSheet[]; onClose: () => void; onSaved: (text: string) => void;
+  onReplaced: (fresh: OpenedDraft) => void;
 }) {
+  const stale = Boolean(draft.stale);
+  const [keep, setKeep] = useState(false);
+  const [reopen, setReopen] = useState(false);
   const [rows, setRows] = useState(() => rectangle(draft.rows ?? []));
   const base = draft.draftSheet.replace(DRAFT_PREFIX, "");
   const existing = catalog.find((item) => item.id === draft.existingTemplateId) ?? catalog.find((item) => item.title === base);
@@ -60,24 +77,53 @@ function DraftEditor({ draft, catalog, onClose, onSaved }: {
     } finally { setBusy(false); }
   }
 
+  /** «Открыть лист заново»: устаревший черновик удаляется, лист открывается из шаблона, каким он действует. */
+  async function openAgain() {
+    setBusy(true); setError("");
+    try {
+      await techcardsApi.dropTemplateDraft(draft.id);
+      onReplaced(await techcardsApi.openTemplateDraft(draft.existingTemplateId, ""));
+    } catch (reason) {
+      setError(message(reason, "Не удалось открыть лист заново")); setBusy(false); setReopen(false);
+    }
+  }
+
   return <article className="panel template-draft">
     <div className="panel-heading"><strong>{draft.draftSheet}</strong><span>{rows.length}×{rows[0]?.length ?? 0}</span></div>
     <div className="page-sub">Сетка шаблона: первая ячейка — заголовок «КОД | Наименование», далее строки листа техкарты (Операция / Контроль, Инструмент, Оборудование, Расходники…). При сохранении пустые хвосты строк и колонок отбрасываются.</div>
+    {draft.reopened && !stale && <p className="warning-inline" role="status">Открыт ваш черновик от {openedAt(draft.createdAt)}{draft.createdBy ? ` (${draft.createdBy})` : ""} — правки в нём сохранены.</p>}
+    {stale && <div className="warning-inline" role="alert">
+      <p>{STALE_TEXT}</p>
+      <div className="form-actions">
+        <button type="button" className="primary" disabled={busy || !draft.existingTemplateId} onClick={() => setReopen(true)}>Открыть лист заново</button>
+        {!keep && <button type="button" className="secondary" disabled={busy} onClick={() => setKeep(true)}>Оставить для сверки</button>}
+      </div>
+    </div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
     <div className="table-wrap"><table className="sheet-grid"><tbody>
       {rows.map((cells, row) => <tr key={row}>
         <th>{row + 1}</th>
-        {cells.map((cell, column) => <td key={column}><input aria-label={`Ячейка ${row + 1}:${column + 1}`} value={cell} onChange={(event) => setCell(row, column, event.target.value)} /></td>)}
+        {cells.map((cell, column) => <td key={column}><input aria-label={`Ячейка ${row + 1}:${column + 1}`} value={cell} readOnly={stale} onChange={(event) => setCell(row, column, event.target.value)} /></td>)}
       </tr>)}
     </tbody></table></div>
     <div className="form-actions">
-      <button className="secondary small" onClick={() => setRows((current) => [...current, current[0].map(() => "")])}>+ Строка</button>
-      <button className="secondary small" onClick={() => setRows((current) => current.map((cells) => [...cells, ""]))}>+ Колонка</button>
-      <button className="secondary" disabled={busy} onClick={() => void saveDraft()}>Сохранить черновик</button>
-      <button className="primary" disabled={busy} onClick={() => setSaving(true)}>Сохранить шаблон</button>
+      {!stale && <>
+        <button className="secondary small" onClick={() => setRows((current) => [...current, current[0].map(() => "")])}>+ Строка</button>
+        <button className="secondary small" onClick={() => setRows((current) => current.map((cells) => [...cells, ""]))}>+ Колонка</button>
+        <button className="secondary" disabled={busy} onClick={() => void saveDraft()}>Сохранить черновик</button>
+        <button className="primary" disabled={busy} onClick={() => setSaving(true)}>Сохранить шаблон</button>
+      </>}
       <button className="secondary" disabled={busy} onClick={onClose}>Закрыть</button>
     </div>
+    {reopen && <PageWindow label="Открыть лист заново" width={520} close={() => { if (!busy) setReopen(false); }}><div className="panel">
+      <h2>Открыть лист заново?</h2>
+      <p>Этот черновик будет удалён, лист откроется из шаблона, каким он действует сейчас. Набранное в черновике пропадёт — перенесите нужное, пока он открыт.</p>
+      <div className="form-actions">
+        <button type="button" className="primary danger" disabled={busy} onClick={() => void openAgain()}>{busy ? "Открываю…" : "Удалить черновик и открыть лист"}</button>
+        <button type="button" className="secondary" disabled={busy} onClick={() => setReopen(false)}>Отмена</button>
+      </div>
+    </div></PageWindow>}
     {saving && <div className="panel">
       <div className="panel-heading"><strong>Сохранить шаблон из черновика</strong></div>
       <p className="page-sub">{existing ? `Пересохранение существующего шаблона «${existing.title}» (контент заменится).` : "Создание нового шаблона из черновика."}</p>
@@ -116,7 +162,9 @@ function DeleteSheetWindow({ item, onClose, onDeleted }: { item: TemplateSheet; 
     {!usage && !error && <div className="empty">Загрузка…</div>}
     {usage && used.length > 0 && <>
       <p className="warning-inline">Шаблон используют ЭТК ({used.length}) — удалять его нельзя: карточки потеряют шаги, требование безопасности и дефекты этой операции. Отредактируйте шаблон или выпустите ЭТК без этой операции.</p>
-      <ul aria-label="ЭТК с этим шаблоном">{used.map((card) => <li key={`${card.project} ${card.item}`}>{card.project} {card.item} — {card.status.toLowerCase()}</li>)}</ul>
+      <ul aria-label="ЭТК с этим шаблоном">{used.map((card) => <li key={card.id || `${card.project} ${card.item}`}>
+        <a href={`?section=techcards&card=${encodeURIComponent(card.id)}`} target="_blank" rel="noreferrer">{card.project} {card.item}</a> — {card.status.toLowerCase()}
+      </li>)}</ul>
     </>}
     {usage && used.length === 0 && <p>ЭТК этот шаблон не используют. Он уйдёт из базы, вернуть его нельзя.</p>}
     <div className="form-actions">
@@ -133,7 +181,7 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState("");
   const [newTitle, setNewTitle] = useState<string | null>(null);
-  const [open, setOpen] = useState<TemplateSheetDraft | null>(null);
+  const [open, setOpen] = useState<OpenedDraft | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -184,7 +232,7 @@ export function TcTemplateSheets({ canEdit, onBack, onChanged }: { canEdit: bool
   if (open) {
     return <DraftEditor key={open.id} draft={open} catalog={list} onClose={() => { setOpen(null); void load(); }} onSaved={(text) => {
       setOpen(null); setNotice(text); void load(); onChanged();
-    }} />;
+    }} onReplaced={(fresh) => { setOpen(fresh); void load(); }} />;
   }
 
   return <article className="panel template-sheets">

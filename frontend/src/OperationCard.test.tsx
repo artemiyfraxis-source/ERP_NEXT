@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { OperationCardDetail, TechOperationRecord } from "./api";
-import { OperationCard, paramsChanged, renamedFields } from "./OperationCard";
+import { OperationCard, paramsChanged } from "./OperationCard";
 
 /* Карточка операции (обход 08.12, полоса TCT-1): погонная длина с запятой, шапка «по длине провода», оборудование из
    БД.ОБ, «Отмена» с изменёнными параметрами, «Карточка … сохранена», правка поверх чужой и новое название в БД.ОП. */
@@ -86,55 +86,39 @@ it("a machine not in БД.ОБ stays selected and is marked", () => {
   expect(screen.getByRole("option", { name: "Паяльник (нет в БД.ОБ)" })).toBeInTheDocument();
 });
 
-it("tct-02 + version: a renamed card checks its version first, renames the БД.ОП row, then saves the template", async () => {
-  const calls: Array<{ method: string; path: string; body: unknown }> = [];
-  const templateSaves: unknown[] = [];
+it("tct-02: a renamed card goes out as ONE save — the template with the БД.ОП parameters; the server renames the row", async () => {
+  const fetches: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => { fetches.push(String(input)); throw new Error(`Unexpected request: ${String(input)}`); });
+  const saves: unknown[][] = [];
   const saved: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const path = String(input);
-    const method = init?.method ?? "GET";
-    calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-    if (path === "/api/techcards/templates/sdr-tin") return json(template);
-    if (path.startsWith("/api/references/tech-operations/o1") && method === "PATCH") return json(sdrRow);
-    throw new Error(`Unexpected request: ${method} ${path}`);
-  });
   render(<OperationCard {...props} canEditTemplate canEditOp code="SDR_tin" name="Лужение" template={template} op={sdrRow} initialEdit
-    onSaveTemplate={async (draft) => { templateSaves.push(draft); }} onSaved={(code) => saved.push(code)} />);
+    equipment={equipment} onSaveTemplate={async (...args) => { saves.push(args); }} onSaved={(code) => saved.push(code)} />);
 
   fireEvent.change(screen.getByLabelText("Наименование операции"), { target: { value: "Лужение жил" } });
+  fireEvent.change(screen.getByLabelText("Машина"), { target: { value: "CT-60" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
   await waitFor(() => expect(saved).toEqual(["SDR_tin"]));
-  expect(calls.map((call) => `${call.method} ${call.path.split("?")[0]}`)).toEqual(["GET /api/techcards/templates/sdr-tin", "PATCH /api/references/tech-operations/o1"]);
-  expect((calls[1].body as { edits: unknown[] }).edits).toEqual([
-    { field: "opName", old: "Лужение", value: "Лужение жил" }, { field: "Название", old: "Лужение", value: "Лужение жил" },
-  ]);
-  expect(templateSaves).toMatchObject([{ name: "Лужение жил" }]);
+  expect(fetches).toEqual([]); // no separate БД.ОП write and no preflight: one request from the page
+  expect(saves).toHaveLength(1);
+  expect(saves[0][0]).toMatchObject({ name: "Лужение жил" });
+  expect(saves[0][1]).toEqual({ op_record_id: "o1", op_edits: [{ field: "Машина", old: "CT-53D", value: "CT-60" }] });
 });
 
-it("a card changed by someone else since the form opened is not written — the form keeps what was typed", async () => {
-  const writes: string[] = [];
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const path = String(input);
-    if (init?.method && init.method !== "GET") writes.push(`${init.method} ${path}`);
-    if (path === "/api/techcards/templates/sdr-tin") return json({ ...template, version: "v2" });
-    throw new Error(`Unexpected request: ${path}`);
-  });
-  const onSaveTemplate = vi.fn(async () => undefined);
+it("a refused save (someone changed the card, or no right on «Справочник») keeps the form with what was typed", async () => {
+  const onSaveTemplate = vi.fn(async () => { throw new Error("Карточку операции SDR_tin изменили после того, как вы открыли правку."); });
   render(<OperationCard {...props} canEditTemplate canEditOp code="SDR_tin" name="Лужение" template={template} op={sdrRow} initialEdit onSaveTemplate={onSaveTemplate} />);
 
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Облудить жилу на 2/3" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
 
-  expect(await screen.findByRole("alert")).toHaveTextContent("Карточку операции изменили после того, как вы открыли правку");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Карточку операции SDR_tin изменили после того, как вы открыли правку");
   expect(screen.getByLabelText("Шаг 1")).toHaveValue("Облудить жилу на 2/3");
-  expect(writes).toEqual([]);
-  expect(onSaveTemplate).not.toHaveBeenCalled();
+  expect(onSaveTemplate).toHaveBeenCalledTimes(1);
 });
 
-it("parameters count as changed only where the technologist typed; a rename goes into the БД.ОП name fields the row has", () => {
+it("parameters count as changed only where the technologist typed", () => {
   expect(paramsChanged({ a: "1", b: "2" }, { a: "1", b: "2" })).toBe(false);
   expect(paramsChanged({ a: "1" }, {})).toBe(false);
   expect(paramsChanged({ a: "1" }, { a: "3" })).toBe(true);
-  expect(renamedFields({ opName: "А", x: "1" }, { opName: "А", x: "2" }, "Б")).toEqual({ opName: "Б", x: "2" });
 });
