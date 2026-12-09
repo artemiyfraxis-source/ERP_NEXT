@@ -17,11 +17,19 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
+
+from app.modules.equipment_setup.setup_model import decimal_of
 
 CONTACT, APPLICATOR, HEIGHT = "contact", "applicator", "crimp_height_mm"
 DEFAULT_LABELS = {CONTACT: "Клемма", APPLICATOR: "Аппликатор", HEIGHT: "Высота обжима жилы"}
 _NUMBER = r"(\d+(?:[.,]\d+)?)"
+# The same margin the press card uses (`Ob099Setup.tsx` EPS): a value the screen shows as «в допуске» is never refused
+# here, else the setter would be stuck between a ✓ and a 422 (review 09.12: «2,5504» against 2,45–2,55).
+MARGIN = Decimal("0.0005")
+# An ETK applicator is a list of БД.ТЕР codes («S5/M5/A2», «A1, A2»); Cyrillic «А» is the Latin «A» (the builder allows both).
+_CODES = re.compile(r"[/,;]")
+_LATIN = str.maketrans({"А": "A", "а": "A"})
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,7 @@ class Required:
 @dataclass
 class Check:
     needs_as_is: list[dict] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)  # a recorded number that does not parse — a 422, never skipped
     nominal_only: list[dict] = field(default_factory=list)
     checked: set[str] = field(default_factory=set)  # labels the server compared (casefolded)
 
@@ -69,10 +78,8 @@ def required(document: Mapping | None, position: int) -> Required:
 
 
 def _decimal(text: str) -> Decimal | None:
-    try:
-        return Decimal(text.strip().replace(",", "."))
-    except (InvalidOperation, ValueError):
-        return None
+    """One parser with the save path (`setup_values` → `decimal_of`): spaces dropped, NaN / Infinity → None."""
+    return decimal_of(text)
 
 
 def _comma(value: Decimal) -> str:
@@ -98,7 +105,13 @@ def nominal(text: str) -> Decimal | None:
 
 
 def _key(text: str) -> str:
-    return re.sub(r"[\s_\-–.]", "", text.upper())
+    return re.sub(r"[\s_\-–.]", "", text.translate(_LATIN).upper())
+
+
+def _codes(text: str) -> set[str]:
+    """«S5/M5/A2» → {S5, M5, A2}: the recorded applicator is fine when it is ANY code of the ETK list (a series contact
+    has all A-applicators of the series — owner's rule)."""
+    return {_key(item) for item in _CODES.split(text) if _key(item)}
 
 
 def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None) -> Check:
@@ -116,21 +129,23 @@ def check(need: Required, values: Mapping[str, str], contact: str, labels: Mappi
     applicator = _text(values.get(APPLICATOR))
     if need.applicator and applicator:
         result.checked.add(labels[APPLICATOR].casefold())
-        if _key(applicator) not in {_key(item) for item in need.applicator.split(",")}:
+        if _key(applicator) not in _codes(need.applicator):
             result.needs_as_is.append(deviation(APPLICATOR, f"{need.applicator} (из ЭТК)", applicator))
     height_text = _text(values.get(HEIGHT))
     height = _decimal(height_text) if height_text else None
+    if height_text and height is None:
+        result.unreadable.append(f"{labels[HEIGHT]}: «{height_text}» — не число")
     if need.crimp_height and height is not None:
         limits, middle = bounds(need.crimp_height), nominal(need.crimp_height)
         if limits:
             result.checked.add(labels[HEIGHT].casefold())
-            if not limits[0] <= height <= limits[1]:
+            if not limits[0] - MARGIN <= height <= limits[1] + MARGIN:
                 words = "" if "–" in need.crimp_height or "-" in need.crimp_height else \
                     f" · допуск {_comma(limits[0])}–{_comma(limits[1])}"
                 result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", height_text))
         elif middle is not None:
             result.checked.add(labels[HEIGHT].casefold())
-            if height != middle:
+            if abs(height - middle) >= MARGIN:
                 result.nominal_only.append(deviation(
                     HEIGHT, f"{need.crimp_height} мм (из ЭТК · допуск не задан, отличие {'+' if height > middle else '−'}"
                             f"{_comma(abs(height - middle))} мм)", height_text))

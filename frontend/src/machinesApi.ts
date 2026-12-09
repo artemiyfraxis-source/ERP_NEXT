@@ -89,7 +89,9 @@ export interface UnitSetup {
     source?: { task_id: string; operation_id: string; etk_position: number } | null }[];
   history: { at: string; by: string; operation: string; reason: string; values: Record<string, string>;
     /** «Подтвердить, как есть»: принято не как требуется — своя причина и каждое отличие. */
-    as_is?: boolean; as_is_reason?: string; deviations?: SetupDeviation[] }[];
+    as_is?: boolean; as_is_reason?: string; deviations?: SetupDeviation[];
+    /** Наладка по заданию, которую сервер не сверил с ЭТК (ЭТК не прочитана): почему. */
+    not_checked?: string }[];
   online: boolean;
 }
 

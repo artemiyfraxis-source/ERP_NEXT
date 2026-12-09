@@ -47,7 +47,12 @@ export function crimpFacts(crimp: MachineQueueCrimp[] | undefined) {
   };
 }
 
-const plainKey = (text: string) => text.toUpperCase().replace(/[\s_\-–.]/g, "");
+/** Имя для сравнения: без пробелов и разделителей, кириллическая «А» = латинская «A» (коды аппликаторов БД.ТЕР). */
+export const plainKey = (text: string) => text.replace(/[Аа]/g, "A").toUpperCase().replace(/[\s_\-–.]/g, "");
+
+/** Коды из списка ЭТК: «S5/M5/A2», «A1, A2», «A1; A2» → ключи; подходит ЛЮБОЙ (у контакта серии — все аппликаторы
+ *  серии, правило владельца). Тот же разбор, что у сервера (`press_setup_check._codes`). */
+export const nameCodes = (text: string) => new Set(text.split(/[/,;]/).map(plainKey).filter(Boolean));
 
 /** Ключ строки очереди = источник задания наладки: задание · операция · позиция ЭТК. */
 export const rowKeyOf = (source: { task_id: string; operation_id: string; etk_position: number }) =>
@@ -56,7 +61,7 @@ export const rowKeyOf = (source: { task_id: string; operation_id: string; etk_po
 function rowOption(row: MachineQueueRow, task: OpenTask | undefined, pressApplicator: string): PressOption {
   const facts = crimpFacts(row.crimp);
   const swap = Boolean(facts.applicator && pressApplicator
-    && !facts.applicator.split(",").map(plainKey).includes(plainKey(pressApplicator)));
+    && !nameCodes(facts.applicator).has(plainKey(pressApplicator)));
   const parts: ReactNode[] = [];
   if (facts.terminal) parts.push(<Fragment key="t">клемма <b>{facts.terminal}</b></Fragment>);
   if (facts.wire) parts.push(<Fragment key="w">провод <b>{facts.wire}</b></Fragment>);

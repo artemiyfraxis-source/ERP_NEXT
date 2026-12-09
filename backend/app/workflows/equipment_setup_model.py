@@ -252,7 +252,8 @@ def history(session, unit_id: UUID, now: datetime) -> list[dict]:
         result.append({"at": at.isoformat(), "by": details.get("by", ""), "operation": details.get("operation", ""),
                        "reason": details.get("reason", ""), "values": json.loads(details.get("values") or "{}"),
                        "as_is": details.get("as_is") == "1", "as_is_reason": details.get("as_is_reason", ""),
-                       "deviations": json.loads(details.get("deviations") or "[]")})
+                       "deviations": json.loads(details.get("deviations") or "[]"),
+                       "not_checked": details.get("not_checked", "")})
     return result
 
 
@@ -323,7 +324,7 @@ def _unit(session, inventory: str) -> Unit:
 
 
 def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal: Principal, now: datetime,
-           operation: str, deviations: list[dict] | None = None) -> tuple[int, dict[str, str]]:
+           operation: str, deviations: list[dict] | None = None, not_checked: str = "") -> tuple[int, dict[str, str]]:
     """Validate the values, store them as the unit's current configuration (version check) and journal them."""
     from app.modules.equipment_setup.setup_model import setup_values
     from app.shared.events import AuditEvent
@@ -346,6 +347,8 @@ def _write(session, audit, unit: Unit, payload: ConfigurationPayload, principal:
                  # `deviations` — the server's own check of a setup by task (press_setup_check) when it ran; a
                  # difference from an ETK nominal without tolerance is journaled even without «как есть».
                  **({"as_is": "1", "as_is_reason": " ".join(payload.as_is_reason.split())} if payload.as_is else {}),
+                 # A press setup by task whose ETK operation could not be read: not a verified setup — said so.
+                 **({"not_checked": not_checked} if not_checked else {}),
                  **({"deviations": json.dumps(listed, ensure_ascii=False)} if (listed := (
                      deviations if deviations is not None
                      else [item.model_dump() for item in payload.deviations] if payload.as_is else [])) else {})}))
@@ -368,32 +371,44 @@ def _http(action):
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
-def _task_document(session, source: dict, techcards_factory) -> dict | None:
-    """The pinned issued ETK document of the setup task's production task (the press queue's reader)."""
+def _task_document(session, source: dict, techcards_factory) -> tuple[dict | None, str]:
+    """The pinned issued ETK document of the setup task's production task (the press queue's reader); no document —
+    why, in words for the journal."""
     from app.modules.production import cutting_api
     from app.modules.production.infrastructure import ProductionTaskRow
     row = session.get(ProductionTaskRow, UUID(source["task_id"]))
     if row is None:
-        return None
+        return None, "задание не найдено"
     key = (row.project, row.item, row.techcard_revision)
-    return cutting_api._documents(techcards_factory, {key}).get(key)
+    document = cutting_api._documents(techcards_factory, {key}).get(key)
+    return (document, "") if document else (None, "нет выданной ЭТК (карта в черновике или без закреплённой ревизии)")
 
 
 def _checked_deviations(session, unit: Unit, snapshot: dict, payload: ConfigurationPayload,
-                        techcards_factory) -> list[dict] | None:
+                        techcards_factory) -> tuple[list[dict] | None, str]:
     """A setup by task, compared by the server with its ETK operation. Out of the ETK (tolerance, terminal, applicator)
     without «как есть» — 422; with it — the journal keeps the server's deviations (the screen's list must name each of
     them, else it is stale), plus what the screen compared and the server cannot (an эталон value). A difference from
-    a nominal without tolerance is journaled, never refused. None — the task names no ETK operation: nothing to check."""
+    a nominal without tolerance is journaled, never refused. Only the presses (`machine_queue.PRESSES`): a cut-and-crimp
+    machine's setup is not a press setup. Returns (deviations, not_checked): (None, "") — nothing to check (not a press,
+    no ETK operation named); (None, why) — the ETK operation could not be read: journaled as «не сверено с ЭТК»."""
+    from app.modules.production import machine_queue
     from . import press_setup_check as press
     source = operation_source(snapshot)
-    if source is None:
-        return None
-    need = press.required(_task_document(session, source, techcards_factory), source["etk_position"])
+    if source is None or unit.inventory not in machine_queue.PRESSES:
+        return None, ""
+    document, missing = _task_document(session, source, techcards_factory)
+    if document is None:
+        return None, f"ЭТК не прочитана: {missing}"
+    need = press.required(document, source["etk_position"])
+    if need == press.Required():
+        return None, f"ЭТК не прочитана: в операции ЭТК {source['etk_position']} нет записей обжима"
     store = SqlAlchemySetupModels(session)
     model = _effective(unit, store.models(), store.overrides())
     labels = {item.key: item.label for item in (model.parameters if model is not None else ())}
     found = press.check(need, payload.values, payload.contact, labels)
+    if found.unreadable:  # the save path would refuse it too — never a skipped check
+        raise HTTPException(status_code=422, detail="; ".join(found.unreadable))
     if found.needs_as_is and not payload.as_is:
         raise HTTPException(status_code=422, detail=press.refusal(found.needs_as_is))
     screen = {item.parameter.casefold(): item.model_dump() for item in payload.deviations} if payload.as_is else {}
@@ -402,7 +417,7 @@ def _checked_deviations(session, unit: Unit, snapshot: dict, payload: Configurat
     own = [{**item, "on_machine": screen.get(item["parameter"].casefold(), {}).get("on_machine", "")}
            for item in found.needs_as_is + found.nominal_only]
     unchecked = [item for name, item in screen.items() if name not in found.checked]
-    return own + unchecked
+    return own + unchecked, ""
 
 
 @router.post("/{inventory}/configuration")
@@ -446,9 +461,9 @@ def record_configuration(inventory: str, payload: ConfigurationPayload, principa
             raise HTTPException(status_code=409, detail="Это задание наладки — для другого станка")
         snapshot = task_payload(task)
         operation = operation_text(uow.session, snapshot)
-        deviations = _checked_deviations(uow.session, unit, snapshot, payload, techcards_factory)
+        deviations, not_checked = _checked_deviations(uow.session, unit, snapshot, payload, techcards_factory)
         written["version"], written["values"] = _write(uow.session, uow.audit, unit, payload, principal, now,
-                                                       operation, deviations)
+                                                       operation, deviations, not_checked)
 
     task = _http(lambda: ready_by_configuration(payload.task_id, payload.task_version, setup(), principal=principal,
                                                 now=now, record=record))

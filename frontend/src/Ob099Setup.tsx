@@ -5,7 +5,7 @@ import { crimpText, etkCrimpEnds } from "./etkDraw";
 import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
-import { Ob099Queue, pressOptions, rowKeyOf } from "./Ob099Queue";
+import { nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
 
 /** Наладка пресса ОБ.099 (владелец 23.11.2026: «тут не готов всё ещё экран настройки»; навык erp-machine-hmi):
  *  одна главная команда — «Подтвердить наладку» с результатом рядом, «Что обжимаем» (задание наладки, операция из
@@ -44,12 +44,11 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
 /** Заглушка пульта пресса вместо провода: «A» или пусто — это не провод. */
 const stubWire = (text: string | null | undefined) => !(text ?? "").trim() || /^A$/i.test((text ?? "").trim());
 
-const plainKey = (text: string) => text.toUpperCase().replace(/[\s_\-–.]/g, "");
 
-/** Одно из перечисленных («A, B» / «A; B») совпадает со значением пресса; без требования — не сравнивается. */
+/** Одно из перечисленных («A, B» / «A; B» / «S5/M5/A2») совпадает со значением пресса; без требования — не сравнивается. */
 function sameName(required: string, live: string | null): boolean | null {
   if (!required || !live || required.includes(":")) return null;
-  return required.split(/[,;]/).map(plainKey).filter(Boolean).includes(plainKey(live));
+  return nameCodes(required).has(plainKey(live));
 }
 
 const decimal = (text: string) => Number(text.replace(",", "."));
@@ -138,7 +137,7 @@ export function referenceCandidates(references: Reference[], contact: string, wi
   const applicatorKey = plainKey(applicator);
   return references.filter((item) => plainKey(item.contact) === key)
     .filter((item) => !wireKeys.length || wireFits(item.wire))
-    .filter((item) => !applicatorKey || !item.values.applicator || plainKey(item.values.applicator) === applicatorKey)
+    .filter((item) => !applicatorKey || !item.values.applicator || nameCodes(applicator).has(plainKey(item.values.applicator)))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
 }
 

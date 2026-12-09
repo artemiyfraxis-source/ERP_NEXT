@@ -288,3 +288,13 @@ it("the setup journal shows a difference from an ETK nominal without tolerance p
     .toContain("machine-muted");
   expect(within(fold).queryByText(/как есть/)).toBeNull();
 });
+
+it("the setup journal says a setup by task was not checked against the ETK when the server could not read it", async () => {
+  serve({ ...SETUP, history: [{ at: "2026-11-19T09:20:00+03:00", by: "Иван", operation: "РЗ-0035", reason: "", values: { crimp_height_mm: "2.58" },
+    as_is: false, as_is_reason: "", deviations: [], not_checked: "ЭТК не прочитана: нет выданной ЭТК (карта в черновике или без закреплённой ревизии)" }] });
+  const { container } = render(<Ob099CardView card={card()} />);
+  await screen.findByRole("table", { name: "Параметры пресса" });
+  const fold = [...container.querySelectorAll<HTMLDetailsElement>(".ob099-folds > details")][1];
+  fireEvent.click(fold.querySelector("summary")!);
+  expect(within(fold).getByText(/^не сверено с ЭТК — ЭТК не прочитана: нет выданной ЭТК/).className).toContain("tone-warn");
+});

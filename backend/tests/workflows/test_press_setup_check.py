@@ -50,7 +50,10 @@ def press_task(setup_world, monkeypatch):
             session.add(SetupModelParameterRow(model_id=model_id, param_key=key, position=position, label=label,
                                                unit=measure, source="etk", source_field=""))
     document = {"value": etk("2,50 ± 0,05")}
-    monkeypatch.setattr(equipment_setup_model, "_task_document", lambda session, source, factory: document["value"])
+    monkeypatch.setattr(equipment_setup_model, "_task_document", lambda session, source, factory: (
+        (document["value"], "") if document["value"] else (None, "нет выданной ЭТК (карта в черновике или без закреплённой ревизии)")))
+    from app.modules.production import machine_queue
+    monkeypatch.setattr(machine_queue, "PRESSES", ("ОБ.019",))  # the setup world's unit plays a press
     return sessions, task, document
 
 
@@ -110,11 +113,51 @@ def test_a_difference_from_a_nominal_without_tolerance_is_journaled_never_refuse
                                     "required": "2,50 мм (из ЭТК · допуск не задан, отличие +0,08 мм)"}]
 
 
-def test_a_task_without_an_etk_operation_and_a_manual_setup_are_not_checked(press_task, monkeypatch):
+def test_an_unreadable_etk_is_journaled_as_not_checked_and_a_manual_setup_is_not_checked(press_task):
     _, task, document = press_task
-    document["value"] = None  # the ETK is not readable: nothing to compare, nothing refused
+    document["value"] = None  # the ETK is not readable: nothing compared, nothing refused — but said in the journal
     tech = _login("tech")
     assert _post(tech, task, values={"crimp_height_mm": "2,58"}).status_code == 200
+    entry = tech.get(SETUP_CARD).json()["history"][0]
+    assert entry["not_checked"] == "ЭТК не прочитана: нет выданной ЭТК (карта в черновике или без закреплённой ревизии)"
+    assert entry["deviations"] == []
     by_hand = tech.post(CONFIGURE, json={"expected_version": 1, "values": {"crimp_height_mm": "3,00"}, "reason": "проба"},
                         headers=_csrf(tech))
     assert by_hand.status_code == 200, by_hand.text
+
+
+def test_another_machines_setup_by_task_is_not_a_press_setup(press_task, monkeypatch):
+    from app.modules.production import machine_queue
+    _, task, _ = press_task
+    monkeypatch.setattr(machine_queue, "PRESSES", ("ОБ.099.1", "ОБ.099.2"))  # ОБ.019 is not a press again
+    tech = _login("tech")
+    done = _post(tech, task, values={"crimp_height_mm": "2,58", "applicator": "A-0218"})
+    assert done.status_code == 200, done.text
+    entry = tech.get(SETUP_CARD).json()["history"][0]
+    assert (entry["deviations"], entry["not_checked"]) == ([], "")
+
+
+@pytest.mark.parametrize(("typed", "status"), [("2, 58", 422), ("2,580", 422), ("2.58", 422), ("NaN", 422),
+                                               ("2,5504", 200), ("2,5506", 422), ("", 200)])
+def test_one_parser_with_the_save_path_and_the_screens_margin(press_task, typed, status):
+    """«2, 58» is 2,58 for the save path — so for the check too; NaN is a 422, never a 500 or a skipped check; the
+    screen's 0,0005 margin holds here as well: 2,5504 is in 2,45–2,55, 2,5506 is not."""
+    _, task, _ = press_task
+    tech = _login("tech")
+    values = {"applicator": "A-0039", **({"crimp_height_mm": typed} if typed else {})}
+    answer = _post(tech, task, values=values)
+    assert answer.status_code == status, answer.text
+    if typed == "NaN":
+        assert "не число" in answer.json()["detail"]
+    elif status == 422:
+        assert answer.json()["detail"].startswith("Вне допуска ЭТК: Высота обжима жилы")
+
+
+@pytest.mark.parametrize(("recorded", "fine"), [("A2", True), ("А2", True), ("a2", True), ("M5", True), ("A3", False)])
+def test_an_etk_applicator_list_takes_any_of_its_codes(recorded, fine):
+    need = press.required(etk("2,50 ± 0,05", applicator="S5/M5/A2"), 3)
+    found = press.check(need, {"applicator": recorded, "crimp_height_mm": "2,50"}, "39-00-0039")
+    assert (found.needs_as_is == []) is fine
+    if not fine:
+        assert press.refusal(found.needs_as_is) == ("Не как в ЭТК: Аппликатор A3 — нужно S5/M5/A2 (из ЭТК) — поправьте на "
+                                                    "прессе или подтвердите «как есть» с причиной")

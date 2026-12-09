@@ -338,3 +338,17 @@ it("crimp steps whose ETK names no press are listed by name, not hidden behind �
   expect(screen.getByText(/^В ЭТК не указан пресс: РЗ-0040 · 591К\.3 · КБ1 · ЭТК 2/)).toBeTruthy();
   expect(screen.queryByText(/нет операций опрессовки/)).toBeNull();
 });
+
+it("an ETK applicator list «S5/M5/A2» takes any of its codes, Cyrillic «А» as Latin; another code differs", async () => {
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "S5/M5/A2", crimpHeight: "1,10-1,20" }] } }] } } }) });
+  const { unmount } = render(<Ob099Setup inventory="ОБ.099.1" live={{ ...LIVE, job: { ...LIVE.job, applicator: "А2" }, crimp: { ...LIVE.crimp, height_mm: 1.15 } }}
+    fresh canWrite setup={SETUP} error="" reload={async () => undefined} />);
+  await waitFor(() => expect(within(row("Аппликатор")).getByText("S5/M5/A2")).toBeTruthy());
+  expect(within(row("Аппликатор")).getByLabelText("как требуется")).toBeTruthy();
+  expect(row("Аппликатор").className).toBe("");
+  unmount();
+  render(<Ob099Setup inventory="ОБ.099.1" live={{ ...LIVE, job: { ...LIVE.job, applicator: "A3" }, crimp: { ...LIVE.crimp, height_mm: 1.15 } }}
+    fresh canWrite setup={SETUP} error="" reload={async () => undefined} />);
+  await waitFor(() => expect(row("Аппликатор").className).toBe("is-diff"));
+});
