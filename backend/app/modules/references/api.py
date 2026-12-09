@@ -20,7 +20,7 @@ from app.shared.http_auth import (
     references_maps_view_principal, references_view_principal, refuse_api_tokens,
 )
 
-from .add_rights import refuse_moves, refuse_renames, references_add_principal
+from .add_rights import may_rename, refuse_moves, refuse_renames, references_add_principal
 
 from .application import (
     ColumnCommand, CreateRecordCommand, EditRecordCommand, FieldEdit, ReferencePair, ReplaceMapsCommand, ReplaceSnapshotCommand, TechRecordInput,
@@ -28,7 +28,7 @@ from .application import (
     SaveColumnViewCommand, ViewColumn, column_views, save_column_view, material_columns, removed_columns,
     replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
-from .application import MoveRecordCommand, family_member, move_record
+from .application import MoveRecordCommand, NewDiameters, NewHookup, family_member, move_record
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
 from .equipment import EXTRA_KEYS, next_instance_inventory, next_model_inventory, next_row_number
@@ -664,6 +664,63 @@ def _old_hookup(record_id: UUID, old: HookupValues | None, uow_factory) -> Hooku
         raise HTTPException(status_code=409, detail="Провод уже поменяли — откройте его заново") from error
 
 
+class NewDiametersPayload(BaseModel):
+    dia_id: UUID | None = None  # the D-table row the cable's name already has
+    old: dict[str, str] = Field(default_factory=dict, max_length=3)
+    value: dict[str, str] = Field(max_length=3)
+
+
+class NewRecordPayload(RecordCreatePayload):
+    # REFA-04: what the cable forms save along with a new record, in the same transaction — nothing is left behind
+    # when any part is refused. `hookup` — a монтажный wire's structure (`old`: the mark's structure the screen
+    # showed, a new colour of a structured mark); `diameters` — D1–D3 of a coax cable named by its «Марка».
+    hookup: HookupPayload | None = None
+    diameters: NewDiametersPayload | None = None
+
+
+class RecordSavePayload(RecordEditPayload):
+    # REFA-04: a cable form's save of an existing row in one transaction — the cells, D1–D3 (`old`/`dia_id` — of the
+    # cable's name before the edit), the mark's structure, then the move to `tab`. Without them — a plain cell edit.
+    edits: list[FieldEditPayload] = Field(default_factory=list, max_length=MAX_ROW_EDITS)
+    hookup: HookupPayload | None = None
+    diameters: NewDiametersPayload | None = None
+    tab: TechOperationTab | None = None
+
+
+EXISTING_PARTS_REFUSED = ("D1–D3 имеющейся строки, строение марки и перенос в другую базу меняет только тот, кому "
+                          "«Справочник» открыт на правку")
+
+
+def _new_hookup(hookup: HookupPayload | None, mark: str) -> NewHookup | None:
+    if hookup is None:
+        return None
+    old = None
+    if hookup.old is not None:
+        try:
+            old = HookupWire.create(mark=mark or "?", series=hookup.old.series,
+                                    gauge_id=hookup.old.gauge_id, insulation=hookup.old.insulation,
+                                    outer_d_mm=hookup.old.outer_d_mm, voltage_v=hookup.old.voltage_v,
+                                    temp_min_c=hookup.old.temp_min_c, temp_max_c=hookup.old.temp_max_c)
+        except ReferenceValidationError as error:
+            raise HTTPException(status_code=409, detail="Провод уже поменяли — откройте его заново") from error
+    return NewHookup(series=hookup.series, gauge_id=hookup.gauge_id, insulation=hookup.insulation,
+                     outer_d_mm=hookup.outer_d_mm, voltage_v=hookup.voltage_v, temp_min_c=hookup.temp_min_c,
+                     temp_max_c=hookup.temp_max_c, old=old, conductor_material=hookup.conductor_material,
+                     insulation_thickness_mm=hookup.insulation_thickness_mm)
+
+
+def _rewrites_shared(hookup: HookupPayload | None, diameters: NewDiametersPayload | None) -> bool:
+    """Whether a new record's save also changes what already exists: the D row its name already has, or the structure
+    of a mark that has other colours. An add-only person («erprefadd») gives the new record's own values only."""
+    if diameters is not None and diameters.dia_id is not None:
+        return True
+    if hookup is None or hookup.old is None:
+        return False
+    values = HookupValues.model_fields
+    return (any(getattr(hookup, name) != getattr(hookup.old, name) for name in values)
+            or hookup.conductor_material is not None or hookup.insulation_thickness_mm is not None)
+
+
 @router.put("/cables/{record_id}/hookup")
 def save_hookup_wire(
     record_id: UUID,
@@ -806,10 +863,14 @@ def put_covering_group(
     return _record_json(record)
 
 
+def _new_diameters(diameters: NewDiametersPayload | None) -> NewDiameters | None:
+    return None if diameters is None else NewDiameters(value=diameters.value, dia_id=diameters.dia_id, old=diameters.old)
+
+
 @router.patch("/tech-operations/{record_id}")
 def edit_tech_record(
     record_id: UUID,
-    payload: RecordEditPayload,
+    payload: RecordSavePayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
@@ -819,10 +880,15 @@ def edit_tech_record(
     edits = [(item.field, item.value) for item in payload.edits]
     refuse_renames(principal, current, edits)
     refuse_moves(principal, current, edits)
+    parts = payload.hookup is not None or payload.diameters is not None or payload.tab is not None
+    if parts and not may_rename(principal):
+        raise HTTPException(status_code=403, detail=EXISTING_PARTS_REFUSED)
+    mark = str((current.fields.get("Марка") or current.display_text) if current is not None else "")
     record = _run_edit(lambda: edit_record(EditRecordCommand(
         record_id=record_id,
         edits=tuple(FieldEdit(item.field, item.old, item.value) for item in payload.edits),
         actor=principal.actor, now=now, version=payload.version,
+        hookup=_new_hookup(payload.hookup, mark), diameters=_new_diameters(payload.diameters), move_to=payload.tab,
     ), uow_factory()))
     return _record_json(record)
 
@@ -901,7 +967,7 @@ def put_column_view(
 
 @router.post("/tech-operations", status_code=201)
 def create_tech_record(
-    payload: RecordCreatePayload,
+    payload: NewRecordPayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
@@ -911,8 +977,12 @@ def create_tech_record(
     try: tab = TechOperationTab(payload.tab)
     except ValueError as error: raise HTTPException(status_code=422, detail="Неизвестная база") from error
     tab = _run(lambda: family_member(tab, payload.cable_kind, payload.ter_kind))
+    if _rewrites_shared(payload.hookup, payload.diameters) and not may_rename(principal):
+        raise HTTPException(status_code=403, detail=EXISTING_PARTS_REFUSED)
+    hookup = _new_hookup(payload.hookup, str(payload.fields.get("Марка") or ""))
+    diameters = _new_diameters(payload.diameters)
     record = _run_edit(lambda: create_record(CreateRecordCommand(
-        tab=tab, fields=payload.fields, actor=principal.actor, now=now,
+        tab=tab, fields=payload.fields, actor=principal.actor, now=now, hookup=hookup, diameters=diameters,
     ), uow_factory()))
     return _record_json(record)
 

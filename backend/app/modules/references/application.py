@@ -13,6 +13,9 @@ from datetime import datetime
 from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from sqlalchemy import text
+
+from app.shared.advisory_lock import lock_key
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 
@@ -39,7 +42,8 @@ from .equipment import (
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
 )
 from .technology import (
-    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, operation_grade_problem, schema_columns,
+    COAX_CABLE_DIAMETERS_REASON, TECH_SNAPSHOT_SCHEMA_VERSION, is_coax_cable_column, checked_numbers,
+    operation_grade_problem, schema_columns,
     schema_display_text, schema_keys, stored_schema_keys, sync_schema_fields, terminal_card_problems, terminal_field_twins,
 )
 
@@ -276,6 +280,34 @@ class EditRecordCommand:
     actor: Actor
     now: datetime
     version: int | None = None
+    # REFA-04: what a cable form saves with the row, in the same transaction (`edit_record`)
+    hookup: "NewHookup | None" = None  # «Монтажные провода»: the mark's structure
+    diameters: "NewDiameters | None" = None  # «Коаксиальные кабели»: D1–D3 of the cable's name before the edit
+    move_to: TechOperationTab | None = None  # «перенести в другую базу» of the family, after the edit
+
+
+@dataclass(frozen=True)
+class NewHookup:
+    """The structure of the монтажный wire being created (REFA-04), as `SaveHookupCommand` takes it."""
+    series: str
+    gauge_id: UUID
+    insulation: str = ""
+    outer_d_mm: str = ""
+    voltage_v: str = ""
+    temp_min_c: str = ""
+    temp_max_c: str = ""
+    old: HookupWire | None = None  # the mark's structure the screen showed (a new colour of a structured mark)
+    conductor_material: str | None = None
+    insulation_thickness_mm: str | None = None
+
+
+@dataclass(frozen=True)
+class NewDiameters:
+    """D1–D3 of the coax cable being created (REFA-04), as `SetCoaxDiametersCommand` takes them; `dia_id` / `old` — the
+    D-table row the cable's name already has (None / empty — none)."""
+    value: dict[str, str]
+    dia_id: UUID | None = None
+    old: dict[str, str] = dc_field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -288,6 +320,8 @@ class CreateRecordCommand:
     # БД.ТЕР kind («contact» / «lug»). None — the record goes to `tab` itself.
     cable_kind: CableKind | None = None
     ter_kind: str | None = None
+    hookup: NewHookup | None = None  # «Монтажные провода»: written with the record (REFA-04)
+    diameters: NewDiameters | None = None  # «Коаксиальные кабели»: written with the record (REFA-04)
 
 
 def _search_text(record: TechOperationRecord) -> str:
@@ -298,6 +332,78 @@ def _check_terminal_card(tab: TechOperationTab, fields: dict[str, str]) -> None:
     """БД.ТЕР: a card the database CHECKs would refuse (gender, insulation Ø, datasheet) is refused here in words."""
     if tab in TERMINAL_TABS and (problems := terminal_card_problems(fields)):
         raise ReferenceValidationError("; ".join(problems))
+
+
+def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapping[str, str]) -> dict[str, str]:
+    """REFA-05 / REFB-02: the numbers the ETK generator and the БД.ОП norms read — a written one is a number ≥ 0
+    («abc», «-5», «два» refused); returns `after` with a БД.ОП norm written with a decimal point."""
+    fields, problems = checked_numbers(tab.value, before, after)
+    if problems:
+        raise ReferenceValidationError("; ".join(problems))
+    return fields
+
+
+MATERIAL_GROUP_FIELD = "Группа"
+MATERIAL_GROUP_REASON = "Группа: выберите группу расходника — без неё запись не видна во вкладке «Расходники»"
+
+
+def _check_material_group(tab: TechOperationTab, fields: Mapping[str, str], edited: set[str] | None = None) -> None:
+    """REFA-03: a «Расходники» row lists under its «Группа»; a row written without one would vanish from the tab. Checked
+    on «+ Запись» and on an edit of «Группа»; a record made from a stock lot keeps its own flow (the warehouse screen)."""
+    if (tab == TechOperationTab.MATERIAL and (edited is None or MATERIAL_GROUP_FIELD in edited)
+            and not str(fields.get(MATERIAL_GROUP_FIELD) or "").strip()):
+        raise ReferenceValidationError(MATERIAL_GROUP_REASON)
+
+
+def _fold(value: object) -> str:
+    return "".join(str(value or "").casefold().split())
+
+
+def _identity(tab: TechOperationTab, fields: Mapping[str, str]) -> tuple[str, str] | None:
+    """REFA-01: what a record is known by in its base — (key, words for the refusal); None — nothing to compare. A
+    контакт / наконечник — its article; a БД.КОАКС row — article × cable (one row per cable of a connector); a cable
+    of a non-монтажный base — its mark (a монтажный wire: mark × colour, `_check_wire_row`); a material — its name."""
+    if tab in TERMINAL_TABS:
+        article = str(fields.get("terArticle") or "").strip()
+        return (_fold(article), f"Запись с артикулом «{article}»") if article else None
+    if tab == TechOperationTab.COAX:
+        article = str(fields.get("coaxArticle") or fields.get("Артикул") or "").strip()
+        wire = str(fields.get("coaxWire") or fields.get("Провод") or "").strip()
+        words = f"Разъём с артикулом «{article}»" + (f" под кабель «{wire}»" if wire else "")
+        return (f"{_fold(article)}|{cable_key(wire)}", words) if article else None
+    if tab in CABLE_TABS and tab != TechOperationTab.WIRE:
+        mark = str(fields.get(MARK_FIELD) or "").strip()
+        return (cable_key(mark), f"Кабель «{mark}»") if cable_key(mark) else None
+    if tab in MATERIAL_TABS:
+        name = str(fields.get("Наименование") or "").strip()
+        return (_fold(name), f"Материал «{name}»") if name else None
+    return None
+
+
+def _lock_identity(uow: UnitOfWork, tab: TechOperationTab, key: str) -> None:
+    """Serializes the writers of one record identity of a base family until the transaction ends (PostgreSQL; SQLite
+    has one writer): a double or concurrent submit waits, then reads the first one's row and is refused."""
+    session = getattr(uow, "session", None)
+    if key and session is not None and session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                        {"key": lock_key("references-identity", f"{family_root(tab).value}:{key}")})
+
+
+def _check_unique(tab: TechOperationTab, fields: Mapping[str, str], uow: UnitOfWork,
+                  self_id: UUID | None = None) -> None:
+    """REFA-01: no second record of the same identity (`_identity`) in the base family — a double submit or a retry
+    after a refusal gives one record. Read under the transaction of the write, after `_lock_identity`."""
+    identity = _identity(tab, fields)
+    if identity is None:
+        return
+    key, words = identity
+    _lock_identity(uow, tab, key)
+    for other in uow.tech_operations.list(tab=tab_family(tab), query="", limit=100_000):
+        if other.id == self_id:
+            continue
+        other_key = cable_key(cable_mark(other)) if tab in CABLE_TABS else (_identity(other.tab, other.fields) or ("",))[0]
+        if other_key == key:
+            raise ReferenceValidationError(f"{words} уже есть в базе — вторую такую запись не создаю, откройте имеющуюся")
 
 
 def _check_edit_count(edits: tuple[FieldEdit, ...]) -> None:
@@ -400,6 +506,11 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
                       tab=equipment_tab(fields) if record.tab in EQUIPMENT_TABS else record.tab)
     updated = replace(updated, normalized_search=_search_text(updated))
     updated = prepare_material(updated, previous=record.fields)
+    updated = replace(updated, fields=_check_numbers(record.tab, record.fields, updated.fields))
+    updated = replace(updated, normalized_search=_search_text(updated))
+    _check_material_group(updated.tab, updated.fields, edited)
+    if (_identity(record.tab, record.fields) or ("",))[0] != (_identity(record.tab, updated.fields) or ("",))[0]:
+        _check_unique(record.tab, updated.fields, uow, record.id)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
         _check_wire_row(updated.fields, uow, record.id)
     uow.tech_operations.save(updated)
@@ -487,7 +598,47 @@ def _same_article(updated: TechOperationRecord, edits: tuple[FieldEdit, ...], no
 
 
 def edit_record(command: EditRecordCommand, uow: UnitOfWork) -> TechOperationRecord:
-    _check_edit_count(command.edits)
+    """A row edit; a cable form's save also carries D1–D3, the structure and the move to another base — one transaction
+    (REFA-04): a refusal of any part leaves the row, its structure and its D row as they were."""
+    extras = command.hookup is not None or command.diameters is not None or command.move_to is not None
+    if command.edits or not extras:
+        _check_edit_count(command.edits)
+    if not extras:
+        return _edit_only(command, uow)
+    with uow:
+        record = _editable(command.record_id, uow)
+        if (diameters := command.diameters) is not None:
+            if record.tab != TechOperationTab.CAB_COAX:
+                raise ReferenceValidationError("D1–D3 задаются только коаксиальному кабелю")
+            set_coax_diameters_in(SetCoaxDiametersCommand(
+                cable=cable_mark(record), dia_id=diameters.dia_id, old=diameters.old, value=diameters.value,
+                actor=command.actor, now=command.now,
+            ), uow)
+        updated = record
+        if command.edits:
+            record, updated = _edit_in(command.record_id, command.edits, command.now, uow)
+            _same_article(updated, command.edits, command.now, uow)
+            _audit("references.tech_record_edited", command.actor, command.now, {
+                "record_id": str(record.id), "tab": record.tab.value,
+                "fields": [edit.field for edit in command.edits],
+            }, uow)
+        if (hookup := command.hookup) is not None:
+            if updated.tab != TechOperationTab.WIRE:
+                raise ReferenceValidationError("Строение задаётся только монтажному проводу")
+            _wire, updated = save_hookup_in(SaveHookupCommand(
+                record_id=updated.id, series=hookup.series, gauge_id=hookup.gauge_id, insulation=hookup.insulation,
+                outer_d_mm=hookup.outer_d_mm, voltage_v=hookup.voltage_v, temp_min_c=hookup.temp_min_c,
+                temp_max_c=hookup.temp_max_c, old=hookup.old, actor=command.actor, now=command.now,
+                conductor_material=hookup.conductor_material, insulation_thickness_mm=hookup.insulation_thickness_mm,
+            ), uow)
+        if command.move_to is not None:
+            updated, _moved = _move_in(MoveRecordCommand(updated.id, command.move_to, command.actor, command.now), uow)
+        updated = uow.tech_operations.get(updated.id) or updated
+        uow.commit()
+    return updated
+
+
+def _edit_only(command: EditRecordCommand, uow: UnitOfWork) -> TechOperationRecord:
     with uow:
         record = uow.tech_operations.get(command.record_id)
         if record is not None and record.tab == TechOperationTab.MEASURING:
@@ -848,6 +999,7 @@ def _check_operation_code(before: TechOperationRecord | None, fields: Mapping[st
     old = operation_code(before.fields) if before is not None else ""
     if new == old:
         return
+    _lock_identity(uow, TechOperationTab.OPERATION, new.casefold())  # a double «Сохранить» waits, then is refused
     others = [item for item in _operation_rows(uow) if before is None or item.id != before.id]
     if new and any(operation_code(item.fields).casefold() == new.casefold() for item in others):
         raise ReferenceValidationError(f"Операция с номером «{new}» уже есть — номер операции должен быть уникальным")
@@ -905,12 +1057,15 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
         kind = CableKind(CABLE_KIND_BY_TAB[tab])
         fields = _wire_fields(kind, fields, uow, pad_own=True)
         if kind == CableKind.WIRE:
+            _lock_identity(uow, tab, cable_key(fields.get(MARK_FIELD)))
             _check_wire_row(fields, uow)
     else:
         # the owner's columns given empty — not those removed from the table (БД.КОАКС «Дата цены», 25.10.2026)
         pad = [name for name in custom_columns(tab, uow) if name not in _dropped_columns(tab)]
         fields = _without_empty_cable_columns(tab, {**{name: "" for name in pad}, **sync_schema_fields(tab.value, fields)})
     _check_terminal_card(tab, fields)
+    fields = _check_numbers(tab, {}, fields)
+    _check_unique(tab, fields, uow)
     if tab == TechOperationTab.OPERATION:
         _check_operation_code(None, fields, uow)
         _check_operation_grade(fields)
@@ -952,12 +1107,32 @@ def _wire_fields(kind: CableKind, fields: Mapping[str, str], uow: UnitOfWork, *,
 
 
 def create_record(command: CreateRecordCommand, uow: UnitOfWork) -> TechOperationRecord:
+    """A new record and what its form gives along — the structure of a монтажный wire, D1–D3 of a coax cable — in one
+    transaction (REFA-04): any refusal leaves nothing behind (no record, structure or D row), so a retry is not refused
+    as «уже есть»."""
     fields = _clean_new_fields(command.tab, command.fields)
     with uow:
         record = _create_in(command.tab, fields, uow, command.cable_kind, command.ter_kind)
+        _check_material_group(record.tab, record.fields)  # the tab the row was routed to (a shrink tube leaves «mat»)
         _audit("references.tech_record_created", command.actor, command.now, {
             "record_id": str(record.id), "tab": record.tab.value,
         }, uow)
+        if (hookup := command.hookup) is not None:
+            if record.tab != TechOperationTab.WIRE:
+                raise ReferenceValidationError("Строение задаётся только монтажному проводу")
+            _wire, record = save_hookup_in(SaveHookupCommand(
+                record_id=record.id, series=hookup.series, gauge_id=hookup.gauge_id, insulation=hookup.insulation,
+                outer_d_mm=hookup.outer_d_mm, voltage_v=hookup.voltage_v, temp_min_c=hookup.temp_min_c,
+                temp_max_c=hookup.temp_max_c, old=hookup.old, actor=command.actor, now=command.now,
+                conductor_material=hookup.conductor_material, insulation_thickness_mm=hookup.insulation_thickness_mm,
+            ), uow)
+        if (diameters := command.diameters) is not None:
+            if record.tab != TechOperationTab.CAB_COAX:
+                raise ReferenceValidationError("D1–D3 задаются только коаксиальному кабелю")
+            set_coax_diameters_in(SetCoaxDiametersCommand(
+                cable=cable_mark(record), dia_id=diameters.dia_id, old=diameters.old, value=diameters.value,
+                actor=command.actor, now=command.now,
+            ), uow)
         uow.commit()
     return record
 
@@ -985,23 +1160,29 @@ def move_record(command: MoveRecordCommand, uow: UnitOfWork) -> TechOperationRec
     `cable_kind` map, so the row recreated by a mirror reload (its cells still follow the mirror) or a row of that mark
     created anew lands in the same base; moving it back to the base the rule gives removes the entry."""
     with uow:
-        record = _editable(command.record_id, uow)
-        family = tab_family(record.tab)
-        if len(family) < 2 or command.tab not in family:
-            raise ReferenceValidationError(MOVE_FAMILY_REASON)
-        details: dict[str, object] = {}
-        if record.tab != command.tab and record.tab in CABLE_TABS:
-            details = _move_cable(record, CableKind(CABLE_KIND_BY_TAB[command.tab]), uow)
-        elif record.tab != command.tab:
-            uow.tech_operations.save(replace(record, tab=command.tab, edited_in_erp=True))
-            details = {"rule": ter_tab(ter_kind_of(record.fields)).value}
-        if record.tab != command.tab:
-            _audit("references.record_moved", command.actor, command.now, {
-                "record_id": str(record.id), "title": record.display_text, "from": record.tab.value,
-                "to": command.tab.value, **details}, uow)
+        moved, changed = _move_in(command, uow)
+        if changed:
             uow.commit()
-        moved = uow.tech_operations.get(record.id)
     return moved
+
+
+def _move_in(command: MoveRecordCommand, uow: UnitOfWork) -> tuple[TechOperationRecord, bool]:
+    """`move_record` inside an open unit of work (nothing committed): the record after, and whether it moved."""
+    record = _editable(command.record_id, uow)
+    family = tab_family(record.tab)
+    if len(family) < 2 or command.tab not in family:
+        raise ReferenceValidationError(MOVE_FAMILY_REASON)
+    details: dict[str, object] = {}
+    if record.tab != command.tab and record.tab in CABLE_TABS:
+        details = _move_cable(record, CableKind(CABLE_KIND_BY_TAB[command.tab]), uow)
+    elif record.tab != command.tab:
+        uow.tech_operations.save(replace(record, tab=command.tab, edited_in_erp=True))
+        details = {"rule": ter_tab(ter_kind_of(record.fields)).value}
+    if record.tab != command.tab:
+        _audit("references.record_moved", command.actor, command.now, {
+            "record_id": str(record.id), "title": record.display_text, "from": record.tab.value,
+            "to": command.tab.value, **details}, uow)
+    return uow.tech_operations.get(record.id), record.tab != command.tab
 
 
 def _move_cable(record: TechOperationRecord, kind: CableKind, uow: UnitOfWork) -> dict[str, object]:
@@ -1610,8 +1791,12 @@ def set_coax_diameters_in(command: SetCoaxDiametersCommand, uow: UnitOfWork,
     numbers in mm or empty; the old values must match (stale otherwise). The row is marked edited in ERP, so a mirror
     reload keeps it. Inside an open unit of work, nothing committed; `details` go into the audit."""
     key = normalized_cable_key(command.cable)
-    values = {name: clean_diameter(name, command.value.get(name, "")) for name in DIAMETERS}
     current = diameter_index(uow.tech_operations.list(tab=TechOperationTab.KAB_COAX, query="", limit=10_000)).get(key)
+    kept = current.fields if current is not None else {}
+    # a D value the save does not change stays as stored («—» of the sheet): only what is written is checked (REFA-05)
+    values = {name: (str(kept.get(name, "")).strip()
+                     if str(command.value.get(name, "")).strip() == str(kept.get(name, "")).strip()
+                     else clean_diameter(name, command.value.get(name, ""))) for name in DIAMETERS}
     if (current.id if current else None) != command.dia_id:
         raise StaleRecordError("Диаметры этого кабеля уже поменяли — откройте его заново")
     if current is None:
