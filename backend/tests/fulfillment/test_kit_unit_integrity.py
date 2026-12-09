@@ -290,8 +290,24 @@ def test_a_hand_corrected_position_is_left_alone_on_a_run_change_with_a_visible_
     request, _ = request.correct_line_unit(request.lines[0].id, corrected[0], Decimal(corrected[1]))
     resized = request.resized((ItemNeed(article=name, name=name, unit=unit, need=Decimal(need)),))
     assert [(line.unit, line.requirement) for line in resized.lines] == [(corrected[0], Decimal(corrected[1]))]
-    assert f"{name}: единица позиции исправлена вручную — пересчитайте количество сами" in resized.shortfall
+    assert (f"{name}: единица позиции ({corrected[0]}) отличается от спецификации ({unit}) — пересчитайте количество сами"
+            in resized.shortfall)
     assert resized.resized((ItemNeed(article=name, name=name, unit=unit, need=Decimal(need)),)) is resized  # once
+
+
+@pytest.mark.parametrize("need", ["3", "1"])  # growth and shrink
+def test_a_legacy_mixed_position_is_left_alone_on_a_run_change(need):
+    """REQ.26.0000146 «Компаунд»: 1 кг bound (the old rewrite) + 1 шт waiting, marked «нет на складе». Neither growth
+    («+2 шт» would become «+2 кг») nor shrink (a difference including кг) touches it — the note says why."""
+    bound = replace(FulfillmentLine.create(article="КОМПАУНД", name="Компаунд", unit="кг", requirement=Decimal("1")),
+                    reserved=Decimal("1"), lot=_snapshot())
+    waiting = replace(FulfillmentLine.create(article="КОМПАУНД", name="Компаунд", unit="шт", requirement=Decimal("1")),
+                      requirement_id=bound.requirement_id)
+    request = replace(_request(_wire()), lines=(bound, waiting), status=FulfillmentStatus.UNDERFILLED)
+    request = request.mark_absent(waiting.id, "Кладовщик", NOW)
+    resized = request.resized((ItemNeed(article="КОМПАУНД", name="Компаунд", unit="шт", need=Decimal(need)),))
+    assert [(line.unit, line.requirement) for line in resized.lines] == [("кг", Decimal("1")), ("шт", Decimal("1"))]
+    assert "Компаунд: единица позиции (кг, шт) отличается от спецификации (шт) — пересчитайте количество сами" in resized.shortfall
 
 
 # ── «Закрыть остаток» ────────────────────────────────────────────────────────────────────────────────────────────

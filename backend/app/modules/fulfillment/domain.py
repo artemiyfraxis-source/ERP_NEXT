@@ -148,7 +148,13 @@ def _unit_key(unit: str | None) -> str:
     return unit_key(unit)
 
 
-MANUAL_UNIT_NOTE = "единица позиции исправлена вручную — пересчитайте количество сами"
+# НЕДОБОР / the run-change answer when a position's unit differs from the kitset's (review of #1297).
+MANUAL_UNIT_NOTE = "отличается от спецификации"
+
+
+def unit_differs_note(name: str, line_units: str, spec_unit: str) -> str:
+    """«Компаунд: единица позиции (кг, шт) отличается от спецификации (шт) — пересчитайте количество сами»."""
+    return f"{name}: единица позиции ({line_units}) {MANUAL_UNIT_NOTE} ({spec_unit}) — пересчитайте количество сами"
 UNIT_FIX_HINT = ("единица заявки неверна → «Исправить единицу позиции»; "
                  "единица партии неверна → карточка партии на Складе")
 
@@ -1274,12 +1280,13 @@ class FulfillmentRequest:
         for key in order:
             item = wanted[key]
             own = [line for line in lines if item_line_key(line.article, line.name) == key]
-            # A position whose unit was corrected by hand («Исправить единицу позиции» keeps every part in one unit) is in
-            # another unit than the kitset: its quantity is never compared with the kitset's — the person recounts it
-            # (review of #1297). A legacy position with a part still in the kitset's unit (prod 115К.5, below) resizes.
+            # A position with ANY part in another unit than the kitset (corrected by hand, or a legacy line that took its
+            # lot's unit — REQ.26.0000146 «Компаунд» 1 кг + 1 шт) is never compared with the kitset's need: шт, м and кг
+            # are not added — the person recounts it (review of #1297).
             unit = _unit_key(item.unit)
-            if key in listed and unit and own and all(_unit_key(line.unit) != unit for line in own):
-                manual.append(f"{item.name or item.article}: {MANUAL_UNIT_NOTE}")
+            if key in listed and unit and own and any(_unit_key(line.unit) != unit for line in own):
+                units = ", ".join(dict.fromkeys(line.unit.strip() for line in own))
+                manual.append(unit_differs_note(item.name or item.article, units, item.unit.strip()))
                 continue
             have = sum((line.requirement for line in own), Decimal("0"))
             delta = item.need - have

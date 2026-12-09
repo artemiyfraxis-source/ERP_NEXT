@@ -75,7 +75,7 @@ def test_a_position_in_another_unit_than_the_kitset_is_left_alone_with_a_note():
     grown = request.resized((need("Кабель витой, длина 3м", "90", "м"),))
 
     assert [(item.requirement, item.unit) for item in grown.lines] == [(Decimal("10"), "шт")]
-    assert "Кабель витой, длина 3м: единица позиции исправлена вручную — пересчитайте количество сами" in grown.shortfall
+    assert "Кабель витой, длина 3м: единица позиции (шт) отличается от спецификации (м) — пересчитайте количество сами" in grown.shortfall
 
 
 def test_growth_adds_to_a_waiting_line_and_a_new_request_stays_new():
