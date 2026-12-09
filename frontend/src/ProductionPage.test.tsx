@@ -1626,3 +1626,27 @@ it("shows two returned boxes, the rest behind «ещё N…», and the card's ma
   expect(more).not.toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Исправить" })).toHaveLength(3);
 });
+
+it("a failed staff request with a valid ?operator= keeps the employee's queue and offers «Повторить», not «Сотрудник не найден»", async () => {
+  const requested: string[] = [];
+  const fitterId = viewAsFetch(requested);
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  let staffFails = true;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (String(input) === "/api/production/operators" && staffFails) {
+      return new Response(JSON.stringify({ detail: "Сервер недоступен" }), { status: 503, headers: { "Content-Type": "application/json" } });
+    }
+    return base(input, init);
+  });
+  window.history.replaceState(null, "", `/?section=myops&operator=${fitterId}`);
+  render(<ProductionPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { production: "view", myops: "view" } }} mine />);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Не удалось загрузить список сотрудников");
+  expect(await screen.findByText("ПЗ-0001", { exact: false, selector: ".mo-s" })).toBeInTheDocument();
+  expect(screen.queryByText("Сотрудник не найден")).not.toBeInTheDocument();
+  expect(screen.getByText("Вид сотрудника — только просмотр")).toBeInTheDocument();
+  staffFails = false;
+  fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByText("Вид сотрудника Оператор — только просмотр")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});

@@ -52,8 +52,9 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [shown, setShown] = useState<{ number: string; fixed: boolean; box?: ProductionBox } | null>(null);
   const [staff, setStaff] = useState<ProductionOperator[]>([]);
   const [staffSite, setStaffSite] = useState("");
-  // Список сотрудников пришёл: до того полосу «Вид сотрудника» не рисуем (имя ещё неизвестно).
-  const [staffLoaded, setStaffLoaded] = useState(false);
+  // Список сотрудников: пришёл — полоса с именем; не пришёл (обрыв) — не «Сотрудник не найден», а ошибка с «Повторить»,
+  // очередь сотрудника при этом видна. До ответа полосу не рисуем (имя ещё неизвестно).
+  const [staffState, setStaffState] = useState<"" | "ok" | "failed">("");
   // Отметка «коробку вернули» на карточке операции открывает её коробку в панели «Коробки на исправление».
   const [boxFocus, setBoxFocus] = useState<{ id: string; seq: number } | null>(null);
   const canEdit = canAct(principal, "production");
@@ -142,16 +143,21 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       .then((result) => setProjectDeadlines(Object.fromEntries(result.rows.map((row) => [row.project.toLowerCase(), { deadline: row.deadline, days_left: row.days_left }]))))
       .catch(() => setProjectDeadlines({}));
   }, [mine, canOverview]);
+  function loadStaff() {
+    productionApi.operators()
+      .then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); setStaffState("ok"); })
+      .catch(() => setStaffState("failed"));
+  }
   useEffect(() => {
     if (!mine || !canOverview) return;
-    productionApi.operators().then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); })
-      .catch(() => undefined).finally(() => setStaffLoaded(true));
-  }, [mine, canOverview]);
+    loadStaff();
+  }, [mine, canOverview]); // eslint-disable-line react-hooks/exhaustive-deps
   // Мастер площадки видит монтажников своей площадки, полный доступ — всех.
   const viewable = staff.filter((item) => hasFullAccess(principal) || !staffSite || item.site === staffSite);
   const viewedName = viewable.find((item) => item.id === viewAs)?.name ?? "";
   // ?operator= с чужим или устаревшим id: не «Вид сотрудника  — только просмотр» с пустым именем, а «не найден».
-  const viewedMissing = mine && Boolean(viewAs) && staffLoaded && !viewedName;
+  const viewedMissing = mine && Boolean(viewAs) && staffState === "ok" && !viewedName;
+  const viewedWho = viewedName ? ` ${viewedName}` : "";
   const acting = mine && Boolean(viewAs) && actFor === viewAs;
   const readOnly = mine && Boolean(viewAs) && !acting;
   const onBehalfOf = acting ? viewAs : "";
@@ -198,8 +204,9 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
     {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
-    {mine && viewAs && staffLoaded && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
-      <span>{viewedMissing ? "Сотрудник не найден" : acting ? `Работаете за сотрудника ${viewedName}` : `Вид сотрудника ${viewedName} — только просмотр`}</span>
+    {mine && canOverview && staffState === "failed" && <div className="error-banner load-error" role="alert"><span>Не удалось загрузить список сотрудников</span><button type="button" className="secondary" onClick={loadStaff}>Повторить</button></div>}
+    {mine && viewAs && staffState !== "" && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
+      <span>{viewedMissing ? "Сотрудник не найден" : acting ? `Работаете за сотрудника${viewedWho}` : `Вид сотрудника${viewedWho} — только просмотр`}</span>
       <span className="view-strip-actions">
         {viewedMissing && <a className="link-button" href="?section=production" onClick={(event) => {
           if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
