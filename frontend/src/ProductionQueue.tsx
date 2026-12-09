@@ -141,7 +141,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     // Номер ПФ уже в названии («ПФ-4 · Кабель…»): в заголовках окон его не повторять.
     const where = `${task.number} · ${pf ? stage : `этап ${operation.position} · ${stage}`}`;
     // Сначала сдать начатую: на планшете подсказки нет, поэтому причина серой «Начать» — словами у кнопки.
-    const otherRunning = !readOnly && !running && !done && Boolean(session);
+    // Только у карточки, которую иначе можно начать: у ждущей этап причина уже названа (walk 08.12 after: строка на каждой ПФ).
+    const otherRunning = !readOnly && !running && !done && !blocked && Boolean(session);
     const back = returnedBoxes.filter((box) => box.task_id === task.id && box.operation_id === operation.id);
     const stateId = `mo-state-${key}`;
     // Версия шаблона (владелец 17.10): откуда карточки операций ЭТК сейчас и не поменялись ли после первого «Начать».

@@ -222,7 +222,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         {look === "labels" && !readOnly && canPrint && <button type="button" className="secondary" disabled={disabled || group.partial_view}
           aria-haspopup="dialog" onClick={() => setView("outside")}>Отметить напечатанные вне ERP</button>}
         {(look === "mixed" || look === "labels") && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setView("labels")}>Этикетки группы</button>}
-        {!readOnly && !done && !session && activeSession && <small className="mo-why" id={`cut-why-${group.id}`}>Сначала сдайте начатую работу</small>}
+        {!readOnly && !done && !session && activeSession && !group.partial_view && <small className="mo-why" id={`cut-why-${group.id}`}>Сначала сдайте начатую работу</small>}
       </div>
     </div>
     {batch && <dl className="cutting-facts" aria-label="Сводка группы">
