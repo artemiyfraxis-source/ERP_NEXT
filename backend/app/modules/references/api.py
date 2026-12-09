@@ -28,7 +28,7 @@ from .application import (
     SaveColumnViewCommand, ViewColumn, column_views, save_column_view, material_columns, removed_columns,
     replace_maps, replace_snapshot, add_column, custom_columns, remove_column, set_coax_diameters, set_covering_group, coverings_catalog,
 )
-from .application import MoveRecordCommand, family_member, move_record
+from .application import MoveRecordCommand, NewDiameters, NewHookup, family_member, move_record
 from .lugs import lug_columns, ter_kind_of
 from .crimps import change_target, change_terminal, crimp_codes, crimp_overview, crimp_targets
 from .equipment import EXTRA_KEYS, next_instance_inventory, next_model_inventory, next_row_number
@@ -899,9 +899,42 @@ def put_column_view(
     return {"view": view, "columns": columns}
 
 
+class NewDiametersPayload(BaseModel):
+    dia_id: UUID | None = None  # the D-table row the cable's name already has
+    old: dict[str, str] = Field(default_factory=dict, max_length=3)
+    value: dict[str, str] = Field(max_length=3)
+
+
+class NewRecordPayload(RecordCreatePayload):
+    # REFA-04: what the cable forms save along with a new record, in the same transaction — nothing is left behind
+    # when any part is refused. `hookup` — a монтажный wire's structure (`old`: the mark's structure the screen
+    # showed, a new colour of a structured mark); `diameters` — D1–D3 of a coax cable named by its «Марка».
+    hookup: HookupPayload | None = None
+    diameters: NewDiametersPayload | None = None
+
+
+def _new_hookup(payload: NewRecordPayload) -> NewHookup | None:
+    hookup = payload.hookup
+    if hookup is None:
+        return None
+    old = None
+    if hookup.old is not None:
+        try:
+            old = HookupWire.create(mark=str(payload.fields.get("Марка") or "?"), series=hookup.old.series,
+                                    gauge_id=hookup.old.gauge_id, insulation=hookup.old.insulation,
+                                    outer_d_mm=hookup.old.outer_d_mm, voltage_v=hookup.old.voltage_v,
+                                    temp_min_c=hookup.old.temp_min_c, temp_max_c=hookup.old.temp_max_c)
+        except ReferenceValidationError as error:
+            raise HTTPException(status_code=409, detail="Провод уже поменяли — откройте его заново") from error
+    return NewHookup(series=hookup.series, gauge_id=hookup.gauge_id, insulation=hookup.insulation,
+                     outer_d_mm=hookup.outer_d_mm, voltage_v=hookup.voltage_v, temp_min_c=hookup.temp_min_c,
+                     temp_max_c=hookup.temp_max_c, old=old, conductor_material=hookup.conductor_material,
+                     insulation_thickness_mm=hookup.insulation_thickness_mm)
+
+
 @router.post("/tech-operations", status_code=201)
 def create_tech_record(
-    payload: RecordCreatePayload,
+    payload: NewRecordPayload,
     principal: Annotated[Principal, Depends(references_add_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(references_uow_factory)],
@@ -911,8 +944,11 @@ def create_tech_record(
     try: tab = TechOperationTab(payload.tab)
     except ValueError as error: raise HTTPException(status_code=422, detail="Неизвестная база") from error
     tab = _run(lambda: family_member(tab, payload.cable_kind, payload.ter_kind))
+    hookup = _new_hookup(payload)
+    diameters = None if payload.diameters is None else NewDiameters(
+        value=payload.diameters.value, dia_id=payload.diameters.dia_id, old=payload.diameters.old)
     record = _run_edit(lambda: create_record(CreateRecordCommand(
-        tab=tab, fields=payload.fields, actor=principal.actor, now=now,
+        tab=tab, fields=payload.fields, actor=principal.actor, now=now, hookup=hookup, diameters=diameters,
     ), uow_factory()))
     return _record_json(record)
 

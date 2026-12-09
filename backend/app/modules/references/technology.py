@@ -881,6 +881,96 @@ def operation_grade_problem(value: object) -> str:
     return f"Разряд — целое число от 1 до 6, а не «{text}»"
 
 
+# The numbers the ETK generator reads from a record (REFA-05): base → (title on screen, the record fields that hold it;
+# a БД.ТЕР sheet column is checked through the schema value it feeds, «L+» → terLPlus). A written value is empty or a
+# number ≥ 0 as `frontend/src/decimalInput.ts` `parseDecimal` reads it (a decimal comma or point); its text is kept as
+# typed, the sheet's convention. Only the cells a write changes are checked: a stored value stays until it is edited.
+# Not here on purpose: «Шаг» («3 / 2», «3,96 (5,08)»), heights and forces of crimp profiles, a cable's «Число жил»
+# («8 (4 пары)») and «Наружный диаметр» («6×4 (овал)») — text by design; D1–D3 and the wire structure have own checks.
+_TER_NUMBERS = (("Длина зачистки, мм", ("terStrip",)), ("L+", ("terLPlus",)), ("L-", ("terLMinus",)),
+                ("От AWG", ("awgFrom",)), ("До AWG", ("awgTo",)), ("От мм²", ("mm2From",)), ("До мм²", ("mm2To",)))
+_MAT_NUMBERS = (("Размер до, мм", ("Размер до, мм",)), ("Размер после, мм", ("Размер после, мм",)))
+NUMBER_FIELDS: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = {
+    "ter": _TER_NUMBERS, "lug": _TER_NUMBERS,
+    "coax": (("L1", ("L1", "l1")), ("L2", ("L2", "l2")), ("L3", ("L3", "l3")), ("L+", ("L+", "lPlus")),
+             ("L-", ("L-", "L−", "lMinus"))),
+    "mat": _MAT_NUMBERS, "heat_shrink": _MAT_NUMBERS, "cov": _MAT_NUMBERS,
+}
+# БД.ОП norms (REFB-02): the sheet columns of «Нормы времени» and «Узлы станка и ручные работы» of the operation card
+# (`frontend/src/opFields.ts` `spec`, the same header prefixes, the specific before the general) and the schema values
+# tOp / tPrep / tMachine. A written norm is a number ≥ 0 stored with a decimal point («3,5» → «3.5»): the readers take
+# a point everywhere (`Number(op.tOp)` of the route view does not take a comma).
+OPERATION_NUMBERS = (
+    ("время операции", "Время операции"), ("время подготовки", "Время подготовки"), ("время машины", "Время машины"),
+    ("скорость проката", "Скорость проката"), ("скорость работы инструмента", "Скорость работы инструмента"),
+    ("кол-во операций инструмента", "Кол-во операций инструмента"),
+    ("время ручных работ для взятия", "Ручные работы: взять ПФ"),
+    ("время ручных работ для снятия", "Ручные работы: снять ПФ"), ("время ручных работ", "Ручные работы"),
+    ("расход на настройку", "Расход на настройку"),
+)
+_OPERATION_SCHEMA_NUMBERS = {"tOp": "время операции", "tPrep": "время подготовки", "tMachine": "время машины"}
+_DECIMAL_PLAIN = re.compile(r"^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$")
+_DECIMAL_GROUPED = re.compile(r"^[+-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[.,]\d*)?$")
+_DIGIT_GROUPS = re.compile(r"[ \u00a0\u202f]")
+
+
+def parse_decimal(value: object) -> Decimal | None:
+    """`decimalInput.ts` `parseDecimal`: «12,5», «12.5», «1 000», «1 000,5» → a number; empty or not a number → None."""
+    text = str(value or "").strip()
+    if not _DECIMAL_PLAIN.match(text) and not _DECIMAL_GROUPED.match(text):
+        return None
+    try:
+        return Decimal(_DIGIT_GROUPS.sub("", text).replace(",", "."))
+    except InvalidOperation:
+        return None
+
+
+def operation_number_title(name: str) -> str | None:
+    """The БД.ОП norm a record field holds (its title on the operation card); None — not a norm."""
+    header = _OPERATION_SCHEMA_NUMBERS.get(name) or re.sub(r"\s+", " ", str(name or "").casefold()).strip()
+    return next((title for prefix, title in OPERATION_NUMBERS if header.startswith(prefix)), None)
+
+
+def _point_text(text: str) -> str:
+    """A number as `parse_decimal` read it, with a decimal point and no digit groups: «1 000,50» → «1000.50»."""
+    plain = _DIGIT_GROUPS.sub("", text).replace(",", ".").lstrip("+").rstrip(".")
+    return f"0{plain}" if plain.startswith(".") else plain
+
+
+def _number_groups(tab: str, after: Mapping[str, str]) -> list[tuple[str, tuple[str, ...]]]:
+    if tab != "op":
+        return list(NUMBER_FIELDS.get(tab, ()))
+    groups: dict[str, list[str]] = {}
+    for name in after:
+        if (title := operation_number_title(name)) is not None:
+            groups.setdefault(title, []).append(name)
+    return [(title, tuple(names)) for title, names in groups.items()]
+
+
+def checked_numbers(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> tuple[dict[str, str], list[str]]:
+    """The numbers of a write: each field of `NUMBER_FIELDS[tab]` (БД.ОП: `OPERATION_NUMBERS`) changed from `before` to
+    `after` must be empty or a number ≥ 0 — one reason per field, naming it. Returns `after` (a БД.ОП norm written
+    with a decimal point) and the reasons."""
+    fields, problems = dict(after), []
+    for title, names in _number_groups(tab, after):
+        changed = [name for name in names
+                   if (text := str(after.get(name) or "").strip()) and text != str(before.get(name) or "").strip()]
+        if not changed:
+            continue
+        text = str(after[changed[0]]).strip()
+        number = parse_decimal(text)
+        if number is None or number < 0:
+            problems.append(f"{title}: укажите число не меньше нуля (дробь — через запятую или точку), а не «{text}»")
+        elif tab == "op":
+            fields.update({name: _point_text(str(after[name]).strip()) for name in changed})
+    return fields, problems
+
+
+def number_field_problems(tab: str, before: Mapping[str, str], after: Mapping[str, str]) -> list[str]:
+    """`checked_numbers` without the written fields: the reasons only."""
+    return checked_numbers(tab, before, after)[1]
+
+
 def schema_keys(tab: str) -> frozenset[str]:
     """Record fields that are schema values, not sheet columns (for ОБ/ОП/ТЕР/КОАКС); empty for other tabs."""
     if tab not in _TECH_SCHEMA:
