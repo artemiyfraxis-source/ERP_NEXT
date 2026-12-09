@@ -1276,6 +1276,10 @@ def link_stock_article(command: LinkStockCommand, uow: UnitOfWork) -> StockLinkR
         if command.tab is None:
             raise ReferenceValidationError("Укажите базу новой записи")
         fields = _clean_new_fields(command.tab, command.fields or {})
+        if (command.tab == TechOperationTab.TERMINAL and command.article.article.strip() and not any(
+                value and ("terArticle" in key or "ртикул" in key and "контакта" in key) for key, value in fields.items())):
+            # The stock article IS the contact's article: a terminal made from a lot carries it («Терминал без артикула» is refused).
+            fields["Артикул контакта (REEL)"] = command.article.article.strip()
         with uow:
             record = _create_in(command.tab, fields, uow)
             changes = _changes({}, record.fields, set(fields))

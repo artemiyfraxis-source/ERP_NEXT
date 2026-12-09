@@ -43,6 +43,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   const [lotsFailed, setLotsFailed] = useState(false);
   const [cardError, setCardError] = useState("");
   const [tried, setTried] = useState(false);
+  const [edited, setEdited] = useState(false);
   const attempt = useRef<{ body: string; key: string } | null>(null);
   const { busy, error, notice, mutate, setError } = useMutate(reload);
 
@@ -164,14 +165,14 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
     if (plan.shortage > 0) return <span className="pill warn">нет нигде</span>;
     return plan.remaining > 0 ? <span className="pill ok">есть на складе — упакует склад</span> : <span className="pill wait">в работе в цехе</span>;
   };
-  const edit = (patch: Partial<typeof blank>) => { for (const key of Object.keys(patch)) dirty.current.add(key); setDraft({ ...draft, ...patch }); };
+  const edit = (patch: Partial<typeof blank>) => { for (const key of Object.keys(patch)) dirty.current.add(key); setEdited(true); setDraft({ ...draft, ...patch }); };
   const field = (key: keyof typeof blank, label: string, placeholder: string, className?: string) => <label className={className}>{label}
     <input placeholder={placeholder} value={draft[key]} onChange={(event) => edit({ [key]: event.target.value })} /></label>;
   const withLots = plans.filter((plan) => plan.shortage > 0 && plan.lots.length > 0);
 
   // Что-то введено (проект, строки, ручная правка полей) — закрытие спрашивает, как «Календарь цеха» (#1296).
   const [asking, setAsking] = useState(false);
-  const filled = project.trim() !== "" || selected.length > 0 || dirty.current.size > 0 || noDocs;
+  const filled = project.trim() !== "" || selected.length > 0 || noDocs || Object.values(draft).some(Boolean) || edited;
   const leave = () => { if (filled) setAsking(true); else close(); };
   return <PageWindow label="Заявка на отгрузку" close={leave} width={1200}>
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>

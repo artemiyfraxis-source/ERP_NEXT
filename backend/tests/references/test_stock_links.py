@@ -188,3 +188,13 @@ def test_database_checks_name_every_event_and_editable_base():
               if constraint.name and constraint.name.startswith("ck_")}
     assert checks["ck_reference_stock_links_event"] == "event IN (" + ", ".join(f"'{e}'" for e in STOCK_LINK_EVENTS) + ")"
     assert checks["ck_reference_stock_links_tab"] == "record_tab IN (" + ", ".join(f"'{t}'" for t in STOCK_LINK_TABS) + ")"
+
+
+def test_a_terminal_made_from_a_lot_takes_the_lot_article_and_still_needs_a_series(stock_refs):
+    client, lot, _, _ = stock_refs
+    refused = client.post("/api/references/stock-links", json={"lot_id": str(lot.id), "tab": "ter", "fields": {"Производитель": "JST"}})
+    assert refused.status_code == 422 and "«Серия»" in refused.json()["detail"], refused.text
+    created = client.post("/api/references/stock-links", json={
+        "lot_id": str(lot.id), "tab": "ter", "fields": {"Производитель": "JST", "Series": "SXH"}})
+    assert created.status_code == 200, created.text
+    assert created.json()["record"]["fields"]["terArticle"] == "SXH-001T-P0.6"

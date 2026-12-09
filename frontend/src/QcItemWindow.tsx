@@ -124,6 +124,9 @@ export function QcItemWindow(props: Omit<Parameters<typeof QcItemPanel>[0], "onL
   </PageWindow>;
 }
 
+/** Статусы реестра изделий, при которых изделие уже ушло из ОТК на склад ГП или к заказчику. */
+const SENT_STATUSES = ["Отгружено", "Сдано на ГП"];
+
 const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
@@ -204,7 +207,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
 
   const item = card?.item;
   const number = item ? itemNumber(item) : "";
-  const shippedRow = Boolean(item && item.state === "waiting" && regRow && (regRow.status === "Отгружено" || regRow.status === "Сдано на ГП"));
+  const shippedRow = Boolean(item && item.state === "waiting" && regRow && SENT_STATUSES.includes(regRow.status));
   useEffect(() => { if (number) onLabel?.(`ОТК · ${number}`); }, [number]);
   const editable = Boolean(canQuality && item?.can_check);
   const instrumentOf = (check: QcItemCheck) => picked[check.position] ?? check.instrument_id ?? check.suggested_instrument_id ?? "";
