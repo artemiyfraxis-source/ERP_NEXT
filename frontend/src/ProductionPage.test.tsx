@@ -4,6 +4,7 @@ import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } 
 import { removalChanges } from "./masterBoardModel";
 import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction } from "./api";
 import { machineLink } from "./ProjectEtk";
+import { captureQueueRefresh } from "./test/queueRefresh";
 
 const principal: Principal = {
   user: {
@@ -1481,4 +1482,147 @@ it("restores own assignment cards after viewing another employee", async () => {
   expect(screen.queryByRole("button", { name: "Начать" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Вернуться к моим заданиям" }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(2));
+});
+
+// OP-1 (walk 08.12): открытая форма переживает перечитывание очереди. OP-2 добавил автоперечитывание — проверяем, что
+// минутный таймер и возврат на вкладку не стирают введённое и не закрывают окно.
+const myCalls = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls.filter(([input]) => String(input) === "/api/production/my").length;
+const handInSession = {
+  id: "76000000-0000-0000-0000-000000000003", task_id: task.id, operation_id: task.operations[0].id,
+  operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+  paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
+};
+
+it("keeps the typed quantity and the open hand-in window through the automatic refresh", async () => {
+  const refresh = captureQueueRefresh();
+  let loads = 0;
+  const spy = fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { remaining: "7" }), (path) => {
+    if (path === "/api/production/my") return json({ tasks: [readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { remaining: loads++ ? "6" : "7" })] });
+    if (path === "/api/production/my/execution") return json({ session: handInSession, boxes: [] });
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
+  const input = await screen.findByLabelText("Годные изделия");
+  fireEvent.change(input, { target: { value: "5" } });
+  const before = myCalls(spy);
+  refresh();
+  await screen.findByText("Осталось: 6 шт");
+  expect(myCalls(spy)).toBeGreaterThan(before);
+  expect(screen.getByRole("dialog", { name: "Сдать работу" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Годные изделия")).toBe(input);
+  expect(input).toHaveValue("5");
+});
+
+it("keeps the box-correction window and its typed quantity through the automatic refresh", async () => {
+  const refresh = captureQueueRefresh();
+  const operatorPrincipal: Principal = {
+    user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },
+    roles: ["operator"], access_level: "operator", permissions: { myops: "edit" },
+  };
+  const returned = {
+    id: "74000000-0000-0000-0000-000000000002", number: "000002-6", version: 4,
+    task_id: task.id, operation_id: task.operations[0].id, item: task.item, operation_position: 2,
+    operator_id: operatorPrincipal.user.id, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00",
+    closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+  };
+  let loads = 0;
+  const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/my") return json({ tasks: [{ ...task, operations: [{ ...task.operations[0], remaining: loads++ ? "3" : "4" }] }] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
+    if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
+    if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{
+      id: "75000000-0000-0000-0000-000000000001", good_quantity: "10", defect_quantity: "0",
+      finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null,
+    }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ProductionPage principal={operatorPrincipal} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исправить" }));
+  const good = await screen.findByLabelText("Годные в коробке 000002-6");
+  await waitFor(() => expect(good).toHaveValue("10"));
+  fireEvent.change(good, { target: { value: "8" } });
+  const before = myCalls(spy);
+  refresh();
+  await screen.findByText("Осталось: 3 шт");
+  expect(myCalls(spy)).toBeGreaterThan(before);
+  expect(screen.getByLabelText("Годные в коробке 000002-6")).toBe(good);
+  expect(good).toHaveValue("8");
+});
+
+it("skips the automatic refresh while an action is in flight", async () => {
+  const refresh = captureQueueRefresh();
+  const spy = fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }), (path, init) => {
+    if (path === "/api/production/my/execution") return json({ session: handInSession, boxes: [] });
+    // «Пауза» не отвечает: действие идёт, очередь не перечитывается под ним.
+    if (init?.method === "POST") return new Promise<Response>(() => undefined) as unknown as Response;
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Пауза" }));
+  await waitFor(() => expect(spy.mock.calls.some(([, init]) => (init as RequestInit | undefined)?.method === "POST")).toBe(true));
+  const before = myCalls(spy);
+  refresh();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(myCalls(spy)).toBe(before);
+});
+
+it("offers «Повторить» after a failed queue load and shows the queue once it loads", async () => {
+  let fail = true;
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }), (path) => {
+    if (path === "/api/production/my" && fail) return new Response(JSON.stringify({ detail: "Сервер недоступен" }), { status: 503, headers: { "Content-Type": "application/json" } });
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Сервер недоступен");
+  // Ошибка загрузки — не «операций нет» и без счётчика.
+  expect(screen.queryByText(/Операции вам пока не назначены/)).not.toBeInTheDocument();
+  expect(document.querySelector(".page-count")).toBeNull();
+  fail = false;
+  fireEvent.click(within(alert).getByRole("button", { name: "Повторить" }));
+  expect(await screen.findByRole("button", { name: "Начать" })).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("says «Сотрудник не найден» for an unknown ?operator= and links back to the master's screen", async () => {
+  const requested: string[] = [];
+  viewAsFetch(requested);
+  window.history.replaceState(null, "", "/?section=myops&operator=00000000-0000-0000-0000-00000000dead");
+  render(<ProductionPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { production: "view", myops: "view" } }} mine />);
+  expect(await screen.findByText("Сотрудник не найден", { selector: ".view-strip span" })).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "Экран мастера" })).toHaveAttribute("href", "?section=production");
+  expect(screen.queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Вид сотрудника/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Операции сотруднику не назначены/)).not.toBeInTheDocument();
+});
+
+it("shows two returned boxes, the rest behind «ещё N…», and the card's mark opens its box", async () => {
+  const operatorPrincipal: Principal = {
+    user: { id: "10000000-0000-0000-0000-000000000002", email: "operator@example.test", name: "Оператор", department: "Производство" },
+    roles: ["operator"], access_level: "operator", permissions: { myops: "edit" },
+  };
+  const box = (n: number, operationId: string) => ({
+    id: `74000000-0000-0000-0000-00000000010${n}`, number: `00010${n}-1`, version: 1, task_id: task.id, operation_id: operationId,
+    item: task.item, operation_position: n, operator_id: operatorPrincipal.user.id, quantity: "10", consumed: "0", reserved: "0", rejected: "0",
+    available: "10", status: "Возвращена", created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null,
+    confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+  });
+  const boxes = [box(1, "other-1"), box(2, "other-2"), box(3, task.operations[0].id)];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/my") return json({ tasks: [task] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ProductionPage principal={operatorPrincipal} mine />);
+  const more = await screen.findByRole("button", { name: "ещё 1…" });
+  expect(screen.getAllByRole("button", { name: "Исправить" })).toHaveLength(2);
+  expect(document.getElementById(`returned-box-${boxes[2].id}`)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: /Коробку 000103-1 вернули с ОТК/ }));
+  await waitFor(() => expect(document.activeElement?.id).toBe(`returned-box-${boxes[2].id}`));
+  expect(more).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: "Исправить" })).toHaveLength(3);
 });

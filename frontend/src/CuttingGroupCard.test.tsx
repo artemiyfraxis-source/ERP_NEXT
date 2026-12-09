@@ -5,6 +5,7 @@ import { ProductionPage } from "./ProductionPage";
 import { cuttingLabels, cuttingLabelsPage, cuttingLabelsTitle, cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import type { Principal, ProductionTask } from "./api";
 import { buildPrintDocumentHtml, openPrintDocument } from "./print";
+import { captureQueueRefresh } from "./test/queueRefresh";
 
 vi.mock("./print", async (original) => ({ ...await original<typeof import("./print")>(), openPrintDocument: vi.fn() }));
 afterEach(() => vi.restoreAllMocks());
@@ -453,4 +454,31 @@ it("tubes face: two projects get the allocation hint; a КБ without tubes is na
   render(<CuttingGroupCard group={{ ...group, kind: "tubes", rows }} readOnly={false} renderInstruction={() => null} />);
   expect(screen.getByText(/^По проектам/).textContent?.replaceAll("\u00a0", " ")).toBe("По проектам: 708К.: 50 шт; 709К.: 30 шт");
   expect(screen.getByText("Нет трубок в ЭТК: КБ4")).toBeInTheDocument();
+});
+
+it("a started group's «Готово…» table keeps the typed quantity through the automatic queue refresh (OP-1/OP-2)", async () => {
+  const refresh = captureQueueRefresh();
+  const principal: Principal = { user: { id: "operator", name: "Монтажник", email: "fitter@example.test", department: "Производство" }, roles: [], permissions: { myops: "edit" } };
+  const started = { ...working, kind: "cut" as const, rows: plain(group.rows) };
+  let loads = 0;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/my") { loads += 1; return json({ tasks: [], cutting_groups: [started] }); }
+    if (path.endsWith("/execution")) return json({ session: { ...started.session, task_id: "task-0", operation_id: "op-0" }, boxes: [] });
+    if (path.includes("/machines/runs/")) return json({ runs: [] });
+    return json({ items: [], units: [] });
+  });
+  render(<ProductionPage principal={principal} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Готово…" }));
+  const dialog = screen.getByRole("dialog", { name: "Готово по КБ" });
+  const qty = within(dialog).getByLabelText("Сколько готово КБ2");
+  fireEvent.change(qty, { target: { value: "6" } });
+  const before = loads;
+  refresh();
+  await waitFor(() => expect(loads).toBeGreaterThan(before));
+  await waitFor(() => expect(fetch.mock.calls.filter(([input]) => String(input).endsWith("/execution")).length).toBeGreaterThan(before));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(screen.getByRole("dialog", { name: "Готово по КБ" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Сколько готово КБ2")).toBe(qty);
+  expect(qty).toHaveValue(6);
 });

@@ -1,7 +1,18 @@
 /* «Мои задания» (OP-2, walk 08.12): причина серой «Начать» словами у кнопки — на планшете подсказок нет;
-   отметка коробки, которую вернули с ОТК, на карточке её операции. */
+   отметка коробки, которую вернули с ОТК, на карточке её операции — кнопка, ведущая к коробке. */
 .mo-side .mo-why { flex-basis: 100%; text-align: right; color: var(--tone-warn); font-size: 13px; font-weight: 600; }
 .mo-card.returned { box-shadow: inset 3px 0 0 var(--warn-border); }
-.mo-returned { padding: 4px 8px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); color: var(--foreground); font-weight: 600; }
+.mo-returned { display: block; width: 100%; padding: 4px 8px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft);
+  color: var(--foreground); font: inherit; font-weight: 600; text-align: left; cursor: pointer; }
+.mo-returned:hover { border-color: var(--tone-warn); }
 .execution-boxes { border-color: var(--warn-border); }
 .execution-boxes > h2 { color: var(--tone-warn); }
+.execution-boxes .production-box:focus-visible { outline: 2px solid var(--tone-warn); outline-offset: 2px; }
+.execution-boxes > .secondary { justify-self: start; margin-top: 8px; }
+.view-strip-actions { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.view-strip-actions a { display: inline-flex; align-items: center; min-height: 44px; }
+.load-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+/* Планшет: всё нажимаемое в карточках очереди, в панели коробок и «Повторить» — не меньше 44 px. */
+@media (pointer: coarse) {
+  .mo-card button.primary, .mo-card button.secondary, .execution-boxes button, .load-error button, .mo-returned { min-height: 44px; }
+}

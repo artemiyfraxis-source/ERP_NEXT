@@ -52,6 +52,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [shown, setShown] = useState<{ number: string; fixed: boolean; box?: ProductionBox } | null>(null);
   const [staff, setStaff] = useState<ProductionOperator[]>([]);
   const [staffSite, setStaffSite] = useState("");
+  // Список сотрудников пришёл: до того полосу «Вид сотрудника» не рисуем (имя ещё неизвестно).
+  const [staffLoaded, setStaffLoaded] = useState(false);
+  // Отметка «коробку вернули» на карточке операции открывает её коробку в панели «Коробки на исправление».
+  const [boxFocus, setBoxFocus] = useState<{ id: string; seq: number } | null>(null);
   const canEdit = canAct(principal, "production");
   const canOverview = canSee(principal, "production");
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
@@ -140,11 +144,14 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   }, [mine, canOverview]);
   useEffect(() => {
     if (!mine || !canOverview) return;
-    productionApi.operators().then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); }).catch(() => undefined);
+    productionApi.operators().then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); })
+      .catch(() => undefined).finally(() => setStaffLoaded(true));
   }, [mine, canOverview]);
   // Мастер площадки видит монтажников своей площадки, полный доступ — всех.
   const viewable = staff.filter((item) => hasFullAccess(principal) || !staffSite || item.site === staffSite);
   const viewedName = viewable.find((item) => item.id === viewAs)?.name ?? "";
+  // ?operator= с чужим или устаревшим id: не «Вид сотрудника  — только просмотр» с пустым именем, а «не найден».
+  const viewedMissing = mine && Boolean(viewAs) && staffLoaded && !viewedName;
   const acting = mine && Boolean(viewAs) && actFor === viewAs;
   const readOnly = mine && Boolean(viewAs) && !acting;
   const onBehalfOf = acting ? viewAs : "";
@@ -181,15 +188,27 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       {canPick && <label className="view-as">Сотрудник
         <select aria-label="Сотрудник" style={{ width: "auto" }} value={viewAs} onChange={(event) => pickOperator(event.target.value)}>
           <option value="">Мои задания</option>
+          {viewedMissing && <option value={viewAs} disabled>Сотрудник не найден</option>}
           {viewable.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>}
       {canOverview && !mine && canEdit && <div className="page-actions"><button className="secondary" onClick={() => setShowCalendar(true)}>Календарь цеха</button><button className="secondary" onClick={() => setShowSkills(true)}>Компетенции</button></div>}
     </header>
-    {loadError && <div className="error-banner" role="alert">{loadError}</div>}
+    {/* Планшет: без «Повторить» после обрыва красная полоса висела бы на пустой странице до следующей минуты. */}
+    {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
     {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
-    {mine && viewAs && <div className={`view-strip${acting ? " acting" : ""}`} role="status"><span>{acting ? `Работаете за сотрудника ${viewedName}` : `Вид сотрудника ${viewedName} — только просмотр`}</span><button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button></div>}
+    {mine && viewAs && staffLoaded && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
+      <span>{viewedMissing ? "Сотрудник не найден" : acting ? `Работаете за сотрудника ${viewedName}` : `Вид сотрудника ${viewedName} — только просмотр`}</span>
+      <span className="view-strip-actions">
+        {viewedMissing && <a className="link-button" href="?section=production" onClick={(event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+          event.preventDefault();
+          window.history.pushState({}, "", "?section=production");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }}>Экран мастера</a>}
+        <button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button>
+      </span></div>}
     {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
     {showCalendar && canEdit && <PageWindow label="Календарь цеха" close={() => setShowCalendar(false)}><CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} /></PageWindow>}
     {showSkills && canEdit && <PageWindow label="Компетенции" width={1280} close={() => { setShowSkills(false); void reload(); }}><SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></PageWindow>}
@@ -198,9 +217,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}
     {/* Идущая работа вне очереди и коробки, которые вернули с ОТК, — срочное: над очередью, а не под «Выполнено»
         (walk 08.12: панель начиналась на 868 px из 900 на планшете). */}
-    {mine && <OperatorExecution execution={execution} tasks={tasks} busy={Boolean(busy)} mutate={mutate} readOnly={readOnly} ownerName={viewAs ? viewedName : ""} onBehalfOf={onBehalfOf}
+    {/* key: у другого сотрудника — своя очередь с нуля (открытая форма «Начать» чужой карточки не переезжает к своим). */}
+    {mine && !viewedMissing && <OperatorExecution key={`run:${viewAs}`} focusBox={boxFocus} execution={execution} tasks={tasks} busy={Boolean(busy)} mutate={mutate} readOnly={readOnly} ownerName={viewAs ? viewedName : ""} onBehalfOf={onBehalfOf}
       onSubmitted={(number, box) => setShown({ number, box, fixed: false })} onCorrected={(number, box) => setShown({ number, box, fixed: true })} />}
-    {mine && <MyQueue principal={principal} tasks={tasks} cuttingGroups={cuttingGroups} returnedBoxes={returnedBoxes} master={canOverview} session={execution.session} busy={busy} mutate={mutate} readOnly={readOnly} onBehalfOf={onBehalfOf} onSubmitted={(number, box) => setShown({ number, box, fixed: false })} />}
+    {mine && !viewedMissing && <MyQueue key={`queue:${viewAs}`} onShowBox={(id) => setBoxFocus((current) => ({ id, seq: (current?.seq ?? 0) + 1 }))} principal={principal} tasks={tasks} cuttingGroups={cuttingGroups} returnedBoxes={returnedBoxes} master={canOverview} session={execution.session} busy={busy} mutate={mutate} readOnly={readOnly} onBehalfOf={onBehalfOf} onSubmitted={(number, box) => setShown({ number, box, fixed: false })} />}
     {shown && <ShownBox shown={shown} boxes={execution.boxes} tasks={tasks} close={() => setShown(null)} />}
     {!mine && selectedTask && <TaskDetail
       key={`${selectedTask.id}:${selectedTask.version}`}
@@ -230,7 +250,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
       openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
     />}
-    {mine && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
+    {mine && !viewedMissing && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
   </section>;
 }
 

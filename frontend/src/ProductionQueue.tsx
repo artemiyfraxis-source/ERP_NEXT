@@ -67,21 +67,25 @@ export function startRank(operation: ProductionOperation | undefined): number {
 
 type QueueEntry = { key: string; title: string; day: number; part: number; rank: number; start: number; render: () => ReactNode };
 
-/** Порядок очереди: день (начатая — первой), в дне — что можно начать, затем по плановому началу. */
-export function orderQueue<T extends Pick<QueueEntry, "day" | "part" | "rank" | "start">>(entries: T[]): T[] {
-  return [...entries].sort((left, right) => left.day - right.day || left.part - right.part || left.rank - right.rank || left.start - right.start);
+/** Порядок очереди: день (начатая — первой), в дне — что можно начать, затем по плановому началу; при равенстве — по
+ *  ключу карточки, чтобы одинаковые не менялись местами от перечитывания к перечитыванию. */
+export function orderQueue<T extends Pick<QueueEntry, "day" | "part" | "rank" | "start"> & { key?: string }>(entries: T[]): T[] {
+  return [...entries].sort((left, right) => left.day - right.day || left.part - right.part || left.rank - right.rank || left.start - right.start
+    || (left.key ?? "").localeCompare(right.key ?? ""));
 }
 
 // Очередь оператора (myOpsRender_): «Сейчас в работе», затем операции по дням плана — «Начато ранее / Просрочено /
 // Сегодня / Завтра», в дне сначала то, что можно начать; факт «сдано X из N», «вместе с», «план истёк». Главное действие
 // карточки — справа вверху, рядом с состоянием (владелец, 12.10.2026: «я не вижу старт»): «Начать», у начатой —
 // «Пауза» / «Продолжить» и «Сдать…»; ЭТК — второстепенная кнопка.
-export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = [], master = false, session, busy, mutate, readOnly = false, onBehalfOf = "", onSubmitted }: {
+export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = [], onShowBox, master = false, session, busy, mutate, readOnly = false, onBehalfOf = "", onSubmitted }: {
   principal: Principal;
   tasks: ProductionTask[];
   cuttingGroups?: CuttingGroup[];
   /** Коробки, возвращённые ОТК: отметка на карточке их операции (исправляют в панели «Коробки на исправление» вверху). */
   returnedBoxes?: ProductionBox[];
+  /** Показать коробку в панели «Коробки на исправление» (отметка на карточке — кнопка). */
+  onShowBox?: (boxId: string) => void;
   /** Мастер видит норму, «факт/норма» и «из этапов …»; оператору они не нужны (владелец 20.11). */
   master?: boolean;
   session: ProductionWorkSession | null;
@@ -192,7 +196,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         {/* Монтажнику — без «из этапов … ×0,142857» (коробки и их этапы — в «Получить…» и в форме старта) и без строки кодов
             карт у ПФ (операции — в «Инструкции»); владелец 20.10: «как-то сложно для восприятия». */}
         {!pf && operation.description && !operation.description.startsWith(operation.stage || stage) && <div className="mo-d">{operation.description}</div>}
-        {back.map((box) => <div key={box.id} className="mo-returned" role="status">Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — исправьте её вверху, в «Коробки на исправление»</div>)}
+        {back.map((box) => <button type="button" key={box.id} className="mo-returned" onClick={() => onShowBox?.(box.id)}>Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — показать в «Коробки на исправление» ↑</button>)}
         {/* Выполненной — без «Осталось: 0 шт» (walk 08.12: шум на каждой сданной карточке). */}
         {!done && <div className="mo-s">Осталось: {operation.remaining ?? Math.max(0, requiredOf(task, operation) - Number(operation.fact?.processed ?? 0))} шт</div>}
         <div className="mo-s mo-plan"><span className="mo-window">{startAt ? `план ${windowText(instant(plannedStart), instant(plannedFinish))}` : "время не назначено"}</span>{early >= EARLY_NOTE_MS ? <span className="mo-early tone-info"> — начато раньше на {spanText(early)}</span> : null} {master && <> · <span className="mo-norm" title="Как «Расчётное время» в «Результате» ЭТК: подготовка + время на изделие × штуки. «Время» в шапке ЭТК — на одно действие (один обжим, один рез)">{norm}</span></>}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{operation.mates?.length ? ` · вместе с: ${operation.mates.join(", ")}` : ""}{late ? <> · <b>план истёк</b></> : null}</div>
@@ -222,7 +226,9 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       return { key: `${task.id}:${operation?.id}`, ...entry(planOf(task), isRunning(task), started, startRank(operation)), render: () => renderCard(task) };
     }),
     ...activeGroups.map((group) => ({
-      key: `group:${group.id}`, ...entry(group.planned_start, runsGroup(group), false, group.session || group.partial_view ? 1 : 0),
+      // Начата: идёт (в том числе у другого оператора) или уже что-то сдано — прошлый день тогда «Начато ранее», не «Просрочено».
+      key: `group:${group.id}`, ...entry(group.planned_start, runsGroup(group), Boolean(group.session) || cuttingRows(group).some((row) => Number(row.good || 0) > 0),
+        group.session || group.partial_view ? 1 : 0),
       render: () => renderGroup(group),
     })),
   ]);
@@ -253,7 +259,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const finishedEntries: QueueEntry[] = [
     ...finished.map((task) => ({ key: `${task.id}:${task.operations[0]?.id}`, ...entry(planOf(task), false, true, 0), render: () => renderCard(task) })),
     ...finishedGroups.map((group) => ({ key: `group:${group.id}`, ...entry(group.planned_start, false, true, 0), render: () => renderGroup(group) })),
-  ].sort((left, right) => left.start - right.start);
+  ].sort((left, right) => left.start - right.start || left.key.localeCompare(right.key));
   const finishedCount = finishedEntries.length;
   return <div className="my-queue">
     {renderEntries(activeEntries, true)}

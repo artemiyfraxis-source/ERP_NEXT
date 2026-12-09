@@ -42,6 +42,16 @@ describe("shop day and queue headers (walk 08.12, OP-2)", () => {
     expect(ordered).toEqual(["running-tomorrow", "started-earlier", "overdue", "startable-today", "waiting-today", "tomorrow", "no-plan"]);
   });
 
+  it("breaks a full tie by the card key, so equal cards keep their place between refreshes", () => {
+    const same = { day: 0, part: 0, rank: 0, start: 1 };
+    expect(orderQueue([{ ...same, key: "b" }, { ...same, key: "a" }, { ...same, key: "c" }]).map((item) => item.key)).toEqual(["a", "b", "c"]);
+    expect(orderQueue([{ ...same, key: "c" }, { ...same, key: "a" }, { ...same, key: "b" }]).map((item) => item.key)).toEqual(["a", "b", "c"]);
+  });
+
+  it("heads a past-day group started by another operator «Начато ранее», not «Просрочено»", () => {
+    expect(queueDay("2026-12-08T09:00:00", { running: false, started: true, today: "2026-12-09" }).title).toMatch(/^Начато ранее/);
+  });
+
   it("ranks a card waiting for its input stage after a startable one", () => {
     const op = (first: boolean, state?: string) => ({ first, readiness: state ? { state } : null }) as unknown as ProductionOperation;
     expect(startRank(op(true, "waiting_stage"))).toBe(0);
