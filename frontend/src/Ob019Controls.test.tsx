@@ -127,7 +127,7 @@ it("the rollers toggle says when the position was read from the machine and repo
   const seen: (boolean | null)[] = [];
   render(<Ob019Controls card={card(102, "Готов, ждёт пуска", { reported_at: "2026-11-19T10:00:05+03:00" })} onRollers={(value) => seen.push(value)} />);
   await waitFor(() => expect(noteOf(/Ролики опущены/)).toMatch(/^прочитано со станка \d\d:\d\d$/));
-  expect(seen).toContain(false);
+  await waitFor(() => expect(seen).toContain(false));   // the report is a passive effect: it may land after the DOM note
 });
 
 it("a refused command shows the server's reason under its button", async () => {

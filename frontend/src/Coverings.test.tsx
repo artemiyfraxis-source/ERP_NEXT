@@ -302,8 +302,8 @@ it("applies migrated raw shared-view keys and saves only the active catalog's vi
   await waitFor(() => expect(save).toHaveBeenCalledWith("heat_shrink", expect.arrayContaining([{ key: "color", visible: false }, { key: "field:Полка", visible: true }])));
   view.rerender(<ColumnViewsProvider><CoveringsTable key="cov" tab="cov" canEdit /></ColumnViewsProvider>);
   await screen.findByText("Оплётка GTRPA-10");
-  await waitFor(() => expect(heads(titles.braid)).toContain("Цвет"));
-  expect(heads(titles.braid)).not.toContain("Производитель");
+  // Both checks in one retry: before the cov view is applied the default columns (with «Производитель») are shown.
+  await waitFor(() => { expect(heads(titles.braid)).toContain("Цвет"); expect(heads(titles.braid)).not.toContain("Производитель"); });
   expect(save).toHaveBeenCalledTimes(1);
 });
 

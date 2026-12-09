@@ -87,6 +87,16 @@ function pollBell() {
   act(() => { window.dispatchEvent(new Event(NOTIFICATIONS_CHANGED)); });
 }
 
+/** The bell polls one request at a time: an event that arrives while its first poll (with the live session) is still in
+ *  flight is dropped. So the event is repeated until the poll meets the expired session and the dialog shows up. */
+async function expiredDialog() {
+  await waitFor(() => {
+    pollBell();
+    expect(screen.getByRole("dialog", { name: "Сессия истекла" })).toBeInTheDocument();
+  });
+  return screen.getByRole("dialog", { name: "Сессия истекла" });
+}
+
 async function signIn(login: string, scope: HTMLElement = document.body) {
   const box = within(scope);
   fireEvent.change(box.getByLabelText("Логин"), { target: { value: login } });
@@ -115,8 +125,7 @@ describe("background 401 (F07)", () => {
     fireEvent.change(await nameCell(), { target: { value: "Разъём" } });
 
     erp.session = null;
-    pollBell();
-    const dialog = await screen.findByRole("dialog", { name: "Сессия истекла" });
+    const dialog = await expiredDialog();
     // The page is not unmounted: the typed row is still there, hidden under the opaque sign-in screen.
     expect((await nameCell()).value).toBe("Разъём");
     expect(document.querySelector(".app-shell")).toHaveAttribute("inert");
@@ -147,8 +156,7 @@ describe("background 401 (F07)", () => {
 
     // Her session expires; Boris sits down at the shared PC and signs in over her page.
     erp.session = null;
-    pollBell();
-    await signIn("boris", await screen.findByRole("dialog", { name: "Сессия истекла" }));
+    await signIn("boris", await expiredDialog());
     expect(await screen.findByText("Борис")).toBeInTheDocument();
     expect((await nameCell()).value).toBe("");
     expect(screen.queryByDisplayValue("Разъём")).not.toBeInTheDocument();
