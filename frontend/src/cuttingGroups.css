@@ -63,3 +63,4 @@ table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 1
   .cutting-line-act button { min-width: 44px; }
 }
 .cutting-defect-form output { display: block; padding: 8px 0; font-weight: 600; }
+.cutting-machine-wait { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }

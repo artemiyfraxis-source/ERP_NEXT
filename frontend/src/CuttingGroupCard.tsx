@@ -92,21 +92,28 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const qtyKey = (row: CuttingMember) => `${row.id}:${row.good}:${row.defects}`;
   // ОБ.019 count of a strict cut group fills «Готово» of the КБ of that length (it used to fill «Сдать группу», which
   // «Брак…» opened — walk 09.12). Keyed like the typed value: after a hand-in the field returns to the remainder.
-  const [machine, setMachine] = useState<{ runs: CuttingMachineRun[]; filled: Record<string, string> }>({ runs: [], filled: {} });
-  const machineCounted = view === "ready" && perRow && !batch;
+  // Read again after every hand-in (group.version): the server takes the handed-in pieces per КБ, so the line and the
+  // pre-fill never stay from before. «Готово» waits for the answer — pressed earlier it would send the whole remainder.
+  const [machine, setMachine] = useState<{ state: "idle" | "loading" | "ready" | "failed"; runs: CuttingMachineRun[]; filled: Record<string, string> }>(
+    { state: "idle", runs: [], filled: {} });
+  const live = !readOnly && Boolean(session) && ownsSession && session?.status === "В работе" && !group.partial_view;
+  const machineCounted = (view === "ready" || view === "instruction") && perRow && !batch && live;
   useEffect(() => {
     if (!machineCounted) return;
     let alive = true;
+    setMachine({ state: "loading", runs: [], filled: {} });
     machineControlApi.cuttingRuns(group.id).then((answer) => {
-      if (!alive || !Array.isArray(answer?.runs)) return;
+      if (!alive) return;
+      if (!Array.isArray(answer?.runs)) { setMachine({ state: "failed", runs: [], filled: {} }); return; }
       const members = cuttingRows(group);
       const byId: Record<string, string> = Object.assign({}, ...answer.runs.filter((item) => item.count !== null)
         .map((item) => machineGood(members, item.length_mm, item.count ?? 0)));
       const filled = Object.fromEntries(members.filter((row) => row.id in byId).map((row) => [qtyKey(row), byId[row.id]]));
-      setMachine({ runs: answer.runs, filled });
-    }).catch(() => { /* no machine count: the remainder stays */ });
+      setMachine({ state: "ready", runs: answer.runs, filled });
+    }).catch(() => { if (alive) setMachine({ state: "failed", runs: [], filled: {} }); });
     return () => { alive = false; };
-  }, [machineCounted, group.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [machineCounted, group.id, group.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const machineWait = machineCounted && machine.state !== "ready" && machine.state !== "failed";
   const qtyOf = (row: CuttingMember) => rowQty[qtyKey(row)] ?? machine.filled[qtyKey(row)] ?? String(left(row));
   const qtyOk = (row: CuttingMember) => { const n = Number(qtyOf(row)); return Number.isInteger(n) && n > 0 && n <= left(row); };
   function rowDone(row: CuttingMember) {
@@ -148,8 +155,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       : <input type="number" name={`ready-${row.id}`} autoComplete="off" min="1" max={left(row)} step="1" inputMode="numeric" aria-label={`Сколько готово ${row.item}`}
         disabled={!working || disabled} value={qtyOf(row)} onChange={(event) => setRowQty((current) => ({ ...current, [qtyKey(row)]: event.target.value }))} /> },
     { key: "act", title: "", value: () => "", render: (row) => row.state === "done" ? <span className="cutting-row-done">Сдано</span>
-      : <button type="button" className="primary small" disabled={!working || disabled || !qtyOk(row)} aria-label={`Готово ${row.item}`}
-        title={waitHint} onClick={() => rowDone(row)}>Готово</button> },
+      : <button type="button" className="primary small" disabled={!working || disabled || !qtyOk(row) || machineWait} aria-label={`Готово ${row.item}`}
+        title={waitHint ?? (machineWait ? "Читается счётчик станка…" : undefined)} onClick={() => rowDone(row)}>Готово</button> },
   ];
   const kindColumns: Record<"cut" | "labels" | "tubes", DataColumn<CuttingMember>[]> = {
     cut: [
@@ -293,7 +300,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
           <button type="button" className="secondary" disabled={disabled} onClick={() => setView("")}>Закрыть</button></div>
         {error && <div className="error-banner" role="alert">{error}</div>}
         {waitHint && <div className="warning-inline">{waitHint}</div>}
-        <MachineCounts runs={machine.runs} filled="«Готово» заполнено, проверьте" />
+        <MachineState machine={machine} counted={machineCounted} />
         <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look as "cut" | "labels" | "tubes"]} rowKey={rowKey} label="Готово по КБ группы" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
       </div>
     </PageWindow>}
@@ -302,6 +309,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       {error && <div className="error-banner" role="alert">{error}</div>}
       {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
       {perRow && !readOnly && waitHint && <div className="warning-inline">{waitHint}</div>}
+      <MachineState machine={machine} counted={machineCounted} />
       {look === "batch" ? null : look === "tubes"
         ? <DataTable rows={tubeRows} columns={tubeColumns} rowKey={(row) => row.id} label="Трубки по КБ" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
         : <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look]} rowKey={rowKey} label={look === "labels" ? "Этикетки по КБ группы" : "КБ группы резки"} compactBelow={Infinity} pageSize={1000} phoneCards={false} />}
@@ -386,6 +394,14 @@ function MachineCounts({ runs, filled }: { runs: CuttingMachineRun[]; filled: st
         + `${item.runs > 1 ? `, прогонов: ${item.runs}` : ""} (последний — ${formatMoment(at(item.closed_at))}) — ${filled}`
         + `${item.unknown ? "; часть прогонов без счётчика станка — добавьте их вручную" : ""}`}
   </p>)}</>;
+}
+
+/** The ОБ.019 count in «Готово по КБ» / «Инструкция»: the runs once read; unavailable — said, nothing pre-filled. */
+function MachineState({ machine, counted }: { machine: { state: string; runs: CuttingMachineRun[] }; counted: boolean }) {
+  if (!counted) return null;
+  if (machine.state === "failed") return <p className="warning-inline" role="status">Счётчик станка недоступен — «Готово» заполнено остатком КБ, проверьте количество</p>;
+  if (machine.state !== "ready") return <p className="cutting-machine-wait" role="status">Читается счётчик станка…</p>;
+  return <MachineCounts runs={machine.runs} filled="«Готово» заполнено, проверьте" />;
 }
 
 const lineText = (line: CuttingLine) => [[...new Set([line.art, line.name, line.text].filter(Boolean))].join(" "),

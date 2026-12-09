@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { CuttingGroupCard } from "./CuttingGroupCard";
 import { ProductionPage } from "./ProductionPage";
@@ -358,6 +358,7 @@ it("«Готово» on a KB row posts a one-row group submit; the input is lock
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
   expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(15);
   fireEvent.change(screen.getByLabelText("Сколько готово КБ2"), { target: { value: "6" } });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Готово КБ2" }));
   await waitFor(() => expect(fetch.mock.calls.some(([input]) => String(input).includes("/submit"))).toBe(true));
   const call = fetch.mock.calls.find(([input]) => String(input).includes("/submit"))!;
@@ -366,19 +367,22 @@ it("«Готово» on a KB row posts a one-row group submit; the input is lock
   expect(body.rows[0]).toMatchObject({ member_id: "member-1", good_quantity: "6", defect_quantity: "0" });
 });
 
-it("row «Готово» takes whole pieces only", () => {
+it("row «Готово» takes whole pieces only", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ runs: [] }));
   const cut = { ...group, kind: "cut" as const, rows: plain(group.rows), session: working.session };
   render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
   const input = screen.getByLabelText("Сколько готово КБ2");
   expect(input).toHaveAttribute("step", "1");
+  await waitFor(() => expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled());
   fireEvent.change(input, { target: { value: "2.5" } });
   expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeDisabled();
   fireEvent.change(input, { target: { value: "3" } });
   expect(screen.getByRole("button", { name: "Готово КБ2" })).toBeEnabled();
 });
 
-it("row «Готово» says why it waits: not started, on downtime, or run by another operator", () => {
+it("row «Готово» says why it waits: not started, on downtime, or run by another operator", async () => {
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ runs: [] }));
   const cut = { ...group, kind: "cut" as const, rows: plain(group.rows) };
   const hint = () => screen.getByRole("button", { name: "Готово КБ2" }).getAttribute("title");
   const { rerender } = render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
@@ -398,7 +402,43 @@ it("row «Готово» says why it waits: not started, on downtime, or run by 
   expect(hint()).toBe("Видна не вся группа — сдают на полной карточке группы");
   rerender(<CuttingGroupCard group={{ ...cut, session: working.session }} readOnly={false} renderInstruction={() => null} />);
   fireEvent.click(screen.getByRole("button", { name: "Инструкция" }));
-  expect(hint()).toBeNull();
+  await waitFor(() => expect(hint()).toBeNull());
+});
+
+it("«Готово» waits for the ОБ.019 count; unavailable — said and enabled; after a hand-in the count is read again", async () => {
+  let answer: () => Promise<Response> = () => new Promise(() => {});
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).includes("/machines/runs/cutting/")
+    ? answer() : json({ group: working, outputs: [] }));
+  const cut = { ...working, kind: "cut" as const, rows: plain(group.rows) };
+  const { rerender, unmount } = render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  expect(screen.getByText("Читается счётчик станка…")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeDisabled();
+  unmount();
+  answer = async () => json({ detail: "Нет связи" }, 503);
+  render(<CuttingGroupCard group={cut} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  expect(await screen.findByText(/Счётчик станка недоступен/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Готово КБ1" })).toBeEnabled();
+  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(15);
+  cleanup();
+  // Two КБ of 700 мм: a run of 20 fills 15 and 5; КБ1 handed in → the server offers what is left, read again.
+  const same = { ...cut, rows: cut.rows.map((row, index) => ({ ...row, blank_quantity: "15", cut_length_mm: index === 1 ? 700 : row.cut_length_mm })) };
+  const run = (count: number) => json({ runs: [{ run_id: "w1", inventory: "ОБ.019", length_mm: "700", count, runs: 1, unknown: false,
+    closed_at: "2026-11-19T10:05:00+03:00", closed_by: "Слава" }] });
+  answer = async () => run(20);
+  const view = render(<CuttingGroupCard group={same} readOnly={false} renderInstruction={() => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Готово…" }));
+  await waitFor(() => expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(5));
+  expect(screen.getByLabelText("Сколько готово КБ1")).toHaveValue(15);
+  answer = async () => run(5);
+  const handed = { ...same, version: same.version + 1, rows: same.rows.map((row, index) => index === 0 ? { ...row, good: "15", state: "done" as const } : row) };
+  view.rerender(<CuttingGroupCard group={handed} readOnly={false} renderInstruction={() => null} />);
+  await waitFor(() => expect(screen.getByText(/Счётчик ОБ.019: 5 шт провода 700 мм/)).toBeInTheDocument());
+  expect(screen.queryByText(/Счётчик ОБ.019: 20 шт/)).toBeNull();
+  expect(screen.getByLabelText("Сколько готово КБ2")).toHaveValue(5);
+  expect(fetch.mock.calls.filter(([input]) => String(input).includes("/machines/runs/cutting/")).length).toBeGreaterThanOrEqual(4);
+  void rerender;
 });
 
 it("shows the group norm to the master only", () => {

@@ -66,7 +66,8 @@ from .machine_writes_api import (COUNT_UNKNOWN, _can_edit, _closed, _confirm, _e
                                  _wire_plan, can_control, confirm_active_run, confirmed_transfer_plan, ExpectedSource,
                                  locked_link, cutting_run, latin, machines_edit_principal, marking_writes,
                                  refuse_unknown_run, refuse_when_done, refuse_when_unknown, refuse_while_manual,
-                                 settle_run, transfer_summary, handed_in)
+                                 settle_run, transfer_summary)
+from .cutting_run_handins import group_runs, run_moment
 from .machines_api import Reader
 from .manual_jobs_api import view as manual_view
 from .ob019_setup import wire_label
@@ -456,6 +457,10 @@ class CountFixPayload(Payload):
     over_confirm: int | None = Field(default=None, ge=0, le=100000)
 
 
+FIX_BELOW_HANDED = ("Из этого прогона уже сдано {taken} шт в «Готово по КБ» — счёт не может быть меньше: "
+                    "сданное количество разошлось бы со счётом станка")
+
+
 @router.post("/card/{inventory}/runs/{run_id}/count")
 def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, principal: Writer, factory: Factory,
                   now: Now) -> dict:
@@ -474,8 +479,10 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
         was = run.get("machine_count")
         if was != payload.expected:
             raise HTTPException(409, runs.FIXED_ALREADY)
-        last = handed_in(session, run.get("group_id")).get(run.get("length_mm"))
-        if last is not None and last >= datetime.fromisoformat(run["closed_at"]):
+        # Pieces of the run already handed in by some КБ of its length: all of them — no correction; some — not below them.
+        mine = next((item for item in group_runs(session, run.get("group_id")) if item.row.id == row.id), None)
+        taken = int(mine.taken) if mine is not None else 0
+        if mine is not None and not mine.offered:
             raise HTTPException(409, runs.FIX_HANDED_IN)
         if runs.job_open(session, link.equipment_id, run):
             raise HTTPException(409, runs.FIX_WHILE_OPEN)
@@ -484,6 +491,8 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
             raise HTTPException(422, "Укажите причину исправления")
         if payload.count == was:
             raise HTTPException(422, "Новый счёт совпадает с прежним")
+        if payload.count < taken:
+            raise HTTPException(409, FIX_BELOW_HANDED.format(taken=taken))
         over = _over_tirage(run, payload.count, payload.over_confirm)
         fixed = runs.fix_count(row, payload.count, now, principal.actor.name, reason)
         _journal(uow, link.equipment_id, "run_count_fixed", principal.actor, now,
@@ -497,44 +506,26 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
 
 @router.get("/runs/cutting/{group_id}")
 def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
-    """Machine runs of a cutting group closed after the last hand-in of their cut length — summed per length (a job
-    cut in several runs, by one machine or more, is handed in at once)."""
+    """Machine runs of a cutting group with pieces not handed in yet — summed per length (a job cut in several runs, by
+    one machine or more, is handed in at once). Pieces are taken per hand-in of each КБ (`cutting_run_handins`): a run
+    of 30 for two КБ of 20 offers 10 after the first КБ is handed in."""
     with factory() as uow:
         session = uow.session
-        handed = handed_in(session, group_id)
         links = {link.equipment_id: link.inventory_number for link in session.scalars(select(rules.MachineLinkRow))}
         found: dict[str, dict] = {}
-        # Every run of the group, on any linked machine, however long it has been open (no cap: early runs never drop
-        # out). The machine first (the indexed column), then the JSON group.
-        for row in session.scalars(select(commands.MachineWriteRow).where(
-                commands.MachineWriteRow.equipment_id.in_(list(links)), commands.MachineWriteRow.purpose == "transfer",
-                runs.group_of_run() == str(group_id))
-                .order_by(commands.MachineWriteRow.created_at.desc())):
-            run = runs.info(row)
-            if run is None or run.get("group_id") != str(group_id):
+        for item in group_runs(session, group_id):
+            if not item.offered:
                 continue
-            # The same count as the job's «сделано» in the card's queue (machine_runs.job_count); a run still counting
-            # live (open, or a lost re-send not frozen) is handed in after «Завершить».
-            counted = runs.job_count(session, row, {}, False)
-            if counted is None or counted["live"]:
-                continue
-            # A run frozen with a count had its pieces fixed when it froze: a hand-in after that took them, even if
-            # «Завершить» closes the run later. Frozen without a count, its pieces became known only at «Завершить».
-            known_at_close = run.get("frozen_count") is None and run.get("closed_at")
-            moment = run["closed_at"] if known_at_close else run.get("frozen_at") or run["closed_at"]
-            closed = datetime.fromisoformat(moment)
-            last = handed.get(run["length_mm"])
-            if last is not None and last >= closed:
-                continue  # handed in after this run closed
+            run = runs.info(item.row)
             entry = found.setdefault(run["length_mm"], {
-                "run_id": str(row.id), "inventory": "", "length_mm": run["length_mm"], "count": None, "runs": 0,
-                "unknown": False, "closed_at": moment, "closed_by": run.get("closed_by", "")})
+                "run_id": str(item.row.id), "inventory": "", "length_mm": run["length_mm"], "count": None, "runs": 0,
+                "unknown": False, "closed_at": run_moment(run), "closed_by": run.get("closed_by", "")})
             entry["runs"] += 1
-            inventory = links.get(row.equipment_id, "")
+            inventory = links.get(item.row.equipment_id, "")
             if inventory and inventory not in entry["inventory"].split(", "):
                 entry["inventory"] = ", ".join(part for part in (entry["inventory"], inventory) if part)
-            if counted["count"] is None:
+            if item.count is None:
                 entry["unknown"] = True
             else:
-                entry["count"] = (entry["count"] or 0) + counted["count"]
+                entry["count"] = (entry["count"] or 0) + int(item.left)
     return {"runs": list(found.values())}

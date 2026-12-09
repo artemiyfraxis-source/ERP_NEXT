@@ -6,7 +6,8 @@ import { batchItems, type CuttingAssignOptions, type CuttingGroup, type CuttingK
 
 const mm = (value: number | null | undefined) => value == null ? "—" : formatNumber(value);
 const strip = (value: CuttingStrip | null) => value ? <span title={value.mode || undefined}>{mm(value.length_mm)}</span> : "—";
-const lineName = (line: CuttingLine) => line.kind === "labels" ? line.text : [line.art, line.name].filter(Boolean).join(" · ");
+// The art and the name are often the same text («ПВАМ 0,35 белый · ПВАМ 0,35 белый», review of #1296): once.
+const lineName = (line: CuttingLine) => line.kind === "labels" ? line.text : [...new Set([line.art, line.name].filter(Boolean))].join(" · ");
 
 /** The combined group's one list (owner 07.12): КБ on every row, rows in server order, a separator before each setup
  *  block, «Готово» / «Вернуть» per row for whoever holds the session; everyone else reads. */

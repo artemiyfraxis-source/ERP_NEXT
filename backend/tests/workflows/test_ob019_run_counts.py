@@ -485,6 +485,52 @@ def test_a_count_already_handed_in_is_not_corrected(machines_api):
     assert _choices(admin)[KEY]["operator_counts"] == []
 
 
+def _output(sessions, clock, group_id, position, good):
+    clock.now += timedelta(seconds=5)
+    with sessions.begin() as session:
+        member = session.scalars(select(CuttingMemberRow).where(CuttingMemberRow.group_id == group_id,
+                                                                CuttingMemberRow.position == position)).one()
+        session.add(ProductionOutputRow(
+            id=uuid4(), task_id=member.task_id, operation_id=member.operation_id, operator_id=uuid4(),
+            started_at=clock.now, finished_at=clock.now, pause_seconds=0, good_quantity=Decimal(good),
+            defect_quantity=Decimal(0), output_box_id=uuid4()))
+
+
+def test_a_run_shared_by_two_kb_of_one_length_is_taken_per_kb(machines_api):
+    """Review of #1296: two КБ of 325 мм, 20 each, one run of 30. Handing in КБ1 (20) takes 20 of the run: «Готово по
+    КБ» still offers the 10 left for КБ2 and «Исправить счёт» still works — not below the 20 handed in. Both handed in:
+    nothing offered twice, the count is closed for correction."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 20), ("325", 20)))
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 30, state=102))
+    clock.now += timedelta(seconds=30)  # no link: «Завершить» takes the operator's count
+    run_id = admin.get(RUN).json()["run"]["id"]
+    assert _post(admin, RUN + "/close", {"run_id": run_id, "counted": 30}).status_code == 200
+    machine.report(_counter(START + 30, state=102))
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["runs"]) == (30, 1)
+    _output(sessions, clock, group_id, 1, 20)
+    [entry] = _hand_in(admin, group_id)
+    assert (entry["count"], entry["runs"], entry["run_id"]) == (10, 1, run_id)
+    assert [item["run_id"] for item in _plan(admin, group_id)["operator_counts"]] == [run_id]
+    fix = f"{CARD}/runs/{run_id}/count"
+    below = _post(admin, fix, {"count": 15, "expected": 30, "reason": "пересчитали"})
+    assert (below.status_code, below.json()["detail"]) == (409, machine_runs_api.FIX_BELOW_HANDED.format(taken=20))
+    fixed = _post(admin, fix, {"count": 25, "expected": 30, "reason": "пересчитали"})
+    assert fixed.status_code == 200, fixed.text
+    [entry] = _hand_in(admin, group_id)
+    assert entry["count"] == 5
+    _output(sessions, clock, group_id, 2, 5)
+    assert _hand_in(admin, group_id) == []
+    assert _plan(admin, group_id)["operator_counts"] == []
+    refused = _post(admin, fix, {"count": 24, "expected": 25, "reason": "ещё раз"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_HANDED_IN)
+    _output(sessions, clock, group_id, 2, 15)  # КБ2 cut by hand after: takes nothing from the run, offers nothing
+    assert _hand_in(admin, group_id) == []
+
+
 def test_the_run_group_filter_compiles_to_the_production_proven_accessor():
     """The JSON filter of the runs of a group is the single-key accessor production already runs on PostgreSQL
     (`VnaSessionRow.snapshot["unrestored"].as_string()` → `->>`), one `->` deeper — never the tuple path `#>>`."""
