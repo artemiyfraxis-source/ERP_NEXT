@@ -9,7 +9,7 @@ function json(body: unknown, status = 200) {
 
 const LIVE: Ob099Live = {
   state: { text: "Готов", tone: "ok" }, alarms: [],
-  job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "260122-A2" },
+  job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "ТЕСТ-0001" },
   crimp: { height_mm: 1.25, tolerance_mm: 0.05, height_min_mm: 0.5, height_max_mm: 4, cfm_on: true, work_mode: true },
   counters: { total_set: 1400, batch_set: 700, total_done: 156, batch_done: 156 }, tools: [],
 };

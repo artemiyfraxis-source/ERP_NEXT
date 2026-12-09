@@ -52,11 +52,13 @@ export function pressStatus(card: Ob099MachineCard, setup: string | SetupHint = 
       return { title: "Нет связи с прессом", tone: "danger", link: since,
         hint: "Включите ПК пресса — карточка обновится сама" };
     }
-    return { title: card.link.text, tone: card.link.tone === "neutral" ? "neutral" : "danger", link: `Последний ${signal}`,
-      hint: live ? "Значения пресса — когда он на связи; ниже серым — последние полученные" : "Значения пресса — когда он на связи" };
+    // The press PC answers, the press does not (the agent's `no_plc`): operator words and what to check, never the
+    // agent's own line (that one is the engineer's, in «Подключение»).
+    return { title: "Пресс не отвечает", tone: "danger", link: `ПК пресса на связи, ${signal}${live ? " · ниже серым — последние значения" : ""}`,
+      hint: "Проверьте, что пресс включён и кабель связи с ПК подключён — карточка обновится сама" };
   }
   const link = card.reported_at ? `на связи ${hhmm(card.reported_at)}` : "сигнала ещё не было";
-  if (!live) return { title: "Агент на связи, пресс ещё не ответил", tone: "warn", link, hint: "Проверьте, что пресс включён" };
+  if (!live) return { title: "ПК пресса на связи, пресс ещё не ответил", tone: "warn", link, hint: "Проверьте, что пресс включён" };
   const alarm = live.alarms.find((item) => item.tone === "danger" && item.code.startsWith("W80"));
   if (live.state.text === "Авария" || alarm) {
     return { title: `Авария: ${alarm?.text ?? "см. пульт пресса"}`, tone: "danger", link, hint: "Устраните причину и сбросьте аварию на пульте пресса" };

@@ -11,7 +11,7 @@ function json(body: unknown, status = 200) {
 
 const PRESS: MachineRow = {
   key: "machine:u99", kind: "machine", equipment_id: "u99", inventory: "ОБ.099.1",
-  name: "Пресс сервоприводный для опрессовки контактов", pc: "DESKTOP-K6M7O0U", ip: "192.168.1.82",
+  name: "Пресс сервоприводный для опрессовки контактов", pc: "ПК-ПРЕСС-1", ip: "192.0.2.10",
   service: "Агент ERP · станок", version: "1.0.0", link: { code: "ok", text: "На связи", tone: "ok" },
   last_seen: "2026-11-19T10:00:00+03:00", device: "ПЛК пресса", state: { text: "Работа", tone: "ok" }, card: true, others: "",
   article: "BZW-SF4040T", site: "ЦАР", operations: ["Опрессовка терминалов"], family: "Опрессовка", controlled: true,
@@ -25,7 +25,7 @@ function card(overrides: Partial<Ob099MachineCard> = {}, live: Partial<NonNullab
     live: {
       state: { text: "Готов", tone: "ok" },
       alarms: [{ code: "W83.06", text: "Ресурс ножа отсечки отходов исчерпан", tone: "danger" }],
-      job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "260122-A2" },
+      job: { product: "61117-4", wire: "A", terminal: "61117-4", applicator: "A-12", equipment_no: "ТЕСТ-0001" },
       crimp: { height_mm: 2.5, tolerance_mm: 0.05, height_min_mm: 0.5, height_max_mm: 4, cfm_on: false, work_mode: true },
       counters: { total_set: 1400, batch_set: 700, total_done: 156, batch_done: 156 },
       tools: [
@@ -113,11 +113,16 @@ it("names the state, alarm and running work in words with the next step", () => 
   expect(pressStatus(card(), { note: "высота жилы не по ЭТК", hint: "Выставьте 2,50 мм на пульте" }))
     .toMatchObject({ title: "Готов · высота жилы не по ЭТК", tone: "warn", hint: "Выставьте 2,50 мм на пульте" });
   expect(pressStatus(card())).toMatchObject({ hint: "Пресс готов — можно обжимать" });
-  expect(pressStatus(card({ live: null }))).toMatchObject({ title: "Агент на связи, пресс ещё не ответил", tone: "warn" });
+  expect(pressStatus(card({ live: null }))).toMatchObject({ title: "ПК пресса на связи, пресс ещё не ответил", tone: "warn" });
   const gone = pressStatus(card({ link: { code: "stale", text: "Нет связи с ПК станка", tone: "danger" }, age_seconds: 75 }));
   expect(gone).toMatchObject({ title: "Нет связи с прессом", tone: "danger", hint: "Включите ПК пресса — карточка обновится сама" });
   expect(gone.link).toMatch(/^ПК пресса не отвечает с \d\d\.\d\d \d\d:\d\d, 1 мин назад$/);
-  expect(pressStatus(card({ link: { code: "no_plc", text: "ПЛК не отвечает", tone: "danger" } }))).toMatchObject({ title: "ПЛК не отвечает", tone: "danger" });
+  // The PC answers, the press does not: operator words and what to check, never the agent's line (it stays in «Подключение»).
+  const mute = pressStatus(card({ link: { code: "no_plc", text: "ПЛК не отвечает", tone: "danger" }, error: "FINS: socket closed", age_seconds: 4 }));
+  expect(mute).toMatchObject({ title: "Пресс не отвечает", tone: "danger",
+    hint: "Проверьте, что пресс включён и кабель связи с ПК подключён — карточка обновится сама" });
+  expect(mute.link).toMatch(/^ПК пресса на связи, сигнал \d\d\.\d\d \d\d:\d\d, 4 с назад · ниже серым — последние значения$/);
+  expect(JSON.stringify(mute)).not.toMatch(/FINS|ПЛК/);
 });
 
 it("greys the last press values once when the PC is gone and keeps no alarm list from stale words", async () => {
@@ -141,7 +146,7 @@ it("has no «На прессе» column when the press never answered", async ()
   render(<Ob099CardView card={card({ live: null })} />);
   const table = await screen.findByRole("table", { name: "Параметры пресса" });
   expect(within(table).queryByRole("columnheader", { name: /На прессе/ })).toBeNull();
-  expect(screen.getByText("Агент на связи, пресс ещё не ответил")).toBeTruthy();
+  expect(screen.getByText("ПК пресса на связи, пресс ещё не ответил")).toBeTruthy();
 });
 
 it("keeps the day's crimps, NG reasons, alarms, setup journal, work journal and connection in folds, the connection last", async () => {
@@ -154,7 +159,7 @@ it("keeps the day's crimps, NG reasons, alarms, setup journal, work journal and 
     .toEqual(["Обжимы и аварии", "Журнал наладки", "Журнал работ", "Подключение"]);
   const summary = (index: number) => folds[index].querySelector("summary")!.textContent;
   expect(summary(0)).toMatch(/^Обжимы и аварии · за 19\.11 · 52 обжимов, брак 8, аварий 8$/);
-  expect(summary(3)).toBe("Подключение · ПК DESKTOP-K6M7O0U, 192.168.1.82, агент 1.0.3 · есть ошибка агента");
+  expect(summary(3)).toBe("Подключение · ПК ПК-ПРЕСС-1, 192.0.2.10, агент 1.0.3 · есть ошибка агента");
   await waitFor(() => expect(summary(1)).toMatch(/^Журнал наладки · последняя \d\d\.11 \d\d:\d\d, Иван$/));
   fireEvent.click(folds[0].querySelector("summary")!);
   const crimps = within(folds[0]).getByRole("region", { name: "Обжимы за 19.11" });
@@ -166,7 +171,7 @@ it("keeps the day's crimps, NG reasons, alarms, setup journal, work journal and 
   expect(within(folds[1]).getByRole("region", { name: "Журнал наладки" }).textContent).toContain("без задания: смена аппликатора");
   expect(within(folds[1]).getByRole("region", { name: "Журнал наладки" }).textContent).toContain("Высота обжима жилы 1,15");
   fireEvent.click(folds[3].querySelector("summary")!);
-  expect(within(within(folds[3]).getByRole("region", { name: "Подключение" })).getByText("260122-A2")).toBeTruthy();
+  expect(within(within(folds[3]).getByRole("region", { name: "Подключение" })).getByText("ТЕСТ-0001")).toBeTruthy();
   expect(folds[3].textContent).toContain("mbd: bus refused");
 });
 
@@ -187,7 +192,7 @@ const TASK = { id: "s1", version: 1, status: "Назначена", operation: "�
   planned_finish: null, mine: true, can_confirm: true, source: { task_id: "t1", operation_id: "o1", etk_position: 4 } };
 
 it("lists the press queue with plan date, terminal, wire, applicator, done count, the press counter on the chosen row and the swap warning", async () => {
-  const press = card({}, { job: { product: "039-05", wire: "A", terminal: "39-00-0039", applicator: "A-0039", equipment_no: "260122-A2" } });
+  const press = card({}, { job: { product: "039-05", wire: "A", terminal: "39-00-0039", applicator: "A-0039", equipment_no: "ТЕСТ-0001" } });
   serve({ ...SETUP, open_tasks: [TASK] }, press, [ROW, ROW2]);
   render(<Ob099CardView card={press} canWrite />);
   const queue = await screen.findByRole("radiogroup", { name: "Что обжимаем" });
@@ -211,7 +216,7 @@ it("lists the press queue with plan date, terminal, wire, applicator, done count
 });
 
 it("a queue row without a setup task is the instruction mode with the reason filled from the row", async () => {
-  const press = card({}, { job: { product: "039-05", wire: "A", terminal: "39-00-0039", applicator: "A-0039", equipment_no: "260122-A2" },
+  const press = card({}, { job: { product: "039-05", wire: "A", terminal: "39-00-0039", applicator: "A-0039", equipment_no: "ТЕСТ-0001" },
     crimp: { height_mm: 2.5, tolerance_mm: 0.05, height_min_mm: 0.5, height_max_mm: 6, cfm_on: true, work_mode: true } });
   const fetch = serve({ ...SETUP, open_tasks: [], parameters: [SETUP.parameters[1]] }, press, [ROW]);
   render(<Ob099CardView card={press} canWrite />);

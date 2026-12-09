@@ -125,7 +125,7 @@ it("Esc closes «Больше тиража прогона» first, then «Исп
 it.each([
   "На станке открыт прогон этого задания — сначала «Завершить», потом исправляйте счёт",
   "Счёт уже исправлен — обновите карточку",
-  "Прогон уже сдан в «Сдать группу» с этим счётом — исправление разошлось бы со сданным количеством, а план станка изменился бы",
+  "Счёт не исправить: прогон уже сдан через «Сдать группу» с этим количеством",
 ])("a 409 «%s» shows inside the window, the typed values stay and the queue is read again", async (detail) => {
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ detail }), { status: 409, headers: { "Content-Type": "application/json" } }));
   const fixed = vi.fn();
