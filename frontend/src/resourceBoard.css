@@ -49,6 +49,7 @@
 .rb-day.one b { display: inline; margin-right: 6px; }
 .rb-hour-l { position: absolute; bottom: 2px; transform: translateX(-50%); font-size: 11px; line-height: 13px; color: var(--table-head-fg); font-variant-numeric: tabular-nums; pointer-events: none; }
 .rb-hour-l.first { transform: none; padding-left: 4px; }
+.rb-hour-l.last { transform: translateX(-100%); padding-right: 4px; }
 .rb-hour { position: absolute; top: 0; bottom: 0; width: 0; border-left: 1px dashed var(--sheet-line); pointer-events: none; }
 .rb-row.can .rb-lane { cursor: copy; }
 .rb-row.dropok .rb-lane { background: #eaf7f4; }

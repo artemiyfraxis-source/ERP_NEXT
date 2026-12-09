@@ -333,7 +333,7 @@ export function ResourceGantt(props: ResourceGanttProps) {
             })}
             {hours.map((hour, index) => {
               const at = timeToFraction(hour.moment, days, shift);
-              return <span key={hour.moment} className={`rb-hour-l${index === 0 ? " first" : ""}`} style={{ left: pct(at) }}>{hour.label}</span>;
+              return <span key={hour.moment} className={`rb-hour-l${index === 0 ? " first" : at > 0.97 ? " last" : ""}`} style={{ left: pct(at) }}>{hour.label}</span>;
             })}
           </div>
         </div>
