@@ -48,10 +48,10 @@ def line(legacy, name, **fields):
                 version=1, **fields)
 
 
-def lot(grn, name, package="", article="A-1", place="1F4", **fields):
+def lot(grn, name, package="", article="A-1", place="1F4", unit="шт", inbound=Decimal(10), **fields):
     return fill(StockLotRow, grn=grn, package=package, name=name, article=article, storage_location=place,
-                inbound=Decimal(10), written_off=Decimal(0), reserved=Decimal(0), warehouse="ЦАР", version=1,
-                unit="шт", series="", purpose="Склад", item_type="Комплектующие", source_receiving_ids=[], **fields)
+                inbound=inbound, written_off=Decimal(0), reserved=Decimal(0), warehouse="ЦАР", version=1,
+                unit=unit, series="", purpose="Склад", item_type="Комплектующие", source_receiving_ids=[], **fields)
 
 
 def _as(permissions):
@@ -135,7 +135,7 @@ def test_every_group_answers_and_tells_where_to_go(env):
     assert titles(suppliers, "Поставщики") == ["Ромашка Электро"]
     commercial = client.get(URL, params={"q": "591"}).json()["results"]
     assert {"group": "Проекты", "title": "591К.3", "subtitle": "Проект", "section": "projects",
-            "params": {"project": "591К.3"}} in commercial
+            "params": {"project": "591К.3"}, "rank": 1} in commercial
 
 
 def test_words_in_any_order_alias_and_inn(env):
@@ -233,3 +233,56 @@ def test_mixed_case_cyrillic_is_found_on_sqlite_too():
     with engine.connect() as connection:
         hit = connection.execute(text("select erp_casefold('ООО «ЧипДип»') like '%чипдип%'")).scalar()
     assert hit == 1
+
+
+def test_a_project_named_as_typed_leads_its_lines(env):
+    """SHELL-06: «591К.3» opens the project, not the first purchase line that mentions it."""
+    client, seed = env
+    seed_all(seed)
+    results = client.get(URL, params={"q": "591К.3"}).json()["results"]
+    assert (results[0]["group"], results[0]["title"], results[0]["rank"]) == ("Проекты", "591К.3", 0)
+    assert [item["rank"] for item in results] == sorted(item["rank"] for item in results)
+    assert any(item["group"] == "Строки закупки" and item["rank"] == 2 for item in results)
+
+
+def test_projects_of_the_projects_screen_are_found_without_a_plan_row(env):
+    """SHELL-08: 713К.4 is on «Проекты» (a kitset) and not in the plan — found, with its customer, once."""
+    from app.modules.techcards.kitset_infrastructure import KitsetRow
+    client, seed = env
+    seed(fill(KitsetRow, project="713К.4", project_key="713к.4", customer="ООО Демо", assemblies=[], version=1),
+         fill(KitsetRow, project="591К.3", project_key="591к.3", customer="АО Заказчик", assemblies=[], version=1))
+    hits = [item for item in client.get(URL, params={"q": "713К.4"}).json()["results"] if item["group"] == "Проекты"]
+    assert [(item["title"], item["subtitle"], item["params"]) for item in hits] == [
+        ("713К.4", "Проект · ООО Демо", {"project": "713К.4"})]
+    by_customer = titles(client.get(URL, params={"q": "демо"}), "Проекты")
+    assert by_customer == ["713К.4"]
+    assert titles(client.get(URL, params={"q": "591К.3"}), "Проекты") == ["591К.3"]  # kitset and plan: one row
+
+
+@pytest.mark.parametrize(("typed", "reading"), [("crkfl", "склад"), ("ghjtrns", "проекты"), ("Молекс", "molex")])
+def test_the_other_layout_and_latin_letters_are_tried_when_nothing_is_found(env, typed, reading):
+    """SHELL-07: «crkfl» is «склад» typed on the Latin layout, «Молекс» is Molex."""
+    client, seed = env
+    seed(lot("PPM.26.0000001", "Разъём Molex", article="склад проекты"))
+    body = client.get(URL, params={"q": typed}).json()
+    assert reading in body["variants"]
+    assert body["shown_for"] == reading
+    assert titles(client.get(URL, params={"q": typed}), "Склад") == ["PPM.26.0000001"]
+
+
+def test_a_query_found_as_typed_is_not_retried():
+    from app.workflows.search_api import query_variants
+    assert query_variants("склад") == ["crkfl", "sklad"]
+    assert query_variants("ЗЗЬю26ю0000001")[0] == "ppm.26.0000001"
+    assert query_variants("614K.1 резистор") == []  # mixed scripts: no twin
+    assert query_variants("12") == []
+
+
+def test_quantities_read_like_the_screens(env):
+    """SHELL-09: «400.000000 м» → «400 м»."""
+    client, seed = env
+    seed(lot("PPM.26.0000002", "Провод ПВАМ", unit="М.", inbound=Decimal("400.000000")),
+         lot("PPM.26.0000003", "Провод МГТФ", unit="м", inbound=Decimal("1234.5")))
+    subtitles = {item["title"]: item["subtitle"] for item in client.get(URL, params={"q": "провод"}).json()["results"]}
+    assert subtitles["PPM.26.0000002"].endswith("400 м")
+    assert subtitles["PPM.26.0000003"].endswith("1 234,5 м")

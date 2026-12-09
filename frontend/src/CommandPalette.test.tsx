@@ -18,12 +18,12 @@ function person(permissions: Principal["permissions"], level = "operator"): Prin
 }
 
 const searches: string[] = [];
-function serve(results: SearchResult[] = RESULTS) {
+function serve(results: SearchResult[] = RESULTS, extra: { variants?: string[]; shown_for?: string | null } = {}) {
   searches.length = 0;
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = String(input);
     searches.push(url);
-    return json({ query: "", results, ms: 1 });
+    return json({ query: "", results, ms: 1, ...extra });
   });
 }
 
@@ -254,4 +254,63 @@ it("searches the same capability-gated sections as the sidebar", async () => {
   fireEvent.change(await screen.findByRole("combobox"), { target: { value: "Наладка оборудования" } });
   fireEvent.click(screen.getByText("Наладка оборудования"));
   expect(new URLSearchParams(window.location.search).get("section")).toBe("equipmentsetup");
+});
+
+
+// SHELL-06…07 (walk 08.12.2026): Enter opens what was typed, never the first unrelated row.
+const titlesOf = () => screen.getAllByRole("option").map((option) => option.querySelector(".palette-title")?.textContent);
+
+it("a section named by the query leads the data rows and opens with Enter", async () => {
+  serve([
+    { group: "База данных", title: "RG1.37", subtitle: "База данных → Коаксиальные кабели", section: "references", params: { tab: "cab_coax" }, rank: 2 },
+    { group: "Сотрудники", title: "Кузнецов Игорь", subtitle: "Склад", section: "staff", params: { user: "1" }, rank: 2 },
+  ]);
+  await mount(person({}, "admin"));
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value: "склад" } });
+  await screen.findByText("RG1.37");
+  expect(titlesOf()[0]).toBe("Склад");
+  expect(screen.getAllByRole("group")[0]).toHaveAccessibleName("Разделы");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(window.location.search).toBe("?section=stock");
+});
+
+it("«проекты» opens the «Проекты» section, not «Внутренние проекты»", async () => {
+  serve([]);
+  await mount(person({}, "admin"));
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value: "проекты" } });
+  expect(titlesOf().slice(0, 2)).toEqual(["Проекты", "Внутренние проекты"]);
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(window.location.search).toBe("?section=projects");
+});
+
+it("a row named exactly as typed beats the rows that only mention it", async () => {
+  serve([
+    { group: "Проекты", title: "614К.1", subtitle: "Проект", section: "projects", params: { project: "614К.1" }, rank: 0 },
+    { group: "Строки закупки", title: "SM-10 · Провод", subtitle: "614К.1", section: "procurement", params: { tab: "sheet", q: "SM-10" }, rank: 2 },
+  ].reverse());
+  await mount(person({}, "admin"));
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value: "614К.1" } });
+  await screen.findByText("SM-10 · Провод");
+  expect(titlesOf()[0]).toBe("614К.1");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(new URLSearchParams(window.location.search).get("project")).toBe("614К.1");
+});
+
+it("a query typed on the other layout finds the section and says what the rows are for", async () => {
+  serve([{ group: "База данных", title: "RG1.37", subtitle: "", section: "references", params: { tab: "cab_coax" }, rank: 2 }],
+    { variants: ["склад"], shown_for: "склад" });
+  await mount(person({}, "admin"));
+  press({ key: "k", code: "KeyK", ctrlKey: true });
+  const input = await screen.findByRole("combobox");
+  fireEvent.change(input, { target: { value: "crkfl" } });
+  expect(await screen.findByText("По «crkfl» ничего нет — показано по «склад»")).toBeInTheDocument();
+  expect(titlesOf()[0]).toBe("Склад");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(window.location.search).toBe("?section=stock");
 });
