@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { plural, type PinUnit } from "./pinoutCheck";
 import { connName, firstFreePin, occupiedPins, type EndValue, type PinConn, type PinRow, type SpliceLine } from "./tcGenPinTable";
-import { sameWireEnd, type Side, type WireEnd, type TopologyMaterial, type TubePlacement } from "./tcGenLogic";
+import { lengthValue_, parseNumberInput_, sameWireEnd, type Side, type WireEnd, type TopologyMaterial, type TubePlacement } from "./tcGenLogic";
+import { NumInput } from "./GenControls";
 import "./pinTable.css";
 
 /* «Распиновка и сростки» (владелец 25.10): одна таблица — строка на жилу, в ней оба конца. Конец выбирается в поле:
@@ -98,7 +99,7 @@ export function PinoutTable({ summary, rows, conns, units, splices, spliceIds, s
                 {row.cells.A.value.startsWith("pin:") && row.cells.B.value.startsWith("pin:") && row.cells.A.value.split(":")[1] === row.cells.B.value.split(":")[1] && <small className="tone-info">Перемычка в одном разъёме</small>}
               </td>
               <td className="pt-len">{row.first
-                ? <input type="number" min={0} inputMode="numeric" autoComplete="off" aria-label={`Длина провода № ${row.num}`} value={row.length || ""} placeholder="—" onChange={(event) => onLength(row.idx, Number(event.target.value) || 0)} />
+                ? <NumInput length aria-label={`Длина провода № ${row.num}`} value={row.length || ""} placeholder="—" onChange={(event) => onLength(row.idx, lengthValue_(event.target.value))} />
                 : <span className="pt-same" title="Длина общая для жил одного кабеля">″</span>}</td>
               <td>{select(row, "A")}</td>
               <td>{select(row, "B")}</td>
@@ -176,8 +177,8 @@ export function TopologyTubes({ tubes, materials, targets, endLabel, onChange, o
       const access = tube.preloadEnd ?? (tube.target.kind !== "splice" ? tube.target.end : undefined);
       return <div key={tube.id} className="form-grid" role="group" aria-label={`Трубка ${i + 1}`}>
         <div className="gfield"><span>Материал</span><TopologyMaterialSelect label={`Материал трубки ${i + 1}`} value={tube.material} options={materials} onChange={(material) => patch(tube.id, { material })} /></div>
-        <label className="gfield"><span>Длина, мм</span><input style={{ minHeight: 40 }} aria-label={`Длина трубки ${i + 1}, мм`} type="number" min={0.01} step="any" value={tube.lengthMm || ""} onChange={(e) => patch(tube.id, { lengthMm: Number(e.target.value) })} /></label>
-        <label className="gfield"><span>Количество</span><input style={{ minHeight: 40 }} aria-label={`Количество трубок ${i + 1}`} type="number" min={1} step={1} value={tube.count || ""} onChange={(e) => patch(tube.id, { count: Number(e.target.value) })} /></label>
+        <label className="gfield"><span>Длина, мм</span><NumInput style={{ minHeight: 40 }} aria-label={`Длина трубки ${i + 1}, мм`} min={0.01} value={tube.lengthMm || ""} onChange={(e) => patch(tube.id, { lengthMm: parseNumberInput_(e.target.value).value || 0 })} /></label>
+        <label className="gfield"><span>Количество</span><NumInput integer min={1} style={{ minHeight: 40 }} aria-label={`Количество трубок ${i + 1}`} value={tube.count || ""} onChange={(e) => patch(tube.id, { count: parseNumberInput_(e.target.value).value || 0 })} /></label>
         <label className="gfield"><span>Место установки</span><select style={{ minHeight: 40 }} aria-label={`Место трубки ${i + 1}`} value={targetKey(tube.target)} onChange={(e) => {
           const picked = targets.find((t) => targetKey(t.target) === e.target.value);
           if (picked) patch(tube.id, { target: picked.target, preloadEnd: tube.phase === "preload" ? picked.ends[0] : undefined });

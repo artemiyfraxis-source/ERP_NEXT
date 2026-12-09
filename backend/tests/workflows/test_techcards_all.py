@@ -20,7 +20,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.modules.techcards.etk_builder import ETK_VERSION, document_route
-from app.workflows.techcards_all import refresh, generate
+from app.workflows.techcards_all import format_report, refresh, generate
 from tests.factories import Actor
 from tests.techcards.calc_sheets import FakeSheets, calc_sheets
 
@@ -134,6 +134,32 @@ def test_a_build_that_cannot_be_issued_stays_a_draft_and_is_rebuilt_next_time(st
     ]}, None, actor=ACTOR, now=NOW, apply=True)
     assert "708К.4 КБ1" in [line.split(" — ")[0] for line in rerun.done]
     assert _cards(state)[("708К.4", "КБ1")].status is TechcardStatus.ISSUED
+
+
+def test_a_held_build_stays_a_draft_with_its_reason_and_the_rest_of_the_batch_is_issued(state):
+    """Обход 08.12: пакет выдавал ЭТК, где контакты состава не вошли ни в одну операцию. Генератор возвращает `hold` —
+    черновик собирается, но не выдаётся; остальные сборки пакета выдаются как обычно."""
+    reason = "Состав КБ не вошёл в операции: SXH-001T-P0.6 × 8 — контакт"
+
+    def generator(payload):
+        return {"items": [{"key": item["key"], "config": CONFIG, "error": "", "warnings": [],
+                           **({"hold": reason} if (item["bom"]["project"], item["bom"]["index"]) == ("708К.4", "КБ1") else {})}
+                          for item in payload["items"]]}
+
+    dry = generate(state, generator, None, actor=ACTOR, now=NOW, apply=False)
+    assert dry.held == [f"708К.4 КБ1: будет собран черновиком, не выдан — {reason}"]
+    assert "708К.4 КБ1" not in [line.split(" — ")[0] for line in dry.done]
+
+    report = generate(state, generator, None, actor=ACTOR, now=NOW, apply=True)
+    assert len(report.held) == 1
+    assert report.held[0].startswith("708К.4 КБ1: собран черновик (операций ") and report.held[0].endswith(f"не выдан — {reason}")
+    assert "708К.4 КБ1" not in [line.split(" — ")[0] for line in report.done]
+    assert "708К.4 КБ2" in [line.split(" — ")[0] for line in report.done]
+    cards = _cards(state)
+    assert cards[("708К.4", "КБ1")].status is TechcardStatus.DRAFT and cards[("708К.4", "КБ1")].document
+    assert cards[("708К.4", "КБ2")].status is TechcardStatus.ISSUED
+    text = format_report("ТК", report, apply=True, done_title="Выдано")
+    assert "Собрано черновиком, не выдано: 1" in text and reason in text
 
 
 def test_generator_errors_are_reported_and_leave_no_card(state):

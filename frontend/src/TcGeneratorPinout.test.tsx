@@ -121,6 +121,27 @@ it("warns at the connector and at «Соединения», and «Создать
   expect(onBuild.mock.calls[0][0]).not.toHaveProperty("pinout");
 });
 
+it("kit contacts in no operation: the dialog names them, «Вернуться к форме» builds nothing, «Создать без них» keeps the list in build_config", async () => {
+  // У теста только карта резки: опрессовки нет, оба контакта состава ни в одной операции (обход 08.12, 713К.4).
+  const onBuild = mount();
+  await fillUsb();
+  for (const button of screen.getAllByRole("button", { name: "Подтвердить распиновку" })) fireEvent.click(button);
+  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  let ask = screen.getByRole("dialog", { name: "Состав КБ не вошёл в операции" });
+  expect(within(ask).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["SPH-002T-P0.5S × 4 — контакт", "SXH-001T-P0.6 × 4 — контакт"]);
+  expect(within(ask).getByRole("button", { name: "Вернуться к форме" })).toHaveFocus();
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к форме" }));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(onBuild).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  ask = screen.getByRole("dialog", { name: "Состав КБ не вошёл в операции" });
+  fireEvent.click(within(ask).getByRole("button", { name: "Создать без них" }));
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+  expect(onBuild.mock.calls[0][0].kitNotInOperations).toEqual(["SPH-002T-P0.5S × 4 — контакт", "SXH-001T-P0.6 × 4 — контакт"]);
+});
+
 it("confirmed pinout collapses to a summary, builds without asking, survives a reload and resets on a change", async () => {
   const onBuild = mount();
   await fillUsb();

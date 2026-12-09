@@ -89,6 +89,8 @@ class SheetsReader(Protocol):
 class Report:
     done: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    # Собраны черновиком и не выданы намеренно: генератор вернул `hold` (позиции состава вне операций, обход 08.12).
+    held: list[str] = field(default_factory=list)
     skipped: dict[str, list[str]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
 
@@ -268,7 +270,10 @@ def generate(
             continue
         warned = len(result.get("warnings") or [])
         if not apply:
-            report.done.append(f"{label}" + (f" — предупреждений генератора {warned}" if warned else ""))
+            if result.get("hold"):
+                report.held.append(f"{label}: будет собран черновиком, не выдан — {result['hold']}")
+            else:
+                report.done.append(f"{label}" + (f" — предупреждений генератора {warned}" if warned else ""))
             continue
         try:
             if card is None:
@@ -289,6 +294,10 @@ def generate(
         warnings = len(document.get("warnings") or [])
         summary = (f"операций {len(document.get('operations') or [])}"
                    + (f", предупреждений {warnings}" if warnings else ""))
+        if result.get("hold"):
+            # Как «Создать без них» формы, но без человека: черновик остаётся, выдаёт технолог после правки.
+            report.held.append(f"{label}: собран черновик ({summary}), не выдан — {result['hold']}")
+            continue
         try:
             issue_project_techcard(ChangeProjectTechcardCommand(
                 card_id=built.id, expected_version=built.version, actor=actor, now=now,
@@ -340,6 +349,9 @@ def format_report(title: str, report: Report, *, apply: bool, done_title: str) -
     lines = [f"== {title}"]
     lines.append(f"{done_title}: {len(report.done)}" + ("" if apply else " (пробный прогон, в базу не записано)"))
     lines += [f"  {item}" for item in report.done]
+    if report.held:
+        lines.append(f"Собрано черновиком, не выдано: {len(report.held)}")
+        lines += [f"  {item}" for item in report.held]
     if report.failed:
         lines.append(f"Не сделано — не хватило данных: {len(report.failed)}")
         lines += [f"  {item}" for item in report.failed]

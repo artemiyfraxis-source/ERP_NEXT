@@ -1,9 +1,9 @@
 import { useState } from "react";
-import { Field, Toggle, UnitInput } from "./GenControls";
+import { Field, NumInput, Toggle } from "./GenControls";
 import { AutoTextarea } from "./AutoTextarea";
 import { coaxCutLength, coaxLengthProblem, coaxLengthConfirmation, type GenState } from "./tcGenLogic";
 import { COAX_COLORS, COAX_COVER_EXTRA_MM, COAX_SERIAL_TUBE_MM, coaxCoverLengths, coaxMarkDefaults, type CoaxLabelProfile, type CoaxMark, type ConnColor } from "./tcGenMarks";
-import { parseDecimal_ } from "./tcGenLogic";
+import { parseDecimal_, parseNumberInput_ } from "./tcGenLogic";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatNumber } from "./format";
 import type { CoaxCardChoice } from "./api";
@@ -21,17 +21,17 @@ export function CoaxLength({ coax, onChange }: Props) {
       <option value="finished">готовому изделию (L по КД)</option><option value="cut">резке</option>
     </select></Field>
     {finished ? <>
-      <Field label="L по КД, мм"><UnitInput unit="мм" name="coax-finished-length" autoComplete="off" inputMode="decimal" value={coax.finishedLength ?? ""}
+      <Field label="L по КД, мм"><NumInput unit="мм" aria-label="Длина по КД" length name="coax-finished-length" value={coax.finishedLength ?? ""}
         onChange={(event) => onChange({ finishedLength: event.target.value, finishedLengthFrom: "user" })} /></Field>
       {coaxLengthConfirmation(coax) && <button type="button" className="secondary small" style={{ minHeight: 40 }}
         onClick={() => onChange({ finishedLengthFrom: "user" })}>Подтвердить L</button>}
-      <Field label="Запас А, мм"><UnitInput unit="мм" name="coax-allowance-a" autoComplete="off" inputMode="decimal" value={coax.lPlusA ?? ""}
+      <Field label="Запас А, мм"><NumInput unit="мм" aria-label="Запас А" name="coax-allowance-a" value={coax.lPlusA ?? ""}
         onChange={(event) => onChange({ lPlusA: event.target.value })} /></Field>
-      <Field label="Запас В, мм"><UnitInput unit="мм" name="coax-allowance-b" autoComplete="off" inputMode="decimal" value={coax.lPlusB ?? ""}
+      <Field label="Запас В, мм"><NumInput unit="мм" aria-label="Запас В" name="coax-allowance-b" value={coax.lPlusB ?? ""}
         onChange={(event) => onChange({ lPlusB: event.target.value })} /></Field>
       <output className="gsec-meta span-all coax-cut-length" aria-live="polite">Длина резки = L + А + В = {cut === null ? "—" : formatNumber(cut, { digits: 3 })} мм</output>
       {problem && <div className="warning-inline span-all" role="alert">{problem}</div>}
-    </> : <Field label="Длина резки, мм"><UnitInput unit="мм" aria-label="Длина коакс-кабеля" name="coax-cut-length" autoComplete="off" inputMode="decimal" value={coax.len}
+    </> : <Field label="Длина резки, мм"><NumInput unit="мм" aria-label="Длина коакс-кабеля" length name="coax-cut-length" value={coax.len}
       onChange={(event) => onChange({ len: event.target.value })} /></Field>}
   </>;
 }
@@ -106,7 +106,7 @@ export function CoaxMarking({ coax, onChange, components, labels, serial }: Prop
       {serial.profilesError && <div className="warning-inline span-all" role="alert">{serial.profilesError}</div>}
     </div>}
     {!tape && serialOn && !serial.fakra && <div className="opt-grid">
-      <Field label="Длина трубки, мм"><UnitInput unit="мм" name="coax-mark-tube-length" autoComplete="off" inputMode="decimal" placeholder={String(COAX_SERIAL_TUBE_MM)}
+      <Field label="Длина трубки, мм"><NumInput unit="мм" aria-label="Длина трубки маркировки" name="coax-mark-tube-length" placeholder={String(COAX_SERIAL_TUBE_MM)}
         value={coax.markTubeLen ?? ""} onChange={(event) => onChange({ markTubeLen: event.target.value })} /></Field>
       <small className="gsec-meta span2">Печать трубки — Supvan TP80E (ОБ.057)</small>
     </div>}
@@ -121,16 +121,16 @@ export function CoaxMarking({ coax, onChange, components, labels, serial }: Prop
       <tbody>{marks.map((mark, index) => mark.serial ? <tr key={index} className="coax-mark-serial">
         <td><b>{serial.template}</b><small>номер — при печати{mark.qr ? ", QR-код" : ""}</small></td>
         <td>Середина</td>
-        <td><input className="num" type="number" min={100} aria-label={`Не ближе, мм, метка ${index + 1}`} name={`coax-mark-distance-${index}`} autoComplete="off" inputMode="numeric"
-          value={mark.minMm || ""} onChange={(event) => setMark(index, { minMm: Number(event.target.value) })} /></td>
+        <td><NumInput className="num" integer min={100} aria-label={`Не ближе, мм, метка ${index + 1}`} name={`coax-mark-distance-${index}`}
+          value={mark.minMm || ""} onChange={(event) => setMark(index, { minMm: parseNumberInput_(event.target.value).value || 0 })} /></td>
         <td />
       </tr> : <tr key={index}>
         <td><AutoTextarea aria-label={`Надпись метки ${index + 1}`} name={`coax-mark-text-${index}`} autoComplete="off" value={mark.text} onChange={(text) => setMark(index, { text })} /></td>
         <td><select aria-label={`Место метки ${index + 1}`} name={`coax-mark-place-${index}`} autoComplete="off" value={mark.place} onChange={(event) => setMark(index, { place: event.target.value as CoaxMark["place"] })}>
           <option value="A">Сторона А</option><option value="middle">Середина</option><option value="B">Сторона В</option>
         </select></td>
-        <td><input className="num" type="number" min={100} aria-label={`Не ближе, мм, метка ${index + 1}`} name={`coax-mark-distance-${index}`} autoComplete="off" inputMode="numeric"
-          value={mark.minMm || ""} onChange={(event) => setMark(index, { minMm: Number(event.target.value) })} /></td>
+        <td><NumInput className="num" integer min={100} aria-label={`Не ближе, мм, метка ${index + 1}`} name={`coax-mark-distance-${index}`}
+          value={mark.minMm || ""} onChange={(event) => setMark(index, { minMm: parseNumberInput_(event.target.value).value || 0 })} /></td>
         <td><button type="button" className="secondary small btn-x" aria-label={`Удалить метку ${index + 1}`} onClick={() => onChange({ marks: marks.filter((_, i) => i !== index) })}>×</button></td>
       </tr>)}</tbody>
     </table></div>

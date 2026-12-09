@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from "react";
 import { NumInput } from "./GenControls";
-import { JACKET_STRIP_MM_, duplicateWire, fillLengthBelow, parseDecimal_, parseNumberInput_, updateWire, type GenState, type WireEntry } from "./tcGenLogic";
+import { JACKET_STRIP_MM_, duplicateWire, fillLengthBelow, lengthValue_, parseDecimal_, updateWire, type GenState, type WireEntry } from "./tcGenLogic";
 import "./complexCables.css";
 
 /** Строки «Кабели» на «Сложной сборке»: длина у каждого кабеля своя; «⧉» копирует строку, «↓ ниже» раздаёт длину
@@ -29,8 +29,8 @@ export function ComplexCables({ wires, anyCores, coresOf, select, update }: {
       const canFill = w.length > 0 && wires.slice(n + 1).some((x) => !(x.length > 0));
       return <div className={cls} key={w.idx}>
         {select(w, n)}
-        <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" placeholder="—" value={w.length || ""}
-          onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseNumberInput_(event.target.value).value || 0 }))}
+        <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" length placeholder="—" value={w.length || ""}
+          onChange={(event) => update((current) => updateWire(current, w.idx, { length: lengthValue_(event.target.value) }))}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); focusLength(n + 1); } }} />
         <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
         {showCores && (hasCores ? <>
