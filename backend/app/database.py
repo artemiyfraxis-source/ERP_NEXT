@@ -45,6 +45,7 @@ from .workflows.procurement_stage import ProcurementLineStageLookup
 from .workflows.procurement_stock import SqlAlchemyProcurementStockUnitOfWork
 from .workflows.request_purpose import RequestPurposeLookup
 from .workflows.supplier_directory import ReferencesSupplierDirectory
+from .shared.rack_layout_lock import set_saved_rack_layout_reader
 from .shared.warehouse_location import set_rack_layout_loader
 
 
@@ -226,5 +227,6 @@ def configure_database(app: FastAPI, database_url: str, *, equipment_enabled: bo
     app.state.kitset_name_queue = KitsetNameQueue(sessionmaker(bind=engine, expire_on_commit=False, class_=Session))
     app.state.rack_layout_store = SqlAlchemyRackLayoutStore(sessionmaker(bind=engine, expire_on_commit=False, class_=Session))
     set_rack_layout_loader(app.state.rack_layout_store.load)
+    set_saved_rack_layout_reader(SqlAlchemyRackLayoutStore.read)
     install_stage_name_loader(app.state.techcards_uow_factory)
     return engine

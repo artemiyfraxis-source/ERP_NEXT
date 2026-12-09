@@ -6,7 +6,8 @@ import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timedelta
+from contextlib import ExitStack
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal, DecimalException
 from typing import Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
@@ -359,14 +360,27 @@ def _emit_lot_arrived(uow: UnitOfWork, lot: StockLot, incoming: StockLot, payloa
     ))
 
 
+_MISSING_PLACE = re.compile(r"^Места \S+ нет")
+
+
+def _received_failure(text: str) -> str:
+    """The refusal «Операции» show for a delivery that could not go on stock. A place the layout no longer has gets the
+    way out: the handed-over line is closed for placement, so the place comes back to the layout and the message is
+    retried."""
+    if _MISSING_PLACE.match(text):
+        return f"{text} Верните место в «Раскладку» склада и нажмите «Повторить» в «Операциях»."
+    return text
+
+
 def dispatch_next_warehouse_received(now: datetime, uow: UnitOfWork) -> StockLot | None:
     """A delivery handed over by «Приёмка» → its lot. The place is checked under the shared rack-layout lock against
     the layout read in this transaction: a layout save waits for it, or it waits for the save and sees the new
-    layout."""
-    with uow, rack_layout_held(uow):
+    layout. The lock is taken only once a message is found (and locked): an empty queue never waits for a save."""
+    with uow, ExitStack() as held:
         message = uow.outbox.next_unpublished("warehouse.received", now)
         if message is None:
             return None
+        held.enter_context(rack_layout_held(uow))  # the place below is checked under it
         try:
             incoming = _lot_from_payload(message.payload)
             existing = uow.warehouse.by_key(incoming.warehouse, incoming.grn, incoming.package)
@@ -389,9 +403,10 @@ def dispatch_next_warehouse_received(now: datetime, uow: UnitOfWork) -> StockLot
                 manufacturer=incoming.manufacturer,
             )
         except WarehouseValidationError as error:
-            uow.outbox.mark_failed(message.id, now, str(error))
+            reason = _received_failure(str(error))
+            uow.outbox.mark_failed(message.id, now, reason)
             uow.commit()
-            raise PoisonWarehouseMessage(message.id, str(error)) from error
+            raise PoisonWarehouseMessage(message.id, reason) from error
         uow.warehouse.add(lot)
         if existing is None or lot != existing:
             details = {"grn": lot.grn, "package": lot.package, "quantity": str(incoming.inbound)}
@@ -1290,7 +1305,10 @@ def _dated_back(day: date, now: datetime, arrived: datetime | None) -> datetime:
     moment = datetime.combine(day, _moscow(now).time(), tzinfo=MOSCOW)
     # One second after the arrival: the journal lists ties events first, newest first, so a write-off at the very
     # moment of the receipt would read as if it came before it.
-    return max(moment, arrived + timedelta(seconds=1)) if arrived is not None else moment
+    if arrived is None:
+        return moment
+    # …but never past the entered day: a receipt at 23:59:59 keeps the row on its day, at 23:59:59.
+    return min(max(moment, arrived + timedelta(seconds=1)), datetime.combine(day, time(23, 59, 59), tzinfo=MOSCOW))
 
 
 def write_off(command: WriteOffCommand, uow: UnitOfWork) -> StockLot:

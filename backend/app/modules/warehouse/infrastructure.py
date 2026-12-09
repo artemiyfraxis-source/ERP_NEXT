@@ -1083,7 +1083,13 @@ class SqlAlchemyRackLayoutStore:
 
     def load(self) -> RackLayout | None:
         with self.session_factory() as session:
-            row = session.get(WarehouseRackLayoutRow, 1)
-            if row is None:
-                return None
-            return rack_layout_from_config({"racks": row.racks, "shelves": row.shelves, "perRack": row.per_rack or {}})
+            return self.read(session)
+
+    @staticmethod
+    def read(session: Session) -> RackLayout | None:
+        """The saved layout as `session`'s transaction sees it (no identity-map copy), None — never saved. Also the
+        reader of the shared rack-layout lock (`set_saved_rack_layout_reader`)."""
+        row = session.get(WarehouseRackLayoutRow, 1, populate_existing=True)
+        if row is None:
+            return None
+        return rack_layout_from_config({"racks": row.racks, "shelves": row.shelves, "perRack": row.per_rack or {}})

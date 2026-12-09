@@ -1028,12 +1028,10 @@ def attach_shipping_documents(command: AttachShippingDocumentsCommand, uow: Unit
 def _place_line(
     current: ReceivingLine, location: str, uow: UnitOfWork, actor: Actor, now: datetime
 ) -> ReceivingLine:
-    # STK-03: the place is checked under the shared rack-layout lock against the layout read in this transaction, so a
-    # layout save either sees this line (and keeps its shelf) or committed first and the place is refused here — never
-    # a line on a removed shelf whose hand-over to the stock would then fail. The lock lasts to the end of the
-    # transaction (place_receiving and the delivery acceptance with a place both commit after it).
-    with rack_layout_held(uow):
-        placed = current.place(location)
+    # STK-03: the callers (place_receiving, accept_delivery) hold the shared rack-layout lock from their start, so the
+    # place is checked against the layout read in this transaction: a layout save either sees this line (and keeps its
+    # shelf) or committed first and the place is refused here.
+    placed = current.place(location)
     if placed != current:
         uow.receiving.add(placed)
         uow.audit.add(
@@ -1050,7 +1048,7 @@ def _place_line(
 
 
 def place_receiving(command: PlaceReceivingCommand, uow: UnitOfWork) -> ReceivingLine:
-    with uow:
+    with uow, rack_layout_held(uow):  # first, as every writer of places: one lock order everywhere
         current = uow.receiving.get(command.line_id)
         if current is None:
             raise KeyError(f"Receiving line not found: {command.line_id}")
@@ -1175,7 +1173,8 @@ def accept_delivery(command: AcceptDeliveryCommand, uow: UnitOfWork) -> Delivery
     if len({item.line_id for item in command.lines}) != len(command.lines):
         raise ReceivingValidationError("Позиция указана в поставке дважды")
     command = replace(command, document_number=str(command.document_number or "").strip())
-    with uow:
+    # The rack-layout lock first, as every writer of places (one lock order everywhere), when a line gets a place.
+    with uow, rack_layout_held(uow, any(item.storage_location for item in command.lines)):
         replay = _replay(command, uow, "delivery")
         if replay:
             return DeliveryResult(UUID(replay["delivery_id"]),
