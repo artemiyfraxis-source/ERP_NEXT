@@ -100,6 +100,32 @@ it("a count above the run's tirage asks «Больше тиража прогон
   await waitFor(() => expect(posts).toEqual([{ count: 11, expected: 7, reason: "ошибся", over_confirm: 3 }]));
 });
 
+it("a count below what was handed in from the run asks «N шт сданы не с этого прогона» and sends the confirmation", async () => {
+  const posts: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    const body = JSON.parse(String(init?.body));
+    posts.push(body);
+    return body.below_confirm === 10 ? new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } })
+      : new Response(JSON.stringify({ detail: "Из прогона сдано 20 шт, по счёту 10 — 10 шт сданы не с этого прогона — подтвердите" }),
+        { status: 422, headers: { "Content-Type": "application/json" } });
+  });
+  const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "40",
+    done: 30, operator_counts: [{ run_id: "r2", count: 30, tirage: 40, closed_at: "2026-12-09T10:00:00+03:00", closed_by: "Оператор Тест" }] };
+  const fixed = vi.fn();
+  render(<Ob019Queue choices={[row]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={fixed} />);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
+  const window = await screen.findByRole("dialog", { name: "Исправить счёт" });
+  fireEvent.change(within(window).getByLabelText("Новый счёт, шт"), { target: { value: "10" } });
+  fireEvent.change(within(window).getByLabelText("Причина исправления"), { target: { value: "КБ1 резали вручную" } });
+  fireEvent.click(within(window).getByRole("button", { name: "Исправить" }));
+  const below = await screen.findByRole("dialog", { name: "Меньше сданного" });
+  expect(within(below).getByText("Сдано 20 шт, по счёту 10 — подтвердить")).toBeInTheDocument();
+  fireEvent.click(within(below).getByRole("button", { name: "Подтвердить" }));
+  await waitFor(() => expect(fixed).toHaveBeenCalledTimes(1));
+  expect(posts).toEqual([{ count: 10, expected: 30, reason: "КБ1 резали вручную" },
+    { count: 10, expected: 30, reason: "КБ1 резали вручную", below_confirm: 10 }]);
+});
+
 const FIXABLE: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
   done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Оператор Тест" }] };
 

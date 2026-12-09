@@ -550,7 +550,8 @@ def test_done_in_a_unit_queue_binds_that_unit_when_the_worker_joins_the_pf(produ
                    issue("709К.", "КБ1", standalone(pooled(document())))])
     rows = sorted(client.get(URL, params={"equipment_id": str(ids["ОБ.100.1"])}).json()["rows"], key=lambda row: row["project"])
     resolver = real_check("ЦАР")("ЦАР")
-    resolver.units = (MachineUnit(ids["ОБ.100.1"], "ОБ.100.1", "Автомат", "BZW-D2.0S", "ЦАР", MODEL),)
+    resolver.units = (MachineUnit(ids["ОБ.100.1"], "ОБ.100.1", "Автомат", "BZW-D2.0S", "ЦАР", MODEL),
+                      MachineUnit(ids["ОБ.100.2"], "ОБ.100.2", "Автомат", "BZW-D2.0S", "ЦАР", MODEL))
     sessions = with_resources(resolver)
     without = done(client, rows[1], 1, operator=operator)
     assert without.status_code == 409 and without.json()["detail"] == QUEUE_NO_MACHINE
@@ -561,6 +562,14 @@ def test_done_in_a_unit_queue_binds_that_unit_when_the_worker_joins_the_pf(produ
     with sessions() as db:
         assert {str(item) for item in db.scalars(select(ResourceAllocationMachineRow.machine_id))} == {str(ids["ОБ.100.1"])}
         assert len(db.scalars(select(ProductionOutputRow)).all()) == 1
+    # The next worker joining that PF from ОБ.100.2's queue is bound to .2, the machine that did the work, not to the
+    # PF's older .1 (review of #1299); without a queue machine the PF's current one is kept.
+    with app.state.production_uow_factory() as uow:
+        task = uow.production.get(UUID(rows[0]["task_id"]))
+        operation_id = UUID(rows[0]["operation_id"])
+        assert {item.machine_id for item in uow.resources.machines_for(task, operation_id, ids["ОБ.100.2"])} == {
+            str(ids["ОБ.100.2"])}
+        assert {item.machine_id for item in uow.resources.machines_for(task, operation_id)} == {str(ids["ОБ.100.1"])}
 
 
 def test_single_unit_model_is_not_a_pool_and_a_row_with_a_pool_and_a_unit_is_on_both(production_api):

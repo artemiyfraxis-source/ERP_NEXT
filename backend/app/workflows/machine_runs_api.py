@@ -455,10 +455,12 @@ class CountFixPayload(Payload):
     expected: int = Field(ge=0, le=100000)
     reason: str = Field(min_length=1, max_length=200)
     over_confirm: int | None = Field(default=None, ge=0, le=100000)
+    # A count below what the hand-ins took from the run: the difference, confirmed on the screen (those pieces were
+    # handed in from elsewhere — a КБ cut by hand while this run was open).
+    below_confirm: int | None = Field(default=None, ge=0, le=100000)
 
 
-FIX_BELOW_HANDED = ("Из этого прогона уже сдано {taken} шт в «Готово по КБ» — счёт не может быть меньше: "
-                    "сданное количество разошлось бы со счётом станка")
+FIX_BELOW_HANDED = "Из прогона сдано {taken} шт, по счёту {count} — {below} шт сданы не с этого прогона — подтвердите"
 
 
 @router.post("/card/{inventory}/runs/{run_id}/count")
@@ -479,10 +481,13 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
         was = run.get("machine_count")
         if was != payload.expected:
             raise HTTPException(409, runs.FIXED_ALREADY)
-        # Pieces of the run already handed in by some КБ of its length: all of them — no correction; some — not below them.
+        # Pieces of the run already handed in by some КБ of its length: all of them — no correction up; below them only
+        # confirmed (09.12.2026: a КБ cut by hand and handed in while this run was open is charged to it — the machine
+        # showed 30, really 10, 20 handed in; the uncovered part is no longer charged to this run).
         mine = next((item for item in group_runs(session, run.get("group_id")) if item.row.id == row.id), None)
         taken = int(mine.taken) if mine is not None else 0
-        if mine is not None and not mine.offered:
+        below = taken - payload.count if payload.count < taken else 0
+        if mine is not None and not mine.offered and not below:
             raise HTTPException(409, runs.FIX_HANDED_IN)
         if runs.job_open(session, link.equipment_id, run):
             raise HTTPException(409, runs.FIX_WHILE_OPEN)
@@ -491,9 +496,11 @@ def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, princi
             raise HTTPException(422, "Укажите причину исправления")
         if payload.count == was:
             raise HTTPException(422, "Новый счёт совпадает с прежним")
-        if payload.count < taken:
-            raise HTTPException(409, FIX_BELOW_HANDED.format(taken=taken))
+        if below and payload.below_confirm != below:
+            raise HTTPException(422, FIX_BELOW_HANDED.format(taken=taken, count=payload.count, below=below))
         over = _over_tirage(run, payload.count, payload.over_confirm)
+        if below:
+            over += f"; сдано {taken} шт, из них {below} шт сданы не с этого прогона"
         fixed = runs.fix_count(row, payload.count, now, principal.actor.name, reason)
         _journal(uow, link.equipment_id, "run_count_fixed", principal.actor, now,
                  f"Счёт прогона исправлен: {fixed.get('label', '')} — было {was} → стало {payload.count} шт{over}; "
