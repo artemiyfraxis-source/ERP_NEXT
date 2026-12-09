@@ -7,7 +7,7 @@ Each side of an instrument is a chain: seq 1, 2, 3… with the running total sto
 from datetime import date, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, func, select
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, Uuid, and_, func, select
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.shared.persistence import Base
@@ -19,6 +19,7 @@ from .instrument_control import RECHECK_MATINGS, ControlDue, control_due, contro
 from .instrument_norms import item_spec
 from .matings import end_names, status_for, validate_entry
 from .rf_infrastructure import RfRepository
+from .rf_interfaces import RfDetails
 
 MATING_CHECKS = {
     "ck_mating_side": "side IN ('A','B')",
@@ -121,13 +122,47 @@ class MatingRepository:
         first_kind = self.session.scalar(select(row.kind).where(row.instrument_id == instrument_id, row.side == side, row.seq == 1))
         return last.seq, last.total_after, first_kind
 
-    def snapshot(self, instrument_id: UUID) -> dict:
-        rf = RfRepository(self.session).get(instrument_id)
+    def _resource(self, instrument_id: UUID, rf) -> int | None:
         resource = rf.mating_resource
         if resource is None:  # the card's own figure wins; else the one the label prints (maker, norm or series norm)
             item = self.session.get(ProductionInstrumentRow, instrument_id)
             spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
             resource = spec.mating_resource if spec else None
+        return resource
+
+    def statuses(self, only: UUID | None = None) -> dict[UUID, str]:
+        """Worst-side resource status («ok» / «warning» / «exhausted» / «unknown») of every instrument that has counter
+        entries — for the registry list, which shows «Ресурс исчерпан» without opening the card. Instruments without
+        entries are absent."""
+        row = InstrumentMatingRow
+        newest = select(row.instrument_id, row.side, func.max(row.seq).label("seq")).group_by(row.instrument_id, row.side)
+        if only is not None:
+            newest = newest.where(row.instrument_id == only)
+        newest = newest.subquery()
+        totals: dict[UUID, dict[str, int]] = {}
+        for instrument_id, side, total in self.session.execute(
+                select(row.instrument_id, row.side, row.total_after).join(
+                    newest, and_(row.instrument_id == newest.c.instrument_id, row.side == newest.c.side, row.seq == newest.c.seq))):
+            totals.setdefault(instrument_id, {})[side] = total
+        if not totals:
+            return {}
+        rfs = RfRepository(self.session).list(only)  # a constant number of queries, whatever the list length
+        items = {item.id: item for item in self.session.scalars(
+            select(ProductionInstrumentRow).where(ProductionInstrumentRow.id.in_(list(totals))))}
+        result = {}
+        for instrument_id, by_side in totals.items():
+            rf = rfs.get(instrument_id, RfDetails())
+            resource = rf.mating_resource
+            if resource is None:
+                item = items.get(instrument_id)
+                spec = item_spec(item.name, item.doc_designation or "", rf) if item is not None else None
+                resource = spec.mating_resource if spec else None
+            result[instrument_id] = status_for(max((by_side.get(side, 0) for side in end_names(rf)), default=0), resource)
+        return result
+
+    def snapshot(self, instrument_id: UUID) -> dict:
+        rf = RfRepository(self.session).get(instrument_id)
+        resource = self._resource(instrument_id, rf)
         ends = []
         for side in end_names(rf):
             seq, total, first_kind = self._last(instrument_id, side)

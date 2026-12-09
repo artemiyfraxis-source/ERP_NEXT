@@ -805,6 +805,9 @@ fieldset.form-grid { padding: 16px 18px 18px; }
 .instrument-registry .data-table tbody td { height: 32px; padding-top: 4px; padding-bottom: 4px; vertical-align: middle; overflow: hidden; }
 .instrument-registry .data-table .sort-head { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .instrument-registry .instrument-cell, .instrument-registry .instrument-name, .instrument-registry .instrument-due { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Наименование и категория — до двух строк, не обрезаются в одну (REFB-18); остальные ячейки — одна строка. */
+.instrument-registry .instrument-cell:has(> .instrument-name) { white-space: normal; }
+.instrument-registry .instrument-cell > .instrument-name, .instrument-registry td[data-label="Категория"] .instrument-cell { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; white-space: normal; line-height: 1.25; }
 .instrument-registry .status-chip { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .instrument-registry .instrument-cell small { display: inline; white-space: nowrap; font-weight: 400; }
 .instrument-registry .instrument-due { font-variant-numeric: tabular-nums; }

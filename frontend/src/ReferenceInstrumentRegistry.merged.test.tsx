@@ -368,12 +368,36 @@ it("replaces the previous column layout with compact defaults and ignores a save
   expect(screen.getByRole("columnheader", { name: "Статус" })).toHaveStyle({ width: "144px" });
 });
 
-it("marks overdue and near-due verification dates, and uses the existing pending-verification tone", async () => {
-  await setup([{ ...instrument, verification_due: "2000-01-01" }, unverified, { ...kit, verification_due: new Date(Date.now() + 10 * 86_400_000).toISOString().slice(0, 10) }]);
-  expect(screen.getByText("Просрочена").parentElement).toHaveClass("is-overdue");
-  expect(screen.getByText("До 30 дней").parentElement).toHaveClass("is-soon");
+it("shows the server's date verdict (not the browser clock) in the date and status columns", async () => {
+  await setup([
+    { ...instrument, verification_due: "2000-01-01", validity: "expired", display_status: "Просрочена" }, unverified,
+    { ...kit, verification_due: "2999-01-01", validity: "soon", display_status: "До 30 дней" },
+  ]);
+  // одно значение на колонку: слово статуса — только в чипе «Статус», в ячейке даты — цвет и подсказка
+  expect(screen.getByText("01.01.2000")).toHaveClass("is-overdue");
+  expect(screen.getByText("01.01.2000")).toHaveAttribute("title", "01.01.2000 · Просрочена");
+  expect(screen.getByText("01.01.2999")).toHaveClass("is-soon");
+  expect(screen.queryAllByText("Просрочена", { selector: "small" })).toHaveLength(0);
+  expect(screen.getByText("Просрочена", { selector: ".status-chip" })).toHaveAttribute("data-tone", "danger");
+  expect(screen.getByText("До 30 дней", { selector: ".status-chip" })).toHaveAttribute("data-tone", "warning");
   expect(screen.getByText("Не подтверждена", { selector: ".status-chip" })).toHaveAttribute("data-tone", "warning");
   expect(screen.getByText("Не подтверждена", { selector: ".status-chip" })).toHaveAttribute("title", "Поверка не подтверждена");
+});
+
+it("a stored «Действует» with an expired date is not in «В работе»; an exhausted adapter has its own mark and preset", async () => {
+  await setup([
+    { ...instrument, verification_due: "2000-01-01", validity: "expired", display_status: "Просрочена" },
+    { ...kit, verification_due: "2999-01-01", validity: "valid", display_status: "Действует", mating_status: "exhausted" },
+  ]);
+  expect(screen.getByText("Ресурс исчерпан", { selector: ".status-chip" })).toHaveAttribute("data-tone", "danger");
+  fireEvent.click(screen.getByRole("button", { name: /^В работе/ }));
+  expect(screen.queryByText(instrument.inventory_number)).not.toBeInTheDocument();
+  expect(screen.getByText(kit.inventory_number)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Просрочены/ }));
+  expect(screen.getByText(instrument.inventory_number)).toBeInTheDocument();
+  expect(screen.queryByText(kit.inventory_number)).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /^Ресурс исчерпан/ }));
+  expect(screen.getByText(kit.inventory_number)).toBeInTheDocument();
 });
 
 it("prefills a new SI number and registers an unverified instrument without fabricated verification", async () => {

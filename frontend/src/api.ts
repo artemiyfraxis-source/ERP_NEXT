@@ -1796,10 +1796,6 @@ export interface ProductionInstrument {
   /** Сервер отдаёт всегда; в старых снимках и тестовых данных её может не быть — тогда по виду (`instrumentCategory`). */
   category?: InstrumentCategory;
   vna_app?: "" | "S2VNA" | "Arinst VL" | null;
-  /** Вычислено сервером по дате поверки (PR #1285): «expired» — просрочена, «soon» — истекает в ближайшие 30 дней. */
-  validity?: "expired" | "soon" | null;
-  /** Статус для экрана: «Просрочена» / «До 30 дней» поверх хранимого `status`; в старых ответах поля нет. */
-  display_status?: string;
   parent_id: string | null;
   serial_number: string;
   manufacturer: string;
@@ -1813,6 +1809,12 @@ export interface ProductionInstrument {
   verified_at: string | null;
   verification_due: string | null;
   status: InstrumentStatus;
+  /** Срок по дате, как его считает сервер (московская дата, «до» включительно); нет срока — null/нет поля. */
+  validity?: "valid" | "soon" | "expired" | null;
+  /** Статус для списка: у действующего — «Просрочена» / «До 30 дней» по дате; прочие состояния — как хранятся. */
+  display_status?: string;
+  /** Ресурс сочленений по худшей стороне; нет счётчика — null. */
+  mating_status?: MatingStatus | null;
   files: InstrumentFile[];
 }
 
