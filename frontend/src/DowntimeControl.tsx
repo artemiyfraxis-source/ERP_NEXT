@@ -2,16 +2,21 @@ import { useEffect, useState } from "react";
 import { failureText } from "./api";
 import { DOWNTIME_REASONS, downtimeApi, downtimeDuration, refreshOpenDowntimes, useOpenDowntimes, type DowntimeReason } from "./downtimeApi";
 import { formatMoment } from "./format";
+import { parseServerTime } from "./serverTime";
 import "./downtime.css";
 
 /** Простой по заданию: «Простой…» → причина (+ комментарий, у «Другое» обязателен) → «Начать простой»; открытый
  *  простой задания — полосой с причиной и временем и «Закончить простой». У задания открыт не больше одного простоя.
  *  Монтажник отмечает свой простой по операции; мастер на экране задания — простой задания целиком. */
-export function DowntimeControl({ taskId, operationId = null, primary = true, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "" }: {
+export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "" }: {
   taskId: string;
   operationId?: string | null;
-  /** Первая карточка задания в очереди: на ней — полоса открытого простоя; на остальных — короткая строка. */
+  /** Первая карточка задания в очереди: на ней — полоса простоя задания целиком или простоя операции, которой в очереди
+   *  нет; на остальных — короткая строка. */
   primary?: boolean;
+  /** Операции задания, чьи карточки есть в очереди: полоса простоя операции — на её карточке (walk 08.12: «Закончить
+   *  простой» уезжала на первую карточку задания). */
+  taskOperationIds?: string[];
   /** Чей простой: монтажник карточки (или тот, за кого работают). */
   performerId: string;
   /** Мастер на экране задания: простой задания целиком. */
@@ -55,16 +60,20 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, pe
 
   const needComment = reason === "other" && !comment.trim();
   const canStop = !readOnly && open && (master || open.operator_id === performerId);
+  // Наивное время сервера — московское: показываем по часам смотрящего от верного момента.
+  const since = open ? parseServerTime(open.started_at) : null;
+  const sinceText = since ? formatMoment(since.toISOString()) : open?.started_at ?? "";
+  const here = open ? (open.operation_id && open.operation_id === operationId) || (primary && !(open.operation_id && taskOperationIds?.includes(open.operation_id))) : false;
 
-  if (open && !primary) {
-    return <div className="dwn-bar dwn-elsewhere">Задание стоит: {open.reason_name.toLowerCase()} с {formatMoment(open.started_at)}{open.stage ? ` (${open.stage})` : ""}</div>;
+  if (open && !here) {
+    return <div className="dwn-bar dwn-elsewhere">Задание стоит: {open.reason_name.toLowerCase()} с {sinceText}{open.stage ? ` (${open.stage})` : ""}</div>;
   }
   if (open) {
-    const elapsed = Math.max(open.seconds, Math.round((now - Date.parse(open.started_at)) / 1000));
+    const elapsed = Math.max(open.seconds, since ? Math.round((now - since.getTime()) / 1000) : 0);
     const who = open.whole_task ? "задание целиком" : open.operator_name;
     return <div className="dwn-bar dwn-open" role="status">
       <span className="dwn-mark">Простой</span>
-      <span className="dwn-text"><b>{open.reason_name}</b> · с {formatMoment(open.started_at)} · <b className="dwn-time">{downtimeDuration(elapsed)}</b> · {who}{open.stage ? ` · ${open.stage}` : ""}{open.comment ? ` — ${open.comment}` : ""}</span>
+      <span className="dwn-text"><b>{open.reason_name}</b> · с {sinceText} · <b className="dwn-time">{downtimeDuration(elapsed)}</b> · {who}{open.stage ? ` · ${open.stage}` : ""}{open.comment ? ` — ${open.comment}` : ""}</span>
       {canStop && <button type="button" className="primary small" disabled={busy} onClick={() => void act(() => downtimeApi.stop(open.id, onBehalfOf))}>Закончить простой</button>}
       {error && <span className="dwn-error" role="alert">{error}</span>}
     </div>;

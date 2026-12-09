@@ -1,0 +1,7 @@
+/* «Мои задания» (OP-2, walk 08.12): причина серой «Начать» словами у кнопки — на планшете подсказок нет;
+   отметка коробки, которую вернули с ОТК, на карточке её операции. */
+.mo-side .mo-why { flex-basis: 100%; text-align: right; color: var(--tone-warn); font-size: 13px; font-weight: 600; }
+.mo-card.returned { box-shadow: inset 3px 0 0 var(--warn-border); }
+.mo-returned { padding: 4px 8px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); color: var(--foreground); font-weight: 600; }
+.execution-boxes { border-color: var(--warn-border); }
+.execution-boxes > h2 { color: var(--tone-warn); }

@@ -192,7 +192,7 @@ it("uses real groups instead of duplicate child cards in MyQueue and counts a gr
   const { container } = render(<ProductionPage principal={principal} mine />);
   await screen.findByRole("region", { name: "Резка · 708К. · ПФ-1 Заготовки · 4 КБ" });
   expect(container.querySelectorAll(".mo-card")).toHaveLength(1);
-  expect(container.querySelector(".page-count")?.textContent).toBe("1");
+  expect(container.querySelector(".page-count")?.textContent).toBe("к выполнению: 1");
   expect(screen.queryByText(/Резка списком/)).toBeNull();
   expect(screen.queryByText(/Операции вам пока не назначены/)).toBeNull();
 });
@@ -212,7 +212,7 @@ it("loads only the chosen group member instruction and machine actions, and keep
   const { container } = render(<ProductionPage principal={principal} mine />);
   await screen.findByText("Выполнено · 1");
   expect(container.querySelectorAll(".mo-card")).toHaveLength(2);
-  expect(container.querySelector(".page-count")).toHaveTextContent("1");
+  expect(container.querySelector(".page-count")).toHaveTextContent("к выполнению: 1");
   expect(container.querySelector(".mo-finished")).not.toHaveAttribute("open");
   expect(fetch.mock.calls.some(([path]) => String(path).includes("/etk"))).toBe(false);
   fireEvent.click(within(screen.getByRole("region", { name: "Резка кабеля · 708К. · 4 КБ" })).getByRole("button", { name: "Инструкция" }));
