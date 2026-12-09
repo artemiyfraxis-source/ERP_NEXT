@@ -203,8 +203,13 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
 
 // Начатая работа, которой нет в очереди (задание отменили или оно за пределом списка): управление здесь, чтобы её
 // можно было сдать или отменить. Коробки на исправление — тоже здесь.
-export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = false, ownerName = "", onBehalfOf = "", onSubmitted, onCorrected }: {
+/** Сколько коробок на исправление видно сразу: с несколькими панель не сталкивает «Сейчас в работе» за край планшета. */
+const BOXES_SHOWN = 2;
+
+export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = false, ownerName = "", onBehalfOf = "", onSubmitted, onCorrected, focusBox = null }: {
   execution: { session: ProductionWorkSession | null; boxes: ProductionBox[] };
+  /** Коробка, которую открыли с карточки операции («вернули с ОТК»): панель раскрывается и показывает её. */
+  focusBox?: { id: string; seq: number } | null;
   tasks: ProductionTask[];
   busy: boolean;
   readOnly?: boolean;
@@ -222,6 +227,17 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
   const work = { onBehalfOf };
   const returnedBoxes = execution.boxes.filter((box) => box.status === "Возвращена");
   const correctingBox = returnedBoxes.find((box) => box.id === correcting);
+  const [allBoxes, setAllBoxes] = useState(false);
+  const focusIndex = focusBox ? returnedBoxes.findIndex((box) => box.id === focusBox.id) : -1;
+  useEffect(() => { if (focusIndex >= BOXES_SHOWN) setAllBoxes(true); }, [focusBox?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!focusBox || (focusIndex >= BOXES_SHOWN && !allBoxes)) return;
+    const element = document.getElementById(`returned-box-${focusBox.id}`);
+    element?.scrollIntoView?.({ block: "center" });
+    element?.focus();
+  }, [focusBox?.seq, allBoxes]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownBoxes = allBoxes ? returnedBoxes : returnedBoxes.slice(0, BOXES_SHOWN);
+  const hiddenBoxes = returnedBoxes.length - shownBoxes.length;
   return <>
     {session && !session.cutting_group_id && !queued && <div className="panel execution-current">
       <div className="manual-stock-head"><div><h2>Идёт работа{operation?.stage ? `: ${operation.stage}` : ""}</h2><small>{task?.number ?? "Задание"}{operation ? ` · этап ${operation.position}` : ""}{task ? ` · ${taskItemLabel(task)}` : ""} · с {formatMoment(session.started_at)}{session.pause_seconds ? ` · пауз ${Math.round(session.pause_seconds / 60)} мин` : ""}</small></div><StatusChip status={session.status} /></div>
@@ -233,14 +249,15 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
     </div>}
     {returnedBoxes.length > 0 && <div className="panel execution-boxes">
       <h2>{ownerName ? `Коробки на исправление: ${ownerName}` : "Коробки на исправление"}</h2>
-      <div className="box-grid">{returnedBoxes.map((box) => <div className="production-box" key={`${box.id}:${box.version}`}>
+      <div className="box-grid">{shownBoxes.map((box) => <div className="production-box" key={`${box.id}:${box.version}`} id={`returned-box-${box.id}`} tabIndex={-1}>
         <BoxName box={box} />
         <span>{box.item} · этап {box.operation_position}</span>
         <span>{box.quantity} шт · доступно {box.available}</span>
         <StatusChip status={box.status} />
         {box.return_reason && <small className="danger-text">{box.return_reason}</small>}
-        {!readOnly && box.status === "Возвращена" && <button className="secondary small" aria-haspopup="dialog" disabled={busy} onClick={() => setCorrecting(box.id)}>Исправить</button>}
+        {!readOnly && box.status === "Возвращена" && <button className="secondary" aria-haspopup="dialog" disabled={busy} onClick={() => setCorrecting(box.id)}>Исправить</button>}
       </div>)}</div>
+      {hiddenBoxes > 0 && <button type="button" className="secondary" aria-expanded={false} onClick={() => setAllBoxes(true)}>ещё {hiddenBoxes}…</button>}
     </div>}
     {/* Исправление — окном, как «Сдать работу» (владелец 14.10: формы правки — окнами), с «Отмена» и своим отказом. */}
     {!readOnly && correctingBox && <PageWindow label="Исправить коробку" width={560} close={() => { if (!busy) setCorrecting(""); }}>

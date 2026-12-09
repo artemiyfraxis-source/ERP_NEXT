@@ -14,10 +14,13 @@ import { openPrintDocument } from "./print";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
 import { MarkingOutsideWindow } from "./MarkingOutsideWindow";
+import { parseServerTime } from "./serverTime";
 import { CuttingAssignWindow, CuttingBatchTable } from "./CuttingBatchTable";
 import "./cuttingGroups.css";
 
 const rowKey = (row: CuttingMember) => row.id;
+/** Наивное время сервера — московское: план и таймер — по часам смотрящего от верного момента. */
+const at = (value: string | null | undefined) => (value ? parseServerTime(value)?.toISOString() ?? value : null);
 
 export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruction, mutate, onBehalfOf = "", performerId, busy = false, activeSession, canRefreshEtk = false, master = false }: {
   group: CuttingGroup;
@@ -36,7 +39,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const [group, setGroup] = useState(initialGroup);
   useEffect(() => setGroup(initialGroup), [initialGroup]);
   const rows = cuttingRows(group);
-  const [view, setView] = useState<"" | "submit" | "instruction" | "labels" | "downtime" | "remaining" | "outside" | "assign">("");
+  const [view, setView] = useState<"" | "submit" | "ready" | "instruction" | "labels" | "downtime" | "remaining" | "outside" | "assign">("");
   const look = cuttingLook(group);
   const canPrint = useCanPrint();
   // «Печать этикеток»: printed / remaining per КБ from the print queue; reloaded after the print window closes.
@@ -67,7 +70,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       try {
         const result = await action();
         setGroup(result.group);
-        setView("");
+        // «Готово по КБ» остаётся открытым: следующую КБ сдают в том же окне.
+        setView((current) => current === "ready" ? current : "");
         return result;
       } catch (reason) {
         setError(failureText(reason, "Действие группы не выполнено"));
@@ -195,7 +199,12 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       <div className="mo-side">
         {!readOnly && !done && <>
           {!session && <button type="button" className="primary" disabled={disabled || Boolean(activeSession) || group.partial_view}
+            aria-describedby={activeSession ? `cut-why-${group.id}` : undefined}
             onClick={() => void act(() => productionApi.startCuttingGroup(group.id, group.version, work("start")))}>Начать</button>}
+          {/* Главное действие начатой группы с «Готово» по строкам — сдать готовые КБ (walk 08.12: были только «Брак…»,
+              «Простой» и «Инструкция», поле «Готово» пряталось в окне инструкции). */}
+          {working && perRow && !batch && <button type="button" className="primary" disabled={disabled} aria-haspopup="dialog"
+            onClick={() => { setError(""); setView("ready"); }}>Готово…</button>}
           <button type="button" className="secondary" disabled={disabled || !ownsSession || session?.status !== "В работе" || group.partial_view}
             aria-haspopup="dialog" onClick={() => { setError(""); setView("submit"); }}>{perRow ? "Брак…" : "Сдать…"}</button>
           {group.downtime ? <button type="button" className="secondary" disabled={disabled || !ownsSession || group.partial_view}
@@ -213,6 +222,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         {look === "labels" && !readOnly && canPrint && <button type="button" className="secondary" disabled={disabled || group.partial_view}
           aria-haspopup="dialog" onClick={() => setView("outside")}>Отметить напечатанные вне ERP</button>}
         {(look === "mixed" || look === "labels") && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setView("labels")}>Этикетки группы</button>}
+        {!readOnly && !done && !session && activeSession && !group.partial_view && <small className="mo-why" id={`cut-why-${group.id}`}>Сначала сдайте начатую работу</small>}
       </div>
     </div>
     {batch && <dl className="cutting-facts" aria-label="Сводка группы">
@@ -223,11 +233,11 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         <progress className="cutting-bar" max={pieces.pieces_total || 1} value={pieces.pieces_done} aria-label="Выполнено штук" /></dd></div>}
       <div><dt>Станок</dt><dd>{group.machine?.label ?? "—"}{group.machine?.unit_label ? ` · ${group.machine.unit_label}` : ""}</dd></div>
       <div><dt>Оператор</dt><dd>{session?.operator_name || "—"}</dd></div>
-      <div><dt>Дата</dt><dd>{windowText(group.planned_start, group.planned_finish)}</dd></div>
+      <div><dt>Дата</dt><dd>{windowText(at(group.planned_start), at(group.planned_finish))}</dd></div>
       <div><dt>Статус</dt><dd>{done ? "Выполнено" : session ? (session.status === "Пауза" ? "На простое" : "В работе") : cuttingState[rows[0].state]}</dd></div>
     </dl>}
     {batch && <CuttingBatchTable kind={batchKind} lines={lines} canAct={!readOnly && !done} pending={disabled} waitHint={waitHint} onLine={lineDone} />}
-    <div className="mo-s mo-plan">План {windowText(group.planned_start, group.planned_finish)} {master && <> · норма {formatNumber(group.norm_seconds / 60)} мин</>}</div>
+    <div className="mo-s mo-plan">План {windowText(at(group.planned_start), at(group.planned_finish))} {master && <> · норма {formatNumber(group.norm_seconds / 60)} мин</>}</div>
     {!batch && <div className="mo-s">{done ? "Выполнено" : summary ? `Сдано КБ: ${doneCount} из ${rows.length}`
       : `Осталось: ${rows.reduce((total, row) => total + left(row), 0)} шт`}</div>}
     {look === "labels" && <dl className="cutting-totals" role="group" aria-label="Этикетки группы, шт">
@@ -241,11 +251,11 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {tubes && tubes.missing.length > 0 && <div className="warning-inline">Нет трубок в ЭТК: {tubes.missing.join(", ")}</div>}
     {tubeHint.length > 0 && <div className="cutting-split">По проектам: {tubeHint.length === 1 ? tubeHint[0]
       : <ul>{tubeHint.map((line) => <li key={line}>{line}</li>)}</ul>}</div>}
-    {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "На простое" : "В работе"} · время {clock(workedSeconds(session, now))}
+    {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "На простое" : "В работе"} · время {clock(workedSeconds({ ...session, started_at: at(session.started_at) ?? session.started_at, pause_started_at: at(session.pause_started_at) }, now))}
       {group.downtime && <> · {group.downtime.reason_name}{group.downtime.comment ? ` · ${group.downtime.comment}` : ""}</>}</div>}
     {group.partial_view && <div className="warning-inline">Показаны только назначенные вам КБ. Этикетки — для показанных КБ.</div>}
     {(group.machine_warnings ?? []).map((warning) => <div key={warning} className="warning-inline" role="status">{warning}</div>)}
-    {error && !["submit", "downtime"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
+    {error && !["submit", "downtime", "ready"].includes(view) && <div className="error-banner" role="alert">{error}</div>}
     {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
     {view === "submit" && <GroupSubmit group={group} busy={disabled} error={error} close={() => setView("")}
       submit={(values, key) => act(() => productionApi.submitCuttingGroup(group.id, group.version, values, { onBehalfOf, key }))} />}
@@ -258,6 +268,15 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       onAssigned={setGroup}
       summary={`${group.project} · ${lines.length} строк · ${rows.length} КБ · ${formatNumber(group.progress?.pieces_total ?? 0)} шт`} />}
     {view === "outside" && <MarkingOutsideWindow group={group} close={() => setView("")} onChange={() => setProgressTick((tick) => tick + 1)} />}
+    {view === "ready" && <PageWindow label="Готово по КБ" width={1280} close={() => { if (!disabled) setView(""); }}>
+      <div className="panel cutting-group-instruction">
+        <div className="manual-stock-head"><div><h2>Готово по КБ</h2><small>{title} · {group.number}</small></div>
+          <button type="button" className="secondary" disabled={disabled} onClick={() => setView("")}>Закрыть</button></div>
+        {error && <div className="error-banner" role="alert">{error}</div>}
+        {waitHint && <div className="warning-inline">{waitHint}</div>}
+        <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look as "cut" | "labels" | "tubes"]} rowKey={rowKey} label="Готово по КБ группы" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
+      </div>
+    </PageWindow>}
     {view === "instruction" && instruction && <PageWindow label={summary ? "Подробно по КБ" : "Инструкция группы резки"} width={1400} close={() => setView("")}>
       <div className="panel cutting-group-instruction">
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -322,7 +341,7 @@ function GroupSubmit({ group, close, submit, busy, error }: { group: CuttingGrou
         {item.count === null
           ? `${item.inventory}: счётчик станка сброшен — введите годные длины ${item.length_mm.replace(".", ",")} мм вручную`
           : `Счётчик ${item.inventory}: ${formatNumber(item.count)} шт провода ${item.length_mm.replace(".", ",")} мм`
-            + `${item.runs > 1 ? `, прогонов: ${item.runs}` : ""} (последний — ${formatMoment(item.closed_at)}) — годные заполнены, проверьте и укажите брак`
+            + `${item.runs > 1 ? `, прогонов: ${item.runs}` : ""} (последний — ${formatMoment(at(item.closed_at))}) — годные заполнены, проверьте и укажите брак`
             + `${item.unknown ? "; часть прогонов без счётчика станка — добавьте их вручную" : ""}`}
       </p>)}
       <DataTable rows={rows} rowKey={rowKey} label="Сдача по КБ" compactBelow={Infinity} pageSize={1000} columns={[

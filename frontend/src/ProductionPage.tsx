@@ -1,6 +1,7 @@
 import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
-import { useEffect, useState } from "react";
-import { ApiError, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
+import { useEffect, useRef, useState } from "react";
+import { refreshOpenDowntimes } from "./downtimeApi";
+import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee, hasFullAccess, openPlace, urlParam } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { ResourceBoard } from "./ResourceBoard";
@@ -20,6 +21,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [viewerSite, setViewerSite] = useState("");
   const [execution, setExecution] = useState<{ session: ProductionWorkSession | null; boxes: ProductionBox[] }>({ session: null, boxes: [] });
   const [loaded, setLoaded] = useState(false);
+  // Очередь загрузилась для этого сотрудника: до того — ни счётчика, ни «операций нет» (walk 08.12: при обрыве связи
+  // монтажнику говорили, что работы нет). Ошибка загрузки отдельно от отказа действия: перечитывание её снимает.
+  const [loadedFor, setLoadedFor] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
@@ -34,21 +39,41 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [week, setWeek] = useState(0);
   // Сотрудник: планировщик выбирает монтажника и видит его очередь и коробки как он сам. Мастер его площадки и полный
   // доступ работают за него (владелец, 12.10.2026: «мне нужен полный функционал от неё»), остальные — только смотрят.
-  const [viewAs, setViewAs] = useState("");
+  // Выбор живёт в адресе (?operator=<id>): после F5 и по ссылке открывается очередь того же сотрудника.
+  const [viewAs, setViewAs] = useState(() => mine && canSee(principal, "production") ? urlParam("operator") : "");
+  function pickOperator(id: string) {
+    setViewAs(id);
+    const url = new URL(window.location.href);
+    if (id) url.searchParams.set("operator", id); else url.searchParams.delete("operator");
+    window.history.replaceState(window.history.state, "", url);
+  }
   // За кого сервер разрешил работать (id из ответа на его очередь): пока очередь не загрузилась — только просмотр.
   const [actFor, setActFor] = useState<string | null>(null);
   const [shown, setShown] = useState<{ number: string; fixed: boolean; box?: ProductionBox } | null>(null);
   const [staff, setStaff] = useState<ProductionOperator[]>([]);
   const [staffSite, setStaffSite] = useState("");
+  // Список сотрудников: пришёл — полоса с именем; не пришёл (обрыв) — не «Сотрудник не найден», а ошибка с «Повторить»,
+  // очередь сотрудника при этом видна. До ответа полосу не рисуем (имя ещё неизвестно).
+  const [staffState, setStaffState] = useState<"" | "ok" | "failed">("");
+  // Отметка «коробку вернули» на карточке операции открывает её коробку в панели «Коробки на исправление».
+  const [boxFocus, setBoxFocus] = useState<{ id: string; seq: number } | null>(null);
   const canEdit = canAct(principal, "production");
   const canOverview = canSee(principal, "production");
   const selectedTask = tasks.find((task) => task.id === selectedTaskId) ?? null;
   const groupedOperations = new Set(cuttingGroups.flatMap((group) => cuttingRows(group).map((row) => `${row.task_id}:${row.operation_id}`)));
+  const returnedBoxes = execution.boxes.filter((box) => box.status === "Возвращена");
+  // Коробки на исправление — тоже работа оператора: в счётчике вместе с невыполненными операциями.
   const queueCount = tasks.filter((task) => !isDoneCard(task) && !groupedOperations.has(`${task.id}:${task.operations[0]?.id}`)).length
-    + cuttingGroups.filter((group) => cuttingRows(group).some((row) => row.state !== "done")).length;
+    + cuttingGroups.filter((group) => cuttingRows(group).some((row) => row.state !== "done")).length + returnedBoxes.length;
+  // В шапке «Ресурсного планирования» — только живые задания, с подписью (walk 08.12: голое «81» вместе с выполненными).
+  const liveTasks = tasks.filter((task) => task.status === "Запущено").length;
+  // Последняя загрузка: ответ более старого запроса (другой сотрудник, медленная сеть) не перетирает свежий.
+  const loadSeq = useRef(0);
+  const loading = useRef(false);
 
   async function reload() {
-    setError("");
+    const seq = ++loadSeq.current;
+    loading.current = true;
     try {
       const [taskResult, operatorResult, executionResult] = await Promise.all([
         mine ? productionApi.mine(viewAs) : productionApi.list(),
@@ -62,6 +87,9 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         const selected = await productionApi.list(linkedTask);
         taskResult.tasks = [...taskResult.tasks, ...selected.tasks];
       }
+      if (seq !== loadSeq.current) return;
+      setLoadError("");
+      setLoadedFor(viewAs);
       setTasks(taskResult.tasks);
       setCuttingGroups((taskResult as { cutting_groups?: CuttingGroup[] }).cutting_groups ?? []);
       setActFor((taskResult as { can_act?: boolean }).can_act ? viewAs : null);
@@ -80,13 +108,33 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         setSkills(skillResult.skills);
       }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить производственные задания");
+      if (seq === loadSeq.current) setLoadError(failureText(reason, "Не удалось загрузить производственные задания"));
     } finally {
-      setLoaded(true);
+      if (seq === loadSeq.current) { loading.current = false; setLoaded(true); }
     }
   }
 
-  useEffect(() => { void reload(); }, [mine, viewAs]);
+  useEffect(() => {
+    // Другой сотрудник — чужие карточки не показываем, пока не пришла его очередь.
+    if (mine) { setTasks([]); setCuttingGroups([]); setExecution({ session: null, boxes: [] }); setLoadedFor(null); setError(""); }
+    void reload();
+  }, [mine, viewAs]);
+  // Планшет весь день открыт на «Моих заданиях»: очередь перечитывается раз в минуту и при возврате на вкладку, но не
+  // посреди действия (walk 08.12: вчерашние назначения висели до F5).
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
+  useEffect(() => {
+    if (!mine) return;
+    const refresh = () => {
+      if (document.visibilityState !== "visible" || busyRef.current || loading.current) return;
+      void reload();
+    };
+    const timer = window.setInterval(refresh, QUEUE_REFRESH_MS);
+    const back = () => { if (document.visibilityState === "visible") { refresh(); void refreshOpenDowntimes(); } };
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", back); window.removeEventListener("focus", back); };
+  }, [mine, viewAs]); // eslint-disable-line react-hooks/exhaustive-deps
   // Дедлайн проекта — из производственного плана (РП-1): у плитки и задания он подписан отдельно от срока задания.
   const [projectDeadlines, setProjectDeadlines] = useState<ProjectDeadlines>({});
   useEffect(() => {
@@ -95,13 +143,21 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       .then((result) => setProjectDeadlines(Object.fromEntries(result.rows.map((row) => [row.project.toLowerCase(), { deadline: row.deadline, days_left: row.days_left }]))))
       .catch(() => setProjectDeadlines({}));
   }, [mine, canOverview]);
+  function loadStaff() {
+    productionApi.operators()
+      .then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); setStaffState("ok"); })
+      .catch(() => setStaffState("failed"));
+  }
   useEffect(() => {
     if (!mine || !canOverview) return;
-    productionApi.operators().then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); }).catch(() => undefined);
-  }, [mine, canOverview]);
+    loadStaff();
+  }, [mine, canOverview]); // eslint-disable-line react-hooks/exhaustive-deps
   // Мастер площадки видит монтажников своей площадки, полный доступ — всех.
   const viewable = staff.filter((item) => hasFullAccess(principal) || !staffSite || item.site === staffSite);
   const viewedName = viewable.find((item) => item.id === viewAs)?.name ?? "";
+  // ?operator= с чужим или устаревшим id: не «Вид сотрудника  — только просмотр» с пустым именем, а «не найден».
+  const viewedMissing = mine && Boolean(viewAs) && staffState === "ok" && !viewedName;
+  const viewedWho = viewedName ? ` ${viewedName}` : "";
   const acting = mine && Boolean(viewAs) && actFor === viewAs;
   const readOnly = mine && Boolean(viewAs) && !acting;
   const onBehalfOf = acting ? viewAs : "";
@@ -119,10 +175,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       }
       await reload();
     } catch (reason) {
-      // Задание успело измениться (монтажник взял или сдал работу, другой мастер) — показываем свежее, чтобы
-      // следующий клик прошёл.
-      if (reason instanceof ApiError && reason.status === 409) await reload();
-      setError(reason instanceof Error ? reason.message : "Операция с заданием не выполнена");
+      // Сервер отказал (409 — задание успело измениться; 422 — например, работу уже сдали или отменили в другой вкладке):
+      // показываем свежее, чтобы карточка не держала «в работе» то, чего уже нет, и следующий клик прошёл.
+      if (reason instanceof ApiError && reason.status >= 400 && reason.status < 500) await reload();
+      setError(failureText(reason, "Операция с заданием не выполнена"));
     } finally {
       setBusy("");
     }
@@ -133,27 +189,45 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       <h1>{mine && viewAs ? "Задания" : mine ? "Мои задания" : "Ресурсное планирование"}</h1>
       {/* «Мои задания»: счётчик — невыполненные (выполненные — в «Выполнено · N»), владелец 16.10. */}
       {mine
-        ? <span className="page-count" title="Невыполненных операций">{queueCount}</span>
-        : <span className="page-count">{tasks.length}</span>}
+        ? loadedFor === viewAs && <span className="page-count" title="Невыполненные операции и коробки на исправление">к выполнению: {queueCount}</span>
+        : loaded && <span className="page-count" title="Запущенные задания, без выполненных и отменённых">заданий в работе: {liveTasks}</span>}
       {canPick && <label className="view-as">Сотрудник
-        <select aria-label="Сотрудник" style={{ width: "auto" }} value={viewAs} onChange={(event) => setViewAs(event.target.value)}>
+        <select aria-label="Сотрудник" style={{ width: "auto" }} value={viewAs} onChange={(event) => pickOperator(event.target.value)}>
           <option value="">Мои задания</option>
+          {viewedMissing && <option value={viewAs} disabled>Сотрудник не найден</option>}
           {viewable.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
       </label>}
       {canOverview && !mine && canEdit && <div className="page-actions"><button className="secondary" onClick={() => setShowCalendar(true)}>Календарь цеха</button><button className="secondary" onClick={() => setShowSkills(true)}>Компетенции</button></div>}
     </header>
-    {error && <div className="error-banner" role="alert">{error}</div>}
+    {/* Планшет: без «Повторить» после обрыва красная полоса висела бы на пустой странице до следующей минуты. */}
+    {loadError && !viewedMissing && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void reload()}>Повторить</button></div>}
+    {error && error !== loadError && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
-    {mine && viewAs && <div className={`view-strip${acting ? " acting" : ""}`} role="status"><span>{acting ? `Работаете за сотрудника ${viewedName}` : `Вид сотрудника ${viewedName} — только просмотр`}</span><button type="button" className="secondary" onClick={() => setViewAs("")}>Вернуться к моим заданиям</button></div>}
-    {showCalendar && canEdit && <PageWindow label="Календарь цеха" close={() => setShowCalendar(false)}><CalendarForm operators={operators} close={() => setShowCalendar(false)} /></PageWindow>}
+    {mine && canOverview && staffState === "failed" && <div className="error-banner load-error" role="alert"><span>Не удалось загрузить список сотрудников</span><button type="button" className="secondary" onClick={loadStaff}>Повторить</button></div>}
+    {mine && viewAs && staffState !== "" && <div className={`view-strip${acting ? " acting" : ""}`} role="status">
+      <span>{viewedMissing ? "Сотрудник не найден" : acting ? `Работаете за сотрудника${viewedWho}` : `Вид сотрудника${viewedWho} — только просмотр`}</span>
+      <span className="view-strip-actions">
+        {viewedMissing && <a className="link-button" href="?section=production" onClick={(event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.button !== 0) return;
+          event.preventDefault();
+          window.history.pushState({}, "", "?section=production");
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        }}>Экран мастера</a>}
+        <button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button>
+      </span></div>}
+    {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
+    {showCalendar && canEdit && <PageWindow label="Календарь цеха" close={() => setShowCalendar(false)}><CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} /></PageWindow>}
     {showSkills && canEdit && <PageWindow label="Компетенции" width={1280} close={() => { setShowSkills(false); void reload(); }}><SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></PageWindow>}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}
-    {mine && <MyQueue principal={principal} tasks={tasks} cuttingGroups={cuttingGroups} master={canOverview} session={execution.session} busy={busy} mutate={mutate} readOnly={readOnly} onBehalfOf={onBehalfOf} onSubmitted={(number, box) => setShown({ number, box, fixed: false })} />}
-    {mine && <OperatorExecution execution={execution} tasks={tasks} busy={Boolean(busy)} mutate={mutate} readOnly={readOnly} ownerName={viewAs ? viewedName : ""} onBehalfOf={onBehalfOf}
+    {/* Идущая работа вне очереди и коробки, которые вернули с ОТК, — срочное: над очередью, а не под «Выполнено»
+        (walk 08.12: панель начиналась на 868 px из 900 на планшете). */}
+    {/* key: у другого сотрудника — своя очередь с нуля (открытая форма «Начать» чужой карточки не переезжает к своим). */}
+    {mine && !viewedMissing && <OperatorExecution key={`run:${viewAs}`} focusBox={boxFocus} execution={execution} tasks={tasks} busy={Boolean(busy)} mutate={mutate} readOnly={readOnly} ownerName={viewAs ? viewedName : ""} onBehalfOf={onBehalfOf}
       onSubmitted={(number, box) => setShown({ number, box, fixed: false })} onCorrected={(number, box) => setShown({ number, box, fixed: true })} />}
+    {mine && !viewedMissing && <MyQueue key={`queue:${viewAs}`} onShowBox={(id) => setBoxFocus((current) => ({ id, seq: (current?.seq ?? 0) + 1 }))} principal={principal} tasks={tasks} cuttingGroups={cuttingGroups} returnedBoxes={returnedBoxes} master={canOverview} session={execution.session} busy={busy} mutate={mutate} readOnly={readOnly} onBehalfOf={onBehalfOf} onSubmitted={(number, box) => setShown({ number, box, fixed: false })} />}
     {shown && <ShownBox shown={shown} boxes={execution.boxes} tasks={tasks} close={() => setShown(null)} />}
     {!mine && selectedTask && <TaskDetail
       key={`${selectedTask.id}:${selectedTask.version}`}
@@ -169,7 +243,12 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       canEdit={canEdit}
       busy={busy}
       mutate={mutate}
-      back={() => { setSelectedTaskId(""); setSelectedOperationId(""); }}
+      back={() => {
+        setSelectedTaskId(""); setSelectedOperationId("");
+        // Ссылка на задание (&task=) остаётся только пока карточка открыта: F5 после «← Экран мастера» — доска.
+        const url = new URL(window.location.href);
+        if (url.searchParams.has("task")) { url.searchParams.delete("task"); window.history.replaceState(window.history.state, "", url); }
+      }}
     />}
     {!mine && !selectedTask && loaded && canOverview && <ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
@@ -178,13 +257,16 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       openProject={canSee(principal, "projects") ? (project) => openPlace("projects", { project }) : undefined}
       openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
     />}
-    {mine && loaded && !tasks.length && !cuttingGroups.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
+    {mine && !viewedMissing && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
   </section>;
 }
 
 // Поиск родословной отложен владельцем 29.09: сначала распределение задач из техкарт, прослеживаемость — потом.
 // Бэкенд и данные на месте; вернуть блок — поставить true.
 const SHOW_TRACEABILITY = false;
+
+/** Как часто открытая очередь перечитывается сама. */
+const QUEUE_REFRESH_MS = 60_000;
 
 function TraceabilitySearch() {
   const [query, setQuery] = useState("");
