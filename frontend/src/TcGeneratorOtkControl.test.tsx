@@ -58,7 +58,7 @@ it("a built card reopens with its «Контроль ОТК» and sends the chan
 
   const seg = await otk();
   await waitFor(() => expect(within(screen.getByRole("radiogroup", { name: "Контроль ОТК" })).getByRole("radio", { name: "1 из N" })).toBeChecked());
-  expect(screen.getByLabelText("Выборка ОТК: одно изделие из")).toHaveValue(20);
+  expect(screen.getByLabelText("Выборка ОТК: одно изделие из")).toHaveValue("20");
 
   fireEvent.change(screen.getByLabelText("Выборка ОТК: одно изделие из"), { target: { value: "40" } });
   vi.spyOn(window, "confirm").mockReturnValue(true);

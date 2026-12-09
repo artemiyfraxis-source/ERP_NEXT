@@ -80,7 +80,7 @@ it("«Записать в БД» пишет L− в БД.ТЕР, оставля�
   expect(norms("А1").getByLabelText("L−")).toHaveValue("3");
   expect(norms("В1").getByLabelText("L−")).toHaveValue("3");
   expect(norms("А1").queryByRole("button", { name: "Записать в БД" })).toBeNull();
-  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue(350);
+  expect(screen.getByLabelText("Длина по чертежу")).toHaveValue("350");
   expect(screen.getByRole("radio", { name: /От краёв разъёмов/ })).toHaveAttribute("aria-checked", "true");
   // 350 от края до края − L− 3 у А − L− 3 у В.
   expect(screen.getByText("344 мм")).toBeInTheDocument();
@@ -124,7 +124,9 @@ it("L− не числом не уходит на сервер", async () => {
   fireEvent.change(norms("А1").getByLabelText("L−"), { target: { value: "3мм" } });
   fireEvent.click(norms("А1").getByRole("button", { name: "Записать в БД" }));
 
-  expect(await norms("А1").findByRole("alert")).toHaveTextContent("L−: число в мм, а не «3мм»");
+  expect(await norms("А1").findByText("L−: число в мм, а не «3мм»")).toBeInTheDocument();
+  // Само поле тоже показывает, что «3мм» — не число.
+  expect(norms("А1").getByLabelText("L− А1")).toHaveAttribute("aria-invalid", "true");
   expect(patches).toEqual([]);
 });
 

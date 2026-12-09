@@ -103,8 +103,8 @@ it("«Кабели»: UL2575 entered as 4 single wires offers «Это один 
   press(within(screen.getByRole("dialog", { name: "Цвет жилы 1.1" })).getByRole("button", { name: "Цвет: красный" }));
   expect(screen.queryByRole("button", { name: /^Цвета жил/ })).toBeNull();
   press(screen.getByRole("button", { name: "Это один кабель на 4 жилы" }));
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(1);
-  expect(screen.getByLabelText("Жил в кабеле 1")).toHaveValue(4);
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("1");
+  expect(screen.getByLabelText("Жил в кабеле 1")).toHaveValue("4");
   expect(screen.getByRole("button", { name: "Цвета жил: кабель 1" })).toHaveTextContent(/1красный2\?3\?4\?/);
   expect(dot("1.1")).toHaveAttribute("title", "красный");
   expect(fill(1)).toBe("#d93a32");
@@ -113,7 +113,7 @@ it("«Кабели»: UL2575 entered as 4 single wires offers «Это один 
 
 it("single wires (НВ4 0,2 ×4) get no «один кабель» offer", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("НВ4 0,2")} />);
-  expect(await screen.findByLabelText("Кол-во кабеля 1")).toHaveValue(4);
+  expect(await screen.findByLabelText("Кол-во кабеля 1")).toHaveValue("4");
   await waitFor(() => expect(within(palette()).getAllByRole("button", { name: /^Цвет жилы/ })).toHaveLength(4));
   expect(screen.queryByRole("button", { name: /Это один кабель/ })).toBeNull();
 });

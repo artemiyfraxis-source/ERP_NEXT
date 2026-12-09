@@ -44,7 +44,7 @@ const kit: KitsetBom = {
 
 it("the jacket-cut heat-shrink sits in the cable row (not on the connector), on by default; the ops cut, put on and shrink it", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(4);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("4");
   const row = screen.getByRole("group", { name: "Термоусадка на срез оболочки, кабель 1" });
   const sides = within(row).getAllByRole("checkbox");
   expect(sides.map((box) => (box.closest("label")?.textContent || "").trim())).toEqual(["А", "В"]);

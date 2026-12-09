@@ -1,6 +1,6 @@
 import { useRef, type ReactNode } from "react";
-import { UnitInput } from "./GenControls";
-import { JACKET_STRIP_MM_, duplicateWire, fillLengthBelow, parseDecimal_, updateWire, type GenState, type WireEntry } from "./tcGenLogic";
+import { NumInput } from "./GenControls";
+import { JACKET_STRIP_MM_, duplicateWire, fillLengthBelow, lengthValue_, parseDecimal_, updateWire, type GenState, type WireEntry } from "./tcGenLogic";
 import "./complexCables.css";
 
 /** Строки «Кабели» на «Сложной сборке»: длина у каждого кабеля своя; «⧉» копирует строку, «↓ ниже» раздаёт длину
@@ -29,13 +29,13 @@ export function ComplexCables({ wires, anyCores, coresOf, select, update }: {
       const canFill = w.length > 0 && wires.slice(n + 1).some((x) => !(x.length > 0));
       return <div className={cls} key={w.idx}>
         {select(w, n)}
-        <UnitInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" type="number" min={1} placeholder="—" value={w.length || ""}
-          onChange={(event) => update((current) => updateWire(current, w.idx, { length: parseDecimal_(event.target.value) || 0 }))}
+        <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} data-cc-length="" length placeholder="—" value={w.length || ""}
+          onChange={(event) => update((current) => updateWire(current, w.idx, { length: lengthValue_(event.target.value) }))}
           onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); focusLength(n + 1); } }} />
-        <input aria-label={`Кол-во кабеля ${n + 1}`} type="number" min={1} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
+        <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
         {showCores && (hasCores ? <>
-          <input aria-label={`Жил в кабеле ${n + 1}`} type="number" min={1} value={cores} onChange={(event) => update((current) => updateWire(current, w.idx, { cores: parseDecimal_(event.target.value) || 1 }))} />
-          <UnitInput unit="мм" aria-label={`Разделка кабеля ${n + 1}`} type="number" min={1} value={w.jacket || JACKET_STRIP_MM_} onChange={(event) => update((current) => updateWire(current, w.idx, { jacket: event.target.value.trim() }))} />
+          <NumInput integer min={1} aria-label={`Жил в кабеле ${n + 1}`} value={cores} onChange={(event) => update((current) => updateWire(current, w.idx, { cores: parseDecimal_(event.target.value) || 1 }))} />
+          <NumInput unit="мм" aria-label={`Разделка кабеля ${n + 1}`} value={w.jacket || JACKET_STRIP_MM_} onChange={(event) => update((current) => updateWire(current, w.idx, { jacket: event.target.value.trim() }))} />
         </> : <><span /><span /></>)}
         <button type="button" className="cc-act" title="Копировать кабель строкой ниже" aria-label={`Копировать кабель ${n + 1}`} onClick={() => update((current) => duplicateWire(current, w.idx))}>⧉</button>
         <button type="button" className="cc-act" title="Длину всем ниже: в строки ниже с пустой длиной" aria-label={`Длину всем ниже кабеля ${n + 1}`} disabled={!canFill} onClick={() => update((current) => fillLengthBelow(current, w.idx))}>↓ ниже</button>

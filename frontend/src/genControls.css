@@ -1,0 +1,10 @@
+/* Числовые поля генератора техкарт (обход 08.12): неверное число — красная рамка и подсказка у самого поля. */
+.tcgen .gnum { position: relative; display: block; min-width: 0; }
+.tcgen .gnum > input { width: 100%; }
+.tcgen .gnum > input[aria-invalid="true"] { border-color: var(--tone-danger); box-shadow: 0 0 0 1px var(--tone-danger); }
+/* Подсказка — при наведении и в фокусе («Создать» ставит фокус в поле): не закрывает соседние поля постоянно. */
+.tcgen .gnum-err { display: none; position: absolute; top: calc(100% + 3px); left: 0; z-index: 3; width: max-content; max-width: 260px; padding: 3px 7px; border: 1px solid var(--tone-danger); border-radius: 6px; background: var(--card); box-shadow: 0 2px 8px rgba(0, 0, 0, .12); color: var(--tone-danger); font-size: 12px; font-weight: 500; line-height: 1.35; white-space: normal; }
+.tcgen .gnum:hover > .gnum-err, .tcgen .gnum:focus-within > .gnum-err { display: block; }
+.tcgen .pt-len .gnum { display: inline-block; width: 76px; }
+.tcgen .ep-per .gnum { display: inline-block; width: 54px; }
+.contacts-ask-list { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }

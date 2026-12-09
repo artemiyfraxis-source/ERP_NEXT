@@ -45,7 +45,7 @@ const kit: KitsetBom = {
 
 it("a 19-core cable from БД.ПРОВ: 19 terminals per connector, the cable line on the card, coloured cores in the palette", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(19);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("19");
   const a1 = screen.getByLabelText("Кабель Helukabel 15201 на А1");
   expect(a1).toHaveTextContent("Кабель Helukabel 15201: жил здесь 19 из 19");
   expect(a1).toHaveTextContent("экран — скрутить и изолировать");
@@ -58,7 +58,7 @@ it("a 19-core cable from БД.ПРОВ: 19 terminals per connector, the cable li
 
 it("the shield goes on a contact like a core: the card says which contact, a 20th terminal, the net name from the hand panel", async () => {
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(19);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("19");
   const palette = screen.getByRole("group", { name: "Провода" });
   // Экран — в палитре после жил, без выбора цвета; пока не на контакте — «скрутить и изолировать».
   const chip = await within(palette).findByRole("button", { name: /^1\.Э\s*экран Helukabel 15201/ });
@@ -89,11 +89,11 @@ it("a multicore cable missing from БД.ПРОВ: «Жил» is still there, 19 
   });
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
   // Без записи генератор видит 19 отдельных проводов (терминалов 19 на разъём).
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(1);
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(19);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("1");
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("19");
   expect(screen.queryByLabelText("Разделка кабеля 1")).toBeNull();
   fireEvent.change(screen.getByLabelText("Жил в кабеле 1"), { target: { value: "19" } });
-  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue(1);
+  expect(screen.getByLabelText("Кол-во кабеля 1")).toHaveValue("1");
   expect(screen.getByLabelText("Разделка кабеля 1")).toBeInTheDocument();
   const palette = screen.getByRole("group", { name: "Провода" });
   await waitFor(() => expect(within(palette).getAllByRole("button", { name: /Цвет жилы/ })).toHaveLength(19));

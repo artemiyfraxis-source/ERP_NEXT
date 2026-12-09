@@ -131,7 +131,7 @@ it("«Межплатная» I-DS1071 ↔ PHR-4: E4 tables for both connectors, 
 it("a multicore cable with a shield: cores in their colours, the shield on its own contact, the drawing builds", async () => {
   const kit = kitOf([["Кабель", "LiYCY 4x0,25", 0.3], ["Соед", "PHR-6", 1], ["Соед", "XHP-6", 1]]);
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
-  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue(4);
+  expect(await screen.findByLabelText("Жил в кабеле 1")).toHaveValue("4");
   // Оба корпуса известны — жилы встали пин-в-пин сами; экран ещё не на контакте.
   await waitFor(() => expect(lines()).toEqual(["А1·1→В1·1", "А1·2→В1·2", "А1·3→В1·3", "А1·4→В1·4"]));
   fireEvent.change(screen.getByLabelText("Контакты А1: LiYCY 4x0,25"), { target: { value: "1-5" } });

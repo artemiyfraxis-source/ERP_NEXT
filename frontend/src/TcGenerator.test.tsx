@@ -180,7 +180,7 @@ it("takes cut lengths and tinning from the КБn sheet of the calculation (tcCal
     { code: "CUT_WIRE", comp: "МГТФ 0,12", n: "2", l: "0,16", req: "L=150мм" },
   ])} />);
 
-  await waitFor(() => expect(screen.getByLabelText("Длина по чертежу")).toHaveValue(150));
+  await waitFor(() => expect(screen.getByLabelText("Длина по чертежу")).toHaveValue("150"));
   expect(screen.queryByLabelText("Строки расчёта КБn")).not.toBeInTheDocument();
   vi.spyOn(window, "confirm").mockReturnValue(true);
   pressBuild();
@@ -215,7 +215,8 @@ it("works off the wire replaced in the calc and shows the КД article under it"
 it("shows the kit error instead of a hand-made composition", async () => {
   mockApi();
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kitError="Карточка набора «P-100» не найдена" />);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Карточка набора «P-100» не найдена");
+  // Обход 08.12 (TC-23): не служебное «Карточка набора … не найдена», а что случилось и что нельзя.
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^Проекта «P-100» больше нет — состав .* не прочитать, собрать или пересобрать ЭТК нельзя\.$/);
   expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
 });
 
@@ -227,11 +228,11 @@ it("resets hand-typed times to БД.ОП on the next form change, as renderOpsCa
 
   expect((await screen.findAllByText("Резка — МГТФ 0,12"))[0]).toBeInTheDocument();
   const prep = () => screen.getAllByLabelText(/^Подготовка, сек: /)[0];
-  await waitFor(() => expect(prep()).toHaveValue(30));
+  await waitFor(() => expect(prep()).toHaveValue("30"));
   fireEvent.change(prep(), { target: { value: "45" } });
-  expect(prep()).toHaveValue(45);
+  expect(prep()).toHaveValue("45");
   fireEvent.change(screen.getByLabelText("Длина по чертежу"), { target: { value: "200" } });
-  expect(prep()).toHaveValue(30);
+  expect(prep()).toHaveValue("30");
 });
 
 it("has one main button: «Создать» before the first issue, «Пересобрать» after", async () => {
