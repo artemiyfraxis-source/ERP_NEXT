@@ -10,7 +10,7 @@ function json(body: unknown, status = 200) {
 
 function card(state: number, stateText: string, overrides: Partial<MachineCard> = {}, alarm = 0): MachineCard {
   return {
-    equipment_id: "u19", inventory: "ОБ.019", name: "Линия резки", pc: "PC-OB019", ip: "192.0.2.71", service: "Мост ERP",
+    equipment_id: "u19", inventory: "ОБ.019", name: "Линия резки", pc: "PC-TEST", ip: "192.0.2.71", service: "Мост ERP",
     service_version: "mbd 1", bridge_version: "1.1.0", link: { code: "ok", text: "На связи", tone: "ok" },
     reported_at: "2026-11-19T10:00:00+03:00", age_seconds: 1, error: "",
     live: {
