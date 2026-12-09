@@ -318,3 +318,120 @@ def test_the_hand_in_prefill_counts_like_the_queue(machines_api):
     assert _count(admin) == (5, False, 5)
     [entry] = _hand_in(admin, group_id)
     assert (entry["count"], entry["unknown"], entry["runs"]) == (5, False, 1)
+
+
+# --- review round 6 (08.12.2026): long-open groups keep their early runs; an operator's count is checked and fixable ---
+
+def _foreign_runs(sessions, ob019, clock, group_id, count: int) -> None:
+    """`count` closed runs of another job written after the ones so far (a busy machine over a long month)."""
+    with sessions.begin() as session:
+        for _ in range(count):
+            clock.now += timedelta(seconds=1)
+            run = {**runs.cutting(group_id, "325", "ГР-0008 · ПВАМ 0,35 · 325,00 мм", 5),
+                   "closed_at": commands.moment(clock.now), "machine_count": 5}
+            session.add(commands.MachineWriteRow(
+                id=uuid4(), equipment_id=ob019, purpose="transfer", status="done", payload={"run": run},
+                summary="Передать на станок", created_by=uuid4(), created_by_name="Тест", created_at=clock.now,
+                taken_at=clock.now, finished_at=clock.now))
+
+
+def test_a_group_open_for_long_keeps_its_early_runs_and_a_capped_list_says_unknown(machines_api, monkeypatch):
+    """Job 50: 30 cut a month ago, then more runs of other jobs than the list reads. The job's plan reads every run of
+    its group — «сделано 30», plan 20 (not 50, which would make 80). The queue list keeps its cap: the job whose runs
+    fell beyond it is «сделано ?», never a silent 0; a group with no runs at all stays plain."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions, lengths=(("325", 50),))
+    other = _job(sessions, number="ГР-0008")
+    _job(sessions, number="ГР-0009")
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 30, state=102))
+    assert _post(admin, RUN + "/close", {"run_id": admin.get(RUN).json()["run"]["id"]}).status_code == 200
+    monkeypatch.setattr(runs, "JOB_RUNS", 3)
+    _foreign_runs(sessions, ob019, clock, other, 5)
+    machine.report(_counter(START + 30, state=102))
+    plan = _plan(admin, group_id)
+    assert (plan["planned"], plan["done"], plan["quantity"], plan["done_unknown"]) == (50, 30, 20, False)
+    choices = _choices(admin)
+    assert (choices[KEY]["done"], choices[KEY]["done_unknown"]) == (0, True)
+    assert (choices[("ГР-0008", "325")]["done"], choices[("ГР-0008", "325")]["done_unknown"]) == (15, True)
+    assert choices[("ГР-0009", "325")]["done_unknown"] is False
+    monkeypatch.setattr(runs, "JOB_RUNS", 1000)
+    assert _count(admin) == (30, False, 0)
+    assert _hand_in(admin, group_id)[0]["count"] == 30
+
+
+def _typed_close(sessions, clock, admin, machine):
+    """Job 50: the run cut 12, «Завершить» lands in a link loss — the operator types the count."""
+    group_id = _job(sessions, lengths=(("325", 50),))
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 12, state=102))
+    clock.now += timedelta(seconds=30)  # no report since: no link
+    return group_id, admin.get(RUN).json()["run"]["id"]
+
+
+def test_an_operator_count_above_the_run_tirage_needs_the_excess_confirmed(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id, run_id = _typed_close(sessions, clock, admin, machine)
+    for confirm in ({}, {"count_over_confirm": 69}, {"count_over_confirm": 120}):
+        over = _post(admin, RUN + "/close", {"run_id": run_id, "counted": 120, **confirm})
+        assert (over.status_code, over.json()["detail"]) == (422, "Больше тиража прогона на +70 шт — подтвердите"), confirm
+    closed = _post(admin, RUN + "/close", {"run_id": run_id, "counted": 120, "count_over_confirm": 70})
+    assert closed.status_code == 200, closed.text
+    assert any(kind == "production.machine_run_closed" and text.endswith("больше тиража прогона +70 шт")
+               for kind, text in _events(sessions, ob019))
+
+
+def test_a_mistyped_operator_count_is_corrected_and_the_job_can_be_loaded_again(machines_api):
+    """120 typed for 12 marks the job of 50 done and locks it; corrected to 12 (journalled, with the reason) the job
+    asks the remaining 38 again. A stale `expected` and a count the machine gave are refused."""
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id, run_id = _typed_close(sessions, clock, admin, machine)
+    closed = _post(admin, RUN + "/close", {"run_id": run_id, "counted": 120, "count_over_confirm": 70})
+    assert closed.status_code == 200, closed.text
+    machine.report(_counter(START + 12, state=102))  # back on the link
+    plan = _plan(admin, group_id)
+    assert (plan["done"], plan["quantity"]) == (120, 0)
+    [listed] = plan["operator_counts"]
+    assert (listed["run_id"], listed["count"], listed["tirage"]) == (run_id, 120, 50)
+    assert _choices(admin)[KEY]["operator_counts"] == plan["operator_counts"]
+    refused = _post(admin, RUN, _body(group_id))
+    assert (refused.status_code, refused.json()["detail"]) == (422, "По станку уже сделано 120 из 50 — завершите задание")
+    fix = f"{CARD}/runs/{run_id}/count"
+    stale = _post(admin, fix, {"count": 12, "expected": 100, "reason": "опечатка"})
+    assert (stale.status_code, stale.json()["detail"]) == (409, runs.FIXED_ALREADY)
+    over = _post(admin, fix, {"count": 60, "expected": 120, "reason": "опечатка"})
+    assert (over.status_code, over.json()["detail"]) == (422, "Больше тиража прогона на +10 шт — подтвердите")
+    assert _post(admin, fix, {"count": 12, "expected": 120, "reason": "   "}).status_code == 422
+    fixed = _post(admin, fix, {"count": 12, "expected": 120, "reason": "опечатка"})
+    assert fixed.status_code == 200, fixed.text
+    view = fixed.json()
+    assert (view["machine_count"], view["count_source"]) == (12, "operator")
+    [entry] = view["count_fixes"]
+    assert (entry["was"], entry["became"], entry["reason"]) == (120, 12, "опечатка")
+    assert any(kind == "production.machine_run_count_fixed" and "было 120 → стало 12 шт" in text
+               and text.endswith("причина: опечатка") for kind, text in _events(sessions, ob019))
+    assert _post(admin, fix, {"count": 11, "expected": 120, "reason": "ещё раз"}).status_code == 409
+    plan = _plan(admin, group_id)
+    assert (plan["done"], plan["quantity"], plan["operator_counts"][0]["count"]) == (12, 38, 12)
+    assert _hand_in(admin, group_id)[0]["count"] == 12
+    again = _post(admin, RUN, _body(group_id))
+    assert again.status_code == 200, again.text
+    machine.written(again.json()["id"])
+    assert admin.get(RUN).json()["run"]["quantity"] == 38
+
+
+def test_a_count_the_machine_gave_is_not_corrected_by_hand(machines_api):
+    sessions, clock, admin, ob019, _ = machines_api
+    machine = Machine(admin, clock)
+    group_id = _job(sessions)
+    machine.written(_post(admin, RUN, _body(group_id)).json()["id"])
+    machine.report(_counter(START + 5, state=102))
+    run_id = admin.get(RUN).json()["run"]["id"]
+    assert _post(admin, RUN + "/close", {"run_id": run_id}).status_code == 200
+    assert _plan(admin, group_id)["operator_counts"] == []
+    refused = _post(admin, f"{CARD}/runs/{run_id}/count", {"count": 4, "expected": 5, "reason": "пересчитали"})
+    assert (refused.status_code, refused.json()["detail"]) == (409, runs.FIX_ONLY_OPERATOR)
+    assert _post(admin, f"{CARD}/runs/{uuid4()}/count", {"count": 4, "expected": 5, "reason": "x"}).status_code == 404

@@ -1388,6 +1388,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       </div>
       {tab === "queue"
         ? <Ob019Queue choices={choices} choice={selectedKey} onPick={pickJob} only={runOpen && runChoice ? runChoice.key : undefined}
+          inventory={inventory} canFix={!!control?.can_edit} onFixed={() => { reloadChoices(); reloadRun(); }}
           disabled={Boolean(incoming) || busyWriting || !!resetPending || !!runOpen} />
         : <div className="way">
           <Ob019WirePicker wires={wires} value={wire || plan?.wire || ""} onPick={pickWire}

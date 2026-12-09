@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import type { TransferChoice } from "./machineControlApi";
 import { Ob019Queue, stripText } from "./Ob019Queue";
+
+afterEach(() => { vi.restoreAllMocks(); });
 
 it("words the ETK strip the server sends as text, with a comma or a number too", () => {
   expect(stripText({ strip_front_mm: "5", strip_back_mm: "6.5" })).toBe("5 / 6,5 мм");
@@ -34,6 +36,61 @@ it("an unknown machine count reads «сделано N + ?» / «?», a frozen co
     row("c", "ГР-0009", { done: 3, frozen: 4 })]} choice="" onPick={() => {}} disabled={false} />);
   expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).toHaveTextContent("5 + ? из 12 шт");
   expect(screen.getByRole("radio", { name: /ГР-0008/ }).closest("label")).toHaveTextContent("? из 12 шт");
-  expect(screen.getByRole("radio", { name: /ГР-0009/ }).closest("label")).toHaveTextContent("часть прогона без счёта станка — 4 шт зафиксировано");
-  expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).not.toHaveTextContent("зафиксировано");
+  expect(screen.getByRole("radio", { name: /ГР-0009/ }).closest("label")).toHaveTextContent("без счёта: 4 шт");
+  expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).not.toHaveTextContent("без счёта");
+  // «сделано ?» names the next step; a known count does not.
+  expect(screen.getByRole("radio", { name: /ГР-0008/ }).closest("label")).toHaveTextContent("введите тираж вручную");
+  expect(screen.getByRole("radio", { name: /ГР-0007/ }).closest("label")).not.toHaveTextContent("введите тираж вручную");
+});
+
+it("«Исправить счёт» opens only on its own button, lists the operator's runs and sends was → became with the reason", async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    posts.push({ url: decodeURIComponent(String(input)), body: JSON.parse(String(init?.body)) });
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Слава" },
+      { run_id: "r1", count: 4, tirage: 4, closed_at: "2026-12-07T10:00:00+03:00", closed_by: "Ваня" }] };
+  const plain = { ...row, key: "b", group_id: "b", number: "ГР-0008", operator_counts: [] };
+  const pick = vi.fn();
+  const fixed = vi.fn();
+  render(<Ob019Queue choices={[row, plain]} choice="" onPick={pick} disabled={false} inventory="ОБ.019" canFix onFixed={fixed} />);
+  expect(screen.getAllByRole("button", { name: "Исправить счёт" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
+  expect(pick).not.toHaveBeenCalled();
+  const window = await screen.findByRole("dialog");
+  expect(within(window).getByText("7 из 8 шт")).toBeInTheDocument();
+  expect(within(window).getByText("4 из 4 шт")).toBeInTheDocument();
+  const send = within(window).getByRole("button", { name: "Исправить" });
+  expect(send).toBeDisabled();
+  fireEvent.change(within(window).getByLabelText("Новый счёт, шт"), { target: { value: "6" } });
+  expect(within(window).getByText("7 → 6 шт")).toBeInTheDocument();
+  expect(send).toBeDisabled();  // the reason is required
+  fireEvent.change(within(window).getByLabelText("Причина исправления"), { target: { value: "пересчитали" } });
+  fireEvent.click(send);
+  fireEvent.click(send);
+  await waitFor(() => expect(fixed).toHaveBeenCalledTimes(1));
+  expect(posts).toEqual([{ url: "/api/production/machines/card/ОБ.019/runs/r2/count", body: { count: 6, expected: 7, reason: "пересчитали" } }]);
+});
+
+it("a count above the run's tirage asks «Больше тиража прогона на +E шт — подтвердить» before sending", async () => {
+  const posts: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
+    posts.push(JSON.parse(String(init?.body)));
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const row: TransferChoice = { key: "a", group_id: "a", number: "ГР-0007", project: "708К.", wire: "ПВАМ 0,35", length_mm: "325", quantity: "12",
+    done: 7, operator_counts: [{ run_id: "r2", count: 7, tirage: 8, closed_at: "2026-12-08T10:00:00+03:00", closed_by: "Слава" }] };
+  render(<Ob019Queue choices={[row]} choice="" onPick={() => {}} disabled={false} inventory="ОБ.019" canFix onFixed={() => {}} />);
+  fireEvent.click(screen.getByRole("button", { name: "Исправить счёт" }));
+  const window = await screen.findByRole("dialog", { name: "Исправить счёт" });
+  fireEvent.change(within(window).getByLabelText("Новый счёт, шт"), { target: { value: "11" } });
+  fireEvent.change(within(window).getByLabelText("Причина исправления"), { target: { value: "ошибся" } });
+  fireEvent.click(within(window).getByRole("button", { name: "Исправить" }));
+  expect(posts).toHaveLength(0);
+  const over = await screen.findByRole("dialog", { name: "Больше тиража прогона" });
+  expect(within(over).getByText("Больше тиража прогона на +3 шт — подтвердить")).toBeInTheDocument();
+  fireEvent.click(within(over).getByRole("button", { name: "Подтвердить" }));
+  await waitFor(() => expect(posts).toEqual([{ count: 11, expected: 7, reason: "ошибся", over_confirm: 3 }]));
 });

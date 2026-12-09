@@ -102,6 +102,8 @@ export interface MachineControl {
   runner_keys?: string[];
 }
 
+export interface OperatorCount { run_id: string; count: number; tirage: number | null; closed_at: string; closed_by: string }
+
 export interface TransferChoice {
   key: string;
   group_id: string;
@@ -114,6 +116,8 @@ export interface TransferChoice {
   frozen?: number;
   /** Есть закрытый или замороженный прогон с неизвестным счётом: «сделано N + ?». */
   done_unknown?: boolean;
+  /** Закрытые прогоны резки этого задания со счётом, введённым оператором (новые первыми, до 20): их счёт можно исправить. */
+  operator_counts?: OperatorCount[];
   /** Сколько штук этой группы и длины уже отрезано на этом станке (прогоны, считая открытый); null — неизвестно. */
   done?: number | null;
   /** Маркировка из ЭТК: режим и текст (null — неизвестно). */
@@ -292,7 +296,12 @@ export interface RunClose {
   material_note?: string;
   /** Сколько нарезано, когда счёт станка неизвестен (обязательно в этом случае). */
   counted?: number;
+  /** Подтверждённое превышение тиража прогона (сервер: 422 «Больше тиража прогона на +E шт — подтвердите»). */
+  count_over_confirm?: number;
 }
+
+/** Исправление счёта, введённого оператором: `expected` — число, которое карточка видела. */
+export interface CountFix { count: number; expected: number; reason: string; over_confirm?: number }
 
 /** Закрытый прогон группы резки, ещё не сданный: «Сдать группу» подставляет его число. */
 export interface CuttingMachineRun {
@@ -332,6 +341,8 @@ export const machineControlApi = {
     api<MachineCommand>(`${card(inventory)}/run`, post({ ...body, confirm_state: confirmState })),
   closeRun: (inventory: string, body: RunClose) =>
     api<{ run: MachineRun; manual: ManualJob | null }>(`${card(inventory)}/run/close`, post(body)),
+  fixCount: (inventory: string, runId: string, body: CountFix) =>
+    api<MachineRun>(`${card(inventory)}/runs/${encodeURIComponent(runId)}/count`, post(body)),
   resetRun: (inventory: string, expectedActiveRunId: string | null, confirmState: number | null, counters?: { total: number; batch: number }) =>
     api<MachineCommand>(`${card(inventory)}/run/reset`, post({ expected_active_run_id: expectedActiveRunId, confirm_state: confirmState,
       ...(counters ? { reset_counters: true, seen_total: counters.total, seen_batch: counters.batch } : {}) })),

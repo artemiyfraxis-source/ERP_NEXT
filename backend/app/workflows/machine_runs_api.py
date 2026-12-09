@@ -31,7 +31,12 @@ production/machine_runs.py; the write itself is the card's write queue (machine_
   задания» is pre-filled with it, the operator confirms there; for a manual run also
   `{version, good, defect, defect_reason, material, material_note}` → the manual job is finished (`count_source` plc, or
   «Вручную» with a mark: `counter_reset` when the counter went back, `counter_unread` when it was not read). Refused
-  while the machine cuts (103/104/106): «Стоп» first.
+  while the machine cuts (103/104/106): «Стоп» first. `counted` above the run's own tirage by E needs
+  `count_over_confirm: E` (else 422 «Больше тиража прогона на +E шт — подтвердите»), journalled.
+- `POST /api/production/machines/card/{ОБ}/runs/{run_id}/count` (edit) `{count, expected, reason, over_confirm?}` —
+  «Исправить счёт»: the operator's count of a closed cutting run corrected (409 for a count the machine gave, 409 when
+  `expected` is not the stored count; the same over-tirage rule), kept in the run's `count_fixes` and journalled →
+  the run view. The queue rows list such runs as `operator_counts`.
 - `GET  /api/production/machines/runs/cutting/{group_id}` (view) → `{runs}`: closed machine runs of the group (and frozen
   lost re-sends) not handed in yet (no output of that length after the run closed), summed per length by the same
   count as the queue's «сделано» (machine_runs.job_count) — «Сдать группу» pre-fills from them."""
@@ -108,6 +113,8 @@ class ClosePayload(Payload):
     run_id: UUID
     # A cutting run whose machine count is unknown (no fresh counter, counter reset): «сколько нарезано», шт.
     counted: int | None = Field(default=None, ge=0, le=100000)
+    # `counted` above the run's own tirage: the excess E the operator confirmed («Больше тиража прогона на +E шт»).
+    count_over_confirm: int | None = Field(default=None, ge=0, le=100000)
     # A manual run finishes its manual job.
     version: int | None = Field(default=None, ge=1)
     good: int | None = Field(default=None, ge=0, le=manual.LIMIT)
@@ -387,17 +394,18 @@ def close_run(inventory: str, payload: ClosePayload, principal: Writer, factory:
         frozen = "frozen_count" in (runs.info(row) or {})
         if runs.cutting_now(words, link_ok) and not frozen:  # a frozen count no longer moves with the machine
             raise HTTPException(409, runs.CUTTING)
-        operator = None
+        operator, over = None, ""
         if kind == "cutting" and runs.close_count(session, row, words, link_ok) is None:
             # A closed cutting run always has a count: «Сдать группу» and the job's «сделано» are taken from it.
             if payload.counted is None:
                 raise HTTPException(422, COUNT_NEEDED)
             operator = payload.counted
+            over = _over_tirage(runs.info(row) or {}, operator, payload.count_over_confirm)
         run = runs.close(row, words, link_ok, now, principal.actor.name, counted=operator, session=session)
         count = run["machine_count"]
         machine = ("счётчик станка сброшен" if run["reset"] else "счётчик станка не прочитан" if run["unread"]
                    else "")
-        counted = (f"введено оператором {count} шт ({machine})" if operator is not None
+        counted = (f"введено оператором {count} шт ({machine}){over}" if operator is not None
                    else f"по станку {count} шт" if count is not None else f"{machine} — вручную")
         job = None
         if run["kind"] == "manual":
@@ -430,6 +438,60 @@ def close_run(inventory: str, payload: ClosePayload, principal: Writer, factory:
 COUNT_NEEDED = "Счёт станка неизвестен — введите, сколько нарезано"
 
 
+def _over_tirage(run: dict, count: int, confirm: int | None) -> str:
+    """An operator's count above the run's own tirage by E (a typo 120 for 12 would mark the job done and lock it):
+    422 until the operator confirms exactly E; then journalled («больше тиража прогона +E шт»). The tirage unknown — no
+    check."""
+    excess = runs.over_tirage(run, count)
+    if excess <= 0:
+        return ""
+    if confirm != excess:
+        raise HTTPException(422, f"Больше тиража прогона на +{excess} шт — подтвердите")
+    return f"; больше тиража прогона +{excess} шт"
+
+
+class CountFixPayload(Payload):
+    count: int = Field(ge=0, le=100000)
+    # The count the screen showed: another correction meanwhile → 409.
+    expected: int = Field(ge=0, le=100000)
+    reason: str = Field(min_length=1, max_length=200)
+    over_confirm: int | None = Field(default=None, ge=0, le=100000)
+
+
+@router.post("/card/{inventory}/runs/{run_id}/count")
+def fix_run_count(inventory: str, run_id: UUID, payload: CountFixPayload, principal: Writer, factory: Factory,
+                  now: Now) -> dict:
+    """«Исправить счёт»: the count an operator entered for a closed cutting run of this machine, corrected and
+    journalled; the job's «сделано», its plan and the hand-in pre-fill follow (they read the run's count)."""
+    with factory() as uow:
+        session = uow.session
+        link = locked_link(session, inventory)
+        row = session.get(commands.MachineWriteRow, run_id)
+        if row is None or row.equipment_id != link.equipment_id or runs.info(row) is None:
+            raise HTTPException(404, "Прогон этого станка не найден")
+        runs.lock(session, row)
+        if runs.operator_count(row) is None:
+            raise HTTPException(409, runs.FIX_ONLY_OPERATOR)
+        run = runs.info(row)
+        was = run.get("machine_count")
+        if was != payload.expected:
+            raise HTTPException(409, runs.FIXED_ALREADY)
+        reason = " ".join(payload.reason.split())
+        if not reason:
+            raise HTTPException(422, "Укажите причину исправления")
+        if payload.count == was:
+            raise HTTPException(422, "Новый счёт совпадает с прежним")
+        over = _over_tirage(run, payload.count, payload.over_confirm)
+        fixed = runs.fix_count(row, payload.count, now, principal.actor.name, reason)
+        _journal(uow, link.equipment_id, "run_count_fixed", principal.actor, now,
+                 f"Счёт прогона исправлен: {fixed.get('label', '')} — было {was} → стало {payload.count} шт{over}; "
+                 f"причина: {reason}", command_id=str(row.id))
+        words, link_ok, _problem = _live(session, link.equipment_id, now)
+        result = runs.view(row, words, link_ok)
+        uow.commit()
+    return result
+
+
 @router.get("/runs/cutting/{group_id}")
 def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
     """Machine runs of a cutting group closed after the last hand-in of their cut length — summed per length (a job
@@ -449,8 +511,10 @@ def cutting_runs(group_id: UUID, _principal: Reader, factory: Factory) -> dict:
                 handed[length] = last
         links = {link.equipment_id: link.inventory_number for link in session.scalars(select(rules.MachineLinkRow))}
         found: dict[str, dict] = {}
-        for row in session.scalars(select(commands.MachineWriteRow).where(commands.MachineWriteRow.purpose == "transfer")
-                                   .order_by(commands.MachineWriteRow.created_at.desc()).limit(500)):
+        # Every run of the group, on any machine, however long it has been open (no cap: early runs never drop out).
+        for row in session.scalars(select(commands.MachineWriteRow).where(
+                commands.MachineWriteRow.purpose == "transfer", runs.group_of_run() == str(group_id))
+                .order_by(commands.MachineWriteRow.created_at.desc())):
             run = runs.info(row)
             if run is None or run.get("group_id") != str(group_id):
                 continue

@@ -523,7 +523,7 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
                          nominal.partial_back, _conductor(_wires(session), nominal.wire))
     rows, missing, blocking = _plan_rows(session, link, nominal, length, JOB_RECIPE_KEYS)
     planned = _quantity(session, group.id, length)
-    cut = _cut(session, link, group, length, now) if now else {"done": 0, "unknown": False, "frozen": 0}
+    cut = _cut(session, link, group, length, now) if now else runs.no_count()
     done = cut["done"]
     quantity = max(planned - done, 0)
     job = {"total_set": quantity, "order_quantity": quantity, "order_number": latin(group.number),
@@ -531,17 +531,15 @@ def _transfer_plan(session, link: rules.MachineLinkRow, group_id: UUID, length_t
     return {"group_id": str(group.id), "version": group.version, "number": group.number,
             "wire": nominal.wire, "length_mm": _shown(length),
             "quantity": quantity, "planned": planned, "done": done, "done_unknown": cut["unknown"],
-            "frozen": cut["frozen"], "rows": rows, "job": job, "missing": missing,
-            "blocking": blocking,
+            "frozen": cut["frozen"], "operator_counts": cut["operator_counts"], "rows": rows, "job": job,
+            "missing": missing, "blocking": blocking,
             "marking": marking_plan(group_laser_mark(group.recipe or {}), length, latin)}
 
 
-NO_COUNT = {"done": 0, "unknown": False, "frozen": 0}
-
-
 def _cut(session, link: rules.MachineLinkRow, group: CuttingGroupRow, length: Decimal, now: datetime) -> dict:
-    counts = runs.cut_by_job(session, link.equipment_id, group.created_at, now)
-    return counts.get((str(group.id), runs.length_key(length)), NO_COUNT)
+    """One job's count: every run of its group on this machine, however long the group has been open."""
+    counts = runs.cut_by_job(session, link.equipment_id, {str(group.id): group.created_at}, now)
+    return counts.get((str(group.id), runs.length_key(length))) or runs.no_count()
 
 
 def _expected_source(plan: dict) -> dict:
@@ -639,13 +637,14 @@ def _job_choices(session, link: rules.MachineLinkRow, now: datetime) -> list[dic
         return []
     members = list(session.scalars(select(CuttingMemberRow).where(
         CuttingMemberRow.state == "active", CuttingMemberRow.group_id.in_([group.id for group in groups]))))
-    counts = runs.cut_by_job(session, link.equipment_id, min(group.created_at for group in groups), now)
-    count = lambda group_id, length: counts.get((str(group_id), runs.length_key(length)), NO_COUNT)  # noqa: E731
+    counts = runs.cut_by_job(session, link.equipment_id, {str(group.id): group.created_at for group in groups}, now)
+    count = lambda group_id, length: counts.get((str(group_id), runs.length_key(length))) or runs.no_count()  # noqa: E731
     choices = group_choices(groups, members, lambda group_id, length: count(group_id, length)["done"])
     for choice in choices:
-        # «сделано N + ?»: a run of the job without a machine count; `frozen` — pieces of a lost re-send fixed.
+        # «сделано N + ?»: a run of the job without a machine count (or not read: the list's cap was hit); `frozen` —
+        # pieces of a lost re-send fixed; `operator_counts` — its runs counted by hand, for «Исправить счёт».
         found = count(choice["group_id"], choice["length_mm"])
-        choice.update(done_unknown=found["unknown"], frozen=found["frozen"])
+        choice.update(done_unknown=found["unknown"], frozen=found["frozen"], operator_counts=found["operator_counts"])
     return choices
 
 

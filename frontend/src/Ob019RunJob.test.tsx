@@ -244,3 +244,55 @@ it("writes the open manual job again only for the rest: «Тираж» goes as p
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toEqual({ kind: "manual", job_id: "m1", values: { total_set: "8" }, expected_active_run_id: "w1", confirm_state: 102 });
 });
+
+it("«Сколько нарезано»: says where to take the number and why a value is refused, in words", async () => {
+  server({ run: makeRun("running", { done: 3, count_known: false }) });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+  const finish = await screen.findByRole("group", { name: "Завершение задания" });
+  const field = within(finish).getByLabelText("Сколько нарезано, шт");
+  expect(within(finish).getByText(/Число со счётчика «Сделано» на пульте станка/)).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: "7,5" } });
+  expect(within(finish).getByText("Только целое число штук, без дробей и букв")).toBeInTheDocument();
+  fireEvent.change(field, { target: { value: "100001" } });
+  expect(within(finish).getByText(/Не больше 100 000 шт/)).toBeInTheDocument();
+  expect(within(finish).getByRole("button", { name: "Завершить задание" })).toBeDisabled();
+});
+
+it("a count above the run's tirage asks «Больше тиража прогона на +E шт — подтвердить» and sends count_over_confirm", async () => {
+  const posts = server({ run: makeRun("running", { done: 3, count_known: false, total_set: 12 }) });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+  const finish = await screen.findByRole("group", { name: "Завершение задания" });
+  fireEvent.change(within(finish).getByLabelText("Сколько нарезано, шт"), { target: { value: "15" } });
+  fireEvent.click(within(finish).getByRole("button", { name: "Завершить задание" }));
+  const over = await screen.findByRole("dialog", { name: "Больше тиража прогона" });
+  expect(posts).toHaveLength(0);
+  expect(within(over).getByText("Больше тиража прогона на +3 шт — подтвердить")).toBeInTheDocument();
+  fireEvent.click(within(over).getByRole("button", { name: "Подтвердить" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toEqual({ run_id: "w1", counted: 15, count_over_confirm: 3 });
+});
+
+it("the server's 422 «Больше тиража прогона…» opens the same confirmation; a double press of «Завершить задание» sends once", async () => {
+  const posts: unknown[] = [];
+  server({ run: makeRun("running", { done: 3, count_known: false, total_set: null }) });
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    if (init?.method === "POST" && String(input).endsWith("/run/close")) {
+      posts.push(JSON.parse(String(init.body)));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return json({ detail: "Больше тиража прогона на +2 шт — подтвердите" }, 422);
+    }
+    return base(input, init);
+  });
+  render(<Ob019SettingsPanel inventory="ОБ.019" live={live(102, "Готов, ждёт пуска")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Завершить" }));
+  const finish = await screen.findByRole("group", { name: "Завершение задания" });
+  fireEvent.change(within(finish).getByLabelText("Сколько нарезано, шт"), { target: { value: "14" } });
+  const press = within(finish).getByRole("button", { name: "Завершить задание" });
+  fireEvent.click(press);
+  fireEvent.click(press);
+  expect(await screen.findByText("Больше тиража прогона на +2 шт — подтвердить")).toBeInTheDocument();
+  expect(posts).toEqual([{ run_id: "w1", counted: 14 }]);
+});
