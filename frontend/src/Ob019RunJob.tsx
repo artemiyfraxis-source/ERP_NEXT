@@ -10,7 +10,7 @@ import type { ManualJob } from "./manualJobsApi";
  *  работу или новую работу; выбор показывает параметры и требует подтверждения перед записью
  *  (Ob019SettingsPanel.tsx;
  *  список — `JobSelect`, на карточке он стоит в «Что режем»), после проверки записи — «Пуск»; пока станок режет —
- *  «сделано N из M» по счётчику станка; в конце число станка идёт в «Сдать группу» («Мои задания») или завершает
+ *  «сделано N из M» по счётчику станка; в конце число станка идёт в «Готово…» группы резки («Задания») или завершает
  *  работу. Сброшенный счётчик — ввод вручную с пометкой. Стоп, Сброс и Пуск — одной строкой команд вверху
  *  карточки (Ob019Controls.tsx, навык erp-machine-hmi: каждая команда один раз); здесь — только «Завершить». */
 
@@ -61,7 +61,7 @@ function Progress({ run }: { run: MachineRun }) {
   </div>;
 }
 
-/** Завершение: число станка (или вручную) — в «Сдать группу» для резки, в итоги работы. */
+/** Завершение: число станка (или вручную) — в «Готово…» группы резки, в итоги работы. */
 function Finish({ inventory, run, manual, onDone, onCancel }: {
   inventory: string; run: MachineRun; manual: ManualJob | null; onDone: (text: string) => void; onCancel: () => void;
 }) {
@@ -118,8 +118,8 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
         ? `Работа ${manual?.number ?? ""} завершена: годных ${goodValue}${total === null ? ", количество вручную" : ""}`
         : run.kind === "wire" ? `Тираж завершён: ${total ?? "количество не прочитано"}${total === null ? "" : " шт"}`
         : total === null
-          ? `Задание завершено. Счётчик станка не прочитан — в «Мои задания» → «Сдать группу» введите количество вручную`
-          : `Задание завершено: по станку ${formatNumber(total)} шт — подтвердите в «Мои задания» → «Сдать группу»`);
+          ? `Задание завершено. Счётчик станка не прочитан — проверьте количество в «Задания» → группа резки → «Готово…»`
+          : `Задание завершено: по станку ${formatNumber(total)} шт — подтвердите в «Задания» → группа резки → «Готово…»`);
       setOverDue(null);
     } catch (reason) {
       const over = reason instanceof ApiError && reason.status === 422 ? OVER_RUN.exec(reason.message) : null;
@@ -156,8 +156,8 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
           <input inputMode="numeric" autoComplete="off" value={cut} aria-describedby="run-cut-hint" aria-invalid={!!cut.trim() && !!cutProblem}
             onChange={(event) => setCut(event.target.value)} /></label>}
         {needCount && <p id="run-cut-hint" className="machine-muted">Число со счётчика «Сделано» на пульте станка; от 0 до {formatNumber(COUNT_MAX)} шт</p>}
-        <p className="machine-muted">Материалы не двигаются: число попадёт в «Сдать группу» в «Мои задания», там его
-      подтверждают годными и браком.</p></>}
+        <p className="machine-muted">Материалы не двигаются: число станка подставится в «Готово…» группы резки
+      («Задания»), там его подтверждают.</p></>}
     {problem && <p className="warning-inline">{problem}</p>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="machine-actions">
