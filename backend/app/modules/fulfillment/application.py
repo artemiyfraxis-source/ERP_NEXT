@@ -32,6 +32,8 @@ from app.shared.notifications import (
 )
 from app.shared.print_sheet import PrintSheet
 
+from app.shared.units import same_unit_key
+
 from .domain import unit_mismatch
 from .domain import (
     DEFAULT_HANDOUT_PLACE,
@@ -476,14 +478,9 @@ class HoldKitReserveCommand:
 
 
 def same_unit(left: str | None, right: str | None) -> bool:
-    """«шт» ≡ «Шт.», «м» ≡ «m» ≡ «метр»: a spec row and a lot measured differently never reserve each other (the same
-    spellings `requests.domain.normalize_unit` folds for the spec side)."""
-
-    def key(value: str | None) -> str:
-        folded = str(value or "").strip().rstrip(".").casefold()
-        return {"m": "м", "метр": "м", "метры": "м", "штука": "шт", "pcs": "шт"}.get(folded, folded)
-
-    return bool(key(left)) and key(left) == key(right)
+    """«шт» ≡ «Шт.», «м» ≡ «m» ≡ «пог. м», «уп» ≡ «упак»: a spec row and a lot measured differently never reserve each
+    other. One spelling table for kitting, procurement and the stock totals (`app.shared.units`)."""
+    return same_unit_key(left, right)
 
 
 def active_kit_reserves(uow, project: str) -> list[KitReserve]:
@@ -1002,6 +999,39 @@ def create_extra_issue(command: CreateExtraIssueCommand, uow: UnitOfWork) -> Ful
     ), uow)
 
 
+@dataclass(frozen=True)
+class CorrectLineUnitCommand(VersionedFulfillmentCommand):
+    line_id: UUID
+    unit: str
+    quantity: Decimal | None
+    reason: str
+
+
+def correct_line_unit(command: CorrectLineUnitCommand, uow: UnitOfWork) -> FulfillmentRequest:
+    """«Исправить единицу позиции» (review of #1297): the need's unit and quantity together, with a reason, journalled
+    `fulfillment.line_unit_corrected` (before → after). The project's specification keeps its own unit — the window
+    says so. A version that moved on → 409."""
+    reason = " ".join(str(command.reason or "").split())
+    if not reason:
+        raise FulfillmentValidationError("Укажите причину: почему единица позиции неверна")
+    if len(reason) > 500:
+        raise FulfillmentValidationError("Причина — не длиннее 500 знаков")
+    with uow:
+        request = _versioned(command.request_id, command.expected_version, uow)
+        updated, before = request.correct_line_unit(command.line_id, command.unit, command.quantity)
+        updated = updated.stamped(command.now)
+        after = next(line for line in updated.lines if line.id == command.line_id)
+        uow.fulfillment.add(updated)
+        _audit(updated, "fulfillment.line_unit_corrected", command.actor, command.now, {
+            "line_id": str(before.id), "article": before.article, "name": before.name,
+            "unit_before": before.unit, "unit_after": after.unit,
+            "quantity_before": _display_number(before.requirement), "quantity_after": _display_number(after.requirement),
+            "reason": reason,
+        }, uow)
+        uow.commit()
+        return updated
+
+
 def bind_lot(command: BindLotCommand, uow: UnitOfWork) -> FulfillmentRequest:
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
@@ -1172,7 +1202,8 @@ def _fill_line_fifo(
         if need <= 0:
             break
         lot = current_lots[candidate.id]
-        if unit_mismatch(lot.unit, line.unit):  # never covers a need in another unit (the line keeps waiting)
+        if unit_mismatch(lot.unit, line.unit):  # never covers a need in another unit: the line waits, НЕДОБОР says why
+            request = request.noted_unit_skip(target, lot.grn, lot.unit)
             continue
         wanted = need if budget is None else min(need, budget.get(lot.id, Decimal("0")))
         if wanted <= 0:

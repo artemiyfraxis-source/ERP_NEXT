@@ -57,6 +57,7 @@ from .application import (
     UnbindLotCommand,
     VersionedFulfillmentCommand,
     CloseRemainderCommand,
+    CorrectLineUnitCommand,
     bind_lot,
     bind_project_lots,
     set_absent,
@@ -66,6 +67,7 @@ from .application import (
     cancel_fulfillment,
     close_issued,
     close_remainder,
+    correct_line_unit,
     free_for_project,
     project_reserve_by_lot,
     reserve_holders,
@@ -699,6 +701,30 @@ def bind(
         lot_id=payload.lot_id,
         actor=principal.actor,
         now=now,
+    ), uow_factory()))
+
+
+class CorrectUnitPayload(VersionPayload):
+    """«Исправить единицу позиции»: the new unit and the new quantity together, plus why."""
+    unit: str = Field(default="", max_length=64)
+    quantity: Decimal | None = None
+    reason: str = Field(default="", max_length=2000)
+
+
+@router.post("/{request_id}/lines/{line_id}/unit")
+def correct_unit(
+    request_id: UUID,
+    line_id: UUID,
+    payload: CorrectUnitPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """A need written in the wrong unit, before any lot is bound: unit + quantity + reason (422 in Russian otherwise),
+    stale version → 409. The project's specification is not touched."""
+    return _run(lambda: correct_line_unit(CorrectLineUnitCommand(
+        request_id=request_id, expected_version=payload.version, actor=principal.actor, now=now,
+        line_id=line_id, unit=payload.unit, quantity=payload.quantity, reason=payload.reason,
     ), uow_factory()))
 
 

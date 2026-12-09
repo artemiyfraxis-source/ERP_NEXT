@@ -154,3 +154,8 @@
 .fb-reason { display: grid; gap: 4px; margin: 10px 0; font-size: 13px; font-weight: 600; }
 .fb-reason input { width: 100%; font-weight: 400; }
 .fb-reason input[aria-invalid="true"] { border-color: var(--tone-danger); }
+/* «Исправить единицу позиции» и партии в другой единице в выборе ГРН (ревью #1297). */
+.unit-fix p { margin: 8px 0; }
+.lot-other-unit td { color: var(--muted-foreground); }
+.lot-other-unit small { color: var(--tone-warn); }
+.unit-fix-link { margin-top: 4px; }

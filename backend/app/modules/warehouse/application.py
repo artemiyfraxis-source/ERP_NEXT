@@ -16,6 +16,7 @@ from app.shared.clock import MOSCOW
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 from app.shared.unit_mass import mass_per_unit, parse_number
+from app.shared.units import unit_key
 from app.shared.warehouse_location import (
     current_rack_layout,
     existing_shelf,
@@ -1667,7 +1668,8 @@ class StockTotals:
     lots: int = 0
     units: set[str] = field(default_factory=set)
     articles: set[str] = field(default_factory=set)
-    # The same sums split by unit (balance, reserve, available): metres, pieces and packs are never added together.
+    # The same sums split by unit key (`app.shared.units`; balance, reserve, available): metres, pieces and packs are
+    # never added together.
     by_unit: dict[str, list[Decimal]] = field(default_factory=dict)
 
     def add(self, lot: StockLot, article: str) -> None:
@@ -1678,7 +1680,7 @@ class StockTotals:
         if lot.unit:
             self.units.add(lot.unit)
         self.articles.add(article)
-        sums = self.by_unit.setdefault(lot.unit.strip(), [Decimal(0), Decimal(0), Decimal(0)])
+        sums = self.by_unit.setdefault(unit_key(lot.unit), [Decimal(0), Decimal(0), Decimal(0)])  # «М.» ≡ «м»
         sums[0] += lot.balance
         sums[1] += lot.reserved
         sums[2] += lot.available

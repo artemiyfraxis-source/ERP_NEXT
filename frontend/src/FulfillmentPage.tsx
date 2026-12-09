@@ -18,6 +18,8 @@ import { canAct, hasFullAccess, urlParam } from "./navigation";
 import { DataTable, matchesWords, type DataColumn } from "./DataTable";
 import { openPrintSheet } from "./print";
 import { PageWindow } from "./PageWindow";
+import { CorrectUnitWindow, canCorrectUnit } from "./FulfillmentUnitFix";
+import { unitConflict } from "./format";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
@@ -332,7 +334,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     ...(mode === "all" ? [{ key: "issued", title: "Выдано, шт", numeric: true, value: issuedOf,
         render: (request: FulfillmentRequest) => request.remainder_closed
           ? <span title={remainderClosedText(request)}>{issuedOf(request)} · остаток закрыт</span> : issuedOf(request) },
-      { key: "start", title: "Цех с", value: (request: FulfillmentRequest) => dayOnly(request.workshop_start?.planned_start), render: (request: FulfillmentRequest) => day(request.workshop_start?.planned_start) || "—" }] : []),
+      // «Цех с» is the plan of a kit still to go out; the archive has none to plan, and at 1366 it pushed the table wider
+      // than the screen (review of #1297).
+      ...(archive ? [] : [{ key: "start", title: "Цех с", value: (request: FulfillmentRequest) => dayOnly(request.workshop_start?.planned_start), render: (request: FulfillmentRequest) => day(request.workshop_start?.planned_start) || "—" }])] : []),
   ];
 
   // The project card shows every active request of the project, on the board window and from the table alike.
@@ -1009,6 +1013,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
 }) {
   const [picking, setPicking] = useState(false);
   const [asking, setAsking] = useState<HTMLElement | null>(null);
+  const [fixing, setFixing] = useState(false);
   const off = isOffBook(line);
   const absent = absentMark(line);
   return <>
@@ -1033,7 +1038,10 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
             {asking && <OffBookQtyPopover anchor={asking} name={line.name} unit={line.unit} max={Number(line.requirement)} busy={busy} onCancel={() => setAsking(null)}
               onConfirm={(quantity) => { setAsking(null); void mutate(request.id, () => bulkApi.offBook(request.id, line.id, request.version, true, quantity)); }} />}
             <button className="secondary small" disabled={busy} title="Детали физически нет на складе: строка останется недобором, снабжение получит уведомление" onClick={() => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, true))}>Нет на складе</button>
-          </>)}</td>
+          </>)}
+        {canEdit && canCorrectUnit(line) && <div className="unit-fix-link"><button className="link-button table-link" disabled={busy} aria-haspopup="dialog" onClick={() => setFixing(true)}>Исправить единицу позиции</button></div>}
+        {fixing && <CorrectUnitWindow request={request} line={line} project={projectOf(request)} close={() => setFixing(false)}
+          done={(message) => void mutate(request.id, async () => ({ message }))} />}</td>
     </tr>
     {picking && !line.lot && <tr className="detail"><td colSpan={7}>
       <LotPicker line={line} lots={lots} busy={busy} onPick={(lotId) => void mutate(request.id, () => fulfillmentApi.bind(request.id, line.id, request.version, lotId))} />
@@ -1059,11 +1067,12 @@ function LotPicker({ line, lots, busy, onPick }: {
     {found.length > 0 && <table className="grid wide"><thead><tr><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th><th /></tr></thead><tbody>
       {found.slice(0, 300).map((lot) => {
         const low = need > 0 && Number(lot.available) < need;
-        return <tr key={lot.id}>
+        const other = unitConflict(lot.unit, line.unit);  // known before choosing, not refused after
+        return <tr key={lot.id} className={other ? "lot-other-unit" : undefined}>
           <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small></td>
           <td>{lot.grn}<small>{lot.warehouse}{lot.package ? ` · пакет ${lot.package}` : ""}</small></td>
-          <td className="num">{lot.available} {lot.unit}{low && <small>меньше нужного</small>}</td>
-          <td><button className="secondary small" disabled={busy} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>
+          <td className="num">{lot.available} {lot.unit}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
+          <td><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>
         </tr>;
       })}
     </tbody></table>}

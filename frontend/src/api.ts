@@ -4511,6 +4511,12 @@ export const fulfillmentApi = {
     }),
   printSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/print`),
   returnSheet: (requestId: string) => api<{ sheet: PrintSheet }>(`/api/issues/${requestId}/return-sheet`),
+  /** «Исправить единицу позиции»: новая единица и новое количество вместе, с причиной (позиция без партии и выдачи). */
+  correctUnit: (requestId: string, lineId: string, version: number, unit: string, quantity: string, reason: string) =>
+    api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/lines/${lineId}/unit`, {
+      method: "POST",
+      body: JSON.stringify({ version, unit, quantity, reason }),
+    }),
   bind: (requestId: string, lineId: string, version: number, lotId: string) =>
     api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/lines/${lineId}/bind`, {
       method: "POST",

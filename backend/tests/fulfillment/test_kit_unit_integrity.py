@@ -36,6 +36,9 @@ from app.modules.fulfillment.domain import (
     RemainderClosed,
     unit_mismatch,
 )
+from app.modules.fulfillment.application import ConcurrentFulfillmentUpdate, CorrectLineUnitCommand, correct_line_unit, same_unit
+from app.modules.procurement.domain import same_unit as procurement_same_unit
+from app.shared.units import UNIT_SPELLINGS, unit_key
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow, SqlAlchemyFulfillmentUnitOfWork
 from app.modules.warehouse.domain import StockLot
 from app.shared.persistence import AuditEventRow, create_schema
@@ -79,7 +82,7 @@ def test_unit_mismatch_folds_spellings_and_refuses_only_two_different_units(lot_
 def test_a_lot_in_pieces_is_refused_for_a_need_in_metres_and_the_need_keeps_its_unit():
     request = _request(_wire())
     line = request.lines[0]
-    with pytest.raises(FulfillmentValidationError, match="Партия в шт, потребность в м — исправьте единицу партии"):
+    with pytest.raises(FulfillmentValidationError, match="Партия в шт, потребность в м: единица заявки неверна → «Исправить единицу позиции»; единица партии неверна → карточка партии на Складе"):
         request.bind_line(line.id, _snapshot(), Decimal("24"), "шт")
     bound = request.bind_line(line.id, _snapshot(), Decimal("10"), "m")  # «m» is «м»: bound, spelling not copied
     assert [(row.unit, row.requirement) for row in bound.lines] == [("м", Decimal("10")), ("м", Decimal("14"))]
@@ -167,7 +170,91 @@ def test_an_arrival_in_another_unit_binds_no_line(shop):
         uow.commit()
     assert result.bound == ()
     with factory() as uow:
-        assert [(line.unit, line.lot) for line in uow.fulfillment.get(request.id).lines] == [("м", None)]
+        stored = uow.fulfillment.get(request.id)
+    assert [(line.unit, line.lot) for line in stored.lines] == [("м", None)]
+    # not silence: НЕДОБОР says why the arrived lot was passed over
+    assert "есть партия PPM.26.000015 в шт — единица заявки м" in stored.shortfall
+
+
+def test_a_need_without_a_unit_takes_the_lot_unit_on_bind():
+    request = _request(replace(_wire(), unit=""))
+    bound = request.bind_line(request.lines[0].id, _snapshot(), Decimal("24"), "м")
+    assert bound.lines[0].unit == "м"
+
+
+@pytest.mark.parametrize("left, right", [
+    ("уп", "упак"), ("упаковка", "уп"), ("м", "пог. м"), ("метров", "м"), ("м.п.", "п.м"), ("Шт.", "шт"), ("m", "М."),
+])
+def test_one_spelling_table_folds_the_same_units(left, right):
+    assert unit_key(left) == unit_key(right)
+    assert unit_mismatch(left, right) == ""
+    assert same_unit(left, right) and procurement_same_unit(left, right)
+
+
+@pytest.mark.parametrize("left, right", [("компл", "шт"), ("кг", "г"), ("уп", "шт"), ("м", "шт")])
+def test_different_units_never_fold(left, right):
+    assert unit_key(left) != unit_key(right)
+    assert unit_mismatch(left, right) and not same_unit(left, right) and not procurement_same_unit(left, right)
+
+
+def test_the_frontend_unit_table_mirrors_the_backend_one():
+    """`frontend/src/format.ts` UNIT_NAMES shows every backend spelling as the same unit (review of #1297)."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).parents[3] / "frontend" / "src" / "format.ts").read_text(encoding="utf-8")
+    block = source[source.index("const UNIT_NAMES"):source.index("};", source.index("const UNIT_NAMES"))]
+    names = dict(re.findall(r'"([^"]+)":\s*"([^"]+)"', block))
+    for key, spellings in UNIT_SPELLINGS.items():
+        for spelling in spellings:
+            folded = " ".join(spelling.split()).casefold().rstrip(".")
+            assert names.get(folded) == names[key], (spelling, names.get(folded), names[key])
+
+
+# ── «Исправить единицу позиции» ──────────────────────────────────────────────────────────────────────────────────
+
+
+def test_correct_line_unit_changes_unit_and_quantity_together_and_journals_before_after(shop):
+    factory, lots, sessions = shop
+    request = _kit(factory)
+    line = request.lines[0]
+    command = lambda **kw: CorrectLineUnitCommand(**{  # noqa: E731
+        "request_id": request.id, "expected_version": request.version, "actor": ACTOR, "now": NOW, "line_id": line.id,
+        "unit": "шт", "quantity": Decimal("200"), "reason": "в спецификации ошибка", **kw})
+    with pytest.raises(FulfillmentValidationError, match="Укажите количество в новой единице"):
+        correct_line_unit(command(quantity=None), factory())
+    with pytest.raises(FulfillmentValidationError, match="Укажите причину"):
+        correct_line_unit(command(reason=" "), factory())
+    with pytest.raises(FulfillmentValidationError, match="уже в «м»"):
+        correct_line_unit(command(unit="пог. м"), factory())
+
+    corrected = correct_line_unit(command(), factory())
+
+    assert [(row.unit, row.requirement) for row in corrected.lines] == [("шт", Decimal("200"))]
+    with pytest.raises(ConcurrentFulfillmentUpdate):  # the same version twice
+        correct_line_unit(command(), factory())
+    with sessions() as session:
+        event = session.scalars(select(AuditEventRow).where(
+            AuditEventRow.event_type == "fulfillment.line_unit_corrected")).one()
+    assert (event.details["unit_before"], event.details["unit_after"], event.details["quantity_before"],
+            event.details["quantity_after"], event.details["reason"], event.actor_name) == (
+        "м", "шт", "24", "200", "в спецификации ошибка", "Кладовщик")
+    # now the lot in pieces binds
+    bound = bind_lot(BindLotCommand(request.id, corrected.version, ACTOR, NOW, line.id, lots["шт"].id), factory())
+    assert [(row.unit, row.reserved) for row in bound.lines] == [("шт", Decimal("200"))]
+
+
+def test_correct_line_unit_only_for_a_line_without_lot_reserve_or_issue_and_never_mixes_a_position(shop):
+    factory, lots, _ = shop
+    request = _kit(factory)
+    request = bind_lot(BindLotCommand(request.id, request.version, ACTOR, NOW, request.lines[0].id, lots["м"].id), factory())
+    with pytest.raises(FulfillmentValidationError, match="только у позиции без партии, резерва и выдачи"):
+        correct_line_unit(CorrectLineUnitCommand(request.id, request.version, ACTOR, NOW, request.lines[0].id, "шт",
+                                                 Decimal("1"), "причина"), factory())
+    split = replace(_request(_wire()), status=FulfillmentStatus.UNDERFILLED)
+    split = split.bind_line(split.lines[0].id, _snapshot(), Decimal("10"), "м")
+    waiting = next(line for line in split.lines if line.lot is None)
+    with pytest.raises(FulfillmentValidationError, match="единица позиции должна быть одна"):
+        split.correct_line_unit(waiting.id, "шт", Decimal("14"))
 
 
 # ── «Закрыть остаток» ────────────────────────────────────────────────────────────────────────────────────────────

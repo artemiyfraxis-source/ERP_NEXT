@@ -10,6 +10,8 @@ import re
 from typing import Sequence
 from uuid import UUID, uuid4
 
+from app.shared.units import unit_key
+
 
 class FulfillmentValidationError(ValueError):
     """A fulfillment transition would break stock traceability."""
@@ -139,22 +141,24 @@ def kb_quantity_of(run: object) -> int | None:
 
 # Counting units of a portion (mirrors techcards PIECE_UNITS — no cross-module import): no half pieces.
 _PIECE_UNITS = frozenset({"шт"})
-_UNIT_SYNONYMS = {"m": "м", "метр": "м", "метры": "м", "штука": "шт", "pcs": "шт"}
 
 
 def _unit_key(unit: str | None) -> str:
-    """«шт» ≡ «Шт.», «м» ≡ «m» (the spellings `application.same_unit` folds): a lot spelled otherwise is one position."""
-    folded = str(unit or "").strip().rstrip(".").casefold()
-    return _UNIT_SYNONYMS.get(folded, folded)
+    """The shared spelling key (`app.shared.units`): «шт» ≡ «Шт.», «м» ≡ «m» ≡ «пог. м», «уп» ≡ «упак»."""
+    return unit_key(unit)
+
+
+UNIT_FIX_HINT = ("единица заявки неверна → «Исправить единицу позиции»; "
+                 "единица партии неверна → карточка партии на Складе")
 
 
 def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
     """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
-    A lot never changes the unit of a need (owner's walk 09.12: wire in «шт» turned a «24 м» need into «24 шт»)."""
+    A lot never changes the unit of a need (owner's walk 09.12: wire in «шт» turned a «24 м» need into «24 шт»); the text
+    names both ways out (review of #1297) — which side is wrong only the storekeeper knows."""
     lot_key, need_key = _unit_key(lot_unit), _unit_key(need_unit)
     if lot_key and need_key and lot_key != need_key:
-        return (f"Партия в {str(lot_unit).strip()}, потребность в {str(need_unit).strip()} — "
-                "исправьте единицу партии")
+        return f"Партия в {str(lot_unit).strip()}, потребность в {str(need_unit).strip()}: {UNIT_FIX_HINT}"
     return ""
 
 
@@ -312,7 +316,9 @@ class FulfillmentLine:
         refused = unit_mismatch(unit, self.unit)
         if refused:
             raise FulfillmentValidationError(f"«{self.name or self.article}»: {refused}")
-        bound = replace(self, requirement=amount, reserved=amount, lot=lot, absent_at=None, absent_by="")
+        # A need without a unit takes the lot's (filling, not rewriting — review of #1297).
+        bound = replace(self, requirement=amount, reserved=amount, lot=lot, absent_at=None, absent_by="",
+                        unit=self.unit if self.unit.strip() else str(unit or "").strip())
         remainder = None
         if amount < self.requirement:
             remainder = replace(
@@ -712,6 +718,53 @@ class FulfillmentRequest:
         portion issued don't count. A kit with nothing left to hand out is not «reserved»."""
         pending = [line for line in self.lines if line.issued == 0]
         return bool(pending) and all(line.covered for line in pending)
+
+    def correct_line_unit(self, line_id: UUID, unit: str, quantity: Decimal) -> tuple[FulfillmentRequest, FulfillmentLine]:
+        """«Исправить единицу позиции» (review of #1297): the need was written in the wrong unit («Компаунд 1 шт», the
+        lot is in кг). Only a line with no lot, no reserve, nothing issued and no «есть, но не заведено» mark; the new
+        unit AND the new quantity are given together (100 шт are not 170 м — the number is never carried over). Other
+        parts of the same position must already be in the new unit, so a position never mixes units. The project's
+        specification is not changed. → (request, the line before)."""
+        self._require_editable()
+        line = next((item for item in self.lines if item.id == line_id), None)
+        if line is None:
+            raise FulfillmentValidationError("Позиция заявки не найдена")
+        if line.lot is not None or line.reserved > 0 or line.issued > 0 or line.off_book:
+            raise FulfillmentValidationError(
+                f"«{line.name or line.article}»: единицу исправляют только у позиции без партии, резерва и выдачи — "
+                "сначала снимите партию или отметку"
+            )
+        new_unit = " ".join(str(unit or "").split())
+        if not new_unit:
+            raise FulfillmentValidationError("Укажите новую единицу")
+        if len(new_unit) > 32:
+            raise FulfillmentValidationError("Единица — не длиннее 32 знаков")
+        if quantity is None:
+            raise FulfillmentValidationError("Укажите количество в новой единице: единицу без количества не меняют")
+        amount = _positive(quantity, "Количество")
+        if _unit_key(new_unit) == _unit_key(line.unit):
+            raise FulfillmentValidationError(f"Позиция уже в «{line.unit}» — исправлять нечего")
+        others = {_unit_key(item.unit) for item in self.lines if item.requirement_id == line.requirement_id and item.id != line.id}
+        if others and others != {_unit_key(new_unit)}:
+            raise FulfillmentValidationError(
+                f"Другие части позиции «{line.name or line.article}» в «{'», «'.join(sorted(others))}» — "
+                "единица позиции должна быть одна"
+            )
+        corrected = replace(line, unit=new_unit, requirement=amount)
+        lines = tuple(corrected if item.id == line_id else item for item in self.lines)
+        return replace(self, lines=lines, shortfall_note=None, version=self.version + 1), line
+
+    def noted_unit_skip(self, line_id: UUID, grn: str, lot_unit: str) -> FulfillmentRequest:
+        """An automatic binding passed a lot over because of its unit: the reason goes into НЕДОБОР («есть партия … в м —
+        единица заявки шт»), never silence (review of #1297). The next pick rewrites НЕДОБОР from the lines."""
+        line = next((item for item in self.lines if item.id == line_id), None)
+        if line is None:
+            return self
+        note = f"{line.name or line.article}: есть партия {grn} в {str(lot_unit).strip()} — единица заявки {line.unit}"
+        current = self.shortfall
+        if note in current:
+            return self
+        return replace(self, shortfall_note="; ".join(part for part in (current, note) if part))
 
     def bind_line(
         self,
