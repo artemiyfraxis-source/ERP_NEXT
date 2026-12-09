@@ -283,13 +283,14 @@ def test_a_rejected_item_is_not_archived(production_api):  # noqa: F811
     client, _ = production_api
     _task, passport, response, _instrument_ = _measured(client, content=BAD)
     assert passport["checks"][0]["verdict"] == "fail"
-    assert response.status_code == 200 and _archive(app.state.production_uow_factory) == []
+    # QUALITY-22: не принятому ОТК (тем более негодному) паспорта нет — 409, в архиве пусто.
+    assert response.status_code == 409 and _archive(app.state.production_uow_factory) == []
 
 
 def test_no_pdf_before_a_measurement(production_api):  # noqa: F811
     client, _ = production_api
     _task, _passport, response, _instrument_ = _measured(client, measure=False)
-    assert response.status_code == 409 and "после замера" in response.json()["detail"]
+    assert response.status_code == 409 and "после приёмки ОТК" in response.json()["detail"]
 
 
 def test_public_page_shows_only_the_allowed_fields(production_api):  # noqa: F811
@@ -657,8 +658,9 @@ def test_the_archive_takes_a_passport_only_after_the_otk_decision_and_never_from
     client, _ = production_api
     task, passport, first, _instrument_ = _measured(client, accept=False)
     factory = passport["product"]["factory_number"]
-    assert first.status_code == 200 and _archive(app.state.production_uow_factory) == []
-    assert passport["approval"] is None
+    # QUALITY-22: до решения ОТК PDF не выдаётся (409), а не печатается лист с «ОТК подтверждает».
+    assert first.status_code == 409 and _archive(app.state.production_uow_factory) == []
+    assert passport["approval"] is None and passport["passport_available"] is False
     _anonymous()
     page = client.get(item_passport_path(factory, public_settings()))
     assert page.status_code == 200 and "Скачать PDF" not in page.text

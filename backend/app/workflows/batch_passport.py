@@ -52,7 +52,7 @@ from app.modules.production.qc_items import (
 )
 from app.modules.production.traceability import SerialStatus, default_designation, factory_project
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import VswrMeasurement, VswrVerdict
+from app.modules.production.vswr import LATE_KEY, VswrMeasurement, VswrVerdict
 from app.shared.clock import moscow_now
 from app.shared.fraxis_document import COMPANY, FraxisPdf
 from app.shared.http_auth import Principal, production_quality_principal
@@ -75,7 +75,7 @@ from .coax_passport_pdf import (
 from .coax_vswr_api import _customer, _task, _task_etk, otk_head, passport_print_principal
 from .item_passport import RESULTS, _local, instrument_tool, is_coax, technical_groups
 from .otk_passport_print import Printer, PrintInput, Warehouse, _queue
-from .otk_sample import OtkState, coax_vswr_control, otk_state, vswr_requirement
+from .otk_sample import OtkState, document_vswr_rule, otk_state
 from .passport_sheet import (
     DASH,
     ITEM_RESOURCES,
@@ -142,12 +142,11 @@ CONCESSION_ROW = "Допущено к поставке по решению о н
 
 
 def withheld_of(uow, task, serials: Sequence[Any], latest: Mapping[UUID, Any], document: Mapping[str, Any] | None) -> set[UUID]:
-    """Принятые изделия, которых нет в паспорте на партию: ЭТК требует их замер КСВН, а годного замера (или решения
-    «использовать как есть») нет (`qc_items.vswr_withheld`). В открытой транзакции производства."""
-    required = vswr_requirement(coax_vswr_control(document), document)
-    if required is None:
-        return set()
-    return vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task.id)), required)
+    """Принятые изделия, которых нет в паспорте на партию: правило свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК)
+    не выполнено — ни своего годного замера, ни годного замера образца группы, которых требует ЭТК. В открытой
+    транзакции производства."""
+    return vswr_withheld(serials, list(uow.qc_reviews.for_task(task.id)), uow.vswr.outcomes(task_id=task.id),
+                         document_vswr_rule(document).planned)
 
 
 def _tail(number_text: str) -> int | None:
@@ -252,7 +251,17 @@ def accepted_measurement(review, measurements: Sequence[VswrMeasurement]) -> Vsw
         return None
     decided = _aware(review.decided_at)
     before = [item for item in own if _aware(item.measured_at) <= decided]
-    return max(before, key=lambda item: item.attempt) if before else None
+    if before:
+        return max(before, key=lambda item: item.attempt)
+    # Принято раньше без требуемого замера и померено потом (поздний замер, `vswr.record_vswr`): в паспорт — он.
+    return late_measurement(review, measurements)
+
+
+def late_measurement(review, measurements: Sequence[VswrMeasurement]) -> VswrMeasurement | None:
+    """Годный поздний замер изделия, принятого раньше без требуемого замера (`vswr.LATE_KEY`); первый такой."""
+    late = [item for item in measurements if item.serial_id == review.serial_id and item.file_meta.get(LATE_KEY)
+            and item.outcome is VswrVerdict.PASS]
+    return min(late, key=lambda item: item.attempt) if late else None
 
 
 def basis_key(accepted: Sequence[tuple[Any, Any]], measured: Sequence[Any]) -> str:
@@ -288,7 +297,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         head = otk_head(uow)
         archived = uow.batch_passport_documents.versions(task.id)
         withheld = withheld_of(uow, task, serials, latest, document)
-        withheld_numbers = [serial.factory_number or f"№ {serial.position}" for serial in serials if serial.id in withheld]
+        withheld_numbers = [serial.factory_number or f"№ {serial.position}" for serial in serials
+                            if serial.id in withheld and _accepted(serial, latest.get(serial.id))]
         accepted = [(serial, latest.get(serial.id)) for serial in serials
                     if _accepted(serial, latest.get(serial.id)) and serial.id not in withheld
                     and (not by_batch_only(state) or accepted_by_batch(latest.get(serial.id)))]
@@ -304,7 +314,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
         if review is None:
             continue
         by_sample = accepted_by_sample(review)
-        if by_sample and not any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks):
+        linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
+        if by_sample and not linked and late_measurement(review, measurements) is None:
             continue
         label = serial.factory_number or f"№ {serial.position}"
         # Принято партией ОТК: в паспорте — только проверенное по изделию (строки «обязательно» остались у него) и
@@ -320,8 +331,8 @@ def batch_passport_data(uow_factory, techcards_factory, refs_factory, task, now:
             tool = tool or " ".join(str(check.tools or "").split()) or DASH
             own.append({"kind": check.kind, "title": label, "criterion": f"{check.title}: {check.criterion}",
                         "result": RESULTS.get(check.result or ""), "tool": f"{tool}, {when}" if when else tool})
-        linked = any(check.kind == "vswr" and check.vswr_measurement_id for check in review.checks)
-        measurement = accepted_measurement(review, measurements) if linked or not batched else None
+        measurement = (accepted_measurement(review, measurements) if linked or not (batched or by_sample)
+                       else late_measurement(review, measurements))
         if measurement is not None:
             own += _vswr_rows(label, measurement, instruments)
             samples.append(serial)

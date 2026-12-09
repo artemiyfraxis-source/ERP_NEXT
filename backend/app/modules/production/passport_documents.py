@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from types import SimpleNamespace
 import hashlib
 import re
 from uuid import UUID, uuid4
@@ -339,6 +340,11 @@ class RegisterItem:
     item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
     conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
     repeat: bool = False         # последний замер — перемер старой серии «на границе» (`repeat_of`): ждёт контролёра, если и он border
+    # Правило свидетеля КСВН (`qc_items.witness_of`): (готовность, неполный ли) своего замера текущей попытки ОТК
+    # (`qc_items.stands`) и замера ПЕРВОЙ попытки, когда изделие — образец группы (`qc_items.sample_vswr`), третье —
+    # замер есть, но только в другой попытке (`qc_items.Fact`); (None, False, False) — изделие не мерили.
+    standing: tuple[str | None, bool, bool] = (None, False, False)
+    as_sample: tuple[str | None, bool, bool] = (None, False, False)
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -350,9 +356,9 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionTaskRow,
         ProductionVswrMeasurementRow,
     )
-    from .qc_items import ReviewState
+    from .qc_items import ReviewState, sample_vswr, stands
     from .traceability import DefectDisposition, SerialStatus
-    from .vswr import readiness
+    from .vswr import is_incomplete, readiness
 
     measured = select(ProductionSerialRow.task_id).join(
         ProductionVswrMeasurementRow, ProductionVswrMeasurementRow.serial_id == ProductionSerialRow.id)
@@ -376,37 +382,68 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
     ids = [serial.id for serial, _task in pairs]
     latest: dict[UUID, tuple[int, str, datetime, bool]] = {}
     latest_id: dict[UUID, UUID] = {}
+    facts: dict[UUID, list[SimpleNamespace]] = {}   # замеры изделия (попытка, когда, готовность, неполный ли)
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, verdict, loss, at, measurement_id, manual, meta, repeat_of in session.execute(select(
+        for (serial_id, attempt, verdict, loss, at, measurement_id, manual, meta, repeat_of, top,
+             norm) in session.execute(select(
                 ProductionVswrMeasurementRow.serial_id, ProductionVswrMeasurementRow.attempt,
                 ProductionVswrMeasurementRow.verdict, ProductionVswrMeasurementRow.loss_verdict,
                 ProductionVswrMeasurementRow.measured_at, ProductionVswrMeasurementRow.id,
                 ProductionVswrMeasurementRow.verdict_manual, ProductionVswrMeasurementRow.file_meta,
-                ProductionVswrMeasurementRow.repeat_of,
+                ProductionVswrMeasurementRow.repeat_of, ProductionVswrMeasurementRow.max_vswr,
+                ProductionVswrMeasurementRow.norm_vswr_max,
         ).where(ProductionVswrMeasurementRow.serial_id.in_(ids[start:start + 500]))):
+            # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
+            ready = readiness(verdict, loss, manual, meta)
+            facts.setdefault(serial_id, []).append(SimpleNamespace(
+                attempt=attempt, measured_at=at, outcome=ready, incomplete=is_incomplete(verdict, top, norm)))
             if serial_id not in latest or attempt > latest[serial_id][0]:
-                # Готовность — худшее из КСВН и затухания (0226); «held» — «Годно», ждущее подтверждения контролёра.
-                latest[serial_id] = (attempt, readiness(verdict, loss, manual, meta), at, repeat_of is not None)
+                latest[serial_id] = (attempt, ready, at, repeat_of is not None)
                 latest_id[serial_id] = measurement_id
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}
+    standing_of: dict[UUID, tuple[datetime | None, bool]] = {}
+    decisions: dict[UUID, list[SimpleNamespace]] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, state, disposition in session.execute(select(
+        for serial_id, attempt, state, disposition, opened_at, decided_at in session.execute(select(
                 ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt, ProductionQcReviewRow.state,
-                ProductionQcReviewRow.disposition,
+                ProductionQcReviewRow.disposition, ProductionQcReviewRow.opened_at, ProductionQcReviewRow.decided_at,
         ).where(ProductionQcReviewRow.serial_id.in_(ids[start:start + 500]))):
+            decisions.setdefault(serial_id, []).append(SimpleNamespace(state=state, decided_at=decided_at))
             if serial_id not in last_review or attempt > last_review[serial_id][0]:
                 conceded = state == ReviewState.REJECTED.value and disposition == DefectDisposition.USE_AS_IS.value
                 last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or conceded, conceded)
-    return [RegisterItem(
-        task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
-        # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
-        techcard_revision=task.qc_norm_revision if task.qc_norm_revision is not None else task.techcard_revision,
-        position=serial.position, factory_number=serial.factory_number,
-        verdict=latest[serial.id][1] if serial.id in latest else None,
-        measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
-        measurement_id=latest_id.get(serial.id),
-        status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
-        conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
-        repeat=latest[serial.id][3] if serial.id in latest else False,
-    ) for serial, task in pairs]
+                standing_of[serial_id] = (opened_at, state == ReviewState.REWORK.value
+                                          or disposition == DefectDisposition.REWORK.value)
+
+    def standing(serial_id: UUID) -> SimpleNamespace | None:
+        """Свой замер текущей попытки ОТК (`qc_items.stands`)."""
+        if serial_id not in latest:
+            return None
+        opened_at, reworked = standing_of.get(serial_id, (None, False))
+        attempt = last_review.get(serial_id, (0, False, False))[0]
+        last = max(facts[serial_id], key=lambda item: item.attempt)
+        return last if stands(attempt, opened_at, reworked, last.measured_at) else None
+
+    def item(serial, task) -> RegisterItem:
+        own = standing(serial.id)
+        sample = sample_vswr(decisions.get(serial.id, ()), facts.get(serial.id, ()))
+        return RegisterItem(
+            task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
+            # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
+            techcard_revision=task.qc_norm_revision if task.qc_norm_revision is not None else task.techcard_revision,
+            position=serial.position, factory_number=serial.factory_number,
+            verdict=latest[serial.id][1] if serial.id in latest else None,
+            measured_at=latest[serial.id][2] if serial.id in latest else None, document=documents.get(serial.id),
+            measurement_id=latest_id.get(serial.id),
+            status=serial.status,
+            item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
+            conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
+            repeat=latest[serial.id][3] if serial.id in latest else False,
+            standing=((own.outcome, own.incomplete, False) if own is not None
+                      else (None, False, serial.id in facts)),
+            as_sample=((sample.outcome, sample.incomplete, False) if sample is not None
+                       else (None, False, serial.id in facts)),
+        )
+
+    return [item(serial, task) for serial, task in pairs]

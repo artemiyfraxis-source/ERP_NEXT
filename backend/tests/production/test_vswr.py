@@ -34,10 +34,13 @@ def _csv(points: list[tuple[float, float]]) -> bytes:
 
 
 @pytest.fixture
-def setup():
+def setup(monkeypatch):
+    # Схема этих тестов — без ВЧ-карточек СИ: роль «не задана», ВАЦ узнаётся по программе ВАЦ (`vswr.is_vna`).
+    monkeypatch.setattr("app.modules.production.vswr.rf_role", lambda _uow, _instrument_id: "unknown")
     engine, _sessions, factory, master, operator, task, _line_id, now = stage_three_setup(fulfillment=False)
     instrument = register_instrument(RegisterInstrumentCommand(
-        inventory_number="ВАЦ-01", name="Arinst VNA-DL", instrument_type="ВАЦ",
+        # ВАЦ — по программе ВАЦ (`vswr.is_vna`: роль ВЧ-карточки не задана), не по названию.
+        inventory_number="ВАЦ-01", name="Arinst VNA-DL", instrument_type="ВАЦ", vna_app="Arinst VL",
         verification_number="ПВ-2026-17", verified_at=now - timedelta(days=30),
         verification_due=now + timedelta(days=335), actor=master, now=now,
     ), factory())

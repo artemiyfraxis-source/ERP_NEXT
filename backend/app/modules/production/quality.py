@@ -163,6 +163,9 @@ class DecideQcRejectionCommand:
     act_reference: str
     actor: Actor
     now: datetime
+    # «Использовать как есть» брака коробки — почему нельзя ("" — можно): то же правило класса дефектов СТО ФРАК-001-2026
+    # п. 5.3.7, что у брака изделия (`workflows.qc_batch_accept.box_use_as_is_refusal`); None — без проверки.
+    use_as_is_refusal: Callable[[QcInspection], str] | None = None
 
 
 def _audit(aggregate_id: UUID, event_type: str, actor: Actor, now: datetime, details: dict, uow: QualityUnitOfWork) -> None:
@@ -611,6 +614,11 @@ def decide_qc_rejection(command: DecideQcRejectionCommand, uow: QualityUnitOfWor
         act_reference = str(command.act_reference or "").strip()
         if not act_reference:
             raise ProductionValidationError("Для решения по браку ОТК укажите акт или основание")
+        if command.disposition is DefectDisposition.USE_AS_IS and command.use_as_is_refusal is not None:
+            if refusal := command.use_as_is_refusal(inspection):
+                from .resource_claims import ResourceConflict
+
+                raise ResourceConflict(refusal)   # отказ по состоянию брака — 409, как у брака изделия
         decision = QcDecision(
             id=uuid4(), inspection_id=inspection.id,
             disposition=command.disposition, decided_by=command.actor.name,

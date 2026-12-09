@@ -1829,9 +1829,12 @@ def decide_qc_rejection_route(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
 ) -> dict:
+    from app.workflows.qc_batch_accept import box_use_as_is_refusal
+
     decision = _execution(lambda: decide_qc_rejection(DecideQcRejectionCommand(
         inspection_id=inspection_id, disposition=payload.disposition,
         act_reference=payload.act_reference, actor=principal.actor, now=now,
+        use_as_is_refusal=box_use_as_is_refusal,
     ), uow_factory()))
     return {
         "decision": {
@@ -1925,7 +1928,7 @@ def factory_number_warnings(uow_factory: Callable[[], UnitOfWork], tasks) -> lis
             ).order_by(AuditEventRow.occurred_at.desc()).limit(1))
             reason = str((details or {}).get("reason") or "").strip()
             warnings.append(f"Заводские номера не выданы: {task.number}" + (f" — {reason}" if reason else "")
-                            + ". Выдайте их кнопкой «Выдать заводские номера» в ОТК → «Замеры КСВН»")
+                            + ". Выдайте их кнопкой «Выдать заводские номера» в карточке задания ОТК (ОТК → КБ задания)")
     return warnings
 
 

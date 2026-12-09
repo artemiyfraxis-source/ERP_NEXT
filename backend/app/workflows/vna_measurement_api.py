@@ -287,11 +287,12 @@ def record_session(session_id: UUID, payload: RecordInput, principal: Person, no
             if instrument is None or (instrument.serial_number or "").strip() != row.instrument_serial:
                 raise SessionConflict("Прибор сессии изменился — выполните повторный замер")
             files, mapping = _session_files(repository, completed)
+            from .otk_sample import late_vswr_gap
             measurement = record_vswr(RecordVswrCommand(
                 task_id=row.task_id, position=row.product_position, instrument_id=row.instrument_id,
                 file_name="", content=b"", files=files, port_mapping=mapping, norm=norm,
                 loss_norm_db=measured_loss_norm(norm), actor=principal.actor, now=now,
-                remeasure_reason=payload.remeasure_reason,
+                remeasure_reason=payload.remeasure_reason, vswr_gap=late_vswr_gap(document),
             ), uow, manage_transaction=False)
             if measurement.outcome is VswrVerdict.PASS and not _automatic_acceptance(row.snapshot):
                 raise SessionConflict("Метод сессии не допускает автоматическую приёмку — "

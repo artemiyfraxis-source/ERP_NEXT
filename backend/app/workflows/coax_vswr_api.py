@@ -514,17 +514,24 @@ def _serial_measurements(uow_factory, task, position: int) -> tuple[Any, list[Vs
 
 
 def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, Any]:
-    """Выборка партии задания (позиции 1, 1+N, …) с последним вердиктом каждого изделия; без замера — verdict None."""
-    latest: dict[UUID, VswrMeasurement] = {}
+    """Выборка партии задания (позиции 1, 1+N, …): у каждого образца — замер, которым он покрывает группу по правилу
+    свидетеля (`qc_items.sample_vswr`: последний замер его первой попытки ОТК); без такого замера — verdict None."""
+    from app.modules.production.qc_items import sample_vswr
+
+    measured: dict[UUID, list[VswrMeasurement]] = {}
     for item in list_vswr_for_task(task.id, uow_factory()):
-        latest[item.serial_id] = item
+        measured.setdefault(item.serial_id, []).append(item)
     units = []
     with uow_factory() as uow:
+        reviews: dict[UUID, list] = {}
+        for review in uow.qc_reviews.for_task(task.id):
+            reviews.setdefault(review.serial_id, []).append(review)
         for position in range(1, task.quantity + 1):
             if not vswr_in_sample(control, position):
                 continue
             serial = uow.serials.by_position(task.id, position)
-            item = latest.get(serial.id) if serial is not None else None
+            item = (sample_vswr(reviews.get(serial.id, ()), measured.get(serial.id, ()))
+                    if serial is not None else None)
             units.append({
                 "position": position, "serial_number": serial.serial_number if serial else None,
                 "factory_number": serial.factory_number if serial else None,
@@ -535,6 +542,30 @@ def _sample_result(uow_factory, task, control: Mapping[str, Any]) -> dict[str, A
                 "stand_note": stand_note_of(item.file_meta) if item else "",
             })
     return {"every": control["every"], "units": units}
+
+
+def stand_top_of(uow_factory, instrument_id: UUID, norm: Mapping[str, Any]) -> Decimal | None:
+    """Предел стенда для замера из файла (QUALITY-03, владелец 03.12.2026, #1261): прибор — ВАЦ с подтверждённой
+    полосой (карточка ВЧ: оба порта и нижняя частота), его верх не ниже `STAND_TOP_GHZ` и ниже верха полосы нормы — полоса
+    судится до верха прибора, как на стенде (`derive_profile`, то же правило); иначе None — полоса нормы целиком. Норма
+    затухания на этом верхе не определена — 422, как на стенде (`vna_plan_api.STAND_LOSS_UNDEFINED`)."""
+    from app.modules.production.rf_infrastructure import RfRepository
+    from app.modules.production.vna_profiles import derive_profile
+
+    from .vna_plan_api import STAND_LOSS_UNDEFINED, stand_loss_defined
+
+    with uow_factory() as uow:
+        rf = RfRepository(uow.session).get(instrument_id)
+    if not (rf.confirmed and rf.f_min_ghz is not None and len(rf.interfaces) == 2
+            and all(port.f_max_ghz is not None for port in rf.interfaces)):
+        return None
+    band = (rf.f_min_ghz, min(port.f_max_ghz for port in rf.interfaces))
+    top = derive_profile(norm, instrument_band_ghz=band).get("stand_top_mhz")
+    if not top:
+        return None
+    if not stand_loss_defined(norm, float(top)):
+        raise HTTPException(status_code=422, detail=STAND_LOSS_UNDEFINED)
+    return Decimal(str(top))
 
 
 @router.post("")
@@ -555,13 +586,18 @@ def upload_measurement(
             else undefined_norm(NO_ETK_REASON))
     files = tuple(_file_input(file, payload.instrument_id, principal.actor.id, uow_factory) for file in payload.files or ())
     legacy = None if files else _file_input(payload, payload.instrument_id, principal.actor.id, uow_factory)
+    top = stand_top_of(uow_factory, payload.instrument_id, norm)
+    from .otk_sample import late_vswr_gap
     measurement = _guard(lambda: record_vswr(RecordVswrCommand(
         task_id=task.id, position=payload.position, instrument_id=payload.instrument_id,
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
         norm=norm, actor=principal.actor, now=now,
         band_from_mhz=payload.band_from_mhz, band_to_mhz=payload.band_to_mhz,
-        loss_norm_db=measured_loss_norm(norm, payload.band_to_mhz),
+        loss_norm_db=(measured_loss_norm(norm, top_mhz=float(top)) if top is not None
+                      else measured_loss_norm(norm, payload.band_to_mhz)),
+        stand_top_mhz=top,
         verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
+        vswr_gap=late_vswr_gap(document),
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,
@@ -771,11 +807,18 @@ def serial_passport(
     """Паспорт изделия (`item_passport.serial_passport`): коаксиальная сборка с замером — изделие и ЭТК, кабель и концы,
     норма с основанием, проверки ОТК (`kind: "coax"`); любое другое изделие, принятое ОТК, — паспорт изделия
     (`kind: "item"`: технические данные из ЭТК, чек-лист ОТК, приёмка). `passport_available` — выдаётся ли PDF."""
-    from .item_passport import passport_available, serial_passport as passport_of
+    from .item_passport import archived_document, passport_available, refusal_of, serial_passport as passport_of
 
     task = _task(uow_factory, task_id)
     passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
     passport["passport_available"] = passport_available(passport)
+    if not passport["passport_available"]:
+        with uow_factory() as uow:
+            serial = uow.serials.by_position(task.id, position)
+        document = archived_document(uow_factory, serial.id if serial is not None else None)
+        # Выданный раньше паспорт — история: «PDF» его покажет, печать и перевыпуск — нет (ревью #1289, п. 3).
+        passport["archived"] = ({"version": document.version, "issued_at": document.issued_at.isoformat(),
+                                 "current": False, "reason": refusal_of(passport)} if document is not None else None)
     factory_number = passport["product"]["factory_number"]
     # Адрес электронного паспорта (QR листа): публичный адрес ERP и ключ не заданы — пусто.
     passport["public_url"] = item_passport_url(factory_number) if factory_number else ""
@@ -798,7 +841,7 @@ def serial_passport_pdf(
     права правки."""
     task = _task(uow_factory, task_id)
     content, file_name = passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position,
-                                         issued_by=principal.actor.name, now=now)
+                                         issued_by=principal.actor.name, now=now, history=True)
     return file_response(content, file_name, download=download)
 
 
@@ -829,6 +872,13 @@ def serial_passport_reissue(
     if serial is None:
         raise HTTPException(status_code=404, detail="Изделия с таким номером нет")
     passport = passport_of(uow_factory, techcards_factory, refs_factory, task, position, now)
+    withheld = ((passport.get("item") or {}).get("withheld") if passport.get("kind") == "batch"
+                else passport.get("withheld"))
+    if withheld:
+        # Сегодня паспорта нет (правило свидетеля КСВН) — перевыпуска тоже (ревью #1289, п. 3).
+        from .item_passport import refusal_of
+
+        raise HTTPException(status_code=409, detail=refusal_of(passport))
     try:
         return reissue_pdf(uow_factory, serial.id, passport, actor=principal.actor, reason=payload.reason, now=now,
                            task=task)
@@ -840,12 +890,13 @@ NO_MEASUREMENT = "Паспорт выдаётся после замера КСВ
 
 
 def passport_pdf_of(uow_factory, techcards_factory, refs_factory, task, position: int, *, issued_by: str,
-                    now: datetime) -> tuple[bytes, str]:
+                    now: datetime, history: bool = False) -> tuple[bytes, str]:
     """(PDF паспорта изделия, имя файла) — `item_passport.passport_pdf_of`: сборка, ещё не измеренная, — 409 «нет
     замера»; изделие без замера КСВН до приёмки ОТК — 409 «после приёмки ОТК»."""
     from .item_passport import passport_pdf_of as pdf_of
 
-    return pdf_of(uow_factory, techcards_factory, refs_factory, task, position, issued_by=issued_by, now=now)
+    return pdf_of(uow_factory, techcards_factory, refs_factory, task, position, issued_by=issued_by, now=now,
+                  history=history)
 
 
 def _judged_revision(task, etk: Mapping[str, Any], norm: Mapping[str, Any], latest) -> Any:
@@ -867,6 +918,14 @@ def passport_data(uow_factory, techcards_factory, refs_factory, task, position: 
                           measured=task_measured(uow_factory, task.id)) if etk["techcard_id"]
                 else undefined_norm(NO_ETK_REASON))
     latest = rows[-1] if rows else None
+    if latest is not None:
+        # Строка КСВН паспорта — только замер, который в счёт по правилу свидетеля (`qc_items.standing_vswr`): замер
+        # прежней попытки (до «На доработку») в паспорт не идёт никогда (финальное ревью #1289).
+        from app.modules.production.qc_items import latest_reviews, standing_vswr
+
+        with uow_factory() as uow:
+            review = latest_reviews(list(uow.qc_reviews.for_serial(serial.id))).get(serial.id)
+        latest = standing_vswr(review, latest)
     # Норма паспорта — та, по которой судили последний замер (снимок); замера ещё нет — норма из ЭТК задания.
     norm = latest.norm if latest is not None else etk_side
     cable = etk_side.get("cable") if isinstance(etk_side.get("cable"), Mapping) else {}

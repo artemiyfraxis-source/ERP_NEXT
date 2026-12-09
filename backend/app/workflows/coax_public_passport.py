@@ -39,7 +39,7 @@ from app.workflows.coax_passport_pdf import (
     day, decision_date, document_designation, frequency_axis, frequency_text, series_name, vswr_scale, ghz, instrument_text, measured_text, norm_max_of, norm_text, number, vswr_check,
     sample_stand_note, vswr_series,
 )
-from app.workflows.item_passport import serial_passport
+from app.workflows.item_passport import passport_available, serial_passport
 from app.workflows.passport_sheet import short_norm
 
 router = APIRouter(tags=["public-passports"])
@@ -132,7 +132,8 @@ def public_any_item(passport: Mapping[str, Any]) -> dict[str, Any]:
                       for group in passport.get("technical") or ()],
         "checklist": [(str(row.get("title") or ""), short_norm(row.get("criterion")),
                        RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
-        "downloadable": accepted and accepted_by_otk(passport),
+        # PDF — по тому же правилу, что «PDF» в ERP (`item_passport.passport_available`), и только принятому ОТК.
+        "downloadable": accepted and accepted_by_otk(passport) and passport_available(passport),
     }
 
 
@@ -164,7 +165,7 @@ def public_batch(passport: Mapping[str, Any]) -> dict[str, Any]:
                       for group in passport.get("technical") or ()],
         "checklist": [(str(row.get("title") or ""), short_norm(row.get("criterion")),
                        RESULT_TEXT.get(str(row.get("result") or ""), "—")) for row in passport.get("checklist") or ()],
-        "downloadable": accepted and in_batch,
+        "downloadable": accepted and in_batch and passport_available(passport),
     }
 
 
@@ -181,7 +182,10 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
     measurement = (check or {}).get("measurement") or {}
     sample = passport.get("vswr_sample") or None
     sample_measured = [unit for unit in (sample or {}).get("units", ()) if unit.get("verdict")]
-    if check:
+    held = bool(passport.get("withheld"))   # правило свидетеля КСВН не выполнено — решения «Годно» на странице нет
+    if held:
+        decision, date = "", ""
+    elif check:
         decision = check.get("verdict_name") or ""
         date = decision_date(passport)
     elif sample_measured:
@@ -202,13 +206,14 @@ def public_item_passport(passport: Mapping[str, Any]) -> dict[str, Any]:
         "measured_band": _band(measurement.get("band_mhz")),
         # 03.12.2026: measured up to the stand's top — said next to the verdict and the measured band.
         "stand_note": stand_note_of(measurement.get("file_meta")) if check else sample_stand_note(sample),
-        "decision": decision, "date": date, "passed": bool(check and check.get("verdict") == "pass")
-        or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured)),
+        "decision": decision, "date": date, "passed": not held and (bool(check and check.get("verdict") == "pass")
+        or bool(sample_measured and all(unit.get("verdict") == "pass" for unit in sample_measured))),
         "instrument": instrument_text(check.get("instrument")) if check else "",
         "series": vswr_series(check),
         "norm_max": norm_max_of(norm),
         # PDF — только у изделия, принятого ОТК (и годного).
-        "downloadable": bool(check and check.get("verdict") == "pass" and accepted_by_otk(passport)),
+        "downloadable": bool(check and check.get("verdict") == "pass" and accepted_by_otk(passport)
+                             and passport_available(passport)),
     }
 
 

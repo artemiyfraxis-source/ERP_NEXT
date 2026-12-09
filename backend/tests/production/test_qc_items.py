@@ -445,3 +445,19 @@ def test_a_check_with_only_executor_steps_falls_back_to_the_default_points():
     facts = ChecklistFacts(checks=(visual,))
     assert checklist_points(facts).by_kind["visual"] == ["без типовых дефектов операций по СТО"]
     assert checklist_points(facts).executor == ["Проверить пробные образцы"]
+
+
+def test_use_as_is_is_allowed_only_for_minor_coded_defects():
+    """QUALITY-M02, СТО ФРАК-001-2026 п. 5.3.7: значительный (как и критический) дефект — «как есть» нельзя, с пунктом СТО
+    в причине; только малозначительные дефекты с кодом раздела 4 — можно."""
+    from app.modules.production.qc_items import QcReview, ReviewDefect, ReviewState, use_as_is_refusal
+
+    review = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.REJECTED, version=2, etk_revision=None,
+                      opened_at=NOW, checks=(), defect_number="Б-000007-1")
+    minor = ReviewDefect(1, "4.6.16", "Трубка-маркер: следы красящей ленты", "Малозначительный", "у конца А")
+    significant = ReviewDefect(2, "5.6.7", "Перекос разъёма", "Значительный", "конец Б")
+    refusal = use_as_is_refusal(review, (minor, significant), None)
+    assert "Б-000007-1" in refusal and "5.6.7 Перекос разъёма — значительный" in refusal and "п. 5.3.7" in refusal
+    assert "Доработка" in refusal and "Списание" in refusal
+    assert use_as_is_refusal(review, (minor,), None) == ""
+    assert "без кода и класса СТО" in use_as_is_refusal(review, (), None)

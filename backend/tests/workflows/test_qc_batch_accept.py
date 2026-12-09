@@ -2,6 +2,7 @@
 приёмка всех сданных кроме отсеянных одной транзакцией, дефекты отсеянных, паспорт на партию принятых."""
 
 import sqlite3
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -29,11 +30,22 @@ from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_otk_sample import _harness, _task_card
 from app.modules.production.infrastructure import ProductionVswrMeasurementRow
-from app.modules.production.qc_items import vswr_cleared
+from app.modules.production.qc_items import witness_of
 from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api
 from app.workflows import qc_batch_accept
 
+
+
+def _message(response) -> str:
+    """Текст отказа: у 409 «Принять партию» — `detail.message` (с кодом `version` / `rule`), иначе — `detail`."""
+    detail = response.json()["detail"]
+    return detail["message"] if isinstance(detail, dict) else detail
+
+
+def _code(response) -> str | None:
+    detail = response.json()["detail"]
+    return detail.get("code") if isinstance(detail, dict) else None
 
 @pytest.fixture(autouse=True)
 def configured(monkeypatch, tmp_path):
@@ -110,11 +122,14 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     version = window["task"]["version"]
 
     refused = _post(client, task, version)
-    assert refused.status_code == 422 and second["number"] in refused.json()["detail"], refused.text
-    assert _post(client, task, version + 1).status_code == 409
+    # Негодное не отсеяно — отказ по состоянию изделий: 409, как и отказ по КСВН этого же POST (ревью #1289).
+    assert refused.status_code == 409 and second["number"] in _message(refused), refused.text
+    assert _code(refused) == "rule"   # отказ по правилу: окно не устарело, отсев остаётся
+    stale = _post(client, task, version + 1)
+    assert stale.status_code == 409 and _code(stale) == "version"
     changed = _post(client, task, version, [_sift(second, "rework", {"code": "4.13.1", "location": "КЗ"})],
                     items=[item["serial_id"] for item in window["items"][:4]])
-    assert changed.status_code == 409 and "обновите окно" in changed.json()["detail"]
+    assert changed.status_code == 409 and "обновите окно" in _message(changed)
     serials = client.get(f"/api/production/tasks/{task['id']}/serials").json()["serials"]
     idle = {"serial_id": serials[5]["id"]}
     for sifted, text in (
@@ -128,7 +143,7 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
         ([_sift(second, "rework", {"code": "4.13.1", "location": "x" * 501})], "500"),
     ):
         response = _post(client, task, version, sifted)
-        assert response.status_code == 422 and text in response.json()["detail"], (text, response.text)
+        assert response.status_code == 422 and text in _message(response), (text, response.text)
     # Ничего не записано: все пять ждут ОТК.
     assert all(item["blocked"] is None or item["position"] == 2 for item in _window(client, task)["items"])
     assert len(_window(client, task)["items"]) == 5
@@ -211,12 +226,12 @@ def test_accepting_the_batch_sifts_rework_and_reject_with_their_defects_and_prin
     window = _window(client, task)
     assert window["items"] == [] and window["not_handed"] == 0
     nothing = _post(client, task, window["task"]["version"])
-    assert nothing.status_code == 422 and "нечего" in nothing.json()["detail"]
+    assert nothing.status_code == 422 and "нечего" in _message(nothing)
     # Уже принятое или ушедшее на доработку отсеять нельзя — его нет в очереди ОТК.
     for item in (items[2], second):
         again = _post(client, task, window["task"]["version"],
                       [_sift(item, "reject", {"code": "4.13.1", "location": "КЗ"})])
-        assert again.status_code == 422 and "не в очереди" in again.json()["detail"], again.text
+        assert again.status_code == 422 and "не в очереди" in _message(again), again.text
 
 
 def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
@@ -242,7 +257,9 @@ def test_a_fully_accepted_batch_finalizes_its_box(production_api):  # noqa: F811
     assert {_status(item["serial_id"]) for item in window["items"]} == {"Принято ОТК"}
 
 
-def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_without_inventing_values(otk):  # noqa: F811
+def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_vswr_the_etk_requires(otk):  # noqa: F811
+    """QUALITY-06 (координатор 08.12.2026 по решению владельца 03.12.2026): ЭТК меряет каждое — изделие без годного
+    замера партией не принимается: 409, ничего не принято, паспорта нет; после замера — принимается, КСВН у обоих."""
     client, sessions, warehouse = otk
     _choose(warehouse)
     task = _coax_task(client, "batch-4", quantity=3)
@@ -262,26 +279,41 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_accepts_unmeasured_items_with
     assert (first["missing"], second["missing"], third["missing"]) == ([], [], ["vswr"])
     defects = {row["code"]: row for row in window["defects"]}
     assert defects["5.8.1"]["quick"] and "4.13.1" in defects and window["control_text"].startswith("КСВН ≤ 1,35")
+    # «Принять можно» окна — та же проверка, что у приёмки: третье без замера — запрет с его номером.
+    assert (first["vswr_gap"], second["vswr_gap"], third["vswr_gap"]) == (None, None, "нет годного замера КСВН")
+    assert window["accept_refusal"] and third["number"] in window["accept_refusal"]
     refused = _post(client, task, window["task"]["version"])
-    assert refused.status_code == 422 and "КСВН негоден" in refused.json()["detail"]
+    assert refused.status_code == 409 and "КСВН негоден" in _message(refused)
+    sift = [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})]
 
-    response = _post(client, task, window["task"]["version"],
-                     [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})])
+    refused = _post(client, task, window["task"]["version"], sift)
+    assert refused.status_code == 409, refused.text
+    detail = _message(refused)
+    assert detail == window["accept_refusal"]
+    assert f"нет годного замера КСВН у 1 шт.: {third['number']}" in detail and "снимите" in detail
+    # Ничего не записано: ни приёмки, ни отсева, ни паспорта на партию; PDF третьего — 409.
+    assert [_reviews(item["serial_id"]) for item in window["items"]] == [[], [], []]
+    assert _audit("production.qc_item_accepted_by_batch") == [] and _audit("production.qc_item_decided") == []
+    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").status_code == 404   # партией не принято
+    assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport.pdf").status_code == 409
+
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=3, name="sn3.csv")).status_code == 200
+    window = _window(client, task)
+    assert window["accept_refusal"] is None and [item["vswr_gap"] for item in window["items"]] == [None, None, None]
+    response = _post(client, task, window["task"]["version"], sift)
     assert response.status_code == 200, response.text
-    assert (response.json()["accepted"], response.json()["rejected"], response.json()["unmeasured"]) == (2, 1, 1)
+    assert (response.json()["accepted"], response.json()["rejected"], response.json()["unmeasured"]) == (2, 1, 0)
     with app.state.production_uow_factory() as uow:
         rows = {row.serial_id: row for row in uow.session.scalars(select(ProductionQcReviewRow))}
-        vswr_first = next(check for check in rows[UUID(first["serial_id"])].checks if check.kind == "vswr")
-        vswr_third = next(check for check in rows[UUID(third["serial_id"])].checks if check.kind == "vswr")
-        assert vswr_first.vswr_measurement_id is not None and vswr_first.result == "ok"
-        assert (vswr_third.vswr_measurement_id, vswr_third.result, vswr_third.value) == (None, None, "партией")
-    # ЭТК требует КСВН каждого (владелец 07.12: принять можно), паспорт на партию — с обоими, КСВН — только у замеренного.
+        for item in (first, third):
+            vswr = next(check for check in rows[UUID(item["serial_id"])].checks if check.kind == "vswr")
+            assert vswr.vswr_measurement_id is not None and vswr.result == "ok"
     passport = client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()
-    assert passport["quantity"] == 2 and third["number"] not in passport["withheld"]
+    assert passport["quantity"] == 2 and not {first["number"], third["number"]} & set(passport["withheld"])
     assert set(passport["numbers"]["list"]) == {first["number"], third["number"]}
-    assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"]]
+    assert [row["title"] for row in passport["checklist"] if row["kind"] == "vswr"] == [first["number"], third["number"]]
     assert _card(client, third["serial_id"])["item"]["vswr_missing"] is False
-    # Паспорт изделия, принятого партией без замера, — паспорт на партию (и PDF, и электронный паспорт по QR).
+    # Паспорт изделия, принятого партией, — паспорт на партию (и PDF, и электронный паспорт по QR).
     own = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport")
     assert own.status_code == 200 and own.json()["kind"] == "batch" and own.json()["item"]["in_batch"] is True
     pdf = client.get(f"/api/production/vswr/tasks/{task['id']}/serials/3/passport.pdf")
@@ -392,16 +424,21 @@ def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(pr
     assert failed["suggest"] == {"code": None, "location": "1,42 при 1 800 МГц > 1,35"}
     refused = _post(client, task, window["task"]["version"],
                     [_sift(failed, "reject", {"code": None, "name": "КСВН", "location": "1,42"})])
-    assert refused.status_code == 422, refused.text
-    assert "ждёт подтверждения" in refused.json()["detail"] and "на границе" in refused.json()["detail"]
-    # Принятое партией: замер своей попытки не годен / на границе / ждёт — паспорт не выдаётся; замера нет — выдаётся.
-    review = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
-                      opened_at=NOW, checks=(), reason=BY_BATCH)
+    assert refused.status_code == 409, refused.text   # отказ по состоянию изделий, как и по КСВН (не неверный ввод)
+    assert "ждёт подтверждения" in _message(refused) and "на границе" in _message(refused)
+    # Принятое партией: замер своей попытки не годен / на границе / ждёт — паспорт не выдаётся; замера нет — тоже
+    # (QUALITY-06: исключение 07.12 снято), годный — выдаётся.
     with app.state.production_uow_factory() as uow:
         measurements = list(uow.vswr.list_for_task(UUID(task["id"])))
+    assert {measurement.outcome.value for measurement in measurements} == {"held", "border", "fail"}
+    none = (None, False, False)
     for measurement in measurements:
-        assert not vswr_cleared(True, measurement, review)
-    assert vswr_cleared(True, None, review)
+        own = witness_of(1, "№ 1", 1, (measurement.outcome.value, False, False), lambda _position: ("", none))
+        assert own is not None and own.own and not own.passes
+        # Свой замер решает всегда — годный образец группы его не перекрывает.
+        assert not witness_of(2, "№ 2", 1, (measurement.outcome.value, False, False), lambda _position: ("№ 1", ("pass", False, False))).passes
+    assert not witness_of(1, "№ 1", 1, none, lambda _position: ("", none)).passes
+    assert witness_of(1, "№ 1", None, none, lambda _position: ("", none)) is None   # КСВН не требуется
 
 
 def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_measurement(otk):  # noqa: F811
@@ -418,10 +455,18 @@ def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_meas
     _as({"myops": "edit", "production": "edit"}, name="Мастер")
     assert client.post(f"/api/production/my/serials/{item['serial_id']}/rework-done").status_code == 200
     _as(QUALITY)
-    # Попытка 2 без нового замера: старый негодный замер не в счёт — изделие без замера, принимается партией.
+    # Попытка 2 без нового замера: старый негодный замер не в счёт — изделие без замера: отсевать нечего, но и принять
+    # нельзя (QUALITY-06), пока его не перемерят годно.
     window = _window(client, task)
     [item] = window["items"]
     assert (item["values"], item["blocked"], item["suggest"]) == ({}, None, None)
+    assert item["vswr_gap"] == "нужен новый замер после доработки"   # мерили до доработки — нужен свой новый
+    refused = _post(client, task, window["task"]["version"], items=[item["serial_id"]])
+    assert refused.status_code == 409 and item["number"] in _message(refused), refused.text
+    _at(2)   # перемер — после «Сдать после доработки»
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1b.csv")).status_code == 200
+    window = _window(client, task)
+    assert window["accept_refusal"] is None
     response = _post(client, task, window["task"]["version"], items=[item["serial_id"]])
     assert response.status_code == 200 and response.json()["accepted"] == 1, response.text
     assert _reviews(item["serial_id"])[-1][0] == "accepted"
@@ -451,9 +496,10 @@ def test_a_harness_warns_about_continuity_only_for_items_otk_checks_itself(produ
     ({"mode": "sample", "every": 2}, [False, False, True]),  # выборка 1 из 2 — меряются образцы (1-е и 3-е)
     ({"mode": "batch"}, [False, False, False]),           # 1 шт. на партию — меряется первое
 ])
-def test_a_coax_batch_warns_about_vswr_by_the_etk_rule_whatever_the_otk_mode(otk, otk_control, expected):  # noqa: F811
+def test_a_coax_batch_refuses_missing_vswr_by_the_etk_rule_whatever_the_otk_mode(otk, otk_control, expected):  # noqa: F811
     """«нет замера» КСВН — по правилу ЭТК (`etk_builder.vswr_required`), тому же, что держит паспорт (`vswr_missing`
-    карточки изделия), а не по обязательности строки чек-листа: при «без проверки» замер требуется у каждого."""
+    карточки изделия), а не по обязательности строки чек-листа: при «без проверки» замер требуется у каждого. Без него
+    партия не принимается (QUALITY-06, 409); изделие вне выборки покрыто померенным и принимаемым образцом (M01)."""
     client, sessions, warehouse = otk
     _as(QUALITY)
     card = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}}, "otkControl": otk_control},
@@ -467,6 +513,75 @@ def test_a_coax_batch_warns_about_vswr_by_the_etk_rule_whatever_the_otk_mode(otk
     assert vswr_missing == [_card(client, item["serial_id"])["item"]["vswr_missing"] for item in window["items"]]
     assert vswr_missing == expected
     assert {"key": "vswr", "title": "КСВН"} in window["columns"]
+    assert [item["vswr_gap"] for item in window["items"]] == ["нет годного замера КСВН" if gap else None for gap in expected]
     response = _post(client, task, window["task"]["version"], items=[item["serial_id"] for item in window["items"]])
+    if any(expected):
+        assert response.status_code == 409 and _message(response) == window["accept_refusal"], response.text
+        assert _audit("production.qc_item_accepted_by_batch") == []
+    else:
+        assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+        assert window["accept_refusal"] is None and response.json()["unmeasured"] == 0
+
+
+def test_a_sampled_batch_is_accepted_only_behind_a_measured_and_accepted_sample(otk):  # noqa: F811
+    """QUALITY-M01: «Контроль ОТК 1 шт. на партию» — изделия 2 и 3 идут за образцом 1. Образец не померен — запрет с
+    его номером; померен негодно — его группа не покрыта, отсев образца этого не меняет; перемерен годно — партия
+    принимается, паспорт на 3 (решает замер образца, ревью #1289)."""
+    client, sessions, warehouse = otk
+    _choose(warehouse)
+    _as(QUALITY)
+    card = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {"mode": "all"}},
+                                         "otkControl": {"mode": "batch"}}, index="КБ31")
+    task = _launch(client, card, key="batch-m01", quantity=3)
+    _hand(task, 3)
+    window = _window(client, task)
+    first, second, third = window["items"]
+    sample_gap = f"образец выборки {first['number']}: не измерен"
+    assert [item["vswr_gap"] for item in window["items"]] == ["нет годного замера КСВН", sample_gap, sample_gap]
+    assert [item["vswr_witness"] for item in window["items"]] == [
+        {"position": 1, "number": first["number"], "own": True, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "incomplete": False, "other_attempt": False, "passes": False}]
+    refused = _post(client, task, window["task"]["version"])
+    assert refused.status_code == 409, refused.text
+    assert f"{sample_gap} (за ним {second['number']}, {third['number']})" in _message(refused)
+    assert _message(refused) == window["accept_refusal"]
+
+    analyser = _instrument(client)
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
+    window = _window(client, task)
+    # Образец измерен негодно: он сам отсеивается (`blocked`); задание на сплошном контроле — 2 и 3 мерятся сами
+    # (свидетель — само изделие): с отсеянным образцом партия не принимается, ничего не записано.
+    assert [item["vswr_witness"]["passes"] for item in window["items"]] == [False, False, False]
+    assert [item["vswr_witness"]["own"] for item in window["items"]] == [True, True, True]
+    rework = _sift(window["items"][0], "rework", {"code": None, "name": "Перепаять разъём", "location": "конец А"})
+    refused = _post(client, task, window["task"]["version"], [rework])
+    assert refused.status_code == 409 and second["number"] in _message(refused), refused.text
+    assert _audit("production.qc_item_decided") == []
+
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1-again.csv")).status_code == 200
+    window = _window(client, task)
+    assert window["accept_refusal"] is None and all(item["vswr_witness"]["passes"] for item in window["items"])
+    response = _post(client, task, window["task"]["version"])
+    assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
+    assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["quantity"] == 3
+
+
+def test_a_coax_batch_the_etk_does_not_measure_is_accepted_without_vswr(otk):  # noqa: F811
+    """708К.: «Контроль КСВН: не проверять» — КСВН не требуется: коробка такого задания принимается ОТК без замеров, как
+    раньше (`box_vswr_guard` → `witness_of` молчит); свидетеля КСВН у изделий нет."""
+    from app.workflows.otk_sample import OtkState, vswr_rule
+    from tests.workflows.test_otk_sample import _box_qc
+
+    client, sessions, warehouse = otk
+    _as(QUALITY)
+    card = _coax_card(norm=NORM, config={"coax": {**COAX["coax"], "vswrControl": {
+        "mode": "none", "reason": "нет переходников FAKRA к ВАЦ"}}}, index="КБ32")
+    task = _launch(client, card, key="batch-novswr", quantity=2)
+    box = _hand(task, 2)
+    response = _box_qc(client, box, 2)
     assert response.status_code == 200, response.text
-    assert response.json()["unmeasured"] == sum(1 for item in window["items"] if item["missing"])
+    assert {_status(serial["serial_id"]) for serial in client.get(f"/api/production/qc/tasks/{task['id']}").json()["items"]} == {"Принято ОТК"}
+    witness = vswr_rule({"mode": "none"}, OtkState({"mode": "all", "every": None})).witness
+    assert witness(SimpleNamespace(position=1)) is None
+    assert vswr_rule(None, OtkState({"mode": "all"})).witness(SimpleNamespace(position=1)) is None

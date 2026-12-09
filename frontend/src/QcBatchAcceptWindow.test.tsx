@@ -109,6 +109,25 @@ it("tells the inspector to reload on a 409", async () => {
   await waitFor(() => expect(load).toHaveBeenCalledTimes(2));
 });
 
+it("keeps the window and the sift on a rule refusal and blocks it only on a version conflict", async () => {
+  show();
+  const message = "Принять партию нельзя — ЭТК требует замер КСВН: нет годного замера КСВН у 1 шт.: FRX.831К.КБ4.2";
+  const post = vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValueOnce(
+    new ApiError(message, 409, { code: "rule", message }));
+  const submit = await screen.findByRole("button", { name: "Принять 2 шт. · доработка 1 · брак 0" });
+  fireEvent.click(submit);
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(screen.queryByRole("button", { name: "Обновить окно" })).not.toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.3" })).toBeChecked();
+  expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("1,82 при 5 940 МГц > 1,70");
+  await waitFor(() => expect(submit).toBeEnabled());
+  post.mockRejectedValueOnce(new ApiError("Задание изменилось — обновите окно", 409,
+    { code: "version", message: "Задание изменилось — обновите окно" }));
+  fireEvent.click(submit);
+  expect(await screen.findByRole("button", { name: "Обновить окно" })).toBeInTheDocument();
+  expect(submit).toBeDisabled();
+});
+
 it("notes items the shop has not handed in yet", async () => {
   show(makeCard({ not_handed: 3 }));
   expect(await screen.findByText(/ещё не сданы цехом/)).toHaveTextContent("ещё не сданы цехом: 3 шт.");

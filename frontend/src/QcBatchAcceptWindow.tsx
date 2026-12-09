@@ -23,6 +23,12 @@ export function shortNumbers(numbers: string[], limit = 6): string {
 
 /** «Принять партию» (владелец 07.12.2026): все сданные в ОТК изделия КБ принимаются одним действием, кроме отсеянных —
  *  у отсеянного дефект по СТО (или своя причина), место дефекта и решение «доработка / брак». */
+/** Код отказа «Принять партию» (409 `detail.code`): `version` — окно устарело, `rule` — отказ по правилу. */
+function refusalCode(error: ApiError): string | undefined {
+  const detail = error.detail;
+  return detail && typeof detail === "object" ? String((detail as { code?: unknown }).code ?? "") || undefined : undefined;
+}
+
 export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: string; close: () => void; onAccepted?: () => void }) {
   const [card, setCard] = useState<QcBatchAcceptCard | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -125,8 +131,11 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
       setResult({ value, at: new Date().toISOString() });
       onAccepted?.();
     } catch (reason) {
-      if (reason instanceof ApiError && reason.status === 409) { setStale(true); setError(failureText(reason, "Задание изменилось — обновите окно")); }
-      else setError(failureText(reason, "Партия не принята"));
+      // 409 `rule` — отказ по правилу (негодное не отсеяно, нет годного замера КСВН): окно не устарело, отсев остаётся;
+      // устаревшее окно — только конфликт версии (`version` или 409 без кода).
+      if (reason instanceof ApiError && reason.status === 409 && refusalCode(reason) !== "rule") {
+        setStale(true); setError(failureText(reason, "Задание изменилось — обновите окно"));
+      } else setError(failureText(reason, "Партия не принята"));
     } finally {
       setBusy(false);
     }
