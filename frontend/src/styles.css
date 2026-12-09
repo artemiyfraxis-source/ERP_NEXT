@@ -5732,3 +5732,35 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-fixture-chain { display: grid; gap: 4px; align-content: start; }
 .vna-bench-side-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .vna-bench-fixture-chain .link-button { padding: 0; justify-self: start; font-size: 13px; }
+/* «Печать чертежей…» карточки проекта (09.12.2026): шапка и строка кнопок закреплены, между ними — настройки и список КБ. */
+.page-window > .pp-window { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.pp-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--border); }
+.pp-head h2 { margin: 0; font-size: 16px; }
+.pp-head .muted { font-size: 13px; }
+.pp-body { flex: 1 1 auto; overflow: auto; overscroll-behavior: contain; padding: 14px 18px; display: grid; gap: 14px; align-content: start; }
+.pp-settings { display: grid; grid-template-columns: minmax(240px, 2fr) auto 96px auto; gap: 12px 16px; align-items: start; }
+.pp-field { display: grid; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.pp-field > select, .pp-field > input { color: var(--foreground); font-size: 14px; }
+.pp-field .seg-tabs { margin: 0; }
+.pp-field-error { color: var(--tone-danger); font-size: 13px; }
+.pp-files { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.pp-files th { position: sticky; top: -14px; z-index: 1; background: var(--table-head); color: var(--table-head-fg); text-align: left; font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); }
+.pp-files td { padding: 5px 8px; border-bottom: 1px solid var(--sheet-line); height: 30px; }
+.pp-files .pp-check { width: 34px; text-align: center; }
+.pp-files .pp-num { text-align: right; width: 72px; }
+.pp-files .pp-size { width: 150px; }
+.pp-files tr.pp-kb td { background: var(--panel-soft); font-weight: 600; }
+.pp-files tr.pp-kb .pp-kb-name { font-weight: 400; color: var(--muted-foreground); }
+.pp-files tr.pp-off td:not(.pp-check) { color: var(--muted-foreground); }
+.pp-files label { display: flex; align-items: center; justify-content: center; min-height: 24px; cursor: pointer; }
+.pp-files input[type="checkbox"] { width: 16px; height: 16px; margin: 0; cursor: pointer; }
+.pp-files .pp-reason { color: var(--tone-warn); }
+.pp-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); }
+.pp-total { font-size: 14px; font-variant-numeric: tabular-nums; }
+.pp-total strong { font-weight: 600; }
+.pp-foot .pp-spacer { flex: 1; }
+.pp-foot .error-banner { margin: 0; flex: 1; }
+.pp-jobs td.pp-state { width: 260px; }
+.pp-jobs .device-error { display: block; color: var(--tone-danger); }
+@media (max-width: 1100px) { .pp-settings { grid-template-columns: 1fr 1fr; } }
+@media (pointer: coarse) { .pp-files label { min-height: 40px; } .pp-files input[type="checkbox"] { width: 22px; height: 22px; } }

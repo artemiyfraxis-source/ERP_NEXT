@@ -22,6 +22,7 @@ import { stored, message, gone, openSection, type Flash } from "./projectsShared
 import { SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { SpecTab } from "./ProjectSpecTab";
+import { ProjectPrintWindow } from "./ProjectPrintWindow";
 
 // Редактор чертежа жгута — отдельным куском, вкладкой карточки проекта («Чертёж КБn»).
 const HarnessPage = lazy(() => import("./HarnessPage").then((module) => ({ default: module.HarnessPage })));
@@ -133,6 +134,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back }
   const [folderOpen, setFolderOpen] = useState(false);
   const [folderFinding, setFolderFinding] = useState(false);
   const [pullingKd, setPullingKd] = useState(false);
+  const [printing, setPrinting] = useState(false);
 
   /** «Папка?»: сервер находит папку проекта по ссылке на расчёт (файл расчёта лежит в ней) и сохраняет ссылку. */
   async function findFolder() {
@@ -229,6 +231,9 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back }
         stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={setCard} onError={setError} />
       {/* Рабочие действия — в «Ещё» рядом с этапом (владелец 12.10: «много кнопок рудиментов»); «Отгрузить» убрана:
           отгрузка идёт через приёмку кладовщика на экране «Отгрузка». Без прав на правку и заявку меню нет. */}
+      {/* «Печать чертежей…» (владелец 09.12.2026): PDF КБ на МФУ цеха; право — как у печати в карточке МФУ. */}
+      {canSee(principal, "scan", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"))
+        && <button type="button" className="secondary small" onClick={() => setPrinting(true)}>Печать чертежей…</button>}
       {(canEdit || (canRequest && card.calc_source)) && <CardMoreMenu project={card.project}
         refreshing={refreshing} onRefresh={canEdit ? () => void refresh() : undefined}
         onRequest={canRequest && card.calc_source ? () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) : undefined}
@@ -251,6 +256,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back }
     {note && <div className="kit-actions"><span className="muted" role="status">{note}</span></div>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}
       onSaved={(next) => { setCard(next); setFolderOpen(false); }} />}
+    {printing && <ProjectPrintWindow project={card.project} close={() => setPrinting(false)} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
