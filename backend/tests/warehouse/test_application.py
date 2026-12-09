@@ -30,6 +30,7 @@ from app.modules.warehouse.application import (
     write_off,
 )
 from app.modules.warehouse.domain import StockLot, WarehouseValidationError
+from app.shared.clock import MOSCOW
 from app.shared.events import OutboxMessage
 from app.shared.warehouse_location import remap_storage_location
 from tests.factories import Actor
@@ -741,5 +742,5 @@ def test_writeoff_can_be_dated_back_like_the_writeoff_form():
     )
 
     entry = uow.writeoffs.items[-1]
-    assert entry.occurred_at == datetime(2026, 9, 1, 12, 3)
+    assert entry.occurred_at == datetime(2026, 9, 1, 12, 3, tzinfo=MOSCOW)  # Moscow time, not a naive wall clock
     assert uow.audit.items[-1].occurred_at == datetime(2026, 9, 21, 12, 3)

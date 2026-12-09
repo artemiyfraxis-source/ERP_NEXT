@@ -191,7 +191,7 @@ def test_a_receiving_line_placed_on_a_removed_place_refuses_the_layout(client):
 
 
 class _Session:
-    """A PostgreSQL-looking session that records what it runs."""
+    """A PostgreSQL-looking session that records what it runs; no layout saved."""
 
     def __init__(self, dialect="postgresql"):
         self.dialect, self.sql = dialect, []
@@ -204,26 +204,71 @@ class _Session:
     def execute(self, statement, params=None):
         self.sql.append((str(statement), params))
 
+    def get(self, *args, **kwargs):
+        return None
 
-def test_a_place_writer_takes_the_layout_lock_shared_and_rereads_the_layout(monkeypatch):
-    """Place writers hold `pg_advisory_xact_lock_shared` on the key the layout save takes exclusively, and drop the
-    cached layout so a save committed a moment ago in another process is read back; SQLite and test doubles skip it."""
+
+def test_a_place_writer_takes_the_layout_lock_shared():
+    """Place writers hold `pg_advisory_xact_lock_shared` on the key the layout save takes exclusively; SQLite does not."""
     from types import SimpleNamespace
 
     from app.modules.warehouse import rack_layout_save
 
-    forgotten = []
-    monkeypatch.setattr(rack_layout_save, "forget_rack_layout", lambda: forgotten.append(True))
-    session = _Session()
-
-    rack_layout_save.share_rack_layout_lock(SimpleNamespace(session=session))
+    session, sqlite = _Session(), _Session("sqlite")
+    with rack_layout_save.rack_layout_held(SimpleNamespace(session=session)):
+        pass
+    with rack_layout_save.rack_layout_held(SimpleNamespace(session=sqlite)), \
+            rack_layout_save.rack_layout_held(SimpleNamespace()):
+        pass
 
     assert session.sql == [("SELECT pg_advisory_xact_lock_shared(:key)", {"key": rack_layout_save.RACK_LAYOUT_LOCK_KEY})]
-    assert forgotten == [True]
-    sqlite = _Session("sqlite")
-    rack_layout_save.share_rack_layout_lock(SimpleNamespace(session=sqlite))
-    rack_layout_save.share_rack_layout_lock(SimpleNamespace())
-    assert sqlite.sql == [] and forgotten == [True]
+    assert sqlite.sql == []
+
+
+def test_the_place_is_checked_against_the_layout_read_in_the_writers_transaction(client):
+    """ST-1c: a stale process cache (another thread without the lock re-filled it with the old layout) does not count:
+    under the lock the writer reads the layout with its own session, and that layout decides every place check."""
+    http, sessions = client
+    _put_lots(sessions, ("FRX.26.0000001", "1A1", "5"))
+    assert existing_storage_location("4A2") == "4A2"  # the cache now holds the default 32 × 26 layout
+    with sessions() as session:  # a save committed by another process: this process's cache is not told
+        session.add(WarehouseRackLayoutRow(id=1, racks=2, shelves=2, per_rack={}, updated_at=NOW, updated_by="Другой"))
+        session.commit()
+    assert existing_storage_location("4A2") == "4A2"  # still the stale cache
+    [lot] = http.get("/api/stock").json()["lots"]
+
+    moved = http.post(f"/api/stock/batches/{lot['id']}/move", json={"version": lot["version"], "storage_location": "4A2"})
+
+    assert moved.status_code == 422
+    assert moved.json()["detail"] == "Места 4A2 нет: проверь номер стеллажа и полку."
+    assert http.post(f"/api/stock/batches/{lot['id']}/move",
+                     json={"version": lot["version"], "storage_location": "2B1"}).status_code == 200
+
+
+def test_a_handed_over_line_still_in_the_outbox_refuses_the_layout(client):
+    """ST-1c: a «Приёмка» line handed over whose `warehouse.received` message is not processed yet has no lot and no
+    open line — its place, in the message, is kept too; a dead-lettered message is not."""
+    from datetime import datetime as moment
+    from uuid import uuid4
+
+    from app.shared.persistence import OutboxMessageRow
+
+    http, sessions = client
+    with sessions() as session:
+        for grn, place, dead in (("PPM.26.000030", "4A2", None), ("PPM.26.000031", "5A1", moment(2026, 9, 29, 11, 0))):
+            session.add(OutboxMessageRow(
+                id=uuid4(), topic="warehouse.received", idempotency_key=f"receiving:{grn}", created_at=NOW,
+                payload={"grn": grn, "package": "", "warehouse": "ЦАР",
+                         "storage_location": place}, attempt_count=0, dead_lettered_at=dead))
+        session.commit()
+
+    refused = http.put("/api/stock/rack-layout", json={"racks": 2, "shelves": 2})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == (
+        "Переданных на склад, но ещё не оприходованных партий с местом там: 1 — PPM.26.000030 — 4A2 (ЦАР). "
+        "Сохраните раскладку, когда они появятся на складе.")
+    assert http.put("/api/stock/rack-layout", json={"racks": 4, "shelves": 1}).status_code == 200
 
 
 def test_every_place_writer_takes_the_shared_lock_before_it_checks_a_place(client, monkeypatch):
@@ -232,8 +277,17 @@ def test_every_place_writer_takes_the_shared_lock_before_it_checks_a_place(clien
     http, sessions = client
     from app.modules.warehouse import application
 
+    from contextlib import contextmanager
+
     calls = []
-    monkeypatch.setattr(application, "share_rack_layout_lock", lambda uow: calls.append(type(uow).__name__))
+
+    @contextmanager
+    def held(uow, enabled=True):
+        if enabled:
+            calls.append(type(uow).__name__)
+        yield
+
+    monkeypatch.setattr(application, "rack_layout_held", held)
     _put_lots(sessions, ("FRX.26.0000001", "1A1", "5"), ("FRX.26.0000002", "1B1", "5"))
     lots = {lot["grn"]: lot for lot in http.get("/api/stock").json()["lots"]}
     first, second = lots["FRX.26.0000001"], lots["FRX.26.0000002"]

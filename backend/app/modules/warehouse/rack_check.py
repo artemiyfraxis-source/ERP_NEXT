@@ -59,7 +59,8 @@ def _listed(items: list[OrphanedLot]) -> str:
     return shown + (f" и ещё {len(items) - SHOWN_LOTS}" if len(items) > SHOWN_LOTS else "")
 
 
-def orphaned_text(orphans: list[OrphanedLot], receiving: list[OrphanedLot] | None = None) -> str:
+def orphaned_text(orphans: list[OrphanedLot], receiving: list[OrphanedLot] | None = None,
+                  arriving: list[OrphanedLot] | None = None) -> str:
     """The refusal: how many lots (and «Приёмка» lines waiting with a place), the first SHOWN_LOTS of each with their
     places, what to do first."""
     parts = []
@@ -71,4 +72,8 @@ def orphaned_text(orphans: list[OrphanedLot], receiving: list[OrphanedLot] | Non
     if waiting:
         parts.append(f"Строк «Приёмки» с местом там, ещё не переданных на склад: {waiting} — {_listed(receiving)}. "
                      "Сначала смените им место в «Приёмке».")
+    coming = len(arriving or ())
+    if coming:
+        parts.append(f"Переданных на склад, но ещё не оприходованных партий с местом там: {coming} — {_listed(arriving)}. "
+                     "Сохраните раскладку, когда они появятся на складе.")
     return " ".join(parts)

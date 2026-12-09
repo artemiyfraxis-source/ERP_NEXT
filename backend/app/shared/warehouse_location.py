@@ -5,7 +5,9 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 
@@ -122,8 +124,26 @@ def forget_rack_layout() -> None:
     _layout_cache = None
 
 
+# The layout a writer of lot places read in its own transaction under the shared layout lock (STK-03): while it is in
+# force, every place check of this thread / task uses it, past the process cache another thread may have filled with a
+# layout older than the last save.
+_layout_in_force: ContextVar[RackLayout | None] = ContextVar("rack_layout_in_force", default=None)
+
+
+@contextmanager
+def rack_layout_in_force(layout: RackLayout) -> Iterator[RackLayout]:
+    token = _layout_in_force.set(layout)
+    try:
+        yield layout
+    finally:
+        _layout_in_force.reset(token)
+
+
 def current_rack_layout() -> RackLayout:
     global _layout_cache
+    in_force = _layout_in_force.get()
+    if in_force is not None:
+        return in_force
     if _layout_loader is None:
         return configured_rack_layout()
     now = time.monotonic()
