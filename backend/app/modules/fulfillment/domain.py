@@ -148,6 +148,7 @@ def _unit_key(unit: str | None) -> str:
     return unit_key(unit)
 
 
+MANUAL_UNIT_NOTE = "единица позиции исправлена вручную — пересчитайте количество сами"
 UNIT_FIX_HINT = ("единица заявки неверна → «Исправить единицу позиции»; "
                  "единица партии неверна → карточка партии на Складе")
 
@@ -744,11 +745,23 @@ class FulfillmentRequest:
         amount = _positive(quantity, "Количество")
         if _unit_key(new_unit) == _unit_key(line.unit):
             raise FulfillmentValidationError(f"Позиция уже в «{line.unit}» — исправлять нечего")
-        others = {_unit_key(item.unit) for item in self.lines if item.requirement_id == line.requirement_id and item.id != line.id}
-        if others and others != {_unit_key(new_unit)}:
+        # Every other part of the position must already be in the new unit: a position never mixes units. A part in the
+        # old unit is named with the step that folds it into this one (unbind / clear a mark merge free parts, FF-6).
+        other = next((item for item in self.lines if item.requirement_id == line.requirement_id and item.id != line.id
+                      and _unit_key(item.unit) != _unit_key(new_unit)), None)
+        if other is not None:
+            name = line.name or line.article
+            if other.issued > 0:
+                raise FulfillmentValidationError(
+                    f"«{name}»: часть позиции уже выдана в «{other.unit}» — единицу позиции не исправить, "
+                    "недостающее оформите «Довыдачей»"
+                )
+            step = ("снимите партию с другой части" if other.lot is not None or other.reserved > 0
+                    else "снимите отметку «есть, но не заведено» с другой части" if other.off_book
+                    else "снимите отметку «нет на складе» с другой части" if other.absent
+                    else "снимите отметку с этой части")
             raise FulfillmentValidationError(
-                f"Другие части позиции «{line.name or line.article}» в «{'», «'.join(sorted(others))}» — "
-                "единица позиции должна быть одна"
+                f"«{name}»: другая часть позиции в «{other.unit}» — {step}, части сольются, затем исправьте единицу"
             )
         corrected = replace(line, unit=new_unit, requirement=amount)
         lines = tuple(corrected if item.id == line_id else item for item in self.lines)
@@ -760,11 +773,7 @@ class FulfillmentRequest:
         line = next((item for item in self.lines if item.id == line_id), None)
         if line is None:
             return self
-        note = f"{line.name or line.article}: есть партия {grn} в {str(lot_unit).strip()} — единица заявки {line.unit}"
-        current = self.shortfall
-        if note in current:
-            return self
-        return replace(self, shortfall_note="; ".join(part for part in (current, note) if part))
+        return self._with_notes([f"{line.name or line.article}: есть партия {grn} в {str(lot_unit).strip()} — единица заявки {line.unit}"])
 
     def bind_line(
         self,
@@ -1253,6 +1262,7 @@ class FulfillmentRequest:
             known = wanted.get(key)
             wanted[key] = item if known is None else replace(known, need=known.need + item.need)
         order = list(wanted)
+        listed = set(order)
         for line in self.lines:
             key = item_line_key(line.article, line.name)
             if key not in wanted:
@@ -1260,9 +1270,17 @@ class FulfillmentRequest:
                 order.append(key)
         lines = list(self.lines)
         changed = False
+        manual: list[str] = []
         for key in order:
             item = wanted[key]
             own = [line for line in lines if item_line_key(line.article, line.name) == key]
+            # A position whose unit was corrected by hand («Исправить единицу позиции» keeps every part in one unit) is in
+            # another unit than the kitset: its quantity is never compared with the kitset's — the person recounts it
+            # (review of #1297). A legacy position with a part still in the kitset's unit (prod 115К.5, below) resizes.
+            unit = _unit_key(item.unit)
+            if key in listed and unit and own and all(_unit_key(line.unit) != unit for line in own):
+                manual.append(f"{item.name or item.article}: {MANUAL_UNIT_NOTE}")
+                continue
             have = sum((line.requirement for line in own), Decimal("0"))
             delta = item.need - have
             if delta > 0:
@@ -1305,16 +1323,26 @@ class FulfillmentRequest:
                 )
             kb = kb_quantity if isinstance(kb_quantity, int) and not isinstance(kb_quantity, bool) and kb_quantity >= 1 else None
         if not changed:
-            return self if kb == self.kb_quantity else replace(self, kb_quantity=kb, version=self.version + 1)
+            noted = self._with_notes(manual)
+            if kb == self.kb_quantity and noted is self:
+                return self
+            return replace(noted, kb_quantity=kb, version=self.version + 1)
         if not lines:
             raise FulfillmentValidationError(f"В заявке {self.number} не осталось позиций — отмените её.")
         resized = tuple(lines)
         status = self.status
         if status is FulfillmentStatus.COMPLETE and any(not line.covered for line in resized):
             status = FulfillmentStatus.UNDERFILLED
-        return replace(
-            self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1,
-        )
+        updated = replace(self, lines=resized, status=status, shortfall_note=None, kb_quantity=kb, version=self.version + 1)
+        return updated._with_notes(manual)
+
+    def _with_notes(self, notes: Sequence[str]) -> FulfillmentRequest:
+        """НЕДОБОР with `notes` added (each once); the request itself when every note is already there."""
+        current = self.shortfall
+        fresh = [note for note in notes if note not in current]
+        if not fresh:
+            return self
+        return replace(self, shortfall_note="; ".join(part for part in (current, *fresh) if part))
 
     # ── Portions: «выдать на N шт» (owner 07.12.2026) ──────────────────────────────────────────────────────────────
 

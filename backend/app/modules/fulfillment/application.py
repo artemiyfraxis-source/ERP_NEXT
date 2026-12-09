@@ -1681,6 +1681,11 @@ def bind_arrived_lot(command: BindArrivedLotCommand, uow: UnitOfWork) -> Arrived
             short += need
         if request is original:
             continue
+        if not filled_here:
+            # Only НЕДОБОР got a new note (a lot in another unit): saved as is, no version step — whoever edits the kit
+            # meanwhile gets no 409 — and no arrival is reported for it (review of #1297).
+            uow.fulfillment.add(replace(request, version=original.version))
+            continue
         request = replace(request, version=original.version + 1).stamped(command.now)
         uow.fulfillment.add(request)
         bound.extend(filled_here)

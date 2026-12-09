@@ -707,7 +707,7 @@ def bind(
 class CorrectUnitPayload(VersionPayload):
     """«Исправить единицу позиции»: the new unit and the new quantity together, plus why."""
     unit: str = Field(default="", max_length=64)
-    quantity: Decimal | None = None
+    quantity: Quantity | None = None  # > 0, Numeric(18, 6): no silent rounding or overflow
     reason: str = Field(default="", max_length=2000)
 
 

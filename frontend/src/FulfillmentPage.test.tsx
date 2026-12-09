@@ -142,7 +142,7 @@ it("a lot in another unit is marked «другая единица» and cannot b
 
   fireEvent.click(screen.getByRole("button", { name: "Исправить единицу позиции" }));
   const dialog = await screen.findByRole("dialog", { name: /Исправить единицу позиции/ });
-  expect(within(dialog).getByText(/В спецификации проекта эта позиция останется в «шт»/)).toBeInTheDocument();
+  expect(within(dialog).getByText(/В спецификации проекта единица остаётся прежней \(«шт»\) — она берётся из расчёта/)).toBeInTheDocument();
   fireEvent.change(within(dialog).getByLabelText(/Новая единица/), { target: { value: "м" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Исправить единицу" }));
   expect(await within(dialog).findByText("Укажите количество в новой единице: единицу без количества не меняют")).toBeInTheDocument();

@@ -66,8 +66,8 @@ export function CorrectUnitWindow({ request, line, project, close, done }: {
         <label>Количество в новой единице *<input name="quantity" inputMode="decimal" autoComplete="off" value={quantity} aria-invalid={Boolean(error) && !quantity.trim()} onChange={(event) => setQuantity(event.target.value)} /></label>
         <label className="wide">Причина *<input name="reason" autoComplete="off" maxLength={500} value={reason} aria-invalid={Boolean(error) && !reason.trim()} onChange={(event) => setReason(event.target.value)} /></label>
       </div>
-      <p className="warning-inline">В спецификации проекта эта позиция останется в «{line.unit}» — исправьте её там:{" "}
-        {project ? <a href={`?section=projects&project=${encodeURIComponent(project)}`}>спецификация {project}</a> : "спецификация проекта"}.</p>
+      <p className="warning-inline">В спецификации проекта единица остаётся прежней («{line.unit}») — она берётся из расчёта.
+        При смене тиража количество этой позиции ERP не пересчитает — его меняете вы.{project ? <>{" "}Проект: <a href={`?section=projects&project=${encodeURIComponent(project)}`}>{project}</a>.</> : null}</p>
       <div className="fulfillment-actions">
         <button type="button" className="secondary" onClick={close}>Отмена</button>
         <button type="submit" className="primary" disabled={busy}>Исправить единицу</button>

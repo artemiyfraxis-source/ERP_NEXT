@@ -6068,7 +6068,7 @@ export interface KitsetRunResult {
   version: number;
   ship_error: string;
   /** Живая заявка на комплектацию этой КБ; null — КБ на комплектацию не отправляли (или см. kit_error). */
-  kit: { id: string; no: string; status: string; changed: boolean } | null;
+  kit: { id: string; no: string; status: string; changed: boolean; note?: string } | null;
   kit_error: string;
   reserve_error: string;
 }

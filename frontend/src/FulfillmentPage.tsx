@@ -332,8 +332,10 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     { key: "count", title: "Позиций", numeric: true, value: (request) => positionStats(request.lines ?? []).total },
     { key: "waiting", title: "Ждут ГРН", numeric: true, value: (request) => { const row = kbRow(request); return row.waiting + row.absent; } },
     ...(mode === "all" ? [{ key: "issued", title: "Выдано, шт", numeric: true, value: issuedOf,
+        // Short in the cell («5/20 · закрыт») so the table fits 1366; the full text is in the hover (review of #1297).
         render: (request: FulfillmentRequest) => request.remainder_closed
-          ? <span title={remainderClosedText(request)}>{issuedOf(request)} · остаток закрыт</span> : issuedOf(request) },
+          ? <span title={remainderClosedText(request)}>{request.pieces_issued ?? 0}/{request.remainder_closed.kb_quantity} · закрыт</span>
+          : issuedOf(request) },
       // «Цех с» is the plan of a kit still to go out; the archive has none to plan, and at 1366 it pushed the table wider
       // than the screen (review of #1297).
       ...(archive ? [] : [{ key: "start", title: "Цех с", value: (request: FulfillmentRequest) => dayOnly(request.workshop_start?.planned_start), render: (request: FulfillmentRequest) => day(request.workshop_start?.planned_start) || "—" }])] : []),

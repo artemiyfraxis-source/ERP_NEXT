@@ -31,6 +31,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentRequest,
     FulfillmentStatus,
     FulfillmentValidationError,
+    ItemNeed,
     LotSnapshot,
     Receiver,
     RemainderClosed,
@@ -172,6 +173,8 @@ def test_an_arrival_in_another_unit_binds_no_line(shop):
     with factory() as uow:
         stored = uow.fulfillment.get(request.id)
     assert [(line.unit, line.lot) for line in stored.lines] == [("м", None)]
+    # only НЕДОБОР changed: no version step (no 409 for whoever edits the kit), no arrival reported for it
+    assert (stored.version, result.kits) == (request.version, ())
     # not silence: НЕДОБОР says why the arrived lot was passed over
     assert "есть партия PPM.26.000015 в шт — единица заявки м" in stored.shortfall
 
@@ -253,8 +256,42 @@ def test_correct_line_unit_only_for_a_line_without_lot_reserve_or_issue_and_neve
     split = replace(_request(_wire()), status=FulfillmentStatus.UNDERFILLED)
     split = split.bind_line(split.lines[0].id, _snapshot(), Decimal("10"), "м")
     waiting = next(line for line in split.lines if line.lot is None)
-    with pytest.raises(FulfillmentValidationError, match="единица позиции должна быть одна"):
+    with pytest.raises(FulfillmentValidationError, match="другая часть позиции в «м» — снимите партию с другой части, "
+                                                         "части сольются, затем исправьте единицу"):
         split.correct_line_unit(waiting.id, "шт", Decimal("14"))
+
+
+def test_a_position_split_by_a_mark_names_the_step_that_folds_it_back():
+    """Two free parts in the old unit: the refusal says which mark to clear — then the parts merge and the fix works."""
+    request = _request(_wire())
+    marked = request.mark_off_book(request.lines[0].id, Decimal("10"))
+    rest = next(line for line in marked.lines if not line.off_book)
+    with pytest.raises(FulfillmentValidationError, match="снимите отметку «есть, но не заведено» с другой части"):
+        marked.correct_line_unit(rest.id, "шт", Decimal("14"))
+    absent = request.bind_line(request.lines[0].id, _snapshot(), Decimal("10"), "м")
+    free = next(line for line in absent.lines if line.lot is None)
+    absent = absent.mark_absent(free.id, "Кладовщик", NOW).unbind_line(absent.lines[0].id)
+    waiting = next(line for line in absent.lines if not line.absent)
+    with pytest.raises(FulfillmentValidationError, match="снимите отметку «нет на складе» с другой части"):
+        absent.correct_line_unit(waiting.id, "шт", Decimal("24"))
+    cleared = absent.clear_absent(next(line for line in absent.lines if line.absent).id)
+    assert len(cleared.lines) == 1  # the parts merged
+    fixed, _ = cleared.correct_line_unit(cleared.lines[0].id, "шт", Decimal("24"))
+    assert [(line.unit, line.requirement) for line in fixed.lines] == [("шт", Decimal("24"))]
+
+
+@pytest.mark.parametrize("start, corrected, need", [
+    (("МС16-13 0,12 белый", "шт", "100"), ("м", "170"), "120"),   # run 10 → 12: 120 шт would cut 50 м
+    (("Компаунд", "шт", "1"), ("кг", "0.3"), "2"),               # 2 шт would be added to a кг line
+])
+def test_a_hand_corrected_position_is_left_alone_on_a_run_change_with_a_visible_note(start, corrected, need):
+    name, unit, quantity = start
+    request = _request(FulfillmentLine.create(article=name, name=name, unit=unit, requirement=Decimal(quantity)))
+    request, _ = request.correct_line_unit(request.lines[0].id, corrected[0], Decimal(corrected[1]))
+    resized = request.resized((ItemNeed(article=name, name=name, unit=unit, need=Decimal(need)),))
+    assert [(line.unit, line.requirement) for line in resized.lines] == [(corrected[0], Decimal(corrected[1]))]
+    assert f"{name}: единица позиции исправлена вручную — пересчитайте количество сами" in resized.shortfall
+    assert resized.resized((ItemNeed(article=name, name=name, unit=unit, need=Decimal(need)),)) is resized  # once
 
 
 # ── «Закрыть остаток» ────────────────────────────────────────────────────────────────────────────────────────────

@@ -40,7 +40,7 @@ from app.modules.fulfillment.application import (
 )
 from app.modules.fulfillment.domain import (
     DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError, ItemNeed,
-    item_index_key, kb_quantity_of,
+    MANUAL_UNIT_NOTE, item_index_key, kb_quantity_of,
 )
 from app.modules.procurement.application import (
     ConcurrentProcurementUpdate,
@@ -622,9 +622,11 @@ def _resize_kit_request(
         if request is None:
             return None
         updated = resize(request)
+    # A position whose unit was corrected by hand keeps its quantity: the answer says so (review of #1297).
+    notes = [part for part in updated.shortfall.split("; ") if MANUAL_UNIT_NOTE in part]
     return {
         "id": str(updated.id), "no": updated.number, "status": updated.status.value,
-        "changed": updated.version != request.version,
+        "changed": updated.version != request.version, "note": "; ".join(notes),
     }
 
 
