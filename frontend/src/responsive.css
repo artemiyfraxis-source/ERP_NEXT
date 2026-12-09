@@ -8,6 +8,8 @@
   /* Цель под палец — не меньше 40 px: «.small» в шапках, карточках партий и диалогах тоже. */
   .small, .secondary.small, .primary.small { min-height: 40px; }
   .notif-bell { min-width: 40px; min-height: 40px; }
+  /* «Раздел не открылся» и «Доступна новая версия»: кнопка обновления под палец. */
+  .section-error button, .update-pending button { min-height: 44px; }
   /* Диалог не выше видимой части экрана: на телефоне и планшете 100vh включает панель браузера. */
   .move-dialog, .autoplan-dialog { max-height: calc(100dvh - 32px); overscroll-behavior: contain; }
   /* Нажатие срабатывает сразу, без ожидания двойного касания (приближение страницы пальцами остаётся). */

@@ -24,6 +24,10 @@ COPY docs/quality/pdf/ /src/docs/quality/pdf/
 # Cap the V8 heap so the tsc/vite build stays predictable on a small host instead of being OOM-killed.
 ENV NODE_OPTIONS=--max-old-space-size=6144
 RUN npm run build && npm run build:tcgen
+# /version.json — open tabs reload onto a new build when it changes (frontend/scripts/write-version.mjs). deploy/update.sh
+# passes the commit; without it the build time stands in. Declared after the site build: a new commit re-runs only this.
+ARG APP_REVISION=
+RUN node scripts/write-version.mjs dist
 
 FROM python:3.12-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 TZ=Europe/Moscow

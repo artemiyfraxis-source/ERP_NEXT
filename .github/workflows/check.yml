@@ -110,6 +110,10 @@ jobs:
       - name: Typecheck and build (app + tcgen)
         working-directory: frontend
         run: npm run build && npm run build:tcgen
+      # The server image runs the same script after the build (Dockerfile, stage web): it must keep producing valid JSON.
+      - name: version.json (as in the server image)
+        working-directory: frontend
+        run: APP_REVISION=ci node scripts/write-version.mjs dist && node -e "JSON.parse(require('fs').readFileSync('dist/version.json'))"
 
   # The gate: green only when every other job is green — backend, frontend tests, the build, PostgreSQL migrations and
   # the restore drill (a failed or cancelled one turns it red). Skipped as a whole for a draft PR, like the jobs it

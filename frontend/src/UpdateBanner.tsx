@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from "react";
+import { STALE_BUILD_EVENT } from "./ErrorBoundary";
 
-// Local auto-update (scripts/update-local.ps1) writes /version.json next to the built site: the version and the PRs
-// merged since the previous update. Open tabs poll it; a new version reloads the tab once the user is idle, and
-// after the reload a quiet banner lists what changed. No version.json (dev server, server deploy) — nothing shows.
+// /version.json lies next to the built site: the server image writes it (frontend/scripts/write-version.mjs, `news`
+// empty), the local auto-update (scripts/update-local.ps1) adds the PRs merged since the previous update. Open tabs
+// poll it; a new version reloads the tab once that is safe, and after the reload a quiet banner lists what changed
+// (only when `news` is not empty). No version.json (dev server) — nothing happens.
 export type SiteVersion = { version: string; date?: string; news?: string[] };
 
 export const VERSION_URL = "/version.json";
 const SEEN_KEY = "erp.seenVersion";
 const POLL_MS = 60_000;
-const IDLE_MS = 30_000;
+const IDLE_MS = 120_000;
 
 async function fetchVersion(): Promise<SiteVersion | null> {
   try {
@@ -37,8 +39,37 @@ function isEditing(): boolean {
   return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (active as HTMLElement).isContentEditable;
 }
 
+// Writes (POST/PUT/PATCH/DELETE) on their way: a reload would leave their result unknown. Reads are safe to cut.
+let writesInFlight = 0;
+function countWrites(): () => void {
+  const original = window.fetch;
+  const counting: typeof window.fetch = (input, init) => {
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    if (method === "GET" || method === "HEAD") return original.call(window, input, init);
+    writesInFlight += 1;
+    return original.call(window, input, init).finally(() => { writesInFlight -= 1; });
+  };
+  window.fetch = counting;
+  return () => { if (window.fetch === counting) window.fetch = original; };
+}
+
+type Waiting = "window" | "input" | "idle";
+// What keeps a pending reload from happening now: an open window (a form inside, maybe half typed — owner's
+// operators read a paper between fields), a focused field, a write on its way; otherwise just not idle yet.
+function reloadBlocker(): Exclude<Waiting, "idle"> | null {
+  if (document.querySelector("[data-page-window]")) return "window";
+  if (isEditing() || writesInFlight > 0) return "input";
+  return null;
+}
+const WAITING_TEXT: Record<Waiting, string> = {
+  window: "Доступна новая версия — страница обновится, когда вы закроете окно",
+  input: "Доступна новая версия — страница обновится, когда вы закончите ввод",
+  idle: "Доступна новая версия — страница обновится, когда вы прервётесь на 2 минуты",
+};
+
 export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: number; idleMs?: number }) {
   const [shown, setShown] = useState<SiteVersion | null>(null);
+  const [waiting, setWaiting] = useState<Waiting | null>(null);
   const loaded = useRef<string | null>(null);
   const lastActivity = useRef(Date.now());
 
@@ -46,8 +77,12 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
     const touch = () => { lastActivity.current = Date.now(); };
     const events = ["keydown", "pointerdown", "input", "wheel"] as const;
     events.forEach((name) => window.addEventListener(name, touch, { passive: true }));
+    const stopCounting = countWrites();
     let pending = false;
     let cancelled = false;
+    // A chunk of the old build failed (ErrorBoundary.watchStaleBuild): a newer build is on the server.
+    const stale = () => { pending = true; };
+    window.addEventListener(STALE_BUILD_EVENT, stale);
 
     void fetchVersion().then((current) => {
       if (cancelled || !current) return;
@@ -61,7 +96,10 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
     let lastPoll = Date.now();
     const tick = window.setInterval(() => {
       if (pending) {
-        if (Date.now() - lastActivity.current >= idleMs && !isEditing()) window.location.reload();
+        const blocker = reloadBlocker();
+        const idle = Date.now() - lastActivity.current >= idleMs;
+        if (!blocker && idle) { window.location.reload(); return; }
+        setWaiting(blocker ?? "idle");
         return;
       }
       if (Date.now() - lastPoll < pollMs) return;
@@ -74,23 +112,34 @@ export function UpdateBanner({ pollMs = POLL_MS, idleMs = IDLE_MS }: { pollMs?: 
     return () => {
       cancelled = true;
       window.clearInterval(tick);
+      window.removeEventListener(STALE_BUILD_EVENT, stale);
+      stopCounting();
       events.forEach((name) => window.removeEventListener(name, touch));
     };
   }, [pollMs, idleMs]);
 
-  if (!shown) return null;
   const dismiss = () => {
-    writeSeen(shown.version);
+    if (shown) writeSeen(shown.version);
     setShown(null);
   };
   return (
-    <div className="update-banner" role="status">
-      <div className="update-banner-body">
-        <strong>Обновлено{shown.date ? `: ${shown.date}` : ""}</strong>
-        <ul>{shown.news!.map((line) => <li key={line}>{line}</li>)}</ul>
-      </div>
-      <button className="link-button" onClick={dismiss} aria-label="Скрыть">Понятно</button>
-    </div>
+    <>
+      {shown && (
+        <div className="update-banner" role="status">
+          <div className="update-banner-body">
+            <strong>Обновлено{shown.date ? `: ${shown.date}` : ""}</strong>
+            <ul>{shown.news!.map((line) => <li key={line}>{line}</li>)}</ul>
+          </div>
+          <button className="link-button" onClick={dismiss} aria-label="Скрыть">Понятно</button>
+        </div>
+      )}
+      {waiting && (
+        <div className="update-pending" role="status">
+          <span>{WAITING_TEXT[waiting]}</span>
+          <button type="button" className="secondary small" onClick={() => window.location.reload()}>Обновить сейчас</button>
+        </div>
+      )}
+    </>
   );
 }
 

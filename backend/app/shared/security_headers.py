@@ -49,8 +49,11 @@ class SecurityHeadersMiddleware:
                     headers["Cache-Control"] = "no-store"
                 # A route may let the viewer's own browser keep an immutable picture (`private, …`: never a shared
                 # cache) — the standard figures and connector pictures; every other API answer is no-store.
+                # index.html (text/html) and /version.json (the build the open tabs compare against) are never kept:
+                # a cached copy would point a reloaded tab at chunks the release removed.
                 own = headers.get("cache-control", "")
-                if (path.startswith("/api") and not own.startswith("private")) or content_type.startswith("text/html"):
+                if (path.startswith("/api") and not own.startswith("private")) or content_type.startswith("text/html") \
+                        or path == "/version.json":
                     headers["Cache-Control"] = "no-store"
                 if scope.get("scheme") == "https":
                     headers["Strict-Transport-Security"] = (

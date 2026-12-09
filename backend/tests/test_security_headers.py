@@ -60,3 +60,26 @@ def test_a_rejected_body_is_not_echoed_back():
     assert response.status_code == 422
     assert "Secret-Echo-123" not in response.body.decode()
     assert json.loads(response.body)["detail"] == [{"type": "string_type", "loc": ["body", "login"], "msg": "Input should be a valid string"}]
+
+
+def test_the_site_page_and_its_version_file_are_never_cached_but_hashed_chunks_may_be(tmp_path):
+    # SHELL-02: a cached index.html or version.json would send a reloaded tab back to chunks the release removed.
+    from fastapi import FastAPI
+    from fastapi.staticfiles import StaticFiles
+
+    from app.shared.security_headers import SecurityHeadersMiddleware
+
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<!doctype html><title>ERP</title>", encoding="utf-8")
+    (tmp_path / "version.json").write_text('{"version": "abc1234", "date": "", "news": []}', encoding="utf-8")
+    (tmp_path / "assets" / "MachinesPage-abc.js").write_text("export {}", encoding="utf-8")
+    site = FastAPI()
+    site.add_middleware(SecurityHeadersMiddleware)
+    site.mount("/", StaticFiles(directory=tmp_path, html=True), name="frontend")
+    client = TestClient(site)
+
+    assert client.get("/").headers["cache-control"] == "no-store"
+    version = client.get("/version.json")
+    assert version.status_code == 200 and version.json()["version"] == "abc1234"
+    assert version.headers["cache-control"] == "no-store"
+    assert "cache-control" not in client.get("/assets/MachinesPage-abc.js").headers
