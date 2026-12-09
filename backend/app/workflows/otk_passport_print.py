@@ -44,7 +44,8 @@ from app.modules.production.api import production_uow_factory, techcards_uow_fac
 from app.modules.production.application import ConcurrentProductionUpdate
 from app.modules.production.autoplan_api import references_uow_factory
 from app.modules.production.domain import ProductionValidationError
-from app.modules.production.qc_items import AUTOMATIC_INSPECTOR, DecideItemCommand, ReviewState, decide_item, latest_reviews
+from app.modules.production.qc_items import (AUTOMATIC_INSPECTOR, DecideItemCommand, QcRefused, ReviewState, decide_item,
+                                              latest_reviews)
 from app.modules.production.quality import QC_BOX_ACCEPTED_TOPIC
 from app.modules.production.traceability import SerialStatus
 from app.modules.production.vswr import VSWR_PASSED_TOPIC, VswrVerdict
@@ -212,8 +213,10 @@ def _checklist(serial, task, now, factory, techcards, refs):
     from .qc_items_api import _checklist as checklist_of
     from .qc_plan_api import build_plan
 
+    from .otk_sample import context_vswr_rule
+
     plan, context = build_plan(task, now, factory, techcards, refs)
-    return checklist_of(plan, context, serial), plan["etk"]["revision"]
+    return checklist_of(plan, context, serial), plan["etk"]["revision"], context_vswr_rule(context)
 
 
 def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse) -> str:
@@ -234,14 +237,14 @@ def after_pass(payload: dict, now: datetime, factory, techcards, refs, warehouse
     if _accepted(serial.status) or (review is not None and review.state is ReviewState.ACCEPTED):
         return "already_accepted"
     version = review.version if review is not None and review.state is ReviewState.OPEN else 0
-    checklist, revision = _checklist(serial, task, now, factory, techcards, refs)
+    checklist, revision, rule = _checklist(serial, task, now, factory, techcards, refs)
     # Контролёр — «автоматически (стенд ВАЦ)»; id — мерявшего (решение ОТК ссылается на пользователя), он сам — в журнале.
     automatic = Actor(id=actor.id, name=AUTOMATIC_INSPECTOR, department="ОТК")
     try:
         decide_item(DecideItemCommand(serial_id=serial.id, decision="accept", expected_version=version,
                                       checklist=checklist, etk_revision=revision, actor=automatic, now=now,
-                                      automatic=True, operator=actor), factory())
-    except (ProductionValidationError, ConcurrentProductionUpdate) as error:
+                                      automatic=True, operator=actor, vswr=rule), factory())
+    except (ProductionValidationError, ConcurrentProductionUpdate, QcRefused) as error:
         log.info("ОТК %s: без автоматической приёмки — %s", serial.serial_number, error)
         return "not_accepted"
     from .batch_passport import is_batch_task, print_batch_when_complete

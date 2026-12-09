@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+import re
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -38,8 +39,10 @@ from app.modules.production.qc_items import (
     accept_batch,
     attempt_measurement,
     batch_block,
+    defect_class_refusal,
     batch_candidates,
-    batch_vswr_gaps,
+    vswr_gaps,
+    vswr_witnesses,
     final_boxes,
     latest_measurements,
     missing_measurements,
@@ -55,7 +58,7 @@ from app.shared.http_auth import Principal, production_overview_principal, produ
 
 from .batch_passport import print_batch_when_complete
 from .coax_vswr_api import _task
-from .otk_sample import OtkState, vswr_requirement, vswr_witness
+from .otk_sample import OtkState, context_vswr_rule, vswr_requirement
 from .qc_plan_api import ELECTRIC_SECTION, build_plan
 
 Factory = Annotated[Callable[[], Any], Depends(production_uow_factory)]
@@ -153,12 +156,6 @@ def _missing_of(context: Mapping[str, Any]):
         in_sample=otk.in_sample(serial.position))
 
 
-def _witness_of(context: Mapping[str, Any]):
-    """Свидетель КСВН изделия по ЭТК задания (`otk_sample.vswr_witness`): одно правило для окна и для приёмки —
-    без годного замера КСВН партия не принимается (QUALITY-06, -M01)."""
-    return vswr_witness(context.get("control") if context["coax"] else None, context["otk"])
-
-
 def _check_value(check) -> dict[str, Any]:
     text = str(check.value or "").strip() or ("годно" if check.result == "ok" else "не годно")
     return {"text": text, "bad": check.result == "fail"}
@@ -196,12 +193,14 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
     kinds: set[str] = set()
     items = []
     missing_of = _missing_of(context)
-    # «Принять можно» — та же проверка, что у POST (`accept_batch` → `batch_vswr_gaps`): принимаются все, кроме
-    # отсеянных автоматически (`blocked`); изделие без свидетеля КСВН — `vswr_gap`, окно целиком — `accept_refusal`.
+    # «Принять можно» — та же проверка, что у POST (`accept_batch`: правило свидетеля `witness_of`, 409): принимаются
+    # все, кроме отсеянных автоматически (`blocked`). Экран пересчитывает «можно» сам по `items[].vswr_witness`: отказ —
+    # если среди НЕ отсеянных есть изделие с `vswr_witness.passes == false`; отсев образца покрытие его группы не снимает
+    # (решает замер образца). POST всё равно перепроверяет всё под замком задания.
     blocks = {serial.id: batch_block(queue.latest.get(serial.id), attempt_measurement(
         serial, queue.latest.get(serial.id), reviews, last.get(serial.id))) for serial in candidates}
-    gaps = batch_vswr_gaps(candidates, {serial.id for serial in candidates if blocks[serial.id] is None}, serials,
-                           queue.latest, reviews, last, _witness_of(context))
+    witnesses = vswr_witnesses(serials, queue.latest, last, context_vswr_rule(context).witness)
+    gaps = vswr_gaps([serial for serial in candidates if blocks[serial.id] is None], witnesses)
     gap_of = {gap.serial.id: gap.text for gap in gaps}
     for serial in candidates:
         latest = queue.latest.get(serial.id)
@@ -228,6 +227,9 @@ def qc_batch_accept_view(task_id: UUID, _principal: Annotated[Principal, Depends
             # QUALITY-06/M01: почему изделие не принять по КСВН (нет своего годного замера / образец выборки не померен
             # годно или не принят); None — по КСВН принять можно. Снять с приёмки — отсеять.
             "vswr_gap": gap_of.get(serial.id),
+            # Чей замер КСВН покрывает изделие и годен ли он: {position, number, own, outcome, passes}; None — ЭТК КСВН
+            # изделия не требует и своего замера нет.
+            "vswr_witness": witnesses[serial.id].as_json() if witnesses.get(serial.id) is not None else None,
             # Подсказка — только код из списка дефектов окна; кода нет в СТО задания — место без кода.
             "suggest": ({"code": block.code if block.code in codes else None, "location": block.location}
                         if block is not None and block.code is not None else None),
@@ -290,6 +292,26 @@ def catalogued_defects(entries: Sequence[BatchDefectInput], catalogue: Mapping[s
     return tuple(defects)
 
 
+_STO_CODE = re.compile(r"(?<![\d.])(\d+\.\d+(?:\.\d+)+)(?![\d.])")
+
+
+def box_use_as_is_refusal(inspection) -> str:
+    """«Использовать как есть» брака КОРОБКИ (`quality.decide_qc_rejection`, ревью #1289 п. 7): то же правило класса,
+    что у брака изделия (`qc_items.defect_class_refusal`, СТО ФРАК-001-2026 п. 5.3.7, п. 3.2). У брака коробки есть
+    только текст «характер / описание»: дефекты — коды СТО в нём («4.6.16 …»), класс — из СТО; кода нет — класс не
+    определён, при сомнении берётся более тяжёлый (СТО ФРАК-003-2026, разд. 5) — нельзя."""
+    from app.modules.techcards.td_sto import sto_defect
+
+    text = f"{inspection.defect_character or ''} {inspection.defect_description or ''}"
+    defects = []
+    for position, code in enumerate(dict.fromkeys(_STO_CODE.findall(text)), 1):
+        row = sto_defect(code)
+        defects.append(ReviewDefect(position=position, code=code if row else None,
+                                    name=(row or {}).get("defect") or code,
+                                    defect_class=(row or {}).get("class") or None, location=""))
+    return defect_class_refusal(inspection.defect_number or "брак коробки", defects)
+
+
 def catalogue_by_code(plan: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     return {row["code"]: row for row in defect_catalogue(plan)}
 
@@ -304,8 +326,9 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
                     principal: Annotated[Principal, Depends(production_quality_principal)], now: Now,
                     factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
     """«Принять партию»: отсеянные — «На доработку» / «Брак» с дефектами, остальные сданные — «Годен» партией ОТК, одной
-    транзакцией под замком задания. Версия задания (или набор изделий окна) изменилась — 409; отсеянное не в очереди,
-    негодное не отсеяно, дефекта нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там
+    транзакцией под замком задания. Версия задания (или набор изделий окна) изменилась, негодное не отсеяно, нет годного
+    замера КСВН, которого требует ЭТК (правило свидетеля) — 409 (отказ по состоянию); отсеянное не в очереди, дефекта
+    нет в СТО, нечего принимать — 422. Паспорт на партию — на принтер ОТК, если там
     включено «сразу»."""
     task, plan, context, _serials, _reviews, _boxes, _measurements, checklist_of = _prepared(
         task_id, now, factory, techcards, refs)
@@ -315,7 +338,7 @@ def qc_batch_accept(task_id: UUID, payload: BatchAcceptInput,
             task_id=task.id, expected_version=payload.version, sifted=sifted, checklist_of=checklist_of,
             etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now,
             expected_items=frozenset(payload.items) if payload.items is not None else None,
-            missing_of=_missing_of(context), vswr_witness=_witness_of(context)), factory()))
+            missing_of=_missing_of(context), vswr=context_vswr_rule(context)), factory()))
     except VswrMissing as error:
         # QUALITY-06: ЭТК требует замер КСВН, годного нет (своего или образца) — ничего не принято, паспорта нет.
         raise HTTPException(status_code=409, detail=str(error)) from error

@@ -659,9 +659,10 @@ def test_box_acceptance_refuses_a_coax_assembly_without_its_required_measurement
     numbers = [item["factory_number"] for item in _task_card(client, task)["items"]]
     refused = _box_qc(client, box, 3)
     assert refused.status_code == 409, refused.text
-    # Мерить по ЭТК — №1 и №3 (КСВН 1 из 2); №2 вне выборки КСВН — его в отказе нет.
+    # Мерить по ЭТК — №1 и №3 (КСВН 1 из 2); №2 вне выборки КСВН следует образцу №1, который не измерен (ревью #1289).
     detail = refused.json()["detail"]
-    assert "ЭТК требует замер КСВН" in detail and numbers[0] in detail and numbers[2] in detail and numbers[1] not in detail
+    assert "ЭТК требует замер КСВН" in detail and numbers[0] in detail and numbers[2] in detail
+    assert f"{numbers[1]} — образец выборки {numbers[0]}: не измерен" in detail
     assert {client.get(f"/api/production/vswr/tasks/{task['id']}/serials/{position}/passport").json()["product"]["status"]
             for position in (1, 2, 3)} == {IN_WORK}
     analyser = _instrument(client)
@@ -680,8 +681,9 @@ def test_box_acceptance_of_an_item_outside_the_otk_sample_is_not_held_by_the_vsw
     task = _launch(client, _coax_etk({"mode": "sample", "every": 2}, "КБ18"), key="otk-box-out-1", quantity=2)
     box = _hand(task, 2)
     refused = _box_qc(client, box, 2)
-    outside = _item(_task_card(client, task), 2)["factory_number"]
-    assert refused.status_code == 409 and outside not in refused.json()["detail"]   # мерить — только образец №1
+    sample, outside = (_item(_task_card(client, task), position)["factory_number"] for position in (1, 2))
+    # Мерить — только образец №1; №2 вне выборки ОТК ждёт его годного замера (свидетель, ревью #1289).
+    assert refused.status_code == 409 and f"{outside} — образец выборки {sample}: не измерен" in refused.json()["detail"]
     assert client.post("/api/production/vswr", json=_body(task, _instrument(client), GOOD, position=1)).status_code == 200
     accepted = _box_qc(client, box, 2)
     assert accepted.status_code == 200, accepted.text
@@ -739,7 +741,7 @@ def test_use_as_is_is_refused_for_a_critical_vswr_defect_and_no_passport_is_serv
     assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport").json()["passport_available"] is False
     _minor_defect(serial_id)   # даже записанный «малозначительный» не перекрывает негодный замер
     refused = _dispose(client, serial_id, "Акт 03.12-11")
-    assert refused.status_code == 422, refused.text
+    assert refused.status_code == 409, refused.text   # отказ по состоянию брака (не неверный ввод)
     assert "5.3.7" in refused.json()["detail"] and "5.8.1" in refused.json()["detail"]
     assert _serial_status(serial_id) == "Брак" and _card(client, serial_id)["item"]["disposition"] is None
     assert client.get(f"/api/production/vswr/tasks/{task['id']}/serials/1/passport.pdf").status_code == 409
@@ -761,7 +763,7 @@ def test_use_as_is_for_a_minor_defect_takes_the_item_out_of_defect_at_once(produ
     assert rejected.status_code == 200, rejected.text
     number = rejected.json()["defect_number"]
     unclassified = _dispose(client, serial_id, "Акт 03.12-11")
-    assert unclassified.status_code == 422 and "без кода и класса СТО" in unclassified.json()["detail"]
+    assert unclassified.status_code == 409 and "без кода и класса СТО" in unclassified.json()["detail"]
     _minor_defect(serial_id)
     disposed = _dispose(client, serial_id, "Акт 03.12-11")
     assert disposed.status_code == 200, disposed.text

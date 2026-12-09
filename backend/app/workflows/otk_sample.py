@@ -17,17 +17,20 @@ from typing import Any
 from uuid import UUID
 
 from app.modules.production.qc_items import (
+    NO_VSWR,
     NOT_ESCALATED,
     SAMPLE_MODES,
     AcceptBySampleCommand,
     Escalation,
     VswrMissing,
+    VswrRule,
     accept_by_sample,
     covering_sample,
+    item_witness,
+    latest_measurements,
     latest_reviews,
-    numbers_list,
     task_escalation,
-    vswr_withheld,
+    vswr_witnesses,
 )
 from app.modules.production.traceability import SerialUnit
 from app.modules.techcards.etk_builder import (
@@ -117,14 +120,10 @@ def vswr_requirement(vswr: Mapping[str, Any] | None,
     return lambda serial: vswr_required(vswr, control, serial.position)
 
 
-def vswr_witness(vswr: Mapping[str, Any] | None, otk: OtkState) -> Callable[[SerialUnit], int | None]:
-    """Чей годный замер КСВН покрывает изделие по ЭТК (`qc_items.batch_vswr_gaps`, QUALITY-06/M01): само изделие, если
-    стенд его меряет (`OtkState.measured`: «Контроль КСВН» и «Контроль ОТК», на сплошном контроле — каждое); иначе
-    образец ОТК (1 шт. на партию / 1 из N), если его меряют; иначе первое изделие его группы «Контроль КСВН 1 из N»,
-    если его меряют. None — КСВН изделия ЭТК не проверяет (не коаксиальная сборка, «не проверять», 708К.)."""
-    if vswr is None:
-        return lambda _serial: None
-
+def _witness(vswr: Mapping[str, Any], otk: OtkState) -> Callable[[SerialUnit], int | None]:
+    """Позиция свидетеля КСВН изделия по ЭТК: само изделие, если стенд его меряет (`OtkState.measured`: «Контроль КСВН»
+    и «Контроль ОТК», на сплошном контроле — каждое изделие выборки КСВН); иначе образец ОТК (1 шт. на партию / 1 из N),
+    если его меряют; иначе первое изделие его группы «Контроль КСВН 1 из N», если его меряют; иначе None."""
     def witness(serial: SerialUnit) -> int | None:
         position = serial.position
         if otk.measured(vswr, position):
@@ -139,6 +138,42 @@ def vswr_witness(vswr: Mapping[str, Any] | None, otk: OtkState) -> Callable[[Ser
         return None
 
     return witness
+
+
+def vswr_rule(vswr: Mapping[str, Any] | None, otk: OtkState) -> VswrRule:
+    """Свидетель КСВН задания для правила `qc_items.witness_of` (одно для приёмки и паспорта): `witness` — с учётом
+    сплошного контроля задания (приёмка), `planned` — по плану ЭТК (паспорт, закрытие коробок). `vswr` — «Контроль
+    КСВН» коаксиальной сборки; None (не коаксиальная, «не проверять», 708К.) — КСВН не требуется."""
+    if vswr is None or vswr.get("mode") == "none":
+        return NO_VSWR
+    return VswrRule(witness=_witness(vswr, otk), planned=_witness(vswr, OtkState(otk.control)))
+
+
+def vswr_witness(vswr: Mapping[str, Any] | None, otk: OtkState) -> Callable[[SerialUnit], int | None]:
+    """Позиция свидетеля КСВН для приёмки (`vswr_rule(...).witness`) — стабильное имя для других модулей."""
+    return vswr_rule(vswr, otk).witness
+
+
+def document_vswr_rule(document: Mapping[str, Any] | None, otk: OtkState | None = None) -> VswrRule:
+    """`vswr_rule` по документу ЭТК (без сплошного контроля, если `otk` не задан)."""
+    return vswr_rule(coax_vswr_control(document), otk or OtkState(otk_control(document)))
+
+
+def context_vswr_rule(context: Mapping[str, Any]) -> VswrRule:
+    """`vswr_rule` по контексту `qc_plan_api.build_plan` (контроль КСВН, состояние ОТК задания)."""
+    return vswr_rule(context.get("control") if context["coax"] else None, context["otk"])
+
+
+def late_vswr_gap(document: Mapping[str, Any] | None) -> Callable[[Any, SerialUnit, Any], str | None]:
+    """Для `vswr.RecordVswrCommand.vswr_gap`: у принятого ОТК изделия годного замера, которого требует ЭТК, нет
+    (свидетель по плану ЭТК не годен) — текст пробела, замер разрешён как поздний; иначе None."""
+    planned = document_vswr_rule(document).planned
+
+    def gap(uow, serial: SerialUnit, review) -> str | None:
+        found = item_witness(uow, serial, review, planned)
+        return found.gap if found is not None and not found.passes else None
+
+    return gap
 
 
 def otk_state_in(uow, task_id: UUID, document: Mapping[str, Any] | None) -> OtkState:
@@ -169,34 +204,34 @@ def accept_covered(task, actor: Actor, now: datetime, factory, techcards, refs, 
     state: OtkState = context["otk"]
     if not state.sampled and not strict:
         return []
-    required = vswr_requirement(context["control"] if context["coax"] else None, context["document"])
     return accept_by_sample(AcceptBySampleCommand(
         task_id=task.id, mode=state.mode, every=state.every,
         checklist_of=lambda serial: _checklist(plan, context, serial), etk_revision=plan["etk"]["revision"],
-        actor=actor, now=now, expected_version=expected_version, strict=strict,
-        vswr_required=required or (lambda serial: False)), factory())
+        actor=actor, now=now, expected_version=expected_version, strict=strict, vswr=context_vswr_rule(context)),
+        factory())
 
 
 def box_vswr_guard(techcards_factory) -> Callable[[Any, Any, Sequence[SerialUnit]], None]:
     """Проверка приёмки коробки ОТК партией (`InspectBoxCommand.accepted_guard`, владелец через координатора
-    03.12.2026): коаксиальную сборку, которую ЭТК велит мерить, без годного замера КСВН или решения «использовать
-    как есть» коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается. Изделия вне выборки ОТК и
-    не коаксиальные — как раньше."""
+    03.12.2026): изделие без годного замера КСВН, которого требует ЭТК (свидетель `witness_of` с учётом сплошного
+    контроля), коробкой не принять — `VswrMissing` (409) с номерами, ничего не принимается."""
     from .coax_vswr_api import _task_etk
 
     def guard(uow, task, serials: Sequence[SerialUnit]) -> None:
         if not serials:
             return
         document, _etk, _current = _task_etk(techcards_factory, task)
-        required = vswr_requirement(coax_vswr_control(document), document)
-        if required is None:
-            return
+        rule = document_vswr_rule(document, otk_state_in(uow, task.id, document))
         reviews = getattr(uow, "qc_reviews", None)
         latest = latest_reviews(list(reviews.for_task(task.id))) if reviews is not None else {}
-        missing = vswr_withheld(serials, latest, list(uow.vswr.list_for_task(task.id)), required)
+        everyone = list(uow.serials.list_for_task(task.id))
+        witnesses = vswr_witnesses(everyone, latest, latest_measurements(list(uow.vswr.list_for_task(task.id))),
+                                   rule.witness)
+        missing = [serial for serial in serials if (found := witnesses.get(serial.id)) is not None and not found.passes]
         if missing:
-            numbers = numbers_list([serial for serial in serials if serial.id in missing])
-            raise VswrMissing(f"ЭТК требует замер КСВН, годного замера нет: {numbers} — сначала замер на стенде ВАЦ, "
-                              "затем приёмка коробки (паспорт без замера не выдаётся)")
+            raise VswrMissing("ЭТК требует замер КСВН, годного нет: " + "; ".join(
+                f"{serial.factory_number or f'№ {serial.position}'} — {witnesses[serial.id].gap}" for serial in missing[:5])
+                + (f" и ещё {len(missing) - 5}" if len(missing) > 5 else "")
+                + " — сначала замер на стенде ВАЦ, затем приёмка коробки (паспорт без замера не выдаётся)")
 
     return guard

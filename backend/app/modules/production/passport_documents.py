@@ -339,6 +339,9 @@ class RegisterItem:
     item_accepted: bool = False  # принято ОТК по изделию (паспорт печатается сразу), коробка может быть ещё не принята
     conceded: bool = False       # допущено решением о несоответствии «Использовать как есть» (паспорт — с № Б-…)
     repeat: bool = False         # последний замер — перемер старой серии «на границе» (`repeat_of`): ждёт контролёра, если и он border
+    # Готовность своего замера текущей попытки ОТК (`qc_items.stands`: после доработки нужен новый) — для правила
+    # свидетеля КСВН (`qc_items.witness_of`); None — своего замера нет.
+    standing: str | None = None
 
 
 def passport_register(session: Session, project: str | None = None) -> list[RegisterItem]:
@@ -350,7 +353,7 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         ProductionTaskRow,
         ProductionVswrMeasurementRow,
     )
-    from .qc_items import ReviewState
+    from .qc_items import ReviewState, stands
     from .traceability import DefectDisposition, SerialStatus
     from .vswr import readiness
 
@@ -390,14 +393,24 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
                 latest_id[serial_id] = measurement_id
     documents = SqlAlchemyPassportDocumentRepository(session).latest_by_serial(ids)
     last_review: dict[UUID, tuple[int, bool, bool]] = {}
+    standing_of: dict[UUID, tuple[datetime | None, bool]] = {}
     for start in range(0, len(ids), 500):
-        for serial_id, attempt, state, disposition in session.execute(select(
+        for serial_id, attempt, state, disposition, opened_at in session.execute(select(
                 ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt, ProductionQcReviewRow.state,
-                ProductionQcReviewRow.disposition,
+                ProductionQcReviewRow.disposition, ProductionQcReviewRow.opened_at,
         ).where(ProductionQcReviewRow.serial_id.in_(ids[start:start + 500]))):
             if serial_id not in last_review or attempt > last_review[serial_id][0]:
                 conceded = state == ReviewState.REJECTED.value and disposition == DefectDisposition.USE_AS_IS.value
                 last_review[serial_id] = (attempt, state == ReviewState.ACCEPTED.value or conceded, conceded)
+                standing_of[serial_id] = (opened_at, state == ReviewState.REWORK.value
+                                          or disposition == DefectDisposition.REWORK.value)
+
+    def standing(serial_id: UUID) -> str | None:
+        if serial_id not in latest:
+            return None
+        opened_at, reworked = standing_of.get(serial_id, (None, False))
+        attempt = last_review.get(serial_id, (0, False, False))[0]
+        return latest[serial_id][1] if stands(attempt, opened_at, reworked, latest[serial_id][2]) else None
     return [RegisterItem(
         task_id=task.id, project=task.project, item=task.item, name=task.name or "", techcard_id=task.techcard_id,
         # Ревизия, по которой ОТК судит задание: «Обновить норму ОТК» (0228) или закреплённая.
@@ -409,4 +422,5 @@ def passport_register(session: Session, project: str | None = None) -> list[Regi
         status=serial.status, item_accepted=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[1],
         conceded=serial.status != SerialStatus.DEFECT.value and last_review.get(serial.id, (0, False, False))[2],
         repeat=latest[serial.id][3] if serial.id in latest else False,
+        standing=standing(serial.id),
     ) for serial, task in pairs]

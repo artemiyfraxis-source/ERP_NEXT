@@ -30,7 +30,7 @@ from tests.workflows.test_item_passport import _multimeter, _pass_checks
 from tests.workflows.test_otk_passport_print import _choose, _jobs, otk  # noqa: F401
 from tests.workflows.test_otk_sample import _harness, _task_card
 from app.modules.production.infrastructure import ProductionVswrMeasurementRow
-from app.modules.production.qc_items import vswr_cleared
+from app.modules.production.qc_items import witness_of
 from app.shared.public_url import item_passport_path, public_settings
 from app.workflows import coax_public_passport as public_api
 from app.workflows import qc_batch_accept
@@ -111,7 +111,8 @@ def test_a_harness_window_shows_the_handed_items_and_refuses_what_cannot_be_acce
     version = window["task"]["version"]
 
     refused = _post(client, task, version)
-    assert refused.status_code == 422 and second["number"] in refused.json()["detail"], refused.text
+    # Негодное не отсеяно — отказ по состоянию изделий: 409, как и отказ по КСВН этого же POST (ревью #1289).
+    assert refused.status_code == 409 and second["number"] in refused.json()["detail"], refused.text
     assert _post(client, task, version + 1).status_code == 409
     changed = _post(client, task, version, [_sift(second, "rework", {"code": "4.13.1", "location": "КЗ"})],
                     items=[item["serial_id"] for item in window["items"][:4]])
@@ -269,7 +270,7 @@ def test_a_coax_batch_needs_failed_vswr_sifted_and_refuses_an_item_without_the_v
     assert (first["vswr_gap"], second["vswr_gap"], third["vswr_gap"]) == (None, None, "нет годного замера КСВН")
     assert window["accept_refusal"] and third["number"] in window["accept_refusal"]
     refused = _post(client, task, window["task"]["version"])
-    assert refused.status_code == 422 and "КСВН негоден" in refused.json()["detail"]
+    assert refused.status_code == 409 and "КСВН негоден" in refused.json()["detail"]
     sift = [_sift(second, "reject", {"code": "5.8.1", "location": second["suggest"]["location"]})]
 
     refused = _post(client, task, window["task"]["version"], sift)
@@ -410,18 +411,20 @@ def test_a_borderline_or_held_measurement_must_be_sifted_and_is_never_cleared(pr
     assert failed["suggest"] == {"code": None, "location": "1,42 при 1 800 МГц > 1,35"}
     refused = _post(client, task, window["task"]["version"],
                     [_sift(failed, "reject", {"code": None, "name": "КСВН", "location": "1,42"})])
-    assert refused.status_code == 422, refused.text
+    assert refused.status_code == 409, refused.text   # отказ по состоянию изделий, как и по КСВН (не неверный ввод)
     assert "ждёт подтверждения" in refused.json()["detail"] and "на границе" in refused.json()["detail"]
     # Принятое партией: замер своей попытки не годен / на границе / ждёт — паспорт не выдаётся; замера нет — тоже
     # (QUALITY-06: исключение 07.12 снято), годный — выдаётся.
-    review = QcReview(id=uuid4(), serial_id=uuid4(), attempt=1, state=ReviewState.ACCEPTED, version=2, etk_revision=None,
-                      opened_at=NOW, checks=(), reason=BY_BATCH)
     with app.state.production_uow_factory() as uow:
         measurements = list(uow.vswr.list_for_task(UUID(task["id"])))
+    assert {measurement.outcome.value for measurement in measurements} == {"held", "border", "fail"}
     for measurement in measurements:
-        assert not vswr_cleared(True, measurement, review)
-    assert not vswr_cleared(True, None, review)
-    assert vswr_cleared(False, None, review)
+        own = witness_of(1, "№ 1", 1, measurement.outcome.value, lambda _position: ("", None))
+        assert own is not None and own.own and not own.passes
+        # Свой замер решает всегда — годный образец группы его не перекрывает.
+        assert not witness_of(2, "№ 2", 1, measurement.outcome.value, lambda _position: ("№ 1", "pass")).passes
+    assert not witness_of(1, "№ 1", 1, None, lambda _position: ("", None)).passes
+    assert witness_of(1, "№ 1", None, None, lambda _position: ("", None)) is None   # КСВН не требуется
 
 
 def test_a_reworked_item_is_judged_by_its_own_attempt_not_by_the_old_failed_measurement(otk):  # noqa: F811
@@ -508,7 +511,8 @@ def test_a_coax_batch_refuses_missing_vswr_by_the_etk_rule_whatever_the_otk_mode
 
 def test_a_sampled_batch_is_accepted_only_behind_a_measured_and_accepted_sample(otk):  # noqa: F811
     """QUALITY-M01: «Контроль ОТК 1 шт. на партию» — изделия 2 и 3 идут за образцом 1. Образец не померен — запрет с
-    его номером; померен, но отсеян — его группа не покрыта; померен и принимается — партия принимается, паспорт на 3."""
+    его номером; померен негодно — его группа не покрыта, отсев образца этого не меняет; перемерен годно — партия
+    принимается, паспорт на 3 (решает замер образца, ревью #1289)."""
     client, sessions, warehouse = otk
     _choose(warehouse)
     _as(QUALITY)
@@ -518,21 +522,32 @@ def test_a_sampled_batch_is_accepted_only_behind_a_measured_and_accepted_sample(
     _hand(task, 3)
     window = _window(client, task)
     first, second, third = window["items"]
-    sample_gap = f"образец выборки {first['number']} не померен годно или не принят ОТК"
+    sample_gap = f"образец выборки {first['number']}: не измерен"
     assert [item["vswr_gap"] for item in window["items"]] == ["нет годного замера КСВН", sample_gap, sample_gap]
+    assert [item["vswr_witness"] for item in window["items"]] == [
+        {"position": 1, "number": first["number"], "own": True, "outcome": None, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "passes": False},
+        {"position": 1, "number": first["number"], "own": False, "outcome": None, "passes": False}]
     refused = _post(client, task, window["task"]["version"])
     assert refused.status_code == 409, refused.text
-    assert f"образец выборки не померен годно или не принят ОТК — {first['number']}" in refused.json()["detail"]
+    assert f"{sample_gap} (за ним {second['number']}, {third['number']})" in refused.json()["detail"]
+    assert refused.json()["detail"] == window["accept_refusal"]
 
     analyser = _instrument(client)
-    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1)).status_code == 200
+    assert client.post("/api/production/vswr", json=_body(task, analyser, BAD, position=1)).status_code == 200
     window = _window(client, task)
-    assert window["accept_refusal"] is None
-    rework = _sift(first, "rework", {"code": None, "name": "Перепаять разъём", "location": "конец А"})
+    # Образец измерен негодно: он сам отсеивается (`blocked`); задание на сплошном контроле — 2 и 3 мерятся сами
+    # (свидетель — само изделие): с отсеянным образцом партия не принимается, ничего не записано.
+    assert [item["vswr_witness"]["passes"] for item in window["items"]] == [False, False, False]
+    assert [item["vswr_witness"]["own"] for item in window["items"]] == [True, True, True]
+    rework = _sift(window["items"][0], "rework", {"code": None, "name": "Перепаять разъём", "location": "конец А"})
     refused = _post(client, task, window["task"]["version"], [rework])
-    assert refused.status_code == 409 and "нет годного замера" not in refused.json()["detail"], refused.text
-    assert second["number"] in refused.json()["detail"] and _audit("production.qc_item_decided") == []
+    assert refused.status_code == 409 and second["number"] in refused.json()["detail"], refused.text
+    assert _audit("production.qc_item_decided") == []
 
+    assert client.post("/api/production/vswr", json=_body(task, analyser, GOOD, position=1, name="sn1-again.csv")).status_code == 200
+    window = _window(client, task)
+    assert window["accept_refusal"] is None and all(item["vswr_witness"]["passes"] for item in window["items"])
     response = _post(client, task, window["task"]["version"])
     assert response.status_code == 200 and response.json()["accepted"] == 3, response.text
     assert client.get(f"/api/production/qc/tasks/{task['id']}/batch-passport").json()["quantity"] == 3
@@ -540,7 +555,7 @@ def test_a_sampled_batch_is_accepted_only_behind_a_measured_and_accepted_sample(
 
 def test_a_coax_batch_the_etk_does_not_measure_is_accepted_without_vswr(otk):  # noqa: F811
     """708К.: «Контроль КСВН: не проверять» — КСВН не требуется: коробка такого задания принимается ОТК без замеров, как
-    раньше (`box_vswr_guard` → `vswr_cleared` молчит); свидетеля КСВН у изделий нет."""
+    раньше (`box_vswr_guard` → `witness_of` молчит); свидетеля КСВН у изделий нет."""
     from app.workflows.otk_sample import OtkState, vswr_witness
     from tests.workflows.test_otk_sample import _box_qc
 

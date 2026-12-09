@@ -48,11 +48,12 @@ from app.modules.production.qc_items import (
     rework_done,
     task_queue,
     vswr_since,
+    item_witness,
     vswr_withheld,
 )
 from app.modules.production.traceability import DefectDisposition, DefectStatus, SerialStatus, SerialUnit
 from app.modules.production.vna_profiles import stand_note_of
-from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, verdict_name
+from app.modules.production.vswr import LossVerdict, VswrMeasurement, VswrVerdict, is_vna, verdict_name
 from app.modules.techcards.etk_builder import otk_control, vswr_in_sample
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production.vna_session_infrastructure import VnaSessionRow
@@ -73,10 +74,11 @@ from .coax_passport_archive import OTK_ACCEPTED
 from .coax_vswr_api import _task, _task_etk, coax_config, etk_control, loss_norm_result
 from .batch_passport import batch_summary, print_batch_when_complete
 from .otk_passport_print import print_after_accept
-from .otk_sample import OtkState, accept_covered, otk_state, vswr_requirement
+from .otk_sample import OtkState, accept_covered, context_vswr_rule, otk_state
 from .qc_batch_accept import BatchDefectInput, ReadFactory, catalogue_by_code, catalogue_view, catalogued_defects, quick_codes
 from .qc_board_projects import BoardRules, board_projects
 from .qc_plan_api import _usable, build_plan, usable_controls
+from app.modules.production.rf_infrastructure import RfRepository
 
 router = APIRouter(prefix="/api/production", tags=["production"])
 log = logging.getLogger(__name__)
@@ -298,6 +300,8 @@ def _vswr_result(item: VswrMeasurement | None, instruments: dict[UUID, Any]) -> 
         "stand_note": stand_note_of(item.file_meta),
         # СТО ФРАК-002 п. 12.4.1 (0258): причина повторного измерения — в таблице попыток окна изделия ОТК.
         "remeasure_reason": item.remeasure_reason,
+        # Почему замер решён так (неполная полоса, предел стенда, затухание) — текст дефекта окна замера (#1291).
+        "verdict_reason": item.verdict_reason,
     }
 
 
@@ -463,7 +467,8 @@ def qc_task(task_id: UUID, _principal: Annotated[Principal, Depends(qc_view_prin
         otk: OtkState = context["otk"]
         queue = task_queue(boxes, serials, reviews)
         control = context.get("control") if context["coax"] else None
-        withheld = vswr_withheld(serials, queue.latest, measurements, vswr_requirement(control, context["document"]))
+        # Паспорт — по правилу свидетеля КСВН (`qc_items.witness_of`, по плану ЭТК): то же, что у паспорта и «Паспортов».
+        withheld = vswr_withheld(serials, queue.latest, measurements, context_vswr_rule(context).planned)
         # «Контроль ОТК» каждое изделие — паспорт на партию только у принятых «партией ОТК» (если такие есть).
         by_batch = not otk.sampled and any(accepted_by_batch(review) for review in queue.latest.values())
         batch = (batch_summary(uow, task, serials, queue.latest, withheld, by_batch=by_batch)
@@ -616,11 +621,15 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
         # КСВН окна (последний замер изделия, `measurements[0]` ответа).
         judged = measurements[-1]
     otk: OtkState = context["otk"]
-    required = vswr_requirement(context["control"] if context["coax"] else None, context["document"])
-    # ЭТК велит мерить изделие, а годного замера (или «использовать как есть») нет — карточка просит замер.
-    missing = serial.id in vswr_withheld([serial], {serial.id: latest} if latest is not None else {}, measurements, required)
+    # ЭТК велит мерить изделие (само или образец его группы), а годного замера нет — карточка просит замер
+    # (`qc_items.witness_of`, как паспорт); `vswr_witness` — чей замер покрывает изделие.
+    with factory() as uow:
+        witness = item_witness(uow, serial, latest, context_vswr_rule(context).planned)
+        rf_roles = {item_id: details.role for item_id, details in RfRepository(uow.session).list().items()}
+    missing = witness is not None and not witness.passes
     item.update(otk_sample=otk.sampled and otk.in_sample(serial.position), accepted_by_sample=accepted_by_sample(latest),
-                otk_control=otk.as_json(), vswr_missing=missing)
+                otk_control=otk.as_json(), vswr_missing=missing,
+                vswr_witness=witness.as_json() if witness is not None else None)
     fresh = checklist_points(_facts(plan, context, serial))
     judged_note = _judged_note(vswr, plan, task)
     return {
@@ -649,9 +658,12 @@ def qc_item(serial_id: UUID, _principal: Annotated[Principal, Depends(qc_view_pr
                       "disposition": review.disposition.value if review.disposition else None}
                      for review in reversed(reviews)],
         "instruments": [{"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
-                         "verification_due": _iso(entry.verification_due), "without_verification": False} for entry in usable] + [
+                         "verification_due": _iso(entry.verification_due), "without_verification": False,
+                         # ВАЦ ли прибор — то же правило, что у записи замера (`vswr.is_vna`: роль ВЧ-карточки), #1291.
+                         "is_vna": is_vna(entry, rf_roles.get(entry.id, "unknown"))} for entry in usable] + [
             {"id": str(entry.id), "inventory_number": entry.inventory_number, "name": entry.name,
-             "verification_due": None, "without_verification": True} for entry in usable_controls(registry.values())],
+             "verification_due": None, "without_verification": True, "is_vna": False}
+            for entry in usable_controls(registry.values())],
         "defects": plan["defects"], "sto": plan["sto"],
         "machine": {"vna": bool(context["coax"]), "analyser_id": analyser,
                     "link": f"?section=machines&tab=vna&otk_serial={serial.factory_number or serial.serial_number}"},
@@ -716,7 +728,7 @@ def qc_item_decision(serial_id: UUID, payload: DecisionInput,
         serial_id=serial.id, decision=payload.decision, expected_version=payload.version, checklist=checklist,
         etk_revision=plan["etk"]["revision"], actor=principal.actor, now=now, reason=payload.reason,
         defect_character=payload.defect_character, defect_description=payload.defect_description,
-        defects=defects), factory()))
+        defects=defects, vswr=context_vswr_rule(_context)), factory()))
     covered: list[UUID] = []
     otk: OtkState = _context["otk"]
     if otk.sampled:
@@ -758,9 +770,10 @@ def _accept_covered_quietly(task, actor, now: datetime, factory, techcards, refs
 def qc_item_disposition(serial_id: UUID, payload: DispositionInput,
                         principal: Annotated[Principal, Depends(production_edit_principal)], now: Now,
                         factory: Factory, techcards: Techcards, refs: Refs, warehouse: Warehouse) -> dict:
+    _serial_, _task_, _plan, context, _checklist_ = _prepared(serial_id, now, factory, techcards, refs)
     review = _execution(lambda: dispose_item(DisposeItemCommand(
         serial_id=serial_id, disposition=payload.disposition, act_reference=payload.act_reference,
-        expected_version=payload.version, actor=principal.actor, now=now), factory()))
+        expected_version=payload.version, actor=principal.actor, now=now, vswr=context_vswr_rule(context)), factory()))
     # Списание последнего изделия задания с паспортом на партию — паспорт на партию на принтер ОТК.
     passport = (print_batch_when_complete(_task(factory, _serial(factory, serial_id).task_id), principal.actor, now,
                                           factory, techcards, refs, warehouse) if review.final else "")

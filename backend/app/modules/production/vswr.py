@@ -20,8 +20,7 @@ from enum import Enum
 from hashlib import sha256
 import json
 import math
-import re
-from typing import TYPE_CHECKING, Any, Mapping, Protocol, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Protocol, Sequence
 from uuid import UUID, uuid4
 
 from app.shared.events import AuditEvent, OutboxMessage
@@ -354,17 +353,28 @@ def decide_verdict(
     return manual, True, reason
 
 
-_VNA_WORDS = re.compile(r"ВАЦ|анализатор\w*\s+цеп|network\s+analy[sz]er|(?<![A-Za-z])VNA(?![A-Za-z])", re.IGNORECASE)
-
-
-def is_vna(instrument) -> bool:
-    """СИ — векторный анализатор цепей (QUALITY-01): средство измерений с программой ВАЦ (`vna_app`), моделью из
-    справочника ВАЦ (`vna_model`) или видом / названием «ВАЦ», «анализатор цепей», VNA."""
+def is_vna(instrument, rf_role: str = "unknown") -> bool:
+    """СИ — векторный анализатор цепей (QUALITY-01, координатор 08.12.2026): решает роль ВЧ-карточки прибора
+    (`rf_infrastructure.RfDetails.role`): «vna» — да; любая другая заданная роль (набор мер, нагрузка, переход, кабель)
+    — нет, что бы ни стояло в названии. Роль не задана («unknown») — программа ВАЦ (`vna_app`) или модель из справочника
+    ВАЦ (`instrument_norms.vna_model`). По словам в названии — никогда."""
     if getattr(instrument, "kind", None) is not None and instrument.kind is not InstrumentKind.MEASURING:
         return False
-    text = f"{instrument.instrument_type or ''} {instrument.name or ''} {instrument.doc_designation or ''}"
-    return bool(getattr(instrument, "vna_app", "") or vna_model(f"{instrument.name} {instrument.doc_designation or ''}")
-                or _VNA_WORDS.search(text))
+    if rf_role == "vna":
+        return True
+    if rf_role not in ("", "unknown"):
+        return False
+    return bool(getattr(instrument, "vna_app", "") or vna_model(f"{instrument.name} {instrument.doc_designation or ''}"))
+
+
+def rf_role(uow, instrument_id: UUID) -> str:
+    """Роль ВЧ-карточки прибора; карточки нет (или репозиторий без сессии — тестовый двойник) — «unknown»."""
+    session = getattr(uow, "session", None)
+    if session is None:
+        return "unknown"
+    from .rf_infrastructure import RfRepository
+
+    return RfRepository(session).get(instrument_id).role or "unknown"
 
 
 def vna_refusal(instrument) -> str:
@@ -521,6 +531,10 @@ class RecordVswrCommand:
     # СТО ФРАК-002 п. 12.4.1: the controller's reason for measuring the item again (`remeasure_reason`); required for every
     # attempt after the first that is not a legacy «на границе» series' re-measure.
     remeasure_reason: str = ""
+    # Поздний замер (координатор 08.12.2026, п. 6 ревью #1289): изделие уже принято ОТК, а годного замера, которого
+    # требует ЭТК, нет — (uow, serial, последняя попытка ОТК) → почему нет («» / None — покрыто). Задаёт слой workflows
+    # (`otk_sample.late_vswr_gap`); None — после решения ОТК замер не записывается.
+    vswr_gap: Callable[[Any, Any, Any], str | None] | None = None
 
 
 def required_ends(norm: Mapping[str, Any]) -> tuple[str, ...]:
@@ -698,6 +712,43 @@ def _prepare_files(
     return tuple(parsed), tuple(sorted(files, key=lambda file: file.end)), sorted(signature, key=lambda entry: entry["ends"]), end_traces
 
 
+# Замер и решение ОТК (координатор 08.12.2026, ревью #1289 п. 3, 6). Замер после ОКОНЧАТЕЛЬНОГО решения («Годен»,
+# «Использовать как есть», коробка принята) не записывается: решение он не меняет и не переоткрывает (так проще и
+# честнее: решение по изделию принято по тому замеру, что был). Одно исключение — поздний замер: изделие принято без
+# годного замера, которого требует ЭТК (решение до 09.12.2026 или образец группы перемерен негодно), — ОТК закрывает
+# пробел замером; запись помечена (`LATE_KEY`, журнал `late_measurement`), больше у изделия ничего не меняется. Брак
+# без решения можно мерить: «как есть» требует годного замера («Сначала измерьте КСВН»).
+LATE_KEY = "late_after_decision"
+AFTER_DECISION = ("Изделие {number} уже решено ОТК ({what}) — замер после решения не записывается и решение не меняет. "
+                  "Перемерить можно до решения")
+
+
+def _measurable(uow, serial, command: "RecordVswrCommand") -> str:
+    """Можно ли мерить изделие сейчас: "" — обычный замер; текст — поздний замер (почему нет покрытия); иначе отказ."""
+    reviews = getattr(uow, "qc_reviews", None)
+    history = list(reviews.for_serial(serial.id)) if reviews is not None else []
+    review = max(history, key=lambda item: item.attempt, default=None)
+    state = getattr(getattr(review, "state", None), "value", None)
+    disposition = getattr(review, "disposition", None)
+    use_as_is = disposition is not None and disposition.value == "Использовать как есть"
+    accepted = serial.status in (SerialStatus.QC_ACCEPTED, SerialStatus.FINISHED_GOODS) or (
+        serial.status is SerialStatus.IN_PROGRESS and (state == "accepted" or (state == "rejected" and use_as_is)))
+    if serial.status is SerialStatus.IN_PROGRESS and not accepted:
+        return ""
+    if serial.status is SerialStatus.DEFECT and state == "rejected" and disposition is None:
+        return ""   # брак ждёт решения — замер до решения («как есть» только по годному замеру)
+    if accepted:
+        gap = command.vswr_gap(uow, serial, review) if command.vswr_gap is not None else None
+        if gap:
+            return gap
+        what = ("«Использовать как есть»" if use_as_is else "«Годен»" if state == "accepted"
+                else f"«{serial.status.value}»")
+        raise ProductionValidationError(AFTER_DECISION.format(number=serial.factory_number or serial.serial_number,
+                                                              what=what))
+    raise ProductionValidationError(
+        f"Изделие {serial.serial_number} уже прошло ОТК («{serial.status.value}») — КСВН меряют до приёмки")
+
+
 def record_vswr(
     command: RecordVswrCommand, uow: QualityUnitOfWork, *, manage_transaction: bool = True,
 ) -> VswrMeasurement:
@@ -726,17 +777,14 @@ def record_vswr(
             if existing.file_meta.get("evidence_signature") != signature:
                 raise ProductionValidationError("Сохранённое измерение этого источника содержит другие данные")
             return existing
-        if serial.status is not SerialStatus.IN_PROGRESS:
-            raise ProductionValidationError(
-                f"Изделие {serial.serial_number} уже прошло ОТК («{serial.status.value}») — КСВН меряют до приёмки",
-            )
+        late = _measurable(uow, serial, command)
         if awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
             raise ProductionValidationError(AWAITING_CONTROLLER)
         instrument = uow.instruments.get(command.instrument_id)
         if instrument is None:
             raise ProductionValidationError("Средство измерения не найдено")
         instrument.validate_for(command.now)
-        if not is_vna(instrument):
+        if not is_vna(instrument, rf_role(uow, instrument.id)):
             raise ProductionValidationError(vna_refusal(instrument))   # QUALITY-01: не штангенциркуль, не мультиметр
         norm = _norm_snapshot(command.norm)
         # A specified norm band always wins; callers cannot shorten the acceptance band.
@@ -795,6 +843,8 @@ def record_vswr(
             file_meta[CONFIRMATION_KEY] = command.confirmation_required.strip()
         if stand_note:
             file_meta.update(stand_top_mhz=float(high), norm_band_to_mhz=float(norm_top), stand_note=stand_note)
+        if late:
+            file_meta[LATE_KEY] = late
         attempt = uow.vswr.next_attempt(serial.id)
         # СТО ФРАК-002 п. 12.4.1 (0258): a re-measure is made only on the controller's decision and with its reason —
         # also when the verdict is set by hand (no norm). Exempt: a legacy «на границе» series' re-measure (`repeat_of`).
@@ -833,6 +883,7 @@ def record_vswr(
                 "loss_norm_db": str(loss.norm_db) if loss.norm_db is not None else None,
                 "loss_verdict": loss.verdict.value,
                 "remeasure_reason": measurement.remeasure_reason,
+                **({"late_measurement": late} if late else {}),
             },
         ))
         publish_passed(uow, measurement, task.id, command.position, command.actor, command.now)

@@ -253,6 +253,12 @@ def sto_defects(codes: list[str]) -> list[dict[str, str]]:
     return result
 
 
+def sto_defect(code: str) -> dict[str, str] | None:
+    """Строка дефекта СТО по его коду («4.6.16», «5.8.1») из любого стандарта; нет такого — None."""
+    code = str(code or "").strip()
+    return next((row for rows in _section_rows().values() for row in rows if row["code"] == code), None)
+
+
 def sto_section_defects(section: str) -> list[dict[str, str]]:
     """Строки дефектов раздела СТО («4.13», «5.8») с подразделами."""
     return list(_section_rows().get(section, []))

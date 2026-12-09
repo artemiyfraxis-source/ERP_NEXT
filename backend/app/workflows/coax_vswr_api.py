@@ -580,6 +580,7 @@ def upload_measurement(
     files = tuple(_file_input(file, payload.instrument_id, principal.actor.id, uow_factory) for file in payload.files or ())
     legacy = None if files else _file_input(payload, payload.instrument_id, principal.actor.id, uow_factory)
     top = stand_top_of(uow_factory, payload.instrument_id, norm)
+    from .otk_sample import late_vswr_gap
     measurement = _guard(lambda: record_vswr(RecordVswrCommand(
         task_id=task.id, position=payload.position, instrument_id=payload.instrument_id,
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
@@ -589,6 +590,7 @@ def upload_measurement(
                       else measured_loss_norm(norm, payload.band_to_mhz)),
         stand_top_mhz=top,
         verdict=payload.verdict, reason=payload.reason, remeasure_reason=payload.remeasure_reason,
+        vswr_gap=late_vswr_gap(document),
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,

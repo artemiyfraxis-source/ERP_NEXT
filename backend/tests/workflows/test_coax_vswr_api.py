@@ -74,7 +74,8 @@ def _launch(client, card, key="vswr-1", quantity=3):
 
 def _instrument(client):
     response = client.post("/api/production/instruments", json={
-        "inventory_number": "ВАЦ-01", "name": "Arinst VNA-DL", "instrument_type": "ВАЦ",
+        # ВАЦ — по программе ВАЦ (роль ВЧ-карточки не задана): `vswr.is_vna`, не по словам в названии.
+        "inventory_number": "ВАЦ-01", "name": "Arinst VNA-DL", "instrument_type": "ВАЦ", "vna_app": "Arinst VL",
         "verification_number": "ПВ-2026-17", "verified_at": "2026-09-01T00:00:00",
         "verification_due": "2027-09-01T00:00:00",
     })
@@ -894,16 +895,16 @@ def test_a_file_up_to_six_mib_passes_the_body_limit_and_a_larger_one_is_refused_
     assert over.status_code == 422 and "больше 6 МБ" in over.json()["detail"], over.text[:200]
 
 
-def _otk_accepted(task, position=1):
-    """Изделие принято ОТК (статус серийного номера, как после приёмки коробки)."""
-    from sqlalchemy import update
+def _otk_accepted(client, task):
+    """Изделие 1 принято ОТК настоящим путём (ревью #1289): сдано коробкой, коробка принята ОТК (`POST /boxes/{id}/qc`)
+    — с той же проверкой замера КСВН (правило свидетеля), что у любой приёмки."""
+    from tests.production.test_qc_items import _hand
 
-    from app.modules.production.infrastructure import ProductionSerialRow
-    with app.state.production_uow_factory() as uow:
-        uow.session.execute(update(ProductionSerialRow).where(
-            ProductionSerialRow.task_id == UUID(task["id"]), ProductionSerialRow.position == position).values(
-            status="Принято ОТК"))
-        uow.commit()
+    box = _hand(task, 1)
+    response = client.post(f"/api/production/boxes/{box.id}/qc", json={
+        "version": 1, "accepted": 1, "rejected": 0, "defect_character": "", "defect_description": "", "instrument_ids": []})
+    assert response.status_code == 200, response.text
+    assert {serial["status"] for serial in response.json()["serials"]} == {"Принято ОТК"}
 
 
 def _hold(task, position=1):
@@ -955,7 +956,7 @@ def test_a_held_pass_is_not_ready_in_the_passports_register_until_the_controller
     item = register()
     # QUALITY-22: годный замер — ещё не паспорт; PDF — после приёмки ОТК.
     assert item["status"] == "not_accepted" and item["pdf_url"] == ""
-    _otk_accepted(task)
+    _otk_accepted(client, task)
     item = register()
     assert item["status"] == "ready" and item["pdf_url"].endswith("/serials/1/passport.pdf")
 
@@ -978,7 +979,7 @@ def test_a_re_measure_after_a_held_pass_is_judged_afresh(production_api):  # noq
         assert uow.vswr.latest_verdicts([serial_id]) == {serial_id: VswrVerdict.PASS}
     with pytest.raises(ProductionValidationError, match="Подтверждать нечего"):
         _confirm_held(task)
-    _otk_accepted(task)
+    _otk_accepted(client, task)
     item = client.get("/api/production/passports/project", params={"project": task["project"]}).json()["kbs"][0]["items"][0]
     assert item["status"] == "ready"
 
