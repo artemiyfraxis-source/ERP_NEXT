@@ -33,7 +33,7 @@ import sqlalchemy as sa
 
 
 revision: str = "0260_consumable_records"
-down_revision: str | None = "0256_dia_records"
+down_revision: str | None = "0259_misreceipt_to_finished"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 DESTRUCTIVE = False

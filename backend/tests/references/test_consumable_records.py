@@ -174,7 +174,7 @@ def test_a_live_material_write_queues_the_etk_refresh(sessions):
 
 # --- the migration ---
 
-BEFORE = "0256_dia_records"
+BEFORE = "0259_misreceipt_to_finished"
 AFTER = "0260_consumable_records"
 COLUMNS = "id, tab, display_text, normalized_search, source_sheet, sort_key, fields, mirror_key, edited_in_erp"
 LIVE = 3
@@ -351,7 +351,7 @@ def test_the_migration_keeps_live_materials_out_of_the_shared_table_on_postgresq
     assert "DROP CONSTRAINT IF EXISTS {LIVE_MAT_MOVED}" in downgrade
 
 
-def test_rows_seeded_at_0256_go_through_0260_and_back(tmp_path, monkeypatch):
+def test_rows_seeded_at_0259_go_through_0260_and_back(tmp_path, monkeypatch):
     """The CI migrations job: seed head-1, upgrade, downgrade, upgrade (tests.migrations.seed_any_revision); live
     materials added by hand move, archived ones stay; seeded at 0260 the shared table holds no live «Материалы» row."""
     from sqlalchemy import create_engine

@@ -573,7 +573,10 @@ _ROW_CAPS = {"warehouse_label_templates": len(_LABEL_TEMPLATE_KINDS) * len(_LABE
               "warehouse_passport_printer": 0,
               # A stock lot needs its registry GRN (category, contract, quality NOT NULL) and «передано» = Σ transfers, a
               # transfer its own 'transfer' move of the КБ (0233_finished_stock_lots); empty is a valid stock.
-              "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0}
+              "finished_goods_stock_lots": 0, "finished_goods_lot_transfers": 0,
+              # A move to finished goods: Σ lot pieces = the act's pieces, each lot line a 'writeoff' (and, once undone,
+              # a 'return') of the journal, «отменён» = the act's net 0 (0259_misreceipt_to_finished); empty is valid.
+              "finished_goods_misreceipts": 0, "finished_goods_misreceipt_lots": 0}
 # One row per installation (CHECK `id = 1`): seeded with a single row (the label print agent's heartbeat, 0141, too).
 _SINGLE_ROW_TABLES = frozenset({
     "warehouse_label_settings", "warehouse_label_agent", "warehouse_upd_llm_settings", "techcard_partner_feed_state",
