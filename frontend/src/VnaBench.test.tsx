@@ -1223,7 +1223,8 @@ it("opens the reason form on the server's «only with a reason» refusal and kee
   fireEvent.click(await screen.findByText("СИ.035"));
   fireEvent.click(await screen.findByRole("button", { name: "Измерить" }));
   const form = await screen.findByRole("form", { name: "Повторное измерение" });
-  expect(within(form).getByLabelText("Причина повторного измерения")).toHaveFocus();
+  // Focus goes to the field in the form's mount effect, which may run after the form is already in the DOM.
+  await waitFor(() => expect(screen.getByLabelText("Причина повторного измерения")).toHaveFocus());
   fireEvent.change(within(form).getByLabelText("Причина повторного измерения"), { target: { value: "не тот переход" } });
   fireEvent.click(within(form).getByRole("button", { name: "Измерить заново" }));
   await waitFor(() => expect(measure).toHaveBeenCalledTimes(2));
