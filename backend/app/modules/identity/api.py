@@ -30,10 +30,12 @@ from .application import (
     list_api_tokens,
     login,
     login_staff,
+    login_locks,
     login_with_pin,
     logout,
     deactivate_user,
     release_login_locks,
+    release_user_login_lock,
     revoke_api_token,
     ViewAsRefused,
     role_label,
@@ -125,11 +127,16 @@ def _client_key(request: Request) -> str:
 
 
 def _start_session(request: Request, response: Response, result: LoginResult) -> dict:
+    _session_cookies(request, response, result.session_token, result.csrf_token)
+    return _principal_result(result.principal)
+
+
+def _session_cookies(request: Request, response: Response, session_token: str, csrf_token: str) -> None:
     secure = bool(getattr(request.app.state, "cookie_secure", True))
     session_cookie, csrf_cookie = cookie_names(secure)
     response.set_cookie(
         session_cookie,
-        result.session_token,
+        session_token,
         max_age=30 * 24 * 60 * 60,
         httponly=True,
         secure=secure,
@@ -138,14 +145,13 @@ def _start_session(request: Request, response: Response, result: LoginResult) ->
     )
     response.set_cookie(
         csrf_cookie,
-        result.csrf_token,
+        csrf_token,
         max_age=30 * 24 * 60 * 60,
         httponly=False,
         secure=secure,
         samesite="strict",
         path="/",
     )
-    return _principal_result(result.principal)
 
 
 @router.post("/login")
@@ -176,11 +182,46 @@ def login_route(
 # ── Вход по PIN (SUPPLYMAP Portal.gs portalStaffLite_ / portalLogin / portalRevealPin_) ────────────────
 
 
+def _login_list(users: list[IdentityUser]) -> list[dict]:
+    """What the PIN screen needs and nothing more: id and name. The server is reachable from the internet and the list
+    is open before sign-in (SHELL-18), so no department, position, login or e-mail. Namesakes alone get `hint` — the
+    site, and a number when the site does not tell them apart — so each row still names one person."""
+    def key(user: IdentityUser) -> str:
+        return " ".join(user.name.casefold().replace("ё", "е").split())
+
+    groups: dict[str, list[IdentityUser]] = {}
+    for user in users:
+        groups.setdefault(key(user), []).append(user)
+    rows = []
+    for user in users:
+        row = {"id": str(user.id), "name": user.name}
+        same = groups[key(user)]
+        if len(same) > 1:
+            site = user.site if user.site in WORK_SITES else ""
+            same_site = [other for other in same if (other.site or "") == (user.site or "")]
+            number = f"№ {same_site.index(user) + 1}" if len(same_site) > 1 else ""
+            row["hint"] = " · ".join(part for part in (site, number) if part)
+        rows.append(row)
+    return rows
+
+
 @router.get("/login-staff")
 def login_staff_route(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
-    """The login list before sign-in: active employees — id, name, department. No e-mails (portalStaffLite_)."""
+    """The PIN login list before sign-in (portalStaffLite_): active employees — id and name only (see `_login_list`).
+    Screens of signed-in people read `/people` instead."""
+    return {"staff": _login_list(login_staff(uow_factory()))}
+
+
+@router.get("/people")
+def people_route(
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
+) -> dict:
+    """Active employees for pickers of signed-in screens («Получил» in issue windows, the internal project's
+    responsible): id, name, department. Behind sign-in, unlike `/login-staff`."""
+    del principal
     return {
         "staff": [
             {"id": str(user.id), "name": user.name, "department": user.department}
@@ -328,19 +369,29 @@ def profile_route(
     }
 
 
-@router.post("/password", status_code=204)
+@router.post("/password")
 def change_password_route(
     payload: PasswordChangeInput,
+    request: Request,
+    response: Response,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
-) -> None:
+) -> dict:
+    """The own password: the other sessions of the employee end (`closed_sessions` — how many); this browser goes on
+    under a new session cookie, so a copy of the old one is useless."""
     try:
-        change_own_password(principal.actor.id, payload.current, payload.new, principal.actor, now, uow_factory())
+        changed = change_own_password(
+            principal.actor.id, payload.current, payload.new, principal.actor, now, uow_factory(),
+            session=getattr(request.state, "identity_session", None),
+        )
     except AuthenticationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except IdentityValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    if changed.session_token and changed.csrf_token:
+        _session_cookies(request, response, changed.session_token, changed.csrf_token)
+    return {"closed_sessions": changed.closed_sessions}
 
 
 class ApprovalPinInput(BaseModel):
@@ -599,16 +650,28 @@ def _staff_errors(error: Exception) -> HTTPException:
 _STAFF_ERRORS = (KeyError, StaffForbidden, StaffConflict, IdentityValidationError, IntegrityError)
 
 
+def _lock_state(until: datetime | None) -> dict:
+    """The employee's sign-in lock (10 failures in 10 minutes): until when, in UTC ISO; null — not locked."""
+    return {"login_locked_until": until.isoformat() if until is not None else None}
+
+
 @router.get("/staff")
 def staff_route(
     principal: Annotated[Principal, Depends(staffdir_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
 ) -> dict:
     del principal
     directory = staff_directory(uow_factory())
     approvals = approval_pin_dates(uow_factory())
+    locks = login_locks(now, uow_factory())
     return {
-        "users": [_employee(user, user.id in directory.pin_set, approvals.get(user.id)) for user in directory.users],
+        "users": [
+            {**_employee(user, user.id in directory.pin_set, approvals.get(user.id)), **_lock_state(locks.until(user))}
+            for user in directory.users
+        ],
+        # Client addresses closed by the ID-4 limits (not tied to one employee): «Снять все блокировки входа».
+        "locked_devices": locks.devices,
         "departments": directory.departments,
         "department_heads": _heads(directory.department_heads),
         "levels": _levels(),
@@ -845,6 +908,22 @@ def release_login_locks_route(
     """Lift the login lock of one account, or every login lock, before its 10 minutes end. Journalled."""
     released = release_login_locks(principal.actor, now, uow_factory(), login=payload.login)
     return {"released": released}
+
+
+@router.post("/staff/{user_id}/login-lock/release")
+def release_user_login_lock_route(
+    user_id: UUID,
+    principal: Annotated[Principal, Depends(staffdir_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(identity_uow_factory)],
+) -> dict:
+    """«Снять блокировку входа» in the «Сотрудники» row menu: the employee's login and e-mail counters. Journalled on
+    the employee («Блокировка входа снята»)."""
+    try:
+        released = release_user_login_lock(user_id, principal.actor, now, uow_factory())
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Сотрудник не найден.") from error
+    return {"released": released, "login_locked_until": None}
 
 
 # ── Токены API: administrator only; the secret is in the create answer once and nowhere else ──────────

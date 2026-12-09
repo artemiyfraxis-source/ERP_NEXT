@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { failureText, identityApi, staffApi, type ApprovalPinState } from "./api";
+import { SESSION_CHECK_EVENT, failureText, identityApi, staffApi, type ApprovalPinState } from "./api";
 import { formatDate } from "./format";
 
 /** Подвал меню: «Моя карточка». Смена пароля переехала в саму карточку (владелец 14.10) — `ChangePassword`. */
@@ -38,11 +38,17 @@ export function ChangePassword() {
     }
     setBusy(true);
     try {
-      await identityApi.changePassword(current, next);
+      const result = await identityApi.changePassword(current, next);
+      // The server went on in a fresh session without «Режим админа»: the shell re-reads `/me` and shows it at once.
+      window.dispatchEvent(new Event(SESSION_CHECK_EVENT));
       setCurrent("");
       setNext("");
       setRepeat("");
-      setNotice("Пароль изменён.");
+      // Other sign-ins of this person end with the change (ADMIN-07); this one stays.
+      const closed = result?.closed_sessions ?? 0;
+      setNotice(closed > 0
+        ? `Пароль изменён. Другие входы под вашим именем закрыты (${closed}) — там нужно войти с новым паролем.`
+        : "Пароль изменён.");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Пароль не изменён");
     } finally {

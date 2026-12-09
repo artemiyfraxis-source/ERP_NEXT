@@ -51,7 +51,7 @@ function stub(extra: (path: string, init?: RequestInit) => Response | undefined 
       state.rows = state.rows.map((row) => ({ ...row, closed: true }));
       return json(state.rows[0]);
     }
-    if (path === "/api/auth/login-staff") return json({ staff: [{ id: "s1", name: "Иванов", department: "РНД" }] });
+    if (path === "/api/auth/people") return json({ staff: [{ id: "s1", name: "Иванов", department: "РНД" }] });
     if (path === "/api/requests/schema") return json(schema);
     if (path.startsWith("/api/techcards/kitsets?sort=")) return json({ items: [], statuses: [] });
     if (path === "/api/requests") return json({ requests: [] });

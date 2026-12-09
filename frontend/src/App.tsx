@@ -3,9 +3,15 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   AUTH_REQUIRED_EVENT,
   ApiError,
+  CONNECTION_RESTORED_EVENT,
+  SESSION_CHECK_EVENT,
   accessLevelLabel,
   failureText,
   identityApi,
+  onSessionAnnounced,
+  setSessionUser,
+  settleParked,
+  signedInPerson,
   type Principal,
 } from "./api";
 import { DraftProvider, DraftStore } from "./formDrafts";
@@ -38,7 +44,7 @@ import {
   type NavItem,
   type Section,
 } from "./navigation";
-import { LoginPage, SessionExpiredDialog } from "./LoginPage";
+import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { BlockIcon } from "./BlockIcon";
@@ -123,6 +129,8 @@ export function App() {
   const sidebarGroups = useCollapsedGroups(viewerId ? `erp-sidebar-collapsed:${viewerId}` : null);
   function acceptPrincipal(next: Principal | null) {
     bindPersonalState(next?.user.id ?? null);
+    // Every request names the person on screen; the server refuses it once the session is someone else's (SHELL-04).
+    setSessionUser(next ? signedInPerson(next) : null);
     setPrincipal(next);
   }
   const [loading, setLoading] = useState(true);
@@ -139,8 +147,12 @@ export function App() {
   const [bootError, setBootError] = useState("");
   // A background 401 (bell poll, any page) while signed in: the page stays mounted under the sign-in dialog.
   const [expired, setExpired] = useState(false);
+  // Another tab signed someone else in (SHELL-04): who it is now; the shell stays inert under the dialog like `expired`.
+  const [changedTo, setChangedTo] = useState<Principal | null>(null);
   const principalRef = useRef<Principal | null>(null);
   principalRef.current = principal;
+  const expiredRef = useRef(false);
+  expiredRef.current = expired;
   useEffect(() => { setRightsPrincipal(principal); }, [principal]);
   // Unsent forms per user (F07); lives as long as the tab, never in browser storage.
   const drafts = useRef(new DraftStore()).current;
@@ -187,6 +199,53 @@ export function App() {
     };
     window.addEventListener(AUTH_REQUIRED_EVENT, requireLogin);
     return () => window.removeEventListener(AUTH_REQUIRED_EVENT, requireLogin);
+  }, []);
+
+  // Two tabs share one sign-in (SHELL-04). Another tab's sign-in or sign-out, a request the server refused because the
+  // session is someone else's, or coming back to this tab asks who is signed in now: someone else → the dialog (never
+  // the old name and menu with silent refusals); the same person signed in again elsewhere → the expiry dialog closes.
+  const checking = useRef({ busy: false, at: 0, again: false });
+  useEffect(() => {
+    const check = (throttled: boolean) => {
+      const shown = principalRef.current;
+      if (!shown) return;
+      // A reason to check while a check runs (a refused request) is not dropped: one more check follows.
+      if (checking.current.busy) { if (!throttled) checking.current.again = true; return; }
+      if (throttled && Date.now() - checking.current.at < 3000) return;
+      checking.current = { busy: true, at: Date.now(), again: false };
+      identityApi.me()
+        .then((fresh) => {
+          const current = principalRef.current;
+          if (!current) return;
+          if (signedInPerson(fresh) !== signedInPerson(current)) {
+            bindPersonalState(null);
+            setChangedTo(fresh);
+            setExpired(true);
+          } else if (expiredRef.current) signInAgain(fresh);
+          else {
+            if (JSON.stringify(fresh) !== JSON.stringify(current)) acceptPrincipal(fresh);
+            // The same person again (B signed in and A back within seconds): reads refused meanwhile go on.
+            settleParked(true);
+          }
+        })
+        .catch(() => undefined) // 401 opens the expiry dialog by itself (AUTH_REQUIRED_EVENT); no network — next time
+        .finally(() => {
+          checking.current.busy = false;
+          if (checking.current.again) { checking.current.again = false; check(false); }
+        });
+    };
+    const now = () => check(false);
+    const back = () => { if (document.visibilityState === "visible") check(true); };
+    const unsubscribe = onSessionAnnounced(now);
+    window.addEventListener(SESSION_CHECK_EVENT, now);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(SESSION_CHECK_EVENT, now);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
   }, []);
 
   const [setupAccess, setSetupAccess] = useState<{ principal: Principal; state: "ready" | "disabled" | "denied" | "error"; error?: string } | null>(null);
@@ -326,13 +385,23 @@ export function App() {
     }
   }
 
+  // «Выход не выполнен» for want of a connection goes away by itself once the server answers again (SHELL-05).
+  const signOutOffline = useRef(false);
+  useEffect(() => {
+    const restored = () => { if (signOutOffline.current) { signOutOffline.current = false; setShellError(""); } };
+    window.addEventListener(CONNECTION_RESTORED_EVENT, restored);
+    return () => window.removeEventListener(CONNECTION_RESTORED_EVENT, restored);
+  }, []);
+
   async function signOut() {
     setShellError("");
+    signOutOffline.current = false;
     const leaving = principal;
     bindPersonalState(null);
     const signedOut = () => {
       if (leaving) drafts.clearUser(leaving.user.id);
       setExpired(false);
+      setChangedTo(null);
       acceptPrincipal(null);
     };
     try {
@@ -343,8 +412,11 @@ export function App() {
         signedOut();
         return;
       }
+      signOutOffline.current = error instanceof TypeError;
       setShellError(
-        error instanceof Error
+        error instanceof TypeError
+          ? "Выход не выполнен: нет связи с ERP. Нажмите «Выйти» ещё раз, когда связь вернётся."
+          : error instanceof Error
           ? `Выход не выполнен: ${error.message}`
           : "Выход не выполнен: сервер недоступен",
       );
@@ -352,11 +424,17 @@ export function App() {
     }
   }
 
-  // Signed in again over the kept page. The same user goes on where they were; someone else gets a fresh shell
-  // (the `key` below), and the first user's unsent forms stay keyed to them, out of the newcomer's sight.
+  // Signed in again over the kept page (the expiry dialog, or «Продолжить как …» after another tab's sign-in). The same
+  // user goes on where they were: the reads that waited for the sign-in go again, so the screen shows its data (SHELL-03).
+  // Someone else gets a fresh shell (the `key` below), and the first user's unsent forms stay keyed to them, out of the
+  // newcomer's sight.
   function signInAgain(next: Principal) {
+    const before = principalRef.current;
+    const same = before !== null && before.user.id === next.user.id && signedInPerson(before) === signedInPerson(next);
     setExpired(false);
+    setChangedTo(null);
     acceptPrincipal(next);
+    settleParked(same);
   }
 
   if (loading) return <div className="screen-center muted">Загружаем ERP…</div>;
@@ -373,10 +451,13 @@ export function App() {
     return <>
       <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => void signOut()}
         onLeave={() => go({ section: "cabinet", block: null })} />
-      {expired && <div className="tsd-relogin"><TsdLogin onLogin={signInAgain} title="Сессия истекла — войдите снова" /></div>}
+      {expired && <div className="tsd-relogin"><TsdLogin onLogin={signInAgain}
+        title={changedTo ? `Вошёл другой сотрудник (${changedTo.user.name}) — войдите снова` : "Сессия истекла — войдите снова"} /></div>}
     </>;
   }
-  const relogin = expired && <SessionExpiredDialog onLogin={signInAgain} />;
+  const relogin = changedTo
+    ? <SessionChangedDialog shown={principal} current={changedTo} onContinue={() => signInAgain(changedTo)} onLogin={signInAgain} />
+    : expired && <SessionExpiredDialog onLogin={signInAgain} />;
   // A section or block the principal cannot open falls back to the home screen.
   // «Наладка оборудования» — вкладка «Запросы на наладку» «Оборудования» (владелец 19.11.2026): её старая ссылка
   // открывает «Оборудование» на этой вкладке (там же окно задания со всеми шагами наладки).

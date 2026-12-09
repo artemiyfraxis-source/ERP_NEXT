@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
-import { identityApi, type FulfillmentReceiver, type FulfillmentRequest, type LoginStaff } from "./api";
+import { identityApi, type FulfillmentReceiver, type FulfillmentRequest, type PersonOption } from "./api";
 
-type Employee = LoginStaff;
+type Employee = PersonOption;
 
 /* Поле «Получил» во всех окнах выдачи со склада (владелец 08.12.2026): кто физически забрал комплект. Список — действующие сотрудники
-   (список входа: доступен и кладовщику без права на справочник); пункт «Другой (вписать)…» и незагрузившийся список дают поле для
+   (`/api/auth/people` — любому вошедшему, кладовщику без права на справочник тоже); пункт «Другой (вписать)…» и незагрузившийся список дают поле для
    фамилии — тогда уходит только имя, без staff_id. Получатель по умолчанию ставится, только если заявка несёт `executor`
    (исполнитель производственного задания); без него поле пустое. Пока получатель не выбран или не вписан, «Выдать» недоступна. */
 
@@ -17,7 +17,7 @@ export function useReceivers(): { users: Employee[]; problem: string } {
   const [problem, setProblem] = useState("");
   useEffect(() => {
     let alive = true;
-    identityApi.loginStaff()
+    identityApi.people()
       .then((result) => {
         if (!alive) return;
         const staff = result.staff ?? [];

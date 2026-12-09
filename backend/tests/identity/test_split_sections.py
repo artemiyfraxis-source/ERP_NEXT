@@ -353,5 +353,6 @@ def test_profile_and_password_over_http(access_api):  # noqa: F811
 
     assert wrong.status_code == 422 and "Текущий пароль" in wrong.json()["detail"]
     assert short.status_code == 422
-    assert done.status_code == 204
+    assert done.status_code == 200 and done.json() == {"closed_sessions": 0}
+    assert buyer.get("/api/auth/me").status_code == 200  # the session that changed it stays
     assert _client("buyer", "another-password").get("/api/auth/me").status_code == 200

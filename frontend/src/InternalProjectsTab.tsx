@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { failureText, identityApi, internalProjectsApi, requestsApi, type InternalProject, type LoginStaff } from "./api";
+import { failureText, identityApi, internalProjectsApi, requestsApi, type InternalProject, type PersonOption } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { refreshInternalProjects } from "./internalProjects";
 import { purposeLabel } from "./purposeLabels";
@@ -17,7 +17,7 @@ export function stagesText(lines: Record<string, number>): string {
 }
 
 function CreateForm({ purposes, staff, onDone, onCancel }: {
-  purposes: string[]; staff: LoginStaff[]; onDone: (created: InternalProject) => void; onCancel: () => void;
+  purposes: string[]; staff: PersonOption[]; onDone: (created: InternalProject) => void; onCancel: () => void;
 }) {
   const [name, setName] = useState("");
   const [purpose, setPurpose] = useState("");
@@ -70,7 +70,7 @@ function CreateForm({ purposes, staff, onDone, onCancel }: {
 export function InternalProjectsTab({ canEdit }: { canEdit: boolean }) {
   const [rows, setRows] = useState<InternalProject[] | null>(null);
   const [purposes, setPurposes] = useState<string[]>(FALLBACK_PURPOSES);
-  const [staff, setStaff] = useState<LoginStaff[]>([]);
+  const [staff, setStaff] = useState<PersonOption[]>([]);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -87,7 +87,7 @@ export function InternalProjectsTab({ canEdit }: { canEdit: boolean }) {
   useEffect(() => {
     void load();
     requestsApi.schema().then((schema) => { if (schema.purposes?.length) setPurposes(schema.purposes); }).catch(() => undefined);
-    identityApi.loginStaff().then((result) => setStaff(result.staff)).catch(() => undefined);
+    identityApi.people().then((result) => setStaff(result.staff)).catch(() => undefined);
   }, []);
 
   async function toggle(project: InternalProject) {

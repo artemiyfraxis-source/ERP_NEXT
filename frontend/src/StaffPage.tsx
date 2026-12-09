@@ -23,6 +23,14 @@ const EMPTY_DRAFT: Draft = {
   personnel_number: "", job_title: "", qualification: "", job_since: null, manager_id: null, active: true, managerText: "",
 };
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
+/** «до 14:32» — the end of a sign-in lock, by the clock of this computer. */
+const lockTime = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+/** The lock is still on now (the list may be read a while ago). */
+const lockedNow = (user: Employee) => Boolean(user.login_locked_until && new Date(user.login_locked_until).getTime() > Date.now());
+const sameName = (left: string, right: string) => left.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ")
+  === right.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
+/** The form holds something not saved yet: closing it asks first (ADMIN-11). */
+const draftChanged = (draft: Draft, initial: Draft) => (Object.keys(draft) as (keyof Draft)[]).some((key) => (draft[key] ?? "") !== (initial[key] ?? ""));
 /** Tooltips that keep the two things apart: the access level drives permissions, the position is a personnel fact. */
 const LEVEL_HINT = "что сотрудник может открывать и править в ERP; должность — в блоке «Кадры»";
 const LEVEL_LOCKED_HINT = "Уровень «Суперадминистратор» выдаёт и снимает только суперадминистратор";
@@ -65,7 +73,7 @@ export function StaffPage({ openCard, openUserId }: {
   openUserId?: string | null;
 } = {}) {
   const [data, setData] = useState<StaffDirectory | null>(null);
-  const [editing, setEditing] = useState<{ id: string | null; draft: Draft } | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; draft: Draft; initial: Draft } | null>(null);
   const [departments, setDepartments] = useState("");
   const [renameSource, setRenameSource] = useState("");
   const [renameTarget, setRenameTarget] = useState("");
@@ -125,6 +133,9 @@ export function StaffPage({ openCard, openUserId }: {
       job_since: draft.job_since || null, manager_id: draft.manager_id,
     };
     if (id === null) {
+      // Namesakes are allowed, but two equal names in the list and on the PIN screen confuse people (ADMIN-17).
+      const namesakes = (data?.users ?? []).filter((user) => user.name && sameName(user.name, draft.name));
+      if (namesakes.length && !window.confirm(`Сотрудник «${namesakes[0].name}» уже есть (${namesakes.map((user) => user.department || "без отдела").join(", ")}). Завести ещё одного с тем же ФИО?`)) return "";
       const { user, pin } = await staffApi.create({
         login: draft.login, email: draft.email, name: draft.name, department: draft.department,
         access_level: draft.access_level, site: draft.site, password: draft.password, pin: draft.pin,
@@ -156,6 +167,26 @@ export function StaffPage({ openCard, openUserId }: {
   /** «Сбросить разрешительный ПИН»: администратор только очищает его (в журнал); новый сотрудник задаёт сам. */
   const approvalPinReset = (user: Employee) => {
     setData((current) => current && { ...current, users: current.users.map((item) => item.id === user.id ? { ...item, approval_pin_set: false, approval_pin_set_at: null } : item) });
+  };
+
+  /** «Снять блокировку входа»: сотрудник снова входит по паролю и PIN, не дожидаясь 10 минут (в журнал). */
+  const releaseLock = (user: Employee) => {
+    if (!window.confirm(`Снять блокировку входа сотрудника ${user.name}? После 10 неверных попыток вход закрыт до ${lockTime(user.login_locked_until ?? "")}.`)) return;
+    void run(async () => {
+      await staffApi.releaseLoginLock(user.id);
+      setData((current) => current && { ...current, users: current.users.map((item) => item.id === user.id ? { ...item, login_locked_until: null } : item) });
+      return `Блокировка входа снята: ${user.name}`;
+    });
+  };
+
+  /** «Снять все блокировки входа»: устройства (адреса) не привязаны к сотруднику — снимаются разом, с учётками. */
+  const releaseAllLocks = () => {
+    if (!window.confirm("Снять все блокировки входа — у сотрудников и у устройств с неверными попытками?")) return;
+    void run(async () => {
+      await staffApi.releaseAllLoginLocks();
+      await load();
+      return "Все блокировки входа сняты";
+    });
   };
 
   const remove = (user: Employee) => {
@@ -205,56 +236,76 @@ export function StaffPage({ openCard, openUserId }: {
 
   /** `users` — the list just loaded, when the form opens before `data` reaches the render (sent from the card). */
   function startEdit(user: Employee, users?: Employee[]) {
-    const { pin_set: _pinSet, approval_pin_set: _approval, approval_pin_set_at: _approvalAt, role: _role, access_level_label: _levelLabel, ...fields } = user;
+    const { pin_set: _pinSet, approval_pin_set: _approval, approval_pin_set_at: _approvalAt, role: _role, access_level_label: _levelLabel, login_locked_until: _locked, ...fields } = user;
     const names = users ? personLabels(users) : labels;
     const managerText = user.manager_id ? names.get(user.manager_id) ?? "" : "";
-    setEditing({ id: user.id, draft: { ...fields, password: "", pin: "", managerText } });
+    const draft: Draft = { ...fields, password: "", pin: "", managerText };
+    setEditing({ id: user.id, draft, initial: draft });
   }
 
   const levelLabel = (user: Employee) => data?.levels.find((level) => level.key === user.access_level)?.label ?? user.access_level_label ?? user.access_level;
   const nameOf = (id: string | undefined) => data?.users.find((user) => user.id === id)?.name ?? "";
   const offCount = data?.users.filter((user) => !user.active).length ?? 0;
+  const anyPersonnelNumber = (data?.users ?? []).some((user) => user.personnel_number);
+  const entryState = (user: Employee) => !user.active ? "отключён" : lockedNow(user) ? `заблокирован до ${lockTime(user.login_locked_until ?? "")}` : "активен";
   const shown = data?.users.filter((user) => showOff || user.active) ?? [];
   const columns: DataColumn<Employee>[] = [
-    { key: "name", title: "ФИО", value: (user) => user.name, render: (user) => <strong>{user.name}</strong> },
-    { key: "tab", title: "Таб. №", value: (user) => user.personnel_number, render: (user) => <span className="tab-no">{user.personnel_number || "—"}</span> },
+    // Long names and positions wrap instead of pushing «Вход» and «⋯» off the screen (ADMIN-05).
+    { key: "name", title: "ФИО", value: (user) => user.name, wrap: true, maxWidth: 260, render: (user) => <strong>{user.name}</strong> },
+    // Nobody has a personnel number yet (ADMIN-05): no column of dashes; it comes back with the first number.
+    ...(anyPersonnelNumber ? [{ key: "tab", title: "Таб. №", value: (user: Employee) => user.personnel_number, render: (user: Employee) => <span className="tab-no">{user.personnel_number || "—"}</span> }] : []),
     {
-      key: "job", title: "Должность", value: (user) => `${user.job_title} ${user.qualification}`.trim(),
+      key: "job", title: "Должность", value: (user) => `${user.job_title} ${user.qualification}`.trim(), wrap: true, maxWidth: 220,
       render: (user) => <>{user.job_title || "—"}{user.qualification && <small>{user.qualification}</small>}</>,
     },
     { key: "login", title: "Логин", value: (user) => user.login },
-    { key: "email", title: "E-mail", value: (user) => user.email },
+    // The e-mail is a second login, rarely looked at: in «Колонки» and Excel, so «Вход» and «⋯» fit 1366 px (ADMIN-05).
+    { key: "email", title: "E-mail", value: (user) => user.email, hidden: true, export: true },
     { key: "department", title: "Отдел", value: (user) => user.department, filter: true },
     { key: "site", title: "Площадка", value: (user) => user.site || "все", filter: true },
     { key: "level", title: "Доступ", hint: LEVEL_HINT, value: (user) => levelLabel(user), filter: true },
+    // ADMIN-06: who has no PIN cannot sign in on the ТСД.
+    { key: "pin", title: "PIN", value: (user) => user.pin_set ? "задан" : "не задан", filter: true,
+      render: (user) => <StatusChip tone={user.pin_set ? "success" : "warning"}>{user.pin_set ? "задан" : "не задан"}</StatusChip> },
     {
-      key: "active", title: "Вход", value: (user) => user.active ? "активен" : "отключён", filter: true,
-      render: (user) => <StatusChip tone={user.active ? "success" : "neutral"}>{user.active ? "активен" : "отключён"}</StatusChip>,
+      key: "active", title: "Вход", value: (user) => entryState(user), filter: true,
+      render: (user) => <StatusChip tone={!user.active ? "neutral" : lockedNow(user) ? "danger" : "success"}
+        title={lockedNow(user) ? "10 неверных попыток входа — «⋯» → «Снять блокировку входа»" : undefined}>{entryState(user)}</StatusChip>,
     },
     {
       key: "actions", title: "", width: 44, value: () => "",
       render: (user) => <RowActionMenu label={`Действия: ${user.name}`} disabled={busy} items={[
         ...(openCard ? [{ label: "Открыть карточку", run: () => openCard(user.id) }] : []),
         { label: "Править", run: () => startEdit(user) },
+        ...(lockedNow(user) ? [{ label: "Снять блокировку входа", run: () => releaseLock(user) }] : []),
         { label: "Удалить", danger: true, run: () => remove(user) },
       ]} />,
     },
   ];
+  /** Esc, «×» and «Отмена» on a filled form ask before the input is dropped (ADMIN-11). */
+  function closeForm() {
+    if (editing && draftChanged(editing.draft, editing.initial) && !window.confirm("Закрыть без сохранения? Введённое в форме пропадёт.")) return;
+    setEditing(null);
+  }
   const headButton = headText.trim() || !heads[headDepartment] ? "Назначить руководителя" : "Снять руководителя";
 
   return <section className="page staff-page">
     <header className="page-head"><h1>Сотрудники</h1><span className="page-count">{shown.length}</span>
       {offCount > 0 && <label className="check-inline"><input type="checkbox" checked={showOff} onChange={(event) => setShowOff(event.target.checked)} /> Показать отключённых ({offCount})</label>}
-      {data && !editing && <div className="page-actions"><button className="primary" onClick={() => setEditing({ id: null, draft: { ...EMPTY_DRAFT } })}>+ Сотрудник</button></div>}</header>
+      {data && !editing && <div className="page-actions"><button className="primary" onClick={() => setEditing({ id: null, draft: { ...EMPTY_DRAFT }, initial: EMPTY_DRAFT })}>+ Сотрудник</button></div>}</header>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
+    {(data?.locked_devices ?? 0) > 0 && <div className="warning-inline staff-locks" role="status">
+      Вход закрыт с устройств после неверных попыток: {data?.locked_devices}.{" "}
+      <button className="secondary small" disabled={busy} onClick={releaseAllLocks}>Снять все блокировки входа</button>
+    </div>}
     {data && <>
       <DataTable label="Сотрудники" rows={shown} columns={columns} rowKey={(user) => user.id} storageKey="staff-directory"
         exportName="Сотрудники" searchPlaceholder="ФИО, логин, отдел"
         rowClassName={(user) => user.active ? "" : "muted"}
         rowTitle={(user) => openCard ? `Открыть карточку: ${user.name}` : `Править: ${user.name}`}
         onRowClick={(user) => openCard ? openCard(user.id) : startEdit(user)} />
-      {editing && <EmployeeForm data={data} labels={labels} editing={editing} actorIsSuperadmin={actorLevel === "superadmin"} busy={busy} onChange={(draft) => setEditing({ ...editing, draft })} onSave={() => void saveEmployee()} onCancel={() => setEditing(null)} onApprovalPinReset={approvalPinReset} />}
+      {editing && <EmployeeForm data={data} labels={labels} editing={editing} actorIsSuperadmin={actorLevel === "superadmin"} busy={busy} onChange={(draft) => setEditing({ ...editing, draft })} onSave={() => void saveEmployee()} onCancel={closeForm} onApprovalPinReset={approvalPinReset} />}
       <article className="panel staff-departments">
         <h2>Отделы</h2>
         <div className="staff-dep-body">
@@ -303,7 +354,7 @@ function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange
   labels: Map<string, string>;
   /** The session is a superadministrator: the only level that may give or take «Суперадминистратор». */
   actorIsSuperadmin: boolean;
-  editing: { id: string | null; draft: Draft };
+  editing: { id: string | null; draft: Draft; initial: Draft };
   busy: boolean;
   onChange: (draft: Draft) => void;
   onSave: () => void;

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApprovalPin, ChangePassword, ProfilePanel } from "./ProfilePanel";
+import { SESSION_CHECK_EVENT } from "./api";
 
 function json(body: unknown, status = 200) {
   return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -111,4 +112,24 @@ it("«Разрешительный ПИН»: a load failure is said, not an endl
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ detail: "Нет доступа" }, 403));
   render(<ApprovalPin />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа");
+});
+
+it("after the own password change the shell re-reads who is signed in (the fresh session has no admin mode)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/auth/profile") return json(PROFILE);
+    if (path === "/api/auth/password" && init?.method === "POST") return json({ closed_sessions: 0 });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const check = vi.fn();
+  window.addEventListener(SESSION_CHECK_EVENT, check);
+  render(<ChangePassword />);
+  await screen.findByText("buyer");
+  fireEvent.change(screen.getByLabelText("Текущий пароль"), { target: { value: "old-password" } });
+  fireEvent.change(screen.getByLabelText("Новый пароль"), { target: { value: "new-password-1" } });
+  fireEvent.change(screen.getByLabelText("Повтор нового пароля"), { target: { value: "new-password-1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сменить пароль" }));
+  expect(await screen.findByText("Пароль изменён.")).toBeInTheDocument();
+  expect(check).toHaveBeenCalledTimes(1);
+  window.removeEventListener(SESSION_CHECK_EVENT, check);
 });

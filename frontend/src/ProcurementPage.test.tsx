@@ -145,7 +145,7 @@ it("blocks duplicate page loads and reports refresh failures", async () => {
 
   failRefresh = true;
   fireEvent.click(screen.getByRole("button", { name: "Обновить" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("network offline");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Нет связи с ERP");
 });
 
 const awaitingInvoice: ProcurementLine = {
