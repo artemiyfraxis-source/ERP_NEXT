@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { BoardTask, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
+import type { BoardTask, HandOverCheck, ProductionAbsence, ProductionOperation, ProductionOperator, ProductionShift, ProductionSkill, ProductionTask } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { formatDayMonth } from "./format";
 import {
@@ -33,7 +33,10 @@ export interface BarActions {
   /** «Добавить исполнителя по штукам». */
   onAddShare: (task: ProductionTask, operation: ProductionOperation, personId: string, pieces: number) => void;
   /** Отдать площадке (после окна подтверждения) или вернуть на распределение (site ""). */
-  onHandOver: (task: ProductionTask, site: string) => void;
+  /** Отдать площадке / вернуть на распределение. Промис отказа (409, 422) — окно подтверждения показывает ошибку у себя. */
+  onHandOver: (task: ProductionTask, site: string) => void | Promise<void>;
+  /** Окно «Отдать в ЖУК» спрашивает: начатая работа (держит передачу), выдан ли комплект. Нет — без проверки. */
+  checkHandOver?: (task: ProductionTask) => Promise<HandOverCheck>;
 }
 
 export interface ResourceGanttProps extends BarActions {
@@ -364,9 +367,13 @@ export function ResourceGantt(props: ResourceGanttProps) {
                 const to = days.indexOf(item.to_date > last ? last : item.to_date);
                 if (from < 0 || to < 0) return null;
                 const clash = row.bars.filter((bar) => bar.away === item).length;
+                // Узкая полоса (день в «Неделе» на 16″): число работ не режется — короткой формой, вид и дата — с «…».
+                const narrow = lane.width > 0 && lane.width * (to - from + 1) / days.length < 240;
                 return <div key={item.id ?? `${item.from_date}:${item.kind}`} className="rb-absent" data-testid="absence"
                   style={{ left: pct(from / days.length), width: pct((to - from + 1) / days.length) }}>
-                  <span className="rb-absent-l" title={`${item.kind} до ${formatDayMonth(item.to_date)}${clash ? ` · ${works(clash)} в отсутствие` : ""}`}>{item.kind} до {formatDayMonth(item.to_date)}{clash ? <b> · {works(clash)} в отсутствие</b> : null}</span>
+                  <span className="rb-absent-l" title={`${item.kind} до ${formatDayMonth(item.to_date)}${clash ? ` · ${works(clash)} в отсутствие` : ""}`}>
+                    <span className="rb-absent-k">{item.kind} до {formatDayMonth(item.to_date)}</span>
+                    {clash ? <b>{` · ${works(clash)}${narrow ? "" : " в отсутствие"}`}</b> : null}</span>
                 </div>;
               })}
               {row.items.map((item) => itemNode(row, item))}
@@ -389,8 +396,8 @@ export function ResourceGantt(props: ResourceGanttProps) {
       close={() => setPopup(null)} open={(bar) => setPopup(bar.id)} />}
     {popBar && <BarPopover key={popBar.id} bar={popBar} anchor={barNodes.current.get(popBar.id) ?? null} people={people} canEdit={canEdit} busy={Boolean(busy)}
       actions={props} close={() => setPopup(null)} now={now} onHandOver={(task) => setHanding(task.id)} />}
-    {handingTask && <HandOverWindow task={handingTask} people={people} busy={Boolean(busy)} close={() => setHanding(null)}
-      confirm={() => { setHanding(null); props.onHandOver(handingTask, HANDOVER_SITE); }} />}
+    {handingTask && <HandOverWindow task={handingTask} people={people} busy={Boolean(busy)} close={() => setHanding(null)} load={props.checkHandOver}
+      confirm={async () => { await props.onHandOver(handingTask, HANDOVER_SITE); setHanding(null); }} />}
   </>;
 }
 
@@ -537,12 +544,45 @@ function BarPopover({ bar, anchor, people, canEdit, busy, actions, close, now, o
   </Floating>;
 }
 
-/** «Отдать в ЖУК»: что снимется (все назначения и план по часам задания), что останется (сданное) и как вернуть. */
-function HandOverWindow({ task, people, busy, close, confirm }: {
-  task: ProductionTask; people: ProductionOperator[]; busy: boolean; close: () => void; confirm: () => void;
+/** «Отдать в ЖУК»: что снимется (все назначения и план по часам задания), что останется (сданное) и как вернуть.
+ *  Начатая и не сданная работа держит передачу (сервер ответит 409); окно закрывается только после ответа «отдано»,
+ *  отказ сервера — здесь же, а не общей строкой доски. */
+function HandOverWindow({ task, people, busy, close, confirm, load }: {
+  task: ProductionTask; people: ProductionOperator[]; busy: boolean; close: () => void; confirm: () => Promise<void>;
+  load?: (task: ProductionTask) => Promise<HandOverCheck>;
 }) {
   const loss = handOverLoss(task, people);
   const label = `Отдать ${task.number} в ${HANDOVER_SITE}`;
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [check, setCheck] = useState<HandOverCheck | null>(null);
+  const [checking, setChecking] = useState(Boolean(load));
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  useEffect(() => {
+    const ask = loadRef.current;
+    if (!ask) return;
+    let live = true;
+    setChecking(true);
+    // Не проверилось — передачу всё равно держит сервер (409); окно говорит, что проверки не было.
+    ask(task).then((value) => { if (live) setCheck(value); },
+      () => { if (live) setError("Не удалось проверить начатую работу — сервер проверит при передаче"); })
+      .finally(() => { if (live) setChecking(false); });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- перепроверка — на смену задания или его версии
+  }, [task.id, task.version]);
+  const open = check?.open_work ?? [];
+  const blocked = open.length > 0;
+  async function send() {
+    setSending(true);
+    setError("");
+    try {
+      await confirm();
+    } catch (reason) {
+      setError(reason instanceof Error && reason.message ? reason.message : `Не удалось отдать в ${HANDOVER_SITE}`);
+      setSending(false);
+    }
+  }
   return <PageWindow label={label} width={600} dismissable close={close}>
     <div className="panel mb-remove rb-handover">
       <div className="manual-stock-head"><h2>Отдать {task.number} в {HANDOVER_SITE}?</h2></div>
@@ -552,14 +592,19 @@ function HandOverWindow({ task, people, busy, close, confirm }: {
           ? <>Снимутся все назначения: <b>{loss.shares}</b> ({loss.people.join(", ")}).</>
           : "Назначений у задания нет."}</li>
         {loss.from != null && <li>Сотрётся план по часам: <b>{momentsText(loss.from, loss.to)}</b>.</li>}
-        {loss.taken.length > 0 && <li>Уже взяли в работу: {loss.taken.join("; ")}.</li>}
+        {!blocked && loss.taken.length > 0 && <li>Уже взяли в работу: {loss.taken.join("; ")}.</li>}
+        {check?.kit_issued && <li><b>Комплект уже выдан в ЦАР — передайте его в {HANDOVER_SITE} физически.</b></li>}
         {loss.made.length > 0 && <li>Сданное остаётся в задании: {loss.made.join("; ")}.</li>}
         <li>Задание останется видно под Гантом и в панели «Проекты» с отметкой «отдано в {HANDOVER_SITE}». «Вернуть на распределение»
           вернёт его на доску, но назначения и план не восстановятся — их нужно будет расставить заново.</li>
       </ul>
+      {blocked && <p className="danger-text rb-handover-block">Сначала завершите или отмените начатую работу:{" "}
+        {open.map((item) => `${item.operator_name || "монтажник"} — этап ${item.position} «${item.stage}»`).join("; ")}.</p>}
+      {error && <p className="danger-text" role="alert">{error}</p>}
       <div className="form-actions">
-        <button type="button" className="secondary" onClick={close}>Отмена</button>
-        <button type="button" className="danger" disabled={busy} onClick={confirm}>Отдать в {HANDOVER_SITE}</button>
+        <button type="button" className="secondary" disabled={sending} onClick={close}>Отмена</button>
+        <button type="button" className="danger" disabled={busy || sending || checking || blocked} aria-busy={sending || checking}
+          onClick={() => void send()}>{sending ? "Отдаю…" : checking ? "Проверяю…" : `Отдать в ${HANDOVER_SITE}`}</button>
       </div>
     </div>
   </PageWindow>;

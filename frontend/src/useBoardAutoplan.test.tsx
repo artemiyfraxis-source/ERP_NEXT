@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ApiError, productionApi, type AutoplanContext, type AutoplanPreview, type AutoplanProposal } from "./api";
+import { BERLIN, MOSCOW, inBrowserZone } from "./test/browserZone";
 import { draftOf, useBoardAutoplan } from "./useBoardAutoplan";
 
 function proposal(over: Partial<AutoplanProposal>): AutoplanProposal {
@@ -140,4 +141,15 @@ it("пока идёт «Применить», новый расчёт не ст�
   await act(async () => { finish({ applied: 2, tasks: [{ id: "t1", number: "ПЗ-1", version: 4 }], created: [] }); await applying; });
   expect(result.current.draft).toBeNull();
   expect(result.current.busy).toBe(false);
+});
+
+it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("время предложения без пояса — часы цеха в любом поясе браузера (%s)", (_, zone) => {
+  const naive: AutoplanPreview = { ...preview, new_tasks: [], proposals: [proposal({ start: "2026-12-08T09:00:00", finish: "2026-12-08T23:30:00" })] };
+
+  const draft = inBrowserZone(zone, () => draftOf({ project: "708К" }, naive, "2026-12-08"));
+
+  expect(draft.ghosts[0].start).toBe(Date.parse("2026-12-08T09:00:00+03:00"));
+  expect(draft.ghosts[0].finish).toBe(Date.parse("2026-12-08T23:30:00+03:00"));
+  // 23:30 цеха — ещё 08.12 цеха (в Берлине уже 21:30, но ДЛ — день цеха).
+  expect(draft.meetsDeadline).toBe(true);
 });

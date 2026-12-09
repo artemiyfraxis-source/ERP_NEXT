@@ -133,6 +133,28 @@ describe("панель «Проекты»", () => {
     expect(screen.queryByRole("button", { name: "Открыть проект" })).toBeNull();
   });
 
+  it("КБ, отданную в ЖУК, здесь не назначают: строку не выбрать, «Автораспределить» закрыта с причиной, «Вернуть» есть", () => {
+    const handed = asBoard(task("h1", "BBB", [operation("h-1", 1), operation("h-2", 2)], { handed_to: "ЖУК", delivered: 0 }));
+    const board: BoardData = { project: "BBB", tasks: [handed], future: [], skipped: [] };
+    const onSelect = vi.fn();
+    const onAutoplan = vi.fn();
+    const onHandBack = vi.fn();
+    render(<ResourceProjects {...props({ open: ["BBB"], boards: { BBB: board }, onSelect, onAutoplan, onHandBack })} />);
+    const row = document.querySelector<HTMLElement>(".rb-kbr")!;
+
+    expect(row).toHaveTextContent("отдано в ЖУК");
+    expect(row).toHaveTextContent("в ЖУК: назначает площадка");
+    const pick = row.querySelector<HTMLButtonElement>(".rb-kb-main")!;
+    expect(pick).toBeDisabled();
+    fireEvent.click(pick);
+    expect(onSelect).not.toHaveBeenCalled();
+    const autoplan = within(row).getByRole("button", { name: /Автораспределить/ });
+    expect(autoplan).toBeDisabled();
+    expect(autoplan).toHaveAttribute("title", expect.stringContaining("Вернуть на распределение"));
+    fireEvent.click(within(row).getByRole("button", { name: "Вернуть на распределение" }));
+    expect(onHandBack).toHaveBeenCalledWith(handed);
+  });
+
   it("зрителю без правки кнопок распределения нет", () => {
     render(<ResourceProjects {...props({ canEdit: false })} />);
     expect(screen.queryByRole("button", { name: /Автораспределить/ })).toBeNull();

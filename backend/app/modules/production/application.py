@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from .resource_assignments import MachineBinding
+from .resource_claims import ResourceConflict
 
 from .dispatch import (
     DispatchCalendar,
@@ -1059,14 +1060,63 @@ def _record_fact(
     _save_moves(uow, tasks, {task.id}, moves, actor, now, "started" if started else "output")
 
 
+def open_work(tasks: Sequence[ProductionTask], uow) -> dict[UUID, list[dict]]:
+    """Начатые и не сданные работы (в работе или на паузе) по заданиям: кто и на каком этапе — одним запросом.
+    Пока такая работа открыта, задание не отдать площадке: снятое назначение не даст её сдать (walk PB-A, 09.12)."""
+    work = getattr(uow, "work", None)
+    if work is None or not tasks:
+        return {}
+    sessions = work.open_for_tasks(tuple(task.id for task in tasks))
+    names = uow.operators.names({item.operator_id for item in sessions}) if sessions else {}
+    by_id = {task.id: task for task in tasks}
+    result: dict[UUID, list[dict]] = {}
+    for item in sessions:
+        operation = next((op for op in by_id[item.task_id].operations if op.id == item.operation_id), None)
+        if operation is None:
+            continue
+        result.setdefault(item.task_id, []).append({
+            "operator_id": str(item.operator_id), "operator_name": names.get(item.operator_id, ""),
+            "operation_id": str(operation.id), "position": operation.position, "stage": stage_name(operation.stage),
+        })
+    return result
+
+
+def open_work_text(items: Sequence[dict]) -> str:
+    return "; ".join(f"{item['operator_name'] or 'монтажник'} — этап {item['position']}" for item in items)
+
+
+def _erased_plan(task: ProductionTask, uow) -> list[dict]:
+    """Что «Отдать площадке» снимает: кто на каком этапе, его штуки и окно плана — в журнал (восстановить руками)."""
+    shares = [(operation, share) for operation in task.operations for share in operation.shares]
+    names = uow.operators.names({share.operator_id for _, share in shares}) if shares else {}
+
+    def moment(value: datetime | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+    return [{
+        "position": operation.position, "stage": stage_name(operation.stage),
+        "operator_id": str(share.operator_id), "operator_name": names.get(share.operator_id, ""),
+        "quantity": share.quantity, "planned_start": moment(share.planned_start),
+        "planned_finish": moment(share.planned_finish), "started_at": moment(share.started_at),
+        "finished_at": moment(share.finished_at),
+    } for operation, share in shares]
+
+
 def hand_over_production(command: HandOverProductionCommand, uow: UnitOfWork) -> ProductionTask:
     with uow:
         task = _task(command.task_id, command.expected_version, uow)
+        site = str(command.site or "").strip()
+        if site:
+            started = open_work((task,), uow).get(task.id)
+            if started:
+                raise ResourceConflict(f"Сначала завершите или отмените начатую работу: {open_work_text(started)}")
         deliveries = getattr(uow, "deliveries", None)
         delivered = delivered_total(deliveries.for_task(task.id)) if deliveries is not None else 0
+        erased = _erased_plan(task, uow) if site else []
         updated = task.hand_over(command.site, delivered)
         uow.production.add(updated)
-        _audit(updated, "production.handed_over", command.actor, command.now, {"site": updated.handed_to}, uow)
+        _audit(updated, "production.handed_over", command.actor, command.now,
+               {"site": updated.handed_to, "erased": erased}, uow)
         uow.commit()
         return updated
 

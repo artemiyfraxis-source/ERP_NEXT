@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ProductionAbsence, ProductionOperator, ProductionShift, ProductionTask } from "./api";
 import { LoadLegend, PeopleLoadGrid, absenceLabel, dayPart, loadLevel, loadThresholdsText, peopleLoad, shiftCapacity } from "./PeopleLoad";
+import { BERLIN, MOSCOW, inBrowserZone } from "./test/browserZone";
 
 const shift: ProductionShift = { weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:00", breaks: [], effective_hours: "7" };
 const busy = { id: "o1", name: "Иванов Иван", site: "ЦАР" } as unknown as ProductionOperator;
@@ -97,4 +98,19 @@ it("5,6 ч из 8-часовой смены — «частично», а не «
   expect(cell.textContent).toMatch(/\/8$/);
   expect(cell.className).toContain("low");
   expect(screen.getByText("8/8").className).toContain("full");
+});
+
+it.each([["Берлин", BERLIN], ["Москва", MOSCOW]])("граница дня и смена — по часам цеха в любом поясе браузера (%s)", (_, zone) => {
+  inBrowserZone(zone, () => {
+    const late = { ...task, deadline: "2026-10-05" } as ProductionTask;
+    const [person] = peopleLoad([busy], [late], ["2026-10-05", "2026-10-06"], shift);
+    const [item] = person.items;
+    expect(item.start).toBe(Date.parse("2026-10-05T16:08:00+03:00"));
+    // Смена 09:00–17:00 цеха: вторая часть окна начинается в 09:00 МСК, а не в 09:00 по часам браузера.
+    const second = dayPart(item, "2026-10-06", shift);
+    expect(second.start).toBe(Date.parse("2026-10-06T09:00:00+03:00"));
+    expect(second.finish).toBe(Date.parse("2026-10-06T15:57:00+03:00"));
+    // ДЛ 05.10 — до полуночи цеха; окно до 06.10 — позже дедлайна.
+    expect(item.late).toBe(true);
+  });
 });

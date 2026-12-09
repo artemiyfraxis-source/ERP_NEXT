@@ -1948,6 +1948,17 @@ class SqlAlchemyWorkRepository:
         ).order_by(ProductionWorkSessionRow.started_at.desc()).limit(1))
         return self._domain(row) if row is not None else None
 
+    def open_for_tasks(self, task_ids) -> list[WorkSession]:
+        """Начатые работы (в работе или на паузе) по заданиям — одним запросом."""
+        ids = list(task_ids)
+        if not ids:
+            return []
+        rows = self.session.scalars(select(ProductionWorkSessionRow).where(
+            ProductionWorkSessionRow.task_id.in_(ids),
+            ProductionWorkSessionRow.status.in_((WorkStatus.ACTIVE.value, WorkStatus.PAUSED.value)),
+        ).order_by(ProductionWorkSessionRow.started_at, ProductionWorkSessionRow.id))
+        return [self._domain(row) for row in rows]
+
     def inputs(self, session_id: UUID) -> list[WorkInput]:
         rows = self.session.scalars(select(ProductionWorkInputRow).where(
             ProductionWorkInputRow.session_id == session_id,
@@ -2180,6 +2191,17 @@ class SqlAlchemyMaterialRepository:
     def request_status(self, request_id: UUID) -> FulfillmentStatus | None:
         value = self.session.scalar(select(FulfillmentRequestRow.status).where(FulfillmentRequestRow.id == request_id))
         return FulfillmentStatus(value) if value is not None else None
+
+    def issued_requests(self, request_ids) -> set[UUID]:
+        """Из запросов на комплектацию — те, чей комплект (или его часть) уже выдан в цех и не возвращён на склад;
+        одним запросом для списка заданий."""
+        ids = list(dict.fromkeys(request_ids))
+        if not ids:
+            return set()
+        issued = (FulfillmentStatus.PARTLY_ISSUED.value, FulfillmentStatus.ISSUED.value, FulfillmentStatus.DONE.value)
+        return set(self.session.scalars(select(FulfillmentRequestRow.id).where(
+            FulfillmentRequestRow.id.in_(ids), FulfillmentRequestRow.status.in_(issued),
+        )))
 
     def list_sources(self, request_id: UUID) -> list[MaterialSource]:
         # populate_existing: one session per transaction — lines loaded earlier in it (e.g. by a previous `source()`)

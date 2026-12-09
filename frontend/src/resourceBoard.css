@@ -43,8 +43,9 @@
 .rb-now-tag { position: absolute; top: 2px; transform: translateX(-50%); background: var(--tone-danger); color: #fff; font-size: 10px; font-weight: 700; padding: 0 4px; border-radius: 4px; z-index: 3; font-variant-numeric: tabular-nums; pointer-events: none; }
 /* Отсутствие: штриховка на всю высоту под полосами, подпись — в своей полосе над ними (полосы её не режут). */
 .rb-absent { position: absolute; top: 0; bottom: 0; background: repeating-linear-gradient(135deg, var(--rb-off) 0 4px, var(--card) 4px 8px); color: var(--muted-foreground); white-space: nowrap; overflow: hidden; }
-.rb-absent-l { position: absolute; top: 2px; left: 8px; right: 4px; font-size: 11px; line-height: 13px; font-style: italic; overflow: hidden; text-overflow: ellipsis; }
-.rb-absent-l b { color: var(--tone-danger); font-style: normal; font-weight: 600; }
+.rb-absent-l { position: absolute; top: 2px; left: 8px; right: 4px; font-size: 11px; line-height: 13px; font-style: italic; display: flex; min-width: 0; }
+.rb-absent-k { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.rb-absent-l b { color: var(--tone-danger); font-style: normal; font-weight: 600; flex-shrink: 0; white-space: pre; }
 /* Шкала «День»: часы смены */
 .rb-day.one b { display: inline; margin-right: 6px; }
 .rb-hour-l { position: absolute; bottom: 2px; transform: translateX(-50%); font-size: 11px; line-height: 13px; color: var(--table-head-fg); font-variant-numeric: tabular-nums; pointer-events: none; }
@@ -123,6 +124,7 @@
 .rb-handed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 13px; }
 .rb-handed-h { font-weight: 600; }
 .rb-handed-i { display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.rb-handover-block { margin: 10px 0 0; font-weight: 600; }
 .rb-handover ul { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 
 /* Проекты справа */
@@ -160,6 +162,8 @@
 .rb-kbr.fin { opacity: .6; }
 .rb-kb-main { border: 0; background: none; padding: 0; text-align: left; font: inherit; cursor: pointer; min-height: 0; display: block; }
 .rb-kb-main b { font-weight: 700; }
+.rb-kb-main:disabled { cursor: default; color: inherit; opacity: 1; }
+.rb-kb-lock { grid-column: 1 / -1; color: var(--muted-foreground); font-size: 11px; }
 .rb-kb-main small { color: var(--muted-foreground); font-size: 11px; margin-left: 6px; }
 .rb-kb-r { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--tone-warn); font-weight: 600; white-space: nowrap; }
 .rb-kb-r.ok { color: var(--tone-ok); }

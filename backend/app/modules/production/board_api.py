@@ -18,7 +18,7 @@ from app.shared.project_number import normalize_project_number
 from .api import (MachineBindingPayload, _box_result, _number, _result, closed_kbs, factory_number_warnings,
                   production_read_uow_factory, production_uow_factory, techcards_uow_factory)
 from .resource_assignments import MachineBinding
-from .application import UnitOfWork
+from .application import UnitOfWork, open_work
 from .autoplan_api import _handle, _techcards, references_uow_factory
 from .board import (
     BoardAssignCommand,
@@ -40,7 +40,7 @@ from .board import (
     unassign_board,
     unlaunched_cards,
 )
-from .domain import ProductionStatus, ProductionTask, delivered_total
+from .domain import ProductionStatus, ProductionTask
 from .equipment_catalog import EquipmentCatalog, load_catalog
 from .machine_load import conflict_text, conflicts, operation_occupancies
 from .machine_load_api import _snapshot
@@ -183,11 +183,10 @@ def board(
     with uow_factory() as uow:
         stored = tuple(uow.production.with_status(ProductionStatus.RUNNING))
         open_cards = [card for card in unlaunched_cards(uow, stored, ready, cards) if mine(card.project)]
+        handed = [task.id for task in stored if task.handed_to and mine(task.project)]
         deliveries = getattr(uow, "deliveries", None)
-        delivered = {
-            task.id: delivered_total(deliveries.for_task(task.id)) if deliveries is not None else 0
-            for task in stored if task.handed_to and mine(task.project)
-        }
+        totals = deliveries.totals(handed) if deliveries is not None else {}
+        delivered = {task_id: totals.get(task_id, 0) for task_id in handed}
     # Будущее задание строит тот же запуск, что и первое назначение; кто запустит — не важно для показа.
     news, skipped = future_tasks(open_cards, principal.actor, now)
     tasks = sorted(
@@ -225,6 +224,24 @@ def board(
             "project": item.card.project, "index": item.card.index, "name": item.card.name, "reason": item.reason,
         } for item in skipped],
     }
+
+
+@router.get("/tasks/{task_id}/handover")
+def handover_check(
+    task_id: UUID,
+    _: Annotated[Principal, Depends(production_overview_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
+) -> dict:
+    """Перед «Отдать в ЖУК» (окно подтверждения): open_work — начатые и не сданные работы (пока они есть, сервер
+    передачу отклонит 409), kit_issued — комплект задания уже выдан в цех (при передаче его переносят руками)."""
+    with uow_factory() as uow:
+        task = uow.production.get(task_id)
+        if task is None:
+            raise HTTPException(status_code=404, detail="Задание не найдено")
+        started = open_work((task,), uow).get(task.id, [])
+        materials = getattr(uow, "materials", None)
+        issued = bool(task.fulfillment_request_id) and materials is not None             and task.fulfillment_request_id in materials.issued_requests((task.fulfillment_request_id,))
+    return {"open_work": started, "kit_issued": issued}
 
 
 @router.post("/assign")

@@ -125,8 +125,10 @@ export function ResourceProjects(props: ResourceProjectsProps) {
         const label = taskItemLabel(task);
         const finished = !future && task.status === "Выполнено";
         const word = finished ? "выполнено" : task.handed_to ? `отдано в ${task.handed_to}` : freeCount ? `не назначено ${freeCount}` : "назначено";
+        // Отданную площадке КБ здесь не назначают: схема показала бы её ПФ свободными, а назначение сервер отклонит.
+        const lock = task.handed_to ? `Отдано в ${task.handed_to}: назначает площадка. Назначать здесь — после «Вернуть на распределение»` : "";
         return <div key={task.id} className={`rb-kbr${current ? " cur" : ""}${finished ? " fin" : ""}`} data-kb={task.id}>
-          <button type="button" className="rb-kb-main" aria-pressed={current} title={`Показать схему ПФ ${label}`}
+          <button type="button" className="rb-kb-main" aria-pressed={current} title={lock || `Показать схему ПФ ${label}`} disabled={Boolean(lock)}
             onClick={() => props.onSelect(project, { task: shown, isFuture: future })}>
             <b>{label}</b><small>× {shown.quantity} шт · {task.operations.length} ПФ{future ? " · новое задание" : ""}</small>
           </button>
@@ -140,9 +142,10 @@ export function ResourceProjects(props: ResourceProjectsProps) {
             {!run.valid && <span className="danger-text">от 1 до {run.full}</span>}
           </label>}
           {future && task.warnings?.length ? <small className="rb-kb-warn">{task.warnings.join("; ")}</small> : null}
+          {lock && <small className="rb-kb-lock">в {task.handed_to}: назначает площадка</small>}
           <span className="rb-kb-acts">
-            {canEdit && !finished && !task.handed_to && freeCount > 0 && <button type="button" className="secondary small" disabled={autoplanBusy || busy}
-              aria-label={`Автораспределить ${label}`} onClick={() => props.onAutoplan({ project, kb: { taskId: future ? null : task.id, techcardId: task.techcard_id ?? null } })}>Автораспределить</button>}
+            {canEdit && !finished && (freeCount > 0 || Boolean(lock)) && <button type="button" className="secondary small" disabled={autoplanBusy || busy || Boolean(lock)}
+              title={lock || undefined} aria-label={`Автораспределить ${label}`} onClick={() => props.onAutoplan({ project, kb: { taskId: future ? null : task.id, techcardId: task.techcard_id ?? null } })}>Автораспределить</button>}
             {canEdit && task.handed_to && !task.delivered && <button type="button" className="secondary small" disabled={busy}
               onClick={() => props.onHandBack(task)}>Вернуть на распределение</button>}
           </span>

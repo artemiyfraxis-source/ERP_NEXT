@@ -254,6 +254,40 @@ describe("Гант по людям — walk 08.12 (PB-A)", () => {
     expect(onHandOver).toHaveBeenCalledWith(base, "ЖУК");
   });
 
+  it("«Отдать в ЖУК»: окно ждёт ответа сервера, отказ показывает у себя и остаётся открытым", async () => {
+    let fail: (reason: Error) => void = () => {};
+    const onHandOver = vi.fn(() => new Promise<void>((_, reject) => { fail = reject; }));
+    render(<ResourceGantt {...props({ onHandOver })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    const confirm = screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" });
+    fireEvent.click(within(confirm).getByRole("button", { name: "Отдать в ЖУК" }));
+
+    expect(within(confirm).getByRole("button", { name: "Отдаю…" })).toBeDisabled();
+    await act(async () => { fail(new Error("Конкурентное изменение: обновите данные")); });
+
+    expect(screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" })).toBeInTheDocument();
+    expect(within(confirm).getByRole("alert")).toHaveTextContent("Конкурентное изменение: обновите данные");
+    expect(within(confirm).getByRole("button", { name: "Отдать в ЖУК" })).toBeEnabled();
+  });
+
+  it("«Отдать в ЖУК»: начатая работа держит передачу, выданный комплект — напоминанием", async () => {
+    const checkHandOver = vi.fn(async () => ({ kit_issued: true, open_work: [{ operator_id: "p1", operator_name: "Иванов Иван", operation_id: planned.id, position: 1, stage: "Опрессовка" }] }));
+    const onHandOver = vi.fn();
+    render(<ResourceGantt {...props({ onHandOver, checkHandOver })} />);
+    fireEvent.click(barOf(/Опрессовка/));
+    fireEvent.click(screen.getByRole("button", { name: "Отдать в ЖУК…" }));
+    const confirm = screen.getByRole("dialog", { name: "Отдать ПЗ-1 в ЖУК" });
+    expect(within(confirm).getByRole("button", { name: "Проверяю…" })).toBeDisabled();
+    expect(await within(confirm).findByText(/Сначала завершите/)).toBeInTheDocument();
+    expect(checkHandOver).toHaveBeenCalledWith(base);
+
+    expect(confirm).toHaveTextContent("Сначала завершите или отмените начатую работу: Иванов Иван — этап 1 «Опрессовка».");
+    expect(confirm).toHaveTextContent("Комплект уже выдан в ЦАР — передайте его в ЖУК физически.");
+    expect(within(confirm).getByRole("button", { name: "Отдать в ЖУК" })).toBeDisabled();
+    expect(onHandOver).not.toHaveBeenCalled();
+  });
+
   it("отданное в ЖУК видно списком под Гантом с «Вернуть на распределение»; сданное площадкой не возвращается", () => {
     const onHandOver = vi.fn();
     const handed = task("2", "BBB", [operation({ id: "o9", position: 1, stage: "Пайка" })], { handed_to: "ЖУК", number: "ПЗ-0004", quantity: 20, deadline: "2026-12-15" });

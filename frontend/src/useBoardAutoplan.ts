@@ -4,6 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, failureText, productionApi, type AutoplanPreview, type AutoplanRequest, type ProductionMachineBinding } from "./api";
 import type { BoardWindowBefore } from "./boardMoveApi";
 import type { AutoplanDraft, AutoplanScope, GhostSlot, PfKey, UndoStep } from "./resourceBoardTypes";
+import { parseServerTime } from "./serverTime";
+
+/** Время сервера (наивное — часы цеха, +03:00) → момент; полосы Ганта считают в тех же моментах. */
+const moment = (value: string) => parseServerTime(value)?.getTime() ?? Number.NaN;
 
 export interface BoardAutoplan {
   draft: AutoplanDraft | null;
@@ -19,10 +23,10 @@ export interface BoardAutoplan {
 
 export const STALE_BOARD_TEXT = "Доска изменилась — пересчитайте";
 
-/** Конец дня ДЛ («2026-12-10» → 10.12 23:59): «успевает», если всё готово до конца этого дня. */
+/** Конец дня ДЛ по часам цеха («2026-12-10» → 10.12 23:59 МСК): «успевает», если всё готово до конца этого дня. */
 function deadlineEnd(value: string | null): number | null {
   const match = value ? /^(\d{4}-\d{2}-\d{2})/.exec(value) : null;
-  return match ? new Date(`${match[1]}T23:59:59`).getTime() : null;
+  return match ? moment(`${match[1]}T23:59:59`) : null;
 }
 
 /** Предложения сервера → пунктирные окна. Новые КБ (задания ещё нет): ключ `techcard_id:position`. */
@@ -34,7 +38,7 @@ export function ghostsOf(preview: AutoplanPreview): GhostSlot[] {
     return {
       key, taskId: item.new ? null : item.task_id, techcardId, position: item.position, isNew: Boolean(item.new),
       operatorId: item.operator_id, operatorName: item.operator_name,
-      start: new Date(item.start).getTime(), finish: new Date(item.finish).getTime(), quantity: null,
+      start: moment(item.start), finish: moment(item.finish), quantity: null,
     };
   });
 }
