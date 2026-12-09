@@ -373,7 +373,8 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
     <section className="page stock-page">
       <header className="page-head">
         <h1>Склад</h1>
-        <span className="page-count">{countLabel(total, ["партия", "партии", "партий"])}</span>
+        {/* A failed first load is an error, not an empty stock (SHELL-05): no «0 партий». */}
+        {(lots.length > 0 || !error) && <span className="page-count">{countLabel(total, ["партия", "партии", "партий"])}</span>}
         {reserveTotal && <span className="page-sub" role="status">{reserveTotal}</span>}
         {/* The daily actions stay in sight; the reference tools sit behind «Ещё» (every one still one click away). */}
         <div className="page-actions">
@@ -511,7 +512,7 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
         <LoadMore busy={loadingMore || loading} token={lots.length} onMore={() => void loadMore(false)} />
         <button className="secondary small" disabled={loadingMore || loading} onClick={() => void loadMore(true)}>Загрузить всё</button>
       </div>}
-      {!lots.length && !loading && <div className="empty">{includeZero ? "Склад пуст." : "Позиций с остатком нет. Включите «показывать нулевые», чтобы увидеть израсходованные партии."}</div>}
+      {!lots.length && !loading && !error && <div className="empty">{includeZero ? "Склад пуст." : "Позиций с остатком нет. Включите «показывать нулевые», чтобы увидеть израсходованные партии."}</div>}
     </section>
     </LotItems.Provider>
   );

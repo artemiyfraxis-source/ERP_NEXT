@@ -222,8 +222,9 @@ it("on the ТСД: the employee is found by surname, signs in by PIN and is reme
   const calls = stage({
     "GET /api/devices/entry": () => json({ tsd: true }),
     "GET /api/auth/login-staff": () => json({ staff: [
-      { id: "u-1", name: "Иванов Пётр", department: "КБ" },
-      { id: storekeeper.user.id, name: "Петров Иван", department: "Склад" },
+      { id: "u-1", name: "Иванов Пётр" },
+      { id: storekeeper.user.id, name: "Петров Иван", hint: "ЦАР" },
+      { id: "u-3", name: "Петров Иван", hint: "ЖУК" },
     ] }),
     "POST /api/auth/pin-login": (call) => (call.body as { pin: string }).pin === "123456"
       ? json(storekeeper) : json({ detail: "Неверный сотрудник или PIN." }, 401),
@@ -233,7 +234,9 @@ it("on the ТСД: the employee is found by surname, signs in by PIN and is reme
   const who = await screen.findByLabelText("Кто вы");
   fireEvent.change(who, { target: { value: "петр" } });
   fireEvent.change(who, { target: { value: "петров" } });
-  fireEvent.click(await screen.findByRole("button", { name: /Петров Иван/ }));
+  // Namesakes are told apart by the hint (the open list carries no departments, SHELL-18).
+  expect(await screen.findByRole("button", { name: /Петров Иван\s*ЖУК/ })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /Петров Иван\s*ЦАР/ }));
   const pin = screen.getByLabelText("PIN");
   await waitFor(() => expect(pin).toHaveFocus());
   fireEvent.change(pin, { target: { value: "12a34" } });
@@ -260,7 +263,7 @@ it("the ТСД address of the whole app: PIN sign-in, then the ТСД screen", a
   stage({
     "GET /api/auth/me": () => (signedIn ? json(storekeeper) : json({ detail: "Требуется вход в ERP" }, 401)),
     "GET /api/devices/entry": () => json({ tsd: true }),
-    "GET /api/auth/login-staff": () => json({ staff: [{ id: storekeeper.user.id, name: "Петров Иван", department: "Склад" }] }),
+    "GET /api/auth/login-staff": () => json({ staff: [{ id: storekeeper.user.id, name: "Петров Иван" }] }),
     "POST /api/auth/pin-login": () => { signedIn = true; return json(storekeeper); },
     "GET /api/site-version": () => json({ version: "test" }),
   });

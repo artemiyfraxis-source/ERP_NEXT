@@ -49,8 +49,20 @@ export interface Principal {
   viewing?: { viewer: { id: string; name: string }; until: string | null } | null;
 }
 
-/** The login list (portalStaffLite_): active employees, no e-mails. */
+/** Who signed in: the viewer in «Смотреть как сотрудник», otherwise the user. */
+export function signedInPerson(principal: Principal): string {
+  return principal.viewing?.viewer.id ?? principal.user.id;
+}
+
+/** The PIN login list (portalStaffLite_, open before sign-in): id and name only; namesakes get `hint` (site, number). */
 export interface LoginStaff {
+  id: string;
+  name: string;
+  hint?: string;
+}
+
+/** An active employee for pickers of signed-in screens (`GET /api/auth/people`). */
+export interface PersonOption {
   id: string;
   name: string;
   department: string;
@@ -3148,7 +3160,7 @@ function cookie(name: string): string {
 }
 
 /** «Failed to fetch» (TypeError): ERP не ответила — перезапуск при обновлении или сеть. */
-export const NO_CONNECTION = "Нет связи с ERP: сервер перезапускается или недоступен. Обнови страницу через минуту.";
+export const NO_CONNECTION = "Нет связи с ERP: сервер перезапускается или недоступен. Обновите страницу через минуту.";
 /** Срок ответа на чтение; дольше — чтение обрывается понятным текстом, кнопки снова доступны. */
 export const READ_DEADLINE_MS = 20_000;
 /** Срок ответа на запись. Его истечение — не отказ: запись могла пройти (см. UnknownResultError). */
@@ -3246,7 +3258,116 @@ export function visitRead<T>(path: string, load: () => Promise<T> = () => api<T>
   return pending;
 }
 
+/* ── Who the screen shows (walk 08.12: SHELL-03 session expiry, SHELL-04 two tabs, SHELL-05 no connection) ──
+   The shell tells this module whom it shows (`setSessionUser`); every request names that person (`X-ERP-User`) and the
+   server refuses one whose session now belongs to someone else (409 `session_changed`) — another tab signed in. A read
+   refused that way, or with 401 (the session ended), does not fail on the screen: it waits for the sign-in dialog and
+   goes again when the same person is back (`settleParked(true)`), so the screen under the dialog shows its data, not
+   «0 партий» with «Требуется вход в ERP». Writes are never repeated by themselves: their form keeps the input and
+   the person presses again. Sign-in and sign-out in one tab are announced to the others (BroadcastChannel). */
+
+/** Check who is signed in now: another tab signed in or out, or the server refused a request for the shown person. */
+export const SESSION_CHECK_EVENT = "erp:session-check";
+/** A response came after «нет связи»: the server is reachable again. */
+export const CONNECTION_RESTORED_EVENT = "erp:connection-restored";
+export const SESSION_USER_HEADER = "X-ERP-User";
+const SESSION_CHANNEL = "erp-session";
+
+let sessionUser: string | null = null;
+let connectionLost = false;
+type Parked = { resume: () => void; fail: (reason: unknown) => void };
+const parked = new Set<Parked>();
+
+/** The person the screen shows — the one who signed in (the viewer in «Смотреть как сотрудник»); null — nobody. */
+export function setSessionUser(id: string | null) {
+  sessionUser = id;
+  if (id === null) settleParked(false);
+}
+
+/** The sign-in dialog is done. `resume` — the same person is back: the waiting reads go again; otherwise they fail
+ *  (the screen that asked is replaced by the new person's). */
+export function settleParked(resume: boolean) {
+  for (const entry of [...parked]) {
+    if (resume) entry.resume();
+    else entry.fail(new ApiError("Требуется вход в ERP", 401));
+  }
+}
+
+/** How many reads wait for the sign-in (tests). */
+export function parkedReads(): number {
+  return parked.size;
+}
+
+function waitForSignIn(signal?: AbortSignal | null): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const abort = () => entry.fail(new DOMException("Запрос заменён более новым", "AbortError"));
+    const done = () => { parked.delete(entry); signal?.removeEventListener("abort", abort); };
+    const entry: Parked = { resume: () => { done(); resolve(); }, fail: (reason) => { done(); reject(reason); } };
+    parked.add(entry);
+    if (signal?.aborted) abort();
+    else signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
+function sessionChanged(reason: unknown): boolean {
+  return reason instanceof ApiError && reason.status === 409
+    && (reason.detail as { code?: unknown } | undefined)?.code === "session_changed";
+}
+
+function waitsForSignIn(path: string, method: string, reason: unknown): boolean {
+  return sessionUser !== null && method === "GET" && path !== "/api/auth/me"
+    && ((reason instanceof ApiError && reason.status === 401) || sessionChanged(reason));
+}
+
+let channel: BroadcastChannel | null | undefined;
+function sessionChannel(): BroadcastChannel | null {
+  if (channel === undefined) {
+    channel = typeof BroadcastChannel === "function" ? new BroadcastChannel(SESSION_CHANNEL) : null;
+    // Node (tests) keeps a process alive while a channel is open.
+    (channel as unknown as { unref?: () => void } | null)?.unref?.();
+  }
+  return channel;
+}
+
+/** Tell the other tabs of this browser that the sign-in changed. */
+export function announceSession() {
+  try { sessionChannel()?.postMessage("changed"); } catch { /* a closed channel: the next request tells them anyway */ }
+}
+
+/** Another tab announced a sign-in, sign-out or switch; returns the unsubscribe. */
+export function onSessionAnnounced(listener: () => void): () => void {
+  const target = sessionChannel();
+  if (!target) return () => undefined;
+  const handler = () => listener();
+  target.addEventListener("message", handler);
+  return () => target.removeEventListener("message", handler);
+}
+
+/** «Failed to fetch» on a read, in Russian. Still a TypeError: screens test `instanceof TypeError` for «нет связи». */
+export class NetworkError extends TypeError {
+  constructor() {
+    super(NO_CONNECTION);
+    this.name = "NetworkError";
+  }
+}
+
+const MAX_SIGN_IN_WAITS = 3;
+
 export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
+  const method = (init.method ?? "GET").toUpperCase();
+  // A few sign-ins at most: a read the server keeps refusing fails instead of going round forever.
+  for (let waits = 0; ; waits += 1) {
+    try {
+      return await requestOnce<T>(path, init);
+    } catch (reason) {
+      if (sessionChanged(reason)) window.dispatchEvent(new Event(SESSION_CHECK_EVENT));
+      if (waits >= MAX_SIGN_IN_WAITS || !waitsForSignIn(path, method, reason)) throw reason;
+      await waitForSignIn(init.signal);
+    }
+  }
+}
+
+async function requestOnce<T>(path: string, init: ApiInit): Promise<T> {
   const { timeoutMs, safe, blob, signal: outer, ...request } = init;
   if (!(safe ?? READ_METHODS.includes((request.method ?? "GET").toUpperCase()))) forgetVisitReads();
   const headers = new Headers(request.headers);
@@ -3257,6 +3378,7 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
     const csrf = cookie("__Host-erp_csrf") || cookie("erp_csrf");
     if (csrf) headers.set("X-CSRF-Token", csrf);
   }
+  if (sessionUser && !headers.has(SESSION_USER_HEADER)) headers.set(SESSION_USER_HEADER, sessionUser);
   const reading = safe ?? READ_METHODS.includes(method);
   // A file upload has no deadline: a large scan over a slow link is not a hung request.
   const deadline = timeoutMs !== undefined ? timeoutMs
@@ -3284,6 +3406,10 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   });
   async function send(): Promise<T> {
     const response = await fetch(path, { ...request, headers, credentials: "include", signal: controller.signal });
+    if (connectionLost) {
+      connectionLost = false;
+      window.dispatchEvent(new Event(CONNECTION_RESTORED_EVENT));
+    }
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
       if (response.status === 401 && path !== "/api/auth/login" && path !== "/api/auth/pin-login") {
@@ -3298,8 +3424,11 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   try {
     return await Promise.race([send(), stop]);
   } catch (reason) {
-    // A write whose connection broke may still have been applied on the server: not a failure, an unknown result.
-    if (!reading && reason instanceof TypeError) throw new UnknownResultError();
+    if (reason instanceof TypeError) {
+      connectionLost = true;
+      // A write whose connection broke may still have been applied on the server: not a failure, an unknown result.
+      throw reading ? new NetworkError() : new UnknownResultError();
+    }
     throw reason;
   } finally {
     if (timer !== undefined) clearTimeout(timer);
@@ -3309,27 +3438,35 @@ export async function api<T>(path: string, init: ApiInit = {}): Promise<T> {
   }
 }
 
+/** A sign-in change done here: the other tabs are told once it succeeded. */
+function announced<T>(change: Promise<T>): Promise<T> {
+  return change.then((value) => { announceSession(); return value; });
+}
+
 export const identityApi = {
   me: () => api<Principal>("/api/auth/me"),
   // Sign-in, sign-out and the admin switch carry the target state: repeating them is harmless (`safe`).
   login: (login: string, password: string) =>
-    api<Principal>("/api/auth/login", {
+    announced(api<Principal>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ login, password }),
       safe: true,
-    }),
+    })),
+  /** The PIN screen's list (open before sign-in): names only. */
   loginStaff: () => api<{ staff: LoginStaff[] }>("/api/auth/login-staff"),
+  /** Active employees with departments for pickers of signed-in screens. */
+  people: () => api<{ staff: PersonOption[] }>("/api/auth/people"),
   /** An empty PIN asks for «узнать PIN» (first sign-in); the answer is then a PinReveal, not a session. */
   pinLogin: (who: string, pin: string) =>
-    api<Principal | PinReveal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true }),
+    announced(api<Principal | PinReveal>("/api/auth/pin-login", { method: "POST", body: JSON.stringify({ who, pin }), safe: true })),
   adminMode: (on: boolean) =>
-    api<Principal>("/api/auth/admin-mode", { method: "POST", body: JSON.stringify({ on }), safe: true }),
-  logout: () => api<void>("/api/auth/logout", { method: "POST", safe: true }),
+    announced(api<Principal>("/api/auth/admin-mode", { method: "POST", body: JSON.stringify({ on }), safe: true })),
+  logout: () => announced(api<void>("/api/auth/logout", { method: "POST", safe: true })),
   /** «Смотреть как сотрудник» (administrator only): the answer is the viewed employee's principal. */
   viewAs: (userId: string) =>
-    api<Principal>("/api/auth/view-as", { method: "POST", body: JSON.stringify({ user_id: userId }) }),
+    announced(api<Principal>("/api/auth/view-as", { method: "POST", body: JSON.stringify({ user_id: userId }) })),
   /** «Вернуться к себе»: the own principal again. */
-  stopViewAs: () => api<Principal>("/api/auth/view-as", { method: "DELETE", safe: true }),
+  stopViewAs: () => announced(api<Principal>("/api/auth/view-as", { method: "DELETE", safe: true })),
   profile:() => api<OwnProfile>("/api/auth/profile"),
   /** The signed-in person's own screen layouts (columns, order, widths) by view, e.g. «stock.grouped». */
   uiSettings: () => api<{ views: Record<string, unknown> }>("/api/auth/ui-settings"),
@@ -3339,8 +3476,9 @@ export const identityApi = {
   /** «По умолчанию»: the person's layout of the view is dropped. */
   resetUiSetting: (view: string) =>
     api<void>(`/api/auth/ui-settings/${encodeURIComponent(view)}`, { method: "DELETE", safe: true }),
+  /** The own password; the employee's other sessions end (`closed_sessions` — how many), this one stays. */
   changePassword: (current: string, next: string) =>
-    api<void>("/api/auth/password", { method: "POST", body: JSON.stringify({ current, new: next }) }),
+    api<{ closed_sessions: number } | undefined>("/api/auth/password", { method: "POST", body: JSON.stringify({ current, new: next }) }),
   /** «Разрешительный ПИН» (владелец 29.10): only whether it is set and since when — the PIN never comes back. */
   approvalPin: () => api<ApprovalPinState>("/api/auth/approval-pin"),
   /** Sets or changes the own approval PIN; `current` — the account password or the login PIN. */
@@ -3417,6 +3555,8 @@ export interface Employee extends PersonnelFields {
   /** «Разрешительный ПИН»: задан ли и когда; задаёт сам сотрудник, администратор только сбрасывает. */
   approval_pin_set?: boolean;
   approval_pin_set_at?: string | null;
+  /** Вход закрыт после 10 неверных попыток — до этого момента (ISO, UTC); null — не заблокирован. */
+  login_locked_until?: string | null;
 }
 
 /** Уровень доступа; `full` — суперадминистратор и администратор: всегда полный доступ, матрица их не меняет. */
@@ -3433,6 +3573,8 @@ export interface StaffDirectory {
   department_heads: Record<string, string>;
   levels: AccessLevel[];
   sites: Array<{ code: string; city: string }>;
+  /** Устройства (адреса), закрытые лимитом неверных входов, — снимаются только все разом. */
+  locked_devices?: number;
 }
 
 export interface EmployeeCreate extends PersonnelFields {
@@ -3472,6 +3614,11 @@ export const staffApi = {
   /** «Сбросить разрешительный ПИН» (только администратор, в журнал): `reset` false — он и не был задан. */
   resetApprovalPin: (id: string) =>
     api<ApprovalPinState & { reset: boolean }>(`/api/auth/staff/${encodeURIComponent(id)}/approval-pin`, { method: "DELETE" }),
+  /** «Снять блокировку входа» (только администратор, в журнал): `released` 0 — блокировки уже не было. */
+  releaseLoginLock: (id: string) =>
+    api<{ released: number }>(`/api/auth/staff/${encodeURIComponent(id)}/login-lock/release`, { method: "POST" }),
+  /** «Снять все блокировки входа»: учётки, устройства и общий счётчик (в журнал). */
+  releaseAllLoginLocks: () => api<{ released: number }>("/api/auth/login-locks/release", { method: "POST", body: "{}" }),
   /** Erases an employee without history; one with history is switched off and hidden (`deleted: false`). */
   remove: (id: string) =>
     api<{ user: Employee; deleted: boolean }>(`/api/auth/staff/${encodeURIComponent(id)}`, { method: "DELETE" }),

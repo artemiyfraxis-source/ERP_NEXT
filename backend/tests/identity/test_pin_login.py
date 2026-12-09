@@ -126,11 +126,12 @@ def _events(sessions, event_type: str) -> list[AuditEventRow]:
         return list(session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == event_type)))
 
 
-def test_login_list_has_active_staff_without_emails(pin_api):
+def test_login_list_has_active_staff_names_only(pin_api):
     body = TestClient(app).get("/api/auth/login-staff").json()
     assert [row["name"] for row in body["staff"]] == ["Admin", "Buyer", "Newbie", "Victor"]
-    assert set(body["staff"][0]) == {"id", "name", "department"}
-    assert "gone" not in str(body)
+    # Open before sign-in and reachable from the internet (SHELL-18): no department, login or e-mail.
+    assert all(set(row) == {"id", "name"} for row in body["staff"])
+    assert "gone" not in str(body) and "Цех" not in str(body)
 
 
 def test_pin_login_by_picked_employee_opens_a_session(pin_api):
@@ -361,3 +362,16 @@ def test_migration_marks_everyone_who_already_signed_in_as_seen(tmp_path):
         seen = dict(connection.execute("SELECT login, seen_at FROM identity_users").fetchall())
     assert seen["buyer"] is not None and seen["newbie"] is None
     command.downgrade(config, "0065_procurement_supplier_order_documents")
+
+
+def test_an_own_password_change_starts_a_fresh_session_without_the_admin_mode(pin_api):
+    """Walk 08.12 (ADMIN-07): the session that changed the password goes on under a new cookie, but «Режим админа» is
+    not carried over — `/me` says it is off at once, so the screen does not show a mode the server no longer grants."""
+    victor = _signed_in(VICTOR_ID, "24681357")
+    assert victor.post("/api/auth/admin-mode", json={"on": True}).json()["admin_mode"] is True
+    changed = victor.post("/api/auth/password", json={"current": "victor-password", "new": "victor-password-2"})
+    assert changed.status_code == 200, changed.text
+    victor.headers["X-CSRF-Token"] = victor.cookies.get("erp_csrf")
+    me = victor.get("/api/auth/me").json()
+    assert me["admin_mode"] is False and me["roles"] == ["commercial"]
+    assert victor.get("/api/auth/staff").status_code == 403

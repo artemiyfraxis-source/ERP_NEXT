@@ -41,6 +41,39 @@ export function SessionExpiredDialog({ onLogin }: { onLogin: (principal: Princip
   );
 }
 
+/** Две вкладки на одном ПК (SHELL-04): в другой вкладке вошёл другой сотрудник, cookie у них общая. Эта вкладка не
+ *  показывает прежнее имя и меню — экран под непрозрачной подложкой, пока не выбрано: продолжить как вошедший (экран
+ *  откроется заново под него) или войти снова прежним (введённое сохранится; другая вкладка это заметит). */
+export function SessionChangedDialog({ shown, current, onContinue, onLogin }: {
+  /** Кого показывает эта вкладка. */
+  shown: Principal;
+  /** Кто вошёл сейчас. */
+  current: Principal;
+  onContinue: () => void;
+  onLogin: (principal: Principal) => void;
+}) {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [relogin, setRelogin] = useState(false);
+  const shownName = shown.viewing?.viewer.name ?? shown.user.name;
+  const currentName = current.viewing?.viewer.name ?? current.user.name;
+
+  return (
+    <div className="login-wrap relogin-backdrop">
+      <div className="login-card" role="dialog" aria-modal="true" aria-labelledby="session-changed-title" aria-describedby="session-changed-text">
+        <div className="logo-row"><strong className="wordmark">FRAXIS</strong><span className="div" /><span className="mod">ERP</span></div>
+        <h1 id="session-changed-title">Вошёл другой сотрудник</h1>
+        <p className="sub" id="session-changed-text">В этом браузере выполнен вход: <strong>{currentName}</strong>. Эта вкладка открыта под именем: <strong>{shownName}</strong>.</p>
+        {/* No focus on «Продолжить как …»: a stray Enter must not hand this tab to another person. */}
+        <button className="primary" onClick={onContinue}>Продолжить как {currentName}</button>
+        {relogin
+          ? <PasswordForm busy={busy} setBusy={setBusy} error={error} setError={setError} onLogin={onLogin} />
+          : <button className="secondary" onClick={() => setRelogin(true)}>Войти снова как {shownName}</button>}
+      </div>
+    </div>
+  );
+}
+
 type FormProps = {
   busy: boolean;
   setBusy: (busy: boolean) => void;
@@ -69,7 +102,7 @@ function PasswordForm({ busy, setBusy, error, setError, onLogin }: FormProps) {
 
   return (
     <form onSubmit={submit}>
-      <label>Логин<input autoComplete="username" value={login} onChange={(e) => setLogin(e.target.value)} required /></label>
+      <label>Логин<input autoFocus autoComplete="username" value={login} onChange={(e) => setLogin(e.target.value)} required /></label>
       {/* «Показать пароль» (владелец 22.10): видно, что набрано, прежде чем нажать «Войти». */}
       <label>Пароль<span className="password-field">
         <input aria-label="Пароль" autoComplete="current-password" type={showPassword ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} required />

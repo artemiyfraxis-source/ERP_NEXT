@@ -698,6 +698,17 @@ class SqlAlchemyIdentityRepository:
             statement = statement.where(IdentityLoginThrottleRow.key.in_(keys))
         return int(self.session.execute(statement).rowcount or 0)
 
+    def live_throttles(self, now, window: timedelta) -> dict[str, tuple[int, object]]:
+        # A handful of rows (cleanup drops closed windows on every sign-in); the window is compared in UTC here, as
+        # `failure_count` does, so SQLite's naive datetimes read the same as PostgreSQL's.
+        rows = self.session.scalars(select(IdentityLoginThrottleRow))
+        start = as_utc(now) - window
+        return {
+            row.key: (row.failures, as_utc(row.window_started_at))
+            for row in rows
+            if as_utc(row.window_started_at) > start
+        }
+
     def deactivate_user(self, user_id: UUID) -> IdentityUser | None:
         row = self.session.get(IdentityUserRow, user_id, with_for_update=True)
         if row is None:
@@ -705,8 +716,8 @@ class SqlAlchemyIdentityRepository:
         row.active = False
         return _user_domain(row)
 
-    def revoke_user_sessions(self, user_id: UUID, revoked_at) -> int:
-        result = self.session.execute(
+    def revoke_user_sessions(self, user_id: UUID, revoked_at, *, keep: UUID | None = None) -> int:
+        statement = (
             update(IdentitySessionRow)
             .where(
                 IdentitySessionRow.user_id == user_id,
@@ -714,6 +725,9 @@ class SqlAlchemyIdentityRepository:
             )
             .values(revoked_at=revoked_at)
         )
+        if keep is not None:
+            statement = statement.where(IdentitySessionRow.id != keep)
+        result = self.session.execute(statement)
         return result.rowcount
 
     # ── «Сотрудники» (ID-8) ──

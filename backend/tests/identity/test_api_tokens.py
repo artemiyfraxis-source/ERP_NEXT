@@ -503,3 +503,16 @@ def test_a_token_passes_only_routes_whose_own_gate_names_its_scope(tokens_api):
         ("POST", "/api/techcards/grapher/import", "tcgen"),
         ("PUT", "/api/techcards/assembly/drafts/{draft_id}/lesson", "assembly"),
     ])
+
+
+def test_an_own_password_change_leaves_api_tokens_alone(tokens_api):
+    """The password change ends the employee's browser sessions (walk 08.12, ADMIN-07); a device agent's token is no
+    session and keeps working."""
+    admin = _login("admin")
+    issued = _issue(admin)
+    changed = admin.post(
+        "/api/auth/password", json={"current": "admin-password", "new": "admin-password-2"}, headers=_csrf(admin),
+    )
+    assert changed.status_code == 200, changed.text
+    service = TestClient(app)
+    assert service.post("/api/route/harness", json=HARNESS, headers=_bearer(issued["token"])).status_code == 200

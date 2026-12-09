@@ -771,7 +771,7 @@ it("does not pretend to log out when the server cannot revoke the session", asyn
   fireEvent.click(await screen.findByRole("button", { name: "Выйти" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Выход не выполнен: network offline",
+    "Выход не выполнен: нет связи с ERP",
   );
   expect(screen.getByText("Добрый день, Сотрудник")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Войти" })).not.toBeInTheDocument();

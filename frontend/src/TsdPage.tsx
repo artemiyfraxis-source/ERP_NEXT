@@ -471,7 +471,7 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
 
   const words = query.toLocaleLowerCase("ru").split(/\s+/).filter(Boolean);
   const matches = (staff ?? []).filter((item) => {
-    const text = `${item.name} ${item.department}`.toLocaleLowerCase("ru");
+    const text = `${item.name} ${item.hint ?? ""}`.toLocaleLowerCase("ru");
     return words.every((word) => text.indexOf(word) >= 0);
   });
   // A short list is shown whole; a long one after the first letters of the surname.
@@ -524,7 +524,7 @@ export function TsdLogin({ onLogin, onPassword, title = "FRAXIS · склад" }
         {staff !== null && <div className="tsd-people" role="group" aria-label="Сотрудники">
           {shown.map((item) => <button
             key={item.id} type="button" className="tsd-person" onClick={() => choose(item)}>
-            <span>{item.name}</span>{item.department && <small>{item.department}</small>}
+            <span>{item.name}</span>{item.hint && <small>{item.hint}</small>}
           </button>)}
           {words.length > 0 && matches.length === 0 && <p className="muted">Никого не нашлось.</p>}
           {words.length > 0 && matches.length > 8 && <p className="muted">Ещё {matches.length - 8} — уточните фамилию.</p>}

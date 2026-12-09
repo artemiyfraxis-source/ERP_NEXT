@@ -8,13 +8,20 @@ const POLL_MS = 60000;
 /** Колокольчик с числом непрочитанных на каждом экране (PortalApp.html paintBell_/notifRefresh). */
 export function NotificationBell({ open }: { open: () => void }) {
   const [unread, setUnread] = useState(0);
+  // Нет связи с ERP: число — последнее известное, подсказка говорит об этом (SHELL-05).
+  const [offline, setOffline] = useState(false);
 
   useEffect(() => {
     let alive = true;
+    // Один опрос за раз: пока сессия истекла, опрос ждёт входа (api.ts) — следующие не копятся за ним.
+    let asking = false;
     const refresh = () => {
+      if (asking) return;
+      asking = true;
       operationsApi.unread()
-        .then((result) => { if (alive) setUnread(result.unread); })
-        .catch(() => undefined); // молча: сбой опроса не мешает работе
+        .then((result) => { if (alive) { setUnread(result.unread); setOffline(false); } })
+        .catch((reason) => { if (alive && reason instanceof TypeError) setOffline(true); }) // сбой опроса не мешает работе
+        .finally(() => { asking = false; });
     };
     const changed = (event: Event) => {
       const value = (event as CustomEvent<number>).detail;
@@ -30,7 +37,7 @@ export function NotificationBell({ open }: { open: () => void }) {
     };
   }, []);
 
-  const label = unread > 0 ? `Уведомления: ${unread} непрочитанных` : "Уведомления";
+  const label = (unread > 0 ? `Уведомления: ${unread} непрочитанных` : "Уведомления") + (offline ? " (нет связи с ERP)" : "");
   return <button type="button" className="notif-bell" aria-label={label} title={label} onClick={open}>
     <span aria-hidden="true">🔔</span>
     {unread > 0 && <span className="notif-badge" data-testid="notif-badge">{unread > 99 ? "99+" : unread}</span>}

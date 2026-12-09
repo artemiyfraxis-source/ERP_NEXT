@@ -425,7 +425,8 @@ it("keeps the position and the access level in separate table columns", async ()
   render(<StaffPage />);
   const table = await screen.findByRole("region", { name: "Сотрудники" });
   const headers = within(table).getAllByRole("columnheader").map((header) => header.textContent);
-  expect(headers.slice(0, 9)).toEqual(["ФИО", "Таб. №", "Должность", "Логин", "E-mail", "Отдел", "Площадка", "Доступ", "Вход"]);
+  // E-mail waits in «Колонки» (ADMIN-05: «Вход» and «⋯» fit 1366 px).
+  expect(headers.slice(0, 9)).toEqual(["ФИО", "Таб. №", "Должность", "Логин", "Отдел", "Площадка", "Доступ", "PIN", "Вход"]);
   const cell = (name: string, column: string) => {
     const row = within(table).getByText(name).closest("tr") as HTMLElement;
     return within(row).getAllByRole("cell")[headers.indexOf(column)];
@@ -438,9 +439,7 @@ it("keeps the position and the access level in separate table columns", async ()
   expect(cell("Закупкин", "Доступ")).toHaveTextContent("Технический руководитель");
   expect(cell("Админов", "Доступ")).toHaveTextContent("Суперадминистратор");
   expect(cell("Админов", "Логин")).toHaveTextContent(/^admin$/);
-  expect(cell("Админов", "E-mail")).toHaveTextContent(/^admin@example.test$/);
   expect(cell("Закупкин", "Логин")).toHaveTextContent(/^buyer@example.test$/);
-  expect(cell("Закупкин", "E-mail")).toHaveTextContent(/^buyer@example.test$/);
 });
 
 it("shows the current manager and refuses a name typed but not picked from the list", async () => {
@@ -534,4 +533,82 @@ it("without a card handler a click on the row opens the edit form", async () => 
   const list = await screen.findByRole("region", { name: "Сотрудники" });
   fireEvent.click(within(list).getByText("Закупкин"));
   expect(await screen.findByRole("heading", { name: "Правка: Закупкин" })).toBeInTheDocument();
+});
+
+// ── Walk 08.12 (ADMIN-05/06/08/11/17, SHELL-17) ───────────────────────────────────────────────────────────────────────
+
+it("shows the PIN state and a sign-in lock, and the administrator lifts the lock from the row menu", async () => {
+  const until = new Date(Date.now() + 7 * 60_000).toISOString();
+  const released: string[] = [];
+  const locked: StaffDirectory = { ...DIRECTORY, users: [DIRECTORY.users[0], { ...DIRECTORY.users[1], login_locked_until: until }] };
+  serve(locked, (path, init) => {
+    if (path === "/api/auth/staff/u2/login-lock/release" && init?.method === "POST") { released.push(path); return json({ released: 1 }); }
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<StaffPage />);
+  const list = await screen.findByRole("region", { name: "Сотрудники" });
+  expect(within(list).getByRole("columnheader", { name: /PIN/ })).toBeInTheDocument();
+  const buyerRow = within(list).getByText("Закупкин").closest("tr") as HTMLElement;
+  expect(within(buyerRow).getByText("не задан")).toBeInTheDocument();
+  const time = new Date(until).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  expect(within(list).getAllByText(`заблокирован до ${time}`).length).toBeGreaterThan(0);
+  // An unlocked employee has no such item.
+  fireEvent.click(screen.getByRole("button", { name: "Действия: Админов" }));
+  expect(screen.queryByRole("menuitem", { name: "Снять блокировку входа" })).toBeNull();
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  await rowAction("Снять блокировку входа", "Закупкин");
+  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Снять блокировку входа сотрудника Закупкин?"));
+  expect(await screen.findByText("Блокировка входа снята: Закупкин")).toBeInTheDocument();
+  expect(released).toEqual(["/api/auth/staff/u2/login-lock/release"]);
+  expect(within(list).queryByText(/заблокирован до/)).toBeNull();
+});
+
+it("offers «Снять все блокировки входа» while devices are locked", async () => {
+  let devices = 2;
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && !init?.method) return json({ ...DIRECTORY, locked_devices: devices });
+    if (path === "/api/auth/login-locks/release" && init?.method === "POST") { devices = 0; return json({ released: 3 }); }
+  });
+  vi.spyOn(window, "confirm").mockReturnValue(true);
+  render(<StaffPage />);
+  expect(await screen.findByText(/Вход закрыт с устройств после неверных попыток: 2/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Снять все блокировки входа" }));
+  expect(await screen.findByText("Все блокировки входа сняты")).toBeInTheDocument();
+  expect(screen.queryByText(/Вход закрыт с устройств/)).toBeNull();
+});
+
+it("hides the empty «Таб. №» column until someone has a number", async () => {
+  serve(DIRECTORY);
+  render(<StaffPage />);
+  const list = await screen.findByRole("region", { name: "Сотрудники" });
+  expect(within(list).queryByRole("columnheader", { name: /Таб\. №/ })).toBeNull();
+});
+
+it("asks before a filled form is closed, and closes an untouched one at once", async () => {
+  serve(DIRECTORY);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Сотрудник" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("ФИО")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "+ Сотрудник" }));
+  fireEvent.change(screen.getByLabelText("ФИО"), { target: { value: "Новиков" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+  expect(confirm).toHaveBeenCalledWith("Закрыть без сохранения? Введённое в форме пропадёт.");
+  expect(screen.getByLabelText("ФИО")).toHaveValue("Новиков");
+});
+
+it("warns before a namesake is created", async () => {
+  let created = 0;
+  serve(DIRECTORY, (path, init) => {
+    if (path === "/api/auth/staff" && init?.method === "POST") { created += 1; return json({ user: { ...DIRECTORY.users[1], id: "u3" }, pin: "654321" }, 201); }
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<StaffPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "+ Сотрудник" }));
+  fireEvent.change(screen.getByLabelText("ФИО"), { target: { value: " закупкин " } });
+  fireEvent.click(screen.getByRole("button", { name: "Завести сотрудника" }));
+  await waitFor(() => expect(confirm).toHaveBeenCalledWith("Сотрудник «Закупкин» уже есть (Снабжение). Завести ещё одного с тем же ФИО?"));
+  expect(created).toBe(0);
 });

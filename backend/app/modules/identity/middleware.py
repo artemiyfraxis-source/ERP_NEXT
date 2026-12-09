@@ -24,6 +24,28 @@ VIEW_ONLY_DETAIL = "Режим просмотра: изменения недос
 VIEW_AS_WRITES = frozenset({("DELETE", "/api/auth/view-as"), ("POST", "/api/auth/logout")})
 
 
+# Two tabs on one computer share the cookie (SHELL-04): after someone else signs in in one tab, the other still shows the
+# first person. The screen sends the id of the person it shows (`X-ERP-User`); a request whose session now belongs to
+# someone else is refused before any route runs, so nothing is read or written under a name the screen does not show.
+# The sign-in, sign-out and «who am I» routes stay open: they are how the screen learns who is signed in now.
+SESSION_USER_HEADER = "x-erp-user"
+SESSION_CHANGED = "session_changed"
+SESSION_CHANGED_TEXT = "В этом браузере вошёл другой сотрудник — экран обновится под него."
+SESSION_CHECK_EXEMPT = frozenset({
+    "/api/auth/me", "/api/auth/login", "/api/auth/pin-login", "/api/auth/logout", "/api/auth/login-staff",
+})
+
+
+def session_changed(request: Request, principal) -> bool:
+    """The screen named a person (`X-ERP-User`) and the session is someone else's. In «Смотреть как сотрудник» the
+    person is the viewer — the administrator who signed in."""
+    expected = request.headers.get(SESSION_USER_HEADER, "").strip()
+    if not expected or request.url.path in SESSION_CHECK_EXEMPT:
+        return False
+    signed_in = principal.viewer if principal.viewer is not None else principal.actor
+    return expected != str(signed_in.id)
+
+
 def cookie_names(secure: bool) -> tuple[str, str]:
     if secure:
         return HOST_SESSION_COOKIE, HOST_CSRF_COOKIE
@@ -92,6 +114,10 @@ class IdentitySessionMiddleware:
         if resolved is not None:
             scope.setdefault("state", {})["principal"] = resolved.principal
             scope["state"]["identity_session"] = resolved.session
+            if session_changed(request, resolved.principal):
+                response = JSONResponse({"detail": {"code": SESSION_CHANGED, "message": SESSION_CHANGED_TEXT}}, status_code=409)
+                await response(scope, receive, send)
+                return
             if request.method not in SAFE_METHODS:
                 csrf_cookie = security_cookie(request, csrf_cookie_name)
                 csrf_header = request.headers.get("x-csrf-token", "")
