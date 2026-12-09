@@ -20,7 +20,8 @@ purpose `transfer`) as `payload["run"]`; the words the command writes (`blocks`,
 - Closed by «Завершить» (or a newer run of another job on the machine): `machine_count`, `counter_end`, `reset` (the
   counter went back), `unread` (no fresh counter: count unknown, not a reset), `closed_at`. Never while it cuts. A
   cutting run closed by «Завершить» always has a count: the machine's, else the operator's «сколько нарезано»
-  (`count_source: operator`). A job's «сделано» sums its known counts; a run without one only marks it unknown.
+  (`count_source: operator`), correctable later (`fix_count`, every correction kept in `count_fixes`). A job's
+  «сделано» sums its known counts; a run without one only marks it unknown.
   Every change of a run's payload locks its write row first (`lock`): a close and a re-send never both count it. A cutting run's count then pre-fills «Сдать группу» in «Мои задания» (the operator confirms, materials
   move only there); a manual run finishes its manual job.
 A run of the same job again (after a correction) keeps the first `counter_start`: the pieces of both writes count."""
@@ -460,7 +461,8 @@ def view(row: queue.MachineWriteRow, words: dict[int, int], link_ok: bool) -> di
             "closed_why": run.get("closed_why", ""), "machine_count": run.get("machine_count"),
             "closed_reset": bool(run.get("reset")), "closed_unread": bool(run.get("unread")),
             "count_source": run.get("count_source", "plc"), "lost": lost(row),
-            "frozen_count": run.get("frozen_count"), "created_by": row.created_by_name,
+            "frozen_count": run.get("frozen_count"), "count_fixes": list(run.get("count_fixes") or []),
+            "created_by": row.created_by_name,
             # The run starts with its write (a continued run with the first write of the job: its counter start).
             "created_at": queue.moment(row.created_at), "started_at": queue.moment(row.created_at), **seen}
 
@@ -487,7 +489,8 @@ def done_before(session: Session, equipment_id: UUID, new: dict, now: datetime) 
     return seen["done"] or 0 if seen["stage"] not in ("reset", "nolink") else 0
 
 
-JOB_RUNS = 1000  # the newest transfer writes of a machine read for its jobs' counts (bounded like the other readers)
+JOB_RUNS = 1000  # the newest runs read for the counts of several groups at once (the card's queue list)
+OPERATOR_COUNTS = 20  # a job's newest runs counted by the operator, shown for «Исправить счёт»
 
 
 def job_count(session: Session | None, row: queue.MachineWriteRow, words: dict[int, int],
@@ -516,30 +519,124 @@ def job_count(session: Session | None, row: queue.MachineWriteRow, words: dict[i
     return {"count": count, "frozen": False, "live": True}
 
 
-def cut_by_job(session: Session, equipment_id: UUID, since: datetime, now: datetime) -> dict[tuple[str, str], dict]:
-    """Pieces each cutting job (group, cut length) has made on this machine, from the runs written since `since`
-    (`job_count`): `{"done": the sum of the known counts, "unknown": a run of it with an unknown count,
-    "frozen": pieces of frozen lost continuations}`. An unknown count never wipes the known ones out."""
+def no_count() -> dict:
+    """The count of a job this machine has not cut: what `cut_by_job` gives a job with no run."""
+    return {"done": 0, "unknown": False, "frozen": 0, "operator_counts": []}
+
+
+def group_of_run():
+    """A run's cutting group in SQL (the JSON path `run.group_id`, text): runs of given groups only."""
+    return queue.MachineWriteRow.payload[(KEY, "group_id")].as_string()
+
+
+def runs_of_groups(equipment_id: UUID, group_ids: list[str]):
+    return (queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
+            group_of_run().in_(group_ids))
+
+
+def operator_count(row: queue.MachineWriteRow) -> dict | None:
+    """A closed cutting run counted by the operator («сколько нарезано»): what «Исправить счёт» lists; None — another."""
+    run = info(row) or {}
+    if run.get("kind") != "cutting" or not run.get("closed_at") or run.get("count_source") != "operator" \
+            or run.get("continued"):
+        return None
+    return {"run_id": str(row.id), "count": run.get("machine_count"), "tirage": run.get("quantity"),
+            "closed_at": run["closed_at"], "closed_by": run.get("closed_by", "")}
+
+
+def cut_by_job(session: Session, equipment_id: UUID, groups: dict[str, datetime],
+               now: datetime) -> dict[tuple[str, str], dict]:
+    """Pieces each cutting job (group, cut length) of `groups` ({group id: created at}) has made on this machine, from
+    the runs of those groups written since the earliest (`job_count`): `{"done": the sum of the known counts,
+    "unknown": a run of it with an unknown count, "frozen": pieces of frozen lost continuations, "operator_counts":
+    its newest runs counted by the operator (`operator_count`), newest first}`. An unknown count never wipes the known
+    ones out. One group (a job's plan) — every run of it is read. Several (the card's queue) — the newest `JOB_RUNS`;
+    when that cap is hit, a job with a run older than the oldest one read is marked unknown: its count is not complete
+    (a group open for long must never lose its early runs silently — «сделано 0», the whole job planned again)."""
+    if not groups:
+        return {}
     snapshot = session.get(rules.MachineSnapshotRow, equipment_id)
     words, link_ok = rules.snapshot_words(snapshot), rules.link_status(snapshot, now) == "ok"
+    ids = list(groups)
+    query = (select(queue.MachineWriteRow).where(*runs_of_groups(equipment_id, ids),
+                                                 queue.MachineWriteRow.created_at >= min(groups.values()))
+             .order_by(queue.MachineWriteRow.created_at.desc(), queue.MachineWriteRow.id.desc()))
+    capped = len(ids) > 1
+    limit = JOB_RUNS
+    rows = list(session.scalars(query.limit(limit) if capped else query))
     counts: dict[tuple[str, str], dict] = {}
-    for row in session.scalars(select(queue.MachineWriteRow).where(
-            queue.MachineWriteRow.equipment_id == equipment_id, queue.MachineWriteRow.purpose == "transfer",
-            queue.MachineWriteRow.created_at >= since)
-            .order_by(queue.MachineWriteRow.created_at.desc()).limit(JOB_RUNS)):
+    for row in rows:
         counted = job_count(session, row, words, link_ok)
         if counted is None:
             continue
         run = info(row) or {}
-        entry = counts.setdefault((str(run.get("group_id")), length_key(run.get("length_mm"))),
-                                  {"done": 0, "unknown": False, "frozen": 0})
+        entry = counts.setdefault((str(run.get("group_id")), length_key(run.get("length_mm"))), no_count())
+        fixable = operator_count(row)
+        if fixable is not None:
+            entry["operator_counts"].append(fixable)
         if counted["count"] is None:
             entry["unknown"] = True
             continue
         entry["done"] += counted["count"]
         if counted["frozen"]:
             entry["frozen"] += counted["count"]
+    if capped and len(rows) >= limit:
+        _mark_unread(session, equipment_id, groups, rows, counts)
+    for entry in counts.values():
+        entry["operator_counts"] = sorted(entry["operator_counts"], key=lambda item: item["closed_at"],
+                                          reverse=True)[:OPERATOR_COUNTS]
     return counts
+
+
+FIX_ONLY_OPERATOR = "Исправить можно только счёт, введённый вручную"
+FIXED_ALREADY = "Счёт уже исправлен — обновите карточку"
+FIX_WHILE_OPEN = "На станке открыт прогон этого задания — сначала «Завершить», потом исправляйте счёт"
+
+
+def job_open(session: Session, equipment_id: UUID, run: dict) -> bool:
+    """The machine's newest run is of the same job and still open or a lost continuation: its tirage was written from
+    the job's count before a correction — raised, the machine would cut more than the job has left (it never re-reads
+    the plan: `start_blocker` checks the run's own tirage). A count is corrected only with no such run on the machine."""
+    row = current(session, equipment_id)
+    return same_job(info(row) or {}, run) and (is_open(row) or lost(row))
+
+
+def over_tirage(run: dict, count: int) -> int:
+    """By how many pieces an operator's count exceeds the run's own tirage (`quantity`, the pieces it was set to cut
+    from its start); 0 — not above it, or the tirage is unknown."""
+    tirage = run.get("quantity")
+    return max(count - tirage, 0) if isinstance(tirage, int) and not isinstance(tirage, bool) else 0
+
+
+def fix_count(row: queue.MachineWriteRow, count: int, now: datetime, actor_name: str, reason: str) -> dict:
+    """Correct the count an operator entered for a closed cutting run (`operator_count`; the caller checked it and
+    locked the row): the run's `machine_count` becomes `count` — the job's «сделано», its plan and the hand-in pre-fill
+    read it — and `count_fixes` keeps every correction {at, by, was, became, reason}. → the run."""
+    run = dict(info(row) or {})
+    fix = {"at": queue.moment(now), "by": " ".join(actor_name.split())[:200], "was": run.get("machine_count"),
+           "became": count, "reason": reason}
+    run.update(machine_count=count, count_fixes=[*(run.get("count_fixes") or []), fix])
+    _set(row, run)
+    return run
+
+
+def _mark_unread(session: Session, equipment_id: UUID, groups: dict[str, datetime], rows: list,
+                 counts: dict[tuple[str, str], dict]) -> None:
+    """The cap of `cut_by_job` hit: every job with a run not read (older than the oldest read, or as old and not read)
+    turns unknown — conservative: a run that would count nothing (continued, failed) marks it too."""
+    oldest = rows[-1].created_at
+    older = {group: created for group, created in groups.items() if aware(created) <= aware(oldest)}
+    if not older:
+        return
+    read = [row.id for row in rows if row.created_at == oldest]
+    found = session.execute(select(group_of_run(), queue.MachineWriteRow.payload[(KEY, "length_mm")].as_string())
+                            .where(*runs_of_groups(equipment_id, list(older)),
+                                   queue.MachineWriteRow.created_at >= min(older.values()),
+                                   queue.MachineWriteRow.created_at <= oldest,
+                                   queue.MachineWriteRow.id.not_in(read))
+                            .distinct())
+    for group, length in found:
+        counts.setdefault((str(group), length_key(length)), no_count())["unknown"] = True
 
 
 NO_JOB = "Нет подготовленного тиража — выберите провод или задание и подтвердите загрузку на станок"

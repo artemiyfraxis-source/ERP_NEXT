@@ -538,7 +538,7 @@ EVENT_TEXTS = {"production.machine_bound": "Агент станка привяз
                # Writes and corrections (slice 4, machine_writes_api.py) carry their own line.
                **{f"production.machine_{event}": "{text}" for event in (
                    "write_queued", "write_done", "write_failed", "offset_set", "etk_corrected", "run_verified", "run_closed",
-                   "counters_reset")}}
+                   "run_count_fixed", "counters_reset")}}
 JOURNAL_LIMIT = 30
 
 
