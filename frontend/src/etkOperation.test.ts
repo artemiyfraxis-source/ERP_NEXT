@@ -178,6 +178,7 @@ it("tct-03: the table category follows the template's «Раздел», the code
   expect(recordCategory("CUT_WIRE", "Резка с разделкой")).toBe("Резка");
   expect(recordCategory("CUT_WIRE+2crimp", "Автомат резка + опрессовка")).toBe("Резка");
   expect(recordCategory("INS_terminal_1.00", "Монтаж терминалов")).toBe("Монтаж");
+  expect(recordCategory("PRS_band", "Ленточный обжим")).toBe("Опрессовка");
   expect(recordCategory("SDR_tin", "Лужение")).toBe("Пайка и лужение");
   expect(recordCategory("US_weld", "УЗ сварка")).toBe("УЗ-сварка");
   expect(recordCategory("MOLD_x", "Литье пластика")).toBe("Литьё");
