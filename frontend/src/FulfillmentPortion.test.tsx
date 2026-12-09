@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { FulfillmentPage } from "./FulfillmentPage";
+import { FulfillmentPage, remainderClosedText } from "./FulfillmentPage";
+import { pieceRow } from "./fulfillmentBoardModel";
 import type { FulfillmentLine, FulfillmentRequest, Principal } from "./api";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
@@ -152,9 +153,23 @@ it("«Закрыть остаток…» is a button on the «В цехе» card
   expect(within(table).getByText("Деталь 1")).toBeInTheDocument();
   expect(within(table).getByText("80")).toBeInTheDocument();
   expect(within(table).queryByText("Кабель")).not.toBeInTheDocument();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть остаток" }));
+  // Without a reason nothing is posted (walk 09.12: the kit shrank 20 → 5 without a trace).
+  fireEvent.click(within(dialog).getByRole("button", { name: "Больше не выдавать" }));
+  expect(await within(dialog).findByText("Укажите причину: почему остаток КБ больше не выдают")).toBeInTheDocument();
+  expect(within(dialog).getByLabelText(/Причина/)).toHaveAttribute("aria-invalid", "true");
+  expect(posts()).toHaveLength(0);
+  fireEvent.change(within(dialog).getByLabelText(/Причина/), { target: { value: " Заказчик сократил партию " } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Больше не выдавать" }));
   await waitFor(() => expect(posts()).toHaveLength(1));
-  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/close-remainder", body: { version: 3 } });
+  expect(posts()[0]).toMatchObject({ path: "/api/issues/r-КБ1/close-remainder", body: { version: 3, reason: "Заказчик сократил партию" } });
+});
+
+it("a closed remainder keeps the original КБ: the board bar and the card say «выдано 5 из 20, остаток закрыт» with who and why", () => {
+  const closed = kit("КБ1", "Готово", { kb_quantity: 5, pieces_issued: 5, pieces_covered: 5, lines: [line("1", { issued: "10", reserved: "0" })],
+    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-09T10:00:00+03:00", reason: "Заказчик сократил партию" } });
+  expect(pieceRow(closed)).toMatchObject({ total: 20, issued: 5 });
+  expect(remainderClosedText(closed)).toMatch(/^выдано 5 из 20, остаток закрыт: Кладовщик, 09\.12\.2026.* — Заказчик сократил партию$/);
+  expect(remainderClosedText({ ...closed, remainder_closed: null })).toBe("");
 });
 
 it("over-report: the amber line names the pieces, the window shows сдано / выдано / подтверждено and confirms them", async () => {

@@ -43,8 +43,8 @@ def test_accepted_line_keeps_the_bare_article_and_the_maker_apart(stand):
 def test_quick_entry_batches_split_the_article(stand):
     client, sessions = stand
     response = client.post("/api/stock/batches", json=quick_payload({"items": [
-        {"article": "0500588001 @MOLEX", "quantity": "5", "storage_location": "1F4"},
-        {"article": "GHR-04V-S", "quantity": "2", "storage_location": "1F5"},
+        {"unit": "шт", "article": "0500588001 @MOLEX", "quantity": "5", "storage_location": "1F4"},
+        {"unit": "шт", "article": "GHR-04V-S", "quantity": "2", "storage_location": "1F5"},
     ]}))
     assert response.status_code == 200, response.text
     assigned = response.json()["assigned"]

@@ -324,7 +324,7 @@ it("a line needs «Тип» from the list and «Наименование»; a bo
   const choices = ["Соединитель", "Кабель"];
   const problemText = (...args: Parameters<typeof lineProblem>) => lineProblem(...args)?.text ?? "";
   const header = { ...emptyHeader(), upd_number: "123" };
-  const ok = filled({ article: "A", quantity: "1", item_type: "соединитель ", name: "Разъём", grn_category: "PPM" });
+  const ok = filled({ article: "A", quantity: "1", unit: "м", item_type: "соединитель ", name: "Разъём", grn_category: "PPM" });
   expect(problemText(ok, choices, header, "/scan")).toBe("");
   expect(problemText(ok, choices, header, "")).toBe("Приложите скан или файл УПД поставки");
   expect(problemText(ok, choices, { ...header, upd_number: " " }, "/scan")).toBe("Укажите № УПД поставки или «—», если УПД нет");
@@ -332,6 +332,9 @@ it("a line needs «Тип» from the list and «Наименование»; a bo
   expect(problemText({ ...ok, grn_category: "GOS" }, choices, emptyHeader(), "")).toBe("");
   expect(problemText({ ...ok, item_type: "", name: "" }, choices, header, "/scan")).toBe("Укажите тип и наименование");
   expect(problemText({ ...ok, name: "" }, choices, header, "/scan")).toBe("Укажите наименование");
+  expect(problemText({ ...ok, unit: " " }, choices, header, "/scan")).toBe("Укажите единицу");  // no silent «шт» (walk 09.12)
+  expect(problemText({ ...ok, name: "", unit: "" }, choices, header, "/scan")).toBe("Укажите наименование и единицу");
+  expect(lineProblem({ ...ok, unit: "" }, choices, header, "/scan")?.cells).toEqual(["unit"]);
   expect(problemText({ ...ok, item_type: "Разьемчик" }, choices, header, "/scan")).toBe("Тип «Разьемчик» не из списка: выберите тип из списка");
   expect(problemText({ ...ok, item_type: "Разьемчик" }, [], header, "/scan")).toBe("");  // no list loaded: the server checks
   expect(lineProblem({ ...ok, name: "" }, choices, header, "/scan")?.cells).toEqual(["name"]);

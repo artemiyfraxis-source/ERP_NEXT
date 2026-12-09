@@ -73,7 +73,8 @@ def check_line(uow: UnitOfWork, receipt: WarehouseReceipt, item: ManualStockItem
         if upd not in NO_UPD and not receipt.scan_file.strip():
             raise WarehouseValidationError("Приложите скан или файл УПД поставки")
     missing = [label for label, value in (("тип", item.item_type), ("наименование", item.name),
-                                          ("место", item.storage_location)) if not str(value or "").strip()]
+                                          ("единицу", item.unit), ("место", item.storage_location))
+               if not str(value or "").strip()]
     if missing:
         raise WarehouseValidationError("Укажите " + (", ".join(missing[:-1]) + " и " if len(missing) > 1 else "")
                                        + missing[-1])

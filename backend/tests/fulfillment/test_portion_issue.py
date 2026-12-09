@@ -25,6 +25,7 @@ from app.modules.fulfillment.application import (
     OffBookCommand,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
+    CloseRemainderCommand,
     bind_arrived_lot,
     bind_lot,
     cancel_fulfillment,
@@ -332,7 +333,7 @@ def test_close_remainder_drops_every_line_not_issued_and_makes_the_kb_the_issued
     request = request.mark_absent(waiting.id, "Кладовщик", NOW)
     issued_before = [line for line in request.lines if line.issued > 0]
 
-    closed, cut = request.close_remainder()
+    closed, cut = request.close_remainder("Производство остановлено", "Кладовщик", NOW)
 
     assert closed.status is FulfillmentStatus.DONE and closed.version == request.version + 1
     assert (closed.kb_quantity, closed.pieces_issued, closed.pieces_waived, closed.pieces_left) == (2, 2, 0, 0)
@@ -349,7 +350,7 @@ def test_close_remainder_releases_newest_grn_first_and_keeps_pieces_waived():
     request = request.bind_line(rest.id, _lot("FRX.26.0000002"), Decimal("6"))
     request, _ = request.issue_portion(1)  # 3 from …01
     request, _ = request.confirm_over_report(1, delivered=2)  # КБ 4 → 3, cut 3 from …02
-    closed, cut = request.close_remainder()
+    closed, cut = request.close_remainder("Производство остановлено", "Кладовщик", NOW)
     assert [(item.line.lot.grn, item.quantity) for item in cut.released] == [
         ("FRX.26.0000002", Decimal("3")), ("FRX.26.0000001", Decimal("3")),
     ]
@@ -363,7 +364,7 @@ def test_close_remainder_releases_newest_grn_first_and_keeps_pieces_waived():
 def test_close_remainder_is_refused_outside_partly_issued(status):
     request = replace(_bind_all(_request(_line("Клемма", "6"))), status=status)
     with pytest.raises(FulfillmentValidationError, match="Закрыть остаток можно только"):
-        request.close_remainder()
+        request.close_remainder("Производство остановлено", "Кладовщик", NOW)
 
 
 # ── application over the database: stock, СПИСАНИЕ, replay, arrival ───────────────────────────────────────────────
@@ -552,7 +553,7 @@ def test_close_remainder_releases_every_reserve_and_the_kit_is_done_and_returnab
     request = _portion(factory, _kit(factory, lots), 1)  # 3 from …01; reserve left: …01 2, …02 7
     assert _stock(factory, lots) == {"FRX.26.0000001": (Decimal("2"), Decimal("3")), "FRX.26.0000002": (Decimal("7"), Decimal("0"))}
 
-    result = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
+    result = close_remainder(CloseRemainderCommand(request.id, request.version, ACTOR, NOW, "Производство остановлено"), factory())
 
     assert result.request.status is FulfillmentStatus.DONE
     assert (result.request.kb_quantity, result.request.pieces_issued) == (1, 1)
@@ -566,7 +567,7 @@ def test_close_remainder_releases_every_reserve_and_the_kit_is_done_and_returnab
     assert [(line.requirement, line.issued) for line in stored.lines] == [(Decimal("3"), Decimal("3"))]
 
     with pytest.raises(ConcurrentFulfillmentUpdate):  # a double submit of the same version
-        close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory())
+        close_remainder(CloseRemainderCommand(request.id, request.version, ACTOR, NOW, "Производство остановлено"), factory())
     assert _stock(factory, lots)["FRX.26.0000002"] == (Decimal("0"), Decimal("0"))
 
     returned = return_to_stock(ReturnToStockCommand(
@@ -580,7 +581,7 @@ def test_close_remainder_releases_every_reserve_and_the_kit_is_done_and_returnab
 def test_a_closed_remainder_is_done_with_no_extra_close(shop):
     factory, lots = shop
     request = _portion(factory, _kit(factory, lots), 2)
-    closed = close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory()).request
+    closed = close_remainder(CloseRemainderCommand(request.id, request.version, ACTOR, NOW, "Производство остановлено"), factory()).request
     assert closed.status is FulfillmentStatus.DONE and closed.pieces_issued == closed.kb_quantity == 2
     assert closed.at_issued == closed.at_closed == NOW
     with pytest.raises(FulfillmentValidationError, match="выданный"):  # «Закрыть» is for legacy «КБ Выдана» only

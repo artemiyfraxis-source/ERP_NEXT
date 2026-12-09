@@ -321,7 +321,8 @@ def test_cancel_retry_is_read_only():
     assert [event.event_type for event in uow.audit.items].count("fulfillment.cancelled") == 1
 
 
-def test_a_lot_in_other_units_binds_and_gives_the_line_its_unit():
+def test_a_lot_in_other_units_is_refused_and_the_line_keeps_its_unit():
+    """Owner's walk 09.12: SUPPLYMAP issueAttachLot_ gave the line the lot's ЕД.ИЗМ («24 м» became «24 шт»)."""
     warehouse_lot = stock("5", "0000003")
     uow = Uow(warehouse_lot)
     actor = Actor(name="Технолог", department="КБ")
@@ -338,21 +339,21 @@ def test_a_lot_in_other_units_binds_and_gives_the_line_its_unit():
         uow,
     )
 
-    bound = bind_lot(
-        BindLotCommand(
-            request_id=created.id,
-            expected_version=created.version,
-            line_id=created.lines[0].id,
-            lot_id=warehouse_lot.id,
-            actor=actor,
-            now=now,
-        ),
-        uow,
-    )
+    with pytest.raises(FulfillmentValidationError, match=f"Смола»: Партия в {warehouse_lot.unit}, потребность в кг"):
+        bind_lot(
+            BindLotCommand(
+                request_id=created.id,
+                expected_version=created.version,
+                line_id=created.lines[0].id,
+                lot_id=warehouse_lot.id,
+                actor=actor,
+                now=now,
+            ),
+            uow,
+        )
 
-    # issueAttachLot_: no unit check; the bound row takes the lot's ЕД.ИЗМ.
-    assert uow.warehouse.get(warehouse_lot.id).reserved == Decimal("5")
-    assert bound.lines[0].unit == warehouse_lot.unit
+    assert uow.warehouse.get(warehouse_lot.id).reserved == Decimal("0")
+    assert uow.fulfillment.get(created.id).lines[0].unit == "кг"
 
 
 def test_print_sheet_marks_shortage_and_return_sheet_lists_only_issued_lines():

@@ -23,7 +23,7 @@ from tests.factories import Actor
 from tests.warehouse.test_api import warehouse_api  # noqa: F401 — fixture
 from tests.warehouse.test_application import Uow, message, manual_sessions  # noqa: F401
 
-ROW = {"warehouse": "ЦАР", "article": "CON-001", "name": "Разъём", "item_type": "Соединитель", "quantity": "1",
+ROW = {"unit": "шт", "warehouse": "ЦАР", "article": "CON-001", "name": "Разъём", "item_type": "Соединитель", "quantity": "1",
        "storage_location": "2A1"}
 
 
@@ -35,7 +35,7 @@ def _command(*items):
 
 
 def _item(**fields):
-    base = dict(warehouse="ЦАР", name="Разъём", item_type="Соединитель", purpose="", unit="", quantity="1",
+    base = dict(warehouse="ЦАР", name="Разъём", item_type="Соединитель", purpose="", unit="шт", quantity="1",
                 storage_location="1F4", article="CON-001", grn_category="PPM")
     return ManualStockItem(**{**base, **fields})
 
@@ -107,6 +107,15 @@ def test_empty_article_takes_the_name_and_empty_defaults_follow_supplymap(manual
 
     [lot] = result.lots
     assert (lot.article, lot.name, lot.warehouse, lot.unit, lot.purpose) == ("Разъём", "Разъём", "ЦАР", "шт", "Склад")
+
+
+def test_a_row_without_a_unit_is_the_row_error_never_a_silent_piece(manual_sessions):
+    """Walk 09.12: «НВ4 0,5» entered without a unit went to stock in «шт» and later rewrote a «24 м» need."""
+    result = add_manual_stock(_command(_item(article="НВ4 0,5", unit="  "), _item(article="CON-002")),
+                              SqlAlchemyWarehouseUnitOfWork(manual_sessions))
+
+    assert [(row.i, row.error) for row in result.errors] == [(0, "Укажите единицу")]
+    assert [lot.article for lot in result.lots] == ["CON-002"]
 
 
 def test_more_than_200_rows_refuse_the_whole_batch():

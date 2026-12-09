@@ -200,7 +200,8 @@ export interface PieceRow {
 export function pieceRow(request: FulfillmentRequest): PieceRow | null {
   if (request.kb_quantity == null) return null;
   return {
-    request, kb: kbName(request), total: request.kb_quantity, issued: request.pieces_issued ?? 0,
+    // «Закрыть остаток»: шкала от исходной КБ — «выдано 5 из 20», а не «5 из 5» (обход склада 09.12).
+    request, kb: kbName(request), total: request.remainder_closed?.kb_quantity ?? request.kb_quantity, issued: request.pieces_issued ?? 0,
     covered: Math.max(request.pieces_covered ?? 0, request.pieces_issued ?? 0), delivered: request.ready_pieces ?? null,
   };
 }

@@ -341,6 +341,9 @@ _COUPLED_VALUES: dict[tuple[str, str], Any] = {
        for name in ("issued", "returned_good", "defective_returned", "defective_missing")},
     ("fulfillment_requests", "pieces_issued"): 0,
     ("fulfillment_requests", "pieces_waived"): 0,
+    # A seeded request's remainder is not closed: the four «Закрыть остаток» columns are all empty or all set (0261).
+    **{("fulfillment_requests", name): None
+       for name in ("remainder_closed_kb", "remainder_closed_by", "remainder_closed_at", "remainder_closed_reason")},
     ("finished_goods", "before_erp"): Decimal(0),
     # Nothing is transferred from the (empty) no-order stock into a КБ: «передано» = Σ transfers = 0 (0233).
     ("finished_goods", "transferred"): Decimal(0),

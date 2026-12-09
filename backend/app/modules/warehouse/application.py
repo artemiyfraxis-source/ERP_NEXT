@@ -210,7 +210,7 @@ class ManualStockItem:
     name: str
     item_type: str
     purpose: str  # empty → «Склад»
-    unit: str  # empty → «шт»
+    unit: str  # required: an empty unit is the row's error
     quantity: Decimal | str | float | int | None  # read per row as icrNum_; the row is refused if not > 0
     storage_location: str
     article: str = ""
@@ -244,7 +244,6 @@ class AddManualStockCommand:
 
 
 MANUAL_STOCK_LIMIT = 200  # STOCK05_ADD_LIMIT_ (Stock05.gs:15)
-MANUAL_STOCK_DEFAULT_UNIT = "шт"  # STOCK05_DEFAULT_UNIT_
 MANUAL_STOCK_DEFAULT_PURPOSE = "Склад"  # STOCK05_DEFAULT_PURPOSE_
 _MANUAL_GRN_PENDING = "GRN.pending"  # a row is checked before its number is allocated
 _QUANTITY_STEP = Decimal("0.000001")  # Numeric(18, 6) of the stock columns
@@ -523,6 +522,8 @@ def manual_lot(item: ManualStockItem, receipt: WarehouseReceipt | None = None) -
     if not article and not name:
         raise WarehouseValidationError("пустой артикул")
     quantity = _manual_quantity(item.quantity)
+    if not item.unit.strip():  # no silent «шт» (owner's walk 09.12: wire went to stock in pieces)
+        raise WarehouseValidationError(f"«{article or name}»: укажите единицу измерения (шт, м, упак…)")
     warehouse = item.warehouse.strip() or WAREHOUSES[0]
     if warehouse not in WAREHOUSES:
         raise WarehouseValidationError(f"неизвестный склад «{warehouse}»")
@@ -540,7 +541,7 @@ def manual_lot(item: ManualStockItem, receipt: WarehouseReceipt | None = None) -
         name=name,
         item_type=canonical_item_type(item.item_type),  # stock05NormItem_: «ТуТ» → «Термоусадочная трубка»
         purpose=item.purpose.strip() or MANUAL_STOCK_DEFAULT_PURPOSE,
-        unit=item.unit.strip() or MANUAL_STOCK_DEFAULT_UNIT,
+        unit=item.unit.strip(),
         quantity=quantity,
         storage_location=item.storage_location,
         source_receiving_ids=(f"manual:{receipt.id if receipt is not None else uuid4()}",),
@@ -563,12 +564,14 @@ def manual_lot(item: ManualStockItem, receipt: WarehouseReceipt | None = None) -
                    expiry_required=item.expiry_required, quality_state="IQH", quality_version=1)
 
 
-MANUAL_REQUIRED_FIELDS = (("тип", "item_type"), ("наименование", "name"), ("место", "storage_location"))
+# «Ед.» too (walk 09.12): no silent «шт» — the same order and words as `receipts_application.check_line`.
+MANUAL_REQUIRED_FIELDS = (("тип", "item_type"), ("наименование", "name"), ("единицу", "unit"),
+                          ("место", "storage_location"))
 
 
 def require_manual_fields(item: ManualStockItem) -> ManualStockItem:
-    """A lot entered by hand names its «Тип», «Наименование» and «Место» (owner's audit 23.11: lots without type, name
-    or place) — the rule «Приход на склад» applies per line (`receipts_application.check_line`). Automatic arrivals
+    """A lot entered by hand names its «Тип», «Наименование», «Ед.» and «Место» (owner's audit 23.11: lots without type,
+    name or place; walk 09.12: a lot without a unit went to stock in «шт») — the rule «Приход на склад» applies per line (`receipts_application.check_line`). Automatic arrivals
     (a «Приёмка» line, finished goods, a reopened kit) carry what their source has and are not checked here."""
     missing = [label for label, key in MANUAL_REQUIRED_FIELDS if not str(getattr(item, key) or "").strip()]
     if missing:
@@ -1664,6 +1667,8 @@ class StockTotals:
     lots: int = 0
     units: set[str] = field(default_factory=set)
     articles: set[str] = field(default_factory=set)
+    # The same sums split by unit (balance, reserve, available): metres, pieces and packs are never added together.
+    by_unit: dict[str, list[Decimal]] = field(default_factory=dict)
 
     def add(self, lot: StockLot, article: str) -> None:
         self.balance += lot.balance
@@ -1673,6 +1678,10 @@ class StockTotals:
         if lot.unit:
             self.units.add(lot.unit)
         self.articles.add(article)
+        sums = self.by_unit.setdefault(lot.unit.strip(), [Decimal(0), Decimal(0), Decimal(0)])
+        sums[0] += lot.balance
+        sums[1] += lot.reserved
+        sums[2] += lot.available
 
 
 def stock_article_key(lot: StockLot) -> str:

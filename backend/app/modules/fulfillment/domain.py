@@ -148,6 +148,16 @@ def _unit_key(unit: str | None) -> str:
     return _UNIT_SYNONYMS.get(folded, folded)
 
 
+def unit_mismatch(lot_unit: str | None, need_unit: str | None) -> str:
+    """Why a lot cannot cover a need: both have a unit and they differ (spellings folded) → the refusal text, else "".
+    A lot never changes the unit of a need (owner's walk 09.12: wire in «шт» turned a «24 м» need into «24 шт»)."""
+    lot_key, need_key = _unit_key(lot_unit), _unit_key(need_unit)
+    if lot_key and need_key and lot_key != need_key:
+        return (f"Партия в {str(lot_unit).strip()}, потребность в {str(need_unit).strip()} — "
+                "исправьте единицу партии")
+    return ""
+
+
 def portion_group_key(line: FulfillmentLine) -> tuple[str, str, str]:
     """A position of a portion: article + name + unit, folded. The lot splits of one position are one group, so the
     per-piece norm is the position's, never a lot line's (per-line rounding would over-issue)."""
@@ -296,13 +306,13 @@ class FulfillmentLine:
         amount = _positive(quantity, "Резерв")
         if amount > self.requirement:
             raise FulfillmentValidationError("Резерв не может превышать потребность")
-        # issueAttachLot_: the bound row takes the lot's ЕД.ИЗМ; the remainder row keeps the position's own unit.
-        # A lot found for a line marked «нет на складе» (a delivery came): the bound part loses the mark, the rest
-        # keeps it.
-        lot_unit = str(unit or "").strip()
-        bound = replace(
-            self, requirement=amount, reserved=amount, lot=lot, unit=lot_unit or self.unit, absent_at=None, absent_by="",
-        )
+        # The need keeps its own unit: a lot in another unit is refused (owner's walk 09.12 — SUPPLYMAP issueAttachLot_
+        # copied the lot's ЕД.ИЗМ onto the line and turned «24 м» into «24 шт»). A lot found for a line marked «нет на
+        # складе» (a delivery came): the bound part loses the mark, the rest keeps it.
+        refused = unit_mismatch(unit, self.unit)
+        if refused:
+            raise FulfillmentValidationError(f"«{self.name or self.article}»: {refused}")
+        bound = replace(self, requirement=amount, reserved=amount, lot=lot, absent_at=None, absent_by="")
         remainder = None
         if amount < self.requirement:
             remainder = replace(
@@ -551,6 +561,19 @@ class _PortionGroup:
 
 
 @dataclass(frozen=True)
+class RemainderClosed:
+    """«Закрыть остаток»: the КБ was `kb_quantity` pieces before; `by` closed it at `at` for `reason`."""
+
+    kb_quantity: int
+    by: str
+    at: datetime
+    reason: str
+
+
+REMAINDER_REASON_LIMIT = 500
+
+
+@dataclass(frozen=True)
 class FulfillmentRequest:
     id: UUID
     number: str
@@ -587,6 +610,9 @@ class FulfillmentRequest:
     pieces_waived: int = 0
     # Every handout with its receiver (migration 0249), in `seq` order; requests issued before it have none.
     handouts: tuple[Handout, ...] = ()
+    # «Закрыть остаток» (owner's walk 09.12): the КБ quantity before the close and who / when / why closed it. The kit is
+    # «Готово» with `kb_quantity` = the pieces issued, but the original need stays visible and the kit is not «набрана».
+    remainder_closed: RemainderClosed | None = None
 
     def handed_out(
         self,
@@ -1483,17 +1509,26 @@ class FulfillmentRequest:
         """Pieces handed in by the shop that are neither issued nor confirmed yet (`over_report_pieces`)."""
         return over_report_pieces(delivered, self.pieces_issued, self.pieces_waived)
 
-    def close_remainder(self) -> tuple[FulfillmentRequest, OverReportCut]:
+    def close_remainder(self, reason: str, by: str, at: datetime) -> tuple[FulfillmentRequest, OverReportCut]:
         """«Закрыть остаток» (owner 07.12.2026): production of a partly issued КБ stopped — what is not handed out is
         not needed. Every line not issued goes: a lot line's reserve is released (the caller moves the lots, newest
         ГРН first like the over-report cut), waiting / «нет на складе» and «есть, но не заведено» need is dropped.
         The КБ becomes the pieces issued (pieces_waived unchanged) and the kit «Готово» — everything it has is out; a
-        return is «Вернуть на склад». Issued lines and their write-offs stay as they are. Only from «Выдана частично»."""
+        return is «Вернуть на склад». Issued lines and their write-offs stay as they are. Only from «Выдана частично».
+        The КБ quantity before the close, who closed it, when and why stay on the request (`remainder_closed`): a close
+        without a reason is refused (owner's walk 09.12: the kit shrank 20 → 5 without a trace)."""
         if self.status is not FulfillmentStatus.PARTLY_ISSUED:
             raise FulfillmentValidationError(
                 f"Закрыть остаток можно только у заявки «{FulfillmentStatus.PARTLY_ISSUED.value}», "
                 f"а заявка {self.number} — «{self.status.value}»"
             )
+        why = " ".join(str(reason or "").split())
+        if not why:
+            raise FulfillmentValidationError("Укажите причину: почему остаток КБ больше не выдают")
+        if len(why) > REMAINDER_REASON_LIMIT:
+            raise FulfillmentValidationError(f"Причина — не длиннее {REMAINDER_REASON_LIMIT} знаков")
+        if self.kb_quantity is None:
+            raise FulfillmentValidationError(f"У заявки {self.number} нет количества КБ — закрывать остаток нечего")
         kept = tuple(line for line in self.lines if line.issued > 0)
         if not kept:  # PARTLY always has issued lines; a miss is a broken row, never a silent empty kit
             raise FulfillmentValidationError(f"В заявке {self.number} нет выданных позиций — закрывать нечего")
@@ -1513,6 +1548,7 @@ class FulfillmentRequest:
             handout_location=None,
             shortfall_note=None,
             version=self.version + 1,
+            remainder_closed=RemainderClosed(kb_quantity=self.kb_quantity, by=str(by or "").strip(), at=at, reason=why),
         ), OverReportCut(released=released, waiting=cut_waiting, off_book=cut_off_book)
 
     def _require_editable(self) -> None:

@@ -592,7 +592,7 @@ it("several files are uploaded one by one and merged once", async () => {
  *  № УПД («—» when a test has no УПД). Only empty fields are filled. */
 function chooseCategories() {
   screen.queryAllByLabelText("Категория ГРН",{exact:true}).forEach(select=>{if(!(select as HTMLSelectElement).value)fireEvent.change(select,{target:{value:"PPM"}});});
-  for (const [label, value] of [["Тип", "Соединитель"], ["Наименование", "Разъём"]]) {
+  for (const [label, value] of [["Тип", "Соединитель"], ["Наименование", "Разъём"], ["Ед.", "шт"]]) {
     screen.queryAllByLabelText(new RegExp(`^${label}, строка [0-9]+$`)).forEach((cell) => {
       if (!(cell as HTMLInputElement).value) fireEvent.change(cell, { target: { value } });
     });
@@ -616,11 +616,13 @@ it("«Принять» says what the line lacks instead of opening the window; a
   expect(screen.getByLabelText("№ УПД *")).not.toHaveAttribute("aria-invalid");
   expect(screen.queryByText("Укажите № УПД поставки или «—», если УПД нет")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
-  expect(await screen.findByText("Укажите тип и наименование")).toBeInTheDocument();
+  // «Ед.» is required too: no silent «шт» (walk 09.12).
+  expect(await screen.findByText("Укажите тип, наименование и единицу")).toBeInTheDocument();
   expect(screen.getByLabelText("№ УПД *")).not.toHaveAttribute("aria-invalid");
-  expect([cellOf("Тип"), cellOf("Наименование"), cellOf("Кол-во")].map((cell) => cell.getAttribute("aria-invalid"))).toEqual(["true", "true", null]);
+  expect([cellOf("Тип"), cellOf("Наименование"), cellOf("Ед."), cellOf("Кол-во")].map((cell) => cell.getAttribute("aria-invalid"))).toEqual(["true", "true", "true", null]);
   type("Тип", "Разьемчик");
   type("Наименование", "Разъём SMA");
+  type("Ед.", "шт");
   await waitFor(() => expect(cellOf("Тип")).toHaveAttribute("aria-invalid", "true"));
   fireEvent.click(screen.getByRole("button", { name: "Принять строку 1" }));
   expect(await screen.findByText("Тип «Разьемчик» не из списка: выберите тип из списка")).toBeInTheDocument();

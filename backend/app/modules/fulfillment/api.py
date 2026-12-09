@@ -56,6 +56,7 @@ from .application import (
     UnitOfWork,
     UnbindLotCommand,
     VersionedFulfillmentCommand,
+    CloseRemainderCommand,
     bind_lot,
     bind_project_lots,
     set_absent,
@@ -126,6 +127,11 @@ class CalcPreviewPayload(BaseModel):
 
 class VersionPayload(BaseModel):
     version: int = Field(ge=1)
+
+
+class CloseRemainderPayload(VersionPayload):
+    """«Закрыть остаток»: the reason is required (checked by the domain, so the text is Russian and names the rule)."""
+    reason: str = Field(default="", max_length=2000)
 
 
 class ReceiverPayload(BaseModel):
@@ -285,6 +291,13 @@ def _result(request: FulfillmentRequest, start: KitStart | None | object = _NO_S
         "pieces_waived": request.pieces_waived,
         "pieces_covered": request.pieces_covered,
         "pieces_left": request.pieces_left,
+        # «Закрыть остаток»: the КБ before the close and who / when / why (None — the remainder was not closed).
+        "remainder_closed": {
+            "kb_quantity": request.remainder_closed.kb_quantity,
+            "by": request.remainder_closed.by,
+            "at": _stamp(request.remainder_closed.at),
+            "reason": request.remainder_closed.reason,
+        } if request.remainder_closed is not None else None,
         # «Получил»: every handout with its receiver (migration 0249); none for requests issued before it.
         "handouts": [
             {
@@ -1332,26 +1345,28 @@ def confirm_over_report_route(
 @router.post("/{request_id}/close-remainder")
 def close_remainder_route(
     request_id: UUID,
-    payload: VersionPayload,
+    payload: CloseRemainderPayload,
     principal: Annotated[Principal, Depends(fulfillment_handout_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
 ) -> dict:
     """«Закрыть остаток» of a «Выдана частично» kit (production stopped): the reserve not handed out goes back to its
-    lots, the waiting need is dropped, the КБ becomes the pieces issued and the kit «Готово». Stale version → 409."""
+    lots, the waiting need is dropped, the kit is «Готово»; the original КБ and who / when / why stay on the request.
+    No reason → 422, stale version → 409."""
     holder: dict = {}
 
     def operation() -> FulfillmentRequest:
         holder["result"] = close_remainder(
-            VersionedFulfillmentCommand(request_id, payload.version, principal.actor, now), uow_factory(),
+            CloseRemainderCommand(request_id, payload.version, principal.actor, now, payload.reason), uow_factory(),
         )
         return holder["result"].request
 
     body = _run(operation)
     cut = holder["result"].cut
+    closed = holder["result"].request.remainder_closed
     body["released"] = _released(cut)
     body["message"] = (
-        f"Остаток закрыт: КБ {body['request']['kb_quantity']} шт — все выданы."
+        f"Больше не выдаём: выдано {body['request']['pieces_issued']} из {closed.kb_quantity} шт, остаток закрыт."
         + (f" Снят резерв: {len(cut.released)} строк." if cut.released else "")
     )
     return body

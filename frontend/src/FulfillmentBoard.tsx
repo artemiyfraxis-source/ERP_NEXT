@@ -91,6 +91,7 @@ function PieceRows({ rows, picked, shop, ctx }: { rows: PieceRow[]; picked?: boo
         <span className={extra ? "fb-bar-extra" : "fb-bar-done"} style={{ width: pct(row.issued, row.total) }} /><span className="fb-bar-ready" style={{ width: pct(row.covered - row.issued, row.total) }} /></div>
       <span className="fb-piece-t">{row.issued > 0 || !picked ? <>выдано <b>{row.issued}</b> из {row.total}</> : <>набрано на <b>{row.covered}</b> из {row.total}</>}
         {row.delivered !== null && <>, сдано <b>{row.delivered}</b></>}
+        {row.request.remainder_closed && <span title={`${row.request.remainder_closed.by} — ${row.request.remainder_closed.reason}`}>, остаток закрыт</span>}
         {extra && <span className="fb-extra-pill">довыдача: {extraPositions(extra)} поз.</span>}</span>
       {shop && row.request.status === PARTLY && <div className="fb-piece-t"><Handouts request={row.request} /></div>}
       {extra && ctx && <div className="fb-piece-t fb-xlink">Довыдача набирается · <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(extra); }}>{kbName(extra)} · довыдача ↗</button></div>}

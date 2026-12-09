@@ -936,6 +936,8 @@ export interface FulfillmentRequest {
   pieces_waived?: number;
   pieces_covered?: number | null;
   pieces_left?: number | null;
+  /** «Закрыть остаток»: КБ до закрытия и кто / когда / почему; null — остаток не закрывали. */
+  remainder_closed?: { kb_quantity: number; by: string; at: string | null; reason: string } | null;
   /** Сдано цехом (null — производство не прочитано) и «сдано больше, чем выдано» ещё без подтверждения. */
   ready_pieces?: number | null;
   over_reported?: number | null;
@@ -4287,7 +4289,9 @@ export const receivingApi = {
     ),
 };
 
-export type WarehouseTotal = { balance: string; reserved: string; available: string; lots: number; units: string[] };
+/** Sums of a group split by unit: metres, pieces and packs are never added together. */
+export type WarehouseUnitTotal = { unit: string; balance: string; reserved: string; available: string };
+export type WarehouseTotal = { balance: string; reserved: string; available: string; lots: number; units: string[]; by_unit?: WarehouseUnitTotal[] };
 export type WarehouseTotals = {
   group: string;
   groups: Array<WarehouseTotal & { group: string; articles: number }>;
@@ -4550,9 +4554,9 @@ export const fulfillmentApi = {
       method: "POST", body: JSON.stringify({ version, pieces }),
     }),
   /** «Закрыть остаток» у «Выдана частично»: невыданный резерв возвращается, КБ становится выданным числом штук. */
-  closeRemainder: (requestId: string, version: number) =>
+  closeRemainder: (requestId: string, version: number, reason: string) =>
     api<{ request: FulfillmentRequest; released: FulfillmentReleased[]; message: string }>(`/api/issues/${requestId}/close-remainder`, {
-      method: "POST", body: JSON.stringify({ version }),
+      method: "POST", body: JSON.stringify({ version, reason }),
     }),
   returned: (requestId: string, version: number, returnLocation: string) =>
     api<{ request: FulfillmentRequest }>(`/api/issues/${requestId}/returned`, {

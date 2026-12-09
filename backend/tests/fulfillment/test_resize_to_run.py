@@ -49,7 +49,7 @@ def totals(request: FulfillmentRequest) -> dict[str, Decimal]:
 
 def test_growth_adds_a_waiting_line_under_the_position_and_reopens_a_complete_kit():
     """The manual prod fix of REQ.26.0000142: a bound position gets a waiting line with its `requirement_id`."""
-    housing, wire = line("Корпус", "10"), line("Провод", "15")
+    housing, wire = line("Корпус", "10"), replace(line("Провод", "15"), unit="м")
     request = kit(housing, wire).bind_line(housing.id, LOT, Decimal("10"), "шт")
     request = request.bind_line(wire.id, replace(LOT, grn="FRX.26.0000002"), Decimal("15"), "м")
     assert request.status is FulfillmentStatus.COMPLETE

@@ -23,6 +23,7 @@ from app.modules.fulfillment.application import (
     ReturnDisposition,
     ReturnToStockCommand,
     VersionedFulfillmentCommand,
+    CloseRemainderCommand,
     bind_lot,
     close_remainder,
     complete_kit,
@@ -132,7 +133,7 @@ def _over_report(factory, request: FulfillmentRequest) -> FulfillmentRequest:
 
 def _remainder(factory, request: FulfillmentRequest) -> FulfillmentRequest:
     request = _portion(factory, request, 1)
-    return close_remainder(VersionedFulfillmentCommand(request.id, request.version, ACTOR, NOW), factory()).request
+    return close_remainder(CloseRemainderCommand(request.id, request.version, ACTOR, NOW, "Производство остановлено"), factory()).request
 
 
 def _lot_state(factory, lots) -> dict[str, tuple[Decimal, Decimal, str]]:

@@ -156,6 +156,19 @@ function stamp(value?: string | null) {
   });
 }
 
+/** «Закрыть остаток» не прячет исходную КБ (обход склада 09.12): «выдано 5 из 20, остаток закрыт: Кладовщик, 09.12.2026,
+ *  14:30 — заказчик сократил партию». Пусто — остаток не закрывали. */
+export function remainderClosedText(request: FulfillmentRequest) {
+  const closed = request.remainder_closed;
+  if (!closed) return "";
+  const who = [closed.by, stamp(closed.at)].filter(Boolean).join(", ");
+  return `выдано ${request.pieces_issued ?? 0} из ${closed.kb_quantity}, остаток закрыт: ${who} — ${closed.reason}`;
+}
+
+/** Столбец «Выдано, шт»: «5 из 20» — от исходной КБ, если остаток закрыт. */
+const issuedOf = (request: FulfillmentRequest) => request.kb_quantity == null ? ""
+  : `${request.pieces_issued ?? 0} из ${request.remainder_closed?.kb_quantity ?? request.kb_quantity}`;
+
 const dayOnly = (value?: string | null) => /^\d{4}-\d{2}-\d{2}/.exec(value ?? "")?.[0] ?? "";
 
 function day(value?: string | null) {
@@ -316,7 +329,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     // One helper for card, window and table: positions, not lines (a lot split does not count).
     { key: "count", title: "Позиций", numeric: true, value: (request) => positionStats(request.lines ?? []).total },
     { key: "waiting", title: "Ждут ГРН", numeric: true, value: (request) => { const row = kbRow(request); return row.waiting + row.absent; } },
-    ...(mode === "all" ? [{ key: "issued", title: "Выдано, шт", numeric: true, value: (request: FulfillmentRequest) => request.kb_quantity == null ? "" : `${request.pieces_issued ?? 0} из ${request.kb_quantity}` },
+    ...(mode === "all" ? [{ key: "issued", title: "Выдано, шт", numeric: true, value: issuedOf,
+        render: (request: FulfillmentRequest) => request.remainder_closed
+          ? <span title={remainderClosedText(request)}>{issuedOf(request)} · остаток закрыт</span> : issuedOf(request) },
       { key: "start", title: "Цех с", value: (request: FulfillmentRequest) => dayOnly(request.workshop_start?.planned_start), render: (request: FulfillmentRequest) => day(request.workshop_start?.planned_start) || "—" }] : []),
   ];
 
@@ -741,6 +756,7 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
     ["Выдана", stamp(request.at_issued)],
     ["Возвращена", stamp(request.at_returned)],
     ["Закрыта", stamp(request.at_closed)],
+    ["Выдача", remainderClosedText(request)],
   ] as Array<[string, string]>).filter(([, value]) => value);
 
   const canPrint = useCanPrint();

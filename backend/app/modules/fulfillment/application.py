@@ -32,6 +32,7 @@ from app.shared.notifications import (
 )
 from app.shared.print_sheet import PrintSheet
 
+from .domain import unit_mismatch
 from .domain import (
     DEFAULT_HANDOUT_PLACE,
     EXTRA_AFTER,
@@ -909,6 +910,10 @@ def create_fulfillment(
             if lot is None:
                 shortfall.append(f"{line.name}: партия не найдена на складе ({_display_number(line.requirement)})")
                 continue
+            refused = unit_mismatch(lot.unit, line.unit)
+            if refused:  # the line waits; the need keeps its unit
+                shortfall.append(f"{line.name} ({lot.grn}): {refused}")
+                continue
             # The project's «Со склада» reserve on this lot counts as the kit's own (taken over first).
             give, reserved_lot = _reserve_for_kit(request, lot, line.requirement, command.actor, command.now, uow)
             if give < line.requirement:
@@ -1006,8 +1011,12 @@ def bind_lot(command: BindLotCommand, uow: UnitOfWork) -> FulfillmentRequest:
         lot = uow.warehouse.get(command.lot_id)
         if lot is None:
             raise KeyError(f"Warehouse lot not found: {command.lot_id}")
-        # issueAttachLot_ does not compare units: any lot with a balance can be bound, its ЕД.ИЗМ goes to the line.
-        # The project's «Со склада» reserve on the lot is the kit's own: taken over before ДОСТУПНО is touched.
+        # A lot in another unit is refused and the line keeps its unit (SUPPLYMAP issueAttachLot_ copied the lot's
+        # ЕД.ИЗМ onto the line — owner's walk 09.12). The project's «Со склада» reserve on the lot is the kit's own:
+        # taken over before ДОСТУПНО is touched.
+        refused = unit_mismatch(lot.unit, line.unit)
+        if refused:
+            raise FulfillmentValidationError(f"«{line.name or line.article}»: {refused}")
         quantity, reserved_lot = _reserve_for_kit(request, lot, line.requirement, command.actor, command.now, uow)
         if quantity <= 0:
             raise FulfillmentValidationError("У выбранной партии нет доступного остатка")
@@ -1163,6 +1172,8 @@ def _fill_line_fifo(
         if need <= 0:
             break
         lot = current_lots[candidate.id]
+        if unit_mismatch(lot.unit, line.unit):  # never covers a need in another unit (the line keeps waiting)
+            continue
         wanted = need if budget is None else min(need, budget.get(lot.id, Decimal("0")))
         if wanted <= 0:
             continue
@@ -1266,6 +1277,14 @@ def bind_project_lots(command: BindProjectLotsCommand, uow: UnitOfWork) -> Proje
             if lot is None:
                 raise KeyError(f"Warehouse lot not found: {lot_id}")
             lots.append(lot)
+        # «ГРН на все КБ»: a chosen lot in another unit than the need is refused outright, never bound silently.
+        for lot in lots:
+            for request in requests:
+                line = next((row for row in request.lines if waiting(row) and unit_mismatch(lot.unit, row.unit)), None)
+                if line is not None:
+                    raise FulfillmentValidationError(
+                        f"«{line.name or line.article}», {lot.grn}: {unit_mismatch(lot.unit, line.unit)}"
+                    )
         lots.sort(key=lambda lot: (_natural_key(lot.grn), _natural_key(lot.package), str(lot.id)))
         current_lots = {lot.id: lot for lot in lots}
 
@@ -2052,19 +2071,28 @@ def _cut_brief(cut: OverReportCut) -> dict:
     }
 
 
-def close_remainder(command: VersionedFulfillmentCommand, uow: UnitOfWork) -> OverReportResult:
+@dataclass(frozen=True)
+class CloseRemainderCommand(VersionedFulfillmentCommand):
+    reason: str = ""
+
+
+def close_remainder(command: CloseRemainderCommand, uow: UnitOfWork) -> OverReportResult:
     """«Закрыть остаток» (owner 07.12.2026): a partly issued КБ whose production stopped becomes the pieces issued —
     every reserve not handed out goes back to its lot, the waiting need is dropped, the kit is «Готово» (a return is
-    «Вернуть на склад»). Issued lines and write-offs are untouched. A version that moved on → 409."""
+    «Вернуть на склад»). Issued lines and write-offs are untouched. The КБ before the close and who / when / why stay on
+    the request and in the journal (owner's walk 09.12). No reason → 422; a version that moved on → 409."""
     with uow:
         request = _versioned(command.request_id, command.expected_version, uow)
-        updated, cut = request.close_remainder()
+        updated, cut = request.close_remainder(command.reason, command.actor.name, command.now)
         updated = updated.stamped(command.now)
         _release_cut(cut, uow)
         uow.fulfillment.add(updated)
         _audit(updated, "fulfillment.remainder_closed", command.actor, command.now, {
             "pieces_issued": updated.pieces_issued,
             "kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}",
+            "kb_before": request.kb_quantity,
+            "kb_after": updated.kb_quantity,
+            "reason": updated.remainder_closed.reason,
             **_cut_brief(cut),
             "status": updated.status.value,
         }, uow)

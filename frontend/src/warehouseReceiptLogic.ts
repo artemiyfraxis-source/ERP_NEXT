@@ -81,7 +81,7 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
 export const GRID_COLUMNS: Array<{ key: LineKey; label: string; required: boolean }> = [
   { key: "article", label: "Артикул", required: true },
   { key: "quantity", label: "Кол-во", required: true },
-  { key: "unit", label: "Ед.", required: false },
+  { key: "unit", label: "Ед.", required: true },
   { key: "item_type", label: "Тип", required: true },
   { key: "manufacturer", label: "Производитель", required: false },
   { key: "series", label: "Партия поставщика", required: false },
@@ -164,6 +164,8 @@ export function listedType(value: string, choices: string[]): string | null {
 
 export type LineProblem = { text: string; cells: LineKey[] };
 
+const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу" } as const;
+
 /** What the server refuses on «Принять» (receipts_application.check_line), said before the dialog: a bought production
  *  material (PPM) needs the delivery's № УПД (or «—») and, with a number, its scan; every line needs «Тип» from the
  *  list (when the list is loaded) and «Наименование». Null — nothing missing. */
@@ -173,8 +175,12 @@ export function lineProblem(line: ReceiptLine, choices: string[], header: Receip
     if (!upd) return { text: "Укажите № УПД поставки или «—», если УПД нет", cells: [] };
     if (!NO_UPD.has(upd) && !scanFile.trim()) return { text: "Приложите скан или файл УПД поставки", cells: [] };
   }
-  const missing = (["item_type", "name"] as const).filter((key) => !line[key].trim());
-  if (missing.length) return { text: `Укажите ${missing.map((key) => (key === "name" ? "наименование" : "тип")).join(" и ")}`, cells: [...missing] };
+  // «Ед.» is required too: no silent «шт» — wire taken in pieces turned a «24 м» need into «24 шт» (walk 09.12).
+  const missing = (["item_type", "name", "unit"] as const).filter((key) => !line[key].trim());
+  if (missing.length) {
+    const words = missing.map((key) => MISSING_WORDS[key]);
+    return { text: `Укажите ${words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]}`, cells: [...missing] };
+  }
   // no list loaded (a failed request): the server still checks the type
   if (choices.length && !listedType(line.item_type, choices)) {
     return { text: `Тип «${line.item_type.trim()}» не из списка: выберите тип из списка`, cells: ["item_type"] };

@@ -23,7 +23,7 @@ def quick_payload(payload):
     """Existing quick-entry scenarios explicitly opt into the new receipt contract (a ГРН category) and name what a
     hand-entered lot must name: «Тип» and «Наименование» (the article when the scenario types none)."""
     return {"operation_id": str(uuid4()), **payload,
-            "items": [{"grn_category": "PPM", "item_type": "Соединитель", "name": item.get("article") or "Позиция", **item}
+            "items": [{"unit": "шт", "grn_category": "PPM", "item_type": "Соединитель", "name": item.get("article") or "Позиция", **item}
                       for item in payload["items"]]}
 
 
@@ -211,7 +211,7 @@ def test_stock_searches_article_and_series(warehouse_api):
     response = client.post(
         "/api/stock/batches",
         json=quick_payload({"items": [{
-            "warehouse": "ЦАР",
+            "unit": "шт", "warehouse": "ЦАР",
             "article": "GHR-04V-S",
             "series": "LOT-2409",
             "name": "Разъём питания",
@@ -236,7 +236,7 @@ def test_stock_searches_name_as_typed_in_google(warehouse_api):
         json=quick_payload({"items": [
             {"warehouse": "ЦАР", "article": "MGTF-035", "name": "Провод МГТФ 0,35\u00a0мм² белый",
              "quantity": "10", "unit": "м", "storage_location": "2A1"},
-            {"warehouse": "ЦАР", "article": "SMA-J", "name": "Разъём SMA вилка, Cтяжка 200х3.6",
+            {"unit": "шт", "warehouse": "ЦАР", "article": "SMA-J", "name": "Разъём SMA вилка, Cтяжка 200х3.6",
              "quantity": "2", "storage_location": "2A1"},
         ]}),
     )
@@ -463,7 +463,7 @@ def test_manual_stock_drops_leading_zeros_of_the_rack_address(warehouse_api):
     client, _ = warehouse_api
 
     response = client.post("/api/stock/batches", json=quick_payload({"items": [{
-        "warehouse": "ЦАР", "article": "CON-001", "quantity": "1", "storage_location": "01a01",
+        "unit": "шт", "warehouse": "ЦАР", "article": "CON-001", "quantity": "1", "storage_location": "01a01",
     }]}))
 
     assert response.status_code == 200, response.text
