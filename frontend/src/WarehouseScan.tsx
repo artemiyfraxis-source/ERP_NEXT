@@ -1,8 +1,22 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import { ApiError, warehouseApi, type WarehouseLot, type WarehouseScan as ScanAnswer, type WarehouseUndoPreview } from "./api";
 import { LotLabel } from "./LabelPrint";
+import { parseDecimal } from "./decimalInput";
+import { parseServerTime } from "./serverTime";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<void>;
+
+/** A typed stock quantity (write-off, return): «2,5», «2.5», «1 000» — through `parseDecimal`, as every number of the ERP.
+ *  `text` is what goes to the server: the number with a point, no thousands spaces. Anything else — a Russian refusal;
+ *  never a silently changed number (a `type=number` field in an English browser dropped the comma: «2,5» → 25). */
+export function stockQuantity(text: string): { text: string; value: number } | { error: string } {
+  const value = parseDecimal(text);
+  if (value === null) return { error: text.trim() ? "Количество — число, например 2,5" : "Укажите количество." };
+  if (!(value > 0)) return { error: "Количество должно быть больше нуля." };
+  const wire = text.trim().replace(/[   ]/g, "").replace(",", ".").replace(/\.$/, "").replace(/^\+/, "");
+  if ((wire.split(".")[1] ?? "").length > 6) return { error: "Не больше 6 знаков после запятой." };
+  return { text: wire.startsWith(".") ? `0${wire}` : wire, value };
+}
 
 function failure(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
@@ -147,22 +161,25 @@ function ScanLotCard({ lot, readOnly, disabled, mutate, who, setWho, onChanged, 
   }
 
   function needs(field: "quantity" | "who") {
-    if (field === "quantity" && !(Number(quantity.replace(",", ".")) > 0)) { setError("Укажи количество."); quantityRef.current?.focus(); return false; }
+    if (field === "quantity") {
+      const typed = stockQuantity(quantity);
+      if ("error" in typed) { setError(quantity.trim() ? typed.error : "Укажи количество."); quantityRef.current?.focus(); return false; }
+    }
     if (field === "who" && !who.trim()) { setError("Укажи назначение: номер проекта или фамилию."); return false; }
     return true;
   }
 
-  const amount = () => quantity.replace(",", ".").trim();
+  const amount = () => { const typed = stockQuantity(quantity); return "error" in typed ? "" : typed.text; };
   const unit = lot.unit || "шт";
   const writeOff = () => {
     if (!needs("quantity") || !needs("who")) return;
     void run("Списание", () => warehouseApi.writeOff(lot.id, lot.version, amount(), who.trim(), ""),
-      (updated) => `Списано ${amount()} ${unit} → остаток ${updated.balance} ${unit}`);
+      (updated) => `Списано ${amount().replace(".", ",")} ${unit} → остаток ${updated.balance} ${unit}`);
   };
   const giveBack = () => {
     if (!needs("quantity") || !needs("who")) return;
     void run("Возврат", () => warehouseApi.returnWriteOff(lot.id, lot.version, amount(), who.trim(), ""),
-      (updated) => `Возвращено ${amount()} ${unit} → остаток ${updated.balance} ${unit}`);
+      (updated) => `Возвращено ${amount().replace(".", ",")} ${unit} → остаток ${updated.balance} ${unit}`);
   };
   const move = () => {
     if (!place.trim()) { setError("Укажи новое место."); return; }
@@ -212,8 +229,8 @@ function ScanLotCard({ lot, readOnly, disabled, mutate, who, setWho, onChanged, 
 }
 
 function shortTime(iso: string) {
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  const at = parseServerTime(iso);
+  return at ? at.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
 }
 
 /** «Отменить последнее» with what it will take back (own write-off, return or move of

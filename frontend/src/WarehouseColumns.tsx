@@ -53,8 +53,10 @@ const DEFAULT_ORDER: Record<TableKind, ColumnKey[]> = {
 // «Назначение» (the project a lot is kept for) is optional in both tables; «Остаток» is off in both
 // tables: «Свободно» + «Резерв» already say it, and reading the raw balance misleads (owner, 22.10). «Производитель» and
 // the documents are there for whoever switches them on in «Колонки» (owner 26.10).
+// «Партий» is off too: a row is one lot (owner 27.10), so it reads 1 in every row (product walk 08.12); the group header
+// still counts the lots.
 const DEFAULT_HIDDEN: Record<TableKind, ColumnKey[]> = {
-  grouped: ["balance", "purpose", "maker", ...ARTICLE_COLUMNS, ...DOCUMENT_COLUMNS],
+  grouped: ["balance", "lots", "purpose", "maker", ...ARTICLE_COLUMNS, ...DOCUMENT_COLUMNS],
   flat: ["balance", "purpose", "maker", ...ARTICLE_COLUMNS, ...DOCUMENT_COLUMNS],
 };
 
@@ -65,7 +67,7 @@ export const TABLE_KINDS: TableKind[] = ["grouped", "flat"];
 export const COLUMN_TITLES: Record<ColumnKey, string> = {
   name: "Наименование", article: "Артикул номенклатуры", maker_article: "Артикул производителя",
   supplier_article: "Артикул поставщика", grn: "ГРН", balance: "Остаток", lots: "Партий", available: "Свободно", reserved: "Резерв",
-  place: "Места", warehouse: "Склад", purpose: "Назначение", series: "Партия поставщика", type: "Тип", maker: "Производитель",
+  place: "Место", warehouse: "Склад", purpose: "Назначение", series: "Партия поставщика", type: "Тип", maker: "Производитель",
   upd_name: "Наим. по УПД", invoice_name: "Наим. по счёту", invoice_number: "№ счёта", invoice_date: "Дата счёта",
   upd_number: "№ УПД", upd_date: "Дата УПД", prd_number: "№ ПРД", prd_date: "Дата ПРД", upd_file: "Файл УПД",
 };
@@ -89,9 +91,9 @@ export function agreeing(values: string[]): { text: string; title?: string; many
   return { text: `${found.length} разн.`, title: `У партий разные значения:\n${found.join("\n")}`, many: true };
 }
 
-/** «Таблица склада» lists lots one by one, so «Места» is one «Место» there. */
-export function columnTitle(key: ColumnKey, flat: boolean) {
-  return flat && key === "place" ? "Место" : COLUMN_TITLES[key];
+/** A row of either table is one lot (owner 27.10), so the place is one «Место» in both. */
+export function columnTitle(key: ColumnKey) {
+  return COLUMN_TITLES[key];
 }
 
 export function defaultLayout(kind: TableKind): ColumnLayout {
@@ -183,15 +185,14 @@ export function writeLayouts(layouts: ColumnLayouts) {
 }
 
 /** «Колонки ▾»: which columns to show and in what order (↑/↓), «По умолчанию» puts them back. Opens under the button. */
-export function ColumnChooser({ keys, hidden, flat, onToggle, onMove, onReset }: {
+export function ColumnChooser({ keys, hidden, onToggle, onMove, onReset }: {
   keys: ColumnKey[];
   hidden: ColumnKey[];
-  flat: boolean;
   onToggle: (key: ColumnKey, shown: boolean) => void;
   onMove: (key: ColumnKey, step: -1 | 1) => void;
   onReset: () => void;
 }) {
-  return <ColumnChooserMenu keys={keys} hidden={hidden} titleOf={(key) => columnTitle(key, flat)} requiredKey="name" requiredKeys={REQUIRED_STOCK_COLUMNS}
+  return <ColumnChooserMenu keys={keys} hidden={hidden} titleOf={columnTitle} requiredKey="name" requiredKeys={REQUIRED_STOCK_COLUMNS}
     onToggle={onToggle} onMove={onMove} onReset={onReset} />;
 }
 

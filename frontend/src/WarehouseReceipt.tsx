@@ -68,10 +68,8 @@ function AcceptDialog({ line, warehouse, onClose, onAccept }: {
       <div className="manual-stock-head"><h2>Принять позицию</h2></div>
       <p className="wr-summary">{lineSummary(line)}</p>
       <label>Место *
-        <input ref={placeInput} autoFocus aria-label="Место хранения" placeholder="1F4" className={hint.busy ? "place-busy" : undefined}
-          aria-invalid={placeMissing ? true : undefined} aria-describedby={placeMissing ? "wr-place-error" : undefined}
-          style={placeMissing ? { borderColor: "var(--tone-danger)", background: "var(--bg-red-6)" } : undefined}
-          title={hint.busy ? BUSY_TITLE : undefined} value={place} onChange={(event) => { setPlace(event.target.value); setConflict(""); if (error === PLACE_MISSING) setError(""); }}
+        <input ref={placeInput} autoFocus aria-label="Место хранения" placeholder="1F4" className={placeMissing ? "wr-place-bad" : hint.busy ? "place-busy" : undefined}
+          aria-invalid={placeMissing ? true : undefined} aria-describedby={placeMissing ? "wr-place-error" : undefined}          title={hint.busy ? BUSY_TITLE : undefined} value={place} onChange={(event) => { setPlace(event.target.value); setConflict(""); if (error === PLACE_MISSING) setError(""); }}
           onKeyDown={(event) => { if (event.key === "Enter" && !conflict && !busy) { event.preventDefault(); void send(false); } }} />
       </label>
       {line.places.length > 0 && <p className="wr-places">уже лежит:{" "}
