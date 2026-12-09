@@ -609,6 +609,42 @@ export function subLanes(items: Array<{ start: number; finish: number }>): { lan
   return { lane, count: Math.max(1, ends.length) };
 }
 
+export type PackedItem = { members: number[]; start: number; finish: number; lane: number };
+
+/** Раскладка строки: группы наложенных полос, которым хватает maxLanes подстрок, идут подстроками; в группе плотнее
+ *  сливаемые полосы (сделанное) — одной полосой «N работ» (members — её полосы) шириной не меньше clusterWidth, остальные
+ *  (keep: план, в работе, затянулось, предложения) — каждая своей подстрокой. */
+export function packLanes(spans: Array<{ start: number; finish: number }>, maxLanes: number, clusterWidth: number,
+  keep: (index: number) => boolean = () => false): { items: PackedItem[]; count: number } {
+  const order = spans.map((_, index) => index).sort((a, b) => spans[a].start - spans[b].start || spans[a].finish - spans[b].finish);
+  const groups: number[][] = [];
+  let end = -Infinity;
+  for (const index of order) {
+    if (groups.length && spans[index].start < end - 1e-9) {
+      groups[groups.length - 1].push(index);
+      end = Math.max(end, spans[index].finish);
+    } else {
+      groups.push([index]);
+      end = spans[index].finish;
+    }
+  }
+  const units: Array<{ members: number[]; start: number; finish: number }> = [];
+  for (const group of groups) {
+    const merged = group.filter((index) => !keep(index));
+    if (subLanes(group.map((index) => spans[index])).count <= maxLanes || merged.length < 2) {
+      for (const index of group) units.push({ members: [index], ...spans[index] });
+      continue;
+    }
+    for (const index of group) if (keep(index)) units.push({ members: [index], ...spans[index] });
+    const from = Math.min(...merged.map((index) => spans[index].start));
+    const width = Math.min(1, Math.max(Math.max(...merged.map((index) => spans[index].finish)) - from, clusterWidth));
+    const start = Math.max(0, Math.min(from, 1 - width));
+    units.push({ members: [...merged].sort((a, b) => spans[a].start - spans[b].start || a - b), start, finish: start + width });
+  }
+  const layout = subLanes(units);
+  return { items: units.map((unit, index) => ({ ...unit, lane: layout.lane[index] })), count: layout.count };
+}
+
 /** Отсутствие человека, на дни которого попадает окно работы (нулевое окно — его момент). */
 export function absenceOver(personId: string, start: number, finish: number, absences: ProductionAbsence[]): ProductionAbsence | undefined {
   return absences.find((item) => item.operator_id === personId
