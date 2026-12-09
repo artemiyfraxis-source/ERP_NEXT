@@ -51,6 +51,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const canQuality = canAct(principal, "quality");
   const [board, setBoard] = useState<QcBoard | null>(null);
   const [instruments, setInstruments] = useState<ProductionInstrument[]>([]);
+  const [instrumentsError, setInstrumentsError] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -101,7 +102,8 @@ export function QualityPage({ principal }: { principal: Principal }) {
     try {
       const [boardResult, instrumentResult] = await Promise.all([
         qualityApi.board(),
-        canQuality ? productionApi.instruments().catch(() => ({ instruments: [] as ProductionInstrument[] }))
+        canQuality ? productionApi.instruments().then((result) => { setInstrumentsError(false); return result; })
+          .catch(() => { setInstrumentsError(true); return { instruments: [] as ProductionInstrument[] }; })
           : Promise.resolve({ instruments: [] as ProductionInstrument[] }),
       ]);
       setBoard(boardResult);
@@ -177,11 +179,11 @@ export function QualityPage({ principal }: { principal: Principal }) {
       close={() => setOpenProject(null)} onOpenTask={openSerialOrTask}
       onOpenBatch={(group) => setBatch(group)} onChanged={() => void reload()} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
-      canQuality={canQuality} canDecide={canEdit} instruments={instruments}
+      canQuality={canQuality} canDecide={canEdit} instruments={instruments} instrumentsError={instrumentsError}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
       close={() => setOpenTask(null)}
       onChanged={() => { setTouched((last) => ({ taskId: openTask.taskId, n: (last?.n ?? 0) + 1 })); return reload(); }} onOpenBatch={(group) => { setOpenTask(null); setBatch(group); }} />}
-    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} flow={flow}
+    {openItem && <QcItemWindow serialId={openItem} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError} flow={flow}
       close={() => setOpenItem("")}
       onChanged={() => { if (itemTask) setTouched((last) => ({ taskId: itemTask, n: (last?.n ?? 0) + 1 })); return reload(); }} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}

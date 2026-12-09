@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LEGACY_BORDER, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrLine } from "./QcItemWindow";
-import { productionApi, type VswrTaskOverview } from "./api";
+import { LEGACY_BORDER, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrDefectText, vswrLine } from "./QcItemWindow";
+import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
 
@@ -309,4 +309,81 @@ it("shows the re-measure reason in the item's VSWR attempts table", async () => 
   const table = await screen.findByRole("table", { name: "Замеры КСВН изделия" });
   expect(within(table).getByText(/повторно: загрязнение соединителей/)).toBeInTheDocument();
   expect(within(table).getAllByText(/повторно:/)).toHaveLength(1);
+});
+
+// QUALITY-04: текст брака — из реальных значений замера и нормы.
+it("writes the defect text from the real values: «>» only when the peak is above the norm", () => {
+  const text = (...args: Parameters<typeof vswrDefectText>) => vswrDefectText(...args).replace(/[  ]/g, " ");
+  expect(text({ ...vswr, max_vswr: 1.42, max_vswr_mhz: 11820, norm_vswr_max: 1.35, verdict: "fail" })).toBe("КСВН 1,42 при 11 820 МГц > 1,35");
+  // 1,25 < 1,35: «>» было бы ложью — причина словами сервера, иначе — значения без сравнения.
+  expect(text({ ...vswr, max_vswr: 1.25, max_vswr_mhz: 18000, norm_vswr_max: 1.35, verdict: "fail", verdict_reason: "замер не покрывает полосу нормы 1–26,5 ГГц" }))
+    .toBe("КСВН 1,25 при 18 000 МГц, норма ≤ 1,35: замер не покрывает полосу нормы 1–26,5 ГГц");
+  const bare = text({ ...vswr, max_vswr: 1.25, max_vswr_mhz: 18000, norm_vswr_max: 1.35, verdict: "fail", stand_note: "выше 18 ГГц не проверяется — предел стенда" });
+  expect(bare).not.toContain(">");
+  expect(bare).toContain("1,25");
+  expect(bare).toContain("предел стенда");
+  expect(text({ ...vswr, max_vswr: 1.1, max_vswr_mhz: 5997, norm_vswr_max: 1.5, verdict: "fail", loss_verdict: "fail" },
+    { after: 4, norm_db: 1.5, reason: "", source: "", peak_db: 1.9, peak_mhz: 5997, verdict: "fail", verdict_name: "не годно" })).toBe("Затухание 1,9 дБ при 5 997 МГц > 1,5 дБ; КСВН 1,1 при 5 997 МГц, норма ≤ 1,5");
+});
+
+// QUALITY-14: «Чем» — по виду проверки.
+it("offers dimensional tools for «Размеры» and keeps analysers out, the rest behind «Показать все СИ»", async () => {
+  const registry = [
+    { id: "si10", name: "Рулетка", instrument_type: "СИ" }, { id: "vna", name: "Planar S50180", instrument_type: "ВАЦ", vna_app: "S2VNA" },
+    { id: "mm", name: "Мультиметр Fluke", instrument_type: "СИ" },
+  ] as ProductionInstrument[];
+  const loaded = card({ instruments: [
+    { id: "si10", inventory_number: "СИ.010", name: "Рулетка", verification_due: "2027-09-01T00:00:00" },
+    { id: "vna", inventory_number: "СИ.002", name: "Planar S50180", verification_due: "2027-09-01T00:00:00" },
+    { id: "mm", inventory_number: "СИ.020", name: "Мультиметр Fluke", verification_due: "2027-09-01T00:00:00" },
+  ] });
+  vi.spyOn(qualityApi, "item").mockResolvedValue(loaded);
+  render(<QcItemWindow serialId="s3" canQuality instruments={registry} close={() => {}} onChanged={vi.fn()} />);
+  const select = await screen.findByLabelText("СИ для «Размеры»");
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите СИ —", expect.stringContaining("Рулетка")]);
+  fireEvent.click(screen.getByRole("button", { name: "Показать все СИ (1)" }));
+  const names = within(screen.getByLabelText("СИ для «Размеры»")).getAllByRole("option").map((option) => option.textContent ?? "");
+  expect(names.some((text) => text.includes("Мультиметр"))).toBe(true);
+  expect(names.some((text) => text.includes("Planar"))).toBe(false);   // ВАЦ — только для КСВН
+});
+
+// QUALITY-19: плитка затухания решённого изделия — из того же замера, что и КСВН.
+it("shows the attenuation verdict of the same measurement on a decided item instead of a dash", async () => {
+  const decided = card({
+    vswr: null, measurements: [{ ...vswr, max_vswr: 1.42, verdict: "fail", verdict_name: "Брак", loss_verdict: "pass" }],
+    loss: { after: 4, norm_db: 2.4, reason: "", source: "", peak_db: null, peak_mhz: null, verdict: null, verdict_name: "" },
+  }, { state: "rejected", state_name: "Брак", can_check: false });
+  open(decided);
+  expect((await screen.findAllByText("1,42")).length).toBeGreaterThan(0);
+  const tile = screen.getByText(/^Затухание · норма/).closest(".qci-tile") as HTMLElement;
+  expect(within(tile).getByText("годно")).toHaveClass("tone-ok");
+  expect(tile.textContent).not.toContain("—");
+});
+
+it("prints the measured VSWR with two decimals and the comma in the measurement history", async () => {
+  open(card({ measurements: [{ ...vswr, max_vswr: 1.3 }] }));
+  fireEvent.click(await screen.findByText("Замеры изделия: 1"));
+  expect(within(screen.getByRole("table", { name: "Замеры КСВН изделия" })).getByText("1,30")).toBeInTheDocument();
+});
+
+// Реестр приборов не пришёл: замер всё равно возможен приборами задания и ВАЦ стенда, окно говорит об этом.
+it("falls back to the instruments of the task and the stand analyser when the registry failed, and says so", async () => {
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ instruments: [
+    { id: "si10", inventory_number: "СИ.010", name: "Рулетка", verification_due: "2027-09-01T00:00:00" },
+    { id: "kit", inventory_number: "ПР.002", name: "Набор мер для ВАЦ", verification_due: null },
+    { id: "vna", inventory_number: "СИ.002", name: "Planar S50180 — анализатор цепей векторный", verification_due: "2027-09-01T00:00:00" },
+  ] }));
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({
+    task: { id: "t1", number: "ПЗ-0412", name: "Сборка", item: "КБ1", quantity: 4 },
+    norm: { status: "ok", reason: "", vswr_max: 1.99, source: "customer", band_mhz: [1, 12400], length_m: 1 }, control: { mode: "all", every: null }, required: { measured: 0, total: 4 },
+    serials: [{ position: 3, serial_id: "s3", serial_number: "ПЗ-0412-0003", status: "В работе", attempts: 0, latest: null, in_sample: true }],
+  } as unknown as VswrTaskOverview);
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} instrumentsError close={() => {}} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Загрузить файл замера" }));
+  const dialog = await screen.findByRole("dialog", { name: /Замер КСВН/ });
+  expect(within(dialog).getByText("Список приборов не загрузился — показаны приборы задания")).toBeInTheDocument();
+  const select = within(dialog).getByLabelText("Прибор (средство измерения)");
+  expect(select).toHaveValue("vna");   // ВАЦ стенда
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите прибор —", "СИ.002 · Planar S50180"]);
+  expect(within(dialog).getByText("поверка до 01.09.2027")).toBeInTheDocument();
 });

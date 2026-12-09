@@ -10,11 +10,10 @@ import {
   type VswrTaskOverview,
   type VnaCaptureSettings,
 } from "./api";
-import { useCanPrint } from "./rights";
-import { printCoaxPassport } from "./coaxPassportPrint";
+import { isExpired, isUsable, isVectorAnalyser } from "./instrumentKind";
 import { RemeasurePresets } from "./RemeasureReason";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDate, formatNumber } from "./format";
+import { formatDay, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
@@ -27,6 +26,8 @@ import { VnaCapture, VnaSettings, captureRefusals } from "./vnaCapture";
 
 const FILE_ACCEPT = ".s1p,.csv,.txt";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? "" : formatNumber(value, { digits }));
+/** КСВН замера — всегда два знака и запятая, как в паспорте и на приборе: «1,30», а не «1,3». */
+export const vswr2 = (value: number | null | undefined) => (value === null || value === undefined ? "" : formatNumber(value, { digits: 2, minDigits: 2 }));
 
 /** Справочная норма по комплектующим при норме заказчика: «по комплектующим ≤ 2,06 — справочно». */
 export function componentsText(norm: VswrNorm): string {
@@ -145,7 +146,10 @@ export const unitNumber = (row: Pick<VswrSerialRow, "factory_number" | "serial_n
 export interface VswrRejectRequest { taskId: string; serialNumber: string; description: string }
 
 const rejectDescription = (serial: string, measurement: VswrMeasurement) =>
-  `Изделие ${serial}: макс. КСВН ${num(measurement.max_vswr)} на ${num(measurement.max_vswr_mhz, 1)} МГц при норме ${num(measurement.norm_vswr_max) || "не определена"}`;
+  `Изделие ${serial}: макс. КСВН ${vswr2(measurement.max_vswr)} на ${num(measurement.max_vswr_mhz, 1)} МГц при норме ${num(measurement.norm_vswr_max) || "не определена"}`;
+
+/** Модель без пояснения: «Planar S50180 — анализатор цепей векторный» → «Planar S50180» (подпись в списке короткая). */
+const modelOf = (name: string) => name.split(/\s+[—–]\s+/)[0];
 
 const parseMhz = (text: string) => (text.trim() === "" ? null : Number(text.replace(",", ".")));
 
@@ -168,20 +172,24 @@ export function uploadProblems(input: { instrumentId: string; file: File | null;
   return problems;
 }
 
-export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, close, onSaved, onPassport, onRepeat, next, nextLabel, canReject, onReject, label }: {
+export function VswrUploadWindow({ task, norm, row, instruments, standInstrumentId, registryNote, capture, flow, close, onSaved, onRepeat, next, nextLabel, canReject, onReject, label }: {
   task: VswrTaskOverview["task"];
   /** Подпись изделия на экранах ОТК (заводской номер, без номера задания); нет — серийный номер ERP. */
   label?: string;
   norm: VswrNorm;
   row: VswrSerialRow;
   instruments: ProductionInstrument[];
+  /** ВАЦ стенда, если окно открыто из контекста, который его называет (карточка изделия: `machine.analyser_id`): он и выбран.
+   *  Иначе прибор не выбран — контролёр выбирает сам, «первый в списке» не подставляется. */
+  standInstrumentId?: string | null;
+  /** Реестр приборов не загрузился — окно работает по приборам задания; строка об этом над формой. */
+  registryNote?: string;
   /** Окно открыто кнопкой «Снять с ВАЦ»: съём трассы открывается сразу. */
   capture: boolean;
   /** Поток: трасса снимается сразу и замер загружается без лишнего щелчка, если ВАЦ и форма в порядке. */
   flow: boolean;
   close: () => void;
   onSaved: () => Promise<void>;
-  onPassport?: () => Promise<void>;
   /** «На границе допуска»: то же изделие ещё раз — подключение с поворотом 120° (СТО ФРАК-002-2026 п. 13.3). */
   onRepeat?: () => void;
   next?: () => void;
@@ -189,8 +197,13 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   canReject: boolean;
   onReject: (request: VswrRejectRequest) => void;
 }) {
-  const active = instruments.filter((item) => item.kind === "Средство измерений" && item.status === "Действует");
-  const [instrumentId, setInstrumentId] = useState(active[0]?.id ?? "");
+  // Замер КСВН — только анализатором цепей; ВАЦ стенда предлагается всегда, если он действует.
+  const analysers = instruments.filter((item) => item.kind === "Средство измерений" && (isVectorAnalyser(item) || item.id === standInstrumentId));
+  // Просроченный ВАЦ показан, но не выбирается («поверка просрочена»): сервер всё равно откажет после выбора.
+  const active = analysers.filter(isUsable);
+  const expired = analysers.filter((item) => isExpired(item) && item.status === "Действует");
+  const [instrumentId, setInstrumentId] = useState(() => active.find((item) => item.id === standInstrumentId)?.id ?? "");
+  const chosen = active.find((item) => item.id === instrumentId);
   const [file, setFile] = useState<File | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [capturing, setCapturing] = useState(false);
@@ -233,8 +246,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
       });
       setResult(saved.measurement);
       await onSaved();
-      // Годное изделие — паспорт сразу (владелец 19.11); брак паспорта не получает, а идёт в брак ОТК.
-      if (saved.measurement.verdict === "pass" && onPassport) await onPassport();
+      // Паспорт после замера не печатается: его выдаёт приёмка ОТК («Годен»), а не замер.
     } catch (reasonError) {
       const message = reasonError instanceof Error ? reasonError.message : "Замер не загружен";
       setError(message);
@@ -254,15 +266,20 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
   return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} width={860} close={close}><div className="panel vswr-upload">
     <div className="manual-stock-head"><h2>Замер КСВН · {label ?? unitNumber(row)}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {registryNote && !result && <p className="warning-inline" role="status">{registryNote}</p>}
     {!result && <>
       <p className={`vswr-norm${undefinedNorm ? " is-undefined" : ""}`}>{normLine(norm)}</p>
       <div className="form-grid">
-        <label className="half">Прибор (средство измерения)
+        <div className="half">
+        <label>Прибор (средство измерения)
           <select value={instrumentId} disabled={busy || capturing || capturedInstrument} onChange={(event) => setInstrumentId(event.target.value)}>
-            <option value="">{active.length ? "— выберите прибор —" : "Нет действующих СИ"}</option>
-            {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {item.name} · поверка до {formatDate(item.verification_due)}</option>)}
+            <option value="">{active.length || expired.length ? "— выберите прибор —" : "Нет действующих ВАЦ"}</option>
+            {active.map((item) => <option key={item.id} value={item.id}>{item.inventory_number} · {modelOf(item.name)}</option>)}
+            {expired.map((item) => <option key={item.id} value={item.id} disabled>{item.inventory_number} · {item.name} · поверка просрочена{item.verification_due ? ` (${formatDay(item.verification_due)})` : ""}</option>)}
           </select>
         </label>
+        {chosen?.verification_due && <small className="muted">поверка до {formatDay(chosen.verification_due)}</small>}
+        </div>
         <div className="half">
           <label htmlFor="vswr-measurement-file">Файл замера</label>
           <input ref={fileInput} id="vswr-measurement-file" type="file" hidden accept={FILE_ACCEPT} aria-label="Файл замера"
@@ -305,7 +322,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
       {savedCaptureSettings ? <VnaSettings settings={savedCaptureSettings} norm={norm} warnings={savedCaptureWarnings} />
         : savedCaptureWarnings.map((warning) => <p key={warning} className="warning-inline" role="status">{warning}</p>)}
       <p className="vswr-result">
-        <StatusChip status={tone.label} tone={tone.tone} title={tone.hint} /> Макс. КСВН <b>{num(result.max_vswr)}</b> на {num(result.max_vswr_mhz, 1)} МГц · попытка {result.attempt}
+        <StatusChip status={tone.label} tone={tone.tone} title={tone.hint} /> Макс. КСВН <b>{vswr2(result.max_vswr)}</b> на {num(result.max_vswr_mhz, 1)} МГц · попытка {result.attempt}
         {result.norm_vswr_max !== null && <> · норма ≤ {num(result.norm_vswr_max)}</>}
       </p>
       {result.remeasure_reason && <p className="vswr-norm">Измерено повторно: {result.remeasure_reason}</p>}
@@ -317,7 +334,6 @@ export function VswrUploadWindow({ task, norm, row, instruments, capture, flow, 
         {result.verdict === "fail" && canReject && <button className="secondary small" onClick={() => onReject({
           taskId: task.id, serialNumber: unitNumber(row), description: rejectDescription(unitNumber(row), result),
         })}>В брак ОТК</button>}
-        {onPassport && result.verdict !== "border" && result.verdict !== "held" && <button className="secondary small" onClick={() => void onPassport()}>Паспорт</button>}
         <button className="secondary small" onClick={close}>Закрыть</button>
         {result.verdict === "border" && onRepeat
           ? <button ref={nextButton} className="primary small" onClick={onRepeat}>Повторный замер (поворот 120°)</button>

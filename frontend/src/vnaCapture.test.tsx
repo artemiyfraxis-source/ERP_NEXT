@@ -483,6 +483,7 @@ async function openRow(attempts: number) {
   render(<VswrUploadWindow task={overview.task} norm={overview.norm} row={{ ...overview.serials[0], attempts }} instruments={instruments}
     capture flow={false} close={() => {}} onSaved={async () => {}} nextLabel="" canReject={false} onReject={() => {}} />);
   await screen.findByRole("dialog", { name: "Замер КСВН КС-1" });
+  fireEvent.change(screen.getByLabelText("Прибор (средство измерения)"), { target: { value: "planar" } });
   fireEvent.change(screen.getByLabelText("Файл замера"), { target: { files: [new File([trace], "again.s1p")] } });
 }
 
@@ -517,4 +518,100 @@ it("switches the re-measure field on when the server refuses an upload without a
   fireEvent.change(field, { target: { value: "не тот переход" } });
   fireEvent.click(uploadButton());
   await waitFor(() => expect(productionApi.uploadVswr).toHaveBeenLastCalledWith(expect.objectContaining({ remeasure_reason: "не тот переход" })));
+});
+
+// QUALITY-01 (ревью 08.12): окно замера предлагает только анализаторы цепей и ничего не подставляет само.
+const caliper = { id: "caliper", inventory_number: "ИНВ-0143", name: "Штангенциркуль ШЦ-150", kind: "Средство измерений", status: "Действует", serial_number: "9" } as ProductionInstrument;
+const renderUpload = (list: ProductionInstrument[], extra: { standInstrumentId?: string | null; capture?: boolean; close?: () => void } = {}) => render(
+  <VswrUploadWindow task={overview.task} norm={overview.norm} row={overview.serials[0]} instruments={list} capture={extra.capture ?? false} flow={false}
+    standInstrumentId={extra.standInstrumentId} close={extra.close ?? (() => {})} onSaved={async () => {}} nextLabel="" canReject={false} onReject={() => {}} />);
+
+it("offers only vector network analysers and preselects nothing: a caliper listed first is neither offered nor chosen", () => {
+  renderUpload([caliper, instruments[1]]);
+  const select = screen.getByLabelText("Прибор (средство измерения)");
+  expect(select).toHaveValue("");
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите прибор —", expect.stringContaining("Planar S50180")]);
+  expect(within(select).queryByText(/Штангенциркуль/)).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Файл замера"), { target: { files: [new File([trace], "m.s1p")] } });
+  expect(uploadButton()).toBeDisabled();
+  expect(screen.getByText(/Выберите прибор/)).toBeInTheDocument();
+  fireEvent.change(select, { target: { value: "planar" } });
+  expect(uploadButton()).toBeEnabled();
+});
+
+it("recognises an analyser by its registry type and shows the verification date without time", () => {
+  const typed = { ...caliper, id: "typed", name: "Planar S5048", instrument_type: "ВАЦ", verification_due: "2027-10-24T00:00:00" } as ProductionInstrument;
+  renderUpload([caliper, typed]);
+  fireEvent.change(screen.getByLabelText("Прибор (средство измерения)"), { target: { value: "typed" } });
+  expect(screen.getByRole("option", { name: "ИНВ-0143 · Planar S5048" })).toBeInTheDocument();
+  expect(screen.getByText("поверка до 24.10.2027")).toBeInTheDocument();   // дата — под списком, а не в тексте опции
+});
+
+it("preselects the analyser of the stand when the window is opened from its context", () => {
+  renderUpload([caliper, instruments[0], instruments[1]], { standInstrumentId: "planar" });
+  expect(screen.getByLabelText("Прибор (средство измерения)")).toHaveValue("planar");
+});
+
+it("opens «Снять с ВАЦ» above the upload window and one Esc closes only that top window", async () => {
+  const closeUpload = vi.fn();
+  renderUpload([caliper, instruments[1]], { capture: true, close: closeUpload });
+  const capture = await screen.findByRole("dialog", { name: "Снять с ВАЦ" });
+  const upload = screen.getByRole("dialog", { name: "Замер КСВН КС-1" });
+  expect(upload.compareDocumentPosition(capture) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  const overlays = Array.from(document.querySelectorAll("[data-page-window]"));
+  expect(overlays[overlays.length - 1]).toBe(capture.parentElement);
+  fireEvent.keyDown(capture, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Снять с ВАЦ" })).not.toBeInTheDocument());
+  expect(closeUpload).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Замер КСВН КС-1" })).toBeInTheDocument();
+});
+
+it("shows the capture refusal message to the user: nothing hides it behind the upload form", async () => {
+  vi.mocked(vnaCaptureApi.start).mockResolvedValue({ status: "no_agent", message: "ВАЦ СИ.002 не в сети: запустите S2VNA" });
+  renderUpload([instruments[1]], { capture: true });
+  const capture = await screen.findByRole("dialog", { name: "Снять с ВАЦ" });
+  fireEvent.change(within(capture).getByLabelText("Средство измерений"), { target: { value: "planar" } });
+  fireEvent.click(within(capture).getByRole("button", { name: "Снять трассу" }));
+  expect(await within(capture).findByText(/ВАЦ СИ\.002 не в сети/)).toBeInTheDocument();
+});
+
+it("never offers a passport nor prints one after an upload", async () => {
+  const printed = vi.spyOn(await import("./coaxPassportPrint"), "printCoaxPassport").mockImplementation(() => undefined);
+  renderUpload([instruments[1]], { standInstrumentId: "planar" });
+  fireEvent.change(screen.getByLabelText("Файл замера"), { target: { files: [new File([trace], "m.s1p")] } });
+  fireEvent.click(uploadButton());
+  expect(await screen.findByRole("img", { name: /График КСВН/ })).toBeInTheDocument();
+  expect(screen.getByText("1,50")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Паспорт" })).not.toBeInTheDocument();
+  expect(printed).not.toHaveBeenCalled();
+});
+
+// Просроченная поверка: ВАЦ виден, но не выбирается; без полей сервера (до #1285) работает по хранимому статусу.
+it("shows an analyser with expired verification disabled, by the server's display_status or validity", () => {
+  const stale = { ...instruments[1], id: "stale", inventory_number: "СИ.009", name: "Planar старый", verification_due: "2026-12-07T00:00:00", display_status: "Просрочена", validity: "expired" } as ProductionInstrument;
+  renderUpload([instruments[1], stale]);
+  const option = screen.getByRole("option", { name: /СИ\.009 · Planar старый · поверка просрочена \(07\.12\.2026\)/ });
+  expect(option).toBeDisabled();
+  expect(screen.getByRole("option", { name: /СИ\.002/ })).toBeEnabled();
+});
+
+it("treats «До 30 дней» as usable and falls back to the stored status when the payload has no display_status", () => {
+  const soon = { ...instruments[1], id: "soon", inventory_number: "СИ.007", display_status: "До 30 дней", validity: "soon" } as ProductionInstrument;
+  const old = { ...instruments[1], id: "old", inventory_number: "СИ.008", status: "Не используется" } as ProductionInstrument;
+  renderUpload([soon, instruments[1], old]);
+  expect(screen.getByRole("option", { name: /СИ\.007/ })).toBeEnabled();
+  expect(screen.getByRole("option", { name: /СИ\.002/ })).toBeEnabled();
+  expect(screen.queryByRole("option", { name: /СИ\.008/ })).not.toBeInTheDocument();
+});
+
+// Признаки ВАЦ: серверный is_vna → «Программа ВАЦ» / тип → название только как запас и без принадлежностей.
+it("does not take an accessory with «ВАЦ» in its name for an analyser, but takes one with an empty type and vna_app", () => {
+  const kit = { ...caliper, id: "kit", inventory_number: "ПР.002", name: "Набор мер для ВАЦ", instrument_type: "" } as ProductionInstrument;
+  const cable = { ...caliper, id: "cable", inventory_number: "ПР.003", name: "Кабель измерительный для ВАЦ" } as ProductionInstrument;
+  const bare = { ...caliper, id: "bare", inventory_number: "СИ.020", name: "Анализатор Х", instrument_type: "", vna_app: "S2VNA" } as ProductionInstrument;
+  renderUpload([kit, cable, bare]);
+  const select = screen.getByLabelText("Прибор (средство измерения)");
+  expect(within(select).queryByText(/Набор мер/)).not.toBeInTheDocument();
+  expect(within(select).queryByText(/Кабель/)).not.toBeInTheDocument();
+  expect(within(select).getByText(/СИ\.020/)).toBeInTheDocument();
 });

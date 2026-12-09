@@ -114,6 +114,10 @@ export interface QcVswr {
   stand_note?: string;
   /** Причина повторного измерения (СТО ФРАК-002 п. 12.4.1, 0258); null — первая попытка. */
   remeasure_reason?: string | null;
+  /** Решение замера по затуханию (сервер отдаёт в `_vswr_result`): нужно плитке решённого изделия. */
+  loss_verdict?: "pass" | "fail" | "undefined" | null;
+  /** Причина вердикта словами сервера («замер не покрывает полосу нормы…») — текст брака берётся из неё, когда КСВН не выше нормы. */
+  verdict_reason?: string | null;
 }
 
 export interface QcItemLink { serial_id: string; short: string }
@@ -148,7 +152,9 @@ export interface QcItemCard {
   measurements: QcVswr[];
   attempts: Array<{ attempt: number; state: string; state_name: string; decided_at: string | null; inspector: string; reason: string;
     defect_number: string | null; defect_character: string; disposition: QcDisposition | null }>;
-  instruments: Array<{ id: string; inventory_number: string; name: string; verification_due: string | null; without_verification?: boolean }>;
+  instruments: Array<{ id: string; inventory_number: string; name: string; verification_due: string | null; without_verification?: boolean;
+    /** Серверный признак «векторный анализатор цепей» (PR #1289); в ответе без него вид берётся по реестру и названию. */
+    is_vna?: boolean; instrument_type?: string; vna_app?: string }>;
   defects: Array<{ code: string; section: string; designation?: string; defect: string; criterion: string; class: string }>;
   sto: { designation: string; revision: string; title: string };
   machine: { vna: boolean; analyser_id: string | null; link: string };

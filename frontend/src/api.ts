@@ -1796,6 +1796,10 @@ export interface ProductionInstrument {
   /** Сервер отдаёт всегда; в старых снимках и тестовых данных её может не быть — тогда по виду (`instrumentCategory`). */
   category?: InstrumentCategory;
   vna_app?: "" | "S2VNA" | "Arinst VL" | null;
+  /** Вычислено сервером по дате поверки (PR #1285): «expired» — просрочена, «soon» — истекает в ближайшие 30 дней. */
+  validity?: "expired" | "soon" | null;
+  /** Статус для экрана: «Просрочена» / «До 30 дней» поверх хранимого `status`; в старых ответах поля нет. */
+  display_status?: string;
   parent_id: string | null;
   serial_number: string;
   manufacturer: string;
