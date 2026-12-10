@@ -162,18 +162,22 @@ class SqlAlchemyKitsetRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def _exclusions(self, keys) -> dict[str, tuple[KitExclusion, ...]]:
-        """Exclusion rows by project key, oldest first (`keys` None — every project)."""
-        statement = select(KitExclusionRow).order_by(KitExclusionRow.excluded_at, KitExclusionRow.id)
-        if keys is not None:
-            keys = set(keys)
-            if not keys:
-                return {}
-            statement = statement.where(KitExclusionRow.project_key.in_(keys))
-        found: dict[str, list[KitExclusion]] = {}
-        for row in self.session.scalars(statement):
-            found.setdefault(row.project_key, []).append(_exclusion(row))
-        return {key: tuple(rows) for key, rows in found.items()}
+    def _cards(self, where=None) -> list[tuple[str, Kitset]]:
+        """Cards with their exclusion rows in ONE statement (outer join by the project key): the projects table and the
+        card keep their fixed statement budget."""
+        statement = (
+            select(KitsetRow, KitExclusionRow)
+            .outerjoin(KitExclusionRow, KitExclusionRow.project_key == KitsetRow.project_key)
+            .order_by(KitsetRow.project, KitExclusionRow.excluded_at, KitExclusionRow.id)
+        )
+        if where is not None:
+            statement = statement.where(where)
+        found: dict[str, tuple[KitsetRow, list[KitExclusion]]] = {}
+        for card, exclusion in self.session.execute(statement):
+            entry = found.setdefault(card.project, (card, []))
+            if exclusion is not None:
+                entry[1].append(_exclusion(exclusion))
+        return [(card.project_key, self._domain(card, tuple(exclusions))) for card, exclusions in found.values()]
 
     @staticmethod
     def _domain(row: KitsetRow, exclusions: tuple[KitExclusion, ...] = ()) -> Kitset:
@@ -194,24 +198,18 @@ class SqlAlchemyKitsetRepository:
         )
 
     def get(self, project: str) -> Kitset | None:
-        row = self.session.scalar(select(KitsetRow).where(KitsetRow.project_key == project_key(project)))
-        if row is None:
-            return None
-        return self._domain(row, self._exclusions({row.project_key}).get(row.project_key, ()))
+        cards = self._cards(KitsetRow.project_key == project_key(project))
+        return cards[0][1] if cards else None
 
     def for_projects(self, projects) -> dict[str, Kitset]:
         """Kitsets of several projects in one query, by `project_key` (the ETK list reads its ГРН bindings so)."""
         keys = {project_key(project) for project in projects if str(project or "").strip()}
         if not keys:
             return {}
-        rows = list(self.session.scalars(select(KitsetRow).where(KitsetRow.project_key.in_(keys))))
-        exclusions = self._exclusions({row.project_key for row in rows})
-        return {row.project_key: self._domain(row, exclusions.get(row.project_key, ())) for row in rows}
+        return dict(self._cards(KitsetRow.project_key.in_(keys)))
 
     def list(self) -> list[Kitset]:
-        rows = list(self.session.scalars(select(KitsetRow).order_by(KitsetRow.project)))
-        exclusions = self._exclusions(None) if rows else {}
-        return [self._domain(row, exclusions.get(row.project_key, ())) for row in rows]
+        return [card for _, card in self._cards()]
 
     def save(self, kitset: Kitset, *, expected_version: int | None = None) -> None:
         """Write the card. `expected_version` — save only over that stored version (`KitsetVersionConflict`
