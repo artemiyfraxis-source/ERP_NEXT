@@ -1156,6 +1156,9 @@ it("opens the fitter's ETK at the bench: contents 1–6, «Ход операци
   expect(within(dialog).getByText(/^О работе/).closest("details")).not.toHaveAttribute("open");
   const foot = dialog.querySelector(".win-foot") as HTMLElement;
   expect(foot).toHaveTextContent("можно начинать");
+  // «Простой…» — в строке действий окна, не в свёрнутом «О работе».
+  expect(within(foot).getByRole("button", { name: "Простой…" })).toBeInTheDocument();
+  expect(within(dialog).getByText(/^О работе/).closest("details")?.querySelector("button[aria-haspopup='dialog']")).toBeNull();
   // Две коробки одного этапа: «Начать» закрывает ЭТК и открывает окно выбора коробок — не окно на окне.
   fireEvent.click(within(foot).getByRole("button", { name: "Начать" }));
   expect(await screen.findByRole("dialog", { name: "Начать работу" })).toBeInTheDocument();

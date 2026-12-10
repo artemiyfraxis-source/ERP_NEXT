@@ -559,6 +559,7 @@ def test_hand_in_part_and_continue_keeps_working_from_the_same_box(production_ap
     # Редизайн «Мои задания» 10.12: «Продолжаю эту работу» — сдача части не заканчивает работу, новая начинается в той
     # же транзакции с остатком той же входной коробки; этап сдан целиком — продолжать нечего.
     client, operator_id = production_api
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 10, 0, tzinfo=MOSCOW)  # вторник, в смену
     task = launch_from_card(
         client, "continue-api-v1", "591K.3", "КБ-1", 10,
         [("", "Подготовка", 0, 0), ("", "Сборка", 0, 0)],
@@ -602,6 +603,7 @@ def test_hand_in_part_and_continue_keeps_working_from_the_same_box(production_ap
     assert running["id"] == continued["id"]
     assert running["input_limit"] == "6"
     assert running["input_boxes"] == [source.code or source.number]
+    assert running["in_shift"] is True
 
     last = client.post(f"/api/production/work/{continued['id']}/submit",
                        json={"good_quantity": "6", "defect_quantity": "0", "continue_work": True})

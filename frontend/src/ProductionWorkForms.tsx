@@ -22,7 +22,7 @@ export function etkRevisionNotice(revision: EtkRevisionNotice | undefined): stri
   return revision.fallback ?? "";
 }
 
-export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
+export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer, aside }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
   /** Строка под заголовком окна: задание, этап, КБ, ревизия. */
   subtitle?: string;
   /** Подробности работы из «Моих заданий» (план, срок, «вместе с», версия шаблона): у стола — свёрнутой строкой. */
@@ -31,7 +31,9 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
    *  схема ПФ и станки задания — свёрнутыми строками ниже операции. */
   bench?: boolean;
   /** Закреплённая строка действий окна: «Начать» / «Сдать…» той же работы — не закрывая ЭТК вручную. */
-  footer?: ReactNode }) {
+  footer?: ReactNode;
+  /** Над операцией, не свёрнуто: открытый простой работы с «Закончить простой». */
+  aside?: ReactNode }) {
   const [view, setView] = useState<{ card: ProjectTechcard; focus: { position: number; code: string }; revision?: EtkRevisionNotice; serial?: MarkSerialRange } | undefined>(undefined);
   const [units, setUnits] = useState<EtkSetupUnit[]>([]);
   const [machineActions, setMachineActions] = useState<TaskMachineActions | null>(null);
@@ -88,7 +90,7 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
   }} />;
   return <div className={`panel mo-etk${bench ? " mo-etk-bench" : ""}`}>
     <div className="manual-stock-head"><div><h2>{title}</h2>{subtitle && <small>{subtitle}</small>}</div>
-      {bench ? <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button> : <button className="link-button" onClick={close}>Закрыть</button>}</div>
+      <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !view && <div className="empty">Загрузка…</div>}
     {view && etkRevisionNotice(view.revision) && <div className="warning-inline" role="status">{etkRevisionNotice(view.revision)}</div>}
@@ -98,6 +100,7 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
           onClick={() => show(item)}><span className="etk-sec-n">{index + 1}</span>{item.label}</button>)}
       </nav>
       <div className="etk-bench-body" ref={body}>
+        {aside}
         {children && <details className="etk-bench-more mo-job-more"><summary>О работе: план, срок, кто ещё, версия ЭТК</summary>{children}</details>}
         {sheet}
       </div>
@@ -225,10 +228,11 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const work = { onBehalfOf };
   const fillable = wholePieces(fill, null);
   const after = continueAfter(good, defect, limits);
-  // «Продолжаю эту работу» (редизайн 10.12): сдача части не заканчивает работу, если монтажник отметил галочку. Сама она
-  // не включается: в конце смены сдают часть и уходят, а автопаузы по концу смены нет — работа шла бы всю ночь.
+  // «Продолжаю эту работу» (редизайн 10.12): сдача части не заканчивает работу, если галочка отмечена.
   const [keep, setKeep] = useState<boolean | null>(null);
-  const continuing = after !== null && (keep ?? false);
+  // Включено само, только если до конца смены по календарю цеха не меньше 30 минут (сервер: `in_shift`): автопаузы по
+  // концу смены нет — работа, оставленная идущей, копила бы время до утра. Нет данных или вне смены — выключено (#1331).
+  const continuing = after !== null && (keep ?? session.in_shift === true);
   const goodValue = wholePieces(good, null), defectValue = wholePieces(defect, 0);
   const total = goodValue !== null && defectValue !== null ? goodValue + defectValue : null;
   const typical = useTypicalDefects(session.task_id, session.operation_id, withDefect);
@@ -244,7 +248,7 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     // Брак 0 — поля брака скрыты и не уходят на сервер, даже если в них что-то набрали раньше.
     const goodText = String(goodValue ?? good), defectText = String(defectValue ?? defect);
     const result = await productionApi.submitWork(session.id, goodText, defectText,
-      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit`, continueWork: continuing });
+      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit:${continuing ? "continue" : "stop"}`, continueWork: continuing });
     onSubmitted(result.box.number ?? "", result.box);
     setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription(""); setOther(false);
     return result;
@@ -283,6 +287,8 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
       {counter("Годные, шт", "Годные изделия", good, setGood, 0)}
       {counter("Брак, шт", "Брак", defect, setDefect, 0)}
     </div>
+    {/* Ошибка числа — под полями, а не над кнопками. */}
+    {check.block && good.trim() && !confirmCancel && <div className="mw-field-error" role="alert">{check.block}</div>}
     {(hasFacts || fillable) && <div className={`mw-limits${check.block && good.trim() ? " over" : ""}`}>
       {hasFacts && <span className="mw-facts">{facts}</span>}
       {fillable && !good.trim() ? <button type="button" className="secondary" disabled={busy} onClick={() => edit(setGood)(String(fillable))}>Вписать {pcs(fillable)} шт</button> : null}
@@ -299,10 +305,8 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
       {other && <label className="defect-text">Характер брака<input aria-label="Характер брака" maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label>}
       <label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} placeholder="например: контакт 7, недосыл 1 мм" /></label>
     </div>}
-    {after !== null && <label className="mw-keep"><input type="checkbox" checked={continuing} onChange={(event) => setKeep(event.target.checked)} />
-      <span>Продолжаю эту работу — {limits.limit !== null ? "в коробке" : "по этапу"} останется {pcs(after)} шт</span></label>}
-    {/* Пока спрашиваем «Отменить начало?», старый отказ по числам не мешает; ошибка самой отмены — видна. */}
-    {(error || (check.block && good.trim() && !confirmCancel)) && <div className="error-banner mw-alert" role="alert">{error || check.block}</div>}
+    {/* Отказ сервера — в окне над строкой действий (ошибки чисел — под полями). */}
+    {error && <div className="error-banner mw-alert" role="alert">{error}</div>}
     {!error && !confirmCancel && check.warn && <div className="warning-inline mw-alert" role="status">{check.warn}</div>}
     {askClose
       ? <div className="mw-confirm" role="group" aria-label="Закрыть без сдачи" data-esc-layer=""
@@ -318,7 +322,10 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
         <button type="button" className="secondary danger" disabled={busy} onClick={cancelStart}>Да, отменить начало</button>
         <button type="button" className="primary" autoFocus disabled={busy} onClick={() => setConfirmCancel(false)}>Нет, вернуться</button>
       </div>
-      : <div className={onCancel ? "win-foot mw-foot" : "mw-actions"}>
+      : <div className={onCancel ? "win-foot mw-foot" : "mw-actions mw-foot"}>
+        {/* Галочка — в закреплённой строке над кнопками: на планшете 1024×768 видна вместе с «Сдать N шт». */}
+        {after !== null && <label className="mw-keep"><input type="checkbox" checked={continuing} onChange={(event) => setKeep(event.target.checked)} />
+          <span>Продолжаю эту работу — {limits.limit !== null ? "в коробке" : "по этапу"} останется {pcs(after)} шт</span></label>}
         <button type="button" className="link-button danger-link mw-cancel-start" disabled={busy} onClick={() => { setError(""); setConfirmCancel(true); }}>Отменить начало…</button>
         {why && !(check.block && good.trim()) && <small className="mw-why win-why">{why}</small>}
         {onCancel && <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>}

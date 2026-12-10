@@ -643,6 +643,9 @@ def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session
         if not boxes or (len(stages) > 1 and missing_stages(stages, boxes)):
             return None
         inputs = tuple(WorkInput(box.id, box.available) for box in boxes)
+    # Как start_work: операция группы резки начинается только с карточки группы.
+    if getattr(uow, "cutting", None) is not None:
+        uow.cutting.assert_standalone(operation.id)
     started = WorkSession.start(task.id, operation.id, worker.id, command.now)
     if getattr(uow, "cutting", None) is not None:
         uow.cutting.freeze(operation.id, command.now)
@@ -653,6 +656,10 @@ def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session
         "inputs": [str(item.box_id) for item in inputs], "materials": {}, "continued_from": str(session.id),
     }, uow, worker)
     _log(uow, replace(command, idempotency_key=_continue_key(command)), started, WorkEvent.START, task, operation)
+    # Как start_work: «взял». Доля уже взята первым «Начать» — record_fact её не двигает (окно доли идёт с того начала),
+    # вызов оставлен для одинакового пути с start_work (бригада без плана, будущие правила «взял»).
+    record_fact(uow, task_id=task.id, operation_id=operation.id, operator_id=worker.id,
+                actor=command.actor, now=command.now, started=True)
     return started
 
 

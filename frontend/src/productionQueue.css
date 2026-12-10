@@ -157,3 +157,12 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
   .etk-bench { grid-template-columns: 1fr; }
   .etk-bench-nav { position: static; display: flex; overflow-x: auto; border-right: 0; }
 }
+/* RD1-4 (ревью): галочка «Продолжаю…» — в закреплённой строке над кнопками; ошибка числа — под полями;
+   строка действий окна ЭТК у стола прижата к низу окна целиком (у панели нет нижнего отступа). */
+.mw-foot .mw-keep { flex: 1 1 100%; min-height: 40px; }
+.mw-field-error { margin-top: -4px; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
+.mo-etk-bench .etk-bench-foot { bottom: 0; margin-bottom: 0; }
+/* Прилипшая строка действий — целиком в окне (bottom: -18px прятал 18 px кнопок на 1024×768). */
+.page-window .win-foot { bottom: 0; }
+.mo-row-error { display: block; color: var(--tone-danger); font-weight: 600; }
+.etk-bench-body > .dwn-bar { margin-bottom: 12px; }

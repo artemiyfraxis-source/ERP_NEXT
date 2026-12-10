@@ -1,0 +1,93 @@
+"""«Продолжаю эту работу» (редизайн «Мои задания» 10.12, ревью RD1): сдача части начинает новую работу с остатком тех же
+входных коробок — у сборки из нескольких входов, по своей доле и при работе за сотрудника; «в смену» — по календарю цеха."""
+
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+
+from app.modules.production.application import AssignShareCommand, assign_share
+from app.modules.production.domain import WorkShift
+from app.modules.production.execution import SubmitWorkCommand, submit_and_continue
+from app.modules.production.workload import MOSCOW, in_shift
+from app.modules.production.traceability import WorkStatus
+from tests.factories import Actor
+from tests.production.test_network_execution import MASTER, NOW, OPERATOR, OPERATOR_ID, _made, _start, network_shop
+
+
+def _hand_in(shop, work, good: str, *, actor=OPERATOR, performer=None, key=None):
+    return submit_and_continue(SubmitWorkCommand(
+        session_id=work.id, actor=actor, performer=performer, now=NOW + timedelta(minutes=5), idempotency_key=key,
+        good_quantity=Decimal(good), defect_quantity=Decimal(0), continue_work=True,
+    ), shop.factory())
+
+
+def test_assembly_continues_with_every_input_box_and_stops_when_one_input_runs_out():
+    shop = network_shop()
+    cut_a = _made(shop, 1, "6")  # 2 на сборку
+    cut_b = _made(shop, 2, "5")
+    work = _start(shop, 3, cut_a, cut_b)
+
+    *_rest, continued = _hand_in(shop, work, "1")
+    assert continued is not None and continued.status is WorkStatus.ACTIVE
+    with shop.factory() as uow:
+        assert {item.box_id: item.quantity for item in uow.work.inputs(continued.id)} == {cut_a.id: Decimal(4), cut_b.id: Decimal(4)}
+
+    # Нарезка А кончилась (4 шт = 2 сборки): сборку без одного из входов не начинают — продолжать нечего.
+    *_rest, last = _hand_in(shop, continued, "2")
+    assert last is None
+    with shop.factory() as uow:
+        assert uow.work.current(OPERATOR_ID) is None
+    shop.engine.dispose()
+
+
+def test_work_for_another_employee_continues_as_that_employee():
+    shop = network_shop()
+    work = _start(shop, 1)
+    master = Actor(name="Мастер", department="Производство")
+    *_rest, continued = _hand_in(shop, work, "3", actor=master, performer=OPERATOR)
+    assert continued is not None and continued.operator_id == OPERATOR_ID
+    with shop.factory() as uow:
+        assert uow.work.current(OPERATOR_ID).id == continued.id
+    shop.engine.dispose()
+
+
+def test_own_share_handed_in_ends_the_work_even_if_the_stage_has_more():
+    shop = network_shop()
+    operation = shop.operation(2)  # нарезка Б: 1 шт на сборку, этап — 5 шт
+    task, *_ = assign_share(AssignShareCommand(
+        task_id=shop.task.id, expected_version=shop.task.version, operation_id=operation.id, operator_id=OPERATOR_ID,
+        quantity=2, requested_start=NOW, actor=MASTER, now=NOW,
+    ), shop.factory())
+    assert task.operation(operation.id).share_of(OPERATOR_ID).quantity == 2
+    work = _start(shop, 2)
+    *_rest, continued = _hand_in(shop, work, "1")
+    assert continued is not None
+    # Своя доля (2) сдана — новая работа не начинается, хотя по этапу осталось 3.
+    *_rest, last = _hand_in(shop, continued, "1")
+    assert last is None
+    shop.engine.dispose()
+
+
+def test_replay_of_the_same_key_returns_the_same_continued_work():
+    shop = network_shop()
+    work = _start(shop, 1)
+    first = _hand_in(shop, work, "2", key="hand-in-1")
+    again = _hand_in(shop, work, "2", key="hand-in-1")
+    assert again[4] is not None and again[4].id == first[4].id
+    shop.engine.dispose()
+
+
+def test_in_shift_follows_the_shop_calendar_and_the_absences():
+    shift = WorkShift(weekdays=(0, 1, 2, 3, 4), start=time(9, 0), finish=time(17, 30))
+    tuesday = datetime(2026, 12, 8, 10, 0, tzinfo=MOSCOW)
+    assert in_shift(tuesday, shift, frozenset())
+    assert not in_shift(tuesday.replace(hour=17, minute=45), shift, frozenset())
+    assert not in_shift(tuesday.replace(hour=8, minute=59), shift, frozenset())
+    assert not in_shift(datetime(2026, 12, 12, 10, 0, tzinfo=MOSCOW), shift, frozenset())  # суббота
+    assert not in_shift(tuesday, shift, frozenset({date(2026, 12, 8)}))
+    assert not in_shift(tuesday, shift, frozenset(), [(date(2026, 12, 7), date(2026, 12, 9))])
+    # За 30 минут до конца смены и позже — уже не «в смену» для галочки.
+    margin = timedelta(minutes=30)
+    assert in_shift(tuesday.replace(hour=16, minute=59), shift, frozenset(), margin=margin)
+    assert not in_shift(tuesday.replace(hour=17, minute=0), shift, frozenset(), margin=margin)
+    # Наивное время сервера — московское.
+    assert in_shift(datetime(2026, 12, 8, 10, 0), shift, frozenset())

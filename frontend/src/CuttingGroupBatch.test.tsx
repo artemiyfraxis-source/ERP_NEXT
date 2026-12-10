@@ -196,3 +196,17 @@ it("«Назначить…» stays off an old (version 1/2) group", () => {
   render(<CuttingGroupCard group={old} readOnly={false} master renderInstruction={() => null} />);
   expect(screen.queryByRole("button", { name: "Назначить…" })).toBeNull();
 });
+
+it("ticks stay until the server answers; a refusal mid-way keeps the rows that did not pass ticked", async () => {
+  let calls = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => ++calls === 1
+    ? json({ group: { ...group, version: 6 } })
+    : json({ detail: "Строка уже сдана" }, 409));
+  render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} performerId="operator" />);
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать все" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отметить готовыми · 2" }));
+  await waitFor(() => expect(calls).toBe(2));
+  await waitFor(() => expect(screen.getByRole("checkbox", { name: "Выбрать КБ9 HB4 0,75 · белый" })).not.toBeChecked());
+  expect(screen.getByRole("checkbox", { name: "Выбрать КБ9 HB4 1,5 · красный" })).toBeChecked();
+  expect(screen.getByText("Строка уже сдана")).toBeTruthy();
+});

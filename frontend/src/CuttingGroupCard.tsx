@@ -147,8 +147,10 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   }
   // «Отметить готовыми · N» (макет 07): отмеченные строки по одной, каждая со свежей версией группы; отказ на строке
   // останавливает остальные, причина — в карточке, отмеченное до неё остаётся (каждая строка — своя запись сервера).
-  function linesDone(items: Array<{ line: CuttingLine; quantity: number }>) {
-    void act(async () => {
+  /** Отмеченные строки по одной; ответ — какие прошли (галочки снимаются только с них, отказ оставляет остальные). */
+  async function linesDone(items: Array<{ line: CuttingLine; quantity: number }>): Promise<string[]> {
+    const passed: string[] = [];
+    await act(async () => {
       let version = group.version;
       let last: CuttingWorkResult | null = null;
       for (const { line, quantity } of items) {
@@ -159,10 +161,12 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         const answer = await productionApi.cuttingGroupLine(group.id, body, { onBehalfOf, key: lineRetry.current[id].key });
         version = answer.group.version;
         setGroup(answer.group);
+        passed.push(id);
         last = { ...answer, outputs: [] };
       }
       return last as CuttingWorkResult;
     });
+    return passed;
   }
   const [instructionId, setInstructionId] = useState(rows[0]?.id ?? "");
   const instruction = rows.find((row) => row.id === instructionId) ?? rows[0];
@@ -251,7 +255,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const since = session ? formatMoment(at(session.started_at)).slice(-5) : "";
   const leftPieces = rows.reduce((total, row) => total + left(row), 0);
   return <section className={`mo-card cutting-group${done ? " done" : ""}${nowStrip ? " mo-now-group" : ""}${nowStrip && session?.status === "Пауза" ? " paused" : ""}`} aria-label={title}>
-    {nowStrip && <div className="mo-now-kicker" role="status">{session && ownsSession ? `${session.status === "Пауза" ? "На простое" : "Сейчас в работе"} · с ${since} · ${worked}`
+    {nowStrip && <div className="mo-now-kicker" role="status">{session && ownsSession ? `${session.status === "Пауза" ? "Простой" : "Сейчас в работе"} · с ${since} · ${worked}`
       : session ? `Группу ведёт ${session.operator_name || "другой сотрудник"}` : done ? "Выполнено" : "Следующая работа"}</div>}
     <div className="mo-h">
       <div className="mo-name"><h2><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setView("instruction")}>{title}</button></h2><small>{group.number} · {group.site}</small></div>
@@ -298,7 +302,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       <div><dt>Станок</dt><dd>{group.machine?.label ?? "—"}{group.machine?.unit_label ? ` · ${group.machine.unit_label}` : ""}</dd></div>
       <div><dt>Оператор</dt><dd>{session?.operator_name || "—"}</dd></div>
       <div><dt>Дата</dt><dd>{windowText(at(group.planned_start), at(group.planned_finish))}</dd></div>
-      <div><dt>Статус</dt><dd>{done ? "Выполнено" : session ? (session.status === "Пауза" ? "На простое" : "В работе") : cuttingState[rows[0].state]}</dd></div>
+      <div><dt>Статус</dt><dd>{done ? "Выполнено" : session ? (session.status === "Пауза" ? "Простой" : "В работе") : cuttingState[rows[0].state]}</dd></div>
     </dl>}
     {batch && <CuttingBatchTable kind={batchKind} lines={lines} canAct={!readOnly && !done} pending={disabled} waitHint={waitHint} onLine={lineDone} onLines={linesDone} />}
     <div className="mo-s mo-plan">План {windowText(at(group.planned_start), at(group.planned_finish))} {master && <> · норма {formatNumber(group.norm_seconds / 60)} мин</>}</div>
@@ -315,7 +319,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     {tubes && tubes.missing.length > 0 && <div className="warning-inline">Нет трубок в ЭТК: {tubes.missing.join(", ")}</div>}
     {tubeHint.length > 0 && <div className="cutting-split">По проектам: {tubeHint.length === 1 ? tubeHint[0]
       : <ul>{tubeHint.map((line) => <li key={line}>{line}</li>)}</ul>}</div>}
-    {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "На простое" : "В работе"} · время {clock(workedSeconds({ ...session, started_at: at(session.started_at) ?? session.started_at, pause_started_at: at(session.pause_started_at) }, now))}
+    {session && <div className="mo-fact" role="status">{session.status === "Пауза" ? "Простой" : "В работе"} · время {clock(workedSeconds({ ...session, started_at: at(session.started_at) ?? session.started_at, pause_started_at: at(session.pause_started_at) }, now))}
       {group.downtime && <> · {group.downtime.reason_name}{group.downtime.comment ? ` · ${group.downtime.comment}` : ""}</>}</div>}
     {group.partial_view && <div className="warning-inline">Показаны только назначенные вам КБ. Этикетки — для показанных КБ.</div>}
     {(group.machine_warnings ?? []).map((warning) => <div key={warning} className="warning-inline" role="status">{warning}</div>)}

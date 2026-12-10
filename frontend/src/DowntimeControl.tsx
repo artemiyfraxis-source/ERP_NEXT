@@ -9,7 +9,7 @@ import "./downtime.css";
 /** Простой по заданию: «Простой…» → причина (+ комментарий, у «Другое» обязателен) → «Начать простой»; открытый
  *  простой задания — полосой с причиной и временем и «Закончить простой». У задания открыт не больше одного простоя.
  *  Монтажник отмечает свой простой по операции; мастер на экране задания — простой задания целиком. */
-export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "", windowed = false, title = "" }: {
+export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "", windowed = false, title = "", formOpen, onFormClose }: {
   taskId: string;
   operationId?: string | null;
   /** Первая карточка задания в очереди: на ней — полоса простоя задания целиком или простоя операции, которой в очереди
@@ -30,9 +30,17 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
   windowed?: boolean;
   /** Подзаголовок окна простоя: какая работа стоит. */
   title?: string;
+  /** Окно открывает хозяин (строка действий окна ЭТК): без своей кнопки «Простой…», закрытие — `onFormClose`. */
+  formOpen?: boolean;
+  onFormClose?: () => void;
 }) {
   const { items } = useOpenDowntimes();
-  const [form, setForm] = useState(false);
+  const [ownForm, setOwnForm] = useState(false);
+  const controlled = formOpen !== undefined;
+  const form = controlled ? formOpen : ownForm;
+  const setForm = (value: boolean) => { if (controlled) { if (!value) onFormClose?.(); } else setOwnForm(value); };
+  // Esc / «×» с выбранной причиной или комментарием — вопрос «Закрыть без простоя?».
+  const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState<DowntimeReason | "">("");
   const [comment, setComment] = useState("");
   const [busy, setBusy] = useState(false);
@@ -84,9 +92,10 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
     </div>;
   }
   if (readOnly) return null;
-  const close = () => { if (!busy) { setForm(false); setError(""); } };
+  const drop = () => { setForm(false); setError(""); setReason(""); setComment(""); setAsking(false); };
+  const close = () => { if (busy) return; if (reason || comment.trim()) setAsking(true); else drop(); };
   if (windowed) return <>
-    <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setForm(true)}>{wholeTask ? "Простой задания…" : "Простой…"}</button>
+    {!controlled && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setForm(true)}>{wholeTask ? "Простой задания…" : "Простой…"}</button>}
     {form && <PageWindow label="Простой" width={560} close={close}>
       <div className="panel dwn-window">
         <div className="manual-stock-head"><div><h2>Простой</h2>{title && <small>{title}</small>}</div>
@@ -99,14 +108,19 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
           <input className="dwn-comment" aria-label="Комментарий к простою" maxLength={500} value={comment}
             placeholder={reason === "other" ? "Что случилось — обязательно" : "Например: нет терминалов Molex"} onChange={(event) => setComment(event.target.value)} /></label>
         {error && <div className="error-banner" role="alert">{error}</div>}
-        <div className="win-foot">
+        {asking ? <div className="mw-confirm" role="group" aria-label="Закрыть без простоя" data-esc-layer=""
+          onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setAsking(false); } }}>
+          <span>Закрыть без простоя? Причина не сохранится.</span>
+          <button type="button" className="secondary" onClick={drop}>Закрыть без простоя</button>
+          <button type="button" className="primary" autoFocus onClick={() => setAsking(false)}>Вернуться</button>
+        </div> : <div className="win-foot">
           {(!reason || needComment) && <small className="win-why">{!reason ? "Выберите причину" : "Напишите, что случилось"}</small>}
-          <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
+          <button type="button" className="secondary" disabled={busy} onClick={drop}>Отмена</button>
           <button type="button" className="primary" disabled={busy || !reason || needComment}
             onClick={() => reason && void act(() => downtimeApi.start({ task_id: taskId, operation_id: operationId, reason, comment: comment.trim(), whole_task: wholeTask }, onBehalfOf))}>
             Начать простой
           </button>
-        </div>
+        </div>}
       </div>
     </PageWindow>}
   </>;

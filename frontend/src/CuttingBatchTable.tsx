@@ -21,7 +21,7 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
   pending: boolean; waitHint?: string;
   onLine: (line: CuttingLine, quantity: number) => void;
   /** Ticked rows marked done at once (each with its count). */
-  onLines?: (items: Array<{ line: CuttingLine; quantity: number }>) => void;
+  onLines?: (items: Array<{ line: CuttingLine; quantity: number }>) => Promise<string[]>;
 }) {
   // «Не готовые» by default while there is something to cut; a done group opens on «Все».
   const [onlyOpen, setOnlyOpen] = useState(() => lines.some((line) => line.left > 0));
@@ -48,16 +48,21 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
     if (next.has(idOf(line))) next.delete(idOf(line)); else next.add(idOf(line));
     return next;
   });
-  const mark = () => {
+  // Галочки держатся до ответа сервера; снимаются только со строк, которые прошли (отказ на середине оставляет остальные).
+  const mark = async () => {
     if (!ready.length) return;
-    if (onLines) onLines(ready.map((line) => ({ line, quantity: Number(qtyOf(line)) })));
-    else ready.forEach((line) => onLine(line, Number(qtyOf(line))));
+    if (onLines) {
+      const passed = new Set(await onLines(ready.map((line) => ({ line, quantity: Number(qtyOf(line)) }))));
+      setTicked((current) => new Set([...current].filter((id) => !passed.has(id))));
+      return;
+    }
+    ready.forEach((line) => onLine(line, Number(qtyOf(line))));
     setTicked(new Set());
   };
   return <div className="cutting-batch">
     <div className="cutting-batch-bar">
       {canAct && <>
-        <button type="button" className={ready.length ? "primary" : "secondary"} disabled={!enabled || !ready.length} title={waitHint} onClick={mark}>
+        <button type="button" className={ready.length ? "primary" : "secondary"} disabled={!enabled || !ready.length} title={waitHint} onClick={() => void mark()}>
           Отметить готовыми{chosen.length ? ` · ${chosen.length}` : ""}</button>
         <button type="button" className="secondary" disabled={!enabled || !shownOpen.length}
           onClick={() => setTicked(allShown ? new Set() : new Set(shownOpen.map(idOf)))}>{allShown ? "Снять выбор" : "Выбрать все"}</button>
