@@ -178,11 +178,21 @@ def test_a_crimp_step_row_carries_the_crimp_spec_and_plan_date_and_the_version_f
     doc = mixed()
     doc["operations"][3]["fields"]["crimpEnds"] = [
         {"ends": ["A"], "art": "T-1", "name": "Контакт", "wire": "НВ4 0,2", "section": "0,2", "applicator": "A-1",
-         "crimpHeight": "0,8", "pullForce": "", "strip": "3"}]
+         "crimpHeight": "0,8", "pullForce": "", "strip": "3"},
+        # a norm calculated outside the maker's table (review #1382): the press queue gets its mark
+        {"ends": ["A"], "art": "T-1", "name": "Контакт", "wire": "НВ4 0,5", "section": "0,5", "applicator": "A-1",
+         "crimpHeight": "0,99–1,10", "pullForce": "63,7", "strip": "3",
+         "crimpHeightNote": "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах",
+         "pullForceNote": "по сечению, как у других контактов JST"}]
     batch(client, [issue("708К.", "КБ1", doc)])
     rows = {row["etk_position"]: row for row in queue(client, ids["ОБ.100.2"])["rows"]}
-    assert rows[4]["crimp"] == [{"terminal": "T-1", "wire": "НВ4 0,2", "section": "0,2", "applicator": "A-1",
-                                 "crimp_height": "0,8", "pull_force": None}]
+    assert rows[4]["crimp"] == [
+        {"terminal": "T-1", "wire": "НВ4 0,2", "section": "0,2", "applicator": "A-1", "crimp_height": "0,8",
+         "pull_force": None, "crimp_height_note": None, "pull_force_note": None},
+        {"terminal": "T-1", "wire": "НВ4 0,5", "section": "0,5", "applicator": "A-1", "crimp_height": "0,99–1,10",
+         "pull_force": "63,7",
+         "crimp_height_note": "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах",
+         "pull_force_note": "по сечению, как у других контактов JST"}]
     assert rows[4]["planned_start"] is None
     assert "crimp" not in rows[2] and "planned_start" not in rows[2]
     from app.modules.production.machine_queue import queue_version

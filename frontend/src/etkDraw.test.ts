@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  etkLengthKdText,
+  etkCrimpEnds, etkLengthKdText,
   etkParams, etkConnectionRows, etkCutEnds, etkDrawCoax, etkDrawCrimp, etkDrawHarness, etkDrawPinout, etkDrawTubeCut, etkMarkText, etkDrawTwist, etkDrawWires, etkFigure,
   etkTolerance, etkTubePieces, etkWireColor,
 } from "./etkDraw";
@@ -159,6 +159,22 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     expect(common["Длина по КД"]).toBe("120 мм ×2, 130 мм ×1");
     expect(common["Внешний диаметр"]).toEqual([["0,12 мм² (26 AWG)", "1,3 мм"], ["0,5 мм² (20 AWG)", "1,8 мм"]]);
     expect(common["Диаметр жилы"]).toEqual([["0,12 мм² (26 AWG)", "0,41 мм"], ["0,5 мм² (20 AWG)", "0,81 мм"]]);
+  });
+
+  it("a norm calculated outside the maker's table says so beside the value (owner 10.12.2026, 713К.4 КБ1)", () => {
+    const note = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+    const fields = {
+      strip: { a: true, b: false, lenA: "2,5", lenB: "" },
+      crimpEnds: [
+        { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,12", section: "0,12 мм² (26 AWG)", applicator: "A7", crimpHeight: "0,80 - 0,90", pullForce: "14,7", strip: "2,5" },
+        { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,5", section: "0,5 мм² (20 AWG)", applicator: "A7", crimpHeight: "0,99–1,10", pullForce: "63,7", strip: "2,5",
+          crimpHeightNote: note, pullForceNote: "по сечению, как у других контактов JST" }],
+    };
+    const params = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields });
+    const side = Object.fromEntries(params.sides[0].items.map(([label, , rows]) => [label, rows]));
+    expect(side["Высота обжима"]).toEqual([["0,12 мм² (26 AWG)", "0,80–0,90 мм"], ["0,5 мм² (20 AWG)", `0,99–1,10 мм (${note})`]]);
+    expect(side["Отрыв"]).toEqual([["0,12 мм² (26 AWG)", "≥ 14,7 Н"], ["0,5 мм² (20 AWG)", "≥ 63,7 Н (по сечению, как у других контактов JST)"]]);
+    expect(etkCrimpEnds(fields)[0]).not.toHaveProperty("crimpHeightNote");
   });
 
   it("marks the tinned end and keeps side В of an issued ETK without lengths as «не задано»", () => {

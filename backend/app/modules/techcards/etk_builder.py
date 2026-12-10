@@ -2590,6 +2590,23 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
 NOT_SET = "не задано"
 # references.technology NO_DATA_MARK: the terminal is not in БД.ТЕР — on a contact's spec line that is «не задано».
 _NO_DATA = "⚠ НЕТ ДАННЫХ"
+# A section outside the maker's table (owner 10.12.2026): the norm is calculated — `bySection` rows and `crimpEnds`
+# entries carry what was calculated and how (`techcard_build._enrich_side`); none of the keys on a maker's norm.
+CALCULATED_NOTE_KEYS = ("crimpHeightNote", "pullForceNote")
+# The words of the terminal-norm warnings the generator's «Проверка» recognises (`tcGenCheck.ts`); one copy shared with
+# the frontend in `frontend/src/terminalNormWarnings.json` (contract test `test_terminal_norm_warning_contract.py`).
+MISSING_TERMINAL_NORM = "нет нормы терминала"
+CALCULATED_TERMINAL_NORM = "норма терминала"
+CALCULATED_TERMINAL_MARK = "расчётная"
+
+
+def _calculated_notes(fields: Mapping[str, Any], key: str) -> str:
+    """The notes `key` of the crimp entries: one note as is; several entries — each with its section («20 AWG — …»)."""
+    entries = [item for item in fields.get("crimpEnds") or [] if isinstance(item, Mapping)]
+    noted = [item for item in entries if item.get(key)]
+    if len({str(item[key]) for item in noted}) == 1 and len(entries) == len(noted):
+        return str(noted[0][key])
+    return "; ".join(dict.fromkeys(f"{item.get('section') or item.get('art')} — {item[key]}" for item in noted))
 
 
 def _wire_group(labels: Sequence[str]) -> str:
@@ -2646,6 +2663,8 @@ def _crimp_ends(
                 "crimpHeight": str((row if item else norm).get("crimpHeight") or ""),
                 "pullForce": str((row if item else norm).get("pullForce") or ""),
                 "strip": machine_strip or str(row.get("strip") or ""),
+                # Calculated outside the maker's table (owner 10.12.2026) — the card says so beside the value.
+                **{key: str(row[key]) for key in CALCULATED_NOTE_KEYS if row.get(key)},
             })
     merged: list[dict[str, Any]] = []
     for entry in entries:
@@ -2902,6 +2921,11 @@ def _resolve_card(
 
     steps = []
     depth_checked = vswr_checked = False
+    # A calculated crimp height (owner 10.12.2026) is named once in the card's own height step — a production card says
+    # «Высота обжима жилы — по ДИ контакта» with a fixed tolerance, and the maker's ДИ has no value for that section.
+    calculated_heights = [item for item in fields.get("crimpEnds") or []
+                          if isinstance(item, Mapping) and item.get("crimpHeightNote") and item.get("crimpHeight")]
+    height_named = not calculated_heights
     filled: set[str] = set()
     parts_fields = fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
     for step in card.steps:
@@ -2949,8 +2973,18 @@ def _resolve_card(
             lowered = text.casefold()
             if fields.get("crimpHeight") is not None and re.search(r"datasheet|высота обжима|геометр", lowered):
                 tolerance = f"{fields.get('crimpHeight')} мм".strip()
+                if note := _calculated_notes(fields, "crimpHeightNote"):
+                    tolerance = f"{tolerance} ({note})"
+                    height_named = True
             elif fields.get("pullForce") is not None and re.search(r"pull[\s-]?test|разрыв|усилие обрыва", lowered):
                 tolerance = f"{fields.get('pullForce')} Н".strip()
+                if note := _calculated_notes(fields, "pullForceNote"):
+                    tolerance = f"{tolerance} ({note})"
+        if not height_named and step.kind == "Контроль" and re.search(r"высота обжима", text.casefold()):
+            text = f"{text.rstrip()} " + " ".join(
+                f"{item.get('section') or item.get('art')}: {item['crimpHeight']} мм — {item['crimpHeightNote']}."
+                for item in calculated_heights)
+            height_named = True
         if re.search(r"тестовый\s*рез", text.casefold()) and tolerance.strip() in {"", "-", "—"}:
             tolerance = str(fields.get("cutTolerance") or "")
         if tolerance.strip() == "мм":
@@ -3056,21 +3090,36 @@ def _card_warning(op: Mapping[str, Any], position: int, code: str) -> str:
     return f"Операция {position} ({op.get('type') or ''}): нет карточки {missing_card}"
 
 
-def _terminal_warning(op: Mapping[str, Any], position: int, code: str) -> str | None:
-    messages = []
+def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[str]:
+    """«нет нормы терминала …» (both ends in one warning, as before) and, apart, one warning per terminal whose norm is
+    calculated outside the maker's table."""
+    messages: list[str] = []
+    calculated_messages: list[str] = []
     for norm_key, side_op in (("terminalNorm", op), ("terminalNormB", _side_b_op(op))):
         terminal_norm = op.get(norm_key)
         if not isinstance(terminal_norm, Mapping) or (norm_key == "terminalNormB" and not _endpoint_b(op)):
             continue
-        missing_sections = [
-            str(item.get("section") or "сечение не определено")
-            for item in terminal_norm.get("bySection") or []
-            if isinstance(item, Mapping) and not item.get("found")
-        ]
+        rows = [item for item in terminal_norm.get("bySection") or [] if isinstance(item, Mapping) and not item.get("found")]
+        missing_sections = [str(item.get("section") or "сечение не определено") for item in rows if not item.get("crimpHeightFrom")]
+        calculated = [item for item in rows if item.get("crimpHeightFrom")]
         terminal = _terminal(side_op)
         if missing_sections and not any(terminal in message for message in messages):
-            messages.append(f"Операция {position} ({code}): нет нормы терминала {terminal} для {', '.join(missing_sections)}")
-    return "; ".join(messages) or None
+            messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}")
+        if calculated and not any(f"{CALCULATED_TERMINAL_NORM} {terminal} для" in message for message in calculated_messages):
+            calculated_messages.append(_calculated_norm_warning(position, code, terminal, calculated))
+    return ([("; ".join(messages))] if messages else []) + calculated_messages
+
+
+def _calculated_norm_warning(position: int, code: str, terminal: str, rows: Sequence[Mapping[str, Any]]) -> str:
+    """The warning of a norm calculated outside the maker's table (owner 10.12.2026): which sections, from which
+    section the height, where the pull-off force came from — no «не задано», the card has a value to check."""
+    sections = ", ".join(dict.fromkeys(str(item.get("section") or "") for item in rows))
+    basis = ", ".join(dict.fromkeys(str(item["crimpHeightFrom"]) for item in rows))
+    pulls = list(dict.fromkeys(str(item.get("pullForceNote") or "") for item in rows if item.get("pullForceNote")))
+    pull = (f"отрыв {pulls[0]}" if len(pulls) == 1 else f"отрыв {'; '.join(pulls)}") if pulls \
+        else "отрыв из таблицы производителя" if all(item.get("pullForce") for item in rows) else "отрыв не задан"
+    return (f"Операция {position} ({code}): {CALCULATED_TERMINAL_NORM} {terminal} для {sections} {CALCULATED_TERMINAL_MARK}, вне диапазона "
+            f"производителя — высота обжима от {basis} +10 %, {pull}; подтвердить на пробных образцах")
 
 
 def _typed_connector(op: Mapping[str, Any], fallback: object) -> str:
@@ -3627,9 +3676,7 @@ def _typed_operation(
     printer_labels = op.get("type") == "coaxCutTut" and op.get("markMaterial") == "tape"
     if printer_labels and op.get("parts"):
         warnings.append(f"Операция {position}: лента из состава не расходуется — это расходник маркиратора ZCUT-RT660 (ОБ.102).")
-    terminal_warning = _terminal_warning(op, position, code)
-    if terminal_warning:
-        warnings.append(terminal_warning)
+    warnings.extend(_terminal_warnings(op, position, code))
     replacements = _placeholder_map(op, config, previous, result, wire_data, fields)
     if op.get("type") == "coaxVswr":
         # The connect step of CTRL_VSWR_coax: the torque of this assembly's connectors, not the generic line.

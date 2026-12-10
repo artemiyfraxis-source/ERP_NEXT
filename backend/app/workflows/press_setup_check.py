@@ -40,6 +40,9 @@ class Required:
     terminals: tuple[str, ...] = ()
     applicator: str = ""
     crimp_height: str = ""
+    # The height is calculated outside the maker's table (owner 10.12.2026): its mark «расчётная: … — подтвердить на
+    # пробных образцах». A deviation from it is still a deviation (needs «как есть»), but it names the norm as calculated.
+    crimp_height_note: str = ""
 
 
 @dataclass
@@ -76,7 +79,11 @@ def required(document: Mapping | None, position: int) -> Required:
         values = {_text(item.get(key)) for item in ends} - {""}
         return values.pop() if len(values) == 1 else ""
     terminals = tuple(dict.fromkeys(_text(item.get("art")) for item in ends if _text(item.get("art"))))
-    return Required(terminals=terminals, applicator=one("applicator"), crimp_height=one("crimpHeight"))
+    height = one("crimpHeight")
+    notes = {_text(item.get("crimpHeightNote")) for item in ends if _text(item.get("crimpHeight")) == height} - {""} \
+        if height else set()
+    return Required(terminals=terminals, applicator=one("applicator"), crimp_height=height,
+                    crimp_height_note="; ".join(sorted(notes)))
 
 
 def _decimal(text: str) -> Decimal | None:
@@ -122,6 +129,7 @@ def _codes(text: str) -> set[str]:
 
 
 MISSING = "не записано"
+CALCULATED = "расчётная"
 
 
 def check(need: Required, values: Mapping[str, str], contact: str, labels: Mapping[str, str] | None = None,
@@ -156,6 +164,8 @@ def check(need: Required, values: Mapping[str, str], contact: str, labels: Mappi
         result.checked.add(labels[HEIGHT].casefold())
         words = "" if not limits or "–" in need.crimp_height or "-" in need.crimp_height else \
             f" · допуск {_comma(limits[0])}–{_comma(limits[1])}"
+        if need.crimp_height_note:
+            words += f" · {need.crimp_height_note}"
         if not height_text:
             result.needs_as_is.append(deviation(HEIGHT, f"{need.crimp_height} мм (из ЭТК{words})", ""))
         elif height is None:
@@ -175,7 +185,10 @@ def refusal(found: list[dict]) -> str:
     missing = [item for item in found if not item["recorded"]]
     words = "; ".join(f"{item['parameter']} {MISSING} — нужно {item['required']}" if not item["recorded"]
                       else f"{item['parameter']} {item['recorded']} — нужно {item['required']}" for item in found)
-    head = "Не записано по ЭТК" if len(missing) == len(found) else "Вне допуска ЭТК" if not missing and all(
+    calculated = not missing and all(item["parameter"] == DEFAULT_LABELS[HEIGHT] and CALCULATED in item["required"]
+                                     for item in found)
+    head = "Не записано по ЭТК" if len(missing) == len(found) else "Вне расчётной нормы ЭТК" if calculated \
+        else "Вне допуска ЭТК" if not missing and all(
         item["parameter"] == DEFAULT_LABELS[HEIGHT] or "допуск" in item["required"] for item in found) else "Не как в ЭТК"
     todo = "запишите значение с пресса" if len(missing) == len(found) else "поправьте на прессе" if not missing \
         else "поправьте на прессе и запишите недостающее"

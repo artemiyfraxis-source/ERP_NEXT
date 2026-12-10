@@ -8,6 +8,13 @@
  */
 
 import { ETK_NOT_SET } from "./etkDraw";
+import TERMINAL_NORM from "./terminalNormWarnings.json";
+
+/** Слова предупреждений сервера о норме терминала — общие с ЭТК-сборщиком (контрактный тест бэкенда читает этот JSON). */
+const NO_NORM = new RegExp(TERMINAL_NORM.missing);
+const NO_NORM_ART = new RegExp(`${TERMINAL_NORM.missing}\\s+(.+?)\\s+для\\s`);
+const CALCULATED_NORM = new RegExp(`^${TERMINAL_NORM.calculated}\\s+.+\\s${TERMINAL_NORM.calculatedMark}`);
+const CALCULATED_ART = new RegExp(`${TERMINAL_NORM.calculated}\\s+(.+?)\\s+для\\s`);
 
 export type CheckLevel = "block" | "warn";
 
@@ -102,11 +109,18 @@ function serverWarning(text: string, labels: string[]): CheckItem {
     return { id: checkId(text), level: "warn", title: "Пустой ход операции", text: `Операция ${op[1]} «${op[2]}»: монтажник не увидит шагов.`,
       where: "ход операции — в «Шаблонах техкарт» → «Операции»" };
   }
-  if (op && /нет нормы терминала/.test(op[3])) {
+  if (op && NO_NORM.test(op[3])) {
     // Как печатает ЭТК (etkDraw.ts, ETK_NOT_SET): нормы нет в БД.ТЕР — «не задано».
     // Артикул — из текста сервера как есть (без замены десятичной точки).
-    const art = /нет нормы терминала\s+(.+?)\s+для\s/.exec(text)?.[1]?.trim();
+    const art = NO_NORM_ART.exec(text)?.[1]?.trim();
     return { id: checkId(text), level: "warn", title: "Нет нормы обжима", text: `Операция ${op[1]} «${op[2]}»: ${op[3]} — в ЭТК высота обжима будет «${ETK_NOT_SET}».`,
+      where: "нормы — в «Базе данных» → «Терминалы»",
+      ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
+  }
+  if (op && CALCULATED_NORM.test(op[3])) {
+    // Провод толще таблицы производителя (владелец 10.12.2026): норма в ЭТК расчётная — сервер говорит, от чего; «не задано» нет.
+    const art = CALCULATED_ART.exec(text)?.[1]?.trim();
+    return { id: checkId(text), level: "warn", title: "Норма обжима расчётная", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
       where: "нормы — в «Базе данных» → «Терминалы»",
       ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from math import log
@@ -10,6 +10,16 @@ import re
 from typing import Iterable, Mapping, Sequence
 
 from .equipment import parse_inventory
+from .lugs import LUG, ter_kind_of
+
+CONTACT_KIND = "обжимной контакт"
+LUG_KIND = "обжимная клемма"
+
+
+def part_kind(fields: Mapping[str, object]) -> str:
+    """The kind of a БД.ТЕР row: its «Тип разъема» (`connType`), casefolded; empty — by the lug rule."""
+    text = " ".join(str(fields.get("connType") or fields.get("Тип разъема") or fields.get("Тип разъёма") or "").split())
+    return text.casefold() or (LUG_KIND if ter_kind_of(fields) == LUG else CONTACT_KIND)
 
 
 WIRE_AWG_MM2 = {
@@ -224,12 +234,21 @@ class TerminalRecord:
     material: str = ""
     max_current: str = ""
     datasheet: str = ""
+    # The maker («JST», «Molex»): a section outside the terminal's table takes the pull-off force its maker's other
+    # contacts carry for that section (owner 10.12.2026).
+    maker: str = ""
+    # The kind of part — «Тип разъема» («обжимной контакт», «обжимная клемма», …), casefolded; a row without it — by
+    # the lug rule (`lugs.ter_kind_of`). Not the series (`terComponent`) and not the gender. The pull-off force of a
+    # section is borrowed only from parts of the same kind (review #1382).
+    kind: str = CONTACT_KIND
 
     @classmethod
     def from_fields(cls, fields: Mapping[str, str]) -> TerminalRecord:
         # A row stored before the card keys existed still has its sheet columns: they give the card meanwhile.
         card = {**terminal_card_fields(fields), **{key: fields[key] for key in TER_CARD_KEYS if fields.get(key)}}
         return cls(
+            maker=str(fields.get("terManufacturer") or fields.get("Производитель") or "").strip(),
+            kind=part_kind(fields),
             article_bag=card.get("terArticleBag", ""),
             gender=card.get("terGender", ""),
             ins_crimp_height=card.get("terInsCrimpHeight", ""),
@@ -258,7 +277,7 @@ def terminal_card(fields: Mapping[str, str]) -> dict[str, str]:
     """The contact card the «Терминалы» screen shows: the record as the generator reads it (REEL / BAG, crimp, AWG,
     insulation, material, current, datasheet) plus the maker, series and product name; crimp texts canonical."""
     shown = normalize_terminal_fields(fields)
-    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items()}
+    card = {key: str(value or "") for key, value in asdict(TerminalRecord.from_fields(shown)).items() if key != "kind"}
     for key, name in (("maker", "terManufacturer"), ("series", "terSeries"), ("product", "terComponent"),
                       ("type", "terType")):
         card[key] = str(shown.get(name) or "")
@@ -342,6 +361,25 @@ class TerminalSectionResolution:
     applicator: str
     range_only: bool
     found: bool
+    # A section thicker than the terminal's table (owner 10.12.2026): `crimp_height` is calculated from the table's
+    # thickest section (`height_from`, «22 AWG») +10 %; `found` stays False — the maker's table has no such norm.
+    height_from: str = ""
+    # The pull-off force of such a section: the most frequent value other contacts carry for it — of the same maker
+    # (`pull_maker`, «JST») or, without data for the maker, of all makers (`pull_maker` empty).
+    pull_calculated: bool = False
+    pull_maker: str = ""
+
+    @property
+    def calculated(self) -> bool:
+        return bool(self.height_from)
+
+    @property
+    def height_note(self) -> str:
+        return calculated_height_note(self.height_from) if self.height_from else ""
+
+    @property
+    def pull_note(self) -> str:
+        return calculated_pull_note(self.pull_maker) if self.pull_calculated else ""
 
 
 @dataclass(frozen=True)
@@ -352,11 +390,130 @@ class TerminalResolution:
     by_section: tuple[TerminalSectionResolution, ...]
 
 
+# A wire thicker than the maker's table: the thickest section's height +10 % (owner 10.12.2026: «берём от ближайшего
+# +10% где-то»), to be confirmed on trial samples. Never written back to БД.ТЕР.
+CALCULATED_HEIGHT_FACTOR = Decimal("1.10")
+_HEIGHT_NUMBER = r"\d+(?:[.,]\d+)?"
+_HEIGHT_VALUE = re.compile(rf"^\s*({_HEIGHT_NUMBER})\s*(?:([-–—]|±)\s*({_HEIGHT_NUMBER}))?\s*(?:мм)?\s*$", re.IGNORECASE)
+
+
+def calculated_height_note(height_from: str) -> str:
+    return f"расчётная: вне диапазона производителя, от {height_from} +10 % — подтвердить на пробных образцах"
+
+
+def calculated_pull_note(maker: str) -> str:
+    return f"по сечению, как у других контактов {maker}" if maker else "по сечению, как у контактов других производителей"
+
+
+def _comma(value: Decimal) -> str:
+    return format(value, "f").replace(".", ",")
+
+
+def scaled_crimp_height(value: str, factor: Decimal = CALCULATED_HEIGHT_FACTOR) -> str:
+    """«0,90 - 1,00» → «0,99–1,10»: each bound × `factor`, rounded to 0,01 мм; «1,10 ± 0,05» scales the nominal and
+    keeps the tolerance. Anything else (text, several values) → "" — not calculated."""
+    match = _HEIGHT_VALUE.match(str(value or ""))
+    if not match:
+        return ""
+
+    def scaled(text: str) -> str:
+        return _comma((_decimal(text) * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+    low, separator, other = match.groups()
+    if not separator:
+        return scaled(low)
+    if separator == "±":
+        return f"{scaled(low)} ± {_comma(_decimal(other))}"
+    return f"{scaled(low)}–{scaled(other)}"
+
+
+def _thickest_table_height(candidates: Sequence[TerminalRecord], awg: int) -> tuple[int, str] | None:
+    """(AWG, height) of the thickest section of the terminal's own table when `awg` is THICKER than every section in
+    it; a section inside the table's span or thinner than it — None (no rule from the owner: «не задано» as before).
+    The table: the per-AWG profiles of the crimp height («28 AWG: …; 22 AWG: …»). A terminal whose rows give one plain
+    height (no AWG profiles) keeps the old fallback — the first row's plain height (`resolve_terminal`, review #1382:
+    `test_auto_build_uses_workshop_gost_awg_map_from_references`) — and is never calculated."""
+    if any(record.crimp_height.strip() and not parse_crimp_profiles(record.crimp_height) for record in candidates):
+        return None
+    entries = [(item.awg_low, item.height.strip()) for record in candidates for item in parse_crimp_profiles(record.crimp_height)]
+    if not awg or not entries:
+        return None
+    # A row whose AWG range covers the section lists it (review #1382): an empty height there is the maker's «no
+    # value», not a section outside the table — «не задано» as before, never a value from the neighbouring section.
+    for record in candidates:
+        awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
+        if awg_from and awg_to and min(awg_from, awg_to) <= awg <= max(awg_from, awg_to):
+            return None
+    thickest = min(item[0] for item in entries)
+    if awg >= thickest:
+        return None
+    heights = list(dict.fromkeys(height for section, height in entries if section == thickest and height not in {"", "—"}))
+    return (thickest, heights[0]) if len(heights) == 1 else None
+
+
+def _single_section_pull(record: TerminalRecord, awg: int) -> Decimal | None:
+    """The pull-off force a record states for exactly this AWG (a profile «20 AWG: 63,7» or a one-AWG row); a range
+    profile («28–22 AWG: 9,8–39,2») is not a value of the section."""
+    stated = [*((item, item.height) for item in parse_crimp_profiles(record.pull_force_min)),
+              *((item, item.pull_force) for item in parse_crimp_profiles(record.crimp_height))]
+    for profile, value in stated:
+        if profile.awg_low == profile.awg_high == awg and re.fullmatch(_HEIGHT_NUMBER, value.strip()):
+            return _decimal(value).normalize()
+    awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
+    if awg_from == awg_to == awg and not parse_crimp_profiles(record.pull_force_min) \
+            and re.fullmatch(_HEIGHT_NUMBER, record.pull_force_min.strip()):
+        return _decimal(record.pull_force_min).normalize()
+    return None
+
+
+def section_pull_force(
+    records: Sequence[TerminalRecord], own: Sequence[TerminalRecord], awg: int,
+) -> tuple[str, str] | None:
+    """(force, maker) for a section the terminal's table lacks (owner 10.12.2026: «отрыв … фиксированный на сечение»):
+    the most frequent value OTHER contacts of the terminal's maker carry for this AWG; none for the maker — the most
+    frequent across all makers (maker ""); a tie — the smaller value; no data — None."""
+    own_ids = {id(record) for record in own}
+    kind = next((record.kind for record in own), CONTACT_KIND)
+    maker = next((record.maker for record in own if record.maker), "").casefold()
+    others = [record for record in records if id(record) not in own_ids and record.kind == kind]
+
+    def most_frequent(pool: Iterable[TerminalRecord]) -> Decimal | None:
+        counts: dict[Decimal, int] = {}
+        for record in pool:
+            value = _single_section_pull(record, awg)
+            if value is not None:
+                counts[value] = counts.get(value, 0) + 1
+        return min(counts, key=lambda value: (-counts[value], value)) if counts else None
+    if maker:
+        value = most_frequent(record for record in others if record.maker.casefold() == maker)
+        if value is not None:
+            return _comma(value), next(record.maker for record in own if record.maker)
+    value = most_frequent(others) if awg else None
+    return (_comma(value), "") if value is not None else None
+
+
+def _calculated(
+    item: TerminalSectionResolution, records: Sequence[TerminalRecord], candidates: Sequence[TerminalRecord],
+    section: WireSection,
+) -> TerminalSectionResolution:
+    """A section the maker's table has no norm for: thicker than the table — the calculated height and, when the
+    table states none either, the section's pull-off force of other contacts. Otherwise `item` unchanged."""
+    thickest = _thickest_table_height(candidates, section.awg)
+    height = scaled_crimp_height(thickest[1]) if thickest else ""
+    if not height:
+        return item
+    pull = None if item.pull_force else section_pull_force(records, candidates, section.awg)
+    return replace(
+        item, crimp_height=height, height_from=f"{thickest[0]} AWG",
+        pull_force=pull[0] if pull else item.pull_force, pull_calculated=bool(pull), pull_maker=pull[1] if pull else "",
+    )
+
+
 def resolve_terminal(
     records: Iterable[TerminalRecord],
     article: str,
     sections: Iterable[WireSection],
 ) -> TerminalResolution:
+    records = tuple(records)
     candidates = matching_terminal_records(records, article)
     unique_sections = tuple(dict.fromkeys(section for section in sections if section.label))
     resolved = []
@@ -375,16 +532,17 @@ def resolve_terminal(
             pull_force = " - ".join(dict.fromkeys(
                 value for value in (record.pull_force_min, record.pull_force_max) if value
             ))
-        resolved.append(TerminalSectionResolution(
+        item = TerminalSectionResolution(
             section=section.label,
             crimp_height=height.height if height else "",
             pull_force=pull_force,
             applicator=record.applicator if record else "",
             range_only=bool(record and height and (height.range if height.listed else awg_from and awg_from != awg_to)),
             found=bool(record and height and (not height.listed or height.height)),
-        ))
+        )
+        resolved.append(item if item.found else _calculated(item, records, candidates, section))
 
-    found = [item for item in resolved if item.found]
+    found = [item for item in resolved if item.found or item.calculated]
     heights = list(dict.fromkeys(item.crimp_height for item in found))
     pulls = [item.pull_force for item in found if item.pull_force]
     # No row fits the section → the terminal's first row gives its plain height, applicator and pull force

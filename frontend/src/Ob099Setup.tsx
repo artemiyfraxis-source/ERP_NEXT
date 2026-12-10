@@ -19,7 +19,11 @@ import { formatServerClock } from "./serverTime";
 export const PRESS_READ_ONLY = "значения ставятся на пульте пресса, ERP их не пишет — «Настроено» записывается в журнал наладки";
 
 /** Что требует операция ЭТК пресса: клеммы, провод, аппликатор и высота обжима по записям обжима (`fields.crimpEnds`). */
-export interface PressRequired { terminal: string; wire: string; sections: string[]; applicator: string; crimpHeight: string }
+export interface PressRequired {
+  terminal: string; wire: string; sections: string[]; applicator: string; crimpHeight: string;
+  /** Высота вне таблицы производителя (владелец 10.12.2026): «расчётная: … — подтвердить на пробных образцах»; по сечениям — с сечением. */
+  crimpNote?: string;
+}
 
 const distinct = (values: (string | undefined)[]) => [...new Set(values.map((value) => (value ?? "").trim()).filter(Boolean))];
 
@@ -33,6 +37,10 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
     if (values.length < 2) return values[0] ?? "";
     return entries.map((entry) => `${entry.section || entry.wire || EMPTY}: ${pick(entry)?.trim() || EMPTY}`).join("; ");
   };
+  // Высота вне таблицы производителя — с пометкой; у разных высот по сечениям — с сечением.
+  const perSection = distinct(entries.map((entry) => entry.crimpHeight)).length > 1;
+  const crimpNote = distinct(entries.filter((entry) => entry.crimpHeightNote).map((entry) => perSection
+    ? `${entry.section || entry.wire || EMPTY} — ${entry.crimpHeightNote}` : entry.crimpHeightNote)).join("; ");
   return {
     terminal: distinct(entries.map((entry) => entry.art)).join(", "),
     wire: distinct(entries.map((entry) => entry.section && !(entry.wire ?? "").includes(entry.section)
@@ -40,6 +48,7 @@ export function etkPressRequired(document: Record<string, unknown> | null | unde
     sections: distinct(entries.map((entry) => entry.section)),
     applicator: bySection((entry) => entry.applicator),
     crimpHeight: bySection((entry) => (entry.crimpHeight ? crimpText(entry.crimpHeight) : "")),
+    ...(crimpNote ? { crimpNote } : {}),
   };
 }
 
@@ -353,7 +362,8 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const borrowed = item.id === "crimp_height_mm" && !own ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
     const words = own && !/^\d+(?:[.,]\d+)?\s*[–—-]\s*\d/.test(need.value) ? `допуск ${deviation(own[0])}–${deviation(own[1])}`
       : borrowed ? `допуск пресса ${deviation(borrowed[0])}–${deviation(borrowed[1])}` : "";
-    return [need.from ? needSource(need.from) : "", words].filter(Boolean).join(" · ");
+    const calculated = item.id === "crimp_height_mm" && need.from === "ЭТК" ? required?.crimpNote ?? "" : "";
+    return [need.from ? needSource(need.from) : "", calculated, words].filter(Boolean).join(" · ");
   }
   /** Что уходит в журнал при «как есть»: по каждому параметру не как требуется — требуемое с источником и допуском,
    *  что показывал пресс (или «нет связи»), что записано. */

@@ -883,6 +883,9 @@ def _enrich_side(
                     label for label, section in zip(labels, sections) if label and section.label == item.section
                 )),
                 "strip": section_strip(item.section),
+                # Outside the maker's table (owner 10.12.2026): what is calculated and from what — only then the keys.
+                **({"crimpHeightFrom": item.height_from, "crimpHeightNote": item.height_note} if item.calculated else {}),
+                **({"pullForceNote": item.pull_note} if item.pull_note else {}),
             }
             for item in resolution.by_section
         ],

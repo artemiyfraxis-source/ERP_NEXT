@@ -133,7 +133,9 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
       else { loose("applicator"); result.shown.applicator = applicator; }
     }
     if (height && !height.includes(":")) {
-      result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}`;
+      // Норма вне таблицы производителя (владелец 10.12.2026) — с пометкой «расчётная … подтвердить на пробных образцах».
+      const note = one(distinct(crimp.filter((item) => item.crimp_height === height).map((item) => item.crimp_height_note)));
+      result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}${note ? ` (${note})` : ""}`;
       number("crimp_height_mm", "crimp", parseNorm(height));
     }
     return result;

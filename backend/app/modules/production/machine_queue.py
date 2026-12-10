@@ -64,13 +64,17 @@ def etk_values(built: Mapping, warnings: list[str]) -> list[dict]:
 
 
 def crimp_rows(built: Mapping) -> list[dict]:
-    """The step's crimp ends from the ETK (`fields.crimpEnds`), one entry per end/section; empty for other steps."""
+    """The step's crimp ends from the ETK (`fields.crimpEnds`), one entry per end/section; empty for other steps.
+    A norm calculated outside the maker's table (owner 10.12.2026) carries its mark (`crimp_height_note`,
+    `pull_force_note`: «расчётная: … — подтвердить на пробных образцах»); a maker's norm — None."""
     ends = _mapping(built.get("fields")).get("crimpEnds")
     if not isinstance(ends, list):
         return []
     return [{"terminal": _text(item.get("art")) or None, "wire": _text(item.get("wire")) or None,
              "section": _text(item.get("section")) or None, "applicator": _text(item.get("applicator")) or None,
-             "crimp_height": _text(item.get("crimpHeight")) or None, "pull_force": _text(item.get("pullForce")) or None}
+             "crimp_height": _text(item.get("crimpHeight")) or None, "pull_force": _text(item.get("pullForce")) or None,
+             "crimp_height_note": _text(item.get("crimpHeightNote")) or None,
+             "pull_force_note": _text(item.get("pullForceNote")) or None}
             for item in ends if isinstance(item, Mapping)]
 
 

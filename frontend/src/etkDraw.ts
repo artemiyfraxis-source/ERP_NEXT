@@ -1180,6 +1180,8 @@ export function crimpText(value: unknown): string {
 export type EtkCrimpEnd = {
   ends: string[]; art: string; name?: string; wire?: string; section?: string;
   applicator?: string; crimpHeight?: string; pullForce?: string; strip?: string;
+  /** Норма вне таблицы производителя (владелец 10.12.2026): как рассчитана — «расчётная: … +10 % …», «по сечению, как у других контактов JST». */
+  crimpHeightNote?: string; pullForceNote?: string;
 };
 
 export function etkCrimpEnds(fields: Row): EtkCrimpEnd[] {
@@ -1187,6 +1189,8 @@ export function etkCrimpEnds(fields: Row): EtkCrimpEnd[] {
     ends: Array.isArray(item.ends) ? item.ends.map(str) : [], art: str(item.art), name: str(item.name), wire: str(item.wire),
     section: str(item.section), applicator: str(item.applicator), crimpHeight: str(item.crimpHeight),
     pullForce: str(item.pullForce), strip: str(item.strip),
+    ...(str(item.crimpHeightNote).trim() ? { crimpHeightNote: str(item.crimpHeightNote).trim() } : {}),
+    ...(str(item.pullForceNote).trim() ? { pullForceNote: str(item.pullForceNote).trim() } : {}),
   }));
 }
 
@@ -1194,6 +1198,8 @@ const withUnit = (value: string | undefined, unit: string) => value?.trim() ? `$
 /** Отрыв: одно число — нижняя граница «≥ 9,8 Н», диапазон — как есть «9,8–39,2 Н». */
 const pullText = (value: string | undefined) => !value?.trim() ? ETK_NOT_SET
   : /[–;:]/.test(crimpText(value)) ? `${crimpText(value)} Н` : `≥ ${crimpText(value)} Н`;
+/** Расчётная норма — со своей пометкой рядом со значением: «0,99–1,10 мм (расчётная: …)». */
+const withNote = (value: string, note: string | undefined) => note?.trim() ? `${value} (${note.trim()})` : value;
 const endsText = (ends: string[]) => ends.length > 1 ? `Концы ${ends.join(" и ")}` : `Конец ${ends[0] || "A"}`;
 
 /** Серая строка контакта в «Комплектующих»: конец, провод и сечение. Аппликатор, обжим, отрыв, зачистка — в шапке операции. */
@@ -1237,8 +1243,8 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
   if (entries.length) {
     out.push(["Терминал", [...new Set(entries.map((entry) => entry.art).filter(Boolean))].join(", ") || ETK_NOT_SET],
       sideParam("Аппликатор", entries, (entry) => entry.applicator?.trim() || ETK_NOT_SET),
-      sideParam("Высота обжима", entries, (entry) => withUnit(entry.crimpHeight, "мм")),
-      sideParam("Отрыв", entries, (entry) => pullText(entry.pullForce)));
+      sideParam("Высота обжима", entries, (entry) => withNote(withUnit(entry.crimpHeight, "мм"), entry.crimpHeightNote)),
+      sideParam("Отрыв", entries, (entry) => withNote(pullText(entry.pullForce), entry.pullForceNote)));
   }
   // Зачистка: резка считает концы по коду операции (лужёный конец зачищен всегда); прочие — по полю зачистки.
   const entryStrip = entries.map((entry) => entry.strip?.trim()).find(Boolean) || "";
