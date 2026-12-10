@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { MachineSpeedReport, ratioTone, setupText, stopsText } from "./MachineSpeedReport";
+import { MachineSpeedReport, markingShort, ratioTone, setupText, stopsText } from "./MachineSpeedReport";
 import type { MachineSpeedReport as Report, MachineSpeedRow } from "./machineSpeedApi";
 
 function json(body: unknown, status = 200) {
@@ -71,12 +71,37 @@ it("shows the period, the table with tones and the suggestion", async () => {
   expect(screen.getByLabelText("Станки: начало периода")).toBeInTheDocument();
   const ok = within(table).getAllByRole("row").find((r) => r.textContent?.includes("ПВАМ 0,35"))!;
   expect(within(ok).getByText("1,06")).toHaveClass("tone-ok");
-  expect(ok).toHaveTextContent("Пауза 2 мин · Авария 30 с");
+  // «Простои», «В работе», наладка и зачистка — за «Колонками»: ключевые колонки помещаются в 1366 (F11).
+  expect(ok).not.toHaveTextContent("Пауза 2 мин");
   expect(ok).toHaveTextContent("6,27");
   const bad = within(table).getAllByRole("row").find((r) => r.textContent?.includes("МГТФ 0,12"))!;
   expect(within(bad).getByText("1,38")).toHaveClass("tone-danger");
   expect(bad).toHaveTextContent("Скорость проката 0,25 → 0,22");
   expect(within(bad).getByRole("button", { name: "Принять" })).toBeInTheDocument();
+});
+
+it("splits the setup into columns, names a code without a reference row and hides setups without runs (F11)", async () => {
+  const unnamed = row({ setup_key: "пвам 0,5|L7100|S0/0|P0/0|M1/F-B/0", runs: 0, pieces: 0, fact_seconds_per_piece: null, ratio: null,
+    setup: { wire: "?", length_mm: "7100", strip_front_mm: "0", strip_back_mm: "0", pull: "0/0", marking: "Маркировка: 2 текста" },
+    operation: { code: "CUT_WIRE+2mark", name: "Резка с маркировкой", record_id: null } });
+  const lost = row({ setup_key: "x|L10|S0/0|P0/0|M0", operation: { code: "CUT_X", name: "", record_id: null } });
+  serve(() => json(report({ rows: [row(), unnamed, lost] })));
+  render(<MachineSpeedReport />);
+  const table = await screen.findByRole("region", { name: "Станки: скорость" });
+  const heads = within(table).getAllByRole("columnheader").map((head) => head.textContent);
+  expect(heads).toEqual(expect.arrayContaining(["Провод", "Длина, мм", "Маркировка", "Операция"]));
+  expect(heads).not.toContain("Настройка");
+  // Без прогонов — только под «Все».
+  expect(within(table).queryByText("Резка с маркировкой")).toBeNull();
+  fireEvent.click(within(table).getByRole("button", { name: /^Все/ }));
+  const marked = within(table).getAllByRole("row").find((r) => r.textContent?.includes("Резка с маркировкой"))!;
+  expect(marked).toHaveTextContent("CUT_WIRE+2mark");
+  expect(marked).toHaveTextContent("7 100");
+  expect(marked).toHaveTextContent("2 текста");
+  const nameless = within(table).getAllByRole("row").find((r) => r.textContent?.includes("CUT_X"))!;
+  expect(nameless).toHaveTextContent("нет в БД.ОП");
+  expect(markingShort("Без маркировки")).toBe("нет");
+  expect(markingShort("Маркировка без текста")).toBe("без текста");
 });
 
 it("shows the empty hint when there is no history", async () => {

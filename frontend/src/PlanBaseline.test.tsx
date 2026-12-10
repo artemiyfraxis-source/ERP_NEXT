@@ -55,7 +55,10 @@ it("shows the snapshot, the totals and only deviating tasks by default", async (
   expect(screen.getByText("Начато позже на 3 ч")).toBeInTheDocument();
   expect(screen.getByText("Закончено позже на 2 дн 4 ч")).toBeInTheDocument();
   expect(screen.getByText("Недодано 2 шт")).toBeInTheDocument();
-  expect(screen.getByText("8 / 10")).toBeInTheDocument();
+  // План и факт — в своих колонках, одно значение в ячейке (F10).
+  expect(screen.getAllByRole("columnheader").map((head) => head.textContent)).toEqual(expect.arrayContaining([
+    "Начало по плану", "Начато", "Конец по плану", "Закончено", "План, шт", "Сдано, шт"]));
+  expect(screen.getByText("8")).toHaveClass("is-short");
   // По плану — под чипом «Все», не в отклонениях.
   expect(screen.queryByText("ПЗ-0003")).toBeNull();
 });
@@ -86,7 +89,7 @@ it("shows the refusal of an empty fix and hides the button from a viewer", async
   expect(screen.queryByRole("button", { name: "Зафиксировать базовый план" })).toBeNull();
 });
 
-it("hides the panel when every task is closed, keeping the fix action", async () => {
+it("keeps the titled panel with one line when every task is closed (F10)", async () => {
   const closed: BaselineResult = {
     ...fixed,
     rows: [row({ task_id: "t9", task_number: "ПЗ-0022", status: "Выполнено", finished: true, closed_by_shipment: true,
@@ -95,8 +98,11 @@ it("hides the panel when every task is closed, keeping the fix action", async ()
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
   render(<PlanBaseline canEdit />);
   expect(await screen.findByRole("button", { name: "Зафиксировать новый базовый план" })).toBeTruthy();
-  expect(screen.queryByLabelText("План и факт")).toBeNull();
+  const panel = screen.getByRole("region", { name: "План и факт" });
+  expect(panel).toHaveTextContent("План и факт");
+  expect(panel).toHaveTextContent(/Базовый план №2 от .*: все задания закрыты, отклонений нет/);
   expect(screen.queryByText("Закончено позже: 0")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
 });
 
 it("shows a shipment-closed row neutrally next to an open task", async () => {

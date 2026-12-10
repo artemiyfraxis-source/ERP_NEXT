@@ -88,6 +88,21 @@ def test_setup_key_parts_code_and_marking():
     assert speed.marking_text("?") == "нет данных"
 
 
+@pytest.mark.parametrize(("code", "name"), [
+    ("CUT_WIRE+1mark", "Резка с маркировкой"),  # строк +1mark / +2mark в БД.ОП нет — отчёт показывал один код (F11)
+    ("CUT_WIRE+2mark", "Резка с маркировкой"),
+    ("CUT_WIRE+2strip", "Резка с разделкой"),
+    ("CUT_WIRE+1strip+2mark", "Резка с разделкой и маркировкой"),
+    ("CUT_WIRE_auto", "Резка"),
+    ("CUT_WIRE+3strip", ""),
+    ("CUT_COAX+2strip", ""),
+    ("", ""),
+])
+def test_setup_code_gets_a_russian_name_without_a_reference_row(code, name):
+    assert speed.setup_code_name(code) == name
+    assert speed.setup_code_name(speed.setup_code("x|L100|S0/0|P0/0|M1/F-B/0")) == "Резка с маркировкой"
+
+
 def test_fact_is_running_time_over_pieces_and_stops_go_by_reason():
     rows = _rows(
         (0, 100, {"state_code": 102, "reason": "setup"}),

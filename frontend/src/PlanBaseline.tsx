@@ -94,23 +94,24 @@ function DeviationMarks({ row }: { row: BaselineRow }) {
   </span>;
 }
 
-function PlanFact({ plan, fact, late, tone }: { plan: string; fact: string | null; late: boolean; tone: "warning" | "danger" }) {
-  return <span className="baseline-pair">
-    <span>{formatMoment(plan) || EMPTY}</span>
-    <span className={late ? `baseline-fact is-late is-${tone}` : "baseline-fact"}>{fact ? formatMoment(fact) : EMPTY}</span>
-  </span>;
+/** Момент одной колонкой (F10: план и факт — в разных колонках); опоздавший факт — цветом отклонения. */
+function Moment({ value, late = false, tone }: { value: string | null; late?: boolean; tone?: "warning" | "danger" }) {
+  return value ? <span className={late ? `baseline-time is-late is-${tone}` : "baseline-time"}>{formatMoment(value)}</span> : <span className="baseline-time muted">{EMPTY}</span>;
 }
 
 const columns: DataColumn<BaselineRow>[] = [
   { key: "task", title: "Задание", value: (row) => row.task_number, render: (row) => <b>{row.task_number}</b> },
   { key: "project", title: "Проект", value: (row) => row.project, filter: true },
   { key: "item", title: "Изделие", value: (row) => row.item },
-  { key: "start", title: "Начало: план / факт", value: (row) => `${formatMoment(row.planned_start)} ${formatMoment(row.started_at)}`,
-    render: (row) => <PlanFact plan={row.planned_start} fact={row.started_at} late={row.late_start} tone="warning" /> },
-  { key: "finish", title: "Конец: план / факт", value: (row) => `${formatMoment(row.planned_finish)} ${formatMoment(row.finished_at)}`,
-    render: (row) => <PlanFact plan={row.planned_finish} fact={row.finished_at} late={row.late_finish} tone="danger" /> },
-  { key: "quantity", title: "Сдано / план, шт", numeric: true, value: (row) => Number(row.done_quantity),
-    render: (row) => <span className={row.short ? "baseline-qty is-short" : "baseline-qty"}>{row.done_quantity} / {row.quantity}</span> },
+  { key: "start_plan", title: "Начало по плану", value: (row) => row.planned_start, render: (row) => <Moment value={row.planned_start} /> },
+  { key: "start_fact", title: "Начато", value: (row) => row.started_at ?? "",
+    render: (row) => <Moment value={row.started_at} late={row.late_start} tone="warning" /> },
+  { key: "finish_plan", title: "Конец по плану", value: (row) => row.planned_finish, render: (row) => <Moment value={row.planned_finish} /> },
+  { key: "finish_fact", title: "Закончено", value: (row) => row.finished_at ?? "",
+    render: (row) => <Moment value={row.finished_at} late={row.late_finish} tone="danger" /> },
+  { key: "quantity", title: "План, шт", numeric: true, value: (row) => row.quantity },
+  { key: "done", title: "Сдано, шт", numeric: true, value: (row) => Number(row.done_quantity),
+    render: (row) => <span className={row.short ? "baseline-qty is-short" : "baseline-qty"}>{row.done_quantity}</span> },
   { key: "deviation", title: "Отклонение", grow: true,
     value: (row) => row.status === "Отменено" ? "Отменено" : deviates(row) ? [startWord(row), finishWord(row), row.short ? `Недодано ${row.shortfall} шт` : ""].filter(Boolean).join(", ") : row.closed_by_shipment ? "Закрыто по отгрузке" : "По плану",
     render: (row) => <DeviationMarks row={row} /> },
@@ -153,16 +154,24 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
     };
   }, [data.rows]);
 
-  // Всё закрыто (выполнено или отменено) и отклонений не осталось — таблица не нужна: остаётся только кнопка фиксации.
+  // Всё закрыто (выполнено или отменено) и отклонений не осталось — таблица не нужна; панель с заголовком остаётся (F10):
+  // одна строка о снимке и «Зафиксировать новый базовый план».
   const settled = loaded && header !== null && data.rows.every((row) => row.status !== "Запущено" && !deviates(row));
-  if (settled) {
-    return canEdit ? <div className="plan-baseline-settled">
-      <button type="button" className="link-button small baseline-fix" disabled={busy} onClick={() => void fix()}
-        title="Все задания прежнего базового плана закрыты; новый снимок сроков и тиражей запущенных заданий на сейчас">
-        {busy ? "Фиксирую…" : "Зафиксировать новый базовый план"}
-      </button>
-      {error && <span className="error-banner" role="alert">{error}</span>}
-    </div> : null;
+  const fixButton = canEdit && <button type="button" className="secondary small baseline-fix" disabled={busy || !loaded} onClick={() => void fix()}
+    title="Снимок сроков и тиражей запущенных заданий на сейчас; прежние снимки остаются">
+    {busy ? "Фиксирую…" : settled ? "Зафиксировать новый базовый план" : "Зафиксировать базовый план"}
+  </button>;
+  if (settled && header) {
+    return <section className="panel plan-baseline" aria-label="План и факт">
+      <div className="plan-section-head">
+        <h2>План и факт</h2>
+        <span className="baseline-meta">
+          Базовый план №{header.number} от <b>{formatMoment(header.created_at)}</b>: все задания закрыты, отклонений нет
+        </span>
+        {fixButton}
+      </div>
+      {error && <div className="error-banner" role="alert">{error}</div>}
+    </section>;
   }
 
   return <section className="panel plan-baseline" aria-label="План и факт">
@@ -178,10 +187,7 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
         <StatusChip tone={summary.short ? "danger" : "neutral"}>Недодано: {summary.short}</StatusChip>
         <StatusChip tone="success">По плану: {summary.onPlan}</StatusChip>
       </span>}
-      {canEdit && <button type="button" className="secondary small baseline-fix" disabled={busy || !loaded} onClick={() => void fix()}
-        title="Снимок сроков и тиражей запущенных заданий на сейчас; прежние снимки остаются">
-        {busy ? "Фиксирую…" : "Зафиксировать базовый план"}
-      </button>}
+      {fixButton}
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!loaded ? <div className="empty">Загрузка…</div>

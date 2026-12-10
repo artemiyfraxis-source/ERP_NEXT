@@ -82,20 +82,26 @@ export function ShopWorkloadView() {
     { key: "unassigned", title: "Не распр., ч", numeric: true, value: (row) => row.by_site[unassigned] ?? 0,
       render: (row) => <span className="num">{hours(row.by_site[unassigned], row.kbs.filter((kb) => kb.site === unassigned).reduce((sum, kb) => sum + (kb.unknown_operations ?? 0), 0))}</span>,
       hint: "Нет заданий с исполнителями — площадка не определена; в прогнозе берёт свободную мощность любой площадки" },
-    { key: "kinds", title: "Виды операций, ч", value: (row) => kindsText(row.by_kind, data.kinds), wrap: true,
-      render: (row) => <span className="wl-kinds">{kindsText(row.by_kind, data.kinds) || "—"}</span> },
     { key: "ready", title: "Расчётная готовность", value: (row) => row.ready ?? "9999",
       render: (row) => row.unknown_operations ? <span className="warning-text">не задана норма</span>
         : row.ready ? <span className="num">{formatDay(row.ready)}</span> : <span className="danger-text">позже {formatDay(data.horizon_to)}</span> },
     { key: "status", title: "Статус", value: (row) => row.status, filter: true,
       render: (row) => <StatusChip tone={STATUS_TONE[row.status] ?? "neutral"} title={statusTitle(row, data.horizon_to)}>{row.status}</StatusChip> },
+    // Последней и с потолком ширины: на 1366 «Статус» не уходит за край (F13); полный текст — в подсказке.
+    { key: "kinds", title: "Виды операций, ч", value: (row) => kindsText(row.by_kind, data.kinds), wrap: true, maxWidth: 260,
+      render: (row) => <span className="wl-kinds" title={kindsText(row.by_kind, data.kinds, 10) || undefined}>{kindsText(row.by_kind, data.kinds) || "—"}</span> },
   ];
-  const late = data.projects.filter((row) => row.status === "не успевает").length;
-  const risk = data.projects.filter((row) => row.status === "риск").length;
-  const total = data.projects.reduce((sum, row) => sum + row.hours, 0);
-  const unknown = data.projects.reduce((sum, row) => sum + (row.unknown_operations ?? 0), 0);
-  const people = data.sites.map((name) => `${name} ${data.people[name] ?? 0} чел.`).join(", ");
-  const stripSites = site === ALL ? [data.shop, ...data.sites] : site === unassigned ? [data.shop] : [site];
+  // Сводка и полосы — по выбранному участку (F12): часы участка, его проекты, его люди.
+  const lateRows = rows.filter((row) => row.status === "не успевает");
+  const late = lateRows.length;
+  const pastDeadline = lateRows.filter((row) => row.deadline && row.deadline < data.today).length;
+  const risk = rows.filter((row) => row.status === "риск").length;
+  const total = rows.reduce((sum, row) => sum + (site === ALL ? row.hours : row.by_site[site] ?? 0), 0);
+  const unknown = rows.reduce((sum, row) => sum + (site === ALL ? row.unknown_operations ?? 0
+    : row.kbs.filter((kb) => kb.site === site).reduce((count, kb) => count + (kb.unknown_operations ?? 0), 0)), 0);
+  const people = (data.sites.includes(site) ? [site] : data.sites).map((name) => `${name} ${data.people[name] ?? 0} чел.`).join(", ");
+  const stripSites = site === ALL ? [data.shop, ...data.sites] : [site];
+  const siteName = site === ALL ? "" : site === unassigned ? "Не распределено" : site;
 
   return <div className="wl">
     <div className="wl-head">
@@ -104,7 +110,7 @@ export function ShopWorkloadView() {
           className={site === name ? "on" : undefined} onClick={() => setSite(name)}>{name === ALL ? "Все участки" : name === unassigned ? "Не распределено" : name}</button>)}
       </div>
       <span className="wl-summary">
-        на {formatDay(data.today)} · осталось <b className="num">{unknown ? "≥ " : ""}{formatNumber(total, { digits: 0 })} ч</b> в {data.projects.length} {plural(data.projects.length, ["проекте", "проектах", "проектах"])}
+        {siteName && <>{siteName}: </>}на {formatDay(data.today)} · осталось <b className="num">{unknown ? "≥ " : ""}{formatNumber(total, { digits: 0 })} ч</b> в {rows.length} {plural(rows.length, ["проекте", "проектах", "проектах"])}
         {late > 0 && <> · <span className="danger-text">не успевают: {late}</span></>}
         {risk > 0 && <> · <span className="warning-text">риск: {risk}</span></>}
         {" "}· смена {formatNumber(data.shift_hours, { digits: 1 })} ч чистого времени · {people}
@@ -112,7 +118,7 @@ export function ShopWorkloadView() {
     </div>
 
     {unknown > 0 && <div className="warning-inline wl-note">Норма времени не задана: {unknown} оп. Часы и прогноз рассчитаны только по известным нормам.</div>}
-    <WeekStrip data={data} sites={stripSites} />
+    <WeekStrip data={data} sites={stripSites} late={late} pastDeadline={pastDeadline} />
 
     {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}
     {(data.no_etk?.length ?? 0) > 0 && <div className="warning-inline wl-note">Без выданной ЭТК — часов нет: {data.no_etk!.join(", ")}.</div>}
@@ -134,7 +140,7 @@ export function ShopWorkloadView() {
       ]}
       searchPlaceholder="№ проекта или заказчик"
       emptyText={site === ALL ? "Работы по выданным ЭТК не осталось — всё сделано или ЭТК ещё не выданы." : "На этом участке работы нет."}
-      exportName="Загрузка цеха"
+      exportName={siteName ? `Загрузка в нормочасах — ${siteName}` : "Загрузка в нормочасах"}
       renderDetail={(row) => <KbTable row={row} kinds={data.kinds} />}
       rowTitle={() => "КБ проекта — по щелчку"}
     />
@@ -181,8 +187,23 @@ function cellTitle(name: string, week: { start: string; end: string }, cell: Wor
   ].join("\n");
 }
 
-function WeekStrip({ data, sites }: { data: ShopWorkload; sites: string[] }) {
-  const overloads = data.bottlenecks.filter((item) => sites.includes(item.site));
+/** Ячейка недели: «не распределено» берёт свободную мощность любого участка — его спрос против мощности всего цеха. */
+function weekCell(data: ShopWorkload, week: ShopWorkload["weeks"][number], name: string): WorkloadWeekSite {
+  const empty = { capacity: 0, demand: 0, planned: 0, kinds: {} };
+  const cell = week.sites[name] ?? empty;
+  return name === data.unassigned ? { ...cell, capacity: (week.sites[data.shop] ?? empty).capacity } : cell;
+}
+
+/** «Не успевают» при спокойной полосе — почему (F12): срок уже прошёл или готовность по прогнозу позже срока. */
+export function lateText(late: number, pastDeadline: number): string {
+  if (!late) return "";
+  const why = pastDeadline === late ? "срок уже прошёл" : pastDeadline
+    ? `у ${pastDeadline} срок уже прошёл, у остальных готовность по прогнозу позже срока` : "готовность по прогнозу позже срока";
+  return `не успевают ${late} ${plural(late, ["проект", "проекта", "проектов"])} — ${why}`;
+}
+
+function WeekStrip({ data, sites, late, pastDeadline }: { data: ShopWorkload; sites: string[]; late: number; pastDeadline: number }) {
+  const overloads = data.bottlenecks.filter((item) => sites.includes(item.site) || (sites.includes(data.unassigned) && item.site === data.shop));
   return <section className="panel wl-strip-panel" aria-label="Загрузка по неделям">
     <div className="wl-strip-head">
       <h2>Нужно к срокам и мощность по неделям</h2>
@@ -192,9 +213,10 @@ function WeekStrip({ data, sites }: { data: ShopWorkload; sites: string[] }) {
       <table className="wl-strip">
         <thead><tr><th scope="col">Участок</th>{data.weeks.map((week) => <th scope="col" key={week.start} className="num">{weekText(week.start, week.end)}</th>)}</tr></thead>
         <tbody>{sites.map((name) => <tr key={name}>
-          <th scope="row">{name}{name !== data.shop && <small> · {data.people[name] ?? 0} чел.</small>}</th>
+          <th scope="row">{name === data.unassigned ? <>Не распределено<small> · мощность всего цеха</small></> : name}
+            {name !== data.shop && name !== data.unassigned && <small> · {data.people[name] ?? 0} чел.</small>}</th>
           {data.weeks.map((week) => {
-            const cell = week.sites[name] ?? { capacity: 0, demand: 0, planned: 0, kinds: {} };
+            const cell = weekCell(data, week, name);
             const over = cell.demand > cell.capacity;
             const share = cell.capacity > 0 ? Math.min(cell.demand / cell.capacity, 1) : cell.demand > 0 ? 1 : 0;
             const percent = cell.capacity > 0 ? Math.round((cell.demand / cell.capacity) * 100) : null;
@@ -211,6 +233,6 @@ function WeekStrip({ data, sites }: { data: ShopWorkload; sites: string[] }) {
       ? <div className="wl-bottlenecks"><b>Узкие места:</b> {overloads.slice(0, 4).map((item) => <span key={`${item.site}:${item.start}`}>
           {item.site}, {formatDayMonth(item.start)} — {item.kinds.map(([kind, value]) => `${kind} ${formatNumber(value, { digits: 0 })} ч`).join(", ")}
           {" "}(нужно {formatNumber(item.demand, { digits: 0 })} ч при мощности {formatNumber(item.capacity, { digits: 0 })} ч)</span>)}</div>
-      : <div className="wl-bottlenecks muted">Перегруза к срокам на {data.weeks.length} {plural(data.weeks.length, ["неделю", "недели", "недель"])} нет.</div>}
+      : <div className="wl-bottlenecks muted">Перегруза к срокам на {data.weeks.length} {plural(data.weeks.length, ["неделю", "недели", "недель"])} нет{late ? <>; <span className="danger-text">{lateText(late, pastDeadline)}</span></> : ""}.</div>}
   </section>;
 }

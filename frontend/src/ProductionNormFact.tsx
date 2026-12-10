@@ -68,12 +68,14 @@ function Spread({ low, high }: { low: number | null; high: number | null }) {
   return <span className="nf-num">{ratioText(low)} – {ratioText(high)}</span>;
 }
 
-function FactsCount({ facts, noNorm, enough }: { facts: number; noNorm: number; enough: boolean }) {
-  return <span className="nf-num">
-    {facts}
-    {!enough && <span className="nf-few" title="Фактов меньше, чем нужно для предложения"> · мало данных</span>}
-    {noNorm > 0 && <span className="nf-muted" title="Фактов без нормы: в медиану не идут"> · без нормы {noNorm}</span>}
-  </span>;
+/** «Фактов» и «Без нормы» — по своим колонкам, «мало данных» — в «Предложении» вместо прочерка (одно значение в ячейке). */
+function count(value: number) {
+  return value > 0 ? <span className="nf-num">{value}</span> : <span className="nf-muted">{EMPTY}</span>;
+}
+
+function noSuggestion(enough: boolean, minFacts: number) {
+  return enough ? <span className="nf-muted">{EMPTY}</span>
+    : <span className="nf-few" title="Фактов меньше, чем нужно для предложения">мало данных — нужно {minFacts} фактов</span>;
 }
 
 function go(event: MouseEvent, section: string, params: Record<string, string>) {
@@ -118,7 +120,8 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
   const templateColumns: DataColumn<NormFactTemplate>[] = [
     { key: "stage", title: "Операция", width: 260, value: (row) => `${row.stage} ${row.operation_code}`,
       render: (row) => <><b>{row.stage || row.template}</b>{row.operation_code && <small className="nf-code">{row.operation_code}</small>}</> },
-    { key: "facts", title: "Фактов", numeric: true, width: 150, value: (row) => row.facts, render: (row) => <FactsCount facts={row.facts} noNorm={row.no_norm} enough={row.enough} /> },
+    { key: "facts", title: "Фактов", numeric: true, width: 80, value: (row) => row.facts, render: (row) => <span className="nf-num">{row.facts}</span> },
+    { key: "no_norm", title: "Без нормы", numeric: true, width: 90, hint: "Факты без нормы: в медиану не идут", value: (row) => row.no_norm, render: (row) => count(row.no_norm) },
     { key: "median", title: "Факт / норма", numeric: true, width: 110, hint: "Медиана: 1,00 — по норме, 1,40 — на 40 % дольше", value: (row) => row.median ?? -1, render: (row) => <Ratio value={row.median} slow={slow} fast={fast} /> },
     { key: "spread", title: "Разброс", numeric: true, width: 120, hint: "Средняя половина фактов (от нижней до верхней четверти)", value: (row) => row.high != null && row.low != null ? row.high - row.low : -1, render: (row) => <Spread low={row.low} high={row.high} /> },
     { key: "actual", title: "Часов факт", numeric: true, width: 100, value: (row) => row.actual_seconds, render: (row) => hoursText(row.actual_seconds) },
@@ -129,12 +132,13 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
         ? <span className="nf-suggest">{row.suggestion}{" "}
           <a href={href({ section: "references", tab: "templates" })} onClick={(event) => go(event, "references", { tab: "templates" })}
             title={`База данных → Операции${row.operation_code ? `, карточка ${row.operation_code}` : ""}`}>Изменить норму в библиотеке операций</a></span>
-        : <span className="nf-muted">{EMPTY}</span> },
+        : noSuggestion(row.enough, minFacts) },
   ];
 
   const operatorColumns: DataColumn<NormFactOperator>[] = [
     { key: "name", title: "Монтажник", width: 260, value: (row) => row.operator_name, render: (row) => <b>{row.operator_name}</b> },
-    { key: "facts", title: "Фактов", numeric: true, width: 150, value: (row) => row.facts, render: (row) => <FactsCount facts={row.facts} noNorm={row.no_norm} enough={row.enough} /> },
+    { key: "facts", title: "Фактов", numeric: true, width: 80, value: (row) => row.facts, render: (row) => <span className="nf-num">{row.facts}</span> },
+    { key: "no_norm", title: "Без нормы", numeric: true, width: 90, hint: "Факты без нормы: в медиану не идут", value: (row) => row.no_norm, render: (row) => count(row.no_norm) },
     { key: "median", title: "Факт / норма", numeric: true, width: 110, hint: "Медиана: 1,00 — по норме, 1,40 — на 40 % дольше", value: (row) => row.median ?? -1, render: (row) => <Ratio value={row.median} slow={slow} fast={fast} /> },
     { key: "spread", title: "Разброс", numeric: true, width: 120, hint: "Средняя половина фактов (от нижней до верхней четверти)", value: (row) => row.high != null && row.low != null ? row.high - row.low : -1, render: (row) => <Spread low={row.low} high={row.high} /> },
     { key: "actual", title: "Часов факт", numeric: true, width: 100, value: (row) => row.actual_seconds, render: (row) => hoursText(row.actual_seconds) },
@@ -145,7 +149,7 @@ export function ProductionNormFact({ machines = false }: { machines?: boolean } 
         ? <span className="nf-suggest">{row.suggestion}{" "}
           <a href={href({ section: "card", user: row.operator_id, tab: "skills" })} onClick={(event) => go(event, "card", { user: row.operator_id, tab: "skills" })}
             title={`Карточка сотрудника ${row.operator_name} → Компетенции`}>Открыть компетенции</a></span>
-        : <span className="nf-muted">{EMPTY}</span> },
+        : noSuggestion(row.enough, minFacts) },
   ];
 
   return <>

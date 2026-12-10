@@ -269,6 +269,20 @@ def setup_code(key: str) -> str:
     return code if ends or marks else "CUT_WIRE_auto"
 
 
+_SETUP_CODE = re.compile(r"CUT_WIRE(?:_auto|(?:\+([12])strip)?(?:\+([12])mark)?)")
+
+
+def setup_code_name(code: str) -> str:
+    """Russian name of a `setup_code` whose БД.ОП row is missing (CUT_WIRE+1mark, CUT_WIRE+2mark — the sheet has no
+    such rows): the report must name the operation, not show the bare code (walk 08.12, F11). Another code → ""."""
+    match = _SETUP_CODE.fullmatch(str(code or "").strip())
+    if match is None:
+        return ""
+    strip, mark = match.group(1), match.group(2)
+    parts = [part for part in ("разделкой" if strip else "", "маркировкой" if mark else "") if part]
+    return "Резка" + (" с " + " и ".join(parts) if parts else "")
+
+
 # --- intervals and segments ---
 
 def cap_seconds(norm: Decimal | None) -> float:

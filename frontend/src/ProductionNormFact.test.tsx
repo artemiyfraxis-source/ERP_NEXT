@@ -85,6 +85,12 @@ it("shows two tables with colored ratios, few-data marker and suggestions with l
   const solder = within(operations).getAllByRole("row").find((row) => row.textContent?.includes("Пайка"))!;
   expect(solder).toHaveTextContent("мало данных");
   expect(within(solder).getByText("1,00")).toHaveClass("nf-ok");
+  // Одно значение в ячейке: «Фактов» — число, «Без нормы» — своя колонка, «мало данных» — в «Предложении».
+  const heads = within(operations).getAllByRole("columnheader").map((head) => head.textContent);
+  const cells = within(solder).getAllByRole("cell");
+  expect(cells[heads.indexOf("Фактов")].textContent).toMatch(/^\d+$/);
+  expect(heads).toContain("Без нормы");
+  expect(cells[heads.indexOf("Предложение")]).toHaveTextContent("мало данных — нужно 5 фактов");
 
   const fitters = screen.getByRole("region", { name: "По монтажникам" });
   const elina = within(fitters).getAllByRole("row").find((row) => row.textContent?.includes("Элина"))!;

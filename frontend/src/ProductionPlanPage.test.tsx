@@ -673,7 +673,7 @@ it("shows the workload and norm-vs-fact sections and opens «Простои» fr
   expect(await screen.findByRole("region", { name: "Загрузка в нормочасах" })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: "Норма и факт" })).toBeInTheDocument();
   await waitFor(() => expect(requested).toContain("/api/production/workload"));
-  fireEvent.click(screen.getByRole("button", { name: "Открыть отчёт" }));
+  fireEvent.click(screen.getByRole("button", { name: "Открыть отчёт о простоях" }));
   await waitFor(() => expect(requested.some((path) => path.startsWith("/api/production/downtime"))).toBe(true));
 });
 
@@ -682,7 +682,7 @@ it("hides the moved sections without view access to «Ресурсное пла�
   render(<ProductionPlanPage principal={{ ...principal, access_level: "viewer", permissions: { warehouse: "view" } }} />);
   await screen.findByRole("heading", { name: "Производственный план" });
   expect(screen.queryByRole("region", { name: "Норма и факт" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Открыть отчёт" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Открыть отчёт о простоях" })).not.toBeInTheDocument();
 });
 
 it("a foreman keeps the sheet but cannot close a project, and a refused deadline stays inside its window (F3, F9)", async () => {
