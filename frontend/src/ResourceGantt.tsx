@@ -586,7 +586,7 @@ function HandOverWindow({ task, people, busy, close, confirm, load }: {
       setSending(false);
     }
   }
-  return <PageWindow label={label} size="s" dismissable close={close}>
+  return <PageWindow label={label} size="m" dismissable close={close}>
     <div className="panel mb-remove rb-handover">
       <div className="manual-stock-head"><h2>Отдать {task.number} в {HANDOVER_SITE}?</h2></div>
       <p><b>{taskItemLabel(task)}</b> × {task.quantity} шт{task.deadline ? ` · срок ${formatDayMonth(task.deadline)}` : ""} — задание уходит целиком: все этапы, все люди.</p>

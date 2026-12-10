@@ -593,10 +593,10 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз (ProjectWindow и все окна). */
 @media (pointer: coarse) { :root { --pw-max-h: calc(100dvh - 32px); } }
 .page-window { width: min(720px, 100%); max-width: 96vw; max-height: var(--pw-max-h); overflow: auto; overscroll-behavior: contain; outline: none; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); border-radius: 12px; }
-.page-window[data-size="confirm"] { width: clamp(400px, 30vw, 520px); }
-.page-window[data-size="s"] { width: clamp(440px, 30vw, 640px); }
-.page-window[data-size="m"] { width: clamp(720px, 50vw, 1100px); }
-.page-window[data-size="l"] { width: clamp(1000px, 70vw, 1500px); }
+.page-window[data-size="confirm"] { width: clamp(440px, 30vw, 560px); }
+.page-window[data-size="s"] { width: clamp(560px, 30vw, 720px); }
+.page-window[data-size="m"] { width: clamp(900px, 50vw, 1200px); }
+.page-window[data-size="l"] { width: clamp(1180px, 70vw, 1600px); }
 /* Таблица: по ширине содержимого, но не уже общего для всех окон-таблиц пола, который растёт с экраном: 960 px на 1366–1450,
    ≈1267 на 1920, ≈1690 на 2560; шире — только если таблице нужно, до 96 %. Свободное место получают текстовые колонки. */
 .page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(60rem, 66vw)); }

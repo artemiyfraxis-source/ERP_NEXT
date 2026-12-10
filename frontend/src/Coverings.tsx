@@ -381,7 +381,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       primary={canEdit ? <button type="button" className="primary small" onClick={() => startEdit(null)}>+ Запись</button> : undefined}
     />
     {removal.dialog}
-    {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} size="m" close={closeEditor}>
+    {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} size="l" close={closeEditor}>
       <form className="panel db-edit" onSubmit={(event) => { event.preventDefault(); void saveRecord(); }}>
         <div className="manual-stock-head"><h2>{editing.original ? `Правка: ${editing.original.display_text}` : `Новая запись · ${label}`}</h2></div>
         {editError && <div className="error-banner" role="alert">{editError}</div>}

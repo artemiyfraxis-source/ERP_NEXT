@@ -540,5 +540,5 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
             {busy ? "Сохраняю…" : problems.length ? "Принять … шт" : `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}`}</button>}
       </footer>
     </form>;
-  return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} size="m" close={close}>{form}</PageWindow>;
+  return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} size="l" close={close}>{form}</PageWindow>;
 }
