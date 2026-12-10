@@ -71,9 +71,9 @@ function shop({ mine = task, limit = null as string | null, post = (() => null) 
   return { calls, state };
 }
 
+// Одна готовая коробка: «Начать» начинает работу одним нажатием (редизайн 10.12), без окна выбора коробок.
 async function startWork() {
   fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Начать работу" }));
   return screen.findByRole("button", { name: "Сдать…" });
 }
 
@@ -159,7 +159,9 @@ it.each([
 
 it("работа за сотрудника: раскрытая форма старта не переходит к другому монтажнику того же этапа", async () => {
   const anna = "10000000-0000-0000-0000-00000000000a", boris = "10000000-0000-0000-0000-00000000000b";
-  const crew = { ...task, operations: [{ ...operation, operator_ids: [anna, boris] }] };
+  // Две готовые коробки одного этапа: «Начать» открывает окно выбора (одна — начала бы сразу).
+  const boxes = [...(operation.readiness?.boxes ?? []), { id: "74000000-0000-0000-0000-000000000002", number: "000002-8", quantity: "10", operation_position: 1, stage: "Резка" }];
+  const crew = { ...task, operations: [{ ...operation, operator_ids: [anna, boris], readiness: { state: "ready" as const, text: "можно начинать", boxes } }] };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path.startsWith("/api/production/my/execution")) return json({ session: null, boxes: [] });
@@ -278,7 +280,26 @@ it("скрытые поля брака не отправляются, когда
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
-  expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "" });
+  // 5 из 40: «Продолжаю эту работу» включено само — сдача части не заканчивает работу.
+  expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "", continue_work: true });
+});
+
+it("«Продолжаю эту работу»: включено, пока в коробке остаются штуки; снятая галочка заканчивает работу", async () => {
+  const { calls } = shop({ limit: "37" });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
+  const keep = within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу — в коробке останется 17 шт/ });
+  expect(keep).toBeChecked();
+  // Всё из коробки — продолжать нечего, галочки нет.
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "37" } });
+  expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+  expect(posted(calls, "/submit")[0].body).not.toHaveProperty("continue_work");
 });
 
 it("после последнего этапа этикетка говорит, что коробку несут в ОТК", async () => {

@@ -1,15 +1,16 @@
 import { useNow, clock, workedSeconds } from "./productionTime";
 import { CuttingGroupCard } from "./CuttingGroupCard";
-import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
+import { cuttingKindTitle, cuttingLook, cuttingRows, type CuttingGroup, type CuttingKind } from "./cuttingGroups";
 import { Fragment, useState, type ReactNode } from "react";
-import { productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
+import { failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee } from "./navigation";
 import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
 import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
 import { formatDay, formatMoment } from "./format";
 import { PageWindow } from "./PageWindow";
 import { DowntimeControl } from "./DowntimeControl";
-import { requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
+import { useOpenDowntimes } from "./downtimeApi";
+import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { hours, stepKey } from "./productionShared";
 import { parseServerTime } from "./serverTime";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
@@ -74,17 +75,17 @@ export function orderQueue<T extends Pick<QueueEntry, "day" | "part" | "rank" | 
     || (left.key ?? "").localeCompare(right.key ?? ""));
 }
 
-// Очередь оператора (myOpsRender_): «Сейчас в работе», затем операции по дням плана — «Начато ранее / Просрочено /
-// Сегодня / Завтра», в дне сначала то, что можно начать; факт «сдано X из N», «вместе с», «план истёк». Главное действие
-// карточки — справа вверху, рядом с состоянием (владелец, 12.10.2026: «я не вижу старт»): «Начать», у начатой —
-// «Пауза» / «Продолжить» и «Сдать…»; ЭТК — второстепенная кнопка.
+// Очередь оператора (редизайн 10.12, макет «Мои задания на планшете»): сверху полоса «Сейчас» — начатая работа или та,
+// что идёт следующей, крупно «осталось N шт» и ОДНА главная кнопка («Начать» → «Сдать…»); ниже — плотная таблица «Дальше»:
+// строка — одна работа, одно значение в колонке, одно действие в строке. Нажатие на строку открывает ЭТК с подробностями
+// (план, срок задания, «вместе с», версия шаблона — то, что раньше стояло строками в карточке). Выполненное свёрнуто.
 export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = [], onShowBox, master = false, session, busy, mutate, readOnly = false, onBehalfOf = "", onSubmitted }: {
   principal: Principal;
   tasks: ProductionTask[];
   cuttingGroups?: CuttingGroup[];
-  /** Коробки, возвращённые ОТК: отметка на карточке их операции (исправляют в панели «Коробки на исправление» вверху). */
+  /** Коробки, возвращённые ОТК: отметка в строке их операции (исправляют в панели «Коробки на исправление» вверху). */
   returnedBoxes?: ProductionBox[];
-  /** Показать коробку в панели «Коробки на исправление» (отметка на карточке — кнопка). */
+  /** Показать коробку в панели «Коробки на исправление» (отметка в строке — кнопка). */
   onShowBox?: (boxId: string) => void;
   /** Мастер видит норму, «факт/норма» и «из этапов …»; оператору они не нужны (владелец 20.11). */
   master?: boolean;
@@ -96,120 +97,165 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   onSubmitted: (number: string, box?: ProductionBox) => void;
   mutate: (key: string, operation: () => Promise<unknown>) => Promise<void>;
 }) {
-  // Раскрытая форма старта — карточки и сотрудника, за которого работают; окно «Сдать работу» — только той сессии, где
-  // нажали «Сдать…»: ни то ни другое не открывается само после отмены, сдачи или работы, законченной в другом месте.
+  // Окно «Начать работу» (коробок несколько), «Сдать работу» и ЭТК — по ключу работы; ни одно не открывается само после
+  // отмены, сдачи или работы, законченной в другом месте.
   const [starting, setStarting] = useState("");
   const [submitting, setSubmitting] = useState("");
   const [etkOpen, setEtkOpen] = useState("");
+  const [groupOpen, setGroupOpen] = useState("");
+  const [startError, setStartError] = useState("");
   const now = useNow(30_000);
   const today = shopDay(now) ?? "";
   const isDone = isDoneCard;
+  const { items: downtimes } = useOpenDowntimes();
   // Код операции (PRS_TERMINAL_auto) — мастеру и технологу; монтажнику он не нужен (владелец 16.10, erp-screens §1).
   const showCodes = canSee(principal, "production") || canSee(principal, "techcards");
   const isRunning = (task: ProductionTask) => Boolean(session && session.task_id === task.id && session.operation_id === task.operations[0]?.id);
   const performerId = onBehalfOf || principal.user.id;
+  const work = { onBehalfOf };
   // Группа идёт у этого исполнителя: его начатая работа — эта группа (у чужой сессии группы «Начать» нет — она ждёт).
   const runsGroup = (group: CuttingGroup) => Boolean(group.session && (session?.cutting_group_id === group.id || group.session.operator_id === performerId));
-  const renderCard = (task: ProductionTask) => {
+  const grouped = new Set(cuttingGroups.flatMap((group) => cuttingRows(group).map((row) => `${row.task_id}:${row.operation_id}`)));
+  const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
+  const keyOf = (task: ProductionTask) => `${task.id}:${task.operations[0]?.id}`;
+  const taskByKey = new Map(standalone.map((task) => [keyOf(task), task]));
+  const downtimeOf = (task: ProductionTask) => downtimes?.find((item) => item.task_id === task.id) ?? null;
+
+  /** Всё, что нужно строке, полосе и окну одной работы. */
+  const jobOf = (task: ProductionTask) => {
     const operation = task.operations[0];
-    if (!operation) return null;
-    // Своя доля: у раздробленной операции у монтажника свои штуки и своё время.
     const share = operation.my_share;
     const plannedStart = share?.planned_start ?? operation.planned_start;
     const plannedFinish = share?.planned_finish ?? operation.planned_finish;
-    const startAt = parseServerTime(plannedStart);
-    const finishAt = parseServerTime(plannedFinish);
     const running = isRunning(task) ? session : null;
     const done = isDone(task);
-    const late = Boolean(finishAt && finishAt < now && !done);
-    const key = `${task.id}:${operation.id}`;
-    const startKey = `${onBehalfOf}|${key}`;
+    const finishAt = parseServerTime(plannedFinish);
     const pf = isPfOperation(operation);
-    const stage = operationName(operation);
-    const state = cardState(operation, running, done, now);
-    const fact = operation.time_fact;
-    const work = { onBehalfOf };
-    const paused = running?.status === "Пауза";
-    // Ждёт этап-вход, а коробок нет: «Начать» серая, причина рядом (владелец 16.10: пустой выбор коробок не открывать).
+    // Ждёт этап-вход, а коробок нет: «Начать» нет, причина в колонке «Состояние» (владелец 16.10).
     const blocked = !operation.first && (operation.readiness?.state === "waiting_stage" || operation.readiness?.state === "waiting_master");
+    const left = operation.remaining !== undefined && Number.isFinite(Number(operation.remaining))
+      ? Number(operation.remaining) : Math.max(0, requiredOf(task, operation) - Number(operation.fact?.processed ?? 0));
+    return {
+      task, operation, key: keyOf(task), share, plannedStart, plannedFinish, running, done, pf, blocked, left,
+      startAt: parseServerTime(plannedStart), late: Boolean(finishAt && finishAt < now && !done),
+      stage: operationName(operation), state: cardState(operation, running, done, now),
+      canStart: !readOnly && !running && !done && !session && !blocked,
+      back: returnedBoxes.filter((box) => box.task_id === task.id && box.operation_id === operation.id),
+      // Номер ПФ уже в названии («ПФ-4 · Кабель…»): в заголовках окон его не повторять.
+      where: `${task.number} · ${pf ? operationName(operation) : `этап ${operation.position} · ${operationName(operation)}`}`,
+    };
+  };
+  type Job = ReturnType<typeof jobOf>;
+
+  // «Начать» — одно нажатие (макет 01): одна готовая коробка на каждый вход (или первая операция без выданных партий)
+  // — работа начинается сразу; коробок несколько или есть партии комплекта — окно «Начать работу» с выбором.
+  async function start(job: Job) {
+    const { task, operation } = job;
+    setStartError("");
+    const chips = operation.readiness?.boxes ?? [];
+    const single = chips.length > 0 && new Set(chips.map((box) => box.operation_position)).size === chips.length;
+    const first = isFirst(operation);
+    if (!first && single) {
+      await mutate(job.key, () => productionApi.startWork(task.id, operation.id, chips.map((box) => box.number ?? ""), [], { ...work, key: crypto.randomUUID() }));
+      return;
+    }
+    if (first) {
+      try {
+        const inputs = await productionApi.inputs(task.id, operation.id, onBehalfOf);
+        if (!inputs.materials.length) {
+          await mutate(job.key, () => productionApi.startWork(task.id, operation.id, [], [], { ...work, key: crypto.randomUUID() }));
+          return;
+        }
+      } catch (reason) {
+        setStartError(failureText(reason, "Коробки не загружены"));
+        return;
+      }
+    }
+    setStarting(job.key);
+  }
+
+  /** Подробности работы — в окне ЭТК, над картой (то, что раньше было строками карточки). */
+  const facts = (job: Job) => {
+    const { task, operation, share, running, done, pf } = job;
     const own = ownPieces(task, operation);
     const norm = cardNorm(task, operation);
-    // Начато раньше плана (до смены): один раз, справкой, а не запретом (владелец 16.10).
+    const fact = operation.time_fact;
     const begun = parseServerTime(running?.started_at ?? share?.started_at);
-    const early = !done && begun && startAt ? startAt.getTime() - begun.getTime() : 0;
+    const early = !done && begun && job.startAt ? job.startAt.getTime() - begun.getTime() : 0;
     const handed = handedText(task, operation);
     const factParts = [
       share?.started_at ? `взял ${formatMoment(instant(share.started_at))}` : "",
       share?.finished_at ? `закончил ${formatMoment(instant(share.finished_at))}` : "",
     ].filter(Boolean);
-    // Номер ПФ уже в названии («ПФ-4 · Кабель…»): в заголовках окон его не повторять.
-    const where = `${task.number} · ${pf ? stage : `этап ${operation.position} · ${stage}`}`;
-    // Сначала сдать начатую: на планшете подсказки нет, поэтому причина серой «Начать» — словами у кнопки.
-    // Только у карточки, которую иначе можно начать: у ждущей этап причина уже названа (walk 08.12 after: строка на каждой ПФ).
-    const otherRunning = !readOnly && !running && !done && !blocked && Boolean(session);
-    const back = returnedBoxes.filter((box) => box.task_id === task.id && box.operation_id === operation.id);
-    const stateId = `mo-state-${key}`;
     // Версия шаблона (владелец 17.10): откуда карточки операций ЭТК сейчас и не поменялись ли после первого «Начать».
     const cardNote = etkCardsNote(operation.etk_cards?.live ?? []);
     const cardChanged = etkCardsChangedNote(operation.etk_cards);
-    // Версия на начале — только с датой: «на начале: по шаблону» без даты ничего не говорит.
     const startedNote = etkCardsNote(operation.etk_cards?.started ?? []);
-    // Одна главная кнопка по состоянию (Начать → Сдать…) — первой; «Пауза» и «ЭТК/Инструкция» второстепенные.
-    const actions = <>
-            {!readOnly && !running && !done && <button className="primary" aria-expanded={starting === startKey} aria-describedby={otherRunning ? `mo-why-${key}` : blocked && state ? stateId : undefined}
-              disabled={Boolean(session) || Boolean(busy) || blocked} title={session ? "Сначала сдайте начатую работу" : blocked ? state?.text : undefined}
-              onClick={() => setStarting(starting === startKey ? "" : startKey)}>Начать</button>}
-            {!readOnly && running && (paused
-              ? <button className="primary" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") }))}>Продолжить</button>
-              : <button className="primary" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>)}
-            {!readOnly && running && (paused
-              ? <button className="secondary" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>
-              : <button className="secondary" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "pause", { ...work, key: stepKey(running, "pause") }))}>Пауза</button>)}
-            <button className="secondary" aria-haspopup="dialog" onClick={() => setEtkOpen(key)}>{pf ? "Инструкция" : "ЭТК"}</button>
-            {otherRunning && <small className="mo-why" id={`mo-why-${key}`}>Сначала сдайте начатую работу</small>}
-    </>;
-    const details = <>
-        {!done && <DowntimeControl taskId={task.id} operationId={operation.id} primary={firstOfTask.has(key)} taskOperationIds={visibleOps.get(task.id)} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
-        {/* «Сдать…» — одно нажатие и окно подтверждения (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-        {!readOnly && running && submitting === running.id && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting("")}>
-          <div className="panel mo-submit-window">
-            <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{where}</small></div></div>
-            <SubmitWorkForm session={running} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")}
-              onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
-          </div>
-        </PageWindow>}
-        {!readOnly && !running && !done && !session && !blocked && starting === startKey && <StartWorkForm task={task} operation={operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onStarted={() => setStarting("")} />}
-        {etkOpen === key && <PageWindow label={`${pf ? "Инструкция" : "ЭТК"}: ${stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
-          <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={task} operation={operation} title={where} close={() => setEtkOpen("")} />
-        </PageWindow>}
-    </>;
-    return <div key={key}>
-      <div className={`mo-card${late ? " late" : ""}${done ? " done" : ""}${running ? " run" : ""}${back.length ? " returned" : ""}`}>
-        <div className="mo-h">
-          <div className="mo-name"><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setEtkOpen(key)}>{stage}</button>{cardChanged && <span className="mo-state tone-warn">{cardChanged}</span>}{pf ? <small className="op-code">{pfOpsText(operation)}</small> : showCodes && operation.code && <small className="op-code">{operation.code}</small>}{cardNote && <small className="op-code">{cardNote}{cardChanged && /\d/.test(startedNote) ? ` · на начале: ${startedNote}` : ""}</small>}</div>
-          <div className="mo-side">
-            {state && <span id={stateId} className={`mo-state ${state.tone}`} role="status">{state.text}</span>}
-            {actions}
-          </div>
-        </div>
-        <div className="mo-s">{task.number} · {pf ? `ПФ-${operation.position}` : `этап ${operation.position}`} · <b>{taskItemLabel(task)}</b> × {task.quantity}{requiredNote(task, operation)}{task.name ? ` · ${task.name}` : ""}{own != null ? <> · <b className="mo-own">ваша доля {own} из {task.quantity}</b></> : null}</div>
-        {/* Монтажнику — без «из этапов … ×0,142857» (коробки и их этапы — в «Получить…» и в форме старта) и без строки кодов
-            карт у ПФ (операции — в «Инструкции»); владелец 20.10: «как-то сложно для восприятия». */}
-        {!pf && operation.description && !operation.description.startsWith(operation.stage || stage) && <div className="mo-d">{operation.description}</div>}
-        {back.map((box) => <button type="button" key={box.id} className="mo-returned" onClick={() => onShowBox?.(box.id)}>Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — показать в «Коробки на исправление» ↑</button>)}
-        {/* Выполненной — без «Осталось: 0 шт» (walk 08.12: шум на каждой сданной карточке). */}
-        {!done && <div className="mo-s">Осталось: {operation.remaining ?? Math.max(0, requiredOf(task, operation) - Number(operation.fact?.processed ?? 0))} шт</div>}
-        <div className="mo-s mo-plan"><span className="mo-window">{startAt ? `план ${windowText(instant(plannedStart), instant(plannedFinish))}` : "время не назначено"}</span>{early >= EARLY_NOTE_MS ? <span className="mo-early tone-info"> — начато раньше на {spanText(early)}</span> : null} {master && <> · <span className="mo-norm" title="Как «Расчётное время» в «Результате» ЭТК: подготовка + время на изделие × штуки. «Время» в шапке ЭТК — на одно действие (один обжим, один рез)">{norm}</span></>}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{operation.mates?.length ? ` · вместе с: ${operation.mates.join(", ")}` : ""}{late ? <> · <b>план истёк</b></> : null}</div>
-        {(handed || factParts.length > 0 || (fact && master)) && <div className="mo-fact">{handed}{handed && factParts.length ? " · " : ""}{factParts.join(" · ")}{fact && master ? <> · <span className="mo-tf">факт {clock(fact.actual_seconds)} · норма {clock(fact.norm_seconds)}{fact.percent != null ? ` · ${fact.percent} %` : ""}</span></> : null}</div>}
-        {pf && <PfCardBlocks taskId={task.id} operation={operation} onBehalfOf={onBehalfOf} showInputs={!done && !operation.first} />}
-        {details}
-      </div>
+    return <div className="mo-job-facts">
+      <div className="mo-s">{task.number} · {pf ? `ПФ-${operation.position}` : `этап ${operation.position}`} · <b>{taskItemLabel(task)}</b> × {task.quantity}{requiredNote(task, operation)}{task.name ? ` · ${task.name}` : ""}{own != null ? <> · <b className="mo-own">ваша доля {own} из {task.quantity}</b></> : null}</div>
+      {(cardChanged || cardNote || (pf && pfOpsText(operation)) || (showCodes && !pf && operation.code)) && <div className="mo-s">
+        {cardChanged && <span className="mo-state tone-warn">{cardChanged} </span>}
+        {pf ? <small className="op-code">{pfOpsText(operation)}</small> : showCodes && operation.code && <small className="op-code">{operation.code}</small>}
+        {cardNote && <small className="op-code">{cardNote}{cardChanged && /\d/.test(startedNote) ? ` · на начале: ${startedNote}` : ""}</small>}
+      </div>}
+      {!pf && operation.description && !operation.description.startsWith(operation.stage || job.stage) && <div className="mo-d">{operation.description}</div>}
+      <div className="mo-s mo-plan"><span className="mo-window">{job.startAt ? `план ${windowText(instant(job.plannedStart), instant(job.plannedFinish))}` : "время не назначено"}</span>{early >= EARLY_NOTE_MS ? <span className="mo-early tone-info"> — начато раньше на {spanText(early)}</span> : null} {master && <> · <span className="mo-norm" title="Как «Расчётное время» в «Результате» ЭТК: подготовка + время на изделие × штуки. «Время» в шапке ЭТК — на одно действие (один обжим, один рез)">{norm}</span></>}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{operation.mates?.length ? ` · вместе с: ${operation.mates.join(", ")}` : ""}{job.late ? <> · <b>план истёк</b></> : null}</div>
+      {(handed || factParts.length > 0 || (fact && master)) && <div className="mo-fact">{handed}{handed && factParts.length ? " · " : ""}{factParts.join(" · ")}{fact && master ? <> · <span className="mo-tf">факт {clock(fact.actual_seconds)} · норма {clock(fact.norm_seconds)}{fact.percent != null ? ` · ${fact.percent} %` : ""}</span></> : null}</div>}
+      {pf && <PfCardBlocks taskId={task.id} operation={operation} onBehalfOf={onBehalfOf} showInputs={!done && !operation.first} />}
     </div>;
   };
-  // «Сейчас в работе» — первой, невыполненное — по дням плана, в дне сначала то, что можно начать; выполненное свёрнуто
-  // ниже, чтобы «Начать» не искали под сделанным.
-  const grouped = new Set(cuttingGroups.flatMap((group) => cuttingRows(group).map((row) => `${row.task_id}:${row.operation_id}`)));
-  const standalone = tasks.filter((task) => !task.operations.some((operation) => grouped.has(`${task.id}:${operation.id}`)));
+
+  /** Полоса «Сейчас»: работа крупно, «осталось N шт», одна главная кнопка и под ней «Пауза», «ЭТК», «Простой…». */
+  const renderNow = (job: Job, day: string) => {
+    const { task, operation, running } = job;
+    const paused = running?.status === "Пауза";
+    const stopped = downtimeOf(task);
+    const own = ownPieces(task, operation);
+    const good = Number(operation.fact?.good ?? 0) || 0;
+    const boxes = running?.input_boxes ?? [];
+    const since = running ? formatMoment(instant(running.started_at)) : "";
+    const worked = running ? clock(workedSeconds(sessionAt(running), now)) : "";
+    const kicker = running ? (paused ? `На паузе · ${worked}` : `Сейчас в работе · с ${since.slice(0, 5) === formatMoment(now.toISOString()).slice(0, 5) ? since.slice(6) : since} · ${worked}`)
+      : job.done ? "Выполнено" : `Следующая работа · ${day}`;
+    const primary = readOnly ? null
+      : running ? (paused
+        ? <button className="primary mo-now-go" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") }))}>Продолжить</button>
+        : <button className="primary mo-now-go" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>)
+      : job.canStart ? <button className="primary mo-now-go" disabled={Boolean(busy)} onClick={() => void start(job)}>Начать</button>
+      : null;
+    return <section className={`mo-now${running ? " run" : ""}${paused ? " paused" : ""}${stopped ? " stopped" : ""}`} aria-label="Сейчас">
+      <div className="mo-now-main">
+        <div className="mo-now-kicker" role="status">{kicker}</div>
+        <h2 className="mo-now-title"><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setEtkOpen(job.key)}>{job.stage}</button></h2>
+        <div className="mo-now-sub"><b>{taskItemLabel(task)}</b>{task.name ? ` · ${task.name}` : ""} · {task.number}, {job.pf ? `ПФ-${operation.position}` : `этап ${operation.position}`}{requiredNote(task, operation)}</div>
+        <dl className="mo-now-facts">
+          <div><dt>Осталось сделать</dt><dd className="mo-now-big">{job.left}{" "}шт</dd></div>
+          <div><dt>Сдано</dt><dd className="mo-now-mid">{own != null ? `${Math.max(0, own - job.left)} из ${own}` : `${good} из ${requiredOf(task, operation)}`}</dd></div>
+          {boxes.length > 0 && <div><dt>{boxes.length > 1 ? "Коробки" : "Коробка"}</dt><dd className="mo-now-box">{boxes.join(", ")}</dd></div>}
+          {!running && job.state && <div><dt>Состояние</dt><dd className={`mo-now-state ${job.state.tone}`}>{job.state.text}</dd></div>}
+        </dl>
+        {job.back.map((box) => <button type="button" key={box.id} className="mo-returned" onClick={() => onShowBox?.(box.id)}>Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — показать в «Коробки на исправление» ↑</button>)}
+        {stopped && <DowntimeControl taskId={task.id} operationId={operation.id} primary performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
+        {startError && <div className="error-banner" role="alert">{startError}</div>}
+      </div>
+      <div className="mo-now-actions">
+        {primary}
+        <div className="mo-now-pair">
+          {!readOnly && running && (paused
+            ? <button className="secondary" aria-haspopup="dialog" onClick={() => setSubmitting(running.id)}>Сдать…</button>
+            : <button className="secondary" disabled={Boolean(busy)} onClick={() => void mutate(running.id, () => productionApi.workAction(running.id, "pause", { ...work, key: stepKey(running, "pause") }))}>Пауза</button>)}
+          <button className="secondary" aria-haspopup="dialog" onClick={() => setEtkOpen(job.key)}>{job.pf ? "Инструкция" : "ЭТК"}</button>
+        </div>
+        {!stopped && !job.done && <DowntimeControl windowed title={job.where} taskId={task.id} operationId={operation.id} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
+      </div>
+    </section>;
+  };
+
+  const renderGroup = (group: CuttingGroup, now = false) => <CuttingGroupCard group={group} readOnly={readOnly} master={master} now={now}
+    mutate={mutate} onBehalfOf={onBehalfOf} performerId={performerId} busy={Boolean(busy)} activeSession={session} canRefreshEtk={canAct(principal, "production")}
+    renderInstruction={(row, close) => <OperationEtk key={row.id} principal={principal} allowMachineLoad={!readOnly} task={{ id: row.task_id }} operation={{ id: row.operation_id }} title={`${row.item} · ${row.name}`} close={close} />} />;
+
+  // «Сейчас в работе» — первой, невыполненное — по дням плана, в дне сначала то, что можно начать.
   const active = standalone.filter((task) => !isDone(task));
   const finished = standalone.filter(isDone);
   const doneGroup = (group: CuttingGroup) => cuttingRows(group).every((row) => row.state === "done");
@@ -219,56 +265,144 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const entry = (start: string | null | undefined, running: boolean, started: boolean, rank: number) => ({
     ...queueDay(start, { running, started, today }), rank, start: parseServerTime(start)?.getTime() ?? Infinity,
   });
-  const activeEntries: QueueEntry[] = orderQueue([
+  type Entry = QueueEntry & { task?: ProductionTask; group?: CuttingGroup };
+  const activeEntries: Entry[] = orderQueue<Entry>([
     ...active.map((task) => {
       const operation = task.operations[0];
       const started = Number(operation?.fact?.processed ?? 0) > 0 || Boolean(operation?.my_share?.started_at);
-      return { key: `${task.id}:${operation?.id}`, ...entry(planOf(task), isRunning(task), started, startRank(operation)), render: () => renderCard(task) };
+      return { key: keyOf(task), task, ...entry(planOf(task), isRunning(task), started, startRank(operation)), render: () => null };
     }),
     ...activeGroups.map((group) => ({
       // Начата: идёт (в том числе у другого оператора) или уже что-то сдано — прошлый день тогда «Начато ранее», не «Просрочено».
-      key: `group:${group.id}`, ...entry(group.planned_start, runsGroup(group), Boolean(group.session) || cuttingRows(group).some((row) => Number(row.good || 0) > 0),
+      key: `group:${group.id}`, group, ...entry(group.planned_start, runsGroup(group), Boolean(group.session) || cuttingRows(group).some((row) => Number(row.good || 0) > 0),
         group.session || group.partial_view ? 1 : 0),
-      render: () => renderGroup(group),
+      render: () => null,
     })),
   ]);
-  // Простой — на задание: полоса с «Закончить простой» — на карточке операции простоя, иначе на первой карточке задания в
-  // очереди; на остальных карточках задания — строка.
-  const firstOfTask = new Set<string>();
-  const visibleOps = new Map<string, string[]>();
-  const byKey = new Map(active.map((task) => [`${task.id}:${task.operations[0]?.id}`, task]));
-  for (const item of activeEntries) {
-    const task = byKey.get(item.key);
-    if (!task) continue;
-    if (!visibleOps.has(task.id)) firstOfTask.add(item.key);
-    visibleOps.set(task.id, [...(visibleOps.get(task.id) ?? []), task.operations[0]?.id ?? ""]);
-  }
-  const renderGroup = (group: CuttingGroup) => <CuttingGroupCard group={group} readOnly={readOnly} master={master}
-    mutate={mutate} onBehalfOf={onBehalfOf} performerId={performerId} busy={Boolean(busy)} activeSession={session} canRefreshEtk={canAct(principal, "production")}
-    renderInstruction={(row, close) => <OperationEtk key={row.id} principal={principal} allowMachineLoad={!readOnly} task={{ id: row.task_id }} operation={{ id: row.operation_id }} title={`${row.item} · ${row.name}`} close={close} />} />;
-  // Заголовок дня и карточки — соседи со своими ключами: перечитанная очередь не пересоздаёт карточку с открытой формой.
-  const renderEntries = (entries: QueueEntry[], headers: boolean) => {
-    let last: string | null = null;
-    return entries.map((item) => {
-      const header = headers && item.title !== last ? <div className="mo-day" role="heading" aria-level={2}>{item.title}</div> : null;
-      last = item.title;
-      return <Fragment key={item.key}>{header}{item.render()}</Fragment>;
-    });
-  };
-  // Выполненное — без заголовков дней (walk 08.12: «Сегодня · 08.12» повторялся внутри «Выполнено»), по плану.
-  const finishedEntries: QueueEntry[] = [
-    ...finished.map((task) => ({ key: `${task.id}:${task.operations[0]?.id}`, ...entry(planOf(task), false, true, 0), render: () => renderCard(task) })),
-    ...finishedGroups.map((group) => ({ key: `group:${group.id}`, ...entry(group.planned_start, false, true, 0), render: () => renderGroup(group) })),
+  // В полосе «Сейчас»: начатая работа; иначе работа с моим открытым простоем (полоса жёлтая, «Закончить простой» в ней);
+  // иначе первая, которую можно начать; иначе первая в очереди.
+  const startable = (item: Entry) => item.task ? jobOf(item.task).canStart : Boolean(item.group && !item.group.session && !item.group.partial_view && !session && !readOnly);
+  const nowEntry = activeEntries.find((item) => item.title === NOW_RUNNING)
+    ?? activeEntries.find((item) => item.task && downtimes?.some((down) => down.task_id === item.task?.id && down.operator_id === performerId))
+    ?? activeEntries.find(startable) ?? activeEntries[0];
+  const nextEntries = activeEntries.filter((item) => item !== nowEntry);
+  const finishedEntries: Entry[] = [
+    ...finished.map((task) => ({ key: keyOf(task), task, ...entry(planOf(task), false, true, 0), render: () => null })),
+    ...finishedGroups.map((group) => ({ key: `group:${group.id}`, group, ...entry(group.planned_start, false, true, 0), render: () => null })),
   ].sort((left, right) => left.start - right.start || left.key.localeCompare(right.key));
+
+  /** Строка таблицы: план · операция · КБ · осталось · состояние · одно действие. Нажатие на строку — ЭТК (группа — её карточка). */
+  const renderRow = (item: Entry) => {
+    if (item.group) {
+      const group = item.group;
+      const rows = cuttingRows(group);
+      const left = group.progress ? Math.max(0, group.progress.pieces_total - group.progress.pieces_done) : rows.reduce((sum, row) => sum + Math.max(0, Number(row.operation_quantity) - Number(row.good) - Number(row.defects)), 0);
+      const done = doneGroup(group);
+      const late = !done && Boolean(parseServerTime(group.planned_finish ?? null) && (parseServerTime(group.planned_finish ?? null) as Date) < now);
+      const state = done ? { text: "выполнена", tone: "tone-neutral" } : group.session
+        ? { text: runsGroup(group) ? (group.session.status === "Пауза" ? "на простое" : "в работе") : `ведёт ${group.session.operator_name || "другой сотрудник"}`, tone: runsGroup(group) ? "tone-ok" : "tone-warn" }
+        : group.partial_view ? { text: "видна часть группы", tone: "tone-warn" } : { text: "можно начать", tone: session ? "tone-neutral" : "tone-ok" };
+      const open = () => setGroupOpen(group.id);
+      return <tr key={item.key} className={`mo-row${late ? " late" : ""}${done ? " done" : ""}`} onClick={open}>
+        <td className="mo-col-time">{clockOf(group.planned_start)}</td>
+        <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{cuttingTitle(group)}</button></td>
+        <td className="mo-col-kb">{group.project}</td>
+        <td className="mo-col-qty">{done ? "—" : left}</td>
+        <td className={`mo-col-state ${state.tone}`}>{state.text}</td>
+        <td className="mo-col-act">{startable(item) && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => {
+          event.stopPropagation();
+          void mutate(group.id, () => productionApi.startCuttingGroup(group.id, group.version, { onBehalfOf, key: `cut:${group.id}:${group.version}:start` }));
+        }}>Начать</button>}</td>
+      </tr>;
+    }
+    const job = jobOf(item.task as ProductionTask);
+    const stopped = downtimeOf(job.task);
+    const open = () => setEtkOpen(job.key);
+    return <tr key={item.key} className={`mo-row${job.late ? " late" : ""}${job.done ? " done" : ""}${job.blocked ? " waiting" : ""}${job.back.length ? " returned" : ""}`} onClick={open}>
+      <td className="mo-col-time">{job.done ? clockOf(job.share?.finished_at ?? job.plannedStart) : clockOf(job.plannedStart)}</td>
+      <td className="mo-col-op"><button type="button" className="link-button" aria-haspopup="dialog" onClick={(event) => { event.stopPropagation(); open(); }}>{job.stage}</button></td>
+      <td className="mo-col-kb">{taskItemLabel(job.task)}</td>
+      <td className="mo-col-qty">{job.done ? "—" : job.left}</td>
+      {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). */}
+      <td className={`mo-col-state ${stopped ? "tone-warn" : session && !job.running && job.state?.tone === "tone-ok" ? "tone-neutral" : job.state?.tone ?? ""}`}>
+        {stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? ""}
+        {job.back.map((box) => <button type="button" key={box.id} className="mo-returned-chip" onClick={(event) => { event.stopPropagation(); onShowBox?.(box.id); }}>вернули коробку {box.number} ↑</button>)}
+      </td>
+      <td className="mo-col-act">{job.canStart && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => { event.stopPropagation(); void start(job); }}>Начать</button>}</td>
+    </tr>;
+  };
+  const renderTable = (entries: Entry[], label: string, days: boolean) => {
+    let last: string | null = null;
+    return <div className="mo-table-wrap"><table className="mo-table" aria-label={label}>
+      <thead><tr><th className="mo-col-time">{days ? "План" : "Когда"}</th><th>Операция</th><th>КБ</th><th className="mo-col-qty">Осталось, шт</th><th>Состояние</th><th className="mo-col-act" aria-label="Действие" /></tr></thead>
+      <tbody>{entries.map((item) => {
+        const header = days && item.title !== last ? <tr key={`day:${item.key}`} className="mo-day-row"><th colSpan={6} scope="rowgroup" role="heading" aria-level={3} className="mo-day">{item.title}</th></tr> : null;
+        last = item.title;
+        return <Fragment key={item.key}>{header}{renderRow(item)}</Fragment>;
+      })}</tbody>
+    </table></div>;
+  };
+
+  // Окна — одно на очередь: ЭТК с подробностями, «Начать работу» (выбор коробок), «Сдать работу», карточка группы.
+  const etkJob = etkOpen && taskByKey.get(etkOpen) ? jobOf(taskByKey.get(etkOpen) as ProductionTask) : null;
+  const startJob = starting && taskByKey.get(starting) ? jobOf(taskByKey.get(starting) as ProductionTask) : null;
+  const submitTask = submitting && session?.id === submitting ? standalone.find(isRunning) : undefined;
+  const submitJob = submitTask ? jobOf(submitTask) : null;
+  const openGroup = groupOpen ? cuttingGroups.find((group) => group.id === groupOpen) : undefined;
+  const nowGroup = nowEntry?.group;
   const finishedCount = finishedEntries.length;
   return <div className="my-queue">
-    {renderEntries(activeEntries, true)}
+    {nowEntry?.task && renderNow(jobOf(nowEntry.task), nowEntry.title)}
+    {nowGroup && renderGroup(nowGroup, true)}
+    {nextEntries.length > 0 && <section className="mo-next" aria-label="Дальше">
+      <div className="mo-next-head"><h2>Дальше</h2>
+        {!readOnly && session && nextEntries.some((item) => item.task ? !jobOf(item.task).blocked : !item.group?.session) && <span className="mo-why">Следующую работу можно начать после «Сдать…»</span>}</div>
+      {renderTable(nextEntries, "Дальше", true)}
+    </section>}
     {/* Идёт работа вне очереди (задание отменили) — её панель вверху страницы; «всё сдано» тогда неправда. */}
     {!activeEntries.length && !(session && !session.cutting_group_id) && finishedCount > 0 && <div className="empty">Невыполненных операций нет — все назначенные сданы.</div>}
     {finishedCount > 0 && <details className="mo-finished"><summary>Выполнено · {finishedCount}</summary>
-      <div className="my-queue">{renderEntries(finishedEntries, false)}</div>
+      {renderTable(finishedEntries, "Выполнено", false)}
     </details>}
+    {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
+      <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} title={etkJob.where} close={() => setEtkOpen("")}>
+        {facts(etkJob)}
+        {!etkJob.done && etkJob.task.id !== nowEntry?.task?.id && <DowntimeControl taskId={etkJob.task.id} operationId={etkJob.operation.id} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
+      </OperationEtk>
+    </PageWindow>}
+    {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
+    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting("")}>
+      <div className="panel mo-submit-window">
+        <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div></div>
+        <SubmitWorkForm session={submitJob.running} operation={submitJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")}
+          onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
+      </div>
+    </PageWindow>}
+    {!readOnly && startJob && startJob.canStart && <PageWindow label="Начать работу" width={560} close={() => { if (!busy) setStarting(""); }}>
+      <div className="panel mo-start-window">
+        <div className="manual-stock-head"><div><h2>Начать работу</h2><small>{startJob.where}</small></div>
+          <button type="button" className="win-x" aria-label="Закрыть" onClick={() => { if (!busy) setStarting(""); }}>×</button></div>
+        <StartWorkForm task={startJob.task} operation={startJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onStarted={() => setStarting("")} onCancel={() => setStarting("")} />
+      </div>
+    </PageWindow>}
+    {openGroup && <PageWindow label={cuttingTitle(openGroup)} width={1280} dismissable close={() => setGroupOpen("")}>
+      <div className="mo-group-window">{renderGroup(openGroup)}</div>
+    </PageWindow>}
   </div>;
+}
+
+/** «09:06» — время плана в строке; день — в заголовке дня таблицы. */
+function clockOf(value: string | null | undefined): string {
+  const text = formatMoment(instant(value ?? null));
+  return text ? text.slice(-5) : "—";
+}
+
+/** Название группы резки в строке очереди: вид работы, группа, сколько КБ. */
+function cuttingTitle(group: CuttingGroup): string {
+  const rows = cuttingRows(group);
+  const look = cuttingLook(group);
+  const kind = look === "batch" ? cuttingKindTitle[group.kind ?? "cut"] : look === "mixed" ? "Резка" : cuttingKindTitle[look as CuttingKind];
+  return `${kind} · группа ${group.number} · ${rows.length} КБ`;
 }
 
 /** Выполнена ли карточка «Моих заданий»: операция выполнена или свою долю монтажник закончил. */

@@ -24,7 +24,7 @@ const MACHINE_WAIT_MS = 10_000;
 /** Наивное время сервера — московское: план и таймер — по часам смотрящего от верного момента. */
 const at = (value: string | null | undefined) => (value ? parseServerTime(value)?.toISOString() ?? value : null);
 
-export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruction, mutate, onBehalfOf = "", performerId, busy = false, activeSession, canRefreshEtk = false, master = false }: {
+export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruction, mutate, onBehalfOf = "", performerId, busy = false, activeSession, canRefreshEtk = false, master = false, now: nowStrip = false }: {
   group: CuttingGroup;
   readOnly: boolean;
   renderInstruction: (row: CuttingMember, close: () => void) => ReactNode;
@@ -37,6 +37,8 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   canRefreshEtk?: boolean;
   /** Норму группы видит только мастер; оператору она не нужна (владелец 20.11). */
   master?: boolean;
+  /** Полоса «Сейчас» «Моих заданий» (редизайн 10.12, макет 07): группа — текущая или следующая работа. */
+  now?: boolean;
 }) {
   const [group, setGroup] = useState(initialGroup);
   useEffect(() => setGroup(initialGroup), [initialGroup]);
@@ -143,6 +145,25 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
     const key = lineRetry.current[id].key;
     void act(async () => ({ ...(await productionApi.cuttingGroupLine(group.id, body, { onBehalfOf, key })), outputs: [] }));
   }
+  // «Отметить готовыми · N» (макет 07): отмеченные строки по одной, каждая со свежей версией группы; отказ на строке
+  // останавливает остальные, причина — в карточке, отмеченное до неё остаётся (каждая строка — своя запись сервера).
+  function linesDone(items: Array<{ line: CuttingLine; quantity: number }>) {
+    void act(async () => {
+      let version = group.version;
+      let last: CuttingWorkResult | null = null;
+      for (const { line, quantity } of items) {
+        const body = { version, member_id: line.member_id, line_key: line.key, quantity };
+        const payload = JSON.stringify(body);
+        const id = `${line.member_id}:${line.key}`;
+        if (lineRetry.current[id]?.payload !== payload) lineRetry.current[id] = { payload, key: crypto.randomUUID() };
+        const answer = await productionApi.cuttingGroupLine(group.id, body, { onBehalfOf, key: lineRetry.current[id].key });
+        version = answer.group.version;
+        setGroup(answer.group);
+        last = { ...answer, outputs: [] };
+      }
+      return last as CuttingWorkResult;
+    });
+  }
   const [instructionId, setInstructionId] = useState(rows[0]?.id ?? "");
   const instruction = rows.find((row) => row.id === instructionId) ?? rows[0];
   if (!rows.length) return null;
@@ -226,7 +247,12 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
   const sizes = [...new Set(rows.map((row) => row.assembly_quantity))];
   const title = batch ? batchTitle : look === "mixed" ? `Резка · ${group.project} · ПФ-1 Заготовки · ${rows.length} КБ`
     : `${cuttingKindTitle[look as CuttingKind]} · ${group.project} · ${rows.length} КБ`;
-  return <section className={`mo-card cutting-group${done ? " done" : ""}`} aria-label={title}>
+  const worked = session ? clock(workedSeconds({ ...session, started_at: at(session.started_at) ?? session.started_at, pause_started_at: at(session.pause_started_at) }, now)) : "";
+  const since = session ? formatMoment(at(session.started_at)).slice(-5) : "";
+  const leftPieces = rows.reduce((total, row) => total + left(row), 0);
+  return <section className={`mo-card cutting-group${done ? " done" : ""}${nowStrip ? " mo-now-group" : ""}${nowStrip && session?.status === "Пауза" ? " paused" : ""}`} aria-label={title}>
+    {nowStrip && <div className="mo-now-kicker" role="status">{session && ownsSession ? `${session.status === "Пауза" ? "На простое" : "Сейчас в работе"} · с ${since} · ${worked}`
+      : session ? `Группу ведёт ${session.operator_name || "другой сотрудник"}` : done ? "Выполнено" : "Следующая работа"}</div>}
     <div className="mo-h">
       <div className="mo-name"><h2><button type="button" className="link-button mo-instruction-title" aria-haspopup="dialog" onClick={() => setView("instruction")}>{title}</button></h2><small>{group.number} · {group.site}</small></div>
       <div className="mo-side">
@@ -258,18 +284,23 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         {!readOnly && !done && !session && activeSession && !group.partial_view && <small className="mo-why" id={`cut-why-${group.id}`}>Сначала сдайте начатую работу</small>}
       </div>
     </div>
+    {nowStrip && <dl className="mo-now-facts">
+      {pieces ? <div><dt>{batchKind === "labels" ? "Сделано этикеток" : batchKind === "tubes" ? "Сделано трубок" : "Сделано отрезков"}</dt><dd className="mo-now-big">{formatNumber(pieces.pieces_done)} из {formatNumber(pieces.pieces_total)}</dd></div>
+        : <div><dt>Осталось сделать</dt><dd className="mo-now-big">{formatNumber(leftPieces)}{"\u00a0"}шт</dd></div>}
+      {!batch && <div><dt>Сдано КБ</dt><dd className="mo-now-mid">{kbDone} из {kbTotal}</dd></div>}
+    </dl>}
     {batch && <dl className="cutting-facts" aria-label="Сводка группы">
       <div><dt>Проект</dt><dd>{group.project}{sizes.length === 1 ? ` · партия ${formatNumber(sizes[0])} шт` : ""}</dd></div>
       <div><dt>Заказы</dt><dd>{taskRange(rows)}</dd></div>
       <div><dt>Сдано КБ</dt><dd>{kbDone} из {kbTotal}</dd></div>
-      {pieces && <div><dt>Выполнено</dt><dd>{formatNumber(pieces.pieces_done)} из {formatNumber(pieces.pieces_total)} шт
+      {pieces && !nowStrip && <div><dt>Выполнено</dt><dd>{formatNumber(pieces.pieces_done)} из {formatNumber(pieces.pieces_total)} шт
         <progress className="cutting-bar" max={pieces.pieces_total || 1} value={pieces.pieces_done} aria-label="Выполнено штук" /></dd></div>}
       <div><dt>Станок</dt><dd>{group.machine?.label ?? "—"}{group.machine?.unit_label ? ` · ${group.machine.unit_label}` : ""}</dd></div>
       <div><dt>Оператор</dt><dd>{session?.operator_name || "—"}</dd></div>
       <div><dt>Дата</dt><dd>{windowText(at(group.planned_start), at(group.planned_finish))}</dd></div>
       <div><dt>Статус</dt><dd>{done ? "Выполнено" : session ? (session.status === "Пауза" ? "На простое" : "В работе") : cuttingState[rows[0].state]}</dd></div>
     </dl>}
-    {batch && <CuttingBatchTable kind={batchKind} lines={lines} canAct={!readOnly && !done} pending={disabled} waitHint={waitHint} onLine={lineDone} />}
+    {batch && <CuttingBatchTable kind={batchKind} lines={lines} canAct={!readOnly && !done} pending={disabled} waitHint={waitHint} onLine={lineDone} onLines={linesDone} />}
     <div className="mo-s mo-plan">План {windowText(at(group.planned_start), at(group.planned_finish))} {master && <> · норма {formatNumber(group.norm_seconds / 60)} мин</>}</div>
     {!batch && <div className="mo-s">{done ? "Выполнено" : summary ? `Сдано КБ: ${doneCount} из ${rows.length}`
       : `Осталось: ${rows.reduce((total, row) => total + left(row), 0)} шт`}</div>}

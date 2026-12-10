@@ -165,3 +165,27 @@ it("shows the trial-period caption from counted_since next to the period", async
   render(<DowntimeReport close={() => undefined} />);
   expect(await screen.findByText("Учёт с 04.12.2026 — пробный период не учитывается")).toBeInTheDocument();
 });
+
+it("in the «Сейчас» strip «Простой…» opens an ERP window: reason tiles, comment, «Отмена» and «Начать простой» bottom right", async () => {
+  let open: Downtime[] = [];
+  const calls = serve((call) => {
+    if (call.path === "/api/production/downtime/open") return json({ downtimes: open });
+    if (call.method === "POST") { open = [downtime()]; return json({ downtime: open[0] }); }
+    return json({});
+  });
+  render(<DowntimeControl windowed title="ПЗ-0001 · этап 2 · Опрессовка" taskId="t1" operationId="o1" performerId="u1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Простой…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Простой" });
+  expect(dialog).toHaveTextContent("ПЗ-0001 · этап 2 · Опрессовка");
+  const go = within(dialog).getByRole("button", { name: "Начать простой" });
+  expect(go).toBeDisabled();
+  expect(within(dialog).getByText("Выберите причину")).toBeInTheDocument();
+  // Главная — крайняя справа, «Отмена» — слева от неё.
+  const buttons = within(dialog.querySelector(".win-foot") as HTMLElement).getAllByRole("button");
+  expect(buttons.map((button) => button.textContent)).toEqual(["Отмена", "Начать простой"]);
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Нет материала" }));
+  fireEvent.click(go);
+  await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Простой" })).not.toBeInTheDocument());
+  expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ task_id: "t1", operation_id: "o1", reason: "no_material" });
+});

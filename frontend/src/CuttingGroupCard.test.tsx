@@ -242,7 +242,8 @@ it("loads only the chosen group member instruction and machine actions, and keep
   });
   const { container } = render(<ProductionPage principal={principal} mine />);
   await screen.findByText("Выполнено · 1");
-  expect(container.querySelectorAll(".mo-card")).toHaveLength(2);
+  // Редизайн 10.12: невыполненная группа — в полосе «Сейчас», выполненная — строкой «Выполнено».
+  expect(container.querySelectorAll(".mo-now-group, .mo-row")).toHaveLength(2);
   expect(container.querySelector(".page-count")).toHaveTextContent("к выполнению: 1");
   expect(container.querySelector(".mo-finished")).not.toHaveAttribute("open");
   expect(fetch.mock.calls.some(([path]) => String(path).includes("/etk"))).toBe(false);
@@ -257,7 +258,8 @@ it("loads only the chosen group member instruction and machine actions, and keep
   fireEvent.keyDown(dialog, { key: "Escape" });
   fireEvent.click(screen.getByText("Выполнено · 1"));
   expect(container.querySelector(".mo-finished")).toHaveAttribute("open");
-  expect(screen.getByRole("region", { name: "Резка кабеля · 709К. · 4 КБ" })).toBeInTheDocument();
+  fireEvent.click(within(container.querySelector(".mo-finished") as HTMLElement).getByRole("button", { name: /^Резка кабеля · группа РЗ-0002/ }));
+  expect(await screen.findByRole("region", { name: "Резка кабеля · 709К. · 4 КБ" })).toBeInTheDocument();
 });
 
 it("shows «Обновить из ЭТК» only for a stale open group and re-pins it", async () => {

@@ -555,6 +555,85 @@ def test_operator_starts_and_cancels_work_from_confirmed_previous_box(production
     assert cancelled.json()["session"]["status"] == "Отменена"
 
 
+def test_hand_in_part_and_continue_keeps_working_from_the_same_box(production_api):
+    # Редизайн «Мои задания» 10.12: «Продолжаю эту работу» — сдача части не заканчивает работу, новая начинается в той
+    # же транзакции с остатком той же входной коробки; этап сдан целиком — продолжать нечего.
+    client, operator_id = production_api
+    task = launch_from_card(
+        client, "continue-api-v1", "591K.3", "КБ-1", 10,
+        [("", "Подготовка", 0, 0), ("", "Сборка", 0, 0)],
+    ).json()["task"]
+    for operation in list(task["operations"]):
+        task = client.post(
+            f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
+            json={"version": task["version"], "operator_ids": [str(operator_id)]},
+        ).json()["task"]
+    now = datetime(2026, 9, 22, 9, 0)
+    source = ProductionBox.create(
+        task_id=UUID(task["id"]), operation_id=UUID(task["operations"][0]["id"]),
+        item="КБ-1", operation_position=1, operator_id=operator_id, created_at=now,
+    ).add_output(Decimal("10")).close(format_box_number(104233), "Оператор", now).confirm("Мастер", now)
+    with app.state.production_uow_factory() as uow:
+        uow.boxes.save(source)
+        uow.commit()
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=operator_id, name="Оператор", department="Производство"),
+        email="operator@example.test", roles=frozenset({"operator"}), permissions={"myops": "edit"},
+    )
+    started = client.post(
+        f"/api/production/tasks/{task['id']}/operations/{task['operations'][1]['id']}/work/start",
+        json={"inputs": [source.number]},
+    ).json()["session"]
+
+    first = client.post(f"/api/production/work/{started['id']}/submit", headers={"Idempotency-Key": "continue-1"},
+                        json={"good_quantity": "3", "defect_quantity": "1", "defect_character": "Недосыл",
+                              "defect_description": "контакт 2", "continue_work": True})
+    replay = client.post(f"/api/production/work/{started['id']}/submit", headers={"Idempotency-Key": "continue-1"},
+                         json={"good_quantity": "3", "defect_quantity": "1", "defect_character": "Недосыл",
+                               "defect_description": "контакт 2", "continue_work": True})
+    running = client.get("/api/production/my/execution").json()["session"]
+
+    assert first.status_code == 200, first.text
+    assert first.json()["session"]["status"] == "Завершена"
+    continued = first.json()["continued"]
+    assert continued["status"] == "В работе" and continued["id"] != started["id"]
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["continued"]["id"] == continued["id"]
+    assert running["id"] == continued["id"]
+    assert running["input_limit"] == "6"
+    assert running["input_boxes"] == [source.code or source.number]
+
+    last = client.post(f"/api/production/work/{continued['id']}/submit",
+                       json={"good_quantity": "6", "defect_quantity": "0", "continue_work": True})
+    assert last.status_code == 200, last.text
+    assert last.json()["continued"] is None
+    assert client.get("/api/production/my/execution").json()["session"] is None
+
+
+def test_hand_in_without_continue_ends_the_work(production_api):
+    client, operator_id = production_api
+    task = launch_from_card(
+        client, "no-continue-api-v1", "591K.3", "КБ-1", 10, [("", "Подготовка", 0, 0)],
+    ).json()["task"]
+    operation = task["operations"][0]
+    client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/assign",
+                json={"version": task["version"], "operator_ids": [str(operator_id)]})
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=operator_id, name="Оператор", department="Производство"),
+        email="operator@example.test", roles=frozenset({"operator"}), permissions={"myops": "edit"},
+    )
+    started = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/work/start", json={}).json()["session"]
+    handed = client.post(f"/api/production/work/{started['id']}/submit", json={"good_quantity": "3"})
+    assert handed.status_code == 200, handed.text
+    assert handed.json()["continued"] is None
+    assert client.get("/api/production/my/execution").json()["session"] is None
+    # Первая операция (без входных коробок) продолжается, пока по этапу есть что сдавать.
+    again = client.post(f"/api/production/tasks/{task['id']}/operations/{operation['id']}/work/start", json={}).json()["session"]
+    more = client.post(f"/api/production/work/{again['id']}/submit", json={"good_quantity": "3", "continue_work": True})
+    assert more.status_code == 200, more.text
+    assert more.json()["continued"]["status"] == "В работе"
+
+
 def test_operator_corrects_returned_box_down_through_api(production_api):
     client, operator_id = production_api
     master = app.dependency_overrides[authenticated_principal]

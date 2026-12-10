@@ -90,7 +90,7 @@ from .execution import (
     resume_work,
     return_box,
     start_work,
-    submit_work,
+    submit_and_continue,
 )
 from .marking_sources import serial_designation
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
@@ -244,6 +244,8 @@ class SubmitWorkPayload(BaseModel):
     defect_quantity: NonnegativeDecimal = Decimal("0")
     defect_character: str = Field(default="", max_length=255)
     defect_description: str = Field(default="", max_length=5000)
+    # «Продолжаю эту работу»: после сдачи сразу новая работа той же операции с оставшимися штуками входных коробок.
+    continue_work: bool = False
 
 
 class ManualOutputPayload(BaseModel):
@@ -1310,8 +1312,10 @@ def my_execution(
         cutting_group_id = str(cutting_work.group_id) if cutting_work else None
         boxes = uow.boxes.list(operator_id=viewed)
         limit = _input_limit(uow, current) if current else None
+        # Полоса «Сейчас» (редизайн 10.12): из каких коробок взята работа — код, который написан на коробке.
+        taken = [box for item in uow.work.inputs(current.id) if (box := uow.boxes.get(item.box_id)) is not None] if current else []
     return {
-        "session": {**_session_result(current), "input_limit": limit,
+        "session": {**_session_result(current), "input_limit": limit, "input_boxes": [box.code or box.number for box in taken],
                     "cutting_group_id": cutting_group_id} if current else None,
         "boxes": [_box_result(box) for box in boxes],
     }
@@ -1433,16 +1437,17 @@ def cancel_execution(session_id: UUID, principal: Annotated[Principal, Depends(p
 @router.post("/work/{session_id}/submit")
 def submit_execution(session_id: UUID, payload: SubmitWorkPayload, principal: Annotated[Principal, Depends(production_view_work_principal)], now: Annotated[datetime, Depends(moscow_now)], uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)], on_behalf_of: UUID | None = None, idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None) -> dict:
     performer = _performer(uow_factory, principal, on_behalf_of)
-    session, box, output, defect = _execution(lambda: submit_work(SubmitWorkCommand(
+    session, box, output, defect, continued = _execution(lambda: submit_and_continue(SubmitWorkCommand(
         session_id=session_id, actor=principal.actor, now=now,
         good_quantity=payload.good_quantity, defect_quantity=payload.defect_quantity,
         defect_character=payload.defect_character,
-        defect_description=payload.defect_description,
+        defect_description=payload.defect_description, continue_work=payload.continue_work,
         performer=performer, idempotency_key=_replay_key(idempotency_key),
     ), uow_factory()))
     return {
         "session": _session_result(session), "box": _box_result(box),
         "output_id": str(output.id), "defect": _defect_result(defect) if defect else None,
+        "continued": _session_result(continued) if continued is not None else None,
     }
 
 
