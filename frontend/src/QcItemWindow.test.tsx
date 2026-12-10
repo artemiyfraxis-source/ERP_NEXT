@@ -174,6 +174,19 @@ it("moves to the next waiting item after «На доработку…» and «Б
   await waitFor(() => expect(item).toHaveBeenCalledWith("s4"));
 });
 
+it("in the workplace reports the recorded reject before moving on", async () => {
+  vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "rework", state_name: "На доработке", defect_number: null, attempt: 1 });
+  const nav = { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 4, next_waiting: { serial_id: "s4", short: ".КБ1.4" } };
+  const failed = { ...vswr, verdict: "fail" as const, verdict_name: "Не годно", max_vswr: 2.31, max_vswr_mhz: 9400 };
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ nav, vswr: failed }, { version: 2, state: "open" }));
+  const onDecided = vi.fn(), onNavigate = vi.fn();
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onNavigate={onNavigate} onDecided={onDecided} />);
+  fireEvent.click(await screen.findByRole("button", { name: "На доработку…" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "На доработку · FRX.831К.КБ1.3" })).getByRole("button", { name: "Отправить на доработку" }));
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith("s4"));
+  expect(onDecided).toHaveBeenCalledWith("КБ1.3 — отправлено на доработку");
+});
+
 // Рабочее место ОТК (макет 01): решения в нижней строке, главная названа следующим изделием, «Брак…» слева и красным.
 it("in the workplace names the main button after the next item and keeps the decisions in one row", async () => {
   const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };

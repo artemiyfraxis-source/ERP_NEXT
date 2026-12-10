@@ -488,10 +488,24 @@ it("drops the result line of the accepted box when the next box is opened", asyn
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
   const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
   expect((await within(project).findAllByText(/^Коробка 000003-4 принята: 5 шт/))[0]).toHaveTextContent("Паспорт в очереди печати");
-  const next = (await within(project).findByText("000004-2")).closest("tr") as HTMLElement;
-  fireEvent.click(within(next).getByRole("button", { name: "Принять партию" }));
-  await screen.findByRole("dialog", { name: "Коробка 000004-2" });
+  fireEvent.click((await within(project).findByText("000004-2")).closest("tr") as HTMLElement);
+  await within(project).findByRole("form", { name: "Коробка 000004-2" });
   expect(screen.queryByText(/^Коробка 000003-4 принята/)).not.toBeInTheDocument();
+});
+
+// Ревью #1324: отказ сервера по коробке А не стоит над кнопками коробки Б.
+it("drops the refusal of one box when the inspector picks another", async () => {
+  qualityFetch({ boxes: [box("000003-4", 3, assembly), box("000004-2", 4, assembly)] },
+    (path) => (path.endsWith("/qc") ? new Response(JSON.stringify({ detail: "Коробка 000003-4: КСВН не измерен" }), { status: 409 }) : null));
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  decide(dialog, "5", "0");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("КСВН не измерен");
+  const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
+  fireEvent.click((await within(project).findByText("000004-2")).closest("tr") as HTMLElement);
+  const other = await within(project).findByRole("form", { name: "Коробка 000004-2" });
+  expect(within(other).queryByRole("alert")).not.toBeInTheDocument();
 });
 
 it("keeps a server refusal of the box acceptance in words above the action row", async () => {

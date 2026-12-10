@@ -131,7 +131,7 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
   /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
   regRow?: { status: string; date: string; grn: string };
   serialId: string;
@@ -152,6 +152,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
    *  у следующего, пока не сменят КБ (обход 09.12.2026: не выбирать одно и то же 8 раз). Выбор — `onToolPicked`. */
   tools?: Partial<Record<string, string>>;
   onToolPicked?: (kind: string, instrumentId: string) => void;
+  /** Рабочее место: брак или доработка записаны — строка итога («КБ1.5 — брак записан»), т. к. выбор уходит дальше. */
+  onDecided?: (text: string) => void;
   /** Карточка задания: «Замерить на ВАЦ» — её панель ВАЦ на это изделие. */
   onMeasure?: () => void;
   /** Обновить замер (панель ВАЦ записала новый): меняется — карточка перечитывается. */
@@ -302,7 +304,9 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   async function decideAndMove(body: Parameters<typeof qualityApi.decide>[1], closeForm: () => void) {
     const next = card?.nav?.next_waiting?.serial_id;
     let done = false;
+    const label = card ? shortName(card.item) || itemNumber(card.item) : "";
     await write(() => qualityApi.decide(serialId, body), () => { closeForm(); done = true; });
+    if (done) onDecided?.(`${label} — ${body.decision === "reject" ? "брак записан" : "отправлено на доработку"}`);
     if (done && next && next !== serialId) onNavigate?.(next);
   }
 
@@ -365,6 +369,7 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
               {check.source && <div className="qci-basis">Основание: {check.source}</div>}</td>
             <td>{NEEDS_INSTRUMENT.has(check.kind) ? <>
               <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
+                title={(() => { const chosen = card.instruments.find((entry) => entry.id === instrumentOf(check)); return chosen ? `${chosen.inventory_number} ${chosen.name}` : undefined; })()}
                 onChange={(event) => { const id = event.target.value; setPicked((current) => ({ ...current, [check.position]: id })); if (id) onToolPicked?.(check.kind, id); }}>
                 <option value="">{card.instruments.length ? "— выберите СИ —" : "нет действующих СИ"}</option>
                 {tools.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}

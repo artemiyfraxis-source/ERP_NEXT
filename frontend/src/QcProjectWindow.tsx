@@ -59,7 +59,7 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
   return <button type="button" className="qcwp-kb" aria-pressed={selected} onClick={onSelect}>
     <span className="t"><b>{kb.kb}</b>{suffix && <span className="muted tabular"> ({kb.task_number})</span>}</span>
     <span className="n" title={kb.name}>{kb.name}</span>
-    {kb.escalated ? <span className="c tone-danger">сплошной — выборка не прошла</span> : controlText(kb) && <span className="c">{controlText(kb)}</span>}
+    {kb.escalated ? <span className="c tone-danger">сплошной — выборка не прошла</span> : controlText(kb) && <span className="c" title={controlText(kb)}>{controlText(kb)}</span>}
     <span className="q tabular">{counts.items} шт
       {counts.idle > 0 && <> · не сдано <b>{counts.idle}</b></>}
       {counts.waiting > 0 && <> · ждут <b>{counts.waiting}</b></>}
@@ -139,7 +139,7 @@ function BatchTable({ kb, waiting, history, picked, onPick }: {
  *  закреплённой нижней строке. Поверх открываются только окна решения (брак, доработка, «Принять партию») и замера.
  *  Правила приёмки — на сервере: окно показывает его отказы словами. */
 export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
-  instruments = [], instrumentsError = false, boxPane }: {
+  instruments = [], instrumentsError = false, boxPane, onPick }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
@@ -162,6 +162,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   instrumentsError?: boolean;
   /** Решение по ждущей коробке в правой части (окно коробки без своей рамки). */
   boxPane?: (group: QcBoardGroup) => ReactNode;
+  /** Контролёр сам выбрал другое (строка, скан, КБ): итог и отказ прошлого дела больше не относятся к выбранному. */
+  onPick?: () => void;
 }) {
   const counts = project.counts;
   const perKb = new Map<string, number>();
@@ -179,11 +181,24 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [scanning, setScanning] = useState(false);
   // Прибор по виду проверки, выбранный у прошлого изделия КБ, — до смены КБ.
   const [tools, setTools] = useState<Partial<Record<string, string>>>({});
+  // Итог решения здесь же («КБ1.5 — брак записан»): до следующего действия контролёра.
+  const [localNotice, setLocalNotice] = useState("");
+
+  /** Другая КБ — с чистого листа: прибор, запомненный у прошлой КБ, итог и строка скана к ней не относятся. Один путь для
+   *  выбора КБ слева, скана в строке над таблицей и скана на доске. */
+  function enterKb(taskId: string) {
+    if (taskId === kbTask) return;
+    setKbTask(taskId); setTools({}); setLocalNotice(""); setScanNote("");
+  }
+  /** Выбор самим контролёром (строка, скан): итог прошлого дела уходит. */
+  function userPick(next: Picked | null) {
+    setPicked(next); setLocalNotice(""); onPick?.();
+  }
 
   // Новый скан на доске при открытом окне — сразу его КБ и изделие.
   useEffect(() => {
     if (!highlight) return;
-    if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) setKbTask(highlightTask);
+    if (highlightTask && project.kbs.some((entry) => entry.task_id === highlightTask)) enterKb(highlightTask);
     setPicked({ kind: "serial", id: highlight });
   }, [highlight, highlightTask]);
 
@@ -227,7 +242,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
 
   function selectKb(taskId: string) {
     if (taskId === kb?.task_id) return;
-    setKbTask(taskId); setPicked(null); setScanNote(""); setTools({});
+    enterKb(taskId); userPick(null);
   }
   const changed = async () => { setBump((value) => value + 1); await onChanged?.(); };
 
@@ -238,12 +253,12 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
     if (!text || scanning) return;
     setScanNote("");
     const box = waitingBoxes.find((group) => group.box && boxMatches(group.box, text));
-    if (box) { setPicked({ kind: "box", key: box.key }); setScan(""); return; }
+    if (box) { userPick({ kind: "box", key: box.key }); setScan(""); return; }
     setScanning(true);
     try {
       const found = (await qualityApi.scan(text)).items.filter((match) => project.kbs.some((entry) => entry.task_id === match.task_id));
       if (found.length === 1) {
-        setKbTask(found[0].task_id); setPicked({ kind: "serial", id: found[0].serial_id }); setScan("");
+        enterKb(found[0].task_id); userPick({ kind: "serial", id: found[0].serial_id }); setScan("");
       } else setScanNote(found.length ? `«${text}» — несколько изделий, уточните номер` : `«${text}» — в проекте ${projectLabel(project.project)} такого изделия нет`);
     } catch (reason) {
       setScanNote(reason instanceof Error ? reason.message : "Поиск изделия не выполнен");
@@ -259,6 +274,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
       workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => setPicked({ kind: "serial", id: serialId })}
+      onDecided={setLocalNotice}
       sampleOf={card?.items.find((item) => item.serial_id === picked.id)?.sample_of ?? ""} />;
   } else if (pickedBox) {
     pane = canQuality && boxPane ? boxPane(pickedBox) : <div className="qcwp-summary">
@@ -297,7 +313,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <span className="tone-danger">Брак <b className="tabular">{counts.rejected}</b></span>
         <span className="tone-ok">Годны <b className="tabular">{counts.accepted}</b></span>
       </div>
-      {notice && <div className="success-banner qcp-notice" role="status">{notice}</div>}
+      {(localNotice || notice) && <div className="success-banner qcp-notice" role="status">{localNotice || notice}</div>}
       <div className="qcwp-grid">
         <nav className="qcwp-kbs" aria-label="КБ проекта">
           {project.kbs.map((entry) => <KbButton key={entry.task_id} kb={entry} suffix={(perKb.get(entry.kb) ?? 0) > 1}
@@ -317,8 +333,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
-              : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={setPicked} />
-              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => setPicked({ kind: "serial", id })} />
+              : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={userPick} />
+              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} />
               : cardError ? <p className="error-banner" role="alert">{cardError}</p>
               : <p className="empty qcp-load">Загрузка…</p>}
             {card && cardError && <p className="error-banner" role="alert">{cardError}</p>}

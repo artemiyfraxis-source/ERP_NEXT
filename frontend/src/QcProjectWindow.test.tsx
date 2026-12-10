@@ -5,10 +5,12 @@ import { QcProjectWindow } from "./QcProjectWindow";
 // Правая часть — своя карточка изделия (QcItemPanel, свои тесты): здесь заглушка, видно, какое изделие открыто и что окно
 // передаёт ему (рабочее место, запомненный прибор, переход к следующему).
 vi.mock("./QcItemWindow", () => ({
-  QcItemPanel: (props: { serialId: string; workplace?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void; onToolPicked?: (kind: string, id: string) => void }) =>
+  QcItemPanel: (props: { serialId: string; workplace?: boolean; tools?: Record<string, string>; onNavigate?: (id: string) => void;
+    onToolPicked?: (kind: string, id: string) => void; onDecided?: (text: string) => void }) =>
     <div data-testid="pane" data-workplace={String(Boolean(props.workplace))} data-tools={JSON.stringify(props.tools ?? {})}>изделие {props.serialId}
       <button type="button" onClick={() => props.onNavigate?.("s4")}>дальше</button>
-      <button type="button" onClick={() => props.onToolPicked?.("dimensions", "si-1")}>прибор</button></div>,
+      <button type="button" onClick={() => props.onToolPicked?.("dimensions", "si-1")}>прибор</button>
+      <button type="button" onClick={() => { props.onDecided?.("КБ4.3 — брак записан"); props.onNavigate?.("s4"); }}>брак</button></div>,
 }));
 import { qualityApi, type QcBoard, type QcCounts, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
@@ -269,4 +271,39 @@ it("offers «Принять партию» only for a serial КБ with items wai
     expect(screen.queryByRole("button", { name: /^Принять партию \(/ }), name).not.toBeInTheDocument();
     view.unmount();
   }
+});
+
+// Ревью #1324: скан изделия другой КБ (в строке над таблицей и на доске) — с чистого листа, как выбор КБ слева.
+it("forgets the remembered instrument when a scan opens an item of another КБ", async () => {
+  vi.spyOn(qualityApi, "task").mockImplementation((id) => Promise.resolve(id === "t5" ? card([row(7, "waiting", { serial_id: "s7", factory_number: "FRX.831К.КБ3.7" })]) : card(items4)));
+  vi.spyOn(qualityApi, "scan").mockResolvedValue({ items: [{ serial_id: "s7", serial_number: "", factory_number: "FRX.831К.КБ3.7", task_id: "t5", task_number: "", project: "831К.", item: "", short: ".КБ3.7", status: "" }] });
+  const props = { project: project([kb(), kb({ task_id: "t5", kb: "КБ3" })]), board: board(), canQuality: true, close: vi.fn(), onOpenTask: vi.fn(), onOpenBatch: vi.fn() };
+  const { rerender } = render(<QcProjectWindow {...props} />);
+  await table();
+  fireEvent.click(await screen.findByRole("button", { name: "прибор" }));
+  const field = screen.getByRole("searchbox", { name: "Скан или номер в проекте" });
+  fireEvent.change(field, { target: { value: "FRX.831К.КБ3.7" } });
+  fireEvent.submit(field);
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s7"));
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-tools", "{}");
+  // Назад в КБ4, прибор снова выбран — скан на доске уводит в КБ3 и тоже забывает его.
+  fireEvent.click(screen.getByRole("button", { name: /^КБ4/ }));
+  await table();
+  fireEvent.click(await screen.findByRole("button", { name: "прибор" }));
+  rerender(<QcProjectWindow {...props} highlight="s7" highlightTask="t5" />);
+  await waitFor(() => expect(screen.getByTestId("pane")).toHaveTextContent("изделие s7"));
+  expect(screen.getByTestId("pane")).toHaveAttribute("data-tools", "{}");
+});
+
+it("says the reject was recorded after the selection moved on, until the next pick", async () => {
+  const onPick = vi.fn();
+  show({ onPick });
+  await table();
+  fireEvent.click(await screen.findByRole("button", { name: "брак" }));
+  expect(screen.getByRole("status")).toHaveTextContent("КБ4.3 — брак записан");
+  expect(rowOf(4)).toHaveAttribute("aria-selected", "true");
+  expect(onPick).not.toHaveBeenCalled();
+  fireEvent.click(rowOf(1));
+  expect(screen.queryByText("КБ4.3 — брак записан")).not.toBeInTheDocument();
+  expect(onPick).toHaveBeenCalledTimes(1);
 });
