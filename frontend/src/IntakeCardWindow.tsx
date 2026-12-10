@@ -88,7 +88,6 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     const production = card.column === "production";
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
       {head}
-    {leaveWindow}
       {leaveWindow}
       <div className="board-table-wrap"><table className="board-table">
         <thead><tr>{takeable.length > 0 && <th aria-label="Принять"></th>}<th>КБ</th><th>Наименование</th>{production
@@ -127,6 +126,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const trackNeeded = needsTrack(shipment);
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
     {head}
+    {leaveWindow}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
         button={active ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-pl", label: "Сформировать PL" })}>Сформировать PL</button> : undefined} />

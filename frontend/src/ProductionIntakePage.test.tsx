@@ -249,6 +249,21 @@ describe("доска по стадиям", () => {
     await waitFor(() => expect(within(dialog).getByText("Петров")).toBeInTheDocument());
   });
 
+  it("карточка отправки: «Закрыть» при несохранённой правке спрашивает окном, «Уйти без сохранения» закрывает", async () => {
+    shipments = SHIPMENTS();
+    await load(warehouse);
+    fireEvent.click(within(cardsIn("Упаковано")[0]).getByRole("button", { name: /^Открыть 828К\./ }));
+    const dialog = await screen.findByRole("dialog", { name: /Карточка/ });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Редактировать: Документы" }));
+    fireEvent.change(within(dialog).getByRole("textbox", { name: "№ УПД" }), { target: { value: "У-9" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+    expect(screen.getByRole("dialog", { name: /Карточка/ })).toBeInTheDocument();
+    fireEvent.click(within(screen.getByRole("dialog", { name: /Карточка/ })).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Карточка/ })).toBeNull());
+  });
+
   it("главная кнопка «Внести УПД…» открывает окно сразу в правке поля УПД", async () => {
     shipments = SHIPMENTS();
     shipments = [shipment({ missing_data: [], missing_ship: ["тип УПД"] })];

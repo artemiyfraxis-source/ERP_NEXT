@@ -332,14 +332,16 @@ export function App() {
   // «Карточка проекта» from the production plan (SUPPLYMAP planAct_ 'card' → openKitsetCard): the kitset card
   // in «Проекты».
   function openProjectCard(project: string) {
-    go({ section: "projects", block: null });
-    const url = new URL(window.location.href);
-    url.searchParams.set("project", project);
-    window.history.replaceState({}, "", url);
+    leave(() => {
+      go({ section: "projects", block: null });
+      const url = new URL(window.location.href);
+      url.searchParams.set("project", project);
+      window.history.replaceState({}, "", url);
+    });
   }
   // «Личная карточка»: own (no id) or someone else's (staffdir view); the edit form of «Сотрудники» opens on the card's «Редактировать».
   const openCard = (user?: string) => goAsk({ section: "card", block: null, user: user ?? null });
-  const openStaffEdit = (user: string) => go({ section: "staff", block: null, user });
+  const openStaffEdit = (user: string) => goAsk({ section: "staff", block: null, user });
   // A block with a single visible section opens that section directly: a screen with one card is a
   // wasted click (SUPPLYMAP openHomeBlock).
   function openBlock(id: BlockId) {
@@ -350,7 +352,8 @@ export function App() {
 
   // «Режим админа» (SUPPLYMAP toggleAdmin → portalToggleAdmin): the role and sections change, so back to the home screen.
   const [switching, setSwitching] = useState(false);
-  async function toggleAdmin() {
+  const toggleAdmin = () => leave(() => void switchAdminMode());
+  async function switchAdminMode() {
     if (!principal || switching) return;
     setShellError("");
     setSwitching(true);
