@@ -25,8 +25,10 @@ export interface KitRow {
   place: string;
   /** Площадка (ЦАР / ЖУК): «2B4» без неё неоднозначно. */
   site: string;
-  /** Состояние строки одним словом и его тон. */
+  /** Состояние строки одним словом и его тон («найдено», «похоже — проверьте», «не хватает: есть 10 шт», …). */
   state: string;
+  /** Тихая вторая часть состояния — почему так: «по наименованию», «тот же артикул», «похожий артикул». */
+  why: string;
   tone: Tone;
   /** Можно отметить для «Взять отмеченные»: сервер нашёл точные партии. */
   takeable: boolean;
@@ -45,17 +47,21 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     if (!request) continue;
     const line = request.lines.find((item) => item.id === position.line_id);
     const lot = position.lots[0];
-    let state = "ждёт поставки"; let tone: Tone = "neutral"; let order = 1;
-    // «тот же артикул» — только совпадение по артикулу КД (с наименованием или когда наименование ничего не нашло);
-    // совпало наименование — так и пишем (ревью RD3).
-    if (position.group === "found") { state = matchLabelText(position.match ?? lot?.match) || "совпадает"; tone = "success"; order = 0; }
-    else if (position.group === "similar") { state = position.note || "похожий артикул"; tone = "warning"; order = 0; }
+    let state = "ждёт поставки"; let why = ""; let tone: Tone = "neutral"; let order = 1;
+    // Чип — СОСТОЯНИЕ, причина — тихой второй частью (координатор RD3): «найдено · по наименованию», «похоже — проверьте ·
+    // похожий артикул»; «не хватает: есть 10 шт» и «другая единица» — сами состояния.
+    if (position.group === "found") { state = "найдено"; why = matchLabelText(position.match ?? lot?.match); tone = "success"; order = 0; }
+    else if (position.group === "similar") {
+      const note = position.note || "похожий артикул";
+      const own = /^(не хватает|другая единица)/.test(note);
+      state = own ? note : "похоже — проверьте"; why = own ? "" : note; tone = "warning"; order = 0;
+    }
     else if (position.group === "picked") { state = line && isOffBook(line) ? "есть, не заведено" : "взято"; tone = "info"; order = 2; }
     else if (line && absentMark(line)) { state = "нет на складе"; tone = "danger"; }
     const place = lot?.place ?? (line?.lot?.storage_location ?? "");
     const site = lot?.warehouse ?? line?.lot?.warehouse ?? "";
     rows.push({
-      position, request, line, place, site, state, tone,
+      position, request, line, place, site, state, why, tone,
       takeable: position.group === "found", order,
     });
   }
@@ -149,9 +155,11 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const allOn = takeable.length > 0 && marked.length === takeable.length;
   const toggle = (id: string) => setChecked((current) => { const next = new Set(current); if (next.has(id)) next.delete(id); else next.add(id); return next; });
 
-  function take() {
-    if (!marked.length) return;
-    const lines = marked.map((row) => {
+  /** «Взять» строки (координатор RD3: действие строки — в её ячейке): тот же `take-lines` с одной строкой и её партией со скана. */
+  function takeOne(row: KitRow) { send([row]); }
+  function take() { if (marked.length) send(marked); }
+  function send(chosenRows: KitRow[]) {
+    const lines = chosenRows.map((row) => {
       const pin = pins.get(row.position.line_id);
       return { request_id: row.request.id, line_id: row.position.line_id, ...(pin ? { lots: [{ lot_id: pin.lot_id }] } : {}) };
     });
@@ -302,15 +310,19 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               <td className="kit-name" title={row.position.name}>{row.position.name}</td>
               <td className="mono kit-art">{row.position.article || "—"}</td>
               <td className="num">{qty(row.position.need)}<span className="kit-unit-inline"> {row.position.unit}</span></td>
-              <td className="num kit-take">{taking == null ? "—" : qty(taking)}</td>
+              <td className="num kit-take">{canEdit && row.takeable
+                ? <button type="button" className="secondary small kit-take-one" disabled={busy} aria-label={`Взять ${qty(taking)} ${row.position.unit}: ${row.position.name}${many ? `, ${kbName(row.request)}` : ""}`}
+                  onClick={() => takeOne(row)}>Взять {qty(taking)}</button>
+                // Строка, где нужен выбор, — «Выбрать…» в той же ячейке, где у найденной «Взять» (действие строки — в её ячейке).
+                : canEdit && row.position.group === "similar" ? <button type="button" className="secondary small" disabled={busy}
+                  onClick={() => setPicker(picker?.lineId === id ? null : { kind: "lot", lineId: id })} aria-expanded={picker?.lineId === id}>Выбрать…</button>
+                : taking == null ? "—" : qty(taking)}</td>
               <td className="kit-unit">{row.position.unit}</td>
               <td className="mono">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
                 : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.position.lots.length > 1 ? ` +${row.position.lots.length - 1}` : ""}` : row.line?.lot?.grn ?? "—"}</td>
               <td className="num">{lot && row.position.group !== "picked" ? qty(lot.free) : "—"}</td>
-              <td>{why ? <StatusChip tone={why.startsWith("взято") ? "warning" : "danger"} title={why}>{why}</StatusChip> : <StatusChip tone={row.tone} title={row.state}>{row.state}</StatusChip>}</td>
+              <td>{why ? <StatusChip tone={why.startsWith("взято") ? "warning" : "danger"} title={why}>{why}</StatusChip> : <StatusChip tone={row.tone} title={row.why ? `${row.state} · ${row.why}` : row.state}>{row.state}{row.why && <span className="kit-why"> · {row.why}</span>}</StatusChip>}</td>
               <td className="kit-act">
-                {canEdit && row.position.group === "similar" && <button type="button" className="secondary small" disabled={busy}
-                  onClick={() => setPicker(picker?.lineId === id ? null : { kind: "lot", lineId: id })} aria-expanded={picker?.lineId === id}>Выбрать…</button>}
                 <CardMenu items={items} label={row.position.name} />
                 {offBookAt?.lineId === id && row.line && (() => {
                   const bulk = offBookAt.all ? bulkOf(row) : null;

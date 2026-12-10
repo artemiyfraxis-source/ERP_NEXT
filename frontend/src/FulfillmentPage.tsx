@@ -589,7 +589,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   // Disabled, not hidden, when nothing is ready: the title says why (the first КБ that is not).
   const issueWhy = issuableRequests.length ? undefined
     : requests.length && requests.every((request) => CLOSED_STATUSES.includes(request.status)) ? "Все КБ проекта уже выданы"
-    : `Нет КБ, готовых к выдаче${requests[0] ? `: ${kbOf(requests[0])} — ${notIssuable(requests[0])}` : ""}`;
+    : `нечего выдавать${requests[0] ? `: ${requests.length > 1 ? `${kbOf(requests[0])} — ` : ""}${notIssuable(requests[0])}` : ""}`;
   // A КБ sent again after its cancel shows only its live request; one cancelled request per КБ is enough of a trace.
   const liveKbs = new Set(requests.map((request) => kbOf(request)));
   const gone = [...new Map(cancelled.filter((request) => !liveKbs.has(kbOf(request))).map((request) => [kbOf(request), request])).values()]
@@ -627,7 +627,10 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
         {kbOf(request)} · отменена · {request.number}
       </span>)}
     </div>
-    {canGive && <button className="primary project-issue-btn" aria-expanded={choosing && canIssue} disabled={!canIssue || Boolean(busyId)} title={issueWhy} onClick={() => setChoosing((value) => !value)}>{issueLabel}</button>}
+    {canGive && <button className="primary project-issue-btn" aria-expanded={choosing && canIssue} disabled={!canIssue || Boolean(busyId)} title={issueWhy}
+      aria-describedby={issueWhy ? `issue-why-${project}` : undefined} onClick={() => setChoosing((value) => !value)}>{issueLabel}</button>}
+    {/* Почему «Выдать комплекты» недоступна — тут же, текстом (координатор RD3), а не только во всплывающей подсказке. */}
+    {canGive && issueWhy && <span id={`issue-why-${project}`} className="project-issue-why muted">{issueWhy}</span>}
     </div>
     {current
       ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} busy={busyId === current.id} {...cardProps}

@@ -1289,7 +1289,7 @@ it("keeps the issue button visible but disabled, with the reason, when no КБ i
   expect(screen.getByRole("tab", { name: "КБ1 · закрыто" })).toBeInTheDocument();
   const issue = screen.getByRole("button", { name: "Выдать комплекты" });
   expect(issue).toBeDisabled();
-  expect(issue).toHaveAttribute("title", expect.stringContaining("Нет КБ, готовых к выдаче"));
+  expect(issue).toHaveAttribute("title", expect.stringContaining("нечего выдавать"));
 });
 
 it("gives no issue action without the handout right", async () => {

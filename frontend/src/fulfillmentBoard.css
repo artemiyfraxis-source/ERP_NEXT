@@ -221,3 +221,9 @@
 /* «713К.4 · КБ1, КБ2» не режется многоточием в узкой колонке (1024): заголовок переносится по словам. */
 .board.fb[data-mode="all"] .board-card-title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; }
 .board.fb .board-card.is-closed .board-card-tail.is-who { color: var(--foreground); white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: normal; word-break: keep-all; }
+/* Состояние строки набора: слово — само состояние, причина — тише (координатор RD3). «Взять» — в ячейке «Берём». */
+.kit-grid .kit-why { font-weight: 400; opacity: .75; }
+.kit-grid .kit-take-one { white-space: nowrap; }
+.project-issue-why { align-self: center; font-size: 12px; }
+@media (max-width: 1180px) { .kit-grid .kit-take { display: table-cell; } }
+@media (max-width: 1180px) { .kit-grid .kit-why { display: none; } }  /* причина — во всплывающей подсказке чипа */
