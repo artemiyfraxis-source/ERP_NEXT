@@ -44,7 +44,7 @@
   .pf-wide { grid-column: 1 / -1; max-width: none; }
   .pf-value { white-space: normal; overflow-wrap: anywhere; }
   /* Меню «Ещё ▾» привязано к шапке, а не к кнопке: список не выходит за левый край экрана. */
-  .kit-head { position: relative; }
+  .page-head.kit-head { position: relative; }
   .kit-head .kit-more { position: static; }
   .kit-more .more-menu-list { left: 0; right: 0; min-width: 0; max-width: none; }
   .kit-more .more-menu-list a, .kit-more .more-menu-list button { white-space: normal; height: auto; min-height: 40px; padding-top: 8px; padding-bottom: 8px; }

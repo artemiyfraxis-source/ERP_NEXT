@@ -54,7 +54,7 @@
 }
 @media (pointer: coarse) {
   /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз. */
-  .page-window { max-height: calc(100dvh - 32px); }
+  .page-window:has(> .pw-form) { max-height: calc(100dvh - 32px); }
   .pw-form { max-height: calc(100dvh - 32px); }
   .pw-body input, .pw-body select, .pw-body textarea { min-height: 44px; }
   .pw-body .link-button, .pw-body .secondary.small { min-height: 44px; }

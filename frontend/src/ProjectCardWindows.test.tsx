@@ -1,15 +1,15 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { kitsetsApi, type KitsetComponent, type KitsetLot, type WarehouseLot } from "./api";
+import { kitsetsApi, type KitsetComponent, type KitsetLot, type KitsetStockLot } from "./api";
 import { FolderDialog } from "./ProjectCardView";
 import { LotPicker } from "./ProjectSpecTab";
 import { ProjectWindow } from "./ProjectWindow";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-const lot = (grn: string, name: string) => ({
-  id: grn, lot_id: grn, version: 1, warehouse: "ЦАР", grn, package: "", article: "XHP-4", name, unit: "шт", storage_location: "A1", available: "10", reserved: "",
-}) as unknown as WarehouseLot;
+const lot = (grn: string, name: string): KitsetStockLot => ({
+  lot_id: grn, version: 1, warehouse: "ЦАР", grn, package: "", article: "XHP-4", name, unit: "шт", storage_location: "A1", available: "10", reserved: "",
+});
 const component = (patch: Partial<KitsetComponent> = {}): KitsetComponent => ({
   art: "XHP-4", type: "Разъём", name: "Колодка четырёхконтактная", link: "", per: "1", scrap: "0", batch: "1", unit: "шт", lot: null, ...patch,
 });
