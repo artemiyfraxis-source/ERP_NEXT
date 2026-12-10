@@ -787,6 +787,8 @@ class ProductionOutput:
     defect_quantity: Decimal
     output_box_id: UUID
     correction_of_id: UUID | None = None
+    # Сдача после доработки (0263): годные по записи брака с решением «Доработка» — без входов и без брака.
+    rework_of_defect_id: UUID | None = None
 
 
 @dataclass(frozen=True)
@@ -863,6 +865,25 @@ class DefectRecord:
         if self.status is not DefectStatus.PENDING:
             raise ProductionValidationError("Решение по браку уже принято")
         return replace(self, status=DefectStatus.DECIDED, version=self.version + 1)
+
+    def rework_handed(self, disposition: DefectDisposition | None, reworked: Decimal, quantity: Decimal) -> DefectRecord:
+        """«Сдать после доработки» N шт по этой записи: решение «Доработка», запись не заменена исправлением, N — целое
+        больше нуля (целое — проверяет исполнение по единице выхода операции) и не больше «брак − уже доработано».
+        Версия +1: две сдачи по одной загрузке формы не пройдут."""
+        if self.replaced_by_output_id is not None:
+            raise ProductionValidationError(f"Запись брака {self.number} заменена исправлением — сдавайте по новой записи")
+        if self.status is not DefectStatus.DECIDED or disposition is not DefectDisposition.REWORK:
+            raise ProductionValidationError(f"По браку {self.number} нет решения «Доработка» — сдавать после доработки нечего")
+        amount = Decimal(quantity)
+        if not amount.is_finite() or amount <= 0:
+            raise ProductionValidationError("Сдать после доработки — больше нуля")
+        left = self.quantity - Decimal(reworked)
+        if amount > left:
+            raise ProductionValidationError(
+                f"По браку {self.number} доработать можно ещё {_count(max(left, Decimal(0)))} шт из {_count(self.quantity)}"
+                f" — {_count(amount)} шт больше",
+            )
+        return replace(self, version=self.version + 1)
 
     def mark_replaced(self, output_id: UUID) -> DefectRecord:
         """Quantity, status and decision stay as recorded; only the replacement is noted."""

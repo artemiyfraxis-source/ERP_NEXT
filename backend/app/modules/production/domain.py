@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from enum import Enum
 from functools import cached_property
 from math import ceil
@@ -241,6 +241,11 @@ class ProductionOperation:
         return tuple(item.position for item in self.etk_ops) or (self.position,)
 
     @property
+    def output_unit(self) -> str:
+        """Единица выхода: у операции задания её не хранится — все ПФ сдаются штуками (`PIECES`)."""
+        return PIECES
+
+    @property
     def split(self) -> bool:
         """Операция раздроблена по штукам между людьми (у каждого своя доля и своё время)."""
         return any(share.quantity is not None for share in self.shares)
@@ -380,6 +385,79 @@ def unit_factors(operations: tuple[ProductionOperation, ...]) -> dict[UUID, Deci
     return factors
 
 
+# Единица выхода операции: штуки. У операции задания единицы нет (сегодня все ПФ сдаются штуками, обход 08.12,
+# PB-2a), поэтому годные и брак — целые; операция с другой единицей примет дробь (`ProductionOperation.output_unit`).
+PIECES = "шт"
+# Доля полуфабриката хранится с 6 знаками (0,333333): тираж × доли может не дойти до целого на миллионные.
+SHARE_STEP = Decimal("0.000001")
+
+
+def snap_whole(value: Decimal, tolerance: Decimal) -> Decimal:
+    """Целое, если value от него не дальше tolerance (0,333333 × 3 × 10 = 9,99999 → 10), иначе value как есть."""
+    nearest = value.to_integral_value()
+    return nearest if abs(value - nearest) <= tolerance else value
+
+
+def share_tolerance(quantity: int | Decimal, operations: tuple[ProductionOperation, ...]) -> Decimal:
+    """Допуск округления штук операции: тираж × 0,000001 на каждую стрелку графа (ошибка долей складывается по ним)."""
+    edges = sum(len(item.inputs) for item in operations)
+    return Decimal(quantity) * SHARE_STEP * max(1, edges)
+
+
+@dataclass(frozen=True)
+class OperationFlow:
+    """Факт операции для расчёта достижимого (`reachable_units`), в её штуках: годные, сделано (годные + брак −
+    доработанное) и сколько её годных ещё лежит в коробках (не взято никем)."""
+    good: Decimal = Decimal(0)
+    processed: Decimal = Decimal(0)
+    available: Decimal = Decimal(0)
+
+
+def reachable_units(
+    task: ProductionTask,
+    flows: Mapping[UUID, OperationFlow],
+    taken: Mapping[tuple[UUID, UUID], Decimal],
+) -> dict[UUID, Decimal]:
+    """Сколько штук каждая операция может сделать, если брак выше по графу не вернётся (обход 08.12, PB-2a, план B
+    п. 4) — не больше нужного по заданию (`required_units`).
+
+    Вход «закрыт», когда сделал всё, что мог получить сам (сделано ≥ его достижимого): тогда потребителю достаётся то,
+    что он у входа уже взял (`taken`: (вход, потребитель) → штук входа, по рёбрам расхода), плюс то, что ещё лежит в
+    коробках входа, ÷ штук входа на одну (per_unit) — у каждого потребителя своё (резка кормит X1 и X2: брак X2 не
+    уменьшает X1). Незакрытый вход передаёт вниз свою потерю: его достижимое ÷ per_unit. У сборки — по самому бедному
+    входу. Штучная операция получает целые штуки (вниз, с допуском долей)."""
+    by_id = {item.id: item for item in task.operations}
+    tolerance = share_tolerance(task.quantity, task.operations)
+    reach: dict[UUID, Decimal] = {}
+
+    def visit(operation_id: UUID, path: frozenset[UUID]) -> Decimal:
+        if operation_id in reach:
+            return reach[operation_id]
+        operation = by_id[operation_id]
+        best = task.required_units(operation_id)
+        for edge in operation.inputs:
+            source = by_id.get(edge.input_operation_id)
+            if source is None or source.id in path:
+                continue
+            own = visit(source.id, path | {operation_id})
+            flow = flows.get(source.id, OperationFlow())
+            if flow.processed >= own:
+                amount = taken.get((source.id, operation_id), Decimal(0)) + flow.available
+            else:
+                amount = own
+            per_unit = edge.per_unit if edge.per_unit > 0 else Decimal(1)
+            via = amount / per_unit
+            if operation.output_unit == PIECES:
+                via = snap_whole(via, tolerance).to_integral_value(rounding=ROUND_FLOOR)
+            best = min(best, via)
+        reach[operation_id] = max(Decimal(0), best)
+        return reach[operation_id]
+
+    for item in task.operations:
+        visit(item.id, frozenset())
+    return reach
+
+
 def restructured_operations(
     old: tuple[ProductionOperation, ...],
     fresh: tuple[ProductionOperation, ...],
@@ -497,6 +575,9 @@ class ProductionTask:
     finished_at: datetime | None = None
     finished_by: str | None = None
     finish_basis: FinishBasis | None = None
+    # Недостача (миграция 0263): сколько изделий тиража финальный этап не сдал годными, когда задание закрыли
+    # «Выполнено» с подтверждением мастера; 0 — сдан весь тираж (и у любого незакрытого). CHECK в базе.
+    finished_short: int = 0
 
     def __post_init__(self) -> None:
         # Задание без единого входа (маршрут без схемы, старые вызовы) идёт сегодняшней цепочкой по номерам:
@@ -599,6 +680,14 @@ class ProductionTask:
         сданному — в штуках операции, как их сдаёт монтажник (execution.operation_quantity)."""
         return Decimal(self.quantity if products is None else products) * self.unit_factors.get(operation_id, Decimal(1))
 
+    def required_units(self, operation_id: UUID) -> Decimal:
+        """Сколько штук операция сдаёт по заданию (`operation_units` всего тиража), у штучной — целое с допуском долей
+        (0,333333 × 3 × 10 → 10): «больше, чем в задании» и «выполнена» сверяются с ним."""
+        units = self.operation_units(operation_id)
+        if self.operation(operation_id).output_unit != PIECES:
+            return units
+        return snap_whole(units, share_tolerance(self.quantity, self.operations))
+
     def operation(self, operation_id: UUID) -> ProductionOperation:
         operation = next((item for item in self.operations if item.id == operation_id), None)
         if operation is None:
@@ -682,17 +771,21 @@ class ProductionTask:
         return self._moved(ProductionStatus.CANCELLED if cancelled else ProductionStatus.RUNNING)
 
     def complete(
-        self, done: Decimal, required: Decimal, *, basis: FinishBasis, at: datetime, by: str,
+        self, done: Decimal, required: Decimal, *, basis: FinishBasis, at: datetime, by: str, short: int = 0,
     ) -> ProductionTask:
         """«Выполнено»: сдано не меньше, чем нужно по заданию (ЖУК — «Сдано N шт», цех — годные финального этапа).
-        basis — этапы или сдача площадки; закрытие по отгрузке — `close_by_shipment` (без сверки сданного)."""
+        basis — этапы или сдача площадки; закрытие по отгрузке — `close_by_shipment` (без сверки сданного).
+        short — подтверждённая мастером недостача (обход 08.12, PB-2a): цех закрывает задание, хотя финальный этап
+        сдал меньше тиража; тогда сдано + недостача покрывают нужное, а недостача остаётся в задании (`finished_short`)."""
         if basis is FinishBasis.SHIPMENT:
             raise ProductionValidationError("Закрытие по отгрузке — отдельный переход (close_by_shipment)")
-        if self.status is ProductionStatus.RUNNING and done < required:
+        if short and (basis is not FinishBasis.STAGES or not 0 < short <= self.quantity):
+            raise ProductionValidationError(f"Задание {self.number}: недостача — от 1 до {self.quantity} шт, только у цеха")
+        if self.status is ProductionStatus.RUNNING and done + short < required:
             raise ProductionValidationError(
                 f"Задание {self.number}: сдано {_text(done)} из {_text(required)} шт — ещё не выполнено"
             )
-        return self._finished(basis, at, by)
+        return replace(self._finished(basis, at, by), finished_short=short)
 
     def close_by_shipment(self, *, at: datetime, by: str) -> ProductionTask:
         """«Выполнено» по отгрузке: изделия задания ушли заказчику в момент `at` — тираж считается сданным, хотя этапы
@@ -711,7 +804,8 @@ class ProductionTask:
     def reopen(self) -> ProductionTask:
         """Выполненное задание — снова в работу (ошибочно закрыли, отменили сдачу ЖУК): момент, автор и основание
         закрытия снимаются."""
-        return replace(self._moved(ProductionStatus.RUNNING), finished_at=None, finished_by=None, finish_basis=None)
+        return replace(self._moved(ProductionStatus.RUNNING), finished_at=None, finished_by=None, finish_basis=None,
+                       finished_short=0)
 
     def with_flow(
         self,

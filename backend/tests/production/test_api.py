@@ -845,7 +845,7 @@ def test_task_list_reports_operation_fact_state_and_wip(production_api):
 
     assert listed[0]["state"] == "не начата"
     assert listed[0]["wip"] == {"ok": "6", "closed": "0"}
-    assert listed[1]["fact"] == {"good": "3", "defect": "1", "processed": "4"}
+    assert listed[1]["fact"] == {"good": "3", "defect": "1", "processed": "4", "reworked": "0"}
     assert listed[1]["state"] == "в работе"
     assert listed[1]["wip"] == {"ok": "0", "closed": "3"}
     assert [item["operations"][0]["first"] for item in mine] == [True, False]

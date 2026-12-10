@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from hashlib import sha256
 import json
 import logging
@@ -67,7 +67,7 @@ from .plan import kit_stage_key
 from .scheduling import ScheduleVariant, schedule_task, schedule_variants, upstream_ids, waited_input
 from .marking_sources import expand_serial, serial_source
 from .archive_numbers import archive_block
-from .traceability import SerialStatus, clean_designation, default_designation, factory_number, factory_number_key
+from .traceability import DefectStatus, SerialStatus, clean_designation, default_designation, factory_number, factory_number_key
 
 logger = logging.getLogger(__name__)
 
@@ -1594,6 +1594,9 @@ class SetTaskDoneCommand:
     done: bool  # True — «Выполнено», False — «Вернуть в работу»
     actor: Actor
     now: datetime
+    # «Выполнено» с недостачей (обход 08.12, PB-2a): число из окна подтверждения — сколько изделий финальный этап не
+    # сдал годными. Должно совпасть с недостачей на момент записи; None — мастер её не подтверждал.
+    confirm_short: int | None = None
 
 
 def _locked(task_id: UUID, expected_version: int, uow) -> ProductionTask:
@@ -1772,7 +1775,7 @@ def cancel_delivery(command: CancelDeliveryCommand, uow: UnitOfWork) -> Producti
 
 
 def _done_quantity(task: ProductionTask, uow) -> tuple[Decimal, Decimal]:
-    """(сдано, нужно) для «Выполнено»: у площадки — «Сдано N шт», у цеха — годные финального этапа."""
+    """(сдано, нужно) для «Выполнено»: у площадки — «Сдано N шт», у цеха — годные финального этапа (с доработанными)."""
     if task.handed_to:
         return Decimal(delivered_total(uow.deliveries.for_task(task.id))), Decimal(task.quantity)
     final = task.final_operation
@@ -1780,18 +1783,46 @@ def _done_quantity(task: ProductionTask, uow) -> tuple[Decimal, Decimal]:
         (output.good_quantity for output in uow.outputs.active_for_tasks((task.id,)) if output.operation_id == final.id),
         Decimal(0),
     )
-    return good, task.operation_units(final.id)
+    return good, task.required_units(final.id)
+
+
+def _shortfall(task: ProductionTask, done: Decimal, required: Decimal, confirmed: int | None, uow) -> int:
+    """Недостача цеха при «Выполнено» (обход 08.12, PB-2a, план B п. 2): финальный этап сдал годными меньше тиража.
+    Закрыть можно, только подтвердив это число в окне (confirmed) — иначе отказ 409 со списком брака без решения
+    («закрыть с недостачей 3 шт: брак не решён по Б-12, Б-14»). Решать брак не обязательно (владелец 29.10: количества
+    предупреждают, жёсткий предел — только тираж КБ): нерешённый брак остаётся в своём списке. Начатая работа и
+    ни одной годной — отказ: такое задание отменяют, а не закрывают."""
+    if task.handed_to or done >= required:
+        return 0
+    short = int((required - done).to_integral_value(rounding=ROUND_CEILING))
+    if done <= 0:
+        raise ProductionValidationError(
+            f"Задание {task.number}: финальный этап не сдал ни одной годной — закрыть нечего, задание можно отменить")
+    refuse_open_work(task, uow)
+    if confirmed == short:
+        return short
+    pending = [item.number for item in uow.defects.for_tasks((task.id,)) if item.status is DefectStatus.PENDING]
+    if confirmed is not None:
+        raise ResourceConflict(f"Задание {task.number}: сдано изменилось — недостача теперь {short} шт, подтвердите заново")
+    raise ResourceConflict(
+        f"Задание {task.number}: закрыть с недостачей {short} шт"
+        + (f": брак не решён по {', '.join(pending)}" if pending else " — подтвердите недостачу")
+    )
 
 
 def set_task_done(command: SetTaskDoneCommand, uow: UnitOfWork) -> ProductionTask:
-    """«Выполнено» — когда сдан тираж; «Вернуть в работу» — выполненное задание снова в работе."""
+    """«Выполнено» — когда сдан тираж (у цеха — или с подтверждённой недостачей); «Вернуть в работу» — выполненное
+    задание снова в работе."""
     with uow:
         task = _locked(command.task_id, command.expected_version, uow)
         done, required = _done_quantity(task, uow)
+        short = 0
         if command.done:
             # У площадки «Выполнено» сверяется со «Сдано N шт» — основание сдача, у цеха — этапы.
             basis = FinishBasis.DELIVERY if task.handed_to else FinishBasis.STAGES
-            updated = task.complete(done, required, basis=basis, at=command.now, by=command.actor.name)
+            if task.status is ProductionStatus.RUNNING:
+                short = _shortfall(task, done, required, command.confirm_short, uow)
+            updated = task.complete(done, required, basis=basis, at=command.now, by=command.actor.name, short=short)
         else:
             if task.handed_to and task.status is ProductionStatus.DONE and done >= required:
                 raise ProductionValidationError(
@@ -1801,6 +1832,7 @@ def set_task_done(command: SetTaskDoneCommand, uow: UnitOfWork) -> ProductionTas
         uow.production.add(updated)
         _audit(updated, "production.done" if command.done else "production.reopened", command.actor, command.now, {
             "done": str(done), "required": str(required),
+            **({"short": short} if short else {}),
             **({"basis": updated.finish_basis.value} if updated.finish_basis else {}),
         }, uow)
         uow.commit()

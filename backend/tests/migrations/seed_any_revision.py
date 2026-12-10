@@ -210,9 +210,11 @@ def _inventory_era(metadata: MetaData) -> bool:
 def _cyclic_key(parent: str, referred: str) -> bool:
     """Keys the seeder leaves empty because their parent can only be made after the child: 0217 ties a measuring unit
     and its instrument binding both ways (deferred FKs); 0220 points a kit standard at its current measured revision
-    (nullable `(id, current_revision_id)` → the revision that itself needs the standard)."""
+    (nullable `(id, current_revision_id)` → the revision that itself needs the standard); 0263 points a «сдано после
+    доработки» output at its defect record, which itself names the output it came from."""
     return ((parent == "equipment_measuring_units" and referred == "equipment_instrument_bindings")
-            or (parent == "production_rf_kit_standards" and referred == "production_rf_standard_characterizations"))
+            or (parent == "production_rf_kit_standards" and referred == "production_rf_standard_characterizations")
+            or (parent == "production_outputs" and referred == "production_defects"))
 
 
 def _fill_order(metadata: MetaData) -> list[Table]:
@@ -397,6 +399,9 @@ _OVER_CHECK: dict[tuple[str, str], Any] = {
     ("production_tasks", "qc_norm_revision"): None,
     # 0239: a seeded task is not «Выполнено» — no closure moment, author or basis (CHECK: all three only when done).
     **{("production_tasks", name): None for name in ("finished_at", "finished_by", "finish_basis")},
+    # 0263: a task that is not «Выполнено» has no shortfall; a seeded output is a plain hand-in, not a rework return.
+    ("production_tasks", "finished_short"): 0,
+    ("production_outputs", "rework_of_defect_id"): None,
     # 0224: a seeded ОТК attempt is a decided «на доработку» (no partial UNIQUE of open attempts to collide on): the
     # inspector (a parent user) and time go with the decision, rework needs its reason, no box, defect or disposition.
     ("production_qc_reviews", "state"): "rework",

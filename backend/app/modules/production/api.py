@@ -20,7 +20,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW, moscow_now
 from app.shared.identity import Actor
 from app.shared.stored_files import decode_upload, file_response
-from app.shared.http_auth import Principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
+from app.shared.http_auth import Principal, authenticated_principal, production_edit_principal, require_section, production_overview_principal, production_quality_principal, production_view_principal, production_view_work_principal, section_allowed, shipping_warehouse_principal
 
 from .application import (
     Absence,
@@ -62,8 +62,8 @@ from .application import (
     update_flow,
 )
 from .domain import (
-    FLOW_MODE_NAMES, FlowMode, OperatorSkill, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift, delivered_total,
-    has_numbered_marks,
+    FLOW_MODE_NAMES, FlowMode, OperationFlow, OperatorSkill, ProductionTask, ProductionValidationError, TaskDelivery, WorkShift,
+    delivered_total, has_numbered_marks, reachable_units,
 )
 from .flow import EARLY_LIMIT, EARLY_NOTICE
 from .launchable import (
@@ -78,12 +78,14 @@ from .execution import (
     DecideDefectCommand,
     ManualOutputCommand,
     ReturnBoxCommand,
+    ReworkHandInCommand,
     SessionCommand,
     StartWorkCommand,
     SubmitWorkCommand,
     cancel_work,
     correct_box,
     decide_defect,
+    hand_in_rework,
     input_stages,
     material_operation,
     operation_quantity,
@@ -153,6 +155,16 @@ class DeliveryPayload(BaseModel):
 class TaskDonePayload(BaseModel):
     version: int = Field(ge=1)
     done: bool
+    # «Выполнено» с недостачей: число из окна подтверждения (сколько изделий не сдано годными); нет — не подтверждали.
+    confirm_short: int | None = Field(default=None, ge=1, le=1_000_000)
+
+
+class ReworkHandInPayload(BaseModel):
+    """«Сдать после доработки» по записи брака: версия записи из формы и сколько штук доработано."""
+    version: int = Field(ge=1)
+    quantity: Decimal = Field(gt=0, le=1_000_000)
+    # Монтажник, чьи штуки (мастер сдаёт за него); без него — тот, кто нажал.
+    operator_id: UUID | None = None
 
 
 class MachineBindingPayload(BaseModel):
@@ -440,11 +452,17 @@ def _op_state(processed: Decimal, quantity: Decimal) -> str:
     return "выполнена" if processed >= quantity else "в работе"
 
 
+def _empty_fact() -> dict:
+    return {"good": Decimal(0), "defect": Decimal(0), "ok": Decimal(0), "closed": Decimal(0)}
+
+
 def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
     """prodWorkFacts_ + prodWip_: per operation — good/scrap/processed and pieces in usable or waiting boxes.
 
     «ok» — штуки, которые можно брать дальше: сданные коробки операций без ОТК и принятые ОТК коробки последней
     операции; «closed» — ждут: коробки последней операции до ОТК, возвращённые на исправление, открытые.
+    «reworked» — сдано после доработки (те же штуки из брака, «сделано» не растёт); «taken» — взято у этапов-входов по
+    рёбрам расхода (вход → штук) и «defects» — записи брака операции с решением и доработанным (0263, PB-2a).
     boxes/outputs — уже прочитанные строки этих заданий (экран «Мои задания» читает только свои ПЗ)."""
     task_ids = {task.id for task in tasks}
     finals = set()
@@ -454,17 +472,37 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
         except ProductionValidationError:
             continue
     facts: dict[UUID, dict] = {}
+    reworked: dict[UUID, Decimal] = {}
     for output in (outputs if outputs is not None else uow.outputs.active_for_tasks(tuple(task_ids))):
-        fact = facts.setdefault(output.operation_id, {"good": Decimal(0), "defect": Decimal(0), "ok": Decimal(0), "closed": Decimal(0)})
+        fact = facts.setdefault(output.operation_id, _empty_fact())
         fact["good"] += output.good_quantity
         fact["defect"] += output.defect_quantity
+        again = output.good_quantity if output.rework_of_defect_id is not None else Decimal(0)
+        if again:
+            fact["reworked"] = fact.get("reworked", Decimal(0)) + again
+            reworked[output.rework_of_defect_id] = reworked.get(output.rework_of_defect_id, Decimal(0)) + again
         # Сдано каждым монтажником (годные + брак, в штуках операции) — для остатка его доли на доске мастера.
         by = fact.setdefault("by", {})
-        by[output.operator_id] = by.get(output.operator_id, Decimal(0)) + output.good_quantity + output.defect_quantity
+        by[output.operator_id] = by.get(output.operator_id, Decimal(0)) + output.good_quantity + output.defect_quantity - again
+    consumption = getattr(uow, "consumption", None)
+    for (source_id, target_id), quantity in (consumption.flows(tuple(task_ids)) if hasattr(consumption, "flows") else {}).items():
+        facts.setdefault(target_id, _empty_fact()).setdefault("taken", {})[source_id] = quantity
+    defects = getattr(uow, "defects", None)
+    records = defects.for_tasks(tuple(task_ids)) if hasattr(defects, "for_tasks") else []
+    decided = defects.dispositions([item.id for item in records]) if records else {}
+    for record in records:
+        done = reworked.get(record.id, Decimal(0))
+        facts.setdefault(record.operation_id, _empty_fact()).setdefault("defects", []).append({
+            "id": str(record.id), "number": record.number, "version": record.version,
+            "quantity": _number(record.quantity), "status": record.status.value, "operator_id": str(record.operator_id),
+            "disposition": decided[record.id].value if record.id in decided else None,
+            "reworked": _number(done), "rework_left": _number(max(Decimal(0), record.quantity - done))
+            if decided.get(record.id) is DefectDisposition.REWORK else "0",
+        })
     for box in (boxes if boxes is not None else uow.boxes.list(limit=100_000)):
         if box.task_id not in task_ids or box.available <= 0:
             continue
-        fact = facts.setdefault(box.operation_id, {"good": Decimal(0), "defect": Decimal(0), "ok": Decimal(0), "closed": Decimal(0)})
+        fact = facts.setdefault(box.operation_id, _empty_fact())
         if box.status is BoxStatus.CONFIRMED or (box.status is BoxStatus.OPERATOR_CLOSED and box.operation_id not in finals):
             fact["ok"] += box.available
         elif box.status in {BoxStatus.OPEN, BoxStatus.OPERATOR_CLOSED, BoxStatus.RETURNED}:
@@ -473,14 +511,41 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
     return facts
 
 
-def _fact_result(fact: dict | None, quantity: Decimal) -> dict:
-    fact = fact or {"good": Decimal(0), "defect": Decimal(0), "ok": Decimal(0), "closed": Decimal(0)}
-    processed = fact["good"] + fact["defect"]
+def _processed(fact: dict) -> Decimal:
+    """Сделано операцией: годные + брак − доработанное (сдача после доработки — те же штуки из брака)."""
+    return fact["good"] + fact["defect"] - fact.get("reworked", Decimal(0))
+
+
+def _fact_result(fact: dict | None, quantity: Decimal, reachable: Decimal | None = None) -> dict:
+    """Факт операции. reachable_quantity — сколько она может сделать, если брак выше по графу не вернётся
+    (`domain.reachable_units`): «выполнена», когда сделано всё достижимое; lost — штуки, ушедшие в брак выше (решает
+    мастер); defects — записи брака операции: решение, доработано и сколько ещё можно сдать после доработки."""
+    fact = fact or _empty_fact()
+    processed = _processed(fact)
+    reach = quantity if reachable is None else min(quantity, reachable)
     return {
-        "fact": {"good": _number(fact["good"]), "defect": _number(fact["defect"]), "processed": _number(processed)},
-        "state": _op_state(processed, quantity),
+        "fact": {"good": _number(fact["good"]), "defect": _number(fact["defect"]), "processed": _number(processed),
+                 "reworked": _number(fact.get("reworked", Decimal(0)))},
+        "state": "выполнена" if reach <= 0 < quantity else _op_state(processed, reach),
         "wip": {"ok": _number(fact["ok"]), "closed": _number(fact["closed"])},
+        "reachable_quantity": _number(reach),
+        "lost": _number(quantity - reach),
+        "defects": list(fact.get("defects", ())),
     }
+
+
+def _reachable(task: ProductionTask, facts: dict) -> dict[UUID, Decimal]:
+    """Достижимое операций задания по фактам `_facts` (`domain.reachable_units`)."""
+    flows = {
+        operation.id: OperationFlow(good=fact["good"], processed=_processed(fact), available=fact["ok"] + fact["closed"])
+        for operation in task.operations if (fact := facts.get(operation.id)) is not None
+    }
+    taken = {
+        (source_id, operation.id): quantity
+        for operation in task.operations
+        for source_id, quantity in (facts.get(operation.id) or {}).get("taken", {}).items()
+    }
+    return reachable_units(task, flows, taken)
 
 
 def _result(task: ProductionTask, facts: dict | None = None, delivered: int | None = None) -> dict:
@@ -489,6 +554,7 @@ def _result(task: ProductionTask, facts: dict | None = None, delivered: int | No
     positions = {operation.id: operation.position for operation in task.operations}
     stages = {operation.id: operation.stage for operation in task.operations}
     required = {operation.id: operation_quantity(task, operation) for operation in task.operations}
+    reachable = _reachable(task, facts) if facts is not None and task.operations else {}
     final_id = task.final_operation.id if task.operations else None
     return {
         "id": str(task.id), "number": task.number, "version": task.version,
@@ -501,6 +567,8 @@ def _result(task: ProductionTask, facts: dict | None = None, delivered: int | No
         "finished_at": task.finished_at.isoformat() if task.finished_at else None,
         "finished_by": task.finished_by,
         "finish_basis": task.finish_basis.value if task.finish_basis else None,
+        # Закрыто с недостачей (0263): изделий тиража финальный этап не сдал годными; 0 — весь тираж (или не закрыто).
+        "finished_short": task.finished_short,
         # План задания (Цель 2): техкарта и ревизия норм, режим передачи, партия, «первые k раньше», команда;
         # delivered — «Сдано N шт» площадки (без отменённых), null — не считалось в этом ответе.
         "techcard_id": str(task.techcard_id) if task.techcard_id else None,
@@ -551,7 +619,8 @@ def _result(task: ProductionTask, facts: dict | None = None, delivered: int | No
                 **({"output": _number((facts.get(operation.id) or {}).get("by", {}).get(share.operator_id, Decimal(0)))}
                    if facts is not None else {}),
             } for share in operation.shares],
-            **(_fact_result(facts.get(operation.id), required[operation.id]) if facts is not None else {}),
+            **(_fact_result(facts.get(operation.id), required[operation.id], reachable.get(operation.id))
+               if facts is not None else {}),
         } for operation in task.operations],
     }
 
@@ -646,6 +715,7 @@ def _output_result(output: ProductionOutput) -> dict:
         "defect_quantity": _number(output.defect_quantity),
         "finished_at": output.finished_at.isoformat(),
         "correction_of_id": str(output.correction_of_id) if output.correction_of_id else None,
+        "rework_of_defect_id": str(output.rework_of_defect_id) if output.rework_of_defect_id else None,
     }
 
 
@@ -815,15 +885,49 @@ _MY_TASK_LIMIT = 300
 _MY_BOX_LIMIT = 2_000
 
 
+def _input_losses(task: ProductionTask, operation, rows: dict[str, dict]) -> str:
+    """«3 шт ушли в брак на этапе 1 — решает мастер»: брак (без доработанного) на выполненных этапах выше по графу, из-за
+    которого операция сделает меньше нужного (`lost`, обход 08.12, myops-01). Пусто — потерь нет."""
+    lost = Decimal((rows.get(str(operation.id)) or {}).get("lost") or 0)
+    if lost <= 0:
+        return ""
+    by_id = {item.id: item for item in task.operations}
+    seen: set = set()
+    stack = [edge.input_operation_id for edge in operation.inputs]
+    stages: list[tuple[int, Decimal]] = []
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in by_id:
+            continue
+        seen.add(current)
+        fact = (rows.get(str(current)) or {}).get("fact") or {}
+        defect = Decimal(fact.get("defect") or 0) - Decimal(fact.get("reworked") or 0)
+        if defect > 0 and (rows.get(str(current)) or {}).get("state") == "выполнена":
+            stages.append((by_id[current].position, defect))
+        stack.extend(edge.input_operation_id for edge in by_id[current].inputs)
+    if not stages:
+        return ""
+    stages.sort()
+    if len(stages) == 1:
+        return f"{_number(lost)} шт ушли в брак на этапе {stages[0][0]} — решает мастер"
+    where = ", ".join(f"{position} ({_number(defect)} шт)" for position, defect in stages)
+    return f"{_number(lost)} шт ушли в брак на этапах {where} — решает мастер"
+
+
 def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dict[str, dict] | None = None) -> dict:
     """Готовность входов операции для карточки монтажника: можно ли начинать и какие сданные коробки
     этого ПЗ можно взять. Коробки другого ПЗ сюда не попадают.
 
     progress — строки операций задания из `_result` по id (сдано и сколько сдать). Готово — `available`: сколько штук
     этой операции дают коробки входов (у сборки — по самому бедному входу). Ждёт — с какого этапа и сколько тот сдал
-    из нужного (владелец, 16.10: «ждёт: … не сдан» должно говорить, сколько не хватает)."""
+    из нужного (владелец, 16.10: «ждёт: … не сдан» должно говорить, сколько не хватает). Нужное входа — его
+    достижимое (`reachable_quantity`): закрытый с браком этап больше не сдаст; `losses` — «3 шт ушли в брак на этапе 1 —
+    решает мастер», только при потере (обход 08.12, myops-01)."""
+    rows = progress or {}
+    losses = _input_losses(task, operation, rows)
+    extra = {"losses": losses} if losses else {}
     if state == "выполнена":
-        return {"state": "done", "text": "выполнена", "boxes": []}
+        return {"state": "done", "text": "выполнена" + (f" — {losses}" if losses else ""), "boxes": [], **extra}
     if not operation.inputs:
         return {"state": "ready", "text": "можно начинать", "boxes": []}
     by_id = {item.id: item for item in task.operations}
@@ -847,7 +951,7 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
     if not missing:
         return {"state": "assembly" if len(operation.inputs) > 1 else "ready",
                 "text": "готово к сборке" if len(operation.inputs) > 1 else "можно начинать", "boxes": ready,
-                "available": _number(min(pieces))}
+                "available": _number(min(pieces)), **extra}
     edge, source, position = missing[0]
     label = (stage_name(source.stage) if source else "") or f"этап {position}"
     where = f"этап {position} «{label}»" if position else label
@@ -858,9 +962,9 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
         and box.status in {BoxStatus.OPEN, BoxStatus.RETURNED}
         for box in boxes
     )
-    row = (progress or {}).get(str(edge.input_operation_id)) or {}
+    row = rows.get(str(edge.input_operation_id)) or {}
     handed = Decimal(row.get("fact", {}).get("good") or 0)
-    need = Decimal(row.get("required_quantity") or 0)
+    need = Decimal(row.get("reachable_quantity") or row.get("required_quantity") or 0)
     if at_master:
         text = f"ждёт {where} — коробку исправляют"
     elif need and handed < need:
@@ -872,6 +976,8 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
         text = f"ждёт {where}: всё сданное уже взято в работу"
     else:
         text = f"ждёт {where}: не сдан"
+    if losses:
+        text += f" · {losses}"
     return {
         "state": "waiting_master" if at_master else "waiting_stage",
         "text": text,
@@ -879,20 +985,23 @@ def _readiness(task: ProductionTask, operation, boxes, state: str, progress: dic
         "source_position": position or None,
         "handed": _number(handed),
         "need": _number(need),
+        **extra,
     }
 
 
 def _remaining(task: ProductionTask, operation, viewed: UUID, outputs, result: dict) -> str:
-    """Сколько штук осталось сдать этому монтажнику: своя доля минус его сдача; без доли — остаток операции."""
+    """Сколько штук осталось сдать этому монтажнику: своя доля минус его сдача; без доли — остаток операции. Не больше
+    достижимого операцией: брак выше по графу не придёт (обход 08.12, myops-01 — «Осталось: 3 шт» у выполненной)."""
+    reachable = Decimal(result.get("reachable_quantity") or result["required_quantity"])
+    left = max(Decimal(0), reachable - Decimal(result["fact"]["processed"]))
     share = operation.share_of(viewed)
     if share is not None and share.quantity is not None:
         mine = sum((
-            item.good_quantity + item.defect_quantity for item in outputs
-            if item.operation_id == operation.id and item.operator_id == viewed
+            item.good_quantity + item.defect_quantity - (item.good_quantity if item.rework_of_defect_id else Decimal(0))
+            for item in outputs if item.operation_id == operation.id and item.operator_id == viewed
         ), Decimal(0))
-        return _number(max(Decimal(0), Decimal(share.quantity) - mine))
-    left = Decimal(result["required_quantity"]) - Decimal(result["fact"]["processed"])
-    return _number(max(Decimal(0), left))
+        return _number(min(left, max(Decimal(0), Decimal(share.quantity) - mine)))
+    return _number(left)
 
 
 @router.get("/my")
@@ -1619,6 +1728,34 @@ def decide_execution_defect(
         actor=principal.actor, now=now,
     ), uow_factory()))
     return {"defect": _defect_result(defect), "decision_id": str(decision.id)}
+
+
+@router.post("/defects/{defect_id}/rework")
+def hand_in_rework_defect(
+    defect_id: UUID,
+    payload: ReworkHandInPayload,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Сдать после доработки» (обход 08.12, PB-2a): брак с решением «Доработка» — снова годные той же операции, новая
+    коробка, без входов. Сдаёт назначенный на этап монтажник («Задания» на правку) или мастер (правка «Ресурсного
+    планирования»), мастер — и за монтажника (operator_id)."""
+    master = section_allowed(principal, ("production",), "edit")
+    if not master and not section_allowed(principal, ("myops",), "edit"):
+        raise HTTPException(status_code=403, detail="Сдать после доработки может монтажник этапа или мастер.")
+    performer = None
+    if payload.operator_id is not None and payload.operator_id != principal.actor.id:
+        if not master:
+            raise HTTPException(status_code=403, detail="Сдать за сотрудника может мастер его площадки или администратор.")
+        performer = _performer(uow_factory, principal, payload.operator_id)
+    box, output, defect = _execution(lambda: hand_in_rework(ReworkHandInCommand(
+        defect_id=defect_id, expected_version=payload.version, quantity=payload.quantity,
+        actor=principal.actor, now=now, performer=performer, master=master,
+    ), uow_factory()))
+    return {"box": _box_result(box), "output": _output_result(output), "defect": _defect_result(defect),
+            "warnings": [f"Сдано после доработки {_number(output.good_quantity)} шт по браку {defect.number}, "
+                         f"коробка {box.code or box.number}."]}
 
 
 def instrument_file_result(item) -> dict:
@@ -2506,5 +2643,5 @@ def set_task_status(
 ) -> dict:
     return _run(lambda: set_task_done(SetTaskDoneCommand(
         task_id=task_id, expected_version=payload.version, done=payload.done,
-        actor=principal.actor, now=now,
+        actor=principal.actor, now=now, confirm_short=payload.confirm_short,
     ), uow_factory()))

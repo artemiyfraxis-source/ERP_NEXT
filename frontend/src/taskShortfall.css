@@ -1,0 +1,13 @@
+/* «Выполнено с недостачей» и «Брак на доработке» на карточке задания мастера (PB-2a часть B). */
+.short-window .short-facts { display: grid; grid-template-columns: max-content max-content; gap: 6px 24px; margin: 12px 0; }
+.short-window .short-facts dt { color: var(--muted-foreground); }
+.short-window .short-facts dd { margin: 0; text-align: right; }
+.short-window .short-number { font-weight: 700; }
+.short-window .short-field { display: grid; gap: 4px; max-width: 220px; }
+.short-window .short-problem { display: block; margin-top: 4px; color: var(--tone-danger); font-size: 12px; }
+.short-rework { margin: 12px 0; }
+.short-rework h3 { margin: 0 0 6px; font-size: 14px; }
+.short-rework-table { border-collapse: collapse; font-size: 13px; }
+.short-rework-table th, .short-rework-table td { padding: 4px 12px 4px 0; text-align: left; border-bottom: 1px solid var(--border); }
+.short-rework-table .num { text-align: right; }
+.short-window .tabular, .short-rework-table .tabular { font-variant-numeric: tabular-nums; }
