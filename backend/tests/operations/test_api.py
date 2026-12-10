@@ -308,3 +308,38 @@ def test_audit_event_type_items_are_length_bounded(operations_api):
     _admin_sees_journal(actor)
     assert client.get("/api/operations/audit", params={"event_type": "x" * 129}).status_code == 422
     assert client.get("/api/operations/audit", params={"q_event": "x" * 129}).status_code == 422
+
+
+def test_every_notification_says_where_it_leads(operations_api):
+    """SHELL-10: the producer's place first; a notification without one (older rows, producers that do not write it) leads
+    where its kind always means; a plain message leads nowhere."""
+    from app.shared.notifications import encode_place, place
+    client, _actor = operations_api
+    with app.state.operations_uow_factory() as uow:
+        for key, kind, reference, link in (
+            ("ship-link", "ship", "PL591К.3-1", encode_place(place("intake", tab="journal", q="PL591К.3-1", shipment="s-1"))),
+            ("ship-old", "ship", "591К.3 · КБ3 · PL591К.3-1", None),
+            ("portal", "ship", "PL1", None),
+            ("leave", "leave", "Отпуск 01.10–05.10", None),
+            ("info", "info", "", None),
+            ("bad", "ready", "REQ.26.0000001", "javascript:alert(1)"),
+        ):
+            uow.notifications.add(Notification.create(
+                recipient_email="staff@example.test", created_at=datetime(2026, 9, 22, 11, 0), kind=kind,
+                reference=reference, title=key, dedupe_key=key, link=link,
+                body="PL1 ушла.\n\nОткрыть: портал → Отгрузка → карточка проекта." if key == "portal" else "",
+            ))
+        uow.commit()
+    listed = client.get("/api/notifications").json()["notifications"]
+    links = {item["title"]: item["link"] for item in listed}
+    assert next(item["body"] for item in listed if item["title"] == "portal") == "PL1 ушла."  # no way to a missing screen
+    assert links["ship-link"] == {"section": "intake", "params": {"tab": "journal", "q": "PL591К.3-1", "shipment": "s-1"},
+                                  "label": "Открыть PL591К.3-1 в «Приёмке с производства»"}
+    assert links["ship-old"] == {"section": "intake", "params": {"q": "591К.3"},
+                                 "label": "Открыть 591К.3 в «Приёмке с производства»"}
+    assert links["leave"] == {"section": "card", "params": {"tab": "leave"}, "label": "Открыть в «Моей карточке»"}
+    assert links["Ваш статус изменился"]["section"] == "myrequests"
+    assert links["info"] is None
+    # A link that is not a screen address is dropped on the way in; the kind still leads.
+    assert links["bad"] == {"section": "kitting", "params": {"q": "REQ.26.0000001"},
+                            "label": "Открыть REQ.26.0000001 в «Комплектации и выдаче»"}

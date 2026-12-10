@@ -303,6 +303,7 @@ def dispatch_next_notification(now: datetime, uow: UnitOfWork) -> int | None:
                     title=str(message.payload.get("title") or ""),
                     body=str(message.payload.get("body") or ""),
                     dedupe_key=f"{message.id}:{recipient}",
+                    link=str(message.payload.get("link") or "") or None,
                 )
                 uow.notifications.add(notification)
                 created += 1

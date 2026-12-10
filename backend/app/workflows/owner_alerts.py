@@ -32,6 +32,7 @@ from app.shared.notifications import (
     SUPPLY_AUDIENCE,
     TECHNOLOGIST_AUDIENCE,
     notification_requested,
+    place,
     publish_notification,
 )
 from app.shared.persistence import SqlAlchemyOutboxRepository
@@ -46,7 +47,7 @@ DISPOSAL_AUDIENCES = (TECHNOLOGIST_AUDIENCE, SUPPLY_AUDIENCE)
 OWNER_AUDIENCES = (TECHNOLOGIST_AUDIENCE,)
 # CONFIG.ERROR_ALERT_COOLDOWN_H || 6.
 ERROR_ALERT_COOLDOWN = timedelta(hours=6)
-DIGEST_LIMIT = 25
+DIGEST_SHOWN = 3  # examples per line of the daily digest; the full lists are on «Заявки» and «Приёмка»
 # overdueDigestText_: ['Закрыто', 'Отменено'] are not overdue.
 _FINISHED_REQUEST_STATUSES = ("Закрыто", "Отменено")
 # Config.gs PURCHASE_TO_REQUEST_STATUS: the request status SUPPLYMAP back-synced from its purchase row.
@@ -143,41 +144,51 @@ def _stuck_receiving(session: Session) -> list[ReceivingLineRow]:
     return sorted(rows, key=lambda row: order.get(row.warehouse, len(order)))
 
 
+def _many(count: int, forms: tuple[str, str, str]) -> str:
+    tail = count % 100
+    form = forms[2] if 10 < tail < 20 else forms[0] if tail % 10 == 1 else forms[1] if 2 <= tail % 10 <= 4 else forms[2]
+    return f"{count} {form}"
+
+
+def _first(items: list[str]) -> str:
+    """The first few of a list and how many more: the digest is a count with examples, not the list (SHELL-19)."""
+    shown = ", ".join(items[:DIGEST_SHOWN])
+    return f"{shown} и ещё {len(items) - DIGEST_SHOWN}" if len(items) > DIGEST_SHOWN else shown
+
+
 def overdue_digest_text(session: Session, today: date) -> str:
-    """overdueDigestText_: '' when nothing is burning."""
+    """overdueDigestText_ as three short lines — how many and the first few; the lists themselves are on the screens
+    (SHELL-19: 88 overdue items in one cut line). '' when nothing is burning."""
     parts: list[str] = []
     overdue = overdue_requests(session, today)
     if overdue:
-        lines = [f"ПРОСРОЧЕННЫЕ ДЕДЛАЙНЫ ({len(overdue)}):"]
-        for item in overdue[:DIGEST_LIMIT]:
-            lines.append(
-                f"• {item.legacy_id} · {item.name or '—'} — дедлайн {_dmy(item.deadline)} "
-                f"({item.days} дн. назад), статус: {item.status or '—'}"
-            )
-        if len(overdue) > DIGEST_LIMIT:
-            lines.append(f"… и ещё {len(overdue) - DIGEST_LIMIT}")
-        parts.append("\n".join(lines))
-    quarantine: list[str] = []
+        items = [
+            f"{item.legacy_id} {item.name or '—'} (срок {_dmy(item.deadline)}, {item.days} дн., {item.status or '—'})"
+            for item in overdue
+        ]
+        parts.append(f"Просрочен срок закупки: {_many(len(overdue), ('заявка', 'заявки', 'заявок'))}. "
+                     f"Дольше всех: {_first(items)}.")
+    quarantine: list[tuple[bool, str]] = []
     waiting: list[str] = []
     for line in _stuck_receiving(session):
         ref = line.inspected_on  # АКТ ВК ДАТА — the date the nonconformity was fixed
-        days = (today - ref).days if ref else None
-        text = f"• {line.legacy_id} · {line.name}"
         if line.status == ReceivingStatus.WAITING.value:
-            wait = f" — ждёт решения {workdays_between(ref, today)} из {QUARANTINE_WORKDAYS} р.д." if ref else ""
-            waiting.append(f"{text}{wait} ({line.warehouse})")
+            wait = f", {workdays_between(ref, today)} из {QUARANTINE_WORKDAYS} р.д." if ref else ""
+            waiting.append(f"{line.legacy_id} {line.name} ({line.warehouse}{wait})")
             continue
-        flag = (
-            f" · ≥{disposal_label().upper()} — НУЖНО РЕШЕНИЕ ОБ УТИЛИЗАЦИИ"
-            if days is not None and days >= QUARANTINE_DAYS_DISPOSAL else ""
-        )
-        in_quarantine = f" — в Карантине {days} дн." if days is not None else ""
-        quarantine.append(f"{text}{in_quarantine}{flag} ({line.warehouse})")
+        days = (today - ref).days if ref else None
+        stay = f", {days} дн." if days is not None else ""
+        quarantine.append((days is not None and days >= QUARANTINE_DAYS_DISPOSAL,
+                           f"{line.legacy_id} {line.name} ({line.warehouse}{stay})"))
     if waiting:
-        parts.append(f"ОЖИДАНИЕ РЕШЕНИЯ ПО НЕСООТВЕТСТВИЮ ({len(waiting)}):\n" + "\n".join(waiting))
+        parts.append(f"Ждут решения по несоответствию: {len(waiting)}. {_first(waiting)}.")
     if quarantine:
-        parts.append(f"ЗАВИСШИЙ КАРАНТИН ({len(quarantine)}):\n" + "\n".join(quarantine))
-    return "\n\n".join(parts)
+        old = sum(1 for due, _ in quarantine if due)
+        due = f", из них дольше {disposal_label()} — {old}, нужно решение об утилизации" if old else ""
+        # The ones that need the decision first.
+        ordered = [text for _, text in sorted(quarantine, key=lambda pair: not pair[0])]
+        parts.append(f"В карантине: {len(quarantine)}{due}. {_first(ordered)}.")
+    return "\n".join(parts)
 
 
 def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool:
@@ -195,10 +206,11 @@ def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool
         published = publish_notification(SqlAlchemyOutboxRepository(session), notification_requested(
             key=f"digest:{today.isoformat()}",
             now=now,
-            title="Дайджест — просрочки и Карантин",
+            title="Сводка: просрочки и карантин",
             body=text,
             kind="digest",
             audiences=OWNER_AUDIENCES,
+            link=place("requests"),
         ))
         session.commit()
         return published
@@ -251,6 +263,7 @@ def quarantine_escalations(now: datetime, sessions: sessionmaker[Session]) -> in
                 kind="disposal",
                 reference=line.legacy_id,
                 audiences=DISPOSAL_AUDIENCES,
+                link=place("receiving"),
             ))
             notified[key] = {"d": True}
             changed = True
@@ -286,7 +299,7 @@ def alert_on_dead_letters(now: datetime, sessions: sessionmaker[Session]) -> int
         for topic, error, count in SqlAlchemyOperationsRepository(session).dead_letter_signatures():
             signature = _signature(topic, error)
             if not first_run and stamp - float(alerted.get(signature, 0)) > cooldown:
-                digest.append(f"• [{topic}]" + (f" (×{count})" if count > 1 else "") + f"\n  {error}")
+                digest.append(f"{topic}" + (f" (×{count})" if count > 1 else "") + f": {error}")
             alerted[signature] = stamp
         alerted = {key: value for key, value in alerted.items() if stamp - float(value) <= cooldown * 4}
         marks.put(_ERROR_MARKS, json.dumps(alerted, sort_keys=True), now)
@@ -295,13 +308,10 @@ def alert_on_dead_letters(now: datetime, sessions: sessionmaker[Session]) -> int
                 key=f"error-alert:{now.isoformat()}",
                 now=now,
                 title=f"Ошибки фоновых задач ({len(digest)})",
-                body=(
-                    "Новые ошибки фоновых задач (не доставлены после всех попыток):\n\n"
-                    + "\n\n".join(digest)
-                    + "\n\nПодробности — «Системный журнал»."
-                ),
+                body="Не доставлены после всех попыток:\n" + "\n".join(digest),
                 kind="error",
                 audiences=OWNER_AUDIENCES,
+                link=place("operations"),
             ))
         session.commit()
         return 0 if first_run else len(digest)

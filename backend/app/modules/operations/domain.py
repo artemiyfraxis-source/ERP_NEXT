@@ -12,6 +12,18 @@ class NotificationValidationError(ValueError):
     pass
 
 
+LINK_LIMIT = 500
+
+
+def clean_link(value: object) -> str | None:
+    """A link the producer gave: `section=<name>&…` up to 500 characters; anything else is dropped, never fatal — the
+    notification still arrives and its place is derived from its kind."""
+    text = str(value or "").strip()
+    if not text.startswith("section=") or len(text) > LINK_LIMIT or text == "section=":
+        return None
+    return text
+
+
 def normalize_recipient(value: str) -> str:
     email = str(value or "").strip().casefold()
     local, separator, domain = email.partition("@")
@@ -31,6 +43,7 @@ class Notification:
     body: str
     dedupe_key: str
     read_at: datetime | None = None
+    link: str | None = None  # `section=…&…` — where it leads (SHELL-10); None — derived from kind and reference
 
     @classmethod
     def create(
@@ -43,6 +56,7 @@ class Notification:
         title: str,
         body: str,
         dedupe_key: str,
+        link: str | None = None,
     ) -> Notification:
         clean_title = str(title or "").strip()[:200]
         clean_key = str(dedupe_key or "").strip()
@@ -59,6 +73,7 @@ class Notification:
             title=clean_title,
             body=str(body or "").strip()[:1500],
             dedupe_key=clean_key[:255],
+            link=clean_link(link),
         )
 
     def mark_read(self, now: datetime) -> Notification:

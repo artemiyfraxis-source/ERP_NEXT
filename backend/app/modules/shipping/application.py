@@ -20,6 +20,7 @@ from app.shared.notifications import (
     STOREKEEPER_AUDIENCE,
     NotificationOutbox,
     notification_requested,
+    place,
     publish_notification,
 )
 
@@ -967,9 +968,8 @@ def _record_pack_permissions(
         key=f"shipping:pack-permissions:{fingerprint}", now=now,
         title=f"Разрешения упаковки: проект {project}",
         body=(f"{actor.name}: изменены{why} общие лимиты упаковки по КБ (включая уже упакованное и отгруженное):\n"
-              + "\n".join(f"{item.item_index}: {format(item.quantity.normalize(), 'f')}" for item in items)
-              + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-        kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,),
+              + "\n".join(f"{item.item_index}: {format(item.quantity.normalize(), 'f')}" for item in items)),
+        kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,), link=place("intake", q=project),
     ))
     return True
 
@@ -1299,9 +1299,8 @@ def _set_project_addressee(command: SetProjectAddresseeCommand, uow: UnitOfWork)
             key=f"shipping:warehouse-comment:{project}:v{updated.version}", now=command.now,
             title=f"Комментарий для склада: проект {project}",
             body=(f"{command.actor.name}: проект {project}\n"
-                  + (updated.note or "Комментарий для склада очищен")
-                  + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-            kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,),
+                  + (updated.note or "Комментарий для склада очищен")),
+            kind="ship", reference=project, audiences=(STOREKEEPER_AUDIENCE,), link=place("intake", q=project),
         ))
     for shipment in uow.shipments.open_for_project(project):
         followed = shipment.follow(updated)
@@ -1348,9 +1347,8 @@ def edit_shipment_head(command: EditHeadCommand, uow: UnitOfWork) -> Shipment:
                 key=f"shipping:shipment-warehouse-comment:{updated.id}:v{updated.version}", now=command.now,
                 title=f"Комментарий для склада: {updated.label}",
                 body=(f"{command.actor.name}: {updated.label}\n"
-                      + (updated.note or "Комментарий для склада очищен")
-                      + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-                kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,),
+                      + (updated.note or "Комментарий для склада очищен")),
+                kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,), link=shipment_place(updated),
             ))
         uow.commit()
         return updated
@@ -1371,9 +1369,8 @@ def set_tk_note(command: SetTkNoteCommand, uow: UnitOfWork) -> Shipment:
             key=f"shipping:shipment-carrier-comment:{updated.id}:v{updated.version}", now=command.now,
             title=f"Комментарий для перевозчика: {updated.label}",
             body=(f"{command.actor.name}: {updated.label}\n"
-                  + (updated.tk_note or "Комментарий для перевозчика очищен")
-                  + "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."),
-            kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,),
+                  + (updated.tk_note or "Комментарий для перевозчика очищен")),
+            kind="ship", reference=updated.label, audiences=(STOREKEEPER_AUDIENCE,), link=shipment_place(updated),
         ))
         uow.commit()
         return updated
@@ -1416,6 +1413,12 @@ def pack_shipment(command: ShipmentCommand, uow: UnitOfWork) -> Shipment:
         return updated
 
 
+def shipment_place(shipment: Shipment) -> dict[str, str]:
+    """Where a notification about one shipment leads: its card in the shipping journal, as «Поиск по ERP» opens it."""
+    projects = " ".join(dict.fromkeys(line.project for line in shipment.lines))
+    return place("intake", tab="journal", q=shipment.pl_number or projects, shipment=shipment.id)
+
+
 def _notify_documents(before: Shipment, after: Shipment, now: datetime, uow: UnitOfWork) -> None:
     # Shipment.gs:840-850: the storekeeper types the track, the manager waits for it. Recipient is the
     # shipment's manager; no matching user → every project manager (`shipTrackRecipients_`).
@@ -1426,10 +1429,10 @@ def _notify_documents(before: Shipment, after: Shipment, now: datetime, uow: Uni
             title=f"Трек: {after.label}",
             body=(
                 f"{after.label} ушла. Трек-номер: {after.track_number}"
-                "\n\nОткрыть: портал → Отгрузка → карточка проекта."
             ),
             kind="ship",
             reference=after.label,
+            link=shipment_place(after),
             user_ids=(after.manager_id,),
             audiences=() if after.manager_id else (PROJECT_MANAGER_AUDIENCE,),
         ))
@@ -1448,10 +1451,10 @@ def _notify_upd(shipment: Shipment, now: datetime, uow: UnitOfWork) -> None:
         body=(
             f"Менеджер приложил УПД{f' № {shipment.upd_number}' if shipment.upd_number else ''} к отправке "
             f"{shipment.label} ({items}).\nФайл: {shipment.upd_url}"
-            "\n\nОткрыть: портал → Отгрузка → карточка проекта."
         ),
         kind="ship",
         reference=shipment.label,
+        link=shipment_place(shipment),
         audiences=(STOREKEEPER_AUDIENCE,),
     ))
 
@@ -1476,10 +1479,10 @@ def notify_dispatch_gaps(uow, project: str, items: Sequence[str], key: str, now:
         body=(
             f"Приняли на склад КБ {kbs} проекта {project}, а данных отправки нет: {', '.join(gaps)}. "
             "Заполните в „Приёмке с производства“ → „Данные отправки“."
-            "\n\nОткрыть: портал → Склад → Приёмка с производства (?section=intake)."
         ),
         kind="ship",
         reference=project,
+        link=place("intake", q=project),
         user_ids=(manager_id,),
         audiences=() if manager_id else (PROJECT_MANAGER_AUDIENCE,),
     ))

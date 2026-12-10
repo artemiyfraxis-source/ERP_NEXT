@@ -127,7 +127,8 @@ def test_project_warehouse_comment_notifies_storekeepers_once_per_change(shippin
     assert messages[0]["recipient_audiences"] == "storekeeper"
     assert messages[0]["recipient_user_ids"] == ""
     assert "В понедельник сами приедут" in messages[0]["body"]
-    assert "?section=intake" in messages[0]["body"] and "591К.3" in messages[0]["body"]
+    assert "портал" not in messages[0]["body"] and "591К.3" in messages[0]["body"]
+    assert messages[0]["link"] == "section=intake&q=591%D0%9A.3"  # SHELL-10: leads to the project on the screen
     client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": card["version"], "note": "В понедельник сами приедут"})
     other = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": card["version"], "phone": "+7"}).json()["addressee"]
     assert len(comment_notifications()) == 1
@@ -182,7 +183,8 @@ def test_shipment_warehouse_comment_notifies_storekeepers_once_per_change(shippi
     assert "ОТГ" not in messages[0]["reference"] and messages[0]["reference"] == messages[0]["title"].split(": ", 1)[1]
     assert "В понедельник сами приедут" in messages[0]["body"]
     assert "ОТГ" not in messages[0]["body"] and "591К.3" in messages[0]["body"]
-    assert "?section=intake" in messages[0]["body"]
+    assert "портал" not in messages[0]["body"]
+    assert messages[0]["link"].startswith("section=intake&tab=journal&q=") and "&shipment=" in messages[0]["link"]
     same = client.put(endpoint, json={"version": changed["version"], "note": " В понедельник сами приедут "}).json()["shipment"]
     assert same["version"] == changed["version"]
     other = client.put(endpoint, json={"version": same["version"], "phone": "+7"}).json()["shipment"]

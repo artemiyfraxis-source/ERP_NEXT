@@ -42,6 +42,9 @@ from .domain import Notification, ProjectTask, ProjectTaskStatus
 
 class NotificationRow(Base):
     __tablename__ = "notifications"
+    __table_args__ = (
+        CheckConstraint("link IS NULL OR (link LIKE 'section=%' AND LENGTH(link) <= 500)", name="ck_notifications_link"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     recipient_email: Mapped[str] = mapped_column(String(320), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
@@ -51,6 +54,8 @@ class NotificationRow(Base):
     body: Mapped[str] = mapped_column(Text(), nullable=False)
     dedupe_key: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Where the notification leads: `section=intake&q=591К.3` (migration 0262); NULL — derived from kind and reference.
+    link: Mapped[str | None] = mapped_column(String(500), nullable=True)
 
 
 class OperationsJobMarkRow(Base):
@@ -247,6 +252,7 @@ class SqlAlchemyNotificationRepository:
             body=row.body,
             dedupe_key=row.dedupe_key,
             read_at=row.read_at,
+            link=row.link,
         )
 
     def add(self, notification: Notification) -> Notification:

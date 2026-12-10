@@ -40,6 +40,7 @@ from .application import (
 )
 from .background import BackgroundHealth
 from .domain import ProjectTask, ProjectTaskError, task_module_label
+from .links import notification_place, shown_body
 
 
 router = APIRouter(tags=["operations"])
@@ -63,8 +64,9 @@ def _notification(item) -> dict:
         "type": item.kind,
         "reference": item.reference,
         "title": item.title,
-        "body": item.body,
+        "body": shown_body(item.body),
         "read": item.read_at is not None,
+        "link": notification_place(item.kind, item.reference, item.link),
     }
 
 

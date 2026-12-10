@@ -108,18 +108,23 @@ def test_digest_lists_overdue_requests_and_stuck_receiving(sessions):
     _add(sessions, _row(ProcurementLineRow, source_request_id=done.id, status="Готово"))
     with sessions() as session:
         text = overdue_digest_text(session, TODAY)
-    requests, waiting, quarantine = text.split("\n\n")
-    assert requests.splitlines() == [
-        "ПРОСРОЧЕННЫЕ ДЕДЛАЙНЫ (2):",
-        "• SM-2 · DES-SM-2 — дедлайн 19.09.2026 (10 дн. назад), статус: Новый",
-        "• SM-1 · Резистор — дедлайн 26.09.2026 (3 дн. назад), статус: Новый",
+    # SHELL-19: a count and the first few per line, no bullets, no capitals.
+    assert text.splitlines() == [
+        "Просрочен срок закупки: 2 заявки. Дольше всех: SM-2 DES-SM-2 (срок 19.09.2026, 10 дн., Новый), "
+        "SM-1 Резистор (срок 26.09.2026, 3 дн., Новый).",
+        "Ждут решения по несоответствию: 1. SM-7 Разъём (ЦАР, 1 из 2 р.д.).",
+        "В карантине: 2, из них дольше 3 мес — 1, нужно решение об утилизации. SM-8 Разъём (ЦАР, 90 дн.), "
+        "SM-9 Разъём (ЖУК, 4 дн.).",
     ]
-    assert waiting == "ОЖИДАНИЕ РЕШЕНИЯ ПО НЕСООТВЕТСТВИЮ (1):\n• SM-7 · Разъём — ждёт решения 1 из 2 р.д. (ЦАР)"
-    assert quarantine.splitlines() == [
-        "ЗАВИСШИЙ КАРАНТИН (2):",
-        "• SM-8 · Разъём — в Карантине 90 дн. · ≥3 МЕС — НУЖНО РЕШЕНИЕ ОБ УТИЛИЗАЦИИ (ЦАР)",
-        "• SM-9 · Разъём — в Карантине 4 дн. (ЖУК)",
-    ]
+
+
+def test_digest_names_the_first_three_and_counts_the_rest(sessions):
+    _add(sessions, *[_request(f"SM-{n}", TODAY - timedelta(days=n)) for n in range(1, 89)])
+    with sessions() as session:
+        [line] = overdue_digest_text(session, TODAY).splitlines()
+    assert line.startswith("Просрочен срок закупки: 88 заявок. Дольше всех: SM-88 Резистор")
+    assert line.endswith("и ещё 85.")
+    assert "•" not in line and "ПРОСРОЧ" not in line
 
 
 def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
@@ -132,7 +137,8 @@ def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
     [message] = _outbox(sessions)
     assert message.payload["recipient_audiences"] == "technologist"
     assert message.payload["type"] == "digest"
-    assert message.payload["title"] == "Дайджест — просрочки и Карантин"
+    assert message.payload["title"] == "Сводка: просрочки и карантин"
+    assert message.payload["link"] == "section=requests"  # SHELL-10: the digest leads to the requests list
     assert dispatch_next_notification(NOW, SqlAlchemyOperationsUnitOfWork(sessions)) == 1
     with SqlAlchemyOperationsUnitOfWork(sessions) as uow:
         assert uow.notifications.unread_count("owner@example.test") == 1
@@ -152,6 +158,7 @@ def test_disposal_escalation_is_sent_once_per_quarantine_stay(sessions):
     assert message.payload["title"] == "Карантин ≥3 мес — нужно решение об утилизации — SM-8"
     assert "В Карантине 91 дн. (с 30.06.2026)." in message.payload["body"]
     assert "Характер несоответствия: Недостача" in message.payload["body"]
+    assert message.payload["link"] == "section=receiving"
 
     # Left quarantine → the mark is dropped; a new stay is announced again.
     with sessions() as session:
@@ -190,7 +197,8 @@ def test_failure_alert_seeds_first_then_alerts_new_signatures_once(sessions):
     assert alert.payload["type"] == "error"
     assert alert.payload["recipient_audiences"] == "technologist"
     assert alert.payload["title"] == "Ошибки фоновых задач (1)"
-    assert "• [warehouse.received] (×2)\n  Нет такого склада" in alert.payload["body"]
+    assert "warehouse.received (×2): Нет такого склада" in alert.payload["body"]
+    assert alert.payload["link"] == "section=operations"
     assert "old failure" not in alert.payload["body"]
 
     # Still present → re-stamped on every run, never announced again.

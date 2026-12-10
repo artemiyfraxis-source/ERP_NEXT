@@ -94,3 +94,29 @@ def test_backfill_matches_request_authors_and_unique_names_and_arms_the_status_m
         assert not {"initiator_id", "notified_status"} & columns
         assert "requester_id" not in {row[1] for row in connection.execute("PRAGMA table_info(fulfillment_requests)")}
         assert "manager_id" not in {row[1] for row in connection.execute("PRAGMA table_info(shipments)")}
+
+
+def test_0262_adds_an_empty_link_and_keeps_every_notification(tmp_path):
+    """SHELL-10: `notifications.link` arrives empty on existing rows (their place is read from the kind); the CHECK lets
+    only a screen address in; the downgrade removes the column again."""
+    database_path = tmp_path / "link.db"
+    config = _config(database_path)
+    command.upgrade(config, "0261_fulfillment_remainder_closed")
+    with sqlite3.connect(database_path) as connection:
+        for key in ("a", "b"):
+            _insert(connection, "notifications", recipient_email="x@example.test", kind="ship", reference="591К.3",
+                    title="Комментарий", body="", dedupe_key=key, created_at="2026-12-01 10:00:00")
+    command.upgrade(config, "0262_notification_link")
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT COUNT(*), COUNT(link) FROM notifications").fetchone() == (2, 0)
+        connection.execute("UPDATE notifications SET link = 'section=intake&q=591' WHERE dedupe_key = 'a'")
+        try:
+            connection.execute("UPDATE notifications SET link = 'javascript:x' WHERE dedupe_key = 'b'")
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("CHECK ck_notifications_link let a non-screen link in")
+    command.downgrade(config, "0261_fulfillment_remainder_closed")
+    with sqlite3.connect(database_path) as connection:
+        assert "link" not in {row[1] for row in connection.execute("PRAGMA table_info(notifications)")}
+        assert connection.execute("SELECT COUNT(*) FROM notifications").fetchone() == (2,)
