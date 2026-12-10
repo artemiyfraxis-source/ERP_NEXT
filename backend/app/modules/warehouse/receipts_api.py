@@ -54,7 +54,9 @@ from .receipts_application import (
     ExpectedInReceiving,
     accept_receipt_line,
     acceptance_of,
+    close_receipt,
     continuable,
+    unaccepted_lines,
     open_or_create_receipt,
     receipt_with_lots,
     recent_receipts,
@@ -139,6 +141,7 @@ def receipt_dict(receipt: WarehouseReceipt, lots_count: int) -> dict:
         "created_at": receipt.created_at.isoformat(),
         "created_by": receipt.created_by,
         "lots_count": lots_count,
+        "closed": receipt.is_closed,
     }
 
 
@@ -195,6 +198,34 @@ def receipt_scan_file(
         raise HTTPException(status_code=404, detail="Файл не найден")
     name, content = found
     return file_response(content, name)
+
+
+class ClosePayload(BaseModel):
+    reason: str = Field(default="", max_length=500)
+
+
+@router.get("/receipts/{receipt_id}/unaccepted")
+def receipt_unaccepted(
+    receipt_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """`{lines, accepted, missing}` — what the delivery's read УПД scan has that is not on stock (for «Закрыть поставку…»)."""
+    return _checked(lambda: unaccepted_lines(uow_factory(), receipt_id))
+
+
+@router.post("/receipts/{receipt_id}/close")
+def close_delivery(
+    receipt_id: UUID,
+    payload: ClosePayload,
+    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: UowFactory,
+) -> dict:
+    """«Закрыть поставку…»: `{reason}` (required) — the delivery will never be completed; it is no longer offered or
+    joined and takes no lines. Journaled; moves no stock."""
+    closed = _checked(lambda: close_receipt(uow_factory(), receipt_id, payload.reason, principal.actor, now))
+    return {**receipt_brief(closed), "closed": True, "closed_reason": closed.closed_reason}
 
 
 @router.get("/receipts/{receipt_id}")

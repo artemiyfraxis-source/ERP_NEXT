@@ -4,6 +4,7 @@ import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from ".
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
 import { formatWallMoment, knownUnit, plural, UNIT_CHOICES } from "./format";
+import { CloseDeliveryWindow } from "./CloseDeliveryWindow";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -72,6 +73,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [receipt, setReceipt] = useState<ReceiptDoc | null>(null);
   const [scanFile, setScanFile] = useState("");
   const [recent, setRecent] = useState<ReceiptDoc[]>([]);
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const [closing, setClosing] = useState<{ id: string; title: string } | null>(null);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -1116,14 +1119,22 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           <h2>Поставка</h2>
           <span className="wr-top-sub">{subtitle}</span>
           <span className="rg-spacer" />
-          {continuable.length > 0 && <label className="wr-resume">Продолжить поставку
-            <select aria-label="Продолжить поставку" value="" disabled={busy || inFlight.size > 0} onChange={(event) => void askResume(event.target.value)}>
-              <option value="">— выбрать —</option>
-              {continuable.map((item) => <option key={item.id} value={item.id}>
-                {[item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ")}
-              </option>)}
-            </select>
-          </label>}
+          {continuable.length > 0 && <div className="wr-resume-box">
+            <button type="button" className="secondary small" aria-expanded={resumeOpen}
+              disabled={busy || inFlight.size > 0} onClick={() => setResumeOpen((open) => !open)}>Продолжить поставку ({continuable.length})</button>
+            {resumeOpen && <div className="wr-resume-list" role="list" aria-label="Незаконченные поставки">
+              {continuable.map((item) => {
+                const what = [item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ");
+                return <div key={item.id} role="listitem" className="wr-resume-row">
+                  <span className="wr-resume-what" title={what}>{what}</span>
+                  <button type="button" className="secondary small" aria-label={`Продолжить: ${what}`} onClick={() => { setResumeOpen(false); void askResume(item.id); }}>Продолжить</button>
+                  <button type="button" className="danger small" aria-label={`Закрыть поставку: ${what}`} onClick={() => { setResumeOpen(false); setClosing({ id: item.id, title: what }); }}>Закрыть поставку…</button>
+                </div>;
+              })}
+            </div>}
+          </div>}
+          {receipt && <button type="button" className="danger small" disabled={busy || inFlight.size > 0}
+            onClick={() => setClosing({ id: receipt.id, title: [header.supplier || "без поставщика", header.upd_number ? `УПД ${header.upd_number}` : ""].filter(Boolean).join(" · ") })}>Закрыть поставку…</button>}
           <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={() => void requestClose()}>×</button>
         </header>
         <div className="wr-body">
@@ -1309,6 +1320,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           </div>
         </div>
       </PageWindow>}
+      {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} onClose={() => setClosing(null)}
+        onDone={() => {
+          const wasShown = closing.id === receipt?.id;
+          setClosing(null);
+          if (wasShown) startNext();
+          else void warehouseApi.receipts(20).then(({ receipts }) => setRecent(receipts)).catch(() => undefined);
+          setNote("Поставка закрыта");
+        }} />}
       {inReceiving && <UpdDeliveryWindow start={inReceiving} onClose={() => setInReceiving(null)}
         onDone={(done) => acceptedInReceiving(done.map((line) => line.id), inReceiving)} />}
     </PageWindow>

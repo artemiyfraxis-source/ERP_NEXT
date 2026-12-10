@@ -792,6 +792,26 @@ class WarehouseReceipt:
     prd_number: str = ""
     prd_date: date | None = None
     supplier_inn: str = ""
+    # «Закрыть поставку…» (migration 0264): a delivery that will never be completed — all three set together or none
+    closed_at: datetime | None = None
+    closed_by: str | None = None
+    closed_reason: str | None = None
+
+    @property
+    def is_closed(self) -> bool:
+        return self.closed_at is not None
+
+    def closed(self, reason: str, *, by: str, now: datetime) -> WarehouseReceipt:
+        """The delivery closed for good: not offered, not joined, takes no more lines. Moves no stock."""
+        reason = " ".join(str(reason or "").split())
+        if not reason:
+            raise WarehouseValidationError("Укажите причину закрытия поставки")
+        if len(reason) > 500:
+            raise WarehouseValidationError("Причина закрытия — не длиннее 500 знаков")
+        if self.is_closed:
+            raise ReceiptConflict("Поставка уже закрыта")
+        return replace(self, version=self.version + 1, updated_at=now, closed_at=now,
+                       closed_by=str(by or "").strip() or "—", closed_reason=reason)
 
     @classmethod
     def create(cls, header: ReceiptHeader, *, now: datetime, created_by: str) -> WarehouseReceipt:

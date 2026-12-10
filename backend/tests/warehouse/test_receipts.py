@@ -823,3 +823,63 @@ def test_scan_merge_refuses_a_foreign_link_and_a_wrong_count(stand):
         response = client.post("/api/stock/receipts/scan-merge", json={"files": links})
         assert response.status_code == 422, links
         assert any("а" <= ch.lower() <= "я" for ch in response.json()["detail"])
+
+
+# --- «Закрыть поставку…» (migration 0264) -----------------------------------------------------------------------
+
+
+def _scanned_delivery(client, sessions, lines=2):
+    from dataclasses import replace
+
+    from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+    from app.modules.warehouse.receipt_scan import RecognisedUpd
+    from app.modules.warehouse.scan_reading import ScanReading, reading_json
+    from app.modules.warehouse.upd_lines import UpdLine
+
+    file_id = uuid4()
+    line = UpdLine(article="CON-001", name="Разъём", quantity=Decimal("10"), unit="шт", invoice_quantity=Decimal("10"),
+                   invoice_unit="шт")
+    scanned = tuple(replace(line, article=f"CON-00{index + 1}") for index in range(lines))
+    with sessions() as session:
+        session.add(WarehouseReceiptFileRow(id=file_id, file_name="УПД.pdf", content_type="application/pdf", size=1,
+                                            content=b"%", uploaded_by="Кладовщик", uploaded_at=NOW,
+                                            recognition=reading_json(ScanReading(RecognisedUpd(), scanned))))
+        session.commit()
+    return _receipt(client, scan_file=f"/api/stock/receipts/files/{file_id}")
+
+
+def test_closing_a_delivery_needs_a_reason_is_journaled_and_takes_it_out_of_the_list(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions, lines=3)
+    assert _accept(client, receipt["id"], labels=0, article="CON-001").status_code == 200
+    state = client.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
+    assert state == {"lines": 3, "accepted": 1, "missing": ["CON-002 — Разъём", "CON-003 — Разъём"]}
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "  "}).status_code == 422
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={}).status_code == 422
+    listed = lambda: {row["id"]: (row["continuable"], row["closed"])  # noqa: E731
+                      for row in client.get("/api/stock/receipts").json()["receipts"]}
+    assert listed()[receipt["id"]] == (True, False)
+    with sessions() as session:
+        lots_before = session.scalars(select(StockLotRow.inbound)).all()
+    done = client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Две строки приняты отдельно"})
+    assert done.status_code == 200, done.text
+    assert listed()[receipt["id"]] == (False, True)
+    again = client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "ещё раз"})
+    assert again.status_code == 409
+    with sessions() as session:
+        assert session.scalars(select(StockLotRow.inbound)).all() == lots_before  # no stock moved
+        [event] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "warehouse.receipt_closed")).all()
+    assert event.details["reason"] == "Две строки приняты отдельно"
+    assert (event.details["lines"], event.details["accepted"]) == (3, 1)
+    assert event_text("warehouse.receipt_closed", event.details).startswith(
+        "Поставка закрыта: принято 1 из 3; не принята: CON-002 — Разъём; CON-003 — Разъём · причина: Две строки")
+
+
+def test_a_closed_delivery_is_not_joined_again_and_takes_no_lines(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions)
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Скан посчитан неверно"}).status_code == 200
+    refused = _accept(client, receipt["id"], labels=0)
+    assert refused.status_code == 409 and "закрыта" in refused.json()["detail"]
+    again = client.post("/api/stock/receipts", json={**HEADER, "scan_file": receipt["scan_file"]}).json()
+    assert again["found"] is False and again["id"] != receipt["id"]  # the same УПД opens a new delivery

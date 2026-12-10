@@ -31,6 +31,12 @@ from .scan import keyboard_twin
 from .word_search import words_matcher
 
 
+# All three «closed» columns together, with a reason that says something (the migration 0264 keeps a frozen copy).
+RECEIPT_CLOSED_SQL = ("(closed_at IS NULL AND closed_by IS NULL AND closed_reason IS NULL) OR "
+                      "(closed_at IS NOT NULL AND closed_by IS NOT NULL AND closed_reason IS NOT NULL "
+                      "AND trim(closed_reason) <> '')")
+
+
 class WarehouseReceiptRow(Base):
     """«Приход на склад» (migration 0143): the header of one delivery; its accepted lines are lots pointing at it."""
 
@@ -38,6 +44,7 @@ class WarehouseReceiptRow(Base):
     __table_args__ = (
         CheckConstraint("warehouse IN ('ЦАР', 'ЖУК')", name="ck_warehouse_receipts_warehouse"),
         CheckConstraint("version >= 1", name="ck_warehouse_receipts_version"),
+        CheckConstraint(RECEIPT_CLOSED_SQL, name="ck_warehouse_receipts_closed"),
         Index("ix_warehouse_receipts_created_at", "created_at"),
     )
 
@@ -64,6 +71,10 @@ class WarehouseReceiptRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     created_by: Mapped[str] = mapped_column(String(255), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Migration 0264: «Закрыть поставку…» — closed for good, with who, when and why (all three or none).
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_by: Mapped[str | None] = mapped_column(String(255))
+    closed_reason: Mapped[str | None] = mapped_column(Text)
 
 
 class WarehouseReceiptFileRow(Base):

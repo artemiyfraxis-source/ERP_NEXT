@@ -218,6 +218,11 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
     if event_type in ("warehouse.receipt_created", "warehouse.receipt_edited"):
         verb = "заведена" if event_type == "warehouse.receipt_created" else "изменена"
         return f"Поставка {verb}: склад {_text(details, 'warehouse') or '—'}" + _receipt_text(details)
+    if event_type == "warehouse.receipt_closed":
+        missing = _text(details, "missing")
+        return (f"Поставка закрыта: принято {_number(details.get('accepted'))} из {_number(details.get('lines'))}"
+                + (f"; не принята: {missing}" if missing else "") + f" · причина: {_text(details, 'reason')}"
+                + _receipt_text(details))
     if event_type == "warehouse.legacy_imported":
         place = _text(details, "storage_location")
         return (f"Перенос остатков из SUPPLYMAP: приход {_number(details.get('inbound'))}, "
@@ -281,6 +286,7 @@ EVENT_KIND_LABELS = {
     "warehouse.manually_received": "Приход",
     "warehouse.receipt_created": "Поставка",
     "warehouse.receipt_edited": "Поставка",
+    "warehouse.receipt_closed": "Поставка",
     "warehouse.legacy_imported": "Перенос",
     "warehouse.legacy_synced": "Перенос",
     "warehouse.moved": "Перемещение",

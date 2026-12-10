@@ -96,12 +96,12 @@ def expected_text(found) -> str:
     return f"Позиция ожидается в Приёмке: заказ {found.order_number or '—'}{supplier}. Принять здесь всё равно?"
 
 
-def _audit(uow, receipt: WarehouseReceipt, event_type: str, actor: Actor, now: datetime) -> None:
+def _audit(uow, receipt: WarehouseReceipt, event_type: str, actor: Actor, now: datetime, **more) -> None:
     uow.audit.add(AuditEvent(
         id=uuid4(), aggregate_id=receipt.id, event_type=event_type, actor=actor, occurred_at=now,
         details={**receipt_audit(receipt), "warehouse": receipt.warehouse, "purpose": receipt.purpose,
                  "prd_number": receipt.prd_number,
-                 "prd_date": receipt.prd_date.isoformat() if receipt.prd_date else ""},
+                 "prd_date": receipt.prd_date.isoformat() if receipt.prd_date else "", **more},
     ))
 
 
@@ -212,12 +212,64 @@ def delivery_open(*, upd_lines: int, accepted: int, created_at: datetime, last_a
 def _open_in(uow, receipt: WarehouseReceipt, accepted: int, now: datetime) -> bool:
     from .scan_reading import reading_from_json
 
+    if receipt.is_closed:  # «Закрыть поставку…»: never offered and never joined again
+        return False
+
     file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
     reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
     last = getattr(uow.receipts, "last_accepted_at", None)
     return delivery_open(upd_lines=len(reading.lines) if reading is not None else 0, accepted=accepted,
                          created_at=receipt.created_at, last_accepted_at=last(receipt.id) if last and accepted else None,
                          now=now)
+
+
+def _line_key(article: str, name: str) -> str:
+    return " ".join(str(article or name or "").split()).casefold()
+
+
+def unaccepted_lines(uow: UnitOfWork, receipt_id: UUID) -> dict:
+    """What the read УПД scan of a delivery has that is not on stock yet: `{lines, accepted, missing: [«артикул — наим.»]}`.
+    Lines are matched to the delivery's lots by article (by name when the line has none), each lot once. No read scan:
+    `lines` is 0 and nothing is listed."""
+    from .scan_reading import reading_from_json
+
+    with uow:
+        receipt = uow.receipts.get(receipt_id)
+        if receipt is None:
+            raise KeyError("Приход не найден")
+        file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
+        reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
+        lots = uow.receipts.lots(receipt_id)
+    scanned = list(reading.lines) if reading is not None else []
+    on_stock: dict[str, int] = {}
+    for lot in lots:
+        for key in {_line_key(lot.article, lot.name), _line_key(getattr(lot, "supplier_article", ""), ""),
+                    _line_key(getattr(lot, "upd_name", ""), "")} - {""}:
+            on_stock[key] = on_stock.get(key, 0) + 1
+    missing = []
+    for line in scanned:
+        key = _line_key(line.article, line.name)
+        if on_stock.get(key, 0) > 0:
+            on_stock[key] -= 1
+        else:
+            missing.append(" — ".join(part for part in (str(line.article or "").strip(), str(line.name or "").strip()) if part))
+    return {"lines": len(scanned), "accepted": len(scanned) - len(missing), "missing": missing}
+
+
+def close_receipt(uow: UnitOfWork, receipt_id: UUID, reason: str, actor: Actor, now: datetime) -> WarehouseReceipt:
+    """«Закрыть поставку…»: a delivery that will never get all its lines. Journaled with the reason and what was not
+    accepted; moves no stock."""
+    state = unaccepted_lines(uow, receipt_id)
+    with uow:
+        receipt = uow.receipts.get(receipt_id)
+        if receipt is None:
+            raise KeyError("Приход не найден")
+        closed = receipt.closed(reason, by=actor.name, now=now)
+        uow.receipts.save(closed)
+        _audit(uow, closed, "warehouse.receipt_closed", actor, now, reason=closed.closed_reason,
+               lines=state["lines"], accepted=state["accepted"], missing="; ".join(state["missing"]))
+        uow.commit()
+    return closed
 
 
 def continuable(uow: UnitOfWork, listed: Sequence[tuple[WarehouseReceipt, int]], now: datetime) -> set[UUID]:
@@ -322,6 +374,8 @@ def accept_receipt_line(
         receipt = uow.receipts.get(command.receipt_id)
         if receipt is None:
             raise KeyError("Приход не найден")
+        if receipt.is_closed:
+            raise ReceiptConflict("Поставка закрыта: принять строку в неё нельзя — откройте поставку заново")
         item = replace(
             check_line(uow, receipt, command.item), warehouse=receipt.warehouse,
             purpose=str(command.item.purpose or "").strip() or receipt.purpose,
