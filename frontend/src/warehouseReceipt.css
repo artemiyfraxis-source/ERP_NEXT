@@ -171,3 +171,4 @@
 .wr-close-what { color: var(--muted-foreground); font-size: 13px; }
 .wr-close-reason { display: flex; flex-direction: column; gap: 4px; margin: 0 0 12px; font-size: 13px; }
 .wr-close-reason textarea { width: 100%; resize: vertical; }
+.wr-ask-split { justify-content: space-between; }

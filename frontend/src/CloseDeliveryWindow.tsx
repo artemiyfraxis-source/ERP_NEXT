@@ -7,7 +7,7 @@ import { plural } from "./format";
 /* «Закрыть поставку…» (owner 10.12.2026): a delivery whose read УПД scan has lines that will never be accepted (a line
    taken elsewhere, a miscounted scan) is closed with a reason; it is no longer offered or joined, no stock moves. */
 
-type Unaccepted = { lines: number; accepted: number; missing: string[] };
+export type Unaccepted = { lines: number; accepted: number; missing: string[]; finished?: boolean };
 
 export const closeDeliveryApi = {
   unaccepted: (id: string) => api<Unaccepted>(`/api/stock/receipts/${encodeURIComponent(id)}/unaccepted`),
@@ -23,7 +23,7 @@ export function unacceptedText(state: Unaccepted): string {
     + (rest ? `; ${plural(rest, ["не принята", "не приняты", "не приняты"])}: ${state.missing.join("; ")}.` : ".");
 }
 
-export function CloseDeliveryWindow({ id, title, onClose, onDone }: { id: string; title: string; onClose: () => void; onDone: () => void }) {
+export function CloseDeliveryWindow({ id, title, warning = "", onClose, onDone }: { id: string; title: string; warning?: string; onClose: () => void; onDone: () => void }) {
   const [state, setState] = useState<Unaccepted | null>(null);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -52,15 +52,16 @@ export function CloseDeliveryWindow({ id, title, onClose, onDone }: { id: string
       <h2>Закрыть поставку?</h2>
       <p className="wr-close-what">{title}</p>
       {state ? <p>{unacceptedText(state)}</p> : error ? null : <p className="empty">Загрузка…</p>}
-      <p>Закрытая поставка больше не предлагается и не открывается; склад не меняется.</p>
+      {warning && <p className="warning-inline" role="alert">{warning}</p>}
+      <p>Закрытая поставка больше не предлагается, в неё нельзя принимать строки; склад не меняется. Чтобы принять оставшееся, начните новую поставку с тем же УПД.</p>
       <label className="wr-close-reason">Причина (обязательно)
         <textarea aria-label="Причина закрытия" rows={3} maxLength={500} value={reason} disabled={busy}
           onChange={(event) => setReason(event.target.value)} />
       </label>
       {error && <p className="error-banner" role="alert">{error}</p>}
-      <div className="wr-ask-actions">
+      <div className="wr-ask-actions wr-ask-split">
+        <button type="button" className="danger" disabled={busy || !reason.trim() || !state || state.finished === true} onClick={() => void close()}>Закрыть поставку</button>
         <button type="button" className="secondary" autoFocus disabled={busy} onClick={onClose}>Вернуться</button>
-        <button type="button" className="danger" disabled={busy || !reason.trim() || !state} onClick={() => void close()}>Закрыть поставку</button>
       </div>
     </div>
   </PageWindow>;

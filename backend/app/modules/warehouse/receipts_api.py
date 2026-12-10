@@ -58,6 +58,7 @@ from .receipts_application import (
     continuable,
     unaccepted_lines,
     open_or_create_receipt,
+    receipt_earlier,
     receipt_with_lots,
     recent_receipts,
     scan_file,
@@ -149,6 +150,12 @@ def _lot(lot, receipt: WarehouseReceipt | None) -> dict:
     return {**_result(lot), "receipt": receipt_brief(receipt)}
 
 
+def _earlier(pairs) -> list[dict]:
+    """The lots of the other deliveries of the same УПД; a closed delivery says when it was closed."""
+    return [{**_lot(lot, other), "delivery_closed_at": other.closed_at.isoformat() if other.closed_at else None}
+            for other, lot in pairs]
+
+
 def _checked(operation):
     try:
         return operation()
@@ -184,7 +191,7 @@ def new_receipt(
     """A new delivery, or the open one of the same supplier + № УПД + date on this warehouse (`found: true`, its
     `created_by` / `created_at` say who started it and when) — never a second delivery for one paper УПД."""
     opened = _checked(lambda: open_or_create_receipt(uow_factory(), payload.header(), principal.actor, now))
-    return {**receipt_dict(opened.receipt, opened.lots_count), "found": opened.found}
+    return {**receipt_dict(opened.receipt, opened.lots_count), "found": opened.found, "earlier": _earlier(opened.earlier)}
 
 
 @router.get("/receipts/files/{file_id}")
@@ -201,7 +208,7 @@ def receipt_scan_file(
 
 
 class ClosePayload(BaseModel):
-    reason: str = Field(default="", max_length=500)
+    reason: str = Field(default="")  # its length is checked by the delivery itself (a Russian 422)
 
 
 @router.get("/receipts/{receipt_id}/unaccepted")
@@ -210,7 +217,7 @@ def receipt_unaccepted(
     _principal: Annotated[Principal, Depends(warehouse_view_principal)],
     uow_factory: UowFactory,
 ) -> dict:
-    """`{lines, accepted, missing}` — what the delivery's read УПД scan has that is not on stock (for «Закрыть поставку…»)."""
+    """`{lines, accepted, missing, finished}` — what the delivery's read УПД scan has that is not on stock (for «Закрыть поставку…»)."""
     return _checked(lambda: unaccepted_lines(uow_factory(), receipt_id))
 
 
@@ -235,7 +242,8 @@ def receipt(
     uow_factory: UowFactory,
 ) -> dict:
     found, lots = _checked(lambda: receipt_with_lots(uow_factory(), receipt_id))
-    return {"receipt": receipt_dict(found, len(lots)), "lots": [_lot(lot, found) for lot in lots]}
+    earlier = _checked(lambda: receipt_earlier(uow_factory(), receipt_id))
+    return {"receipt": receipt_dict(found, len(lots)), "lots": [_lot(lot, found) for lot in lots], "earlier": _earlier(earlier)}
 
 
 @router.post("/receipts/learning-preview")
