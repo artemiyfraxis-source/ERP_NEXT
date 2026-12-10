@@ -191,9 +191,9 @@ def overrun_window(
     if max(item.planned_finish for item in planned) >= clock.now:
         return None
     progress = clock.progress
-    whole = task.operation_units(operation.id)
+    whole = task.required_units(operation.id)
     done = progress.by_operation.get(operation.id, Decimal(0))
-    if done >= whole:
+    if task.stage_done(operation.id, done):
         return None
     if planned[0].quantity is None:
         units = whole - done
@@ -225,8 +225,9 @@ def nodes_of(
             planned = [share for share in operation.shares if share.planned_start and share.planned_finish]
             if not planned:
                 continue
-            # Сдано в штуках операции: ветка «2 на изделие» готова, когда сдано вдвое больше тиража.
-            done = progress.by_operation.get(operation.id, Decimal(0)) >= task.operation_units(operation.id)
+            # Сдано в штуках операции против нужного по заданию (`stage_done`, сверху вниз): ветка «2 на изделие»
+            # готова, когда сдано вдвое больше тиража.
+            done = task.stage_done(operation.id, progress.by_operation.get(operation.id, Decimal(0)))
 
             def fixed(share: OperationShare) -> bool:
                 return (
