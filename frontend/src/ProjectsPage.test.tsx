@@ -1490,8 +1490,10 @@ describe("раскладка таблицы проектов по ширине �
   });
 
   it("стили ступеней снимают 140 px и две строки только от 1500 px", async () => {
+    // @ts-ignore — типы node в проекте не подключены (как в stylesheetClasses.test.ts)
     const { readFileSync } = await import("node:fs");
-    const css = readFileSync(`${__dirname}/projectsList.css`, "utf8") as string;
+    const cwd = (globalThis as unknown as { process: { cwd(): string } }).process.cwd();
+    const css = readFileSync(`${cwd}/src/projectsList.css`, "utf8") as string;
     expect(css).toMatch(/\.projects-table \.grid td\.text \{[^}]*max-width: 140px/);
     expect(css).toMatch(/\.projects-wide \.grid td\.text[^{]*\{ max-width: none; \}/);
     expect(css).toMatch(/\.projects-wider \.projects-blocker[^{]*\{ flex-wrap: nowrap/);
