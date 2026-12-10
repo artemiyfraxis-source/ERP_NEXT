@@ -25,12 +25,37 @@ const norm = (value: unknown) => text(value).trim().toLowerCase();
 /** Ключи, которых сервер не сравнивает (etk_derive.comparable_document) или которые форма шлёт отдельно от сборки. */
 const SKIP_KEYS = new Set(["gen_state", "kitNotInOperations"]);
 
+const ENRICHED_OP_KEYS = ["terminalNorm", "terminalNormB", "markKit", "linearTiming", "shrinkRequirements"];
+const ENRICHED_COAX_KEYS = ["crimpHex", "contactDepth", "d1", "d2", "d3"];
+
+/** Сборка, какой её прислал генератор: без того, что дописал сервер из справочников (etk_inputs_backfill.strip_enriched —
+ *  нормы обжима, Ø проводов по `refOwned`, времена протяжки; сервер дописывает их заново при каждой сборке). */
+function stripEnriched(config: Row): Row {
+  const inputs = JSON.parse(JSON.stringify(config)) as Row;
+  const owned = inputs.refOwned;
+  delete inputs.refOwned;
+  rows(inputs.ops).forEach((op) => ENRICHED_OP_KEYS.forEach((key) => { delete op[key]; }));
+  const coax = isRow(inputs.coax) ? inputs.coax : null;
+  for (const side of ["sideA", "sideB"]) {
+    const end = coax?.[side];
+    if (isRow(end)) ENRICHED_COAX_KEYS.forEach((key) => { delete end[key]; });
+  }
+  for (const [path, recorded] of Object.entries(isRow(owned) ? owned : {})) {
+    const parts = path.split("/");
+    let node: unknown = inputs;
+    for (const part of parts.slice(0, -1)) node = Array.isArray(node) ? node[Number(part)] : isRow(node) ? node[part] : undefined;
+    const last = parts[parts.length - 1];
+    if (isRow(node) && JSON.stringify(node[last]) === JSON.stringify(recorded)) delete node[last];
+  }
+  return inputs;
+}
+
 /** Сохранённая конфигурация без того, что форма не строит: снимка формы, состава вне операций, ручной схемы ПФ (её
  *  возвращает редактор схемы — `savedRoute`), принятых предупреждений. */
 export function comparableConfig(config: unknown): Row {
   const out: Row = {};
   if (!isRow(config)) return out;
-  for (const [key, value] of Object.entries(config)) {
+  for (const [key, value] of Object.entries(stripEnriched(config))) {
     if (SKIP_KEYS.has(key)) continue;
     if (key === "route" && isRow(value) && value.source !== "generated") continue;
     out[key] = value;
@@ -87,7 +112,7 @@ const CONFIG_LABELS: Record<string, string> = {
   wires: "кабели", twist: "свивка", tin: "лужение", strip: "разделка концов", ops: "операции", route: "схема ПФ", pinout: "распиновка",
   connections: "соединения", caseLinks: "экран на корпус", opOrder: "порядок операций", wireMarks: "маркировка проводов", colorHex: "цвета жил",
   otkControl: "контроль ОТК", bigAssembly: "число разъёмов", assemblyName: "наименование", assemblyIndex: "индекс", partQty: "партия",
-  coax: "параметры коаксиальной сборки", rework: "параметры доработки", mode: "вид сборки", tab: "вкладка",
+  projectNo: "проект", itemId: "изделие", coax: "параметры коаксиальной сборки", rework: "параметры доработки", mode: "вид сборки", tab: "вкладка",
 };
 
 /** Что не совпало: «операция «Резка…»: зачистка», «кабель 2 «НВ4 1,5 красный»: длина» — по-русски, коротко. */

@@ -519,7 +519,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Строка о восстановлении — только когда открыта сама сборка (не черновик поверх неё); коакс без снимка — тоже сверяется.
     const lost = fromCfg ? fromCfg.lost : !restored && !snap && card.document?.build_config && (candidate || fromBuild.tab === "coax")
       ? restoreCheck(formConfig(D, fromBuild), card.document.build_config) : null;
-    setRestoredFrom(lost && form.S === fromBuild ? { card: card.id, text: restoreNote(lost), warn: lost.length > 0 } : null);
+    // Черновик, равный восстановленной форме (автосохранение после прошлого открытия), строку не снимает.
+    const asRestored = form.S === fromBuild || JSON.stringify(ensureSeparateLengths(form.S)) === JSON.stringify(ensureSeparateLengths(fromBuild));
+    setRestoredFrom(lost && asRestored ? { card: card.id, text: restoreNote(lost), warn: lost.length > 0 } : null);
     setSeededCard(card.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refs, card.id, kit]);

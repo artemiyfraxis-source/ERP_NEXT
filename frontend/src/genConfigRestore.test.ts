@@ -148,6 +148,16 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     expect(restoreNote(back.lost)).toBe("Форма восстановлена из выданной ЭТК: сборка совпадает с выданной.");
   });
 
+  it("the server's reference data in the stored config (wire Ø by refOwned, crimp norms) is not a loss", () => {
+    const { cfg } = roundTrip(data, kb6(data));
+    const stored = JSON.parse(JSON.stringify(cfg)) as Row;
+    const wire = (stored.wires as Row[])[0];
+    Object.assign(wire, { outerDiameter: 2.5, conductorDiameter: 1.29 });
+    stored.refOwned = { "wires/0/outerDiameter": 2.5, "wires/0/conductorDiameter": 1.29 };
+    (stored.ops as Row[]).forEach((op) => { op.terminalNorm = { applicator: "⚠ НЕТ ДАННЫХ" }; op.shrinkRequirements = []; });
+    expect(stateFromConfig(data, stored)!.lost).toEqual([]);
+  });
+
   it("one edit — one wire length — changes only that wire's lengths", () => {
     const { cfg, back } = roundTrip(data, kb6(data));
     const S = { ...back.S, wires: back.S.wires.map((w) => ({ ...w, length: w.length - 210 })) };
