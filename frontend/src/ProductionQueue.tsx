@@ -1,8 +1,8 @@
 import { useNow, clock, workedSeconds } from "./productionTime";
 import { CuttingGroupCard } from "./CuttingGroupCard";
 import { cuttingKindTitle, cuttingLook, cuttingRows, type CuttingGroup, type CuttingKind } from "./cuttingGroups";
-import { Fragment, useState, type ReactNode } from "react";
-import { failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
+import { Fragment, useRef, useState, type ReactNode } from "react";
+import { ApiError, failureText, productionApi, type Principal, type ProductionBox, type ProductionOperation, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee } from "./navigation";
 import { etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
 import { PfCardBlocks, isPfOperation, operationName, pfOpsText } from "./PfTaskBlocks";
@@ -103,7 +103,13 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const [submitting, setSubmitting] = useState("");
   const [etkOpen, setEtkOpen] = useState("");
   const [groupOpen, setGroupOpen] = useState("");
-  const [startError, setStartError] = useState("");
+  // Отказ «Начать» (коробки не загрузились) — у той работы, которую начинали, а не в полосе чужой работы.
+  const [startError, setStartError] = useState<{ key: string; text: string } | null>(null);
+  // Ключ повтора «Начать» — один на работу и исполнителя, пока сервер не ответил определённо: повтор после обрыва
+  // связи возвращает уже начатую работу, а не «Сначала завершите текущую работу».
+  const startKeys = useRef<Record<string, string>>({});
+  // Окно «Простой» из строки действий окна ЭТК: ЭТК закрывается, окно простоя — своё (не окно на окне).
+  const [downtimeFor, setDowntimeFor] = useState("");
   // Esc / «×» окна «Сдать работу»: форма сама решает — закрыть или спросить «Закрыть без сдачи?».
   const [closeAsk, setCloseAsk] = useState(0);
   const now = useNow(30_000);
@@ -151,25 +157,42 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
 
   // «Начать» — одно нажатие (макет 01): одна готовая коробка на каждый вход (или первая операция без выданных партий)
   // — работа начинается сразу; коробок несколько или есть партии комплекта — окно «Начать работу» с выбором.
+  function startWith(job: Job, inputs: string[]) {
+    const { task, operation } = job;
+    const slot = `${performerId}|${job.key}`;
+    startKeys.current[slot] ??= crypto.randomUUID();
+    const key = startKeys.current[slot];
+    return mutate(job.key, async () => {
+      try {
+        const result = await productionApi.startWork(task.id, operation.id, inputs, [], { ...work, key });
+        delete startKeys.current[slot];
+        return result;
+      } catch (reason) {
+        // Сервер ответил (отказ) — следующий «Начать» новый; обрыв связи — повтор тем же ключом.
+        if (reason instanceof ApiError) delete startKeys.current[slot];
+        throw reason;
+      }
+    });
+  }
   async function start(job: Job) {
     const { task, operation } = job;
-    setStartError("");
+    setStartError(null);
     const chips = operation.readiness?.boxes ?? [];
     const single = chips.length > 0 && new Set(chips.map((box) => box.operation_position)).size === chips.length;
     const first = isFirst(operation);
     if (!first && single) {
-      await mutate(job.key, () => productionApi.startWork(task.id, operation.id, chips.map((box) => box.number ?? ""), [], { ...work, key: crypto.randomUUID() }));
+      await startWith(job, chips.map((box) => box.number ?? ""));
       return;
     }
     if (first) {
       try {
         const inputs = await productionApi.inputs(task.id, operation.id, onBehalfOf);
         if (!inputs.materials.length) {
-          await mutate(job.key, () => productionApi.startWork(task.id, operation.id, [], [], { ...work, key: crypto.randomUUID() }));
+          await startWith(job, []);
           return;
         }
       } catch (reason) {
-        setStartError(failureText(reason, "Коробки не загружены"));
+        setStartError({ key: job.key, text: failureText(reason, "Коробки не загружены") });
         return;
       }
     }
@@ -214,10 +237,11 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     const stopped = downtimeOf(task);
     const own = ownPieces(task, operation);
     const good = Number(operation.fact?.good ?? 0) || 0;
+    const scrap = Number(operation.fact?.defect ?? 0) || 0;
     const boxes = running?.input_boxes ?? [];
     const since = running ? formatMoment(instant(running.started_at)) : "";
     const worked = running ? clock(workedSeconds(sessionAt(running), now)) : "";
-    const kicker = running ? (paused ? `На паузе · ${worked}` : `Сейчас в работе · с ${since.slice(0, 5) === formatMoment(now.toISOString()).slice(0, 5) ? since.slice(6) : since} · ${worked}`)
+    const kicker = running ? (paused ? `Пауза · ${worked}` : `Сейчас в работе · с ${since.slice(0, 5) === formatMoment(now.toISOString()).slice(0, 5) ? since.slice(6) : since} · ${worked}`)
       : job.done ? "Выполнено" : `Следующая работа · ${day}`;
     const primary = readOnly ? null
       : running ? (paused
@@ -232,13 +256,17 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         <div className="mo-now-sub"><b>{taskItemLabel(task)}</b>{task.name ? ` · ${task.name}` : ""} · {task.number}, {job.pf ? `ПФ-${operation.position}` : `этап ${operation.position}`}{requiredNote(task, operation)}</div>
         <dl className="mo-now-facts">
           <div><dt>Осталось сделать</dt><dd className="mo-now-big">{job.left}{" "}шт</dd></div>
-          <div><dt>Сдано</dt><dd className="mo-now-mid">{own != null ? `${Math.max(0, own - job.left)} из ${own}` : `${good} из ${requiredOf(task, operation)}`}</dd></div>
+          {/* «Осталось» = нужно − (годные + брак): брак показан отдельно, чтобы числа сходились. */}
+          {own != null
+            ? <div><dt>Сдано вами (годные и брак)</dt><dd className="mo-now-mid">{Math.max(0, own - job.left)} из {own}</dd></div>
+            : <div><dt>Сдано годных</dt><dd className="mo-now-mid">{good} из {requiredOf(task, operation)}</dd></div>}
+          {own == null && scrap > 0 && <div><dt>Брак</dt><dd className="mo-now-mid tone-warn">{scrap} шт</dd></div>}
           {boxes.length > 0 && <div><dt>{boxes.length > 1 ? "Коробки" : "Коробка"}</dt><dd className="mo-now-box">{boxes.join(", ")}</dd></div>}
           {!running && job.state && <div><dt>Состояние</dt><dd className={`mo-now-state ${job.state.tone}`}>{job.state.text}</dd></div>}
         </dl>
         {job.back.map((box) => <button type="button" key={box.id} className="mo-returned" onClick={() => onShowBox?.(box.id)}>Коробку {box.number} вернули с ОТК{box.return_reason ? `: ${box.return_reason}` : ""} — показать в «Коробки на исправление» ↑</button>)}
         {stopped && <DowntimeControl taskId={task.id} operationId={operation.id} primary performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
-        {startError && <div className="error-banner" role="alert">{startError}</div>}
+        {startError?.key === job.key && <div className="error-banner" role="alert">{startError.text}</div>}
       </div>
       <div className="mo-now-actions">
         {primary}
@@ -302,7 +330,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       const done = doneGroup(group);
       const late = !done && Boolean(parseServerTime(group.planned_finish ?? null) && (parseServerTime(group.planned_finish ?? null) as Date) < now);
       const state = done ? { text: "выполнена", tone: "tone-neutral" } : group.session
-        ? { text: runsGroup(group) ? (group.session.status === "Пауза" ? "на простое" : "в работе") : `ведёт ${group.session.operator_name || "другой сотрудник"}`, tone: runsGroup(group) ? "tone-ok" : "tone-warn" }
+        ? { text: runsGroup(group) ? (group.session.status === "Пауза" ? "простой" : "в работе") : `ведёт ${group.session.operator_name || "другой сотрудник"}`, tone: runsGroup(group) ? "tone-ok" : "tone-warn" }
         : group.partial_view ? { text: "видна часть группы", tone: "tone-warn" } : { text: "можно начать", tone: session ? "tone-neutral" : "tone-ok" };
       const open = () => setGroupOpen(group.id);
       return <tr key={item.key} className={`mo-row${late ? " late" : ""}${done ? " done" : ""}`} onClick={open}>
@@ -328,6 +356,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       {/* Пока идёт другая работа, «можно начать» не зелёное: начать сейчас нельзя (причина — над таблицей). */}
       <td className={`mo-col-state ${stopped ? "tone-warn" : session && !job.running && job.state?.tone === "tone-ok" ? "tone-neutral" : job.state?.tone ?? ""}`}>
         {stopped ? `простой: ${stopped.reason_name.toLowerCase()}` : job.state?.text ?? ""}
+        {startError?.key === job.key && job.key !== nowEntry?.key && <span className="mo-row-error" role="alert">{startError.text}</span>}
         {job.back.map((box) => <button type="button" key={box.id} className="mo-returned-chip" onClick={(event) => { event.stopPropagation(); onShowBox?.(box.id); }}>вернули коробку {box.number} ↑</button>)}
       </td>
       <td className="mo-col-act">{job.canStart && <button type="button" className="secondary" disabled={Boolean(busy)} onClick={(event) => { event.stopPropagation(); void start(job); }}>Начать</button>}</td>
@@ -347,6 +376,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
 
   // Окна — одно на очередь: ЭТК с подробностями, «Начать работу» (выбор коробок), «Сдать работу», карточка группы.
   const etkJob = etkOpen && taskByKey.get(etkOpen) ? jobOf(taskByKey.get(etkOpen) as ProductionTask) : null;
+  const downtimeJob = downtimeFor && taskByKey.get(downtimeFor) ? jobOf(taskByKey.get(downtimeFor) as ProductionTask) : null;
   const startJob = starting && taskByKey.get(starting) ? jobOf(taskByKey.get(starting) as ProductionTask) : null;
   const submitTask = submitting && session?.id === submitting ? standalone.find(isRunning) : undefined;
   const submitJob = submitTask ? jobOf(submitTask) : null;
@@ -371,17 +401,21 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
         title={etkJob.stage} subtitle={`${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
         footer={<>
           {etkJob.state && <small className={`win-why ${etkJob.state.tone}`}>{etkJob.state.text}</small>}
+          {!readOnly && !etkJob.done && !downtimeOf(etkJob.task) && <button type="button" className="secondary" aria-haspopup="dialog"
+            onClick={() => { setEtkOpen(""); setDowntimeFor(etkJob.key); }}>Простой…</button>}
           {/* Та же главная кнопка, что в полосе «Сейчас»: окно ЭТК закрывается и открывается следующее — не окно на окне. */}
           {!readOnly && etkJob.running && etkJob.running.status !== "Пауза" && <button type="button" className="primary" aria-haspopup="dialog"
             onClick={() => { const id = etkJob.running?.id ?? ""; setEtkOpen(""); setSubmitting(id); }}>Сдать…</button>}
           {!readOnly && etkJob.running?.status === "Пауза" && <button type="button" className="primary" disabled={Boolean(busy)}
             onClick={() => { const running = etkJob.running as ProductionWorkSession; void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") })); }}>Продолжить</button>}
           {etkJob.canStart && <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => { setEtkOpen(""); void start(etkJob); }}>Начать</button>}
-        </>}>
+        </>}
+        aside={downtimeOf(etkJob.task) ? <DowntimeControl taskId={etkJob.task.id} operationId={etkJob.operation.id} primary performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} /> : null}>
         {facts(etkJob)}
-        {!etkJob.done && etkJob.task.id !== nowEntry?.task?.id && <DowntimeControl taskId={etkJob.task.id} operationId={etkJob.operation.id} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
       </OperationEtk>
     </PageWindow>}
+    {downtimeJob && <DowntimeControl windowed formOpen onFormClose={() => setDowntimeFor("")} title={downtimeJob.where} taskId={downtimeJob.task.id} operationId={downtimeJob.operation.id}
+      performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
     {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
     {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setCloseAsk((count) => count + 1)}>
       <div className="panel mo-submit-window">
@@ -484,7 +518,7 @@ function cardState(operation: ProductionOperation, running: ProductionWorkSessio
     const sameDay = since.slice(0, 5) === formatMoment(now.toISOString()).slice(0, 5);
     const worked = clock(workedSeconds(sessionAt(running), now));
     return running.status === "Пауза"
-      ? { text: `на паузе · ${worked}`, tone: "tone-warn" }
+      ? { text: `пауза · ${worked}`, tone: "tone-warn" }
       : { text: `в работе с ${sameDay ? since.slice(6) : since} · ${worked}`, tone: "tone-ok" };
   }
   if (done) return { text: "выполнена", tone: "tone-neutral" };

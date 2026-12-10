@@ -36,7 +36,7 @@ afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, "", "/")
 type Call = { path: string; body: Record<string, unknown> | null };
 
 /** Цех на фейковом сервере: «Начать работу» открывает новую сессию, «Сдать» и «Отменить начало» её закрывают. */
-function shop({ mine = task, limit = null as string | null, post = (() => null) as (path: string, body: Call["body"]) => Response | null } = {}) {
+function shop({ mine = task, limit = null as string | null, inShift = false, post = (() => null) as (path: string, body: Call["body"]) => Response | null } = {}) {
   const calls: Call[] = [];
   let current: Record<string, unknown> | null = null;
   let started = 0;
@@ -64,7 +64,7 @@ function shop({ mine = task, limit = null as string | null, post = (() => null) 
       } });
     }
     if (path === "/api/production/my") return json({ tasks: [mine] });
-    if (path === "/api/production/my/execution") return json({ session: current ? { ...current, input_limit: limit } : null, boxes: [] });
+    if (path === "/api/production/my/execution") return json({ session: current ? { ...current, input_limit: limit, in_shift: inShift } : null, boxes: [] });
     if (path.endsWith("/inputs")) return json({ boxes: [], materials: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -121,7 +121,7 @@ it("после сдачи форма старта не открывается с
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "30" } });
   fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Готово" }));
   expect(await screen.findByRole("button", { name: "Начать" })).toBeInTheDocument();
   expect(screen.queryByText("Перед началом отметьте коробки, из которых берёте детали")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Начать работу" })).not.toBeInTheDocument();
@@ -282,12 +282,24 @@ it("скрытые поля брака не отправляются, когда
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
   fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
-  // 5 из 40: «Продолжаю эту работу» само не включается — сдача без галочки заканчивает работу.
+  // 5 из 40, вне смены (сервер не сказал in_shift): «Продолжаю эту работу» само не включается — работа заканчивается.
   expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "" });
 });
 
-it("«Продолжаю эту работу»: галочка есть, пока в коробке остаются штуки, и сама не включена; отмеченная — работа продолжается", async () => {
-  const { calls } = shop({ limit: "37" });
+it("«Продолжаю эту работу»: в смену включено само, пока в коробке остаются штуки; снятая галочка заканчивает работу", async () => {
+  const { calls } = shop({ limit: "37", inShift: true });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
+  expect(within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу — в коробке останется 17 шт/ })).toBeChecked();
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
+  await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+  expect(posted(calls, "/submit")[0].body).not.toHaveProperty("continue_work");
+});
+
+it("«Продолжаю эту работу»: галочка есть, пока в коробке остаются штуки, и вне смены сама не включена; отмеченная — работа продолжается", async () => {
+  const { calls } = shop({ limit: "37", inShift: false });
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
@@ -447,4 +459,69 @@ it("Esc с введённым числом спрашивает «Закрыть
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сдачи" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
+});
+
+it("ключ сдачи следует галочке «Продолжаю…»: повтор с другой галочкой — другой ключ", async () => {
+  const keys: string[] = [];
+  const base = shop({ limit: "37", inShift: true });
+  const inner = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (String(input).endsWith("/submit")) {
+      keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+      return new Response(JSON.stringify({ detail: "Нет связи" }), { status: 503, headers: { "Content-Type": "application/json" } });
+    }
+    return inner(input, init);
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 20 шт" }));
+  await waitFor(() => expect(keys).toHaveLength(1));
+  fireEvent.click(await within(dialog).findByRole("checkbox", { name: /Продолжаю эту работу/ }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 20 шт" }));
+  await waitFor(() => expect(keys).toHaveLength(2));
+  expect(keys[0]).toMatch(/:submit:continue$/);
+  expect(keys[1]).toMatch(/:submit:stop$/);
+  expect(base.calls).toBeDefined();
+});
+
+it("ошибка числа — под полями, галочка — в строке действий рядом с «Сдать N шт»", async () => {
+  shop({ limit: "37", inShift: true });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "40" } });
+  expect(dialog.querySelector(".mw-field-error")).toHaveTextContent("Во взятых коробках 37 шт");
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "10" } });
+  const foot = dialog.querySelector(".win-foot") as HTMLElement;
+  expect(within(foot).getByRole("checkbox", { name: /Продолжаю эту работу/ })).toBeChecked();
+  expect(within(foot).getByRole("button", { name: "Сдать 10 шт" })).toBeEnabled();
+});
+
+it("«Начать» после обрыва связи повторяет тот же ключ: сервер отдаст уже начатую работу", async () => {
+  const keys: string[] = [];
+  let broken = true;
+  shop();
+  const inner = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    if (String(input).endsWith("/work/start")) {
+      keys.push(new Headers(init?.headers).get("Idempotency-Key") ?? "");
+      if (broken) { broken = false; throw new TypeError("Failed to fetch"); }
+    }
+    return inner(input, init);
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
+  await waitFor(() => expect(keys).toHaveLength(1));
+  fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
+  await screen.findByRole("button", { name: "Сдать…" });
+  expect(keys).toHaveLength(2);
+  expect(keys[1]).toBe(keys[0]);
+});
+
+it("полоса «Сейчас» с браком: сдано годных, брак и «осталось» сходятся с заданием", async () => {
+  shop({ mine: { ...task, operations: [{ ...operation, remaining: "28", fact: { good: "10", defect: "2", processed: "12" } }] } });
+  render(<ProductionPage principal={fitter} mine />);
+  expect(await screen.findByText(/^28\sшт$/, { selector: ".mo-now-big" })).toBeInTheDocument();
+  expect(screen.getByText("10 из 40")).toBeInTheDocument();
+  expect(screen.getByText("2 шт", { selector: ".mo-now-mid" })).toBeInTheDocument();
 });

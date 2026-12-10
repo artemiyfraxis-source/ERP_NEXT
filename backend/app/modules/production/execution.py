@@ -612,6 +612,10 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             continued = uow.work.get(entry.session_id) if entry is not None else None
             return replayed, box, output, uow.defects.active_for_outputs((output.id,)), continued
         session = _session(command, uow)
+        if session.status not in (WorkStatus.ACTIVE, WorkStatus.PAUSED):
+            # Повтор сдачи с другим ключом (галочку «Продолжаю…» переключили после потерянного ответа): работа уже
+            # сдана — отдаём ту сдачу, до того как сдача взяла бы номер коробки (в PostgreSQL — дыра в номерах).
+            return _handed_in(command, session, worker, uow)
         lock_reflow_projects(uow, (session.task_id,), command.now)
         task, operation = _task_operation(session.task_id, session.operation_id, worker, uow)
         done = uow.outputs.total_for_operation(operation.id)
@@ -627,6 +631,29 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             continued = _continue_work(command, uow, session, task, operation, done=done + handed, mine=mine + handed)
         uow.commit()
         return (*result, continued)
+
+
+def _handed_in(command: SubmitWorkCommand, session: WorkSession, worker: Actor, uow: ExecutionUnitOfWork):
+    """Закрытая работа: повтор её сдачи — только с теми же числами (годные, брак и характер брака); тогда — та сдача
+    (коробка, брак) и работа, начатая этой сдачей, если она идёт. Другие числа — не повтор, а новая сдача из устаревшего
+    окна (второй планшет): отказ, ничего не записано."""
+    output = uow.outputs.for_session(session.id)
+    box = uow.boxes.get(output.output_box_id) if output is not None else None
+    if output is None or box is None:
+        raise ProductionValidationError("Работа уже закончена без сдачи — обновите страницу")
+    defect = uow.defects.active_for_outputs((output.id,))
+    character = str(command.defect_character or "").strip()
+    same = (Decimal(command.good_quantity) == output.good_quantity and Decimal(command.defect_quantity) == output.defect_quantity
+            and (not character or defect is None or defect.character == character))
+    if not same:
+        raise ProductionValidationError(
+            f"Работа уже сдана: {_count(output.good_quantity + output.defect_quantity)} шт в коробке {box.code or box.number} — обновите страницу",
+        )
+    # Продолженная этой сдачей работа начата в тот же момент, что закончена сдача (одна транзакция).
+    current = uow.work.current(worker.id)
+    continued = current if (current is not None and current.task_id == session.task_id and current.operation_id == session.operation_id
+                            and current.started_at == output.finished_at) else None
+    return session, box, output, defect, continued
 
 
 def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session: WorkSession, task: ProductionTask,
@@ -649,6 +676,13 @@ def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session
         if not boxes or (len(stages) > 1 and missing_stages(stages, boxes)):
             return None
         inputs = tuple(WorkInput(box.id, box.available) for box in boxes)
+    # Как start_work: операция группы резки начинается только с карточки группы. Отказ не откатывает саму сдачу —
+    # просто не продолжаем (проверка до любой записи новой работы).
+    if getattr(uow, "cutting", None) is not None:
+        try:
+            uow.cutting.assert_standalone(operation.id)
+        except ProductionValidationError:
+            return None
     started = WorkSession.start(task.id, operation.id, worker.id, command.now)
     if getattr(uow, "cutting", None) is not None:
         uow.cutting.freeze(operation.id, command.now)
@@ -659,6 +693,10 @@ def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session
         "inputs": [str(item.box_id) for item in inputs], "materials": {}, "continued_from": str(session.id),
     }, uow, worker)
     _log(uow, replace(command, idempotency_key=_continue_key(command)), started, WorkEvent.START, task, operation)
+    # Как start_work: «взял». Доля уже взята первым «Начать» — record_fact её не двигает (окно доли идёт с того начала),
+    # вызов оставлен для одинакового пути с start_work (бригада без плана, будущие правила «взял»).
+    record_fact(uow, task_id=task.id, operation_id=operation.id, operator_id=worker.id,
+                actor=command.actor, now=command.now, started=True)
     return started
 
 

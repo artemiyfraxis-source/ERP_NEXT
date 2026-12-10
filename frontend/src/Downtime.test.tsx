@@ -189,3 +189,23 @@ it("in the «Сейчас» strip «Простой…» opens an ERP window: rea
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Простой" })).not.toBeInTheDocument());
   expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ task_id: "t1", operation_id: "o1", reason: "no_material" });
 });
+
+it("Esc / × окна простоя с выбранной причиной спрашивает, «Отмена» закрывает сразу", async () => {
+  serve((call) => call.path === "/api/production/downtime/open" ? json({ downtimes: [] }) : json({}));
+  render(<DowntimeControl windowed taskId="t1" operationId="o1" performerId="u1" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Простой…" }));
+  let dialog = await screen.findByRole("dialog", { name: "Простой" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Нет материала" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  expect(within(dialog).getByRole("group", { name: "Закрыть без простоя" })).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуться" }));
+  expect(within(dialog).getByRole("radio", { name: "Нет материала" })).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без простоя" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Простой" })).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Простой…" }));
+  dialog = await screen.findByRole("dialog", { name: "Простой" });
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Нет материала" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Простой" })).not.toBeInTheDocument());
+});

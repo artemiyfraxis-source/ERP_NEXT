@@ -570,7 +570,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   expect(dialog).toHaveTextContent("№ учёта 000007-5");
   expect(within(dialog).getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
   expect(requests[0].body).toEqual({ inputs: ["000001-8", "000002-6"], materials: [] });
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Готово" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -1156,6 +1156,9 @@ it("opens the fitter's ETK at the bench: contents 1–6, «Ход операци
   expect(within(dialog).getByText(/^О работе/).closest("details")).not.toHaveAttribute("open");
   const foot = dialog.querySelector(".win-foot") as HTMLElement;
   expect(foot).toHaveTextContent("можно начинать");
+  // «Простой…» — в строке действий окна, не в свёрнутом «О работе».
+  expect(within(foot).getByRole("button", { name: "Простой…" })).toBeInTheDocument();
+  expect(within(dialog).getByText(/^О работе/).closest("details")?.querySelector("button[aria-haspopup='dialog']")).toBeNull();
   // Две коробки одного этапа: «Начать» закрывает ЭТК и открывает окно выбора коробок — не окно на окне.
   fireEvent.click(within(foot).getByRole("button", { name: "Начать" }));
   expect(await screen.findByRole("dialog", { name: "Начать работу" })).toBeInTheDocument();

@@ -1519,6 +1519,8 @@ export interface ProductionWorkSession {
   input_limit?: string | null;
   /** Коды взятых входных коробок (полоса «Сейчас»). */
   input_boxes?: string[];
+  /** До конца смены исполнителя по календарю цеха не меньше 30 минут: «Продолжаю эту работу» включено само. */
+  in_shift?: boolean;
 }
 
 export interface ProductionMaterialSource {

@@ -93,6 +93,7 @@ from .execution import (
     submit_and_continue,
 )
 from .marking_sources import serial_designation
+from .workload import in_shift
 from .traceability import TAKEABLE_BOX, BoxStatus, DefectDisposition, DefectRecord, InstrumentCategory, InstrumentFileKind, InstrumentKind, InstrumentStatus, MaterialInput, ProductionBox, ProductionOutput, WorkSession
 from .instrument_validity import shown_status, stored_due, validity_of
 from .instrument_serials import InstrumentSerialContext, in_house_serial_number
@@ -1303,6 +1304,7 @@ def _input_limit(uow, session: WorkSession) -> str | None:
 def my_execution(
     principal: Annotated[Principal, Depends(production_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_read_uow_factory)],
+    now: Annotated[datetime, Depends(moscow_now)],
     operator_id: UUID | None = None,
 ) -> dict:
     with uow_factory() as uow:
@@ -1314,8 +1316,15 @@ def my_execution(
         limit = _input_limit(uow, current) if current else None
         # Полоса «Сейчас» (редизайн 10.12): из каких коробок взята работа — код, который написан на коробке.
         taken = [box for item in uow.work.inputs(current.id) if (box := uow.boxes.get(item.box_id)) is not None] if current else []
+        # «Продолжаю эту работу» включено по умолчанию, только если до конца смены исполнителя по календарю цеха не
+        # меньше 30 минут (автопаузы по концу смены нет — оставленная идущей работа копила бы время до утра).
+        on_shift = False
+        if current:
+            day = (now.astimezone(MOSCOW) if now.tzinfo is not None else now).date()
+            on_shift = in_shift(now, uow.calendar.shift(), frozenset({day}) if uow.calendar.holiday_on(day) else frozenset(),
+                                [(day, day)] if uow.calendar.absent_on(viewed, day) else [], margin=timedelta(minutes=30))
     return {
-        "session": {**_session_result(current), "input_limit": limit, "input_boxes": [box.code or box.number for box in taken],
+        "session": {**_session_result(current), "input_limit": limit, "input_boxes": [box.code or box.number for box in taken], "in_shift": on_shift,
                     "cutting_group_id": cutting_group_id} if current else None,
         "boxes": [_box_result(box) for box in boxes],
     }

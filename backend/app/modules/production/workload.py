@@ -27,7 +27,8 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from decimal import Decimal
 from typing import Iterable, Mapping, Sequence
 
@@ -41,6 +42,7 @@ DEFAULT_SITE = "ЦАР"
 UNASSIGNED = "не распределено"
 SHOP = "Весь цех"
 RISK_DAYS = 3
+MOSCOW = ZoneInfo("Europe/Moscow")
 HORIZON_DAYS = 371  # 53 недели: дальше «позже»
 
 SOURCE_SHOP = "сдано цехом"
@@ -217,6 +219,19 @@ class Day:
 
 def is_working(day: date, shift: WorkShift, holidays: frozenset[date]) -> bool:
     return day.weekday() in shift.weekdays and day not in holidays
+
+
+def in_shift(moment: datetime, shift: WorkShift, holidays: frozenset[date], away: Sequence[tuple[date, date]] = (),
+             margin: timedelta = timedelta(0)) -> bool:
+    """Момент цеха (по Москве) внутри смены: рабочий день календаря цеха, человек не отсутствует, время с начала смены
+    и не позже чем за `margin` до её конца. «Продолжаю эту работу» по умолчанию включено, только если до конца смены
+    не меньше 30 минут: в ERP нет автопаузы по концу смены — работу, оставленную идущей, никто не остановит."""
+    local = moment.astimezone(MOSCOW) if moment.tzinfo is not None else moment
+    day = local.date()
+    if not is_working(day, shift, holidays) or any(start <= day <= end for start, end in away):
+        return False
+    clock = local.replace(tzinfo=None)
+    return datetime.combine(day, shift.start) <= clock < datetime.combine(day, shift.finish) - margin
 
 
 def capacity_days(
