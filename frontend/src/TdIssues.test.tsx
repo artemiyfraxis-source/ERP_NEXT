@@ -73,6 +73,50 @@ it("after annulling the only issue the panel offers a notice to issue the kit ag
   expect(within(dialog).getByLabelText("№ извещения")).toBeInTheDocument();
 });
 
+it("an issue taken from a draft ETK says to issue the ETK and offers no signing or refresh that the server refuses", async () => {
+  mount([issue({ etk_revision: 0, current_etk_revision: 0 })], [], undefined, false);
+  expect(await screen.findByText("Выпуск снят с черновика ЭТК: выдайте ЭТК — снимок обновится сам.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Аннулировать" })).toBeInTheDocument();
+  for (const name of ["Отправить на подпись", "Обновить снимок ЭТК"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.queryByText(/сначала «Выдать ЭТК»/)).toBeNull();
+});
+
+it("after the ETK is issued such an issue asks for a snapshot refresh, signing stays hidden until then", async () => {
+  mount([issue({ etk_revision: 0, current_etk_revision: 1 })]);
+  expect(await screen.findByText(/Выпуск в работе снят с ревизии ЭТК 0, ЭТК — ревизия 1: обновите снимок ЭТК/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Обновить снимок ЭТК" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Отправить на подпись" })).toBeNull();
+  expect(screen.queryByText(/выдайте ЭТК — снимок обновится сам/)).toBeNull();
+});
+
+it("a signing issue from a draft ETK can only go back to draft", async () => {
+  mount([issue({ status: "signing", status_label: "на подписи", etk_revision: 0, current_etk_revision: 0 })], [], undefined, false);
+  expect(await screen.findByRole("button", { name: "Вернуть в проект" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
+});
+
+it("when no issue was ever approved the panel says the next issue is still numbered as a change", async () => {
+  mount([issue({ status: "annulled", status_label: "аннулирован", approved_at: null })]);
+  expect(await screen.findByText("Действующего выпуска ещё не было. Следующий выпуск будет оформлен как изменение № 1 с извещением — так устроена нумерация.")).toBeInTheDocument();
+  expect(screen.queryByText(/Выпустите комплект заново/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Оформить извещение" })).toBeInTheDocument();
+});
+
+it("annulling a never-approved draft tells which change number comes next; an approved history keeps the plain text", async () => {
+  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: null })]);
+  fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
+  const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
+  expect(within(dialog).getByText(/будет оформлен как изменение № 2 с извещением/)).toBeInTheDocument();
+});
+
+it("annulling a draft after an approved issue does not speak of a never-released kit", async () => {
+  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+03:00" })]);
+  fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
+  const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
+  expect(within(dialog).getByText(/в лист регистрации изменений не попадёт/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/Действующего выпуска ещё не было/)).toBeNull();
+});
+
 it("no second issue is offered while one is in work, even after an annulled one", async () => {
   mount([
     issue({ id: "i2", change_no: 1, status: "draft" }),
@@ -91,6 +135,8 @@ const annulledRun = (count: number) => Array.from({ length: count }, (_, index) 
 it("history folds after 3 rows: the current issue first, annulled ones behind «История выпусков · N»", async () => {
   mount([issue({ id: "cur", change_no: 6, status: "active", status_label: "действует" }), ...annulledRun(6)]);
   const toggle = await screen.findByRole("button", { name: "История выпусков · 6" });
+  expect(toggle).toHaveClass("secondary"); // кнопка, а не серый текст
+  expect(toggle.querySelector(".td-chevron")).toHaveTextContent("▸");
   expect(screen.getAllByRole("row")).toHaveLength(2); // шапка + действующий
   expect(screen.getByRole("row", { selected: true })).toHaveTextContent("действует");
   fireEvent.click(toggle);

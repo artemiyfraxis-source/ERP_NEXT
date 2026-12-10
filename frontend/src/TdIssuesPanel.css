@@ -4,8 +4,7 @@
   color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
 .td-x:hover, .td-x:focus-visible { background: var(--accent); color: var(--foreground); }
 .td-window-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.td-history-toggle { margin-top: 6px; padding: 2px 0; border: 0; background: transparent; color: var(--muted-foreground);
-  font-size: 13px; cursor: pointer; }
-.td-history-toggle:hover, .td-history-toggle:focus-visible { color: var(--foreground); text-decoration: underline; }
+.td-history-toggle { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; }
+.td-chevron { font-size: 11px; color: var(--muted-foreground); }
 .td-finding-op-code { margin-left: 8px; font-size: 11px; color: var(--muted-foreground); }
 @media (pointer: coarse) { .td-x, .td-history-toggle { min-height: 44px; } }

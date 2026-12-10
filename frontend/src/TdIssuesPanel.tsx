@@ -73,8 +73,21 @@ function RouteSheetWindow({ close, onPrint }: { close: () => void; onPrint: (opt
   </PageWindow>;
 }
 
-/** Подтверждение аннулирования — окно ERP: что произойдёт и как потом выпустить комплект заново. */
-function AnnulWindow({ issue, busy, close, onAnnul }: { issue: TdIssue; busy: boolean; close: () => void; onAnnul: () => void }) {
+/** Номер изменения следующего выпуска: max по всем выпускам карты + 1, аннулированные тоже (td_issues.TdIssue.open). */
+function nextChangeNo(list: TdIssue[]): number {
+  return list.reduce((top, item) => Math.max(top, item.change_no), -1) + 1;
+}
+
+/** Действующего выпуска у карты не было (все аннулированы, не дойдя до утверждения), а следующий всё равно —
+ *  изменение с извещением: говорим об этом прямо. */
+const neverReleasedText = (next: number) =>
+  `Действующего выпуска ещё не было. Следующий выпуск будет оформлен как изменение № ${next} с извещением — так устроена нумерация.`;
+
+/** Подтверждение аннулирования — окно ERP: что произойдёт и как потом выпустить комплект заново. `everApproved` — у карты
+ *  был утверждённый выпуск; `nextChange` — номер изменения следующего выпуска. */
+function AnnulWindow({ issue, busy, everApproved, nextChange, close, onAnnul }: {
+  issue: TdIssue; busy: boolean; everApproved: boolean; nextChange: number; close: () => void; onAnnul: () => void;
+}) {
   const title = `Аннулировать выпуск ${issue.designations.vtd}${issue.change_no ? `, изм. ${issue.change_no}` : ""}?`;
   return <PageWindow label="Аннулировать выпуск" width={560} close={close}>
     <div className="panel td-form">
@@ -82,6 +95,7 @@ function AnnulWindow({ issue, busy, close, onAnnul }: { issue: TdIssue; busy: bo
       <p>{issue.status === "active"
         ? "Действующий комплект ТД перестанет действовать. Выпустить его заново можно извещением об изменении."
         : "Проект выпуска уйдёт в аннулированные и в лист регистрации изменений не попадёт."}</p>
+      {issue.status !== "active" && !everApproved && <p>{neverReleasedText(nextChange)}</p>}
       <div className="td-window-actions">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         <button type="button" className="primary danger" disabled={busy} onClick={onAnnul}>Аннулировать выпуск</button>
@@ -142,7 +156,12 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
   const openIssue = list.find((item) => item.status === "draft" || item.status === "signing") ?? null;
   // Сервер откроет выпуск, только если ЭТК выдана и выпуска в работе нет (td_issues.TdIssue.open).
   const canStart = canEdit && etkIssued && !openIssue;
-  const staleOpen = openIssue && openIssue.etk_revision < openIssue.current_etk_revision ? openIssue : null;
+  // Выпуск в работе, снятый с черновика ЭТК до правила «только с выданной ревизии» (ревизия 0): подписать и пересъёмку
+  // при невыданной ЭТК сервер отклонит (422) — кнопки скрыты, при выдаче ЭТК снимок обновит автоматический выпуск.
+  const fromDraft = openIssue && openIssue.etk_revision < 1 ? openIssue : null;
+  const staleOpen = openIssue && etkIssued && openIssue.etk_revision < openIssue.current_etk_revision ? openIssue : null;
+  const everApproved = list.some((item) => Boolean(item.approved_at));
+  const nextChange = nextChangeNo(list);
 
   const { shown, folded } = foldHistory(list, historyOpen);
 
@@ -195,12 +214,17 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
       Комплект ТД выпускается с выданной ЭТК: сначала «Выдать ЭТК».</div>}
     {issues && etkIssued && list.length === 0 && !error && <div className="empty">Комплект ТД ещё не выпущен — нажмите «Новый выпуск».</div>}
     {etkIssued && list.length > 0 && !activeIssue && !openIssue && <div className="warning-inline td-changes" role="status">
-      <span>Действующего комплекта ТД нет: все выпуски аннулированы. Выпустите комплект заново извещением об изменении.</span>
+      <span>{everApproved
+        ? "Действующего комплекта ТД нет: все выпуски аннулированы. Выпустите комплект заново извещением об изменении."
+        : neverReleasedText(nextChange)}</span>
       {noticeButton}
     </div>}
     {activeIssue?.has_changes && !openIssue && <div className="warning-inline td-changes" role="status">
       <span>ЭТК изменилась (ревизия {activeIssue.current_etk_revision}), действующий комплект — ревизия {activeIssue.etk_revision}. Оформите извещение об изменении.</span>
       {noticeButton}
+    </div>}
+    {fromDraft && !etkIssued && <div className="warning-inline td-changes" role="status">
+      <span>Выпуск снят с черновика ЭТК: выдайте ЭТК — снимок обновится сам.</span>
     </div>}
     {staleOpen && <div className="warning-inline td-changes" role="status">
       <span>Выпуск в работе снят с ревизии ЭТК {staleOpen.etk_revision}, ЭТК — ревизия {staleOpen.current_etk_revision}: {staleOpen.status === "signing" ? "верните его в проект и обновите снимок ЭТК" : "обновите снимок ЭТК"}.</span>
@@ -220,19 +244,20 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
         <td>{formatDay(item.approved_at) || "—"}</td>
       </tr>)}</tbody>
     </table></div>}
-    {folded > 0 && <button type="button" className="td-history-toggle" aria-expanded={historyOpen} onClick={toggleHistory}>
+    {folded > 0 && <button type="button" className="secondary small td-history-toggle" aria-expanded={historyOpen} onClick={toggleHistory}>
+      <span className="td-chevron" aria-hidden="true">{historyOpen ? "▾" : "▸"}</span>
       {historyOpen ? "Свернуть историю выпусков" : `История выпусков · ${folded}`}</button>}
     {selected && <div className="td-selected-block">
       <FindingsList findings={findings} />
       <div className="td-toolbar">
         {mutable && selected.status === "draft" && <>
-          <button type="button" className="primary small" disabled={busy || blocking} title={blocking ? BLOCKED_TIP : undefined} onClick={() => move(selected, "signing")}>Отправить на подпись</button>
+          {selected.etk_revision >= 1 && <button type="button" className="primary small" disabled={busy || blocking} title={blocking ? BLOCKED_TIP : undefined} onClick={() => move(selected, "signing")}>Отправить на подпись</button>}
           <button type="button" className="secondary small" disabled={busy} onClick={() => setForm({ issue: selected })}>Править</button>
-          <button type="button" className="secondary small" disabled={busy} onClick={() => void act(() => resnapshotTdIssue(selected.id, selected.version))}>Обновить снимок ЭТК</button>
+          {etkIssued && <button type="button" className="secondary small" disabled={busy} onClick={() => void act(() => resnapshotTdIssue(selected.id, selected.version))}>Обновить снимок ЭТК</button>}
           <button type="button" className="danger small" disabled={busy} onClick={() => setAnnulling(selected)}>Аннулировать</button>
         </>}
         {mutable && selected.status === "signing" && <>
-          <button type="button" className="primary small" disabled={busy} onClick={() => move(selected, "active")}>Утвердить</button>
+          {selected.etk_revision >= 1 && <button type="button" className="primary small" disabled={busy} onClick={() => move(selected, "active")}>Утвердить</button>}
           <button type="button" className="secondary small" disabled={busy} onClick={() => move(selected, "draft")}>Вернуть в проект</button>
         </>}
         {mutable && selected.status === "active" && <button type="button" className="danger small" disabled={busy} onClick={() => setAnnulling(selected)}>Аннулировать</button>}
@@ -243,7 +268,7 @@ export function TdIssuesPanel({ cardId, canEdit, revision }: { cardId: string; c
     </div>}
     {form && <TdIssueWindow cardId={cardId} issue={form.issue} previous={issues?.[0] ?? null} isFirst={!issues?.length}
       close={() => setForm(null)} onSaved={(saved) => void load(saved.id)} />}
-    {annulling && <AnnulWindow issue={annulling} busy={busy} close={() => setAnnulling(null)}
+    {annulling && <AnnulWindow issue={annulling} busy={busy} everApproved={everApproved} nextChange={nextChange} close={() => setAnnulling(null)}
       onAnnul={() => { const target = annulling; setAnnulling(null); move(target, "annulled"); }} />}
     {routeSheet && selected && <RouteSheetWindow close={() => setRouteSheet(false)}
       onPrint={(options) => void printWith((model) => openRouteSheetPrint(model, options))} />}
