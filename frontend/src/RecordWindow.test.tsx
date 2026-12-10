@@ -1,0 +1,124 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { groupRecordFields, recordGroup, recordWindowWidth, refusedFields } from "./recordFields";
+
+/* Окно записи «Базы данных» по стандарту окна (RD8): группы полей, одна главная кнопка с числом правок, вопрос при
+   уходе с несохранённым, ошибка под полем, запись, которую поменяли, пока шла правка. */
+
+const title = (field: string) => field;
+const BASE = { "Производитель": "JST", "Серия": "CZ", "Артикул контакта (катушка)": "SCZH-003T-P0.5", "От AWG": "30", "До AWG": "28",
+  "Высота обжима проводника, мм": "0,46", "Аппликатор": "", "Поставщик": "", "Примечание": "" };
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+function Host({ onSave, initial = BASE, isNew = false, onCopy }: {
+  onSave: (edits: RecordEdit[]) => Promise<void>; initial?: Record<string, string>; isNew?: boolean; onCopy?: (values: Record<string, string>) => void;
+}) {
+  const [values, setValues] = useState(initial);
+  const [open, setOpen] = useState(true);
+  if (!open) return <p>закрыто</p>;
+  return <>
+    <button type="button" onClick={() => setValues({ ...values, "Серия": "CZ-2", "От AWG": "26" })}>коллега правит</button>
+    <RecordWindow label="Запись: SCZH-003T-P0.5" title="SCZH-003T-P0.5" crumb="База данных · Терминалы · серия JST CZ" values={values} isNew={isNew}
+      groups={groupRecordFields(Object.keys(values), title)} fieldTitle={title} onSave={onSave} onCopy={onCopy}
+      required={(field) => field.startsWith("Артикул")}
+      onStale={() => setValues((now) => ({ ...now, "Серия": "CZ-2", "От AWG": "26" }))} close={() => setOpen(false)} />
+  </>;
+}
+
+describe("recordFields", () => {
+  it("groups the fields as the list's columns: identification, size, crimp, supply, documents", () => {
+    expect(groupRecordFields(Object.keys(BASE), title).map((group) => [group.title, group.fields])).toEqual([
+      ["Основное", ["Производитель", "Серия", "Артикул контакта (катушка)"]],
+      ["Размеры и конструкция", ["От AWG", "До AWG"]],
+      ["Обжим", ["Высота обжима проводника, мм", "Аппликатор"]],
+      ["Поставка", ["Поставщик"]],
+      ["Документы и источник", ["Примечание"]],
+    ]);
+    expect(recordGroup("Артикул поставщика")).toBe("Поставка");
+    expect(recordGroup("Ссылка на datasheet на сайте производителя")).toBe("Документы и источник");
+    expect([recordWindowWidth(5), recordWindowWidth(12), recordWindowWidth(28)]).toEqual([560, 960, 1280]);
+  });
+
+  it("reads the server's refusal by field (key or caption) and tells a stale record", () => {
+    const keys = ["От AWG", "L1"];
+    expect(refusedFields("Не записано ничего — отклонено полей: 2; От AWG: укажите номер AWG; L1: запись уже поменяли — откройте её заново", keys, title))
+      .toEqual({ fields: { "От AWG": "укажите номер AWG", L1: "запись уже поменяли — откройте её заново" }, rest: "", stale: true });
+    expect(refusedFields("Нет связи с ERP", keys, title)).toEqual({ fields: {}, rest: "Нет связи с ERP", stale: false });
+  });
+});
+
+describe("RecordWindow", () => {
+  it("has a header with the record and where it is, grouped fields, «Отмена» and one «Сохранить N правок» at the bottom right", async () => {
+    const save = vi.fn(async () => undefined);
+    render(<Host onSave={save} />);
+    const dialog = screen.getByRole("dialog", { name: "Запись: SCZH-003T-P0.5" });
+    expect(within(dialog).getByText("База данных · Терминалы · серия JST CZ")).toBeInTheDocument();
+    expect(within(dialog).getAllByRole("heading", { level: 3 }).map((head) => head.textContent)).toEqual(["Основное", "Размеры и конструкция", "Обжим", "Поставка", "Документы и источник"]);
+    expect(within(dialog).getByRole("button", { name: "Сохранить" })).toBeDisabled();
+    fireEvent.change(within(dialog).getByLabelText("От AWG"), { target: { value: "32" } });
+    fireEvent.change(within(dialog).getByLabelText("Аппликатор"), { target: { value: "S7" } });
+    const foot = dialog.querySelector(".rw-foot") as HTMLElement;
+    expect(within(foot).getAllByRole("button").map((button) => button.textContent)).toEqual(["Отмена", "Сохранить 2 правки"]);
+    fireEvent.click(within(foot).getByRole("button", { name: /^Сохранить 2/ }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith([{ field: "От AWG", old: "30", value: "32" }, { field: "Аппликатор", old: "", value: "S7" }], expect.anything()));
+  });
+
+  it("asks before Esc or × throws away what was typed; without input it closes at once", () => {
+    render(<Host onSave={async () => undefined} />);
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.getByRole("dialog", { name: "Несохранённые правки" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
+    expect(screen.getByLabelText("Серия")).toHaveValue("CZ-1");
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.getByText("закрыто")).toBeInTheDocument();
+  });
+
+  it("puts the server's refusal under its field and keeps the window", async () => {
+    render(<Host onSave={async () => { throw new Error("От AWG: укажите номер AWG — целое число не меньше нуля, а не «abc»"); }} />);
+    fireEvent.change(screen.getByLabelText("От AWG"), { target: { value: "abc" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+    expect(await screen.findByText("укажите номер AWG — целое число не меньше нуля, а не «abc»")).toHaveClass("rw-error");
+    expect(screen.getAllByRole("alert").map((node) => node.textContent).join("|")).toMatch(/Не сохранено: исправьте 1\sполе — «От AWG»\./);
+    expect(screen.getByLabelText("От AWG")).toHaveAttribute("aria-invalid", "true");
+    expect(document.activeElement).toBe(screen.getByLabelText("От AWG"));
+  });
+
+  it("a record changed meanwhile: reads it again, keeps the typed value, lists the change and makes writing over the colleague its own button", async () => {
+    const save = vi.fn(async (edits: RecordEdit[]) => {
+      if (edits.some((edit) => edit.field === "От AWG" && edit.old === "30")) throw Object.assign(new Error("Не записано ничего — отклонено полей: 1; От AWG: запись уже поменяли — откройте её заново"), { status: 409 });
+    });
+    render(<Host onSave={save} />);
+    fireEvent.change(screen.getByLabelText("От AWG"), { target: { value: "24" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1/ }));
+    const note = await screen.findByRole("alert", { name: "Что изменилось" });
+    expect(note).toHaveTextContent("Серия: «CZ» → «CZ-2»");
+    expect(note).toHaveTextContent("От AWG: «30» → «26» — вы тоже правили это поле");
+    expect(screen.getByLabelText("Серия")).toHaveValue("CZ-2"); // untouched — the colleague's value
+    expect(screen.getByLabelText("От AWG")).toHaveValue("24"); // typed — kept
+    expect(screen.getByText(/у коллеги: «26» · у вас: «24»/)).toBeInTheDocument();
+    expect(screen.queryByText(/запись уже поменяли/)).toBeNull(); // no red error: the clash is the choice under the field
+    expect(screen.queryByText(/^Не сохранено: исправьте/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить поверх чужих правок (1)" }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith([{ field: "От AWG", old: "26", value: "24" }], expect.anything()));
+  });
+
+  it("a new record needs its key; «Копировать» opens a copy of a saved one", async () => {
+    const save = vi.fn(async () => undefined);
+    const copy = vi.fn();
+    const blank = Object.fromEntries(Object.keys(BASE).map((key) => [key, ""]));
+    const { unmount } = render(<Host onSave={save} initial={blank} isNew />);
+    fireEvent.change(screen.getByLabelText("Серия"), { target: { value: "CZ" } });
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+    expect(await screen.findByText("Обязательное поле: по нему запись ищут и узнают.")).toBeInTheDocument();
+    expect(save).not.toHaveBeenCalled();
+    unmount();
+    render(<Host onSave={save} onCopy={copy} />);
+    fireEvent.click(screen.getByRole("button", { name: "Копировать" }));
+    expect(copy).toHaveBeenCalledWith(BASE);
+  });
+});

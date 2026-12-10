@@ -136,11 +136,12 @@ it("legacy personal and shared lug layouts cannot restore the packaging split; b
   expect(listHeads().map((head) => head.textContent?.trim())).toEqual(["Производитель", "Артикул"]);
   expect(window.localStorage.getItem("erp-table:db:lug")).toBe(JSON.stringify(legacy));
   fireEvent.click(article);
-  expect(screen.getByRole("textbox", { name: "Поле terArticle" })).toHaveValue("НКИ-1");
-  expect(screen.getByRole("textbox", { name: "Поле terArticleBag" })).toHaveValue("НКИ-2");
-  expect(screen.queryByRole("textbox", { name: "Поле __article" })).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "Поле terArticleBag" }), { target: { value: "НКИ-3" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  // RD8: the record window — fields under their captions, grouped
+  expect(screen.getByRole("textbox", { name: "Артикул контакта" })).toHaveValue("НКИ-1");
+  expect(screen.getByRole("textbox", { name: "Артикул BAG (россыпь)" })).toHaveValue("НКИ-2");
+  expect(screen.queryByRole("textbox", { name: /__article/ })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "Артикул BAG (россыпь)" }), { target: { value: "НКИ-3" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(calls.find((call) => call.method === "PATCH")).toEqual({
     path: "/api/references/tech-operations/both", method: "PATCH", body: { edits: [{ field: "terArticleBag", old: "НКИ-2", value: "НКИ-3" }] },
   }));
@@ -154,7 +155,7 @@ it("«Наконечники»: a row opens its window, «Перенести в�
   const select = await screen.findByRole("combobox", { name: "Перенести в" });
   fireEvent.change(select, { target: { value: "ter" } });
   expect(screen.getByText("Строка перейдёт в «Терминалы», её значения сохранятся; у базы свои столбцы.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.click(screen.getByRole("button", { name: "Перенести в «Терминалы»" }));
 
   await waitFor(() => expect(calls.find((call) => call.method === "PUT")).toEqual({
     path: "/api/references/tech-operations/l2/tab", method: "PUT", body: { tab: "ter" } }));

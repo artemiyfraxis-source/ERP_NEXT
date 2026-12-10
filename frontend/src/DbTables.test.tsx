@@ -108,9 +108,9 @@ it("Терминалы: plain cells are edited in place with the old value; the 
   // После записи таблица перечитывается с сервера.
   await waitFor(() => expect(calls.filter((call) => call.path.startsWith("/api/references/tech-operations?tab=ter")).length).toBe(2));
 
-  // Щелчок по ключевой ячейке по-прежнему открывает карточку контакта.
+  // RD8: щелчок по строке у того, кто правит, открывает окно записи.
   fireEvent.click(screen.getByText("39000038"));
-  expect(await screen.findByRole("button", { name: "Править запись" })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: /^Запись:/ })).toBeInTheDocument();
 });
 
 it("Терминалы: grouped by connector series (catalogue, else the row's «Series»), chips «Без высоты обжима» and «Без аппликатора»", async () => {

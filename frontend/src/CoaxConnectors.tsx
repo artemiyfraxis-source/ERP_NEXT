@@ -174,10 +174,12 @@ export const hasHex = (fields: Record<string, string>) => {
   return kind === "" || kind === "обжим";
 };
 
-export function CoaxConnectors({ records, canEdit, onEdit, primary, columnTools, ownColumns = [], onEdited, removeColumn, wireDiameter }: {
+export function CoaxConnectors({ records, canEdit, onEdit, editOnClick = false, primary, columnTools, ownColumns = [], onEdited, removeColumn, wireDiameter }: {
   records: TechOperationRecord[];
   canEdit: boolean;
   onEdit: (record: TechOperationRecord) => void;
+  /** Щелчок по строке открывает окно записи (у кого есть правка); без правки — карточку разъёма для чтения. */
+  editOnClick?: boolean;
   /** «+ Запись» — последней справа в строке инструментов списка (стандарт списка, RD8). */
   primary?: ReactNode;
   /** «+ Столбец» — в окне «Колонки». */
@@ -276,8 +278,8 @@ export function CoaxConnectors({ records, canEdit, onEdit, primary, columnTools,
         groupSort
         // Серия — свой блок с заголовком и таблицей (владелец 25.10.2026: «визуал БД один», как «Оболочки»).
         blocks
-        onRowClick={(record) => setSelectedId(record.id === selectedId ? "" : record.id)}
-        rowTitle={(record) => `Карточка: ${coaxArticle(record.fields)} · ${coaxWire(record.fields)}`}
+        onRowClick={editOnClick ? onEdit : (record) => setSelectedId(record.id === selectedId ? "" : record.id)}
+        rowTitle={(record) => `${editOnClick ? "Открыть запись" : "Карточка"}: ${coaxArticle(record.fields)} · ${coaxWire(record.fields)}`}
         rowClassName={(record) => (record.id === selectedId ? "coax-row-active" : "")}
         emptyText="Разъёмов нет — загрузите их или добавьте «+ Запись»."
         pageSize={1000}

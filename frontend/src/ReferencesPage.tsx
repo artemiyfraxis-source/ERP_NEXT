@@ -20,6 +20,8 @@ import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } fr
 import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
+import { RecordWindow, type RecordEdit } from "./RecordWindow";
+import { groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
 import { EQUIPMENT_TYPES, isEquipmentTab, isIdentityField, REFERENCE_TAB_GROUPS, referenceRights, referenceTabKey, type CableTab, type DbTab, type MapTab, type TabDef } from "./referenceTabs";
@@ -241,7 +243,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const [notice, setNotice] = useState("");
   const [stockLog, setStockLog] = useState(false);
   // `moveTo` — база строки в окне правки («Перенести в …»: «Терминалы» ↔ «Наконечники»): смена переносит строку.
-  const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab } | null>(null);
+  const [editing, setEditing] = useState<{ id: string | null; values: Record<string, string>; moveTo?: TechOperationTab; copy?: number } | null>(null);
   const matTab = isMaterialTab(tab) ? tab : null;
   const techTab: TechOperationTab | null = matTab ? "mat"
     : !isMapTab(tab) && !isCableTab(tab) && !isMaterialTab(tab) && tab !== "templates" && tab !== "connectors" && tab !== "gauges" && tab !== "cov" && tab !== "heat_shrink" && tab !== "ob_measuring" ? tab : null;
@@ -465,6 +467,27 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     }
   }
 
+  /** Окно записи (RecordWindow): новая запись — целиком, правка — те же поля со старыми значениями, что и прежде, и
+   *  перенос в другую базу. Отказ — исключение: окно ставит его под поля и, если запись уже поменяли, перечитывает её. */
+  async function saveRecord(edits: RecordEdit[], values: Record<string, string>) {
+    if (!editing || !techTab) return;
+    let moved: TechOperationTab | null = null;
+    if (editing.id === null) {
+      await referencesApi.createRecord(techTab, values);
+    } else {
+      if (edits.length) await referencesApi.editRecord(editing.id, edits);
+      if (editing.moveTo && editing.moveTo !== techTab) {
+        await referencesApi.moveRecord(editing.id, editing.moveTo);
+        moved = editing.moveTo;
+      }
+    }
+    setEditing(null);
+    setError("");
+    setNotice(moved ? `Запись перенесена в «${MOVE_LABELS[moved] ?? moved}»` : editing.id === null ? "Запись сохранена" : `Сохранено: ${countLabel(edits.length, ["правка", "правки", "правок"])}`);
+    if (moved) { openTerminal(""); loadBases(); }
+    await loadTech(techTab);
+  }
+
   async function saveRow() {
     if (!editing || busy || !techTab) return;
     setBusy(true); setError(""); setNotice("");
@@ -641,7 +664,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   const terminal = contactTab && terminalId ? tech.records.find((record) => record.id === terminalId) as TerminalRow | undefined : undefined;
   function startCreate(preset: Record<string, string> = {}) {
     const blank = Object.fromEntries(fieldColumns.map((key) => [key, ""]));
-    setEditing({ id: null, values: isEquipmentTab(techTab) ? { ...blank, Тип: EQUIPMENT_TYPES[techTab], ...preset } : blank });
+    // «Расходники»: a new row takes the group of the list (without it the row is in no tab, REFA-03); the person sees it
+    const group = matTab && "Группа" in blank ? mostCommon(techRows.map((record) => String(record.fields["Группа"] ?? "").trim()).filter(Boolean)) : "";
+    setEditing({ id: null, values: isEquipmentTab(techTab) ? { ...blank, Тип: EQUIPMENT_TYPES[techTab], ...preset } : { ...blank, ...(group ? { Группа: group } : {}), ...preset } });
     window.scrollTo?.({ top: 0, behavior: "smooth" });
   }
   function startEdit(record: TechOperationRecord) {
@@ -710,18 +735,39 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     })()}
 
     {techTab && <>
-      {canEdit && editing && !isEquipmentTab(techTab) && <PageWindow label={editing.id === null ? "Новая запись" : "Правка записи"} width={860} close={() => setEditing(null)}><div className="panel db-edit">
-        <div className="manual-stock-head"><h2>{editing.id === null ? "Новая запись" : `Правка: ${(editingRecord?.display_text ?? "").replace(/^[\s/]+|[\s/]+$/g, "")}`}</h2></div>
-        <RowForm values={editing.values} hint={terLike ? terFieldHint : undefined} onChange={(values) => setEditing({ ...editing, values })}
-          locked={addOnly && editing.id !== null ? isIdentityField : undefined} />
-        {!addOnly && terLike && techTab && editing.id !== null && editing.moveTo && <MoveSelect
-          current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
-        <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
-        {editing.id !== null && <div className="db-edit-stock">
-          <h3>Со склада</h3>
-          <StockLinksJournal recordId={editing.id} fieldTitle={fieldTitle} />
-        </div>}
-      </div></PageWindow>}
+      {canEdit && editing && !isEquipmentTab(techTab) && (() => {
+        // The record as the server has it now (read again after a refusal — the window merges it); a new one — blank.
+        const values = editing.id === null ? editing.values : editingRecord ? editValues(editingRecord) : editing.values;
+        const keys = Object.keys(values);
+        const tabLabel = current?.label ?? "запись";
+        const where = editingRecord ? techGroup?.(editingRecord) : undefined;
+        // The window is named by the record's key (the article — «SCZH-003T-P0.5», the name of a consumable), else its full name.
+        const keyField = NATURAL_KEY[techTab] ? keys.find((field) => NATURAL_KEY[techTab]!.test(fieldTitle(field)) || NATURAL_KEY[techTab]!.test(field)) : undefined;
+        const name = (keyField && values[keyField]?.trim()) || (editingRecord?.display_text ?? "").replace(/^[\s/|]+|[\s/|]+$/g, "");
+        return <RecordWindow key={`${editing.id ?? "new"}:${editing.copy ?? 0}`}
+          label={editing.id === null ? `Новая запись: ${tabLabel}` : `Запись: ${name}`}
+          title={editing.id === null ? `Новая запись · ${tabLabel}` : name || "Запись"}
+          crumb={["База данных", tabLabel, where && where !== NO_GROUP && where !== NO_SERIES ? (techTab === "ter" ? `серия ${where}` : where) : ""].filter(Boolean).join(" · ")}
+          values={values} isNew={editing.id === null}
+          groups={groupRecordFields(keys, fieldTitle, new Set(ownColumns))}
+          fieldTitle={fieldTitle} hint={terLike ? terFieldHint : undefined}
+          locked={addOnly && editing.id !== null ? isIdentityField : undefined}
+          required={NATURAL_KEY[techTab] ? (field) => NATURAL_KEY[techTab]!.test(fieldTitle(field)) || NATURAL_KEY[techTab]!.test(field) : undefined}
+          note={terLike || coaxTab ? "выданные ЭТК с этой записью получат новую ревизию сами" : undefined}
+          pending={editing.id !== null && editing.moveTo && editing.moveTo !== techTab ? 1 : 0}
+          pendingLabel={editing.moveTo && editing.moveTo !== techTab ? `Перенести в «${MOVE_LABELS[editing.moveTo] ?? editing.moveTo}»` : undefined}
+          onSave={saveRecord}
+          onStale={() => loadTech(techTab)}
+          onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
+            values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, NATURAL_KEY[techTab]?.test(fieldTitle(field)) && /артикул|article/i.test(fieldTitle(field)) ? "" : value])) })}
+          close={() => setEditing(null)}
+          extra={editing.id !== null ? <div className="rw-extra">
+            {!addOnly && terLike && editing.moveTo && <MoveSelect current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
+            <details className="db-edit-stock"><summary>Со склада — что склад дописал в эту запись</summary>
+              <StockLinksJournal recordId={editing.id} fieldTitle={fieldTitle} />
+            </details>
+          </div> : undefined} />;
+      })()}
       {techReady !== techKey ? <div className="empty" role="status">Загрузка…</div> : isEquipmentTab(techTab) ? <EquipmentCards
         key={techTab}
         tab={techTab}
@@ -752,6 +798,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         wireDiameter={wireDiameter}
         canEdit={canRemove}
         onEdit={startEdit}
+        editOnClick={canEdit}
         ownColumns={tech.custom_columns}
         removeColumn={techRemoval.removeOf}
         onEdited={() => loadTech("coax")}
@@ -777,14 +824,14 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         emptyText={viewOnly ? "Таблица не загружена из зеркала SUPPLYMAP." : "Записей нет."}
         // Правка — по строке целиком (столбец одинаковых «Править» делал строки выше и шумел); «Терминалы» — строка
         // открывает карточку контакта, правка из неё.
-        onRowClick={contactTab ? (record) => openTerminal(record.id) : canEdit ? startEdit : undefined}
-        rowTitle={contactTab ? (record) => `Открыть карточку: ${record.display_text}` : canEdit ? (record) => `Править: ${record.display_text}` : undefined}
+        onRowClick={canEdit ? startEdit : contactTab ? (record) => openTerminal(record.id) : undefined}
+        rowTitle={canEdit ? (record) => `Открыть запись: ${record.display_text}` : contactTab ? (record) => `Открыть карточку: ${record.display_text}` : undefined}
         rowClassName={contactTab ? (record) => (record.id === terminal?.id ? "eq-selected" : "") : undefined}
         frame
         sortHint={sortHint || undefined}
         primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => setEditing({ id: null, values: Object.fromEntries(fieldColumns.map((key) => [key, ""])) })}>+ Запись</button> : undefined}
         columnTools={canRemove && OWN_COLUMN_TABS.includes(techTab) ? <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
-      /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={startEdit} onClose={() => openTerminal("")} />}</div>}
+      /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={(record) => { openTerminal(""); startEdit(record); }} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
       {coaxTab && <p className="page-sub">У разъёма — подходящий кабель, разделка L1–L3 и HEX обжима; D1–D3 и Ø — у кабеля, во вкладке «Коаксиальные кабели».</p>}
     </>}
@@ -884,6 +931,16 @@ function MapTable({ tab, rows, disabled, onChange, primary }: {
 }
 
 const MOVE_LABELS: Partial<Record<TechOperationTab, string>> = { ter: "Терминалы", lug: "Наконечники" };
+// The field a new record is found and told apart by (the server's natural key, #1290): without it the window does not save.
+const NATURAL_KEY: Partial<Record<TechOperationTab, RegExp>> = {
+  ter: /^артикул контакта \(катушка\)|^terarticle$/i, lug: /^артикул контакта \(катушка\)|^terarticle$/i,
+  coax: /^артикул$|^coaxarticle$/i, mat: /^наименование$/i,
+};
+const mostCommon = (values: string[]) => {
+  const counts = new Map<string, number>();
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+  return [...counts].sort((a, b) => b[1] - a[1])[0]?.[0] ?? "";
+};
 
 /** «Перенести в …» в окне правки строки «Терминалов» / «Наконечников»: каждая — своя база, строка переезжает целиком,
  *  id и значения сохраняются (PUT …/tech-operations/{id}/tab). */
@@ -894,18 +951,4 @@ function MoveSelect({ current, value, onChange }: { current: TechOperationTab; v
     </select>
     {value !== current && <span className="muted">Строка перейдёт в «{MOVE_LABELS[value]}», её значения сохранятся; у базы свои столбцы.</span>}
   </label>;
-}
-
-function RowForm({ values, hint, onChange, locked }: {
-  values: Record<string, string>; hint?: (field: string) => string | undefined; onChange: (values: Record<string, string>) => void;
-  /** Cells the editor may not change here (the name / article / key for «Справочник: добавление»). */
-  locked?: (field: string) => boolean;
-}) {
-  return <div className="reference-fields db-form">{Object.entries(values).map(([key, value]) => {
-    const meaning = hint?.(key)?.replace(/^L[+−] — /, "");
-    return <label key={key}><small>{fieldTitle(key)}{meaning && <span className="muted"> · {meaning}</span>}</small>
-    <input aria-label={`Поле ${key}`} value={value} readOnly={locked?.(key)} title={locked?.(key) ? "Переименовывать может только редактор справочника" : undefined}
-      onChange={(event) => onChange({ ...values, [key]: event.target.value })} />
-  </label>;
-  })}</div>;
 }

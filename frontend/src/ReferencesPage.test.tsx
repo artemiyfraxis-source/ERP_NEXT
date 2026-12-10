@@ -214,13 +214,12 @@ it("edits a technology row with the old value and hides editing for non-admins",
 
   const { unmount } = render(<ReferencesPage principal={admin} />);
   fireEvent.click(await findDbTab("Терминалы"));
-  fireEvent.click((await screen.findAllByText("МГТФ"))[0]); // строка «Терминалов» открывает карточку контакта, правка — из неё
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.click((await screen.findAllByText("МГТФ"))[0]); // RD8: у того, кто правит, строка сразу открывает окно записи
+  fireEvent.change(screen.getByLabelText(/^Сечение/), { target: { value: "0,5" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
 
   await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));
-  expect(await screen.findByText("Запись сохранена")).toBeInTheDocument();
+  expect(await screen.findByText(/^Сохранено: 1\sправка$/)).toBeInTheDocument();
   unmount();
 
   render(<ReferencesPage principal={{ ...admin, roles: ["foreman"], access_level: "foreman", permissions: { erpref: "view" } }} />);
@@ -248,11 +247,10 @@ it("«Справочник: добавление» (наладчик): adds rows
   expect(await screen.findByRole("button", { name: "+ Запись" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   fireEvent.click((await screen.findAllByText("МГТФ"))[0]);
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  expect(screen.getByLabelText("Поле Марка")).toHaveAttribute("readonly");
+  expect(screen.getByLabelText(/^Марка/)).toHaveAttribute("readonly");
   expect(screen.queryByLabelText("Перенести в")).toBeNull();  // a move to «Наконечники» is the editor's
-  fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.change(screen.getByLabelText(/^Сечение/), { target: { value: "0,5" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));
 });
 
@@ -277,8 +275,9 @@ it("offers the create form on an empty tab from the known column schema", async 
   const add = await screen.findByRole("button", { name: "+ Запись" });
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
-  fireEvent.change(screen.getByLabelText("Поле Наименование"), { target: { value: "Трубка" } });
-  expect(screen.getByLabelText("Поле Группа")).toBeInTheDocument();
+  const form = screen.getByRole("form", { name: /^Новая запись/ });
+  fireEvent.change(within(form).getByLabelText(/^Наименование/), { target: { value: "Трубка" } });
+  expect(within(form).getByLabelText(/^Группа/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
 
   await waitFor(() => expect(created).toEqual({ tab: "coax", fields: { Наименование: "Трубка", Группа: "" } }));
@@ -384,11 +383,10 @@ it("shows no D1–D3 at the connectors (they are the cable's) and keeps them out
   expect(await screen.findByText("BNC-C58P")).toBeInTheDocument();
   expect(screen.queryByText(/2,95/)).toBeNull(); // D кабеля в таблице разъёмов нет (владелец 17.10)
   expect(screen.queryByRole("columnheader", { name: /D1/ })).toBeNull();
-  // Строка открывает карточку разъёма, правка — кнопкой в ней.
+  // RD8: у того, кто правит, строка сразу открывает окно записи (карточка разъёма — для чтения).
   fireEvent.click(screen.getByText("BNC-C58P"));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  expect(screen.getByLabelText("Поле L1")).toBeInTheDocument();
-  expect(screen.queryByLabelText("Поле D1")).toBeNull();
+  expect(screen.getByLabelText(/^L1/)).toBeInTheDocument();
+  expect(screen.queryByLabelText(/^D1/)).toBeNull();
 });
 
 it("shows БД.ОБ as cards by type with every column and the БД.ОП operations that use the unit", async () => {

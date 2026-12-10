@@ -81,11 +81,18 @@ it("reads the card in Russian: gender as штырь / гнездо, wire by AWG 
   expect(terminalCardLines({ ...EMPTY, gender: "Обжимной контакт" }).contact[0][1]).toBe("");
 });
 
-it("opens the contact card from a «Терминалы» row, keeps it in the address and closes it", async () => {
+it("a «Терминалы» row opens the record window at once for who edits (RD8), one window", async () => {
   mockApi();
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   fireEvent.click(await screen.findByText("39000038")); // an article of digits is a code: not «39 000 038»
+  expect(await screen.findByRole("dialog", { name: /^Запись:/ })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Карточка контакта" })).toBeNull();
+});
 
+it("opens the contact card from the address; «Править запись» replaces it with the record window", async () => {
+  mockApi();
+  window.history.replaceState({}, "", `/?terminal=${record.id}`);
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
   const card = await screen.findByRole("dialog", { name: "Карточка контакта" });
   expect(within(card).getByText("Molex · Mini-Fit Jr. · 5556")).toBeInTheDocument();
   for (const [title, value] of [["Пол", "Гнездо (мама)"], ["Артикул BAG (россыпь)", "39000039"], ["Материал / покрытие", "Brass / Tin"],
@@ -97,10 +104,9 @@ it("opens the contact card from a «Терминалы» row, keeps it in the ad
   expect(window.location.search).toBe(`?terminal=${record.id}`);
 
   fireEvent.click(within(card).getByRole("button", { name: "Править запись" }));
-  expect(await screen.findByRole("button", { name: "Сохранить запись" })).toBeInTheDocument();
-
-  fireEvent.keyDown(card, { key: "Escape" });
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Карточка контакта" })).toBeNull());
+  expect(await screen.findByRole("dialog", { name: /^Запись:/ })).toBeInTheDocument();
+  // no window over a window: the card closed when the record window opened
+  expect(screen.queryByRole("dialog", { name: "Карточка контакта" })).toBeNull();
   expect(window.location.search).toBe("");
 });
 

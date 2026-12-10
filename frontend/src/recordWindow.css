@@ -1,0 +1,48 @@
+/* Окно записи «Базы данных» (RecordWindow, стандарт окна PRINCIPLES §3, RD8 10.12.2026): закреплённые шапка и строка
+   действий, поля группами в сетке 4 колонки (планшет — 2), ошибка под полем. Классы rw-* — только этого окна. */
+
+.page-window > .panel.rw { display: flex; flex-direction: column; max-height: calc(100vh - 32px); padding: 0; }
+.rw-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; gap: 12px; padding: 14px 20px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+.rw-title { flex: 1 1 auto; min-width: 0; }
+.rw-title h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.rw-crumb { margin: 2px 0 0; color: var(--muted-foreground); font-size: 12px; }
+.rw-x { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.rw-x:hover, .rw-x:focus-visible { background: var(--accent); color: var(--foreground); }
+.rw-body { display: grid; gap: 14px; min-height: 0; padding: 14px 20px 18px; overflow: auto; overscroll-behavior: contain; }
+.rw-group { display: grid; gap: 8px; min-width: 0; }
+.rw-group > h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.rw-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; }
+.page-window[style*="560px"] .rw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.page-window[style*="960px"] .rw-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.rw-field { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.rw-field.wide { grid-column: span 2; }
+.rw-label { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; min-width: 0; }
+.rw-label > label { color: var(--muted-foreground); font-size: 12px; }
+.rw-label > a { flex: none; font-size: 12px; }
+.rw-field > input { width: 100%; min-width: 0; }
+.rw-field.changed > input { border-color: color-mix(in srgb, var(--primary) 55%, var(--border)); background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
+.rw-field.invalid > input { border-color: var(--tone-danger); }
+.rw-field.conflict > input { border-color: var(--tone-warn); }
+.rw-required { color: var(--tone-danger); }
+.rw-head > .secondary { flex: none; }
+.rw-error { color: var(--tone-danger); font-size: 12px; line-height: 1.35; }
+.rw-conflict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--tone-warn); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.rw-conflict .link-button { padding: 0; font-size: 12px; }
+.rw-behind { display: grid; gap: 4px; margin: 0; padding: 8px 12px; border-radius: 8px; }
+.rw-behind p, .rw-behind ul { margin: 0; }
+.rw-behind:focus { outline: 2px solid var(--tone-warn); outline-offset: 2px; }
+.rw-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--border); background: var(--card); }
+.rw-note { margin-right: auto; color: var(--muted-foreground); font-size: 12px; }
+.rw-danger { color: var(--tone-danger); font-weight: 600; }
+.rw-extra { display: grid; gap: 8px; }
+.rw-extra > details > summary { font-size: 13px; font-weight: 600; }
+.rw-extra > .cable-kind { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.rw-extra > .cable-kind > small { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; }
+
+@media (max-width: 1100px), (pointer: coarse) {
+  .rw-grid, .page-window[style*="960px"] .rw-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (pointer: coarse) {
+  .rw-x { width: 44px; height: 44px; }
+  .rw-foot button { min-height: 44px; }
+}
