@@ -92,6 +92,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   stuck?: boolean;
   /** a remark that does not hold the row back («не отправлено: нет связи», «правило не найдено», «уже принята ранее») */
   notice?: string;
+  /** the answer of «Проверить правило» when it found no rule or failed — shown with the rule controls, never a refusal */
+  ruleNote?: string;
 };
 
 /** The grid, left to right; the same order a headerless pasted block fills. «Паспорт» is the certificate. */
@@ -343,20 +345,16 @@ export function unresolvedReceipts(): string[] {
   }
 }
 
-/** What the «Принять» runs of this window put on stock (every accepted lot). What was refused is not kept here: it is
- *  read from the rows that carry a server refusal now. */
-export type AcceptOutcome = {
-  taken: Array<{ acceptanceId?: string; lotId: string; article: string; grn: string; place: string; labels: number; labelError: string }>;
-};
+/** The labels to print for a row: a whole number 1..LABELS_MAX, else null. */
+export function labelCount(line: Pick<ReceiptLine, "labels">): number | null {
+  const count = Number(line.labels.trim());
+  return Number.isInteger(count) && count >= 1 && count <= LABELS_MAX ? count : null;
+}
 
-/** «2B5 — 9, 1F6 — 1»: the places of the accepted lots, the busiest first. */
-export function placesSummary(taken: AcceptOutcome["taken"]): string {
-  const counts = new Map<string, number>();
-  for (const lot of taken) {
-    const place = lot.place.trim().toUpperCase() || "без места";
-    counts.set(place, (counts.get(place) ?? 0) + 1);
-  }
-  return [...counts].sort((a, b) => b[1] - a[1]).map(([place, count]) => `${place} — ${count}`).join(", ");
+/** The supplier rule of a scanned row in words: «правило: XHP-4, 1 уп = 100 шт». */
+export function ruleWords(rule: WarehouseReceiptRule): string {
+  const pack = rule.pack_size ? `, 1 ${rule.quantity_basis === "packs" ? "уп" : rule.stock_unit} = ${rule.pack_size} ${rule.stock_unit}` : "";
+  return `правило: ${rule.article}${pack}`;
 }
 
 /** A cell is marked red by the row's problem. */

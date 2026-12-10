@@ -217,6 +217,23 @@ def test_accept_puts_one_lot_of_the_delivery_and_one_label_job_with_a_copy_per_b
     assert [row["grn"] for row in detail["lots"]] == ["PPM.26.000001"]
 
 
+def test_accept_with_no_labels_puts_the_lot_and_no_label_job(stand):
+    """«Поставка» (owner 10.12): «Принять» and «Печать» are two actions in the row — the accept sends 0 labels."""
+    client, sessions = stand
+    receipt = _receipt(client)
+    response = _accept(client, receipt["id"], labels=0)
+    assert response.status_code == 200, response.text
+    assert response.json()["label_job_id"] is None and response.json()["label_error"] == ""
+    with sessions() as session:
+        assert len(session.scalars(select(StockLotRow)).all()) == 1
+        assert session.scalars(select(LabelJobRow)).all() == []
+    printed = client.post(f"/api/stock/batches/{response.json()['lot']['id']}/label", json={"copies": 4})
+    assert printed.status_code == 200, printed.text
+    with sessions() as session:
+        [job] = session.scalars(select(LabelJobRow)).all()
+    assert (job.copies, str(job.lot_id)) == (4, response.json()["lot"]["id"])
+
+
 def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
     client, sessions = stand
     receipt = _receipt(client)
@@ -242,8 +259,8 @@ def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
     ({"item_type": "", "name": "", "storage_location": ""}, "Укажите тип, наименование и место"),
     ({"quantity": "0"}, "кол-во должно быть больше нуля"),
     ({"article": "", "name": ""}, "Укажите наименование"),
-    ({"labels": 0}, "Этикеток — от 1 до 50"),
-    ({"labels": 51}, "Этикеток — от 1 до 50"),
+    ({"labels": -1}, "Этикеток — от 0 до 50"),
+    ({"labels": 51}, "Этикеток — от 0 до 50"),
     ({"item_type": " "}, "Укажите тип"),
     ({"name": ""}, "Укажите наименование"),
     ({"item_type": "", "name": ""}, "Укажите тип и наименование"),

@@ -197,8 +197,9 @@ def accept_receipt_line(
     """«Принять»: the line → one lot of the delivery (НАЗНАЧЕНИЕ: the line's, else the delivery's, else «Склад») and its
     labels into the print queue, one transaction. Row errors are WarehouseValidationError (422); the line awaited in
     «Приёмка» is ExpectedInReceiving (409) until the storekeeper confirms it."""
-    if not 1 <= command.labels <= COPIES_MAX:
-        raise WarehouseValidationError(f"Этикеток — от 1 до {COPIES_MAX}")
+    # 0 — the lot goes on stock without a label job: «Поставка» prints with its own «Печать» in the row (owner 10.12)
+    if not 0 <= command.labels <= COPIES_MAX:
+        raise WarehouseValidationError(f"Этикеток — от 0 до {COPIES_MAX}")
     if command.acceptance_id is None:
         raise WarehouseValidationError("Нужен стабильный номер операции приёмки")
     # The line's place is checked (check_line / manual_lot / place_manual_lots) against the layout read in this
@@ -242,7 +243,8 @@ def accept_receipt_line(
             operation_ids={0: str(command.acceptance_id)}, context_validator=context_validator,
             request_details={"labels": command.labels, "confirm_expected": command.confirm_expected,
                              "learning": receipt_learning.request_snapshot(command)["learning"]})
-        job_id, label_error = _queue_labels(uow, placed.lot, command.labels, command.actor, command.now)
+        job_id, label_error = (_queue_labels(uow, placed.lot, command.labels, command.actor, command.now)
+                               if command.labels else (None, ""))
         if command.learning is not None:
             receipt_learning.confirm_line(uow.session, command, receipt, placed.lot, job_id, label_error)
         uow.audit.add(AuditEvent(id=acceptance_event_id(command.acceptance_id), aggregate_id=placed.lot.id,

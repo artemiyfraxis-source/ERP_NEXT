@@ -5,7 +5,8 @@
   `GET /api/stock/receipts?limit=20` → `{receipts}` newest first; `GET /api/stock/receipts/{id}` → `{receipt, lots}`.
   A receipt: `{id, version, warehouse, supplier, invoice_number, invoice_date, upd_number, upd_date, purpose,
   scan_file, created_at, created_by, lots_count}`; dates ГГГГ-ММ-ДД or null.
-- `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}`; 422 — the line's error
+- `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}` (`labels: 0` — no label job,
+  the window prints with «Печать» in the row); 422 — the line's error
   (a missing «Тип» / «Наименование» / «Место» by name, a type outside the list: the dictionary, then the types already on the stock — `check_line`),
   409 — the article is awaited in «Приёмка» (re-send with `confirm_expected: true`) or the receipt is unknown 404.
 - `GET /api/stock/receipts/{id}/acceptances/{acceptance_id}` → `{lot, label_job_id, label_error}` of the row accepted with
