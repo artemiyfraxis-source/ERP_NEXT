@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { failureText } from "./api";
-import { DOWNTIME_REASONS, downtimeApi, downtimeDuration, refreshOpenDowntimes, useOpenDowntimes, type DowntimeReason } from "./downtimeApi";
+import { DOWNTIME_REASONS, downtimeApi, downtimeDuration, refreshOpenDowntimes, useOpenDowntimes, type Downtime, type DowntimeReason } from "./downtimeApi";
 import { formatMoment } from "./format";
 import { parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
@@ -9,7 +9,29 @@ import "./downtime.css";
 /** Простой по заданию: «Простой…» → причина (+ комментарий, у «Другое» обязателен) → «Начать простой»; открытый
  *  простой задания — полосой с причиной и временем и «Закончить простой». У задания открыт не больше одного простоя.
  *  Монтажник отмечает свой простой по операции; мастер на экране задания — простой задания целиком. */
-export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "", windowed = false, title = "", formOpen, onFormClose }: {
+/** «Закончить простой» отдельной кнопкой — главной в полосе «Сейчас», пока простой открыт (редизайн 10.12, проход «Простой»). */
+export function StopDowntimeButton({ downtime, onBehalfOf = "", className = "primary mo-now-go" }: { downtime: Downtime; onBehalfOf?: string; className?: string }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function stop() {
+    setBusy(true);
+    setError("");
+    try {
+      await downtimeApi.stop(downtime.id, onBehalfOf);
+    } catch (reason) {
+      setError(failureText(reason, "Простой не закончен"));
+    } finally {
+      await refreshOpenDowntimes();
+      setBusy(false);
+    }
+  }
+  return <>
+    <button type="button" className={className} disabled={busy} onClick={() => void stop()}>Закончить простой</button>
+    {error && <span className="dwn-error" role="alert">{error}</span>}
+  </>;
+}
+
+export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "", windowed = false, title = "", formOpen, onFormClose, hideStop = false }: {
   taskId: string;
   operationId?: string | null;
   /** Первая карточка задания в очереди: на ней — полоса простоя задания целиком или простоя операции, которой в очереди
@@ -33,6 +55,8 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
   /** Окно открывает хозяин (строка действий окна ЭТК): без своей кнопки «Простой…», закрытие — `onFormClose`. */
   formOpen?: boolean;
   onFormClose?: () => void;
+  /** Без «Закончить простой» в полосе: кнопка уже стоит главной рядом (полоса «Сейчас»). */
+  hideStop?: boolean;
 }) {
   const { items } = useOpenDowntimes();
   const [ownForm, setOwnForm] = useState(false);
@@ -87,7 +111,7 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
     return <div className="dwn-bar dwn-open" role="status">
       <span className="dwn-mark">Простой</span>
       <span className="dwn-text"><b>{open.reason_name}</b> · с {sinceText} · <b className="dwn-time">{downtimeDuration(elapsed)}</b> · {who}{open.stage ? ` · ${open.stage}` : ""}{open.comment ? ` — ${open.comment}` : ""}</span>
-      {canStop && <button type="button" className="primary small" disabled={busy} onClick={() => void act(() => downtimeApi.stop(open.id, onBehalfOf))}>Закончить простой</button>}
+      {canStop && !hideStop && <button type="button" className="primary small" disabled={busy} onClick={() => void act(() => downtimeApi.stop(open.id, onBehalfOf))}>Закончить простой</button>}
       {error && <span className="dwn-error" role="alert">{error}</span>}
     </div>;
   }

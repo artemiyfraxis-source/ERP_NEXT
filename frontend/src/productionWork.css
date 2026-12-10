@@ -22,3 +22,5 @@
 @media (pointer: coarse) {
   .mw-limits .secondary, .mw-confirm button, .mw-actions .danger-link { min-height: 44px; }
 }
+.sw-covered { display: grid; gap: 2px; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.sw-covered .short { color: var(--tone-warn); font-weight: 600; }

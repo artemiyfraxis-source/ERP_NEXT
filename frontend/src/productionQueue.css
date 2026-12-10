@@ -100,7 +100,7 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
   .mo-table .mo-col-kb, .mo-table thead th:nth-child(3) { display: none; }
 }
 @media (pointer: coarse) {
-  .mo-table button, .win-foot button, .dwn-window button { min-height: 44px; }
+  .mo-table button, .win-foot button, .dwn-window button, .dwn-window input, .mw-correct input, .mw-correct select { min-height: 44px; }
 }
 /* «Сдать работу» (макет 03): крупные числа с «−» / «+» 48 px, строка сверки, брак плитками из ЭТК, строка действий. */
 .mo-submit.mw-form, .mo-submit-window .mo-submit.mw-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: stretch; }
@@ -162,7 +162,7 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 }
 /* RD1-4 (ревью): галочка «Продолжаю…» — в закреплённой строке над кнопками; ошибка числа — под полями;
    строка действий окна ЭТК у стола прижата к низу окна целиком (у панели нет нижнего отступа). */
-.mw-foot .mw-keep { flex: 1 1 100%; min-height: 40px; }
+.mw-foot .mw-keep { flex: 1 1 100%; min-height: 44px; }
 .mw-field-error { margin-top: -4px; color: var(--tone-danger); font-size: 13px; font-weight: 600; }
 .mo-etk-bench .etk-bench-foot { bottom: 0; margin-bottom: 0; }
 /* Прилипшая строка действий — целиком в окне (bottom: -18px прятал 18 px кнопок на 1024×768). */
