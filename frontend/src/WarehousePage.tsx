@@ -361,6 +361,10 @@ function StockPage({ admin, readOnly, canEditReferences, canFinish, views }: { a
           return [...replaceLots(current, touched), ...touched.filter((lot) => !known.has(lot.id))];
         });
         setTotalsStamp((value) => value + 1);
+        // The open lot takes the server's answer at once, also when the table does not hold it (a «Показать ещё» page
+        // read again, a lot at zero): no moment of old numbers with live buttons.
+        const open = openRef.current && touched.find((lot) => lot.id === openRef.current!.id);
+        if (open) setOpenLot((current) => current && current.id === open.id ? { ...current, ...open } : current);
       }
       else await reload();
     } catch (reason) {

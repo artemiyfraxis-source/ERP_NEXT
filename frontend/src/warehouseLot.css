@@ -41,6 +41,10 @@
 .lot-edit-field > label { color: var(--muted-foreground); font-size: 12px; }
 .lot-edit-field.invalid input { border-color: var(--tone-danger); }
 .lot-edit-error { color: var(--tone-danger); font-size: 12px; line-height: 1.35; }
+.lot-edit-field.conflict input { border-color: var(--tone-warn); }
+.lot-edit-conflict { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; color: var(--tone-warn); font-size: 12px; line-height: 1.35; overflow-wrap: anywhere; }
+.lot-edit-conflict .link-button { padding: 0; font-size: 12px; }
+.lot-edit-behind:focus-visible, .lot-edit-behind:focus { outline: 2px solid var(--tone-warn); outline-offset: 2px; }
 .lot-edit-field > .lot-edit-check { display: inline-flex; align-items: center; gap: 6px; color: var(--foreground); }
 .lot-edit-check input { width: auto; margin: 0; }
 

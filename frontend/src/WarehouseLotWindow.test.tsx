@@ -99,6 +99,66 @@ it("a «Правка» refused for a stale lot reads the lot again, lists what c
   expect(within(await screen.findByRole("dialog", { name: /^Партия / })).getByRole("heading", { level: 2 })).toHaveTextContent("Термоусадка 6/3");
 });
 
+it("both changed the same field: the note takes the focus, the field shows both values, an overwrite is its own button", async () => {
+  let server = lot;
+  const theirs = { ...lot, version: 5, storage_location: "2A9" };
+  const puts: Call[] = [];
+  stage(() => [server], {
+    [`PUT /api/stock/batches/${lot.id}/row`]: (call) => {
+      puts.push(call);
+      if (call.body?.version !== server.version) return json({ detail: "Партия изменилась после загрузки формы" }, 409);
+      server = { ...server, version: server.version + 1, storage_location: String(call.body?.storage_location ?? server.storage_location), name: String(call.body?.name ?? server.name) };
+      return json({ lot: server, changes: [], message: "" });
+    },
+  });
+  render(<WarehousePage />);
+  const card = await openLot();
+  fireEvent.click(card.getByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  fireEvent.change(form.getByLabelText("Место хранения"), { target: { value: "5C1" } });
+  fireEvent.change(form.getByLabelText("Наименование"), { target: { value: "Термоусадка 6/3" } });
+  server = theirs; // a colleague saved another place meanwhile
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
+
+  const note = await form.findByRole("alert", { name: "Что изменилось" });
+  await waitFor(() => expect(note).toHaveFocus());
+  expect(note).toHaveTextContent("Место хранения: «2A3» → «2A9» — вы тоже правили это поле");
+  expect(form.getByText(/у коллеги: «2A9» · у вас: «5C1»/)).toBeInTheDocument();
+  // The usual save is gone: the overwrite is a button of its own.
+  expect(form.queryByRole("button", { name: /^Сохранить 2\sправки$/ })).toBeNull();
+  expect(puts).toHaveLength(1);
+  fireEvent.click(form.getByRole("button", { name: "Сохранить поверх чужих правок (1)" }));
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1].body).toEqual({ version: 5, storage_location: "5C1", name: "Термоусадка 6/3" });
+});
+
+it("«взять значение коллеги» drops the person's edit of that field and brings the usual save back", async () => {
+  let server = lot;
+  const puts: Call[] = [];
+  stage(() => [server], {
+    [`PUT /api/stock/batches/${lot.id}/row`]: (call) => {
+      puts.push(call);
+      if (call.body?.version !== server.version) return json({ detail: "Партия изменилась после загрузки формы" }, 409);
+      server = { ...server, version: server.version + 1, name: String(call.body?.name ?? server.name) };
+      return json({ lot: server, changes: [], message: "" });
+    },
+  });
+  render(<WarehousePage />);
+  const card = await openLot();
+  fireEvent.click(card.getByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  fireEvent.change(form.getByLabelText("Место хранения"), { target: { value: "5C1" } });
+  fireEvent.change(form.getByLabelText("Наименование"), { target: { value: "Термоусадка 6/3" } });
+  server = { ...lot, version: 5, storage_location: "2A9" };
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
+  fireEvent.click(await form.findByRole("button", { name: "взять значение коллеги" }));
+  expect(form.getByLabelText("Место хранения")).toHaveValue("2A9");
+  expect(form.queryByText(/у коллеги:/)).toBeNull();
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  await waitFor(() => expect(puts).toHaveLength(2));
+  expect(puts[1].body).toEqual({ version: 5, name: "Термоусадка 6/3" });
+});
+
 it("a write-off refused for a stale lot shows the lot's new balance", async () => {
   let server = lot;
   stage(() => [server], {

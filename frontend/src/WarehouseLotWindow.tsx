@@ -456,6 +456,10 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
   const [errors, setErrors] = useState<Partial<Record<EditField, string>>>({});
   const [refusal, setRefusal] = useState("");
   const [behind, setBehind] = useState<string[] | null>(null);
+  // Fields both the person and someone else changed: the colleague's value. Saving the person's own value over it takes
+  // its own button («Сохранить поверх чужих правок»), so an overwrite is never a click on the usual «Сохранить».
+  const [conflicts, setConflicts] = useState<Partial<Record<EditField, string>>>({});
+  const note = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const typed = useRef({ values, expiryRequired, base });
   typed.current = { values, expiryRequired, base };
@@ -467,10 +471,14 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
     const now = editValues(lot);
     const lines: string[] = [];
     const next = { ...typed.current.values };
+    const clash: Partial<Record<EditField, string>> = {};
     for (const { field, label } of EDIT_FIELDS) {
       if (was[field] === now[field]) continue;
-      const kept = typed.current.values[field] !== was[field];
-      lines.push(`${label}: «${was[field] || "—"}» → «${now[field] || "—"}»${kept ? " (ваше значение оставлено)" : ""}`);
+      const mine = typed.current.values[field];
+      const kept = mine !== was[field];
+      const both = kept && mine.trim() !== now[field].trim();
+      if (both) clash[field] = now[field];
+      lines.push(`${label}: «${was[field] || "—"}» → «${now[field] || "—"}»${both ? " — вы тоже правили это поле, решите ниже" : ""}`);
       if (!kept) next[field] = now[field];
     }
     if (Boolean(base.expiry_required) !== Boolean(lot.expiry_required)) {
@@ -480,8 +488,17 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
     setValues(next);
     setBase(lot);
     setBehind(lines);
+    setConflicts(clash);
     setRefusal("");
   }, [lot]);
+  // Fields where the person's value still stands over the colleague's.
+  const open = (Object.entries(conflicts) as Array<[EditField, string]>).filter(([field, theirs]) => values[field].trim() !== theirs.trim());
+  // A clash is shown where the person looks: the note is scrolled into view and takes the focus.
+  useEffect(() => {
+    if (!behind || !Object.keys(conflicts).length) return;
+    note.current?.scrollIntoView?.({ block: "nearest" });
+    note.current?.focus();
+  }, [behind, conflicts]);
   const projects = useProjectChoices();
   const changed = changedValues(values, initial) as Partial<Record<EditField, string>>;
   const count = Object.keys(changed).length + (expiryRequired !== Boolean(base.expiry_required) ? 1 : 0);
@@ -545,21 +562,25 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
         {(refusal || fieldErrors > 0) && <p className="error-banner" role="alert">
           {refusal ? `Не сохранено: ${refusal}` : `Не сохранено: исправьте ${countLabel(fieldErrors, ["поле", "поля", "полей"])}.`}
         </p>}
-        {behind && <div className="warning-inline lot-edit-behind" role="status" aria-label="Что изменилось">
+        {behind && <div ref={note} tabIndex={-1} className="warning-inline lot-edit-behind" role={open.length ? "alert" : "status"} aria-label="Что изменилось">
           <p>{behind.length ? "Не сохранено: партию изменили, пока шла правка —" : "Не сохранено: партию изменили, пока шла правка (движение по складу); поля правки те же."}</p>
           {behind.length > 0 && <ul>{behind.map((line) => <li key={line}>{line}</li>)}</ul>}
-          <p>Ваши правки остались в форме — проверьте и сохраните.</p>
+          <p>{open.length
+            ? `Ваши правки остались в форме. В ${countLabel(open.length, ["поле", "полях", "полях"])} ваше значение стоит поверх значения коллеги — выберите под полем или сохраните поверх.`
+            : "Ваши правки остались в форме — проверьте и сохраните."}</p>
         </div>}
         {EDIT_GROUPS.map((group) => <section key={group.title} className="lot-edit-group" aria-label={group.title}>
           <h3>{group.title}</h3>
           {group.fields.map(({ field, label, span, required }) => {
             const id = `lot-edit-${field}`;
             const error = errors[field];
+            const theirs = open.some(([key]) => key === field) ? conflicts[field] : undefined;
             const common = {
-              id, "aria-invalid": error ? true : undefined, "aria-describedby": error ? `${id}-error` : undefined,
+              id, "aria-invalid": error ? true : undefined,
+              "aria-describedby": [error ? `${id}-error` : "", theirs !== undefined ? `${id}-conflict` : ""].filter(Boolean).join(" ") || undefined,
               value: values[field], required,
             };
-            return <div key={field} className={`lot-edit-field${span ? ` span-${span}` : ""}${error ? " invalid" : ""}`}>
+            return <div key={field} className={`lot-edit-field${span ? ` span-${span}` : ""}${error ? " invalid" : ""}${theirs !== undefined ? " conflict" : ""}`}>
               <label htmlFor={id}>{label}{required ? " *" : ""}</label>
               {field === "item_type" ? <SuggestInput {...common} options={typeChoices} onChange={(value) => set(field, value)} />
                 : field === "purpose" ? <SuggestInput {...common} options={["Склад", ...PURPOSE_LABELS, ...projects]} onChange={(value) => set(field, value)} />
@@ -570,13 +591,19 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
               {field === "expiry_date" && <label className="lot-edit-check"><input type="checkbox" checked={expiryRequired}
                 onChange={(event) => { setRefusal(""); setExpiryRequired(event.target.checked); }} />обязателен</label>}
               {error && <small id={`${id}-error`} className="lot-edit-error" role="alert">{error}</small>}
+              {theirs !== undefined && <small id={`${id}-conflict`} className="lot-edit-conflict">
+                у коллеги: «{theirs || "—"}» · у вас: «{values[field] || "—"}»
+                <button type="button" className="link-button" onClick={() => set(field, theirs)}>взять значение коллеги</button>
+              </small>}
             </div>;
           })}
         </section>)}
         <footer className="lot-window-foot">
           <span className="lot-window-foot-note">{count ? "" : "Изменений нет"}</span>
           <button type="button" className="secondary" disabled={saving} onClick={close}>Отмена</button>
-          <button className="primary" disabled={disabled || saving || !count}>{saving ? "Сохраняем…" : count ? `Сохранить ${countLabel(count, ["правку", "правки", "правок"])}` : "Сохранить"}</button>
+          <button className="primary" disabled={disabled || saving || !count}>{saving ? "Сохраняем…"
+            : open.length ? `Сохранить поверх чужих правок (${open.length})`
+            : count ? `Сохранить ${countLabel(count, ["правку", "правки", "правок"])}` : "Сохранить"}</button>
         </footer>
       </form>
     </PageWindow>
