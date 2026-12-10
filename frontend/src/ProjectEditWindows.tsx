@@ -157,7 +157,7 @@ function RunEffects({ preview, index, reason }: { preview: RunPreview; index: st
     ? preview.journal.slice(0, -placeholder.length) + reason : preview.journal;
   const kitItems = Object.entries(preview.kit?.items ?? {}).map(([name, change]) => `${name} ${change}`).join("; ");
   return <>
-    {preview.lines.length ? <table className="pw-table">
+    {preview.lines.length ? <div className="pw-table-scroll"><table className="pw-table">
       <thead><tr><th>Артикул КД</th><th>Наименование</th><th className="num">На партию было</th><th className="num">Станет</th><th>Ед.</th><th>Склад по проекту</th></tr></thead>
       <tbody>{preview.lines.map((line) => <tr key={`${line.art}:${line.unit}`}>
         <td><strong>{line.art}</strong></td>
@@ -168,7 +168,7 @@ function RunEffects({ preview, index, reason }: { preview: RunPreview; index: st
         <td>{line.short === null ? <span className="muted">—</span>
           : (toNumber(line.short) ?? 0) > 0 ? <span className="tone-warn">не хватает {formatNumber(line.short)}</span> : <span className="tone-ok">хватает</span>}</td>
       </tr>)}</tbody>
-    </table> : <p className="muted">В КБ нет строк спецификации.</p>}
+    </table></div> : <p className="muted">В КБ нет строк спецификации.</p>}
     <ul className="pw-list">
       <li>{preview.tasks ? `Заданий в цехе по ${index}: ${preview.tasks} — их количество само не меняется, поправьте задания в «Ресурсном планировании».` : `Заданий в цехе по ${index} нет.`}</li>
       <li>{preview.kit ? (preview.kit.changed ? `Заявка на комплектацию ${preview.kit.no} пересчитается${kitItems ? `: ${kitItems}` : ""}.` : `Заявка на комплектацию ${preview.kit.no}: менять нечего.`)

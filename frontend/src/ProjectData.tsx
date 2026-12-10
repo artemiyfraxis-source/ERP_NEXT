@@ -2,6 +2,7 @@ import { useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
 import { Fragment, type ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
+import { ProjectWindow } from "./ProjectWindow";
 import { PICKUP_CARRIER, isPickup } from "./carriers";
 import { DELIVERY_FIELD_LABELS, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft, type DeliveryKey } from "./deliveryFields";
 
@@ -145,24 +146,33 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
     } catch (reason) { setError(failureText(reason, "Не удалось обновить данные")); }
     finally { setSaving(false); }
   };
-  return <Shell embedded={embedded} label={`Доставка КБ · ${project}`} width={800} close={close}>
-    <form className="panel ship-data item-delivery-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <h2>Доставка · {project} · {single ? items[0].item_index : `${items.length} КБ`}</h2>
-      <p className="ship-data-sub">{items.map((item) => item.item_index).join(", ")}</p>
-      <DeliveryFields values={draft as DeliveryDraft} stored={{ phone: items[0].effective.phone ?? "" }} disabled={saving}
-        mixed={Object.fromEntries(DELIVERY_FIELDS.filter((key) => !edited[key] && items.some((item) => item.effective[key] !== items[0].effective[key])).map((key) => [key, true]))}
-        onChange={(patch) => {
-          const moved = (Object.keys(patch) as DeliveryKey[]).filter((key) => patch[key] !== draft[key]);
-          if (!moved.length) return;
-          setDraft({ ...draft, ...patch }); setEdited({ ...edited, ...Object.fromEntries(moved.map((key) => [key, true])) });
-        }} />
-      {refreshed && <p className="muted">{DELIVERY_FIELDS.map((key) => `${DELIVERY_FIELD_LABELS[key]}: ${items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}`).join(" · ")}</p>}
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="ship-actions">
-        {conflict && <button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button>}
-        <span className="ship-actions-end"><button type="button" className="secondary" onClick={close}>Отмена</button>
-          <button className="primary" disabled={saving || conflict || !changed.length}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
-      </div>
-    </form>
-  </Shell>;
+  const body = <>
+    <p className="ship-data-sub">{items.map((item) => item.item_index).join(", ")}</p>
+    <DeliveryFields values={draft as DeliveryDraft} stored={{ phone: items[0].effective.phone ?? "" }} disabled={saving}
+      mixed={Object.fromEntries(DELIVERY_FIELDS.filter((key) => !edited[key] && items.some((item) => item.effective[key] !== items[0].effective[key])).map((key) => [key, true]))}
+      onChange={(patch) => {
+        const moved = (Object.keys(patch) as DeliveryKey[]).filter((key) => patch[key] !== draft[key]);
+        if (!moved.length) return;
+        setDraft({ ...draft, ...patch }); setEdited({ ...edited, ...Object.fromEntries(moved.map((key) => [key, true])) });
+      }} />
+    {refreshed && <p className="muted">{DELIVERY_FIELDS.map((key) => `${DELIVERY_FIELD_LABELS[key]}: ${items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}`).join(" · ")}</p>}
+    {error && <div className="error-banner" role="alert">{error}</div>}
+  </>;
+  const title = `Доставка · ${project} · ${single ? items[0].item_index : `${items.length} КБ`}`;
+  if (!embedded) {
+    return <ProjectWindow title={title} label={`Доставка КБ · ${project}`} width="wide" busy={saving} close={close} dirty={changed.length > 0} onSubmit={() => void save()}
+      primary={{ label: saving ? "Сохраняю…" : "Сохранить доставку", disabled: conflict || !changed.length, hint: conflict ? "данные изменились" : undefined }}>
+      {body}
+      {conflict && <div><button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button></div>}
+    </ProjectWindow>;
+  }
+  return <form className="panel ship-data item-delivery-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+    <h2>{title}</h2>
+    {body}
+    <div className="ship-actions">
+      {conflict && <button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button>}
+      <span className="ship-actions-end"><button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button className="primary" disabled={saving || conflict || !changed.length}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
+    </div>
+  </form>;
 }

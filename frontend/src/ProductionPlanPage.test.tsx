@@ -530,9 +530,9 @@ it("changes the stage, blocks and closes a project without a card from the statu
   fireEvent.click(within(box).getByRole("menuitemradio", { name: "Отменён" }));
   const closing = await screen.findByRole("dialog", { name: "Отменить проект 709К.1" });
   expect(payloads).toHaveLength(1);
-  expect(within(closing).getByRole("button", { name: "Отменить проект" })).toBeDisabled();
+  expect(within(closing).getByRole("button", { name: /^Отменить проект / })).toBeDisabled();
   fireEvent.change(within(closing).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
-  fireEvent.click(within(closing).getByRole("button", { name: "Отменить проект" }));
+  fireEvent.click(within(closing).getByRole("button", { name: /^Отменить проект / }));
   await waitFor(() => expect(payloads[1]).toMatchObject({ project: "709К.1", kind: "status", value: "Отменён", text: "заказчик отказался" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Отменить проект 709К.1" })).toBeNull());
 

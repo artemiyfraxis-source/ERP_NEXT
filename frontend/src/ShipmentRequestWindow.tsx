@@ -238,9 +238,12 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         </table></div>
         {plan.taken > plan.qty && !plan.lots.some((item) => item.over) && <div className="error-banner" role="alert">Из запаса взято больше, чем в строке {plan.good.item_index}: {show(plan.taken)} из {show(plan.qty)}</div>}
       </section>)}
-      <div className="ship-actions ship-req-bar">
+      <div className="ship-req-info">
         <span className="ship-req-summary" aria-live="polite">{summary || "Укажите, сколько отгрузить"}</span>
         <label className="check-inline"><input type="checkbox" checked={noDocs} onChange={(event) => setNoDocs(event.target.checked)} />Без отгрузочных документов (только набрать)</label>
+      </div>
+      {/* Строка действий закреплена внизу окна (стандарт 09.12.2026): главная кнопка видна без прокрутки и на телефоне. */}
+      <div className="ship-actions ship-req-bar">
         <span className="ship-actions-end">
           <button type="button" className="secondary" onClick={leave}>Отмена</button>
           <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>{counted ? `Создать заявку на ${counted} поз.` : "Создать заявку"}</button>

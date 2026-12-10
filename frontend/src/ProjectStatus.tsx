@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { kitsetsApi, productionPlanApi, type KitsetCard, type ProjectMarkerField, type ProjectMarkerManual, type ProjectMarkers, type ProjectMarkerValue, type ProjectStatusAction, type StagePreview } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { ProjectCloseDialog, STAGE_AUTO, StageChangeDialog } from "./StageChangeDialog";
+import { UNSAVED_QUESTION } from "./ProjectWindow";
 import { StatusChip } from "./StatusChip";
 import { statusTone } from "./statusTone";
 
@@ -92,6 +93,10 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
   const [error, setError] = useState("");
   const [pendingStage, setPendingStage] = useState<string | null>(null);
   const [pendingClose, setPendingClose] = useState<string | null>(null);
+  // Набрана причина блокера, а меню закрывают (Esc, щелчок мимо): сначала вопрос, введённое не теряется молча.
+  const [discarding, setDiscarding] = useState(false);
+  const typed = useRef(false);
+  typed.current = Boolean(holdKind && reason.trim());
   const box = useRef<HTMLSpanElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [place, setPlace] = useState<CSSProperties | undefined>(undefined);
@@ -99,13 +104,19 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
 
   useEffect(() => {
     if (!open) return;
-    const outside = (event: MouseEvent) => { if (box.current && !box.current.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    const outside = (event: MouseEvent) => { if (box.current && !box.current.contains(event.target as Node)) leave(); };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") leave(); };
     document.addEventListener("mousedown", outside);
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("mousedown", outside); document.removeEventListener("keydown", escape); };
   }, [open]);
 
+  /** Закрыть меню; с набранной причиной — спросить. */
+  function leave() {
+    if (typed.current) { setDiscarding(true); return; }
+    setOpen(false);
+  }
+  useEffect(() => { if (!open) setDiscarding(false); }, [open]);
   // Плавающее меню: под кнопкой, у нижнего края окна — над ней; прокрутка и смена размера закрывают его.
   useLayoutEffect(() => {
     if (!floating || !open || !box.current || !menu.current) { setPlace(undefined); return; }
@@ -165,7 +176,7 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
   return <span className="proj-status" ref={box} onKeyDown={(event) => {
     // Плитка открывает карточку по Enter — клавиши меню до неё не доходят; Escape закрывает меню.
     event.stopPropagation();
-    if (event.key === "Escape") setOpen(false);
+    if (event.key === "Escape") leave();
   }}>
     <button type="button" className="proj-status-btn" aria-haspopup="menu" aria-expanded={open}
       aria-label={`Статус проекта ${project}: ${status}${blocker ? `, блокер ${blocker}` : ""}`} onClick={(event) => { keep(event); setOpen(!open); }}>
@@ -200,6 +211,13 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
         <AutoTextarea autoFocus aria-label={`Причина ${holdKind}`} placeholder={`Причина ${holdKind}`} value={reason} onChange={setReason} />
         <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Поставить</button>
       </form>}
+      {discarding && <div className="psm-ask" role="alert">
+        <span>{UNSAVED_QUESTION}</span>
+        <span className="psm-ask-end">
+          <button type="button" className="secondary small" autoFocus onClick={() => setDiscarding(false)}>Вернуться</button>
+          <button type="button" className="danger small" onClick={() => { setReason(""); setHoldKind(""); setDiscarding(false); setOpen(false); }}>Закрыть без сохранения</button>
+        </span>
+      </div>}
       {canClose && <>
         <div className="psm-head">Закрыть проект</div>
         <div className="psm-row">
