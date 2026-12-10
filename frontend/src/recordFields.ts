@@ -33,9 +33,9 @@ export function groupRecordFields(keys: string[], title: (key: string) => string
   return RECORD_GROUPS.filter((group) => byGroup.has(group)).map((group) => ({ title: group, fields: byGroup.get(group)! }));
 }
 
-/** Ширина окна записи по числу полей (стандарт окна: 560 / 960 / 1280). */
-export function recordWindowWidth(fields: number): 560 | 960 | 1280 {
-  return fields <= 6 ? 560 : fields <= 20 ? 960 : 1280;
+/** Вид окна записи по числу полей (стандарт окон: s — 2 колонки сетки, m — 3, l — 4). */
+export function recordWindowSize(fields: number): "s" | "m" | "l" {
+  return fields <= 6 ? "s" : fields <= 20 ? "m" : "l";
 }
 
 /** Длинное значение (ссылка, источник, примечание, наименование) — поле на две колонки сетки. */

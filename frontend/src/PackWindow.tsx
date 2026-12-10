@@ -69,7 +69,7 @@ export function PackWindow({ project, rows, shipments, rights, reload, close, on
   const open = shipments.filter((shipment) => ["Новая", "Собрана", "Упакована"].includes(shipment.status)).sort(compareShipments);
   const dataShipment = shipments.find((shipment) => shipment.id === dataFor) ?? null;
 
-  return <PageWindow label={`Упаковка ${project}`} close={close} width={1440}>
+  return <PageWindow label={`Упаковка ${project}`} close={close} size="table">
     <section className="panel intake-window intake-pack">
       <header className="page-head"><div><h2>Упаковка · {project}</h2>
         <p className="muted pw-sub">Отметьте КБ → разложите по коробам → проверьте данные отправки → «Упаковать». PL, DN и этикетки коробов сформируются сами.</p></div>

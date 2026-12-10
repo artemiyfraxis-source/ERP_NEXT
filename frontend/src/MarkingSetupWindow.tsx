@@ -79,7 +79,7 @@ export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, can
   const next = !profile ? "Создайте этикетку станка" : !profile.calibrated ? "Нужна калибровка: напечатайте пробную и измерьте её линейкой"
     : "Выберите этикетку, проверьте раскладку и сделайте пробную";
 
-  return <PageWindow label={`Наладка ${title}`} width={1180} close={() => { if (!locked) close(); }}>
+  return <PageWindow label={`Наладка ${title}`} size="table" close={() => { if (!locked) close(); }}>
     <div className="panel marking-setup">
       <div className="ms-head"><h2>Наладка · {inventory} <span className="ms-model">· этикетки и принтер</span></h2>
         <button type="button" className="secondary" disabled={locked} onClick={close}>Закрыть</button></div>

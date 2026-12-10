@@ -1,5 +1,5 @@
 /* Окно правки по стандарту 09.12.2026: шапка с ×, тело, закреплённая строка действий (ProjectWindow.tsx). */
-.pw-form { display: flex; flex-direction: column; max-height: calc(100vh - 32px); background: var(--card); border-radius: 12px; }
+.pw-form { display: flex; flex-direction: column; max-height: var(--pw-max-h); background: var(--card); border-radius: 12px; }
 .pw-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
 .pw-head h2 { flex: 1; margin: 0; font-size: 16px; font-weight: 600; }
 .pw-close { min-width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 18px; line-height: 1; }
@@ -53,9 +53,6 @@
   .pw-foot-end { flex-wrap: wrap; justify-content: flex-end; }
 }
 @media (pointer: coarse) {
-  /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз. */
-  .page-window:has(> .pw-form) { max-height: calc(100dvh - 32px); }
-  .pw-form { max-height: calc(100dvh - 32px); }
   .pw-body input, .pw-body select, .pw-body textarea { min-height: 44px; }
   .pw-body .link-button, .pw-body .secondary.small { min-height: 44px; }
 }

@@ -236,7 +236,7 @@ function ScanDevicePicker({ agents, loading = false, chosen, close, pick, instal
   install?: () => void; message?: string;
 }) {
   return (
-    <PageWindow label="Выбор сканера" close={close} width={560} dismissable>
+    <PageWindow label="Выбор сканера" close={close} size="s" dismissable>
       <div className="panel scan-agent">
         <h2>Каким сканером сканировать</h2>
         {message && <p className="warning-inline" role="status">{message}</p>}
@@ -299,7 +299,7 @@ function ScanAgentGuide({ idle, close, check }: { idle: string[]; close: () => v
   }
 
   return (
-    <PageWindow label="Установка сканера" close={close} width={720} dismissable>
+    <PageWindow label="Установка сканера" close={close} size="m" dismissable>
       <div className="panel scan-agent">
         <h2>Нет сканеров в сети</h2>
         <p>Попросите администратора проверить подключение сканера и агент на его ПК.</p>

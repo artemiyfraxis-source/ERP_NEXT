@@ -381,7 +381,7 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
       primary={canEdit ? <button type="button" className="primary small" onClick={() => startEdit(null)}>+ Запись</button> : undefined}
     />
     {removal.dialog}
-    {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} width={920} close={closeEditor}>
+    {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} size="l" close={closeEditor}>
       <form className="panel db-edit" onSubmit={(event) => { event.preventDefault(); void saveRecord(); }}>
         <div className="manual-stock-head"><h2>{editing.original ? `Правка: ${editing.original.display_text}` : `Новая запись · ${label}`}</h2></div>
         {editError && <div className="error-banner" role="alert">{editError}</div>}
@@ -419,12 +419,12 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
         </div>
       </form>
     </PageWindow>}
-    {discard && <PageWindow label="Несохранённые изменения" width={460} close={() => setDiscard(false)}><div className="panel">
+    {discard && <PageWindow label="Несохранённые изменения" size="confirm" close={() => setDiscard(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Изменения в карточке будут потеряны.</p>
       <div className="form-actions"><button type="button" className="primary" onClick={() => { setDiscard(false); setEditing(null); }}>Закрыть без сохранения</button>
         <button type="button" className="secondary" onClick={() => setDiscard(false)}>Продолжить правку</button></div>
     </div></PageWindow>}
-    {deleting && <PageWindow label="Удалить запись" width={460} close={() => { if (!busy) setDeleting(null); }}><div className="panel">
+    {deleting && <PageWindow label="Удалить запись" size="confirm" close={() => { if (!busy) setDeleting(null); }}><div className="panel">
       <h2>Удалить запись?</h2><p>{deleting.display_text}</p>
       {editError && <div className="error-banner" role="alert">{editError}</div>}
       <div className="form-actions"><button type="button" className="primary danger" disabled={busy} onClick={() => void deleteRecord()}>Подтвердить удаление</button>

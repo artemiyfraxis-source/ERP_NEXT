@@ -121,7 +121,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
 
   if (!shipment) {
     const production = card.column === "production";
-    return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
+    return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
       {head}
       {leaveWindow}
       {editing ? (editing.kind === "delivery"
@@ -170,7 +170,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const items = [...new Map(picked.map((line) => [line.item_index, line])).values()];
   const track = shipment.track_number.trim();
   const trackNeeded = needsTrack(shipment);
-  return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
+  return <PageWindow label={`Карточка ${title}`} close={guardedClose} size="table"><div ref={box}><section className="panel intake-window board-window">
     {head}
     {leaveWindow}
     <ol className="board-steps" aria-label="Документы по порядку">

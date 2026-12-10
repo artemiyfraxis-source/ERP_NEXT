@@ -129,7 +129,7 @@ export function MarkingPrintWindow({ source, storageKey, title, close, remaining
   const selectable = preview ? [...new Map(preview.labels.map((row) => [row.key, row])).values()] : [];
   // A flag whose halves differ («X1 | X2» in the ETK) shows each half in its own column.
   const splitFlag = Boolean(preview?.labels.some((row) => row.halves?.length === 2 && row.halves[0] !== row.halves[1]));
-  return <PageWindow label="Печать надписей" width={1280} close={() => { if (!inFlight.current) close(); }}>
+  return <PageWindow label="Печать надписей" size="table" close={() => { if (!inFlight.current) close(); }}>
     <div className="panel marking-window">
       <div className="marking-head"><div><h2>Печать надписей</h2><p className="muted">{title}</p></div>
         <button type="button" className="secondary" disabled={busy} onClick={close}>Закрыть</button></div>

@@ -411,7 +411,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     {finishedCount > 0 && <details className="mo-finished"><summary>Выполнено · {finishedCount}</summary>
       {renderTable(finishedEntries, "Выполнено", false)}
     </details>}
-    {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
+    {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} size="table" dismissable close={() => setEtkOpen("")}>
       <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} close={() => setEtkOpen("")} bench
         title={etkJob.stage} subtitle={`${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
         footer={<>
@@ -433,7 +433,7 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
     {downtimeJob && <DowntimeControl windowed formOpen onFormClose={() => setDowntimeFor("")} title={downtimeJob.where} taskId={downtimeJob.task.id} operationId={downtimeJob.operation.id}
       performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
     {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setCloseAsk((count) => count + 1)}>
+    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" size="s" close={() => setCloseAsk((count) => count + 1)}>
       <div className="panel mo-submit-window">
         <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div>
           <button type="button" className="win-x" aria-label="Закрыть" onClick={() => setCloseAsk((count) => count + 1)}>×</button></div>
@@ -441,14 +441,14 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
           onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
       </div>
     </PageWindow>}
-    {!readOnly && startJob && startJob.canStart && <PageWindow label="Начать работу" width={560} close={() => { if (!busy) setStarting(""); }}>
+    {!readOnly && startJob && startJob.canStart && <PageWindow label="Начать работу" size="s" close={() => { if (!busy) setStarting(""); }}>
       <div className="panel mo-start-window">
         <div className="manual-stock-head"><div><h2>Начать работу</h2><small>{startJob.where}</small></div>
           <button type="button" className="win-x" aria-label="Закрыть" onClick={() => { if (!busy) setStarting(""); }}>×</button></div>
         <StartWorkForm task={startJob.task} operation={startJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onStarted={() => setStarting("")} onCancel={() => setStarting("")} />
       </div>
     </PageWindow>}
-    {openGroup && <PageWindow label={cuttingTitle(openGroup)} width={1280} dismissable close={() => setGroupOpen("")}>
+    {openGroup && <PageWindow label={cuttingTitle(openGroup)} size="table" dismissable close={() => setGroupOpen("")}>
       <div className="mo-group-window">{renderGroup(openGroup)}</div>
     </PageWindow>}
   </div>;

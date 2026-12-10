@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
 import { Fragment, type ReactNode } from "react";
-import { PageWindow } from "./PageWindow";
+import { PageWindow, type PageWindowSize } from "./PageWindow";
 import { ProjectWindow } from "./ProjectWindow";
 import { PICKUP_CARRIER, isPickup } from "./carriers";
 import { DELIVERY_FIELD_LABELS, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft, type DeliveryKey } from "./deliveryFields";
@@ -16,8 +16,8 @@ const REQUISITES: Array<[keyof ProjectAddressee, string, string]> = [
 ];
 
 /** В окне поверх (по умолчанию) или на месте: форма заменяет тело окна карточки доски, «Отмена» возвращает к ней. */
-function Shell({ embedded, label, width, close, children }: { embedded?: boolean; label: string; width: number; close: () => void; children: ReactNode }) {
-  return embedded ? <Fragment>{children}</Fragment> : <PageWindow label={label} width={width} close={close}>{children}</PageWindow>;
+function Shell({ embedded, label, size, close, children }: { embedded?: boolean; label: string; size: PageWindowSize; close: () => void; children: ReactNode }) {
+  return embedded ? <Fragment>{children}</Fragment> : <PageWindow label={label} size={size} close={close}>{children}</PageWindow>;
 }
 
 export function ProjectDataWindow({ project, customer, stored, canManage, close, onSaved, embedded = false }: {
@@ -63,7 +63,7 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
     } finally { setSaving(false); }
   };
 
-  return <Shell embedded={embedded} label={`Данные отправки проекта ${project}`} width={760} close={close}>
+  return <Shell embedded={embedded} label={`Данные отправки проекта ${project}`} size="m" close={close}>
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <h2>Данные отправки · {project}</h2>
       <p className="ship-data-sub">{customer || "Заказчик не указан"} · доставка по умолчанию для КБ проекта</p>
@@ -160,7 +160,7 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved, em
   </>;
   const title = `Доставка · ${project} · ${single ? items[0].item_index : `${items.length} КБ`}`;
   if (!embedded) {
-    return <ProjectWindow title={title} label={`Доставка КБ · ${project}`} width="wide" busy={saving} close={close} dirty={changed.length > 0} onSubmit={() => void save()}
+    return <ProjectWindow title={title} label={`Доставка КБ · ${project}`} size="m" busy={saving} close={close} dirty={changed.length > 0} onSubmit={() => void save()}
       primary={{ label: saving ? "Сохраняю…" : "Сохранить доставку", disabled: conflict || !changed.length, hint: conflict ? "данные изменились" : undefined }}>
       {body}
       {conflict && <div><button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button></div>}

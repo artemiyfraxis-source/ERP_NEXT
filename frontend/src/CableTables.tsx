@@ -271,7 +271,7 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
 
   return <>
     {opened && <CoaxCableWindow key={opened.id} row={opened} kind={kind} data={data} canEdit={canEdit} onSaved={onSaved} onError={onError} close={() => setOpenId("")} />}
-    {adding && <PageWindow label="Новая запись кабеля" width={900} close={() => setAdding(false)}><div className="panel db-edit">
+    {adding && <PageWindow label="Новая запись кабеля" size="m" close={() => setAdding(false)}><div className="panel db-edit">
       <div className="manual-stock-head"><h2>Новая запись: {CABLE_KIND_LABELS[kind].toLowerCase()}</h2></div>
       <CableEditor row={null} kind={kind} data={data} onSaved={async (message) => { setAdding(false); await onSaved(message); }} onError={onError} onCancel={() => setAdding(false)} />
     </div></PageWindow>}
@@ -381,7 +381,7 @@ function CoaxCableWindow({ row, kind, data, canEdit, onSaved, onError, close }: 
   const grid = (items: Array<[string, ReactNode]>, label?: string) => <dl className="cable-sheet-grid" aria-label={label}>
     {items.map(([label, value]) => <div key={label} className={label === "Затухание" ? "wide" : undefined}><dt>{label}</dt><dd>{value || dash}</dd></div>)}
   </dl>;
-  return <PageWindow label={`Карточка кабеля ${row.cable}`} width={900} dismissable={!editing} close={close}><div className="panel cable-sheet">
+  return <PageWindow label={`Карточка кабеля ${row.cable}`} size="m" dismissable={!editing} close={close}><div className="panel cable-sheet">
     <div className="cable-sheet-head">
       <h2>{row.cable}</h2>
       <div className="cable-sheet-actions">

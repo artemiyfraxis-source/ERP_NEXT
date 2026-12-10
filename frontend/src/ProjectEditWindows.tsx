@@ -106,7 +106,7 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
 
   const title = `Изменить тираж · ${project} · ${assembly.index}`;
   if (retry) {
-    return <ProjectWindow title={title} label={`Изменить тираж ${assembly.index}`} width="wide" busy={busy} close={close} onSubmit={() => void submit()}
+    return <ProjectWindow title={title} label={`Изменить тираж ${assembly.index}`} size="l" busy={busy} close={close} onSubmit={() => void submit()}
       primary={{ label: busy ? "Пересчитываю…" : "Повторить пересчёт заявки/заказа" }}>
       <p role="status"><strong>Тираж {assembly.index} уже {retry.from !== retry.run ? `изменён: ${retry.from} → ${retry.run}` : retry.run} шт.</strong> Следом пошло не всё:</p>
       <ul className="pw-list tone-warn">{retry.problems.map((problem) => <li key={problem}>{problem}</li>)}</ul>
@@ -117,7 +117,7 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
 
   const blocked = !changed ? "введите новый тираж" : !current ? "считаю, что пересчитается" : refusal ? "такой тираж не принимается"
     : !why ? "нужна причина" : warnings.length && !confirmed ? "подтвердите предупреждения" : undefined;
-  return <ProjectWindow title={title} label={`Изменить тираж ${assembly.index}`} width="wide"
+  return <ProjectWindow title={title} label={`Изменить тираж ${assembly.index}`} size="l"
     dirty={text !== assembly.run || Boolean(why)} busy={busy} close={close} onSubmit={() => void submit()}
     primary={{ label: busy ? "Сохраняю…" : changed ? `Изменить тираж ${assembly.run} → ${text}` : "Изменить тираж",
       disabled: Boolean(blocked) && blocked !== "нужна причина", hint: blocked }}>

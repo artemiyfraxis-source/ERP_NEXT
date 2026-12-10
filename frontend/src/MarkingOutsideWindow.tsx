@@ -87,7 +87,7 @@ export function MarkingOutsideWindow({ group, close, onChange }: { group: Cuttin
     ...extra,
   ];
   const close_ = () => { if (!inFlight.current) close(); };
-  return <PageWindow label="Отметить напечатанные вне ERP" width={1280} close={close_}>
+  return <PageWindow label="Отметить напечатанные вне ERP" size="table" close={close_}>
     <div className="panel cutting-labels">
       <div className="manual-stock-head"><div><h2>Отметить напечатанные вне ERP</h2><p className="muted">{group.project} · {group.number}</p></div>
         <button type="button" className="secondary" disabled={busy} onClick={close_}>Закрыть</button></div>

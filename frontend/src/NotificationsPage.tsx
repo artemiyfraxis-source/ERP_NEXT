@@ -205,7 +205,7 @@ export function NotificationsPage() {
       ]}
     />}
     {!loaded && !error && <div className="empty">Загрузка…</div>}
-    {asking && <PageWindow label="Удалить уведомления" width={560} close={() => { if (!busy) setAsking(null); }}>
+    {asking && <PageWindow label="Удалить уведомления" size="confirm" close={() => { if (!busy) setAsking(null); }}>
       <div className="panel notifications-confirm">
         <h2>Удалить {countLabel(asking.count, FORMS)}?</h2>
         <p>{asking.unread > 0

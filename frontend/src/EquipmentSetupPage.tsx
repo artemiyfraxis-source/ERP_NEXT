@@ -110,7 +110,7 @@ function SetupDetail({ task, viewer, machine, label, changed, close }: { task: S
     try { changed(await equipmentSetupApi.transition(task, action, attempt.current.key, action === "block" || action === "cancel" ? reason : "", action === "block" ? available === "yes" : null)); setMode(null); setReason(""); }
     catch (value) { setError(failureText(value, "Не удалось изменить статус")); } finally { setBusy(false); }
   }
-  return <PageWindow label="Задание наладки" close={() => { if (!busy) close(); }} width={1160}><div className="panel equipment-setup">
+  return <PageWindow label="Задание наладки" close={() => { if (!busy) close(); }} size="table"><div className="panel equipment-setup">
     <div className="page-head"><h2>{machine?.inventory_number || task.machine_id} · {machine?.name || "Наладка оборудования"}</h2><button className="secondary" disabled={busy} onClick={close}>Закрыть</button></div>
     <p className="setup-operation">{label}</p>
     <div className="setup-detail-meta"><StatusChip tone={tones[task.status]}>{statuses[task.status]}</StatusChip><span>{formatMoment(task.planned_start)} — {formatMoment(task.planned_finish)}</span><span>{people.find(person => person.id === task.technician_id)?.name || (loaded ? "Исполнитель недоступен в текущем списке" : "Загрузка исполнителя…")}</span></div>
