@@ -367,7 +367,17 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       {renderTable(finishedEntries, "Выполнено", false)}
     </details>}
     {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
-      <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} title={etkJob.where} close={() => setEtkOpen("")}>
+      <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} close={() => setEtkOpen("")} bench
+        title={etkJob.stage} subtitle={`${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
+        footer={<>
+          {etkJob.state && <small className={`win-why ${etkJob.state.tone}`}>{etkJob.state.text}</small>}
+          {/* Та же главная кнопка, что в полосе «Сейчас»: окно ЭТК закрывается и открывается следующее — не окно на окне. */}
+          {!readOnly && etkJob.running && etkJob.running.status !== "Пауза" && <button type="button" className="primary" aria-haspopup="dialog"
+            onClick={() => { const id = etkJob.running?.id ?? ""; setEtkOpen(""); setSubmitting(id); }}>Сдать…</button>}
+          {!readOnly && etkJob.running?.status === "Пауза" && <button type="button" className="primary" disabled={Boolean(busy)}
+            onClick={() => { const running = etkJob.running as ProductionWorkSession; void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") })); }}>Продолжить</button>}
+          {etkJob.canStart && <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => { setEtkOpen(""); void start(etkJob); }}>Начать</button>}
+        </>}>
         {facts(etkJob)}
         {!etkJob.done && etkJob.task.id !== nowEntry?.task?.id && <DowntimeControl taskId={etkJob.task.id} operationId={etkJob.operation.id} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
       </OperationEtk>

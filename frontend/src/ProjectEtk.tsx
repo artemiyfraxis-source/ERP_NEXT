@@ -716,8 +716,10 @@ function EtkStripSizes({ card, operation, onSaved }: { card: ProjectTechcard; op
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
+function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
   allowMachineLoad?: boolean;
+  /** ЭТК у стола монтажника (редизайн 10.12): сначала операция, схема ПФ и станки задания — свёрнутыми строками ниже. */
+  bench?: boolean;
   machineActions?: TaskMachineActions | null;
   machineError?: string;
   units?: EtkSetupUnit[];
@@ -863,6 +865,10 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   const taskList = task && machineActions !== undefined ? <TaskOperationList
     list={several.length ? several.map((position) => list[position - 1]) : [operation]}
     context={machineActions} error={machineError} allowMachineLoad={allowMachineLoad} selected={operation.position || index + 1} pick={pick} /> : null;
+  if (bench) return <>{view}{pinTable}
+    {navigation && <details className="etk-bench-more"><summary>Где эта операция в изделии — схема ПФ</summary>{navigation}</details>}
+    {taskList && (several.length > 1 ? taskList : <details className="etk-bench-more"><summary>Станки задания</summary>{taskList}</details>)}
+    {document}</>;
   return <>{navigation}{pinTable}{taskList}{view}{document}</>;
 }
 
@@ -874,8 +880,10 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad }: {
+export function EtkSheet({ card, principal, title, focus, task = false, bench = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad }: {
   allowMachineLoad?: boolean;
+  /** ЭТК у стола монтажника: операция первой, схема Э4 и схема ПФ — ниже, свёрнутыми. */
+  bench?: boolean;
   machineActions?: TaskMachineActions | null;
   machineError?: string;
   card: ProjectTechcard; principal: Principal; title?: ReactNode; focus?: EtkFocus;
@@ -981,15 +989,17 @@ export function EtkSheet({ card, principal, title, focus, task = false, taskId, 
     {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {reviewNoteText(card.review_note)}</div>}
     {warnings(card.document).length > 0 && <details className="etk-warnings"><summary>Предупреждения сборки · {warnings(card.document).length}</summary>
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
-    <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
-      raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />
-    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onSaved={(updated) => {
+    {!bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
+      raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
+    <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onSaved={(updated) => {
       onChange(updated);
       setNotice(`Операция сохранена${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
     }} onRouteSaved={(updated) => {
       onChange(updated);
       setNotice(`ПФ сохранены${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
     }} />
+    {bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
+      raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
     {!list.length && <div className="etk-empty">ЭТК ещё не собрана — откройте «Генератор» и нажмите «Создать».</div>}
     {revisions.length > 0 && <EtkFold block="revs" className="etk-revs" summary={`Журнал ревизий · ${revisions.length}`}>
       {revisions.map((revision) => <div key={revision.id} className="etk-rev-row">

@@ -129,3 +129,31 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 .mw-foot .mw-cancel-start { margin-right: auto; color: var(--tone-danger); }
 .mw-foot .win-why { margin-right: 0; }
 .mw-foot .mw-go { min-width: 140px; }
+/* «ЭТК у стола» (макет 02): оглавление 1–6 слева, операция справа, строка действий внизу окна. */
+.mo-etk-bench { padding-bottom: 0; }
+.etk-bench { display: grid; grid-template-columns: 184px minmax(0, 1fr); gap: 16px; align-items: start; }
+.etk-bench-nav { position: sticky; top: 72px; display: grid; gap: 4px; padding-right: 12px; border-right: 1px solid var(--border); }
+.etk-bench-nav button { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 6px 8px; border: 0; border-radius: 8px;
+  background: transparent; color: var(--foreground); font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.etk-bench-nav button:hover { background: var(--accent); }
+.etk-bench-nav button.on { background: var(--sheet-selected); font-weight: 600; }
+.etk-bench-nav .etk-sec-n { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--border); border-radius: 50%; font-size: 12px; }
+.etk-bench-nav button.on .etk-sec-n { border-color: var(--primary); background: var(--primary); color: var(--on-accent); }
+.etk-bench-body { min-width: 0; }
+.etk-bench-body .etk-sec { scroll-margin-top: 72px; }
+.etk-bench-body .etk-steps { font-size: 15px; }
+.etk-bench-more { margin: 12px 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+.etk-bench-more > summary { min-height: 44px; display: flex; align-items: center; padding: 0 12px; color: var(--primary); font-weight: 600; cursor: pointer; }
+.etk-bench-more[open] > summary { border-bottom: 1px solid var(--border); }
+.etk-bench-more > :not(summary) { margin: 12px; }
+.mo-job-more { margin-top: 0; }
+.mo-job-more .mo-job-facts { margin: 12px; }
+.etk-bench-foot .win-why { font-weight: 600; }
+@media (max-width: 1100px) {
+  .etk-bench { grid-template-columns: 152px minmax(0, 1fr); gap: 12px; }
+  .etk-bench-nav button { font-size: 14px; }
+}
+@media (max-width: 700px) {
+  .etk-bench { grid-template-columns: 1fr; }
+  .etk-bench-nav { position: static; display: flex; overflow-x: auto; border-right: 0; }
+}

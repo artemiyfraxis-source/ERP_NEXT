@@ -22,9 +22,16 @@ export function etkRevisionNotice(revision: EtkRevisionNotice | undefined): stri
   return revision.fallback ?? "";
 }
 
-export function OperationEtk({ principal, task, operation, title, close, allowMachineLoad, children }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
-  /** Подробности работы из «Моих заданий» (план, срок, «вместе с», версия шаблона) — над картой. */
-  children?: ReactNode }) {
+export function OperationEtk({ principal, task, operation, title, subtitle, close, allowMachineLoad, children, bench = false, footer }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
+  /** Строка под заголовком окна: задание, этап, КБ, ревизия. */
+  subtitle?: string;
+  /** Подробности работы из «Моих заданий» (план, срок, «вместе с», версия шаблона): у стола — свёрнутой строкой. */
+  children?: ReactNode;
+  /** ЭТК у стола (редизайн 10.12, макет «ЭТК у монтажника»): открывается на «Ходе операции», слева оглавление 1–6,
+   *  схема ПФ и станки задания — свёрнутыми строками ниже операции. */
+  bench?: boolean;
+  /** Закреплённая строка действий окна: «Начать» / «Сдать…» той же работы — не закрывая ЭТК вручную. */
+  footer?: ReactNode }) {
   const [view, setView] = useState<{ card: ProjectTechcard; focus: { position: number; code: string }; revision?: EtkRevisionNotice; serial?: MarkSerialRange } | undefined>(undefined);
   const [units, setUnits] = useState<EtkSetupUnit[]>([]);
   const [machineActions, setMachineActions] = useState<TaskMachineActions | null>(null);
@@ -46,16 +53,56 @@ export function OperationEtk({ principal, task, operation, title, close, allowMa
   }, [task.id, operation.id]);
   // Только чтение: правка и пересборка ЭТК — у технолога.
   const viewer: Principal = { ...principal, permissions: { myops: "view" } };
-  return <div className="panel mo-etk">
-    <div className="manual-stock-head"><h2>{title}</h2><button className="link-button" onClick={close}>Закрыть</button></div>
+  const body = useRef<HTMLDivElement>(null);
+  const [sections, setSections] = useState<Array<{ label: string; element: HTMLElement }>>([]);
+  const [current, setCurrent] = useState("");
+  // Оглавление — по блокам, которые операция действительно показывает (эскиза или результата бывает нет); окно сразу
+  // на «Ходе операции» (нет хода — на первом блоке).
+  useEffect(() => {
+    if (!bench || !view) return;
+    const frame = requestAnimationFrame(() => {
+      const root = body.current?.querySelector(".etk-op");
+      if (!root) return;
+      const found = Array.from(root.querySelectorAll<HTMLElement>(":scope > section.etk-sec[aria-label], :scope > details.etk-defects[aria-label]"))
+        .map((element) => {
+          const label = element.getAttribute("aria-label") ?? "";
+          const count = element.matches("details") ? element.querySelector("summary")?.textContent?.match(/·\s*(\d+)/)?.[1] : undefined;
+          return { label: label === "Типовые дефекты" ? `Дефекты${count ? ` · ${count}` : ""}` : label, element };
+        });
+      setSections(found);
+      const start = found.find((item) => item.label === "Ход операции") ?? found[0];
+      // Только подвести: свёрнутый сотрудником блок не раскрывать (его выбор помнится, etkFold.tsx).
+      if (start) show(start, false);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [bench, view]); // eslint-disable-line react-hooks/exhaustive-deps
+  function show(item: { label: string; element: HTMLElement }, open = true) {
+    const fold = item.element.matches("details") ? item.element as HTMLDetailsElement : item.element.querySelector("details");
+    if (open && fold && !fold.open) fold.open = true;
+    item.element.scrollIntoView?.({ block: "start" });
+    setCurrent(item.label);
+  }
+  const sheet = view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task bench={bench} taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
+    list: () => productionApi.operationEtkSketches(task.id, operation.id),
+    url: (key, at) => productionApi.operationEtkSketchUrl(task.id, operation.id, key, at),
+  }} />;
+  return <div className={`panel mo-etk${bench ? " mo-etk-bench" : ""}`}>
+    <div className="manual-stock-head"><div><h2>{title}</h2>{subtitle && <small>{subtitle}</small>}</div>
+      {bench ? <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button> : <button className="link-button" onClick={close}>Закрыть</button>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !view && <div className="empty">Загрузка…</div>}
     {view && etkRevisionNotice(view.revision) && <div className="warning-inline" role="status">{etkRevisionNotice(view.revision)}</div>}
-    {children}
-    {view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
-      list: () => productionApi.operationEtkSketches(task.id, operation.id),
-      url: (key, at) => productionApi.operationEtkSketchUrl(task.id, operation.id, key, at),
-    }} />}
+    {bench ? <div className="etk-bench">
+      <nav className="etk-bench-nav" aria-label="Содержание операции">
+        {sections.map((item, index) => <button key={item.label} type="button" className={item.label === current ? "on" : undefined} aria-current={item.label === current ? "true" : undefined}
+          onClick={() => show(item)}><span className="etk-sec-n">{index + 1}</span>{item.label}</button>)}
+      </nav>
+      <div className="etk-bench-body" ref={body}>
+        {children && <details className="etk-bench-more mo-job-more"><summary>О работе: план, срок, кто ещё, версия ЭТК</summary>{children}</details>}
+        {sheet}
+      </div>
+    </div> : <>{children}{sheet}</>}
+    {footer && <div className="win-foot etk-bench-foot">{footer}</div>}
   </div>;
 }
 
