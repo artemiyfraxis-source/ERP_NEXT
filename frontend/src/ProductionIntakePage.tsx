@@ -43,6 +43,12 @@ type Opened = { kind: "pack" | "ship"; project: string } | { kind: "noupd" | "ba
 type RollingBack = { row: IntakeRow; act: IntakeAct; onStock: number };
 
 const TOAST_MS = 6000;
+
+/** Итог «Отгрузить все готовые»: глагол согласован с числом — «Отгружена 1 отправка», «Отгружены 3 отправки»,
+ *  «Отгружено 5 отправок». */
+export function shippedText(count: number): string {
+  return `${plural(count, ["Отгружена", "Отгружены", "Отгружено"])} ${count} ${plural(count, ["отправка", "отправки", "отправок"])}`;
+}
 const INTAKE_VIEWS = ["board", "data"] as const;
 type Label = { grn: string; result: PrintResult | null; error: string; busy: boolean };
 
@@ -243,7 +249,7 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
       catch (reason) { failed.push(`${shipmentTitle(shipment)}: ${failureText(reason, "не отгружена")}`); }
     }
     setShipProgress(null);
-    if (shippedCount) setNotice(`Отгружено ${shippedCount} ${plural(shippedCount, ["отправка", "отправки", "отправок"])}`);
+    if (shippedCount) setNotice(shippedText(shippedCount));
     await reload();
     if (failed.length) setError(`Не отгружено ${failed.length} — ${failed.join("; ")}`);
     setBusy("");

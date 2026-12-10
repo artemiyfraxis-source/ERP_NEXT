@@ -13,6 +13,7 @@ import { useCanPrint } from "./rights";
 import { orderShipmentRows, shipmentGroupKey, shipmentSequence } from "./ShipmentGroupHeader";
 import { updLabel } from "./ShipmentData";
 import { shipmentSearch } from "./shipmentSearch";
+import { fileLink, serverDay } from "./ShipmentJournal";
 import { openShippingForms } from "./shippingPrint";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
@@ -139,8 +140,8 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
     { key: "status", title: "Этап позиции", value: rowStageLabel, filter: true, width: 112,
       render: (row) => <StatusChip tone={row.stage ? STAGE_TONE[row.stage] : "neutral"}>{rowStageLabel(row)}</StatusChip> },
     { key: "quantity", title: "Количество", value: (row) => row.quantity, numeric: true, width: 96, render: qty },
-    { key: "term", title: "Срок", value: deadlineOf, width: 96, render: (row) => formatDay(deadlineOf(row)) || "—" },
-    { key: "forecast", title: "Прогноз готовности", value: (row) => forecastOf(row)?.ready, width: 128,
+    { key: "term", title: "Срок", value: deadlineOf, width: 96, render: (row) => formatDay(deadlineOf(row)) || "—", exportValue: (row) => serverDay(deadlineOf(row)) },
+    { key: "forecast", title: "Прогноз готовности", value: (row) => forecastOf(row)?.ready, width: 128, exportValue: (row) => serverDay(forecastOf(row)?.ready),
       render: (row) => { const forecast = forecastOf(row);
         return forecast ? <span className={forecast.late ? "tone-danger" : undefined}>{formatDay(forecast.ready)}</span> : null; } },
     { key: "terms", title: "Способ доставки", value: (row) => pickupOf(row) ? "Самовывоз" : termsText(deliveryOf(row).terms), width: 136,
@@ -155,8 +156,9 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
       render: (row) => pickupOf(row) ? empty : field(deliveryOf(row).shipping_point) },
     { key: "upd", title: "УПД", value: (row) => updLabel(deliveryOf(row).upd_type), filter: true, width: 96, render: (row) => field(updLabel(deliveryOf(row).upd_type), updRequired(row)) },
     { key: "updNumber", title: "№ УПД", value: (row) => deliveryOf(row).upd_number, width: 104, render: (row) => needsUpdDocument(row) ? field(deliveryOf(row).upd_number) : empty },
-    { key: "updDate", title: "Дата УПД", value: (row) => deliveryOf(row).upd_date, width: 104, render: (row) => formatDay(deliveryOf(row).upd_date) || "—" },
-    { key: "updFile", title: "Файл УПД", value: (row) => deliveryOf(row).upd_url, width: 104,
+    { key: "updDate", title: "Дата УПД", value: (row) => deliveryOf(row).upd_date, width: 104, render: (row) => formatDay(deliveryOf(row).upd_date) || "—",
+      exportValue: (row) => serverDay(deliveryOf(row).upd_date) },
+    { key: "updFile", title: "Файл УПД", value: (row) => deliveryOf(row).upd_url, width: 104, exportValue: (row) => fileLink(deliveryOf(row).upd_url),
       render: (row) => deliveryOf(row).upd_url ? <a href={deliveryOf(row).upd_url} target="_blank" rel="noreferrer" onClick={(event) => event.stopPropagation()}>файл</a>
         : needsUpdDocument(row) ? <span className="tone-warn">без файла</span> : empty },
     { key: "pl", title: "PL", value: (row) => row.shipment?.pl_number, width: 128, render: (row) => documentCell(row.shipment, "pl") },
@@ -170,8 +172,10 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
     { key: "rest", title: "Остаток", hint: "Ещё не принято склада", value: (row) => num(sourceOf(row)?.remaining), numeric: true, width: 88,
       render: (row) => `${formatNumber(num(sourceOf(row)?.remaining))}${NBSP}${row.unit}` },
     { key: "grn", title: "ГРН", value: (row) => grnText(row, sourceOf(row), shipments), width: 144, wrap: true, maxWidth: 200 },
-    { key: "createdAt", title: "Создана", value: (row) => row.shipment?.created_at, width: 104, render: (row) => formatDay(row.shipment?.created_at) || "—" },
-    { key: "shippedAt", title: "Отгружена", value: (row) => row.shipment?.shipped_at, width: 104, render: (row) => formatDay(row.shipment?.shipped_at) || "—" },
+    { key: "createdAt", title: "Создана", value: (row) => row.shipment?.created_at, width: 104, render: (row) => serverDay(row.shipment?.created_at) || "—",
+      exportValue: (row) => serverDay(row.shipment?.created_at) },
+    { key: "shippedAt", title: "Отгружена", value: (row) => row.shipment?.shipped_at, width: 104, render: (row) => serverDay(row.shipment?.shipped_at) || "—",
+      exportValue: (row) => serverDay(row.shipment?.shipped_at) },
     { key: "trackGaps", title: "Ждём для трека", value: trackGaps, width: 200, wrap: true, maxWidth: 280,
       render: (row) => trackGaps(row) ? <span className="tone-warn">{trackGaps(row)}</span> : null },
     { key: "action", title: "Действие", value: () => "", width: 104,
@@ -184,6 +188,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
         }}>{canEdit ? "Изменить" : "Открыть"}</button> },
   ];
   const HIDDEN = new Set(["contact", "updDate", "updFile", "sequence", "shipmentStatus", "ordered", "launched", "rest", "grn", "createdAt", "shippedAt", "trackGaps"]);
+  // «Действие» — кнопка, не данные: в Excel её нет и когда она видна.
   const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "action",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 

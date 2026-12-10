@@ -4,7 +4,7 @@ import { failureText, shippingApi, type Shipment } from "./api";
 import { isPickup, needsTrack, termsText } from "./carriers";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
 import { lineGrns } from "./dispatchPositionRows";
-import { formatDay, formatNumber, NBSP } from "./format";
+import { formatDay, formatNumber, formatQty } from "./format";
 import { PageWindow } from "./PageWindow";
 import { useCanPrint } from "./rights";
 import { Banners, ShipStatus, useMutate } from "./ShipmentCard";
@@ -13,6 +13,7 @@ import { orderShipmentRows, shipmentGroupKey, shipmentSequence } from "./Shipmen
 import { openShippingForms } from "./shippingPrint";
 import { compareShipments, shipmentDay } from "./shipmentOrder";
 import { shipmentSearch } from "./shipmentSearch";
+import { parseServerTime } from "./serverTime";
 
 /* Окна шапки «Приёмки с производства» (владелец 29.10.2026, экран «Отгрузка» убран): журнал отгрузок, КБ проекта в
    готовую продукцию вручную и заявка на отгрузку заранее (своё окно — ShipmentRequestWindow.tsx). */
@@ -22,6 +23,24 @@ const num = (value: string | number | null | undefined) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 const round2 = (value: number) => Math.round(value * 100) / 100;
+
+/** День для таблицы и Excel: «08.12.2026». Дата — как есть, момент сервера («2026-12-08T18:05:49.121878») — по часам
+ *  смотрящего; пусто — пусто. */
+export function serverDay(value: string | null | undefined): string {
+  const text = (value ?? "").trim();
+  if (!text || /^\d{4}-\d{2}-\d{2}$/.test(text)) return formatDay(text);
+  const moment = parseServerTime(text);
+  if (!moment) return formatDay(text);
+  const two = (part: number) => String(part).padStart(2, "0");
+  return `${two(moment.getDate())}.${two(moment.getMonth() + 1)}.${moment.getFullYear()}`;
+}
+
+/** Ссылка на файл для Excel — полный адрес ERP («https://…/api/shipping/files/…»): путь без хоста вне ERP не открыть. */
+export function fileLink(url: string | null | undefined): string {
+  const text = (url ?? "").trim();
+  if (!text) return "";
+  try { return new URL(text, window.location.origin).href; } catch { return text; }
+}
 
 const JOURNAL_STATUS = ["Новая", "Собрана", "Упакована", "Отгружена", "Закрыта"];
 const SHIPPED = ["Отгружена", "Закрыта"];
@@ -80,7 +99,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
   const sequence = useMemo(() => shipmentSequence(shipments.flatMap((shipment) => shipment.lines.map((line) => ({ project: line.project, shipment })))), [shipments]);
   const { error, link: docLink } = useDocLink();
   const [opened, setOpened] = useState<Shipment | null>(null);
-  const day = (value: string | null | undefined) => formatDay(value) || "—";
+  const day = (value: string | null | undefined) => serverDay(value) || "—";
   const pickup = (row: JournalRow) => isPickup(row.shipment.carrier) || row.shipment.terms === "САМОВЫВОЗ";
   const shipmentLink = (row: JournalRow) => <button type="button" className="link-button" aria-label={`Данные отправки ${shipmentTitle(row.shipment)}`}
     onClick={() => setOpened(row.shipment)}>{shipmentTitle(row.shipment)}</button>;
@@ -88,12 +107,23 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
   const extraGaps = (row: JournalRow) => [...new Set([...row.shipment.missing_data, ...row.shipment.missing_ship])]
     .filter((gap) => !["условия доставки", "организация", "телефон получателя", "перевозчик", "адрес доставки", "тип УПД", "файл УПД", "№ УПД", "трек-номер"].includes(gap)).join(", ");
   const allColumns: DataColumn<JournalRow>[] = [
-    { key: "kb", title: "КБ", value: (row) => row.line.item_index, width: 128 },
-    { key: "name", title: "Наименование", value: (row) => row.line.name, wrap: true, grow: true, minWidth: 180, maxWidth: 260 },
-    { key: "picked", title: "Количество", value: (row) => num(row.line.picked), numeric: true, width: 96 },
-    { key: "action", title: "Действие", value: () => "Данные отправки", width: 112,
-      render: (row) => <button type="button" className="secondary small" aria-label={`Открыть ${row.project} ${row.line.item_index}`}
-        onClick={() => setOpened(row.shipment)}>Данные</button> },
+    // На виду (владелец: статус, дата, № УПД и трек без прокрутки): КБ · Наименование · Статус · Отгружена · Кол-во · ГРН ·
+    // № УПД · Трек · Организация. Редкие и повторяющиеся колонки — в «Колонках» и в Excel.
+    { key: "kb", title: "КБ", value: (row) => row.line.item_index, width: 120 },
+    { key: "name", title: "Наименование", value: (row) => row.line.name, wrap: true, grow: true, minWidth: 180, maxWidth: 280 },
+    { key: "status", title: "Статус", value: (row) => row.shipment.status, filter: true, width: 104, render: (row) => <ShipStatus status={row.shipment.status} /> },
+    { key: "shippedAt", title: "Отгружена", value: (row) => row.shipment.shipped_at, width: 96, render: (row) => day(row.shipment.shipped_at),
+      exportValue: (row) => serverDay(row.shipment.shipped_at) },
+    { key: "picked", title: "Кол-во", value: (row) => num(row.line.picked), numeric: true, width: 96,
+      hint: "Сколько в отправке; выделено цветом — уехало меньше, чем в заказе",
+      render: (row) => <span className={row.partial ? "tone-warn" : undefined} title={row.partial ? `В заказе ${formatQty(row.ordered, row.line.unit)}` : undefined}>
+        {formatQty(num(row.line.picked), row.line.unit)}</span> },
+    { key: "grn", title: "ГРН", value: (row) => lineGrns(row.line).join(", "), width: 136 },
+    { key: "updNumber", title: "№ УПД", value: (row) => row.shipment.upd_number, width: 104,
+      render: (row) => row.shipment.upd_type === "БЕЗ УПД" ? null : field(row.shipment.upd_number) },
+    { key: "track", title: "Трек", value: (row) => row.shipment.track_number, width: 136,
+      render: (row) => row.shipment.track_number || (needsTrack(row.shipment) ? <span className="tone-warn">не заполнено</span> : "—") },
+    { key: "receiver", title: "Организация", value: (row) => row.shipment.receiver, width: 160, render: (row) => field(row.shipment.receiver) },
     { key: "ordered", title: "В заказе", value: (row) => row.ordered, numeric: true, width: 88 },
     { key: "shipped", title: "Отгружено", value: (row) => row.shipped, numeric: true, width: 100,
       hint: "Уехавшее по отправке; пока отправка не ушла — пусто", render: (row) => row.shipped === "" ? "—"
@@ -101,7 +131,6 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     { key: "shortage", title: "Недобор", value: (row) => num(row.line.shortage), numeric: true, width: 88 },
     { key: "underload", title: "Недогруз", value: (row) => row.partial ? round2(row.ordered - Number(row.shipped)) : "", numeric: true, width: 88 },
     { key: "unit", title: "Ед.", value: (row) => row.line.unit, width: 48 },
-    { key: "grn", title: "ГРН", value: (row) => lineGrns(row.line).join(", "), width: 136 },
     { key: "lots", title: "Партии, шт", hint: "Сколько взято из каждой партии (ГРН)", wrap: true, minWidth: 160, maxWidth: 240,
       value: (row) => (row.line.lots ?? []).map((lot) => `${lot.grn}: ${formatNumber(lot.quantity)}`).join("; ") },
     { key: "places", title: "Места", hint: "Места (короба) с этой КБ и штуки в них", wrap: true, minWidth: 120, maxWidth: 200,
@@ -114,30 +143,27 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     { key: "customer", title: "Заказчик", value: (row) => row.shipment.customer, filter: true, width: 160 },
     { key: "shipment", title: "Отправка", value: (row) => shipmentTitle(row.shipment), width: 176, render: shipmentLink },
     { key: "sequence", title: "Отгрузка", value: (row) => sequence.get(shipmentGroupKey(row)) ?? "", width: 88 },
-    { key: "status", title: "Статус", value: (row) => row.shipment.status, filter: true, width: 104, render: (row) => <ShipStatus status={row.shipment.status} /> },
-    { key: "created", title: "Создана", value: (row) => row.shipment.created_at, width: 104, render: (row) => day(row.shipment.created_at) },
-    { key: "deadline", title: "Срок", value: (row) => row.shipment.deadline, width: 104, render: (row) => day(row.shipment.deadline) },
-    { key: "date", title: "Дата", value: (row) => row.date, width: 104, render: (row) => day(row.date) },
-    { key: "packed", title: "Дата упаковки", value: (row) => row.shipment.packed_at, width: 120, render: (row) => day(row.shipment.packed_at) },
-    { key: "shippedAt", title: "Отгружена", value: (row) => row.shipment.shipped_at, width: 104, render: (row) => day(row.shipment.shipped_at) },
+    { key: "created", title: "Создана", value: (row) => row.shipment.created_at, width: 104, render: (row) => day(row.shipment.created_at),
+      exportValue: (row) => serverDay(row.shipment.created_at) },
+    { key: "deadline", title: "Срок", value: (row) => row.shipment.deadline, width: 104, render: (row) => day(row.shipment.deadline),
+      exportValue: (row) => serverDay(row.shipment.deadline) },
+    { key: "date", title: "Дата", value: (row) => row.date, width: 104, render: (row) => day(row.date), exportValue: (row) => serverDay(row.date) },
+    { key: "packed", title: "Дата упаковки", value: (row) => row.shipment.packed_at, width: 120, render: (row) => day(row.shipment.packed_at),
+      exportValue: (row) => serverDay(row.shipment.packed_at) },
     { key: "terms", title: "Способ доставки", value: (row) => pickup(row) ? "Самовывоз" : termsText(row.shipment.terms), filter: true, width: 144,
       render: (row) => field(pickup(row) ? "Самовывоз" : termsText(row.shipment.terms)) },
     { key: "carrier", title: "ТК", value: (row) => pickup(row) ? "" : row.shipment.carrier, filter: true, width: 136,
       render: (row) => pickup(row) ? null : field(row.shipment.carrier) },
-    { key: "track", title: "Трек", value: (row) => row.shipment.track_number, width: 144,
-      render: (row) => row.shipment.track_number || (needsTrack(row.shipment) ? <span className="tone-warn">не заполнено</span> : "—") },
     { key: "trackGaps", title: "Ждём для трека", value: extraGaps, width: 200, wrap: true, maxWidth: 280,
       render: (row) => extraGaps(row) ? <span className="tone-warn">{extraGaps(row)}</span> : null },
-    { key: "receiver", title: "Организация", value: (row) => row.shipment.receiver, width: 160, render: (row) => field(row.shipment.receiver) },
     { key: "contact", title: "Получатель", value: (row) => row.shipment.contact, width: 160 },
     { key: "phone", title: "Телефон", value: (row) => row.shipment.phone, width: 136, render: (row) => field(row.shipment.phone) },
     { key: "address", title: "Адрес", value: (row) => row.shipment.shipping_point, wrap: true, minWidth: 180, maxWidth: 240,
       render: (row) => pickup(row) ? null : field(row.shipment.shipping_point) },
     { key: "upd", title: "УПД", value: (row) => updLabel(row.shipment.upd_type), filter: true, width: 104, render: (row) => field(updLabel(row.shipment.upd_type)) },
-    { key: "updNumber", title: "№ УПД", value: (row) => row.shipment.upd_number, width: 104,
-      render: (row) => row.shipment.upd_type === "БЕЗ УПД" ? null : field(row.shipment.upd_number) },
-    { key: "updDate", title: "Дата УПД", value: (row) => row.shipment.upd_date, width: 104, render: (row) => day(row.shipment.upd_date) },
-    { key: "updFile", title: "Файл УПД", value: (row) => row.shipment.upd_url, width: 104,
+    { key: "updDate", title: "Дата УПД", value: (row) => row.shipment.upd_date, width: 104, render: (row) => day(row.shipment.upd_date),
+      exportValue: (row) => serverDay(row.shipment.upd_date) },
+    { key: "updFile", title: "Файл УПД", value: (row) => row.shipment.upd_url, width: 104, exportValue: (row) => fileLink(row.shipment.upd_url),
       render: (row) => row.shipment.upd_url ? <a href={row.shipment.upd_url} target="_blank" rel="noreferrer">файл</a>
         : row.shipment.upd_type === "БУМАГА" ? <span className="tone-warn">не заполнено</span> : null },
     { key: "pl", title: "PL", value: (row) => row.shipment.pl_number, width: 144, render: (row) => docLink(row.shipment, "pl") },
@@ -146,9 +172,9 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     { key: "dims", title: "Габариты", value: (row) => row.dims, wrap: true, minWidth: 144, maxWidth: 200, hint: "Шир.×Длина×Высота, см — по местам" },
     { key: "note", title: "Комментарий", value: (row) => row.shipment.note, wrap: true, minWidth: 160, maxWidth: 240 },
   ];
-  const positionKeys = new Set(["kb", "name", "picked", "action", "ordered", "shipped", "shortage", "underload", "unit", "grn", "lots", "places", "seals"]);
-  const hiddenKeys = new Set(["project", "customer", "shipment", "sequence", "created", "deadline"]);
-  const columns = allColumns.map((column) => ({ ...column, hidden: hiddenKeys.has(column.key), export: true,
+  const positionKeys = new Set(["kb", "name", "picked", "ordered", "shipped", "shortage", "underload", "unit", "grn", "lots", "places", "seals"]);
+  const shownKeys = new Set(["kb", "name", "status", "shippedAt", "picked", "grn", "updNumber", "track", "receiver"]);
+  const columns = allColumns.map((column) => ({ ...column, hidden: !shownKeys.has(column.key), export: true,
     render: positionKeys.has(column.key) ? column.render : () => null }));
   const groupCells = (_key: string, group: JournalRow[], _filtered: JournalRow[], visible: DataColumn<JournalRow>[]) => {
     const row = group[0];
@@ -159,8 +185,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
       .map((column) => [column.key, column.render ? column.render(row) : cellContent(column, column.value(row))]));
     return { ...cells, kb: shown.has("sequence") ? null : `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       name: shown.has("shipment") ? null : shipmentLink(row),
-      picked: [...totals].map(([unit, amount]) => `${formatNumber(amount)}${NBSP}${unit}`).join(", "),
-      action: <button type="button" className="secondary small" aria-label={`Открыть отправку ${shipmentTitle(row.shipment)}`} onClick={() => setOpened(row.shipment)}>Данные</button>,
+      picked: [...totals].map(([unit, amount]) => formatQty(amount, unit)).join(", "),
       sequence: `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       shippedAt: SHIPPED.includes(row.shipment.status) ? day(row.shipment.shipped_at) : null };
   };
@@ -170,7 +195,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
       {error && <div className="error-banner" role="alert">{error}</div>}
       {selectedShipment && !selectedShipment.lines.length && <p className="muted"><strong>{shipmentTitle(selectedShipment)}</strong>{" · "}
         <ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</p>}
-      <DataTable label="Журнал отгрузок" storageKey="shipping-journal:positions:v3" rows={rows} columns={columns} rowKey={(row) => row.key}
+      <DataTable label="Журнал отгрузок" storageKey="shipping-journal:positions:v4" rows={rows} columns={columns} rowKey={(row) => row.key}
         rowLabel={(row) => `${row.project} ${row.line.item_index}`}
         groupBy={shipmentGroupKey} groupSort groupParent={(row) => row.project}
         groupParentLabel={(project, group) => <span className="ship-group-head"><strong>{project}</strong>{group[0].shipment.customer && <span>· {group[0].shipment.customer}</span>}</span>}

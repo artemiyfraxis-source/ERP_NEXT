@@ -111,6 +111,19 @@ export function kbFull(items: Array<{ item_index: string; name: string }>): stri
   return [...new Map(items.map((item) => [item.item_index, item])).values()].map((item) => `${item.item_index} ${item.name}`.trim()).join(", ");
 }
 
+/** Имена КБ на карточке — их различающаяся часть: общие начальные слова всех имён («Кабельная сборка …») заменяются
+ *  на «…», если после них у каждого имени что-то остаётся. Одно имя, одинаковые имена — как есть; полное имя — в подсказке. */
+export function distinctKbNames(names: string[]): string[] {
+  const words = names.map((name) => name.trim().split(/\s+/).filter(Boolean));
+  if (new Set(names.map((name) => name.trim()).filter(Boolean)).size < 2 || words.some((list) => !list.length)) return names;
+  let shared = 0;
+  while (words.every((list) => shared < list.length && list[shared] === words[0][shared])) shared += 1;
+  // Одно имя целиком — начало другого («Кабельная сборка» и «Кабельная сборка RG58»): различать нечего, имена как есть.
+  if (words.some((list) => shared >= list.length)) return names;
+  const rest = words.map((list) => list.slice(shared).join(" ").replace(/^[\s,.;:—–-]+/, ""));
+  return shared && rest.every(Boolean) ? rest.map((text) => `…${text}`) : names;
+}
+
 /** Строка КБ: одна — с полным коротким именем, до трёх — «КБ1 Имя, КБ2 Имя», остальные — «и ещё N». */
 export function kbSummary(items: Array<{ item_index: string; name: string }>): string {
   const unique = [...new Map(items.map((item) => [item.item_index, item])).values()];

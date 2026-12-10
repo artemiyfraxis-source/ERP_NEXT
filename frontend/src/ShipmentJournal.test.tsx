@@ -28,9 +28,15 @@ const positions = () => screen.getAllByRole("row").filter((row) => !row.classLis
 const shipmentRows = () => screen.getAllByRole("row").filter((row) => row.classList.contains("dt-group-cells"));
 const cell = (row: HTMLElement, title: string) => row.querySelector(`td[data-label="${title}"]`)!;
 const show = (shipments = [shipment]) => render(<JournalWindow shipments={shipments} close={() => undefined} />);
+/** Включить колонки, скрытые по умолчанию («Колонки»). */
+const reveal = (...titles: string[]) => {
+  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+  for (const title of titles) fireEvent.click(screen.getByRole("checkbox", { name: title }));
+};
 
 it("shows one immediately visible row per position with separate shipping values and the normal Excel export", () => {
   show();
+  reveal("Получатель", "Телефон", "Адрес", "ТК", "PL", "DN", "Отгружено", "Недогруз");
   const rows = positions();
   expect(rows).toHaveLength(2);
   expect(cell(rows[0], "КБ")).toHaveTextContent("КБ1");
@@ -46,12 +52,15 @@ it("shows one immediately visible row per position with separate shipping values
   expect(rows.every((row) => !row.hasAttribute("aria-expanded"))).toBe(true);
   expect(screen.queryByRole("button", { name: /раскрыть|Excel по позициям/i })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Excel" })).toBeInTheDocument();
-  expect(within(rows[0]).getByRole("button", { name: "Открыть 100К.1 КБ1" })).toBeInTheDocument();
+  // Одна кнопка «Данные отправки» на отправку (её название в строке отправки), у позиций кнопок нет.
+  expect(within(rows[0]).queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Данные" })).not.toBeInTheDocument();
 });
 
 it("keeps the shipment breakdown per position: lots, places and seals in their own columns", () => {
   const lots = { ...shipment, lines: [{ ...shipment.lines[0], lots: [{ grn: "ГП-1", quantity: "1", act_id: null }, { grn: "ГП-2", quantity: "1", act_id: null }] }, shipment.lines[1]] };
   show([lots]);
+  reveal("Партии, шт", "Места", "Пломбы");
   const [first, second] = positions();
   expect(cell(first, "Партии, шт").textContent).toBe("ГП-1: 1; ГП-2: 1");
   expect(cell(first, "Места").textContent).toBe("№1: 2");
@@ -63,6 +72,7 @@ it("filters partial shipments per position and keeps separate waiting and shippe
   const waiting = { ...shipment, id: "s2", number: "ОТГ-2", status: "Упакована", shipped_at: null,
     lines: [{ ...shipment.lines[0], id: "wait", item_index: "КБ3" }] };
   show([shipment, waiting]);
+  reveal("Отгружено");
   fireEvent.click(screen.getByRole("button", { name: /Частичные/ }));
   expect(positions()).toHaveLength(1);
   expect(cell(positions()[0], "КБ")).toHaveTextContent("КБ1");
@@ -96,20 +106,28 @@ it("searches a position article without retaining its sibling position", () => {
   expect(cell(positions()[0], "КБ")).toHaveTextContent("КБ1");
 });
 
-it("shows missing required tracking in its shipment cell and hides redundant default metadata", () => {
+it("shows missing required tracking in its shipment cell and opens with the key register columns only", () => {
   show([{ ...shipment, track_number: "" }]);
   expect(cell(shipmentRows()[0], "Трек")).toHaveTextContent("не заполнено");
   expect(cell(shipmentRows()[0], "Трек").querySelector(".tone-warn")).not.toBeNull();
   expect(cell(positions()[0], "Трек")).toBeEmptyDOMElement();
-  const headers = screen.getAllByRole("columnheader").map((header) => header.textContent);
-  const organization = headers.indexOf("Организация");
-  expect(headers.slice(organization, organization + 4)).toEqual(["Организация", "Получатель", "Телефон", "Адрес"]);
-  expect(headers).not.toContain("Контакт");
-  expect(headers).not.toContain("Контактное лицо");
-  for (const title of ["Отгружена", "Способ доставки", "Организация", "Телефон", "Адрес", "УПД", "№ УПД", "Дата УПД", "Файл УПД", "PL", "DN"]) {
-    expect(headers).toContain(title);
+  // Статус, дата, № УПД и трек — сразу на виду, без прокрутки вбок (владелец, обход 08.12).
+  const headers = screen.getAllByRole("columnheader").map((header) => header.textContent ?? "").filter(Boolean);
+  expect(headers).toEqual(["КБ", "Наименование", "Статус", "Отгружена", "Кол-во", "ГРН", "№ УПД", "Трек", "Организация"]);
+  // Редкие и повторяющиеся колонки — в «Колонках».
+  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+  for (const title of ["В заказе", "Отгружено", "Недогруз", "Места", "Пломбы", "Получатель", "Телефон", "Адрес", "УПД", "Дата УПД", "Файл УПД", "PL", "DN", "Создана", "Срок"]) {
+    expect(screen.getByRole("checkbox", { name: title })).not.toBeChecked();
   }
-  for (const title of ["Создана", "Срок", "Этап позиции", "Данные", "Проект", "Заказчик", "Отправка", "Отгрузка"]) expect(headers).not.toContain(title);
+  expect(screen.queryByRole("checkbox", { name: "Действие" })).not.toBeInTheDocument();
+});
+
+it("shows the position quantity with its unit and marks a short shipment", () => {
+  show();
+  const [short, full] = positions();
+  expect(cell(short, "Кол-во").textContent).toBe("2\u00a0шт");
+  expect(cell(short, "Кол-во").querySelector(".tone-warn")).toHaveAttribute("title", "В заказе 4\u00a0шт");
+  expect(cell(full, "Кол-во").querySelector(".tone-warn")).toBeNull();
 });
 
 it("opens shipment data from its number with no editing or history correction authority", () => {
@@ -132,11 +150,12 @@ it("retains empty selected shipment identity and status without inventing a posi
 it("disables incomplete active DN and respects print permissions", () => {
   const active = { ...shipment, status: "Упакована", shipped_at: null, missing_data: ["файл УПД"] };
   const rendered = show([active]);
+  reveal("PL", "DN");
   expect(within(shipmentRows()[0]).getByRole("button", { name: "Печать DN DN-1" })).toBeDisabled();
   expect(within(shipmentRows()[0]).getByRole("button", { name: "Печать PL PL-1" })).toBeEnabled();
   rendered.unmount();
   setRightsPrincipal({ user: { id: "u", name: "Склад", email: "u@test", department: "Склад" }, roles: [], permissions: { shipping_goods: "view" } });
-  show();
+  show(); // колонки PL и DN уже включены выше — выбор колонок запоминается
   expect(screen.queryByRole("button", { name: /Печать/ })).not.toBeInTheDocument();
   expect(cell(shipmentRows()[0], "PL")).toHaveTextContent("PL-1");
 });
@@ -151,17 +170,18 @@ it("keeps journal row quantities and box totals without counting unshipped goods
 it("groups two shipments once under their project and keeps full totals when a single KB is found", () => {
   const newer = { ...shipment, id: "s2", number: "ОТГ-2", shipped_at: "2026-11-12", carrier: "ПЭК", lines: [...shipment.lines].reverse() };
   show([shipment, newer]);
+  reveal("ТК");
   expect(document.querySelectorAll(".dt-parent-row")).toHaveLength(1);
   expect(document.querySelector(".dt-parent-row")).toHaveTextContent("100К.1");
   expect(document.querySelector(".dt-parent-row")).toHaveTextContent("Заказчик");
   expect(shipmentRows()).toHaveLength(2);
   expect(cell(shipmentRows()[0], "Наименование")).toHaveTextContent("100К.1 · КБ2, КБ1 · PL-1");
-  expect(cell(shipmentRows()[0], "Количество")).toHaveTextContent("5 м, 2 шт");
+  expect(cell(shipmentRows()[0], "Кол-во")).toHaveTextContent("5 м, 2 шт");
   expect(positions().map((row) => cell(row, "КБ").textContent)).toEqual(["КБ1", "КБ2", "КБ1", "КБ2"]);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "АРТ-1" } });
   expect(positions()).toHaveLength(2);
   expect(shipmentRows()).toHaveLength(2);
-  expect(cell(shipmentRows()[0], "Количество")).toHaveTextContent("5 м, 2 шт");
+  expect(cell(shipmentRows()[0], "Кол-во")).toHaveTextContent("5 м, 2 шт");
   expect(positions().every((row) => cell(row, "ТК").textContent === "")).toBe(true);
   fireEvent.change(screen.getByRole("searchbox"), { target: { value: "ПЭК" } });
   expect(positions()).toHaveLength(2);
@@ -170,6 +190,7 @@ it("groups two shipments once under their project and keeps full totals when a s
 
 it("preserves non-field authorization blockers without repeating missing field names", () => {
   show([{ ...shipment, status: "Упакована", upd_type: "БЕЗ УПД", receiver: "", missing_data: ["организация", "разрешение на отгрузку без УПД"], missing_ship: ["организация", "разрешение на отгрузку без УПД", "трек-номер"] }]);
+  reveal("Ждём для трека");
   expect(cell(shipmentRows()[0], "Ждём для трека").textContent).toBe("разрешение на отгрузку без УПД");
   expect(cell(shipmentRows()[0], "Организация")).toHaveTextContent("не заполнено");
   expect(cell(positions()[0], "Ждём для трека").textContent).toBe("");
@@ -178,6 +199,7 @@ it("preserves non-field authorization blockers without repeating missing field n
 it("requires an attachment for paper UPD and permits EDO without a file", () => {
   const paper: Shipment = { ...shipment, id: "paper", pl_number: "PL-2", upd_type: "БУМАГА", upd_url: "", missing_data: ["файл УПД"] };
   const rendered = show([{ ...shipment, upd_url: "" }, paper]);
+  reveal("Файл УПД");
   const edoRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === shipmentTitle(shipment))!;
   const paperRow = shipmentRows().find((row) => cell(row, "Наименование").textContent === shipmentTitle(paper))!;
   expect(cell(edoRow, "Файл УПД").querySelector(".tone-warn")).toBeNull();
@@ -196,7 +218,7 @@ it("keeps optional metadata available and moves number and ordinal into their co
   expect(cell(positions()[0], "Отправка")).toBeEmptyDOMElement();
 });
 
-it("exports one populated record per KB including hidden project and shipment fields", async () => {
+it("exports one populated record per KB including hidden project and shipment fields, with Russian dates and a full file link", async () => {
   let blob: Blob | undefined;
   vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:journal"; });
   vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
@@ -206,8 +228,12 @@ it("exports one populated record per KB including hidden project and shipment fi
   const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
   const [header, ...records] = text.trim().split("\r\n").map((line) => line.split("\t"));
   expect(records).toHaveLength(2);
+  // Кнопки — не данные: «Действие» / «Данные отправки» в файл не попадают.
+  expect(header).not.toContain("Действие");
+  expect(text).not.toContain("Данные отправки");
   for (const record of records) {
-    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: "+7 123", Адрес: "Тула", Создана: "2026-11-01T12:00:00", Срок: "2026-11-08" })) {
+    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: "+7 123", Адрес: "Тула",
+      Создана: "01.11.2026", Срок: "08.11.2026", Отгружена: "10.11.2026", "Дата УПД": "01.11.2026", "Дата упаковки": "01.11.2026", "Файл УПД": new URL("/file", window.location.origin).href })) {
       expect(record[header.indexOf(title)], title).toBe(value);
     }
   }

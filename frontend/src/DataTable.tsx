@@ -31,7 +31,7 @@ export interface DataColumn<T> {
   numeric?: boolean;
   /** Колонка скрыта, пока пользователь её не включит. */
   hidden?: boolean;
-  /** Колонка попадает в Excel, даже когда скрыта (остальные — как видны). */
+  /** Колонка попадает в Excel, даже когда скрыта (остальные — как видны); `false` — никогда (кнопка действия, не данные). */
   export?: boolean;
   /** Значение ячейки в Excel, когда `value` (сортировка, поиск) — сырое: «годно» вместо «ok», «08.12.2026» вместо ISO,
       «1,22» с запятой. По умолчанию — `value`. */
@@ -834,7 +834,7 @@ export function DataTable<T>({
   }
 
   function download() {
-    const columnsOut = exportAll ? arranged : arranged.filter((column) => column.export || visible.includes(column));
+    const columnsOut = exportAll ? arranged : arranged.filter((column) => column.export !== false && (column.export || visible.includes(column)));
     const blob = new Blob([utf16Bytes(tableText(exportAll ? rows : filtered, columnsOut))], { type: "text/tab-separated-values" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

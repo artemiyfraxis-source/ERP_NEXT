@@ -100,21 +100,22 @@ export function GapCell({ label, kind = "text", options = [], value, dash, fileL
 }
 
 interface Field {
-  key: string; title: string; draft: DraftKey; kind: CellKind;
+  /** `title` — имя поля в подписях ячеек; `head` — короче в шапке, если имя длиннее значений (полное — в подсказке). */
+  key: string; title: string; head?: string; draft: DraftKey; kind: CellKind;
   options?: ReadonlyArray<readonly [string, string]>; dash?: string;
 }
 const FIELDS: Field[] = [
   { key: "receiver", title: "Организация", draft: "receiver", kind: "text", dash: DASH },
   { key: "contact", title: "Получатель", draft: "contact", kind: "text", dash: DASH },
   { key: "phone", title: "Телефон", draft: "phone", kind: "tel", dash: DASH },
-  { key: "shipping_point", title: "Адрес доставки", draft: "shipping_point", kind: "text", dash: DASH },
-  { key: "terms", title: "Способ доставки", draft: "terms", kind: "select", options: TERMS_OPTIONS },
+  { key: "shipping_point", title: "Адрес доставки", head: "Адрес", draft: "shipping_point", kind: "text", dash: DASH },
+  { key: "terms", title: "Способ доставки", head: "Доставка", draft: "terms", kind: "select", options: TERMS_OPTIONS },
   { key: "carrier", title: "ТК", draft: "carrier", kind: "select", options: CARRIER_OPTIONS },
   { key: "upd_type", title: "Тип УПД", draft: "upd_type", kind: "select", options: UPD_OPTIONS, dash: "БЕЗ УПД" },
   { key: "upd_url", title: "Файл УПД", draft: "upd_url", kind: "file" },
   { key: "upd_number", title: "№ УПД", draft: "upd_number", kind: "text" },
   { key: "upd_date", title: "Дата УПД", draft: "upd_date", kind: "date" },
-  { key: "track_number", title: "Трек-номер", draft: "track_number", kind: "text", dash: DASH },
+  { key: "track_number", title: "Трек-номер", head: "Трек", draft: "track_number", kind: "text", dash: DASH },
 ];
 
 const SHOWN = ["Собрана", "Упакована", "Отгружена"];
@@ -226,15 +227,15 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
 
   const cell = (shipment: DispatchShipment, field: Field) => {
     const state = cellState(shipment, field);
-    if (state.hidden) return <td key={field.key}><span className="muted">{state.hidden}</span></td>;
+    if (state.hidden) return <td key={field.key} data-key={field.key}><span className="muted">{state.hidden}</span></td>;
     const name = `${field.title} ${shipmentTitle(shipment)}`;
     const value = field.key === "upd_type" ? shipment.upd_type ?? "" : String(shipment[field.key as keyof DispatchShipment] ?? "");
     const filled = field.kind === "file" ? Boolean(shipment.upd_url) : filledText(value, field.key !== "upd_number");
-    if (state.gap && !state.editable) return <td key={field.key} className="gap-cell gap-cell-off" title="Эту ячейку на этом этапе здесь не правят">{field.kind === "file" ? "загрузить" : "внести"}</td>;
-    if (!state.editable || (field.kind === "file" && filled)) return <td key={field.key}>{plain(shipment, field)}</td>;
+    if (state.gap && !state.editable) return <td key={field.key} data-key={field.key} className="gap-cell gap-cell-off" title="Эту ячейку на этом этапе здесь не правят">{field.kind === "file" ? "загрузить" : "внести"}</td>;
+    if (!state.editable || (field.kind === "file" && filled)) return <td key={field.key} data-key={field.key}>{plain(shipment, field)}</td>;
     const open = editing?.id === shipment.id && editing.field === field.key;
     const options = field.key === "upd_type" && shipment.upd_type === "БЕЗ УПД" ? [...UPD_OPTIONS, ["БЕЗ УПД", "Без УПД"] as const] : field.options;
-    return <td key={field.key} className={state.gap ? "gap-cell" : undefined}>
+    return <td key={field.key} data-key={field.key} className={state.gap ? "gap-cell" : undefined}>
       <GapCell key={`${shipment.id}:${field.key}:${open}`} label={name} kind={field.kind} options={options} dash={field.dash} value={value}
         autoOpen={open} empty={state.gap ? undefined : "—"} display={filled ? plain(shipment, field) : undefined}
         onSave={(next) => save(shipment, field, next)} onFile={(file) => upload(shipment, file)} onNext={() => next(shipment.id, field.key)} />
@@ -254,15 +255,19 @@ export function ShipmentDataTable({ shipments, rights, reload, onOpen }: {
     {rows.length === 0
       ? <div className="empty">{mine && canEdit ? "Для вас внести нечего. Нажмите «Все отправки», чтобы увидеть остальные." : "Отправок нет."}</div>
       : <div className="table-scroll"><table className="sd-grid">
-        <thead><tr><th>Проект</th><th>PL</th><th>Стадия</th>{FIELDS.map((field) => <th key={field.key}>{field.title}</th>)}</tr></thead>
-        <tbody>{rows.map((shipment) => <tr key={shipment.id} className={shipment.status === "Закрыта" ? "sd-closed" : undefined}>
-          <td><strong>{[...new Set(shipment.lines.map((line) => line.project))].join(", ") || "—"}</strong></td>
-          <td>{onOpen && shipment.pl_number
+        <thead><tr><th className="sd-pin sd-pin-1">Проект</th><th className="sd-pin sd-pin-2">PL</th><th>Стадия</th>
+          {FIELDS.map((field) => <th key={field.key} title={field.head ? field.title : undefined}>{field.head ?? field.title}</th>)}</tr></thead>
+        <tbody>{rows.map((shipment) => {
+          const projects = [...new Set(shipment.lines.map((line) => line.project))].join(", ");
+          return <tr key={shipment.id} className={shipment.status === "Закрыта" ? "sd-closed" : undefined}>
+          <td className="sd-pin sd-pin-1" title={projects || undefined}><strong>{projects || "—"}</strong></td>
+          <td className="sd-pin sd-pin-2">{onOpen && shipment.pl_number
             ? <button type="button" className="link-button" aria-label={`Открыть ${shipmentTitle(shipment)}`} onClick={() => onOpen(shipment)}>{shipment.pl_number}</button>
             : shipment.pl_number || <span className="muted">—</span>}</td>
           <td>{shipment.status}</td>
           {FIELDS.map((field) => cell(shipment, field))}
-        </tr>)}</tbody>
+        </tr>;
+        })}</tbody>
       </table></div>}
   </section>;
 }
