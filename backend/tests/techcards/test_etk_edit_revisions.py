@@ -161,11 +161,11 @@ def test_a_positional_connector_and_a_code_prefix_stay_out_of_the_label():
 
 # ── API: the journal and the version check ──
 
-def _issued_api(client) -> dict[str, Any]:
+def _issued_api(client, code: str = "10") -> dict[str, Any]:
     card = client.post("/api/techcards/projects", json={"project": "P-300", "item_index": "КБ1",
                                                        "product_name": "Жгут"}).json()
     document = {"operations": [{
-        "position": 1, "code": "10", "connector": "1", "title": "Резка",
+        "position": 1, "code": code, "connector": "1", "title": "Резка",
         "card": {"name": "Резка", "safety": "", "defects": "", "tooling": [], "steps": [
             {"number": "1", "kind": "Операция", "text": "Отрезать провод", "tolerance": "-"},
         ]},
@@ -396,3 +396,30 @@ def test_a_sketch_change_on_an_issued_etk_is_one_revision_and_the_same_picture_n
         ("", "эскиз.png"), ("эскиз.png", "эскиз-2.png"), ("эскиз-2.png", "")]
     assert same["card_version"] == added["card_version"]
     assert removed["card_version"] == nothing["card_version"] != replaced["card_version"]
+
+
+@pytest.mark.parametrize("encode", [False, True])
+def test_an_operation_with_a_slash_in_its_code_is_edited_like_any_other(project_techcards_api, encode):  # noqa: F811
+    """Crimping operations are `PRS_HKИ/НВИ/РПИ…`: the key carries slashes, and the server sees them decoded whether the
+    screen sent `%2F` or a raw `/` — «Править операцию» answered 405 for both."""
+    from urllib.parse import quote
+
+    client = project_techcards_api
+    card = _issued_api(client, code="PRS_HKИ/НВИ/РПИ")
+    operation = deepcopy(card["document"]["operations"][0])
+    operation["card"]["steps"][0]["text"] = "Отрезать провод по КД"
+    key = operation_key(operation)
+    url_key = quote(key, safe="") if encode else key
+
+    saved = client.put(f"/api/techcards/projects/{card['id']}/operations/{url_key}",
+                       json={"version": card["version"], "operation": operation})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["document"]["operations"][0]["card"]["steps"][0]["text"] == "Отрезать провод по КД"
+    journal = _revisions(client, card)
+    assert [item["field"] for item in journal[-1]["diff"]["changes"]] == ["Шаг 1"]
+
+    # the longer sibling `.../sizes` is not swallowed by the PUT `:path`: it answers itself (a refusal, never 405)
+    sizes = client.patch(f"/api/techcards/projects/{card['id']}/operations/{url_key}/sizes",
+                         json={"version": card["version"]})
+    assert sizes.status_code != 405

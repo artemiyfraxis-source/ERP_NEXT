@@ -956,7 +956,7 @@ def discard_project_etk_draft(
     return etk.one(card)
 
 
-@router.put("/techcards/projects/{card_id}/operations/{operation_key}")
+@router.put("/techcards/projects/{card_id}/operations/{operation_key:path}")
 def edit_project_etk_operation(
     card_id: UUID,
     operation_key: str,
@@ -1026,8 +1026,10 @@ def _shown_mm(value: Decimal) -> str:
     return f"{value:.2f}".replace(".", ",")
 
 
+# `:path`: an operation key may hold slashes (`PRS_HKИ/НВИ/РПИ::…`) and the server sees a `%2F` already decoded. The
+# PUT above takes any tail, so a longer sibling route of another method keeps its own suffix (this one does).
 # `techcards` view on top: the router opens to template / generator readers too, and they never edit a project ETK.
-@router.patch("/techcards/projects/{card_id}/operations/{operation_key}/sizes",
+@router.patch("/techcards/projects/{card_id}/operations/{operation_key:path}/sizes",
               dependencies=[Depends(techcards_view_principal)])
 def edit_project_etk_sizes(
     card_id: UUID,
