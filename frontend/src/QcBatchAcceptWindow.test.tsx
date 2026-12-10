@@ -44,7 +44,7 @@ it("pre-sifts a blocked item with the suggested defect and location and keeps it
   expect(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.3")).toHaveValue("1,82 при 5 940 МГц > 1,70");
   expect(within(row).getByText("1,82").closest("td")).toHaveClass("tone-danger");
   expect(within(screen.getByRole("row", { name: /КБ4\.2/ })).getByText("—")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Принять 2 шт. · доработка 1 · брак 0" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Принять 2 шт, доработка 1, брак 0" })).toBeEnabled();
 });
 
 it("sifts by scan, reports an unknown number and requires a location before the submit is enabled", async () => {
@@ -62,7 +62,7 @@ it("sifts by scan, reports an unknown number and requires a location before the 
   fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
   expect(screen.getByRole("button", { name: "Брак", pressed: true })).toBeInTheDocument();
   expect(screen.getByText("у FRX.831К.КБ4.2 не указано, где дефект")).toBeInTheDocument();
-  const submit = screen.getByRole("button", { name: /^Принять 1 шт\./ });
+  const submit = screen.getByRole("button", { name: /^Принять 1 шт,/ });
   expect(submit).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
   expect(submit).toBeEnabled();
@@ -74,7 +74,7 @@ it("posts the sifted payload with the task version and shows the done state", as
   fireEvent.click(await screen.findByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.2" }));
   fireEvent.click(screen.getByRole("button", { name: /5\.2\.3/ }));
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.2"), { target: { value: "конец Б" } });
-  fireEvent.click(screen.getByRole("button", { name: "Принять 1 шт. · доработка 1 · брак 1" }));
+  fireEvent.click(screen.getByRole("button", { name: "Принять 1 шт, доработка 1, брак 1" }));
   await waitFor(() => expect(post).toHaveBeenCalled());
   expect(post).toHaveBeenCalledWith("t4", 7, [
     { serial_id: "s2", decision: "reject", defects: [{ code: "5.2.3", location: "конец Б" }] },
@@ -89,20 +89,20 @@ it("posts the sifted payload with the task version and shows the done state", as
 it("accepts the whole batch when nothing is sifted and sends a free-text defect with a null code", async () => {
   show(makeCard({ items: makeCard().items.slice(0, 2) }));
   const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 1, rework: 1, rejected: 0, unmeasured: 0, defect_numbers: [], passport: "" });
-  expect(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" })).toBeEnabled();
+  expect(await screen.findByRole("button", { name: "Принять 2 шт" })).toBeEnabled();
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.1" }));
   fireEvent.click(screen.getByRole("button", { name: "Другая причина…" }));
   fireEvent.change(screen.getByLabelText("Своя причина дефекта"), { target: { value: "Нет заглушки" } });
   fireEvent.click(screen.getByRole("button", { name: "Добавить" }));
   fireEvent.change(screen.getByLabelText("Где и что именно: FRX.831К.КБ4.1"), { target: { value: "на конце А" } });
-  fireEvent.click(screen.getByRole("button", { name: /^Принять 1 шт\./ }));
+  fireEvent.click(screen.getByRole("button", { name: /^Принять 1 шт,/ }));
   await waitFor(() => expect(post).toHaveBeenCalledWith("t4", 7, [{ serial_id: "s1", decision: "rework", defects: [{ code: null, name: "Нет заглушки", location: "на конце А" }] }], expect.any(Array)));
 });
 
 it("tells the inspector to reload on a 409", async () => {
   show(makeCard({ items: makeCard().items.slice(0, 2) }));
   vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValue(new ApiError("Задание изменилось — обновите окно (v8)", 409));
-  fireEvent.click(await screen.findByRole("button", { name: "Принять всю партию (2 шт.)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Принять 2 шт" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Задание изменилось — обновите окно (v8)");
   const load = vi.mocked(qualityApi.getBatchAccept);
   fireEvent.click(screen.getByRole("button", { name: "Обновить окно" }));
@@ -114,7 +114,7 @@ it("keeps the window and the sift on a rule refusal and blocks it only on a vers
   const message = "Принять партию нельзя — ЭТК требует замер КСВН: нет годного замера КСВН у 1 шт.: FRX.831К.КБ4.2";
   const post = vi.spyOn(qualityApi, "postBatchAccept").mockRejectedValueOnce(
     new ApiError(message, 409, { code: "rule", message }));
-  const submit = await screen.findByRole("button", { name: "Принять 2 шт. · доработка 1 · брак 0" });
+  const submit = await screen.findByRole("button", { name: "Принять 2 шт, доработка 1, брак 0" });
   fireEvent.click(submit);
   expect(await screen.findByRole("alert")).toHaveTextContent(message);
   expect(screen.queryByRole("button", { name: "Обновить окно" })).not.toBeInTheDocument();
@@ -171,7 +171,7 @@ it("warns, without blocking, about items the ETK asks to measure that have no me
   expect(warning).toHaveTextContent("замера нет у 2 шт.: КСВН — FRX.831К.КБ4.2, .4.");
   fireEvent.click(screen.getByRole("checkbox", { name: "Отсеять FRX.831К.КБ4.11" }));
   const post = vi.spyOn(qualityApi, "postBatchAccept").mockResolvedValue({ accepted: 4, rework: 1, rejected: 0, unmeasured: 3, defect_numbers: [], passport: "" });
-  const submit = screen.getByRole("button", { name: "Принять 4 шт. · доработка 1 · брак 0" });
+  const submit = screen.getByRole("button", { name: "Принять 4 шт, доработка 1, брак 0" });
   expect(submit).toBeEnabled();
   fireEvent.click(submit);
   await waitFor(() => expect(post).toHaveBeenCalled());

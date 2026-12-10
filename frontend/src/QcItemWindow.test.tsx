@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { LEGACY_BORDER, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrDefectText, vswrLine } from "./QcItemWindow";
+import { LEGACY_BORDER, QcItemPanel, QcItemWindow, acceptProblems, checkPoints, lossCriterion, lossLine, remainingText, vswrDefectText, vswrLine } from "./QcItemWindow";
 import { productionApi, type ProductionInstrument, type VswrTaskOverview } from "./api";
 import { qualityApi, type QcItemCard, type QcItemCheck } from "./qualityApi";
 import { setRightsPrincipal } from "./rights";
@@ -159,6 +159,51 @@ it("sends an item to rework with a reason and records a reject prefilled from a 
   fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
   await waitFor(() => expect(decided).toHaveBeenCalledWith("s3", {
     version: 2, decision: "reject", defects: [{ code: "5.8.1", location: "КСВН 2,31 при 9 400 МГц > 1,99" }] }));
+});
+
+// Обход 09.12.2026, дефект 8: «Брак…» и «На доработку…» ведут к следующему ждущему изделию, как «Годно».
+it("moves to the next waiting item after «На доработку…» and «Брак…» too", async () => {
+  vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "rejected", state_name: "Брак", defect_number: "Б-1", attempt: 1 });
+  const nav = { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 4, next_waiting: { serial_id: "s4", short: ".КБ1.4" } };
+  const failed = { ...vswr, verdict: "fail" as const, verdict_name: "Не годно", max_vswr: 2.31, max_vswr_mhz: 9400 };
+  const item = vi.spyOn(qualityApi, "item").mockResolvedValue(card({ nav, vswr: failed }, { version: 2, state: "open" }));
+  render(<QcItemWindow serialId="s3" canQuality instruments={[]} close={() => {}} onChanged={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Брак…" }));
+  const reject = await screen.findByRole("dialog", { name: "Брак · FRX.831К.КБ1.3" });
+  fireEvent.click(within(reject).getByRole("button", { name: "Записать брак" }));
+  await waitFor(() => expect(item).toHaveBeenCalledWith("s4"));
+});
+
+// Рабочее место ОТК (макет 01): решения в нижней строке, главная названа следующим изделием, «Брак…» слева и красным.
+it("in the workplace names the main button after the next item and keeps the decisions in one row", async () => {
+  const ok = { result: "ok" as const, checked_by: "Контролёр", checked_at: "2026-11-27T15:31:00+03:00" };
+  const checks = card().checks.map((row) => (row.kind === "vswr" || row.kind === "passport" ? row : { ...row, ...ok }));
+  const nav = { prev: null, next: { serial_id: "s4", short: ".КБ1.4" }, index: 3, total: 8, next_waiting: { serial_id: "s6", short: ".КБ1.6" } };
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ vswr, checks, nav }, { version: 4, state: "open" }));
+  const decided = vi.spyOn(qualityApi, "decide").mockResolvedValue({ state: "accepted", state_name: "Годен", defect_number: null, attempt: 1 });
+  const onNavigate = vi.fn();
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace onChanged={vi.fn()} onNavigate={onNavigate} />);
+  const accept = await screen.findByRole("button", { name: "Годно → КБ1.6" });
+  expect(screen.getByText("3 из 8")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Закрыть" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Предыдущее изделие" })).toBeNull();
+  const foot = accept.closest(".qci-pane-foot")!;
+  expect(within(foot as HTMLElement).getAllByRole("button").map((button) => button.textContent)).toEqual(["Брак…", "На доработку…", "Годно → КБ1.6"]);
+  fireEvent.click(accept);
+  await waitFor(() => expect(onNavigate).toHaveBeenCalledWith("s6"));
+  expect(decided).toHaveBeenCalledWith("s3", { version: 4, decision: "accept" });
+});
+
+it("in the workplace takes the instrument of the previous item for the same check and reports a new pick", async () => {
+  const onToolPicked = vi.fn();
+  const instruments = [{ id: "si10", inventory_number: "СИ.010", name: "Рулетка", verification_due: "2027-09-01T00:00:00" },
+    { id: "si11", inventory_number: "СИ.011", name: "Штангенциркуль ШЦ-150", verification_due: "2027-09-01T00:00:00" }];
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card({ instruments }));
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace tools={{ dimensions: "si11" }} onToolPicked={onToolPicked} onChanged={vi.fn()} />);
+  const select = await screen.findByLabelText("СИ для «Размеры»");
+  expect(select).toHaveValue("si11");
+  fireEvent.change(select, { target: { value: "si10" } });
+  expect(onToolPicked).toHaveBeenCalledWith("dimensions", "si10");
 });
 
 it("shows why an item cannot be checked yet and offers no actions to a viewer", async () => {

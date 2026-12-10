@@ -80,7 +80,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [initialShowVswr] = useState(urlShowVswr);
   // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
-  const [openProject, setOpenProject] = useState<{ code: string; serial: string; snapshot?: QcProject } | null>(() => {
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
     return code === null ? null : { code: normalizeProjectNumber(code), serial: "" };
   });
@@ -152,6 +152,14 @@ export function QualityPage({ principal }: { principal: Principal }) {
   }
 
   const batchBox = batch?.box;
+  const boxDraft = (boxId: string) => drafts[boxId] ?? emptyDraft();
+  const patchDraft = (boxId: string) => (patch: Partial<QcDraft>) =>
+    setDrafts((current) => ({ ...current, [boxId]: { ...(current[boxId] ?? emptyDraft()), ...patch } }));
+  /** Коробка решена: черновик больше не нужен, итог — зелёной строкой (с предупреждениями сервера, если были). */
+  const boxDone = (boxId: string) => (message: string) => {
+    setDrafts((current) => { const rest = { ...current }; delete rest[boxId]; return rest; });
+    setNotice((warnings) => [message, warnings].filter(Boolean).join(". "));
+  };
   const projectData = openProject ? board?.projects?.find((entry) => entry.key === openProject.code) ?? openProject.snapshot ?? null : null;
   const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
@@ -174,11 +182,14 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
-      onOpenProject={(project, serial) => setOpenProject({ code: project.key, serial: serial ?? "", snapshot: project })}
+      onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
-    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
-      notice={notice} close={() => setOpenProject(null)} onOpenTask={openSerialOrTask}
-      onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={() => void reload()} />}
+    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
+      highlightTask={openProject?.task ?? ""} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
+      close={() => setOpenProject(null)} onOpenTask={openSerialOrTask} onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={reload}
+      onPick={() => { setNotice(""); setError(""); }}
+      boxPane={(group) => group.box && <QcWindow key={group.box.id} embedded box={group.box} task={group.task} instruments={instruments} busy={Boolean(busy)}
+        error={error} mutate={mutate} draft={boxDraft(group.box.id)} setDraft={patchDraft(group.box.id)} close={() => undefined} done={boxDone(group.box.id)} />} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments} instrumentsError={instrumentsError}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
@@ -188,13 +199,9 @@ export function QualityPage({ principal }: { principal: Principal }) {
       close={() => setOpenItem("")}
       onChanged={() => { if (itemTask) setTouched((last) => ({ taskId: itemTask, n: (last?.n ?? 0) + 1 })); return reload(); }} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
-      draft={drafts[batchBox.id] ?? emptyDraft()}
-      setDraft={(patch) => setDrafts((current) => ({ ...current, [batchBox.id]: { ...(current[batchBox.id] ?? emptyDraft()), ...patch } }))}
+      draft={boxDraft(batchBox.id)} setDraft={patchDraft(batchBox.id)}
       close={() => { if (!busy) setBatch(null); }}
-      done={(message) => {
-        setBatch(null); setDrafts((current) => { const rest = { ...current }; delete rest[batchBox.id]; return rest; });
-        setNotice((warnings) => [message, warnings].filter(Boolean).join(". "));
-      }} />}
+      done={(message) => { setBatch(null); boxDone(batchBox.id)(message); }} />}
     {deciding && <QcDecisionWindow group={deciding.group} item={deciding.item} busy={Boolean(busy)} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
     </>}
@@ -332,7 +339,7 @@ export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, acc
   return `Коробка ${boxTitle(box)} принята: ${accepted} шт${rejected > 0 ? `, брак ${rejected} шт` : ""}`;
 }
 
-export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done }: {
+export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done, embedded = false }: {
   box: ProductionBox;
   task: Pick<ProductionTask, "project" | "name"> | null | undefined;
   instruments: ProductionInstrument[];
@@ -344,6 +351,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   close: () => void;
   /** Принято или возвращено: строка итога для окна проекта и доски. */
   done: (message: string) => void;
+  /** Правая часть рабочего места ОТК (окно проекта): без своего окна, «×» и «Отмена» — выбор другой строки и есть отмена. */
+  embedded?: boolean;
 }) {
   const canPrint = useCanPrint();
   const acceptedInput = useRef<HTMLInputElement>(null);
@@ -439,12 +448,11 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
 
   // Макет 02 обхода 09.12.2026: решение сверху, СИ под ним, текст ЭТК ниже и свёрнут по видам проверки; нижняя строка
   // действий закреплена — на 1024 кнопку видно без прокрутки. Отказ сервера — красной строкой над нижней строкой.
-  return <PageWindow label={`Коробка ${boxTitle(box)}`} width={960} close={close}>
-    <form className="panel qcw" onSubmit={(event) => { event.preventDefault(); void (returning ? sendBack() : accept()); }}>
+  const form = <form className={`panel qcw${embedded ? " qcw-embedded" : ""}`} aria-label={embedded ? `Коробка ${boxTitle(box)}` : undefined} onSubmit={(event) => { event.preventDefault(); void (returning ? sendBack() : accept()); }}>
       <header className="qcw-head">
-        <h2>Коробка {boxTitle(box)}</h2>
+        {embedded ? <h3>Коробка {boxTitle(box)}</h3> : <h2>Коробка {boxTitle(box)}</h2>}
         <span className="qcw-sub" title={sub}>{sub}</span>
-        <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button>
+        {!embedded && <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button>}
       </header>
       {returning ? <div className="qcw-body">
         <label className="qcw-return">Причина возврата монтажнику<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
@@ -514,12 +522,12 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
           : box.status === "Закрыта оператором" && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>Вернуть монтажнику…</button>}
         <span className="sp" />
         {!returning && problems.length > 0 && <small className={touched ? "danger-text qcw-why" : "muted qcw-why"} role="status">{problems.join(". ")}</small>}
-        {!returning && <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>}
+        {!returning && !embedded && <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>}
         {returning
           ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
           : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
             {busy ? "Сохраняю…" : problems.length ? "Принять" : `Принять ${accepted} шт${rejected ? `, брак ${rejected}` : ""}`}</button>}
       </footer>
-    </form>
-  </PageWindow>;
+    </form>;
+  return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} width={960} close={close}>{form}</PageWindow>;
 }

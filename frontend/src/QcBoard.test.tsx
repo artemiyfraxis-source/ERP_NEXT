@@ -146,7 +146,7 @@ it("a scan opens the project card of the only item found, with the item highligh
   const scan = scanFound([{}]);
   const handlers = show();
   submit("FRX.831K.KB4.5");
-  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, "s5"));
+  await waitFor(() => expect(handlers.onOpenProject).toHaveBeenCalledWith(hot, "s5", "t1"));
   expect(scan).toHaveBeenCalledWith("FRX.831K.KB4.5");
   expect(handlers.onOpenTask).not.toHaveBeenCalled();
 });
@@ -158,7 +158,7 @@ it("a scan with several matches lists them as buttons, none says so", async () =
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("несколько изделий");
   fireEvent.click(within(alert).getByRole("button", { name: /FRX\.713К\.4\.КБ3\.6/ }));
-  expect(handlers.onOpenProject).toHaveBeenCalledWith(calm, "s6");
+  expect(handlers.onOpenProject).toHaveBeenCalledWith(calm, "s6", "t2");
   vi.spyOn(qualityApi, "scan").mockResolvedValueOnce({ items: [] });
   submit("FRX.999");
   expect(await screen.findByRole("alert")).toHaveTextContent("«FRX.999» — изделие не найдено");

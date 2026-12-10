@@ -174,13 +174,13 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
 beforeEach(() => { window.history.replaceState({}, "", "/?section=quality"); localStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** Окно ОТК коробки партией: строка проекта на доске → карточка проекта → «Принять партию» у коробки. */
+/** Решение по коробке партией: строка проекта на доске → рабочее место проекта → строка коробки → решение справа. */
 async function openBox(number: string) {
   fireEvent.click(await screen.findByRole("row", { name: "591K.3" }));
   const project = await screen.findByRole("dialog", { name: "ОТК · проект 591K.3" });
   const row = (await within(project).findByText(number)).closest("tr") as HTMLElement;
-  fireEvent.click(within(row).getByRole("button", { name: "Принять партию" }));
-  return screen.findByRole("dialog", { name: `Коробка ${number}` });
+  fireEvent.click(row);
+  return within(project).findByRole("form", { name: `Коробка ${number}` });
 }
 function decide(dialog: HTMLElement, accepted: string, rejected: string) {
   const number = within(dialog).getByLabelText(/^Годные ОТК/).getAttribute("aria-label")!.replace("Годные ОТК ", "");
@@ -250,7 +250,7 @@ it("returns a handed box to its fitter from the OTK window with a reason", async
   await waitFor(() => expect(returned).toEqual({
     path: "/api/production/boxes/74000000-0000-0000-0000-000000000103/return", body: { version: 1, reason: "Пересчитать" },
   }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Коробка 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
@@ -303,7 +303,7 @@ it("accepts a box at QC against the registered instruments that are still valid"
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
 
   await waitFor(() => expect(payload).toMatchObject({ version: 1, accepted: 5, rejected: 0, defect_character: "", instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Коробка 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("removes a selected chip and restores the empty selection with focus on the add button", async () => {
@@ -395,7 +395,7 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Коробка 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("takes another reject reason by hand when the STO list has none", async () => {
@@ -438,7 +438,7 @@ it("accepts a box when browser storage is unavailable", async () => {
   decide(dialog, "5", "0");
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 5, rejected: 0, instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^Коробка 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -477,7 +477,7 @@ it("accepts a box with only the good count typed and reports the result in the p
   fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 5, rejected: 0 }));
   const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
-  expect(await within(project).findByText("Коробка 000003-4 принята: 5 шт")).toHaveClass("success-banner");
+  expect((await within(project).findAllByText("Коробка 000003-4 принята: 5 шт"))[0]).toHaveClass("success-banner");
 });
 
 it("drops the result line of the accepted box when the next box is opened", async () => {

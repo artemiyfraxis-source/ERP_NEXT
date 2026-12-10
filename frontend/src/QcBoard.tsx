@@ -110,7 +110,8 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
   /** Открыта карточка: в «Потоке» поле скана берёт фокус, когда она закрылась. */
   itemOpen?: boolean;
   onOpenTask: (taskId: string, serialId?: string) => void;
-  onOpenProject: (project: QcProject, serialId?: string) => void;
+  /** Проект ОТК — рабочее место; скан передаёт изделие и его задание, чтобы оно сразу открылось справа. */
+  onOpenProject: (project: QcProject, serialId?: string, taskId?: string) => void;
   onDecide: (group: QcBoardGroup, item?: QcBoardItem) => void;
 }) {
   const [tab, setTab] = useState<BoardTab>("projects");
@@ -157,7 +158,7 @@ export function QcBoardView({ board, canQuality, canDecide, initialShowVswr = fa
     const project = projects.find((entry) => entry.key === normalizeProjectNumber(match.project));
     // «Поток» и изделие вне доски проектов — прежний путь: сразу проверка изделия в задании.
     if (flow || !project) onOpenTask(match.task_id, match.serial_id);
-    else onOpenProject(project, match.serial_id);
+    else onOpenProject(project, match.serial_id, match.task_id);
   }
 
   async function submitScan() {
