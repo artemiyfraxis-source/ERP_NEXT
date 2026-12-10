@@ -2,9 +2,9 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import type { Shipment } from "./api";
 import type { DispatchShipment } from "./productionIntakeApi";
-import { Banners, ShipmentCard, ShipmentHead, useMutate, type CardRights } from "./ShipmentCard";
+import { Banners, overdue, ShipmentCard, ShipmentHead, useMutate, type CardRights } from "./ShipmentCard";
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 const shipment: Shipment = {
   id: "s1", number: "ОТГ-1", version: 3, receiver: "Организация", shipping_point: "Москва",
@@ -201,4 +201,10 @@ it("окно коробов: количество в месте читается
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.change(input, { target: { value: "1,5" } });
   expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
+});
+
+it("«просрочена» считается по дню цеха: в 22:30 UTC 10.12 в цехе уже 11.12, срок 10.12 прошёл", () => {
+  vi.useFakeTimers({ now: new Date("2026-12-10T22:30:00Z") });
+  expect(overdue({ ...shipment, deadline: "2026-12-10", status: "Новая" })).toBe(true);
+  expect(overdue({ ...shipment, deadline: "2026-12-11", status: "Новая" })).toBe(false);
 });

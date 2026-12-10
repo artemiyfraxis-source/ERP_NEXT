@@ -4,7 +4,7 @@ import type {
 import { formatDayMonth } from "./format";
 import { operationName } from "./PfTaskBlocks";
 import { taskItemLabel, upstreamIds, windowText } from "./productionGraph";
-import { parseServerTime } from "./serverTime";
+import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
 
 // Чистая модель доски «Ресурсное планирование»: окна долей, свободное время людей, правила назначения и снятия.
 // Раньше жила в MasterBoard.tsx; считает ровно то же, что сервер (dispatch.place / overrun_window).
@@ -55,27 +55,15 @@ export function shopMinutes(moment: number) {
   return date.getUTCHours() * 60 + date.getUTCMinutes();
 }
 
-// Подписи — по часам смотрящего (timeZone не задан — пояс браузера; задан — для проверки другого пояса).
-const viewerFormats = new Map<string, Intl.DateTimeFormat>();
-function viewerParts(moment: number, timeZone?: string) {
-  let format = viewerFormats.get(timeZone ?? "");
-  if (!format) {
-    format = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZone });
-    viewerFormats.set(timeZone ?? "", format);
-  }
-  return Object.fromEntries(format.formatToParts(moment).map((part) => [part.type, part.value])) as Record<string, string>;
-}
-
+// Подписи — по часам смотрящего: один помощник в serverTime (timeZone не задан — пояс браузера; задан — для проверки другого).
 /** Время момента по часам смотрящего: «14:30». */
 export function localClock(moment: number, timeZone?: string) {
-  const parts = viewerParts(moment, timeZone);
-  return `${parts.hour}:${parts.minute}`;
+  return formatServerClock(moment, timeZone);
 }
 
 /** Момент по часам смотрящего: «08.12 14:30». */
 export function localMoment(moment: number, timeZone?: string) {
-  const parts = viewerParts(moment, timeZone);
-  return `${parts.day}.${parts.month} ${parts.hour}:${parts.minute}`;
+  return formatServerMoment(moment, timeZone);
 }
 
 /** Окно плана с сервера по часам смотрящего: «08.12 09:00–12:00», «08.12 15:00 – 09.12 11:00». */

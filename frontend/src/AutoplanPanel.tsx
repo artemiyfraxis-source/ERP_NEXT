@@ -6,6 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
+import { formatServerClock, serverDay, viewerDay } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
@@ -22,10 +23,10 @@ function isoDay(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** Время из строки как записано (московское), без пересчёта в часовой пояс браузера. */
+/** Момент плана по часам смотрящего: день, «дд.мм» и «чч:мм». */
 function parts(value: string) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(value);
-  return match ? { day: `${match[1]}-${match[2]}-${match[3]}`, short: `${match[3]}.${match[2]}`, time: `${match[4]}:${match[5]}` } : { day: value, short: value, time: "" };
+  const day = viewerDay(value);
+  return day ? { day, short: `${day.slice(8, 10)}.${day.slice(5, 7)}`, time: formatServerClock(value) } : { day: value, short: value, time: "" };
 }
 
 function minutesText(seconds: number) {
@@ -212,8 +213,8 @@ export function AutoplanPanel({ close, onApplied, projectDeadlines = {}, preset 
     ...(result?.preview.new_tasks ?? []).map((task) => [task.task_id, { project: task.project, item: task.index }] as const),
   ]), [context, result]);
   const leftoversFor = (item: AutoplanProposal) => leftoverMatches(semi.rows ?? [], { ...item, ...(kbOf.get(item.task_id) ?? { project: "", item: "" }) });
-  const today = isoDay(new Date());
-  const maxDay = isoDay(new Date(Date.now() + ((context?.max_days ?? 56) - 1) * 86_400_000));
+  const today = serverDay(new Date());
+  const maxDay = serverDay(Date.now() + ((context?.max_days ?? 56) - 1) * 86_400_000);
 
   function request(): AutoplanRequest {
     const date = dateTo ? { date_to: dateTo } : {};

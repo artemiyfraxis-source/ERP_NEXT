@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 from uuid import UUID
@@ -191,3 +191,23 @@ def test_assignment_uses_calendar_and_cancel_keeps_history():
             operation_id=cancelled.operations[0].id, operator_ids=(OPERATOR,),
             requested_start=None, actor=actor, now=datetime(2026, 9, 22, 16, 2),
         ), uow)
+
+
+def test_requested_start_with_a_zone_is_planned_by_the_shop_clock():
+    """Берлин вводит 08:00 — это 10:00 по цеху (смена уже идёт): старт не сдвигается на начало смены по часам Берлина,
+    результат тот же, что у наивного «10:00»."""
+    def plan_for(requested):
+        uow = Uow(); actor = Actor(name="Мастер", department="Производство")
+        created = launch(uow, actor, datetime(2026, 12, 10, 7, 0))
+        _, plan = assign_production(AssignProductionCommand(
+            task_id=created.id, expected_version=created.version,
+            operation_id=created.operations[0].id, operator_ids=(OPERATOR,),
+            requested_start=requested, actor=actor, now=datetime(2026, 12, 10, 7, 0),
+        ), uow)
+        return plan.start, plan.finish
+
+    naive = plan_for(datetime(2026, 12, 10, 10, 0))
+    berlin = plan_for(datetime(2026, 12, 10, 8, 0, tzinfo=timezone(timedelta(hours=1))))
+    moscow = plan_for(datetime(2026, 12, 10, 10, 0, tzinfo=timezone(timedelta(hours=3))))
+    assert naive == berlin == moscow
+    assert naive[0] == datetime(2026, 12, 10, 10, 0)

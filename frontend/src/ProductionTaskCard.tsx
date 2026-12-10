@@ -3,6 +3,7 @@ import { ProductionMachinePicker, type MachineSelection } from "./ProductionMach
 import { productionApi, type ProductionAssignPlan, type ProductionOperation, type ProductionOperator, type ProductionScheduleVariant, type ProductionSkill, type ProductionTask } from "./api";
 import { Gantt, type GanttBar, type GanttRow } from "./Gantt";
 import { formatDay, formatMoment } from "./format";
+import { parseServerTime, toLocalInput, toServerWall } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { DowntimeControl } from "./DowntimeControl";
 import { JobPanel } from "./JobPlan";
@@ -19,11 +20,6 @@ export function ownSite(operators: ProductionOperator[], site: string, task: Pro
   return operators.filter((operator) => operator.site === site || assigned.has(operator.id));
 }
 
-export function parseDate(value: string | null | undefined) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
 
 function factText(task: ProductionTask, operation: ProductionOperation) {
   const fact = operation.fact;
@@ -120,13 +116,6 @@ function SkillTag({ skills, code, operatorId }: { skills: ProductionSkill[]; cod
   return <small> {"★".repeat(skill.stars)}{coefficient !== 1 ? ` ×${String(coefficient).replace(".", ",")}` : ""}</small>;
 }
 
-function toLocalInput(value: string | null) {
-  const date = parseDate(value);
-  if (!date) return "";
-  const pad = (number: number) => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
 // Карточка операции (prodAssignCard_): строки Ганта — операторы с их загрузкой, превью плана считает сервер (dry).
 function AssignCard({ task, operation, tasks, operators, skills, holidays, week, setWeek, busy, mutate, close }: {
   task: ProductionTask;
@@ -155,7 +144,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     setPlanError("");
     if (!selected.length || !machinesReady) { setPreview(null); return; }
     const timer = window.setTimeout(() => {
-      productionApi.assign(task.id, operation.id, task.version, selected, start || null, true, machines?.bindings)
+      productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, true, machines?.bindings)
         .then((result) => { if (current === sequence.current) setPreview(result.plan); })
         .catch((reason) => { if (current === sequence.current) { setPreview(null); setPlanError(reason instanceof Error ? reason.message : "План не рассчитан"); } });
     }, 350);
@@ -200,7 +189,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     </div>
     <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void mutate(operation.id, async () => {
       if (!machinesReady) return;
-      const result = await productionApi.assign(task.id, operation.id, task.version, selected, start || null, false, selected.length ? machines?.bindings : undefined);
+      const result = await productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, false, selected.length ? machines?.bindings : undefined);
       close();
       return result;
     })}>Назначить</button></div>
@@ -234,7 +223,7 @@ function SchedulePlanner({ task, operators, busy, mutate }: {
       .then((result) => {
         if (!active) return;
         let best = 0;
-        result.variants.forEach((variant, index) => { if (new Date(variant.finish) < new Date(result.variants[best].finish)) best = index; });
+        result.variants.forEach((variant, index) => { if ((parseServerTime(variant.finish)?.getTime() ?? 0) < (parseServerTime(result.variants[best].finish)?.getTime() ?? 0)) best = index; });
         setVariants(result.variants); setPick(best);
       })
       .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : "Автоплан не рассчитан"); })

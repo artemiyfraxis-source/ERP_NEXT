@@ -6,6 +6,7 @@ import { RowActionMenu } from "./RowActionMenu";
 import { StatusChip } from "./StatusChip";
 import { SuggestInput } from "./SuggestInput";
 import { formatDate } from "./format";
+import { formatServerClock, parseServerTime } from "./serverTime";
 
 /** ID-8 «Сотрудники» (SUPPLYMAP Staff.gs portalStaffGet/portalStaffSave): the administrator creates and
  *  edits employees and keeps the department list. The PIN (6–8 digits) and the optional password are set here and
@@ -23,10 +24,10 @@ const EMPTY_DRAFT: Draft = {
   personnel_number: "", job_title: "", qualification: "", job_since: null, manager_id: null, active: true, managerText: "",
 };
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
-/** «до 14:32» — the end of a sign-in lock, by the clock of this computer. */
-const lockTime = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+/** «до 14:32» — the end of a sign-in lock, by the viewer's clock. */
+const lockTime = (iso: string) => formatServerClock(iso);
 /** The lock is still on now (the list may be read a while ago). */
-const lockedNow = (user: Employee) => Boolean(user.login_locked_until && new Date(user.login_locked_until).getTime() > Date.now());
+const lockedNow = (user: Employee) => Boolean(user.login_locked_until && (parseServerTime(user.login_locked_until)?.getTime() ?? 0) > Date.now());
 const sameName = (left: string, right: string) => left.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ")
   === right.trim().toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
 /** The form holds something not saved yet: closing it asks first (ADMIN-11). */

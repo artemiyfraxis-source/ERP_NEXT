@@ -220,7 +220,8 @@ it("shows tasks on a Gantt, operation fact, and assigns with a server preview an
   await waitFor(() => expect(bodies.at(-1)).toEqual({
     version: 2,
     operator_ids: ["10000000-0000-0000-0000-000000000002", "10000000-0000-0000-0000-000000000003"],
-    requested_start: expect.stringMatching(/^2026-09-22T/),
+    // Наивное московское время цеха — байт в байт как до правки «время одной функцией» (не смещение смотрящего).
+    requested_start: "2026-09-22T09:00",
     dry: false,
   }));
   expect(bodies.some((body) => (body as { dry: boolean }).dry)).toBe(true);

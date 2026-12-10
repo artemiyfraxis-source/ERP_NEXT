@@ -20,6 +20,8 @@ from math import ceil
 from typing import Iterable
 from uuid import UUID
 
+from app.shared.clock import MOSCOW
+
 from .domain import (
     OperationInput,
     OperationShare,
@@ -87,6 +89,14 @@ class Move:
     operator_ids: tuple[UUID, ...]
     start: datetime
     finish: datetime
+
+
+def shop_time(value: datetime | None) -> datetime | None:
+    """Введённый момент с поясом (браузер смотрящего шлёт «…+01:00») — во время цеха: смена, конец дня и выходные
+    считаются по московскому календарю, а не по часам того, кто ввёл. Наивное — уже время цеха."""
+    if value is None or value.tzinfo is None or value.utcoffset() is None:
+        return value
+    return value.astimezone(MOSCOW)
 
 
 def local(value: datetime | None, reference: datetime) -> datetime | None:

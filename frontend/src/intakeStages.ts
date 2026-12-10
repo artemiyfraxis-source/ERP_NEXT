@@ -1,6 +1,6 @@
 import { DISPATCH_STAGES, projectDispatchStage, shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import type { DispatchShipment, IntakeRow } from "./productionIntakeApi";
-import { isoDay } from "./Gantt";
+import { serverDay } from "./serverTime";
 
 /* Шаги КБ на «Приёмке с производства» (владелец 29.10.2026): штуки одной КБ могут быть сразу в нескольких шагах —
    часть в производстве, часть принята, часть упакована, — и строка КБ видна в каждой вкладке, где у неё есть штуки. */
@@ -66,10 +66,9 @@ export type Tab = DispatchStage | "all";
 export const COUNTER_SCOPE = "Счётчики: КБ · Отгружено за 30 дней · Все — включая загруженную историю";
 
 export function recentShipment(shipment: DispatchShipment, now = new Date()): boolean {
-  const since = new Date(now); since.setDate(since.getDate() - SHIPPED_DAYS);
   const day = String(shipment.shipped_at ?? "").slice(0, 10);
-  // Local calendar days (Moscow in the shop): toISOString() is UTC and dropped today's shipments 00:00–03:00.
-  return SHIPPED.includes(shipment.status) && day >= isoDay(since) && day <= isoDay(now);
+  // The shop's calendar days (Moscow): shipped_at is a Moscow date, and neither UTC nor a Berlin evening may move today.
+  return SHIPPED.includes(shipment.status) && day >= serverDay(now.getTime() - SHIPPED_DAYS * 86_400_000) && day <= serverDay(now);
 }
 
 /** Общая единица счёта — КБ. Отправки дополняют отсутствующие КБ, но не заменяют серверные остатки приёмки. */

@@ -1,6 +1,8 @@
 /* Числа и даты на экранах — по-русски (skill erp-screens §2, аудит дизайна 10.10, Общ-8): 01.10.2026, 01.10.2026 14:30,
    01.10; 12 345,5 — разряды узким неразрывным пробелом, дробь через запятую; никогда ISO 2026-10-01 и 12345.5. */
 
+import { formatServerDateTime, formatServerMoment, parseServerTime } from "./serverTime";
+
 const ISO_DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 const ISO_MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 const ISO_DAY_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
@@ -12,55 +14,21 @@ export const NBSP = " ";
 /** Пустое значение в таблице и карточке. */
 export const EMPTY = "—";
 
-const MOMENT_FORMAT = new Intl.DateTimeFormat("ru-RU", {
-  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
-});
-
-function momentParts(moment: Date) {
-  const parts: Record<string, string> = {};
-  for (const part of MOMENT_FORMAT.formatToParts(moment)) parts[part.type] = part.value;
-  return parts;
-}
-
-function parseMoment(value: string): Date | null {
-  if (!ISO_MOMENT.test(value)) return null;
-  const moment = new Date(value);
-  return Number.isNaN(moment.getTime()) ? null : moment;
-}
-
-/** «2026-10-01» → «01.10.2026»; дата со временем → «01.10.2026 14:30» по местному времени. Иное — как есть. */
+/** «2026-10-01» → «01.10.2026»; момент → «01.10.2026 14:30» по часам смотрящего (наивная строка сервера — Москва).
+ *  Иное — как есть. Календарный день в поле-моменте показывайте через `formatDay`. */
 export function formatDate(value: string | null | undefined): string {
   if (!value) return "";
-  const day = ISO_DAY.exec(value);
-  if (day) return `${day[3]}.${day[2]}.${day[1]}`;
-  const moment = parseMoment(value);
-  if (!moment) return value;
-  const p = momentParts(moment);
-  return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`;
+  if (ISO_DAY.test(value)) return formatDay(value);
+  if (!ISO_MOMENT.test(value)) return value;
+  return parseServerTime(value) ? formatServerDateTime(value) : value;
 }
 
 /** То же, что `formatDate`: день — без времени, момент — с временем. Имя для мест, где время важно. */
 export const formatDateTime = formatDate;
 
-/** Момент плана коротко: «01.10 14:30» по местному времени; пусто — пустая строка. */
+/** Момент коротко по часам смотрящего: «01.10 14:30»; пусто — пустая строка. */
 export function formatMoment(value: string | null | undefined): string {
-  if (!value) return "";
-  const moment = new Date(value);
-  if (Number.isNaN(moment.getTime())) return value;
-  const p = momentParts(moment);
-  return `${p.day}.${p.month} ${p.hour}:${p.minute}`;
-}
-
-/** Момент плана как его записал сервер (московское время), без пересчёта в пояс браузера: «01.10 14:30». */
-export function formatWallMoment(value: string | null | undefined): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(value ?? ""));
-  return match ? `${match[3]}.${match[2]} ${match[4]}:${match[5]}` : String(value ?? "");
-}
-
-/** Время момента, как его записал сервер (московское): «14:30»; не ISO — как есть. */
-export function formatWallTime(value: string | null | undefined): string {
-  const match = /^\d{4}-\d{2}-\d{2}[T ](\d{2}):(\d{2})/.exec(String(value ?? ""));
-  return match ? `${match[1]}:${match[2]}` : String(value ?? "");
+  return value ? formatServerMoment(value) : "";
 }
 
 /** Только день: «2026-10-01T00:00:00+03:00» → «01.10.2026»; не ISO — как есть, пусто — пустая строка. */

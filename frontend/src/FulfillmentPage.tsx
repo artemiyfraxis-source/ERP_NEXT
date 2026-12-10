@@ -22,6 +22,7 @@ import { openPrintSheet } from "./print";
 import { PageWindow } from "./PageWindow";
 import { CorrectUnitWindow, canCorrectUnit } from "./FulfillmentUnitFix";
 import { unitConflict } from "./format";
+import { formatServerDateTime } from "./serverTime";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
@@ -164,11 +165,7 @@ export function notIssuable(request: FulfillmentRequest) {
 }
 
 function stamp(value?: string | null) {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("ru-RU", {
-    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-  });
+  return value ? formatServerDateTime(value) : "";
 }
 
 /** «Закрыть остаток» не прячет исходную КБ (обход склада 09.12): «выдано 5 из 20, остаток закрыт: Кладовщик, 09.12.2026,

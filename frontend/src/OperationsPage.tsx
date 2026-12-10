@@ -3,6 +3,7 @@ import { failureText, operationsApi, type AuditItem, type AuditQuery, type Backg
 import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel, formatDate, formatMoment } from "./format";
+import { parseServerTime } from "./serverTime";
 import "./OperationsPage.css";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
@@ -42,7 +43,7 @@ function runTime(ms: number): string {
 
 function lastSuccess(group: BackgroundGroup): string {
   if (!group.success_at) return "ни разу";
-  return `${formatMoment(group.success_at)} · ${ago((Date.now() - new Date(group.success_at).getTime()) / 1000)} назад`;
+  return `${formatMoment(group.success_at)} · ${ago((Date.now() - (parseServerTime(group.success_at)?.getTime() ?? Date.now())) / 1000)} назад`;
 }
 
 function BackgroundPanel({ health }: { health: OutboxHealth }) {

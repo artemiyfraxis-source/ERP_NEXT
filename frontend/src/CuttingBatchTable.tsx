@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { failureText, productionApi } from "./api";
 import { PageWindow } from "./PageWindow";
 import { formatNumber } from "./format";
+import { serverDay } from "./serverTime";
 import { batchItems, type CuttingAssignOptions, type CuttingGroup, type CuttingKind, type CuttingLine, type CuttingStrip } from "./cuttingGroups";
 
 const mm = (value: number | null | undefined) => value == null ? "—" : formatNumber(value);
@@ -127,7 +128,6 @@ export function CuttingBatchTable({ kind, lines, canAct, pending, waitHint, onLi
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const iso = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 const short = (value: string) => { const [, month, day] = value.split("-"); return `${day}.${month}`; };
 
 /** «Назначить…» (master): operator, date, one machine for the whole group. */
@@ -140,8 +140,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
   const current = [...new Set(group.rows.filter((row) => row.membership_state === "active").flatMap((row) => row.operator_ids))];
   const [machine, setMachine] = useState("");
   const today = useRef(new Date());
-  const tomorrow = new Date(today.current.getTime() + 86_400_000);
-  const [date, setDate] = useState(iso(tomorrow));
+  const todayDay = serverDay(today.current), tomorrowDay = serverDay(today.current.getTime() + 86_400_000);
+  const [date, setDate] = useState(tomorrowDay);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -168,8 +168,8 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
       onAssigned(answer.group); close();
     } catch (reason) { setError(failureText(reason, "Группа не назначена")); setBusy(false); }
   }
-  const chip = (value: Date, label: string) => <button type="button" className={`cutting-chip${date === iso(value) ? " on" : ""}`}
-    aria-pressed={date === iso(value)} disabled={busy} onClick={() => setDate(iso(value))}>{label}, {short(iso(value))}</button>;
+  const chip = (value: string, label: string) => <button type="button" className={`cutting-chip${date === value ? " on" : ""}`}
+    aria-pressed={date === value} disabled={busy} onClick={() => setDate(value)}>{label}, {short(value)}</button>;
   return <PageWindow label="Назначить группу" size="m" close={() => { if (!busy) close(); }}>
     <div className="panel cutting-assign">
       <h2>Назначить: {group.number}</h2>
@@ -180,7 +180,7 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
         {options?.operators.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
       </select></label>
       <div className="cutting-assign-date"><span>Дата</span>
-        {chip(today.current, "Сегодня")}{chip(tomorrow, "Завтра")}
+        {chip(todayDay, "Сегодня")}{chip(tomorrowDay, "Завтра")}
         <input type="date" name="date" autoComplete="off" aria-label="Дата" disabled={busy} value={date} onChange={(event) => setDate(event.target.value)} /></div>
       {needMachine ? <label>Станок<select name="machine" autoComplete="off" disabled={busy} value={machine} onChange={(event) => setMachine(event.target.value)}>
         <option value="">Выберите станок</option>

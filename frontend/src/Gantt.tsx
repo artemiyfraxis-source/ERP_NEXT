@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { parseServerTime } from "./serverTime";
 
 // Shared timeline (SUPPLYMAP PortalApp prodGantt_ / prodWeekNav_ / prodX_): a 21-day scale from the
 // Monday of the shown week, a working day 9:00–17:30 fills its whole cell, weekends and holidays are
@@ -57,8 +58,7 @@ export function parseMoment(value: string | null | undefined): Date | null {
   if (!value) return null;
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (dateOnly) return new Date(+dateOnly[1], +dateOnly[2] - 1, +dateOnly[3]);
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  return parseServerTime(value);
 }
 
 function midnight(value: Date) {

@@ -2,6 +2,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import { failureText } from "./api";
 import { PageWindow } from "./PageWindow";
 import { EMPTY, formatMoment, formatNumber, plural } from "./format";
+import { parseServerTime } from "./serverTime";
 import { machineControlApi, PULT_OPEN, operatorText, RESET_STATES, resetCountersText, type MachineCommand, type MachineControl,
   type MachineRunState } from "./machineControlApi";
 import { machinesApi, usePolled, type MachineCard, type Ob019Live, type Tone } from "./machinesApi";
@@ -85,7 +86,7 @@ export function zeroedLive(live: Ob019Live, commands: MachineCommand[], reported
   const done = commands.find((row) => row.reset_counters);
   const after = done?.status === "done" ? done.reset_counters?.after : null;
   if (!after || !done?.finished_at) return live;
-  if (reportedAt && new Date(reportedAt).getTime() > new Date(done.finished_at).getTime()) return live;
+  if (reportedAt && (parseServerTime(reportedAt)?.getTime() ?? 0) > (parseServerTime(done.finished_at)?.getTime() ?? 0)) return live;
   return { ...live, job: { ...live.job, total_finished: after.total ?? live.job.total_finished,
     batch_finished: after.batch ?? live.job.batch_finished } };
 }

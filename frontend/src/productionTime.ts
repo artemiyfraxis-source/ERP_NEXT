@@ -1,11 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ProductionWorkSession } from "./api";
+import { parseServerTime } from "./serverTime";
 
-function parseDate(value: string | null | undefined) {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
+const parseDate = parseServerTime;
 
 /** Текущее время, обновляемое раз в period мс: таймер начатой работы на карточке. */
 export function useNow(period: number): Date {

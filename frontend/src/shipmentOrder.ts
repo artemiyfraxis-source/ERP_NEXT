@@ -1,14 +1,11 @@
 import type { Shipment } from "./api";
+import { serverDay } from "./serverTime";
 
 type DatedShipment = Pick<Shipment, "id" | "created_at" | "shipped_at" | "deadline">;
-const SHOP_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" });
-const HAS_OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
 /** SQLite returns the shop's wall time without an offset; PostgreSQL returns an instant. */
 export function shipmentCreatedDay(created: string): string {
-  if (!HAS_OFFSET.test(created)) return created.slice(0, 10);
-  const parts = SHOP_DAY.formatToParts(new Date(created));
-  return ["year", "month", "day"].map((type) => parts.find((part) => part.type === type)?.value).join("-");
+  return serverDay(created) || created.slice(0, 10);
 }
 
 export function shipmentDay(shipment: DatedShipment): string {
@@ -19,6 +16,7 @@ export function shipmentDateKind(shipment: DatedShipment): string {
   return shipment.shipped_at ? "факт" : shipment.deadline ? "план" : "создана";
 }
 
+const HAS_OFFSET = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 const createdTime = (value: string) => Date.parse(HAS_OFFSET.test(value) ? value : `${value.replace(" ", "T")}+03:00`);
 const microseconds = (value: string) => Number((/\.(\d+)/.exec(value)?.[1] ?? "").padEnd(6, "0").slice(3, 6));
 

@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { WorkJournal } from "./ManualJobsPage";
-import { EMPTY, formatDay, formatMoment, formatNumber, formatWallMoment } from "./format";
+import { EMPTY, formatDay, formatMoment, formatNumber } from "./format";
+import { formatServerMoment } from "./serverTime";
 import type { Ob099MachineCard, Ob099Today, Tone, UnitSetup } from "./machinesApi";
 
 /** Свёрнутые группы внизу карточки пресса (макет владельца 08.12.2026), у каждой одна строка итога: «Обжимы и аварии»,
@@ -34,13 +35,13 @@ function dayFacts(today: Ob099Today): Fact[][] {
       ["Годных", formatNumber(today.ok)],
       ["Брак", `${formatNumber(today.ng)}${ngShare}`, today.ng ? "danger" : undefined],
       ["Последний обжим", last
-        ? [formatWallMoment(last.at), last.result === "OK" ? "годный" : "брак",
+        ? [formatServerMoment(last.at), last.result === "OK" ? "годный" : "брак",
           last.peak === null ? "" : `пик ${formatNumber(last.peak)}`].filter(Boolean).join(" · ")
         : EMPTY, last?.result === "NG" ? "danger" : undefined],
     ],
     today.ng_reasons.map((reason): Fact => [reason.text, formatNumber(reason.count), "danger"]),
     today.alarms.map((alarm): Fact => [alarm.text,
-      `${formatNumber(alarm.count)}${alarm.last_at ? ` · последняя ${formatWallMoment(alarm.last_at)}` : ""}`]),
+      `${formatNumber(alarm.count)}${alarm.last_at ? ` · последняя ${formatServerMoment(alarm.last_at)}` : ""}`]),
   ];
 }
 

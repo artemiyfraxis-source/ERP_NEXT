@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, isAborted } from "./api";
 import { formatNumber } from "./format";
+import { formatServerClock, formatServerDateTime } from "./serverTime";
 import {
   ALL_MACHINES, NO_MACHINE, cuttingQueueApi, rowsOf,
   type CuttingQueue as Queue, type CuttingQueueMachine, type CuttingQueueRow,
@@ -19,8 +20,6 @@ const MARKING = { full: "по всей длине", ends: "по краям" } as
 
 const machineValue = (machine: CuttingQueueMachine) => machine.machine_id ?? NO_MACHINE;
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 });
-const two = (value: number) => String(value).padStart(2, "0");
-const clock = (at: Date) => `${two(at.getHours())}:${two(at.getMinutes())}`;
 
 function marking(row: CuttingQueueRow): string {
   if (row.marking_mode) return MARKING[row.marking_mode];
@@ -223,9 +222,8 @@ export function CuttingQueue({
   const currentKey = rows.find((row) => Number(row.left) > 0 && !row.blocked)?.key;
   const showMachine = value === ALL_MACHINES;
   const columns = (readOnly ? 11 : 12) + (showMachine ? 1 : 0);
-  const now = new Date();
-  const today = `${two(now.getDate())}.${two(now.getMonth() + 1)}.${now.getFullYear()}`;
-  const at = shownAt ? clock(shownAt) : "";
+  const today = formatServerDateTime(new Date()).slice(0, 10);
+  const at = shownAt ? formatServerClock(shownAt) : "";
   const alerts = [failure && (at ? `${failure} — показано на ${at}` : failure), error].filter(Boolean);
 
   return <div className="cq">

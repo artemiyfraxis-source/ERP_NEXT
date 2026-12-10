@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, 
 import { ApiError, warehouseApi, type WarehouseLot, type WarehouseScan as ScanAnswer, type WarehouseUndoPreview } from "./api";
 import { LotLabel } from "./LabelPrint";
 import { parseDecimal } from "./decimalInput";
-import { parseServerTime } from "./serverTime";
+import { formatServerClock } from "./serverTime";
 
 type Mutate = (key: string, operation: () => Promise<unknown>) => Promise<void>;
 
@@ -229,8 +229,7 @@ function ScanLotCard({ lot, readOnly, disabled, mutate, who, setWho, onChanged, 
 }
 
 function shortTime(iso: string) {
-  const at = parseServerTime(iso);
-  return at ? at.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" }) : "";
+  return formatServerClock(iso);
 }
 
 /** «Отменить последнее» with what it will take back (own write-off, return or move of

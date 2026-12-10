@@ -3,7 +3,8 @@ import { GrnFields } from "./GrnFields";
 import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from "./grn";
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
-import { formatWallMoment, knownUnit, plural, UNIT_CHOICES } from "./format";
+import { knownUnit, plural, UNIT_CHOICES } from "./format";
+import { formatServerClock, formatServerMoment } from "./serverTime";
 import { CloseDeliveryWindow, closeDeliveryApi } from "./CloseDeliveryWindow";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
@@ -13,6 +14,7 @@ import { ScanDeviceLine, useScanAgent } from "./ScanAgent";
 import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
+
 import {
   GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
@@ -58,7 +60,7 @@ class ScanStopped extends Error {}
 type Ask = { title: string; text: string; yes: string; run: () => void; tone?: "primary" };
 
 /** «14:32» — when this window sent a row's labels to print. */
-const clock = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const clock = () => formatServerClock(new Date());
 /** The row's labels went to print (from this window, or queued with the accept). */
 const printedOf = (accepted: NonNullable<ReceiptLine["accepted"]>) => Boolean(accepted.printedAt) || accepted.labels > 0;
 const lineWords = (line: ReceiptLine) => [line.quantity.trim(), line.unit.trim(), line.article.trim()].filter(Boolean).join(" ");
@@ -735,7 +737,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
    *  (as «Продолжить поставку» brings them), the typed rows stay; one typed again is then flagged as already accepted. */
   async function joinOpen(saved: ReceiptDoc) {
     epoch.current += 1; // «Принять» clicks queued for the delivery this window was about to create wait
-    const started = `Поставка по этому УПД уже начата ${saved.created_by || "другим пользователем"}, ${formatWallMoment(saved.created_at)} — продолжаем её`;
+    const started = `Поставка по этому УПД уже начата ${saved.created_by || "другим пользователем"}, ${formatServerMoment(saved.created_at)} — продолжаем её`;
     let lots: WarehouseLot[];
     try {
       const loaded = await warehouseApi.receipt(saved.id);

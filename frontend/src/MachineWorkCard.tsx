@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { failureText, productionApi } from "./api";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
-import { formatServerClock, formatServerMoment } from "./serverTime";
+import { formatServerClock, formatServerMoment, serverDay } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
 import { identityVerdict, lastRecord, lineNeeds, nextLine, plus, queueLines, setupVerdict, verdictText, verdictWord, type LineEtk, type QueueLine } from "./machineWorkModel";
@@ -28,7 +28,7 @@ const MARKING = { full: "по всей длине", ends: "по краям" } as
 const marking = (row: CuttingQueueRow) => (row.marking_mode ? MARKING[row.marking_mode] : row.laser_mark ? "лазер" : "");
 
 const pad = (value: number) => String(value).padStart(2, "0");
-const today = () => { const now = new Date(); return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`; };
+const today = () => serverDay(new Date());
 const num = (value: string | number | null | undefined) => formatNumber(value, { digits: 2 }) || EMPTY;
 const pieces = (value: string | number | null | undefined) => Math.max(0, Math.trunc(Number(value) || 0));
 const whole = (value: string) => (/^\d+$/.test(value.trim()) ? Number(value.trim()) : null);

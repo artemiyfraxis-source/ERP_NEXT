@@ -4,7 +4,8 @@ import react from "@vitejs/plugin-react";
 
 // Цех в Москве: даты и время в тестах — по Москве, иначе CI (UTC) показывает другое время, чем экран у людей.
 declare const process: { env: Record<string, string | undefined> };
-process.env.TZ = "Europe/Moscow";
+// ERP_TEST_TZ — только чтобы вручную прогнать тесты времени в чужом поясе: `ERP_TEST_TZ=Europe/Berlin npx vitest run src/serverTime.test.ts`.
+process.env.TZ = process.env.ERP_TEST_TZ ?? "Europe/Moscow";
 
 const RESOLVE_CHECK = 'if(!import.meta.resolve)throw Error("import.meta.resolve not supported")';
 
@@ -71,7 +72,7 @@ export default defineConfig({
     // СТО из docs/quality показывается в «Методике проверки» ВАЦ (импорт `?raw`): docs — рядом с frontend.
     fs: { allow: [".", "../docs/quality"] },
     proxy: {
-      "/api": "http://127.0.0.1:8021",
+      "/api": `http://127.0.0.1:${process.env.ERP_API_PORT ?? "8021"}`,
     },
   },
   test: {

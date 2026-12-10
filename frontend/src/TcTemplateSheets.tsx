@@ -4,7 +4,7 @@ import { techcardsApi, type TemplateSheet, type TemplateSheetDraft } from "./api
 import { formatDate } from "./format";
 import { operationCardApi, type TemplateSheetUsage } from "./operationCardApi";
 import { PageWindow } from "./PageWindow";
-import { parseServerTime } from "./serverTime";
+import { formatServerDateTime } from "./serverTime";
 
 const DRAFT_PREFIX = "Черновик — ";
 const MIN_COLUMNS = 7;
@@ -28,8 +28,7 @@ type OpenedDraft = TemplateSheetDraft & { reopened?: boolean; stale?: boolean };
 const STALE_TEXT = "Черновик открыт до изменения шаблона и не может быть сохранён. Откройте лист заново; этот черновик остаётся для сверки.";
 
 function openedAt(value: string): string {
-  const moment = parseServerTime(value);
-  return moment ? moment.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : value;
+  return formatServerDateTime(value);
 }
 
 /** Правка черновика: то, что в SUPPLYMAP инженер делал в листе «Черновик — …» файла-хранилища. Устаревший черновик
