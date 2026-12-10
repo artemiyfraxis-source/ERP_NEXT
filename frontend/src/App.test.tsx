@@ -68,7 +68,7 @@ it("collapses sidebar blocks and restores the viewer's preference after remount"
 
 it.each(["/?section=primarydocs&tab=upd&upd=u42", "/?block=supply"])
   ("forces the current sidebar block open for %s without overwriting the saved collapse", async address => {
-    window.localStorage.setItem(`erp-sidebar-toggled:${principal.user.id}`, '["supply"]');
+    window.localStorage.setItem(`erp-sidebar-open:${principal.user.id}`, '[]');
     window.history.replaceState({}, "", address);
     serveCollapsibleSidebar();
     render(<App />);
@@ -568,6 +568,64 @@ it("RD5a: when the project rows fail, the rest of the home stays", async () => {
   const deeds = await screen.findByRole("region", { name: /Мои дела/ });
   expect(await within(deeds).findByText(/Проекты и техкарты не посчитаны/)).toBeInTheDocument();
   expect(within(deeds).getByText("Внести данные отправки")).toBeInTheDocument();
+});
+
+function serveToday(person: Principal) {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === "/api/auth/me") return json(person);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: TODAY_ROWS, later: ["projects"] });
+    if (path === "/api/today/projects") return json({ today: "2026-12-10", rows: [] });
+    return json({}, 404);
+  });
+  return calls;
+}
+const MANAGER = as("pm", { projects: "edit", production: "view", shipping: "edit" });
+const count = (calls: string[], path: string) => calls.filter((call) => call === path).length;
+
+it("RD5a: the first home view reads «Мои дела» once, the project rows once", async () => {
+  const calls = serveToday(MANAGER);
+  render(<App />);
+  await screen.findByRole("region", { name: /Мои дела/ });
+  await waitFor(() => expect(count(calls, "/api/today/projects")).toBe(1));
+  expect(count(calls, "/api/today")).toBe(1);
+});
+
+it("RD5a: off the home screen the timer reads only the quick part; a hidden tab reads nothing", async () => {
+  window.history.replaceState({}, "", "/?section=projects");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const calls = serveToday(MANAGER);
+  render(<App />);
+  await screen.findByRole("navigation", { name: "Основная навигация" });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(1));
+  act(() => { vi.advanceTimersByTime(120_000); });
+  act(() => { vi.advanceTimersByTime(120_000); });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(3));
+  expect(count(calls, "/api/today/projects")).toBe(0);
+
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  act(() => { vi.advanceTimersByTime(120_000); });
+  act(() => { vi.advanceTimersByTime(120_000); });
+  await act(async () => { await Promise.resolve(); });
+  expect(count(calls, "/api/today")).toBe(3);
+  // Back in sight: one catch-up read, still no project rows away from the home screen.
+  hidden.mockReturnValue(false);
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(4));
+  expect(count(calls, "/api/today/projects")).toBe(0);
+});
+
+it("RD5a: the opened blocks are kept as a list, so gaining «Моя работа» flips nothing", async () => {
+  window.localStorage.setItem(`erp-sidebar-open:${principal.user.id}`, '["prod"]');
+  serveToday(as("pm", { projects: "edit", production: "view", shipping: "edit", warehouse: "view", erpref: "view" }));
+  render(<App />);
+  const nav = await screen.findByRole("navigation", { name: "Основная навигация" });
+  const toggles = within(nav).getAllByRole("button", { expanded: true }).concat(within(nav).getAllByRole("button", { expanded: false }));
+  expect(toggles.filter((button) => button.getAttribute("aria-expanded") === "true").map((button) => button.textContent?.replace(/^[▾▸]/, "")))
+    .toEqual(["Производство"]);
+  expect(toggles.length).toBeGreaterThan(1);
 });
 
 it("RD5a: with nothing waiting the home says so", async () => {

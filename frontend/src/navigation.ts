@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccessMode, Principal } from "./api";
 
 /* NAV-1: the portal is four blocks you drill into, as in SUPPLYMAP (PortalApp.html HOME_BLOCKS_, labels
@@ -328,6 +328,34 @@ export function myWork(principal: Principal, capabilities: NavCapabilities = {})
     }
   }
   return picked.slice(0, MY_WORK_MAX);
+}
+
+/** The sidebar blocks a person opened (RD5a), kept per viewer as the list of OPEN blocks. `open: null` — never chosen:
+ *  the default applies (folded for a person with «Моя работа», open without). The list means the same whatever the
+ *  default, so gaining or losing «Моя работа» flips no block the person chose. */
+export function useOpenBlocks(storageKey: string | null) {
+  const saved = useMemo<ReadonlySet<string> | null>(() => {
+    try {
+      const value: unknown = storageKey ? JSON.parse(window.localStorage.getItem(storageKey) ?? "null") : null;
+      return Array.isArray(value) ? new Set(value.filter((item): item is string => typeof item === "string")) : null;
+    } catch {
+      return null;
+    }
+  }, [storageKey]);
+  const [state, setState] = useState<{ key: string | null; open: ReadonlySet<string> | null }>({ key: storageKey, open: saved });
+  const open = state.key === storageKey ? state.open : saved;
+  /** Open or fold `id`; the first choice starts from `defaults` (the blocks open by default). */
+  function toggle(id: string, defaults: readonly string[]) {
+    const next = new Set(open ?? defaults);
+    if (!next.delete(id)) next.add(id);
+    setState({ key: storageKey, open: next });
+    try {
+      if (storageKey) window.localStorage.setItem(storageKey, JSON.stringify([...next]));
+    } catch {
+      // Keep the control usable when browser storage is unavailable.
+    }
+  }
+  return { open, toggle };
 }
 
 /** A query parameter of the address bar ("" when absent): the pages read their starting filter from it (`?q=`). */

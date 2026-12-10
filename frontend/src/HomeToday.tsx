@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask } from "./api";
 import { canAct, hasFullAccess, openPlace, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
@@ -93,11 +93,17 @@ export type TodayData = { today: string; rows: TodayRow[]; later: "none" | "load
 const PROJECT_ROW_KEYS = new Set(["deadlines_hot", "no_deadline", "etk_draft", "no_techcard"]);
 export type Load<T> = { state: "loading" } | { state: "error"; error: string } | { state: "ready"; data: T };
 
-/** «Мои дела» одним запросом — для главной и цифр меню «Моя работа»; `refresh` — перечитать (каждый переход), прежние
- *  цифры видны, пока идёт новый запрос. Без входа (`null`) не спрашивает. */
-export function useToday(principal: Principal | null, refresh = 0): Load<TodayData> {
+/** «Мои дела» — для главной и цифр меню «Моя работа», двумя запросами. `quickKey` — перечитать быструю часть
+ *  (`/api/today`, цифры меню; прежние цифры видны, пока идёт запрос). `projectsKey` — строки «Проекты»/«Техкарты»
+ *  (`/api/today/projects`, полный набор фактов списка «Проекты», до секунды): только пока открыта главная (не `null`) и
+ *  только когда быстрая часть их обещала; меню их не перечитывает — до следующего захода на главную видны прежние.
+ *  Без входа (`null`) ничего не спрашивает. */
+export function useToday(principal: Principal | null, quickKey: unknown = 0, projectsKey: number | null = null): Load<TodayData> {
   const [load, setLoad] = useState<Load<TodayData>>({ state: "loading" });
+  const [wantsProjects, setWantsProjects] = useState(false);
   const userId = principal?.user.id, level = principal?.access_level;
+  const onHome = useRef(projectsKey !== null);
+  onHome.current = projectsKey !== null;
   useEffect(() => {
     if (!userId) return;
     let live = true;
@@ -105,23 +111,33 @@ export function useToday(principal: Principal | null, refresh = 0): Load<TodayDa
       .then((result) => {
         if (!live) return;
         const later = (result.later ?? []).includes("projects");
-        // Пока проекты пересчитываются, прежние их строки (и цифры меню) остаются.
-        setLoad((current) => ({ state: "ready", data: {
-          today: result.today ?? "", later: later ? "loading" : "none",
-          rows: [...(result.rows ?? []), ...(later && current.state === "ready" ? current.data.rows.filter((row) => PROJECT_ROW_KEYS.has(row.key)) : [])],
-        } }));
-        if (!later) return;
-        todayApi.projectRows()
-          .then((more) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
-            ...current.data, later: "none", rows: [...current.data.rows.filter((row) => !PROJECT_ROW_KEYS.has(row.key)), ...(more.rows ?? [])],
-          } }); })
-          .catch((reason) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
-            ...current.data, later: "error", laterError: failureText(reason, "не посчитаны"),
-          } }); });
+        setWantsProjects(later);
+        // Строки проектов остаются прежними до своего запроса; на главной до него — «считаю…».
+        setLoad((current) => {
+          const kept = later && current.state === "ready" ? current.data.rows.filter((row) => PROJECT_ROW_KEYS.has(row.key)) : [];
+          const stage = !later ? "none" : current.state === "ready" && current.data.later !== "none" ? current.data.later
+            : onHome.current && !kept.length ? "loading" : "none";
+          return { state: "ready", data: { today: result.today ?? "", later: stage, rows: [...(result.rows ?? []), ...kept],
+            laterError: current.state === "ready" ? current.data.laterError : undefined } };
+        });
       })
       .catch((reason) => { if (live) setLoad({ state: "error", error: failureText(reason, "Дела не загрузились") }); });
     return () => { live = false; };
-  }, [userId, level, refresh]);
+  }, [userId, level, quickKey]);
+  useEffect(() => {
+    if (!userId || projectsKey === null || !wantsProjects) return;
+    let live = true;
+    setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: { ...current.data, later: "loading" } });
+    todayApi.projectRows()
+      .then((more) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
+        ...current.data, later: "none", laterError: undefined,
+        rows: [...current.data.rows.filter((row) => !PROJECT_ROW_KEYS.has(row.key)), ...(more.rows ?? [])],
+      } }); })
+      .catch((reason) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
+        ...current.data, later: "error", laterError: failureText(reason, "не посчитаны"),
+      } }); });
+    return () => { live = false; };
+  }, [userId, level, projectsKey, wantsProjects]);
   return load;
 }
 

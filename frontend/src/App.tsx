@@ -16,7 +16,6 @@ import {
 } from "./api";
 import { DraftProvider, DraftStore } from "./formDrafts";
 import { setPersonalViewsUser } from "./personalViews";
-import { useCollapsedGroups } from "./useCollapsedGroups";
 import { setScanDeviceUser } from "./ScanAgent";
 import {
   accessLevelOf,
@@ -30,6 +29,7 @@ import {
   manualJobsDestination,
   myWork,
   navKey,
+  useOpenBlocks,
   procurementMenuTab,
   runsTheSystem,
   sectionOfTab,
@@ -127,10 +127,8 @@ function bindPersonalState(userId: string | null) {
 export function App() {
   const [principal, setPrincipal] = useState<Principal | null>(null);
   const viewerId = principal?.viewing?.viewer.id ?? principal?.user.id;
-  // «Моя работа» first, the other blocks folded by default (RD5a): the stored set holds the blocks toggled away from their
-  // default — folded for a person with own screens, open for one without (a new key: the old «collapsed» list is not
-  // reread with the new meaning).
-  const sidebarGroups = useCollapsedGroups(viewerId ? `erp-sidebar-toggled:${viewerId}` : null);
+  // «Моя работа» first, the other blocks folded by default (RD5a); the blocks a person opened are kept as a list.
+  const openBlocks = useOpenBlocks(viewerId ? `erp-sidebar-open:${viewerId}` : null);
   function acceptPrincipal(next: Principal | null) {
     bindPersonalState(next?.user.id ?? null);
     // Every request names the person on screen; the server refuses it once the session is someone else's (SHELL-04).
@@ -273,16 +271,29 @@ export function App() {
   const visibleNav = useMemo(() => (principal ? visibleNavFor(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const myWorkItems = useMemo(() => (principal ? myWork(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
-  // «Мои дела» for the home screen and the numbers of «Моя работа». Read again on every return to the home screen and every two minutes — not on each menu click: for a full-access level
-  // it reads the project facts of «Проекты».
-  const [todayTick, setTodayTick] = useState(0);
+  // «Мои дела» for the home screen and the numbers of «Моя работа». The quick part (`/api/today`) is read on every return
+  // to the home screen and every two minutes while the tab is in sight (a hidden tab polls nothing and catches up when it
+  // comes back); the project rows (`/api/today/projects`, the whole «Проекты» facts) only while the home screen is open.
   const onHome = place.section === "cabinet" && !place.block;
-  useEffect(() => { if (onHome) setTodayTick((tick) => tick + 1); }, [onHome, visit]);
+  const [quickTick, setQuickTick] = useState(0);
+  // The mount read already covers a first view of the home screen: no second request for it.
+  const homeSeen = useRef<number | null>(onHome ? visit : null);
   useEffect(() => {
-    const timer = window.setInterval(() => setTodayTick((tick) => tick + 1), TODAY_REFRESH_MS);
-    return () => window.clearInterval(timer);
+    if (!onHome || homeSeen.current === visit) return;
+    homeSeen.current = visit;
+    setQuickTick((tick) => tick + 1);
+  }, [onHome, visit]);
+  useEffect(() => {
+    let missed = false;
+    const timer = window.setInterval(() => {
+      if (document.hidden) { missed = true; return; }
+      setQuickTick((tick) => tick + 1);
+    }, TODAY_REFRESH_MS);
+    const back = () => { if (!document.hidden && missed) { missed = false; setQuickTick((tick) => tick + 1); } };
+    document.addEventListener("visibilitychange", back);
+    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", back); };
   }, []);
-  const today = useToday(place.tsd ? null : principal, todayTick);
+  const today = useToday(place.tsd ? null : principal, quickTick, onHome && !place.tsd ? visit : null);
   const workCounts = useMemo(() => principal && today.state === "ready" ? sectionCounts(myDeeds(today.data.rows, principal, myWorkItems)) : {},
     [today, principal, myWorkItems]);
 
@@ -552,10 +563,10 @@ export function App() {
             // A screen already in «Моя работа» is not repeated in its block; a block left empty goes.
             const items = block.items.filter((item) => !workKeys.has(navKey(item)));
             if (!items.length) return null;
-            const expanded = currentBlock === block.id || (foldByDefault ? sidebarGroups.collapsed.has(block.id) : !sidebarGroups.collapsed.has(block.id));
+            const expanded = currentBlock === block.id || (openBlocks.open ? openBlocks.open.has(block.id) : !foldByDefault);
             return <div className="nav-group" key={block.id}>
               <h4><button type="button" className="nav-group-toggle" aria-expanded={expanded} aria-disabled={currentBlock === block.id}
-                aria-controls={`nav-block-${block.id}`} onClick={() => { if (currentBlock !== block.id) sidebarGroups.toggle(block.id); }}>
+                aria-controls={`nav-block-${block.id}`} onClick={() => { if (currentBlock !== block.id) openBlocks.toggle(block.id, foldByDefault ? [] : blocks.map(({ id }) => id)); }}>
                 <span className="caret" aria-hidden="true">{expanded ? "▾" : "▸"}</span>{block.title}
                 {!expanded && <span className="nav-group-count" aria-hidden="true"> · {items.length}</span>}
               </button></h4>
