@@ -11,6 +11,10 @@ it.each([
   ["2,50", null],
   ["0,5: 1,10; 0,75: 1,20", null],
   ["", null],
+  // The server's `_NUMBER` has no sign and only «мм» is cut: what it cannot read, the screen does not judge either.
+  ["-1,10–1,20", null],
+  ["+2,50 ± 0,05", null],
+  ["1,10–1,20 mm", null],
 ] as const)("toleranceBounds(%s) = %j, as the server's bounds", (text, expected) => {
   expect(toleranceBounds(text)).toEqual(expected);
 });
@@ -18,6 +22,7 @@ it.each([
 it("one number is a nominal; with a given tolerance it gets bounds", () => {
   expect(nominalOf("2,50 мм")).toBe(2.5);
   expect(nominalOf("2,45–2,55")).toBeNull();
+  expect(nominalOf("-2,50")).toBeNull();
   expect(toleranceBounds("1,15", 0.05)).toEqual([1.1, 1.2]);
 });
 

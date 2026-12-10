@@ -2,7 +2,7 @@
 .mw-card { display: grid; gap: 10px; padding: 16px; }
 .mw-head { display: flex; align-items: center; gap: 8px; }
 .mw-head h2 { margin: 0; font-size: 18px; }
-.mw-x { min-width: 44px; font-size: 20px; line-height: 1; }
+.mw-x { min-width: 44px; min-height: 44px; font-size: 20px; line-height: 1; }
 .mw-h { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
 .mw-sub { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
 .mw-hint { margin: 0; color: var(--muted-foreground); font-size: 13px; }

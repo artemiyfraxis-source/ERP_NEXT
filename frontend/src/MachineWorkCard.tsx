@@ -215,7 +215,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
           : "на станке ещё не записана"}</span>
         {nextPending && <span className="mw-setup-verdict mw-sub">для следующей: сверяю с ЭТК…</span>}
         {nextVerdict && nextVerdict.kind !== "none" && <span className={`mw-setup-verdict${nextVerdict.kind === "fits" ? "" : " tone-warn"}`}>
-          для следующей: {verdictText(nextVerdict)}</span>}
+          для следующей: {verdictText(nextVerdict, record ? formatServerMoment(record.at) : "")}</span>}
         {pendingSetup > 0 && <span className="mw-setup-verdict tone-warn">ждёт наладки{pendingSetup > 1 ? ` · ${pendingSetup}` : ""}</span>}</span>
         <button type="button" className="secondary" onClick={openSetup}>Наладка…</button>
       </div>

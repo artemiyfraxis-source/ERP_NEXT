@@ -3,20 +3,26 @@ import { formatNumber } from "./format";
 
 /** Один разбор допуска ЭТК на экране (RD7 10.12.2026; ревью: у пресса и у окна наладки было два разных): как у сервера
  *  `press_setup_check.bounds` / `nominal` — «1,10–1,20» (дефис, короткое и длинное тире), «2,50 ± 0,05», одно число —
- *  номинал без допуска; границы включительно с запасом сервера 0,0005 (`MARGIN`). Числа — `parseDecimal` (запятая).
+ *  номинал без допуска; числа без знака, единица — только «мм» (тот же `_NUMBER`); границы включительно с запасом
+ *  сервера 0,0005 (`MARGIN`). Числа — `parseDecimal` (запятая).
  *  Им пользуются карточка ОБ.099, окно наладки станка без связи и карточка «счёт вручную». */
 
 export const MARGIN = 0.0005;
 /** Границы без хвостов двоичной арифметики: 9,7 − 0,2 = 9,5, а не 9,4999…. */
 const round = (value: number) => Math.round(value * 1e6) / 1e6;
-const NUMBER = "([+−-]?\\d+(?:[.,]\\d+)?)";
+/** Число допуска — как `_NUMBER` сервера (`press_setup_check`): без знака, запятая или точка. «-1,10–1,20» сервер не
+ *  разбирает — и экран его не судит. */
+const NUMBER = "(\\d+(?:[.,]\\d+)?)";
 const DASH = "[–—-]";
+/** Отклонения отдельного допуска ЭТК («0…+5», «−0,5…+0,5», «±0,2») — со знаком: у сервера такого разбора нет. */
+const SIGNED = "([+−-]?\\d+(?:[.,]\\d+)?)";
 
 /** Число со знаком: «+5», «-0,2», «−0,2» (`parseDecimal` берёт и знак, «−» — минус). */
 export function signedNumber(text: string): number | null {
   return parseDecimal(text.replace(/\s+/g, "").replace(/^−/, "-"));
 }
-const withoutUnit = (text: string) => (text ?? "").replace(/\s*(мм|mm)\.?\s*$/i, "").trim();
+/** Как сервер: снимается только «мм» в конце. */
+const withoutUnit = (text: string) => (text ?? "").replace(/\s*мм\s*$/, "").trim();
 
 /** Допуск ЭТК числами: «1,10–1,20» / «1,10—1,20» / «1,10-1,20» → [1,10; 1,20]; «1,15 ± 0,05» → [1,10; 1,20]; одно число —
  *  только с данным допуском `tolerance` (± от номинала), иначе null; другой вид (по сечениям «0,5: 1,10; …») — null. */
@@ -66,12 +72,12 @@ export function parseNorm(nominalText: string, toleranceText = "", unit = "мм"
   if (nominal === null) return null;
   const tolerance = withoutUnit(toleranceText ?? "");
   if (!tolerance) return { nominal, min: null, max: null, unit, text: `${shown(nominal)} ${unit}`.trim() };
-  const symmetric = new RegExp(`^±\\s*${NUMBER}$`).exec(tolerance);
+  const symmetric = new RegExp(`^±\\s*${SIGNED}$`).exec(tolerance);
   if (symmetric) {
     const delta = signedNumber(symmetric[1]);
     return delta === null ? null : { nominal, min: round(nominal - delta), max: round(nominal + delta), unit, text: `${shown(nominal)} ± ${shown(delta)} ${unit}`.trim() };
   }
-  const span = new RegExp(`^${NUMBER}\\s*(?:…|\\.\\.\\.|\\.\\.|[–—])\\s*${NUMBER}$`).exec(tolerance);
+  const span = new RegExp(`^${SIGNED}\\s*(?:…|\\.\\.\\.|\\.\\.|[–—])\\s*${SIGNED}$`).exec(tolerance);
   if (span) {
     const low = signedNumber(span[1]), high = signedNumber(span[2]);
     if (low === null || high === null) return null;

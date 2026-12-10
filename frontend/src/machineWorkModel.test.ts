@@ -64,6 +64,8 @@ it("a cutter fits only when length, strip layers and layer diameters all match a
   expect(needs.needs.jacket_strip_mm).toMatchObject({ kind: "number", norm: { min: 9.3, max: 10.1 } });
   expect(setupVerdict(needs, held("RTK 031", "", SET), record())).toEqual({ kind: "fits" });
   expect(verdictText(setupVerdict(needs, held("RTK 031", "", SET), record()))).toBe("наладка подходит — новая не нужна");
+  // The record's date is shown so the operator judges its age himself.
+  expect(verdictText(setupVerdict(needs, held("RTK 031", "", SET), record()), "10.11 08:00")).toBe("наладка от 10.11 08:00 — подходит, новая не нужна");
 });
 
 it("same wire, another length or strip: «провод тот же — проверьте длину и разделку: …», never «подходит»", () => {
@@ -114,7 +116,7 @@ it("the latest journal record is the one standing; rows other than the next are 
 });
 
 it("plain wire strips map to the start/end strip parameters of the machine's model", () => {
-  const row = cut("w", "ПВАМ 0,5", { length_mm: "120", strip_a: "6", strip_b: "4" });
+  const row = cut("w", "ПВАМ 0,5", { length_mm: "120", strip_a: "6", strip_b: "4", strip_a_mode: "full", strip_b_mode: "full" });
   const needs = lineNeeds(asCut(row), new Set(["length_mm", "strip_front_mm", "strip_back_mm"]));
   expect(Object.keys(needs.needs).sort()).toEqual(["length_mm", "strip_back_mm", "strip_front_mm", "wire"]);
   expect(setupVerdict(needs, held("ПВАМ 0,5", "", { length_mm: "120", strip_front_mm: "6", strip_back_mm: "4" }), record())).toEqual({ kind: "fits" });
@@ -126,4 +128,47 @@ it("«+N» adds to the recorded total and never goes below zero", () => {
   expect(plus(18, 10)).toBe(28);
   expect(plus(null, 1)).toBe(1);
   expect(plus(0, -5)).toBe(0);
+});
+
+/** ОБ.019 без агента: зачистка и стягивание начала и конца. */
+const OB019 = new Set(["length_mm", "strip_front_mm", "strip_back_mm", "pull_front_mm", "pull_back_mm"]);
+const wireRow = (mode: "full" | "partial") => cut("w", "ПВАМ 0,5", { length_mm: "120", strip_a: "6", strip_b: "6", strip_a_mode: mode, strip_b_mode: mode });
+const FULL_6 = { length_mm: "120", strip_front_mm: "6", strip_back_mm: "6", pull_front_mm: "8", pull_back_mm: "8" };
+
+it("a partial strip is compared by the pull the server's recipe gives (half the strip); a setup for a full strip does not fit it", () => {
+  expect(setupVerdict(lineNeeds(asCut(wireRow("full")), OB019), held("ПВАМ 0,5", "", FULL_6), record())).toEqual({ kind: "fits" });
+  const partial = setupVerdict(lineNeeds(asCut(wireRow("partial")), OB019), held("ПВАМ 0,5", "", FULL_6), record());
+  expect(verdictText(partial)).toBe("провод тот же — проверьте разделку: 6 · частичная");
+  expect(setupVerdict(lineNeeds(asCut(wireRow("partial")), OB019), held("ПВАМ 0,5", "", { ...FULL_6, pull_front_mm: "3", pull_back_mm: "3" }), record()))
+    .toEqual({ kind: "fits" });
+  // A machine without pull parameters cannot record a partial strip: it is to be checked.
+  const noPull = new Set(["length_mm", "strip_front_mm", "strip_back_mm"]);
+  expect(lineNeeds(asCut(wireRow("partial")), noPull).loose).toEqual(["strip"]);
+  expect(lineNeeds(asCut({ ...wireRow("partial"), strip_b_mode: "full" }), noPull).shown.strip).toBe("6 · частичная А");
+});
+
+it("a machine without a setup model never «подходит» when the row sets a length or a strip — unknown is «проверьте»", () => {
+  const needs = lineNeeds(asCut(cut("c", "RTK 031", { strip_a: "9,7/4,6/3", strip_b: "9,7/4,6/3" })), new Set());
+  expect(needs.loose).toEqual(["length", "strip"]);
+  expect(verdictText(setupVerdict(needs, held("RTK 031"), record()))).toBe("провод тот же — проверьте длину и разделку: 4\u202f855 мм, 9,7/4,6/3");
+  // The model lacks only the length: the length is unknown, not skipped.
+  expect(lineNeeds(asCut(wireRow("full")), new Set(["strip_front_mm", "strip_back_mm"])).loose).toEqual(["length"]);
+});
+
+it("coax is recognised by the ETK, not by a «/»: a one-layer program is compared on the cutter", () => {
+  const one = { stripProgram: { boundaries: [{ layer: "dielectric", value: "9,7", tolerance: "±0,2" }] } };
+  const etk = { document: { operations: [{ position: 2, fields: { cutTolerance: "0…+5 мм", coax: one } }] }, position: 2 };
+  const row = cut("c", "RTK 031", { strip_a: "9,7", strip_a_mode: "full" });
+  const needs = lineNeeds(asCut(row), CUTTER, etk);
+  expect(needs.needs.dielectric_strip_mm).toMatchObject({ kind: "number", norm: { min: 9.5, max: 9.9 } });
+  expect(needs.loose).toEqual([]);
+  expect(setupVerdict(needs, held("RTK 031", "", { length_mm: "4856", dielectric_strip_mm: "9.6" }), record())).toEqual({ kind: "fits" });
+  expect(verdictText(setupVerdict(needs, held("RTK 031", "", { length_mm: "4856", dielectric_strip_mm: "8" }), record()))).toBe("провод тот же — проверьте разделку: 9,7");
+});
+
+it("a stored setup without a journal record is never «подходит»", () => {
+  const needs = lineNeeds(asCut(coaxRow), CUTTER, ETK);
+  const verdict = setupVerdict(needs, held("RTK 031", "", SET), null);
+  expect(verdictText(verdict)).toBe("проверьте: записи о наладке в журнале нет");
+  expect(verdictWord(verdict)).toBe("проверить: нет записи в журнале");
 });

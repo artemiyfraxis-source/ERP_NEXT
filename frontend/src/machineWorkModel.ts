@@ -45,8 +45,8 @@ const mm = (value: string | number) => `${formatNumber(value, { digits: 2 })} м
 /** Что требуется от одного параметра: число с допуском (или только номинал) либо имя (провод, клемма, аппликатор). */
 export type Need = { kind: "number"; norm: Norm } | { kind: "name"; text: string; applicator: boolean };
 /** Группа для слов карточки: «проверьте длину и разделку». */
-export type NeedGroup = "length" | "strip" | "diameters" | "crimp";
-const GROUP_WORDS: Record<NeedGroup, string> = { length: "длину", strip: "разделку", diameters: "диаметры слоёв", crimp: "высоту обжима" };
+export type NeedGroup = "length" | "strip" | "diameters" | "crimp" | "applicator";
+const GROUP_WORDS: Record<NeedGroup, string> = { length: "длину", strip: "разделку", diameters: "диаметры слоёв", crimp: "высоту обжима", applicator: "аппликатор" };
 const IDENTITY_LABELS: Record<string, string> = { wire: "Провод", contact: "Клемма", applicator: "Аппликатор" };
 
 /** Что строка требует от наладки станка. `needs` — по ключам: «wire», «contact», «applicator» и параметры модели
@@ -98,14 +98,25 @@ function stripShown(a: string | null, b: string | null): string {
   return left || right;
 }
 
-/** Что строке нужно от наладки станка. `keys` — параметры модели наладки станка (null — модель неизвестна: числа не
- *  сравниваются, аппликатор — да); `etk` — ЭТК операции строки (допуск длины, программа зачистки коакса по слоям). */
+/** Стягивание (снятие пробки) при зачистке — как рецепт сервера (`equipment_setup/recipes.py`, владелец 19.11.2026):
+ *  полная зачистка — зачистка + 2,00 (не больше 655,35), частичная — половина зачистки (0,005 вверх). */
+const PULL_MAX = 655.35;
+export function pullFor(strip: number, partial: boolean): number {
+  return partial ? Math.round(strip * 0.5 * 100 + 1e-9) / 100 : Math.min(Math.round((strip + 2) * 100) / 100, PULL_MAX);
+}
+
+/** Что строке нужно от наладки станка. `keys` — параметры модели наладки станка (null или пусто — модели нет); `etk` —
+ *  ЭТК операции строки (допуск длины, программа зачистки коакса по слоям). Правило вердикта: что строка задаёт, а
+ *  модель станка не записывает или экран не может сравнить (нет параметра, нет программы по слоям, концы разные,
+ *  режим зачистки не задан), — в `loose`: это не подтверждается и называется в «проверьте …». */
 export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | null = null, etk: LineEtk | null = null): LineNeeds {
   const result: LineNeeds = { needs: {}, groups: {}, shown: {}, loose: [] };
   if (!line) return result;
   const has = (key: string) => Boolean(keys?.has(key));
+  const loose = (group: NeedGroup) => { if (!result.loose.includes(group)) result.loose.push(group); };
+  /** Число, которое строка задаёт: есть параметр в модели — сравнивается, нет — не подтвердить («проверьте»). */
   const number = (key: string, group: NeedGroup, norm: Norm | null) => {
-    if (!norm || !has(key)) return;
+    if (!norm || !has(key)) { loose(group); return; }
     result.needs[key] = { kind: "number", norm };
     result.groups[key] = group;
   };
@@ -117,10 +128,13 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
     const height = one(distinct(crimp.map((item) => item.crimp_height)));
     if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false };
     if (contact) result.needs.contact = { kind: "name", text: contact, applicator: false };
-    if (applicator && (keys === null || has("applicator"))) result.needs.applicator = { kind: "name", text: applicator, applicator: true };
+    if (applicator) {
+      if (keys === null || has("applicator")) result.needs.applicator = { kind: "name", text: applicator, applicator: true };
+      else { loose("applicator"); result.shown.applicator = applicator; }
+    }
     if (height && !height.includes(":")) {
+      result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}`;
       number("crimp_height_mm", "crimp", parseNorm(height));
-      if (result.needs.crimp_height_mm) result.shown.crimp = `${height}${/\d$/.test(height) ? " мм" : ""}`;
     }
     return result;
   }
@@ -129,42 +143,58 @@ export function lineNeeds(line: QueueLine | null, keys: ReadonlySet<string> | nu
   const wire = (row.wire_name || row.wire || "").trim();
   if (wire) result.needs.wire = { kind: "name", text: wire, applicator: false };
   if (row.length_mm) {
-    number("length_mm", "length", parseNorm(row.length_mm, textOf(fields.cutTolerance)));
     result.shown.length = mm(row.length_mm);
+    number("length_mm", "length", parseNorm(row.length_mm, textOf(fields.cutTolerance)));
   }
-  const sideA = row.strip_a !== null ? (row.strip_a ?? "") : null, sideB = row.strip_b !== null ? (row.strip_b ?? "") : null;
+  const sideA = row.strip_a !== null ? (row.strip_a ?? "").trim() : null, sideB = row.strip_b !== null ? (row.strip_b ?? "").trim() : null;
+  const diameters = (row.diameters ?? "").split("/").map((item) => item.trim());
+  const hasDiameters = diameters.some((item) => parseDecimal(item) !== null);
   const strip = stripShown(sideA, sideB);
-  if (strip) {
-    result.shown.strip = strip;
-    const coax = [sideA, sideB].some((value) => (value ?? "").includes("/"));
-    const before = Object.keys(result.needs).length;
-    if (coax && Object.values(LAYER_KEYS).some(has)) {
-      const sides = ([["A", sideA], ["B", sideB]] as const).filter(([, value]) => value !== null).map(([side]) => coaxLayers(fields, side));
-      const layers = sides.every(Boolean) && sides.length ? sides as Record<string, { value: string; tolerance: string }>[] : null;
+  if (strip || sideA !== null || sideB !== null) {
+    const ends = ([["A", "А", sideA, row.strip_a_mode], ["B", "Б", sideB, row.strip_b_mode]] as const).filter(([, , value]) => value !== null);
+    const partial = ends.filter(([, , , mode]) => mode === "partial").map(([, name]) => name);
+    result.shown.strip = `${strip || "размер не задан"}${partial.length ? ` · частичная${partial.length < ends.length ? ` ${partial.join(", ")}` : ""}` : ""}`;
+    // Коакс — по ЭТК (размеры коакса у операции) или по диаметрам слоёв строки; «/» в тексте — только подсказка без ЭТК.
+    const coax = Boolean(fields.coax || fields.coaxB) || hasDiameters || [sideA, sideB].some((value) => (value ?? "").includes("/"));
+    if (ends.some(([, , value]) => !value)) loose("strip");  // конец зачищается, а размер в ЭТК не задан
+    if (coax) {
+      const sides = ends.map(([side]) => coaxLayers(fields, side));
+      const layers = sides.length && sides.every(Boolean) ? sides as Record<string, { value: string; tolerance: string }>[] : null;
       const same = layers && Object.keys(LAYER_KEYS).every((layer) => layers.every((item) => JSON.stringify(item[layer] ?? null) === JSON.stringify(layers[0][layer] ?? null)));
-      if (layers && same) {
-        for (const [layer, key] of Object.entries(LAYER_KEYS)) {
-          const own = layers[0][layer];
-          if (own?.value) number(key, "strip", parseNorm(own.value, own.tolerance));
-        }
-      }
-      if (Object.keys(result.needs).length === before) result.loose.push("strip");
-    } else if (!coax && WIRE_STRIP_KEYS.some(has)) {
-      const a = parseNorm(sideA ?? ""), b = parseNorm(sideB ?? "");
+      const named = layers && same ? Object.entries(LAYER_KEYS).filter(([layer]) => layers[0][layer]?.value) : [];
+      if (!named.length) loose("strip");
+      for (const [layer, key] of named) number(key, "strip", parseNorm(layers![0][layer].value, layers![0][layer].tolerance));
+      // Частичная разделка коакса: стягивания в модели автомата роторной разделки нет — её проверяют.
+      if (partial.length) loose("strip");
+    } else {
+      const a = sideA ? parseNorm(sideA) : null, b = sideB ? parseNorm(sideB) : null;
       if (has("strip_front_mm") || has("strip_back_mm")) {
-        if (sideA) number("strip_front_mm", "strip", a);
-        if (sideB) number("strip_back_mm", "strip", b);
-      } else if (!sideA || !sideB || sideA === sideB) number("strip_mm", "strip", a ?? b);
-      if (Object.keys(result.needs).length === before) result.loose.push("strip");
+        if (sideA !== null) number("strip_front_mm", "strip", a);
+        if (sideB !== null) number("strip_back_mm", "strip", b);
+      } else if (has("strip_mm") && (sideA === null || sideB === null || sideA === sideB)) number("strip_mm", "strip", a ?? b);
+      else loose("strip");
+      // Режим зачистки: у станка со стягиванием — ожидаемое стягивание по режиму; без параметра стягивания частичная
+      // (и неизвестный режим) не подтверждается, полная — обычная зачистка.
+      const pulls: [string, string | null, CuttingQueueRow["strip_a_mode"], NormSource][] = has("pull_front_mm") || has("pull_back_mm")
+        ? [["pull_front_mm", sideA, row.strip_a_mode, a], ["pull_back_mm", sideB, row.strip_b_mode, b]]
+        : has("pull_mm") && (sideA === null || sideB === null || (sideA === sideB && row.strip_a_mode === row.strip_b_mode))
+          ? [["pull_mm", sideA ?? sideB, sideA !== null ? row.strip_a_mode : row.strip_b_mode, a ?? b]] : [];
+      if (pulls.length) {
+        for (const [key, value, mode, norm] of pulls) {
+          if (value === null) continue;
+          if (!mode || norm?.nominal == null) { loose("strip"); continue; }
+          number(key, "strip", parseNorm(String(pullFor(norm.nominal, mode === "partial")).replace(".", ",")));
+        }
+      } else if (partial.length || ends.some(([, , , mode]) => !mode)) loose("strip");
     }
   }
-  const diameters = (row.diameters ?? "").split("/").map((item) => item.trim());
-  if (diameters.some((item) => parseDecimal(item) !== null)) {
-    diameters.forEach((item, index) => { if (DIAMETER_KEYS[index] && parseDecimal(item) !== null) number(DIAMETER_KEYS[index], "diameters", parseNorm(item)); });
-    if (DIAMETER_KEYS.some((key) => result.needs[key])) result.shown.diameters = `Ø ${diameters.join("/")} мм`;
+  if (hasDiameters) {
+    result.shown.diameters = `Ø ${diameters.join("/")} мм`;
+    diameters.forEach((item, index) => { if (parseDecimal(item) !== null) number(DIAMETER_KEYS[index] ?? "", "diameters", parseNorm(item)); });
   }
   return result;
 }
+type NormSource = Norm | null;
 
 /** Последняя запись журнала наладки (по времени) — та, что стоит на станке. */
 export function lastRecord(history: UnitSetup["history"] | null | undefined): UnitSetup["history"][number] | null {
@@ -186,7 +216,7 @@ export type SetupVerdict =
   | { kind: "needed"; differences: SetupDifference[] } // другой провод / клемма / аппликатор: нужна наладка
   /** Провод и прочее то же, но наладку не подтвердить: числа не записаны / вне допуска / не сравнить, или последняя
    *  наладка принята «как есть» / не сверена с ЭТК — что проверить, словами. */
-  | { kind: "check"; why: "values" | "as_is" | "not_checked"; sameWire: boolean; groups: NeedGroup[]; shown: string[] };
+  | { kind: "check"; why: "values" | "as_is" | "not_checked" | "no_record"; sameWire: boolean; groups: NeedGroup[]; shown: string[] };
 
 const sameName = (need: Extract<Need, { kind: "name" }>, held: string) => {
   if (!held.trim()) return false;
@@ -202,11 +232,12 @@ export function numberFits(norm: Norm, held: string | null | undefined): boolean
   return norm.nominal !== null && Math.abs(value - norm.nominal) < MARGIN;
 }
 
-const ORDER: NeedGroup[] = ["length", "strip", "diameters", "crimp"];
+const ORDER: NeedGroup[] = ["length", "strip", "diameters", "crimp", "applicator"];
 
 /** Подходит ли записанная наладка станка строке. «Подходит» — только когда всё, что строка задаёт (провод, клемма,
- *  аппликатор, длина, разделка, диаметры, высота обжима — что есть в модели станка), записано и в допуске, а последняя
- *  запись не принята «как есть» и сверена с ЭТК. Это подсказка: сервер наладку при начале работы не проверяет. */
+ *  аппликатор, длина, разделка, диаметры, высота обжима), есть в модели станка, записано и в допуске, а последняя запись
+ *  журнала есть, не принята «как есть» и сверена с ЭТК. Неизвестное и несравнимое — «проверьте …». Это подсказка: сервер
+ *  наладку при начале работы не проверяет. */
 export function setupVerdict(line: LineNeeds, configuration: UnitSetup["configuration"], record: UnitSetup["history"][number] | null = null): SetupVerdict {
   const entries = Object.entries(line.needs);
   if (!entries.length && !line.loose.length) return { kind: "none" };
@@ -222,7 +253,7 @@ export function setupVerdict(line: LineNeeds, configuration: UnitSetup["configur
   const numeric = entries.filter(([, need]) => need.kind === "number") as [string, Extract<Need, { kind: "number" }>][];
   const all = new Set<NeedGroup>([...numeric.map(([key]) => line.groups[key]), ...line.loose]);
   const failing = new Set<NeedGroup>([...line.loose, ...numeric.filter(([key, need]) => !numberFits(need.norm, held?.values?.[key])).map(([key]) => line.groups[key])]);
-  const why = record?.as_is ? "as_is" : recordNotChecked(record) ? "not_checked" : failing.size ? "values" : null;
+  const why = !record ? "no_record" : record.as_is ? "as_is" : recordNotChecked(record) ? "not_checked" : failing.size ? "values" : null;
   if (!why) return { kind: "fits" };
   const groups = ORDER.filter((group) => (why === "values" ? failing : all).has(group));
   return { kind: "check", why, sameWire: Boolean(line.needs.wire), groups, shown: groups.map((group) => line.shown[group] ?? "").filter(Boolean) };
@@ -245,18 +276,21 @@ export function verdictWord(verdict: SetupVerdict): string {
   if (verdict.kind === "check") {
     if (verdict.why === "as_is") return "проверить: принята «как есть»";
     if (verdict.why === "not_checked") return "проверить: не сверена с ЭТК";
+    if (verdict.why === "no_record") return "проверить: нет записи в журнале";
     return `проверить: ${joinWords(verdict.groups.map((group) => GROUP_WORDS[group]))}`;
   }
   return "";
 }
 
-/** Строка для полосы наладки: «наладка подходит — новая не нужна» / «нужна наладка: Провод RTK 031 (стоит ПВАМ 0,5)» /
- *  «провод тот же — проверьте длину и разделку: 4 855 мм, 9,7/4,6/3» / «последняя наладка принята „как есть“ — …». */
-export function verdictText(verdict: SetupVerdict): string {
-  if (verdict.kind === "fits") return "наладка подходит — новая не нужна";
+/** Строка для полосы наладки: «наладка от 10.12 08:00 — подходит, новая не нужна» (дата записи — пусть оператор сам
+ *  судит о давности) / «нужна наладка: Провод RTK 031 (стоит ПВАМ 0,5)» / «провод тот же — проверьте длину и разделку:
+ *  4 855 мм, 9,7/4,6/3» / «последняя наладка принята „как есть“ — …» / «проверьте: записи о наладке в журнале нет». */
+export function verdictText(verdict: SetupVerdict, at = ""): string {
+  if (verdict.kind === "fits") return at ? `наладка от ${at} — подходит, новая не нужна` : "наладка подходит — новая не нужна";
   if (verdict.kind === "needed") return `нужна наладка: ${verdict.differences
     .map((item) => `${item.label} ${item.need}${item.now ? ` (стоит ${item.now})` : ""}`).join("; ")}`;
   if (verdict.kind === "check") {
+    if (verdict.why === "no_record") return "проверьте: записи о наладке в журнале нет";
     const what = verdict.groups.length ? `${joinWords(verdict.groups.map((group) => GROUP_WORDS[group]))}${verdict.shown.length ? `: ${verdict.shown.join(", ")}` : ""}` : "наладку";
     const head = verdict.why === "as_is" ? "последняя наладка принята «как есть» — "
       : verdict.why === "not_checked" ? "последняя наладка не сверена с ЭТК — "

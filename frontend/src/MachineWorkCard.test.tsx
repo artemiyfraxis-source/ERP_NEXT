@@ -42,7 +42,7 @@ type Post = { url: string; body: unknown };
 
 function cutRow(index: number) {
   return { key: `c${index}`, task_id: "t", operation_id: `o${index}`, task_number: "", project: "801К.", item: "КБ1", group_number: null, wire: null,
-    wire_name: index === 0 ? "RTK 031" : "ПВАМ 0,5", length_mm: "100", planned: "10", done: "0", left: "10", strip_a: null as string | null, strip_a_mode: null, strip_b: null as string | null, strip_b_mode: null,
+    wire_name: index === 0 ? "RTK 031" : "ПВАМ 0,5", length_mm: "100", planned: "10", done: "0", left: "10", strip_a: null as string | null, strip_a_mode: null as "full" | "partial" | null, strip_b: null as string | null, strip_b_mode: null as "full" | "partial" | null,
     laser_mark: null, marking_mode: null as "full" | "ends" | null, operator_names: [], warnings: [], blocked: null as string | null, setup_change: false, setup_text: "" };
 }
 
@@ -250,8 +250,11 @@ it("cutting rows sit in the same table with strips and marking; the setup line s
 
 const CUTTER_PARAMS = [{ key: "length_mm", label: "Длина реза", unit: "мм" }, { key: "jacket_strip_mm", label: "Снятие оболочки", unit: "мм" }];
 const CUTTER_SET = { values: { length_mm: "4857.5", jacket_strip_mm: "9.7" }, wire: "RTK 031", contact: "", set_by: "Наладчик", set_at: null, version: 3 };
-const coaxCut = (over: Partial<ReturnType<typeof cutRow>> = {}) => ({ ...cutRow(0), length_mm: "4855", strip_a: "9,7", strip_b: null, marking_mode: "ends" as const, ...over });
-const etkOf = (tolerance: string) => ({ card: { document: { operations: [{ position: 2, fields: { cutTolerance: tolerance } }] } }, focus: { position: 2, code: "" } });
+const coaxCut = (over: Partial<ReturnType<typeof cutRow>> = {}) => ({ ...cutRow(0), length_mm: "4855", strip_a: "9,7", strip_a_mode: "full" as const, strip_b: null, marking_mode: "ends" as const, ...over });
+/** ЭТК резки коакса: допуск длины и программа зачистки одним слоем (оболочка 9,7 ± 0,4). */
+const etkOf = (tolerance: string) => ({ card: { document: { operations: [{ position: 2, fields: { cutTolerance: tolerance,
+  coax: { stripProgram: { boundaries: [{ layer: "jacket", value: "9,7", tolerance: "±0,4" }] } } } }] } }, focus: { position: 2, code: "" } });
+const JOURNAL = [{ at: "2026-12-10T08:00:00Z", by: "Наладчик", operation: "", reason: "под работу", values: {} }];
 
 it("a blocked first cutting row is not «следующая»: it shows its reason, the next takeable row is judged with its ETK tolerance", async () => {
   mock({ cuts: [{ ...coaxCut(), key: "b", operation_id: "ob", blocked: "группа начата" }, coaxCut({ key: "n", operation_id: "on" })], parameters: CUTTER_PARAMS,
@@ -263,7 +266,7 @@ it("a blocked first cutting row is not «следующая»: it shows its reas
   expect(within(rows[1]).getByText("следующая")).toBeTruthy();
   expect(within(rows[1]).getByText("по краям")).toBeTruthy();
   const setup = screen.getByRole("group", { name: "Наладка станка" });
-  await waitFor(() => expect(setup.textContent).toContain("для следующей: наладка подходит — новая не нужна"));
+  await waitFor(() => expect(setup.textContent).toMatch(/для следующей: наладка от 10\.12 \d\d:00 — подходит, новая не нужна/));
   expect(within(rows[1]).getByText("подходит")).toBeTruthy();
 });
 
@@ -272,10 +275,10 @@ it("the same wire but a setup accepted «как есть» or a length out of to
   mock({ cuts: [coaxCut()], parameters: CUTTER_PARAMS, configuration: CUTTER_SET, history, etk: etkOf("0…+5 мм") });
   const { unmount } = open(true, { ...ROW, family: "Резка" });
   const setup = screen.getByRole("group", { name: "Наладка станка" });
-  await waitFor(() => expect(setup.textContent).toContain("последняя наладка принята «как есть» — проверьте длину: 4\u202f855 мм"));
+  await waitFor(() => expect(setup.textContent).toContain("последняя наладка принята «как есть» — проверьте длину и разделку: 4\u202f855 мм, 9,7"));
   unmount();
   vi.restoreAllMocks();
-  mock({ cuts: [coaxCut()], parameters: CUTTER_PARAMS, configuration: { ...CUTTER_SET, values: { ...CUTTER_SET.values, length_mm: "4850" } }, etk: etkOf("0…+5 мм") });
+  mock({ cuts: [coaxCut()], parameters: CUTTER_PARAMS, configuration: { ...CUTTER_SET, values: { ...CUTTER_SET.values, length_mm: "4850" } }, history: JOURNAL, etk: etkOf("0…+5 мм") });
   open(true, { ...ROW, family: "Резка" });
   const again = screen.getByRole("group", { name: "Наладка станка" });
   await waitFor(() => expect(again.textContent).toContain("провод тот же — проверьте длину: 4\u202f855 мм"));
