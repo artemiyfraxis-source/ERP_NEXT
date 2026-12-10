@@ -6122,6 +6122,8 @@ export interface KitsetAssembly {
 export interface KitsetIssueAssembly {
   index: string;
   name: string;
+  /** Тираж КБ, штук. */
+  run?: string;
   has_items: boolean;
   request: { id: string; no: string; status: string } | null;
 }
@@ -6370,9 +6372,10 @@ export const kitsetsApi = {
   /** Перед «Отправить на комплектацию»: по каждой КБ — её живая заявка (не «Отменена») или null. */
   issueState: (project: string) =>
     api<{ project: string; assemblies: KitsetIssueAssembly[] }>(`${kitsetPath(project)}/issue`),
-  issue: (project: string, deadline: string) =>
+  /** Уходят только отмеченные КБ (`indexes`): пустой или пропущенный список сервер отклоняет. */
+  issue: (project: string, deadline: string, indexes: string[]) =>
     api<{ created: Array<{ no: string; index: string; shortfall: string[] }>; skipped: string[]; already?: Array<{ index: string; no: string; status: string }>; message: string; reserve_error?: string }>(
-      `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline }) },
+      `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline, indexes }) },
     ),
   remove: (project: string) => api<{ res: KitsetDeleteResult }>(kitsetPath(project), { method: "DELETE" }),
   mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }) =>

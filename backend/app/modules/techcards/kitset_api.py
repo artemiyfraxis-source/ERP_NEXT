@@ -771,6 +771,8 @@ def track(
 
 class IssuePayload(BaseModel):
     deadline: date | None = None
+    # The КБ the person ticked: required and non-empty, so «send everything» can never come back by accident.
+    indexes: list[str] = Field(min_length=1)
 
 
 @router.get("/{project}/issue")
@@ -802,6 +804,7 @@ def issue(
     kitset = _kitset(request, project)
     result = _run(lambda: flow.issue_from_kitset(
         kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
+        indexes=payload.indexes,
     ))
     # The kits took the КБ's ГРН reserves over; what a kit did not take goes back to the lot, never held twice.
     reserve_error = reserve_flow.resync_project(

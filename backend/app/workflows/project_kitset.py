@@ -1843,30 +1843,61 @@ def kitset_issue_state(
         key = kit_key(f"{kitset.project} · {assembly.index}")
         request = live.get(key[1]) if key is not None else None
         rows.append({
-            "index": assembly.index, "name": assembly.name, "has_items": bool(assembly.components),
+            "index": assembly.index, "name": assembly.name, "run": kit_number_payload(assembly.run),
+            "has_items": bool(assembly.components),
             "request": {"id": str(request.id), "no": request.number, "status": request.status.value}
             if request is not None else None,
         })
     return rows
 
 
+def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
+    """Every refusal names the КБ: unknown, already sent (live request) or without composition."""
+    problems = []
+    by_index = {assembly.index: assembly for assembly in kitset.assemblies}
+    for index in sorted(chosen):
+        assembly = by_index.get(index)
+        key = kit_key(f"{kitset.project} · {index}")
+        sent = live.get(key[1]) if key is not None else None
+        if assembly is None:
+            problems.append(f"{index}: такой КБ нет в наборе «{kitset.project}»")
+        elif sent is not None:
+            problems.append(f"{index}: уже отправлена, заявка {sent.number} ({sent.status.value})")
+        elif not assembly.components:
+            problems.append(f"{index}: нет состава, отправлять нечего")
+    if problems:
+        raise KitsetValidationError("Не отправлено — " + "; ".join(problems) + ".")
+
+
 def issue_from_kitset(
     kitset: Kitset, deadline: date | None, actor: Actor, now: datetime,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
-    *, references_uow: Callable[[], Any] | None = None,
+    *, references_uow: Callable[[], Any] | None = None, indexes: Iterable[str] | None = None,
 ) -> IssueFromKitsetResult:
-    """One request per assembly: lines with a picked lot are reserved right away (the lot binding splits the need
-    when the lot holds less), the rest wait for delivery — the storekeeper binds them after acceptance."""
+    """One request per CHOSEN assembly (`indexes`): lines with a picked lot are reserved right away (the lot binding
+    splits the need when the lot holds less), the rest wait for delivery — the storekeeper binds them after acceptance.
+    Nothing is sent on the person's behalf (prod 663К.3, 09.12.2026: the send added КБ4 nobody chose): the HTTP route
+    requires a non-empty list; `indexes=None` is the in-process «every КБ without a live request» for callers that
+    build a kitset themselves, an explicit empty list is refused."""
     if deadline is None:
         raise KitsetValidationError("Укажи дедлайн.")
-    if not any(assembly.components for assembly in kitset.assemblies):
+    chosen: set[str] | None = None
+    if indexes is not None:
+        chosen = {str(index).strip() for index in indexes if str(index).strip()}
+        if not chosen:
+            raise KitsetValidationError("Отметьте КБ, которые нужно отправить.")
+    elif not any(assembly.components for assembly in kitset.assemblies):
         raise KitsetValidationError(f"В наборе «{kitset.project}» нет ни одной сборки с составом.")
     lots: dict[tuple[str, str], Any] = {}
     with fulfillment_uow() as uow:
         # One live request per КБ (prod 180К.11: a second press doubled КБ1 and its reserve): a КБ sent already and
         # not cancelled is skipped and named; the database's partial UNIQUE stops a press racing this one.
         live = kit_requests_by_kb(uow, kitset.project)
+        if chosen is not None:
+            _check_chosen(kitset, chosen, live)
         for assembly in kitset.assemblies:
+            if chosen is not None and assembly.index not in chosen:
+                continue
             for component in assembly.components:
                 lot = component.lot
                 if lot is None:
@@ -1883,6 +1914,8 @@ def issue_from_kitset(
     result = IssueFromKitsetResult()
     tasks = []
     for task in issue_tasks(kitset, set(lots), reference_units=material_units(reference_records(references_uow))):
+        if chosen is not None and task.index not in chosen:
+            continue
         key = kit_key(task.purpose)
         sent = live.get(key[1]) if key is not None else None
         if sent is not None:

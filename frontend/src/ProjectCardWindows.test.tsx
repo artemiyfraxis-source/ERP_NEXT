@@ -1,8 +1,8 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { kitsetsApi, type KitsetComponent, type KitsetLot, type KitsetStockLot } from "./api";
+import { kitsetsApi, type KitsetComponent, type KitsetIssueAssembly, type KitsetLot, type KitsetStockLot } from "./api";
 import { FolderDialog } from "./ProjectCardView";
-import { LotPicker } from "./ProjectSpecTab";
+import { IssueKitWindow, LotPicker } from "./ProjectSpecTab";
 import { ProjectWindow } from "./ProjectWindow";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
@@ -128,5 +128,57 @@ describe("FolderDialog и общий каркас окна", () => {
     (document.activeElement as HTMLElement).blur();
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("IssueKitWindow — выбор КБ для отправки (прод 663К.3, 09.12.2026)", () => {
+  const kb = (index: string, patch: Partial<KitsetIssueAssembly> = {}): KitsetIssueAssembly => ({
+    index, name: "Жгут", run: "2", has_items: true, request: null, ...patch,
+  });
+  const sentKb = (index: string, no: string) => kb(index, { request: { id: `r-${index}`, no, status: "Новая" } });
+  const openWindow = (assemblies: KitsetIssueAssembly[], done = vi.fn()) => {
+    vi.spyOn(kitsetsApi, "issueState").mockResolvedValue({ project: "663К.3", assemblies });
+    render(<IssueKitWindow project="663К.3" deadline="2099-10-20" close={vi.fn()} done={done} />);
+  };
+  const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+
+  it("ничего не отмечает молча: КБ без заявки со своим флажком, кнопка выключена с причиной", async () => {
+    openWindow([sentKb("КБ1", "REQ.26.0000001"), kb("КБ2"), kb("КБ3")]);
+    const first = await screen.findByLabelText("Отправить КБ2");
+    expect((first as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByLabelText("Отправить КБ3") as HTMLInputElement).checked).toBe(false);
+    expect(screen.queryByLabelText("Отправить КБ1")).toBeNull();
+    expect(screen.getByText("уже отправлена: REQ.26.0000001 · Новая")).toBeInTheDocument();
+    expect(button("Отправить").disabled).toBe(true);
+    expect(screen.getByText("отметьте КБ")).toBeInTheDocument();
+  });
+
+  it("кнопка называет отправляемое; снятая отметка выключает её; уходят только отмеченные", async () => {
+    const issue = vi.spyOn(kitsetsApi, "issue").mockResolvedValue({ created: [{ no: "REQ.26.0000009", index: "КБ3", shortfall: [] }], skipped: [], message: "Заявок создано: 1." });
+    const done = vi.fn();
+    openWindow([sentKb("КБ1", "REQ.26.0000001"), kb("КБ2"), kb("КБ3")], done);
+    fireEvent.click(await screen.findByLabelText("Отправить КБ3"));
+    expect(button("Отправить: КБ3").disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText("Отправить КБ2"));
+    expect(button("Отправить: КБ2, КБ3")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Отправить КБ2"));
+    fireEvent.click(button("Отправить: КБ3"));
+    await waitFor(() => expect(issue).toHaveBeenCalledWith("663К.3", "2099-10-20", ["КБ3"]));
+    await waitFor(() => expect(done).toHaveBeenCalledWith("Заявок создано: 1. КБ3 — REQ.26.0000009", ""));
+  });
+
+  it("единственная отправляемая КБ отмечена сама; КБ без состава не отправить", async () => {
+    openWindow([sentKb("КБ1", "REQ.26.0000001"), kb("КБ4", { has_items: false }), kb("КБ5")]);
+    expect(((await screen.findByLabelText("Отправить КБ5")) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText("Отправить КБ4")).toBeNull();
+    expect(screen.getByText("нет состава — отправить нельзя")).toBeInTheDocument();
+    expect(button("Отправить: КБ5").disabled).toBe(false);
+  });
+
+  it("без списка КБ отправить нечего: кнопка выключена, причина названа", async () => {
+    vi.spyOn(kitsetsApi, "issueState").mockRejectedValue(new Error("offline"));
+    render(<IssueKitWindow project="663К.3" deadline={null} close={vi.fn()} done={vi.fn()} />);
+    expect(await screen.findByText(/Нет списка КБ проекта/)).toBeInTheDocument();
+    expect(button("Отправить").disabled).toBe(true);
   });
 });

@@ -249,14 +249,14 @@ def test_effective_unit_reaches_card_generator_supply_and_issue_api(
     (row,) = response.json()["lines"]
     assert (row["unit"], row["need"]) == (expected_unit, quantity)
 
-    response = client.post("/api/techcards/kitsets/708К./issue", json={"deadline": "2026-10-20"})
+    response = client.post("/api/techcards/kitsets/708К./issue", json={"deadline": "2026-10-20", "indexes": ["КБ1"]})
     assert response.status_code == 200, response.text
     with app.state.fulfillment_uow_factory() as uow:
         (request,) = uow.fulfillment.for_project(card.project)
     assert {(line.unit, line.requirement) for line in request.lines} == {(expected_unit, Decimal(quantity))}
     assert client.post(
-        "/api/techcards/kitsets/708К./issue", json={"deadline": "2026-10-20"},
-    ).status_code == 409
+        "/api/techcards/kitsets/708К./issue", json={"deadline": "2026-10-20", "indexes": ["КБ1"]},
+    ).status_code == 422  # КБ1 уже отправлена: выбор такой КБ отклоняется (индекс назван)
 
 
 def test_generator_bom_carries_units_without_api_or_references():

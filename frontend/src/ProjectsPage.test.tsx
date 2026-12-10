@@ -88,6 +88,7 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4/now") return json(now);
       if (url.startsWith("/api/techcards/kitsets/708К.4/status/preview")) return json(preview());
       if (url === "/api/techcards/kitsets/708К.4/lines") return json({ res: { updated: 1 } });
+      if (url === "/api/techcards/kitsets/708К.4/issue" && method === "GET") return json({ project: "708К.4", assemblies: [{ index: "КБ1", name: "Жгут питания", run: "10", has_items: true, request: null }] });
       if (url === "/api/techcards/kitsets/708К.4/issue") return json({ created: [{ no: "В-26-0001", index: "КБ1", shortfall: ["x"] }], skipped: [], message: "Заявок создано: 1, из них ждут поставки: 1." });
       if (url.startsWith("/api/techcards/kitsets/lots")) return json({ lots: [{ lot_id: "l1", warehouse: "ЦАР", grn: "FRX.26.0000001", package: "", article: "43025-0400", name: "Корпус Molex", unit: "шт", storage_location: "1F4", available: "15", reserved: "5" }] });
       return json({});
@@ -1116,13 +1117,15 @@ describe("ProjectsPage", () => {
     });
 
     it("shows a non-empty reserve_error of the issue as a warning", async () => {
-      serve(card, (url) => url.endsWith("/issue")
-        ? json({ created: [], skipped: [], message: "Заявок создано: 0.", reserve_error: "FRX.26.0000001: партия занята" })
+      serve(card, (url, method) => url.endsWith("/issue")
+        ? method === "GET"
+          ? json({ project: "708К.4", assemblies: [{ index: "КБ1", name: "Жгут питания", has_items: true, request: null }] })
+          : json({ created: [], skipped: [], message: "Заявок создано: 0.", reserve_error: "FRX.26.0000001: партия занята" })
         : undefined);
       await openSpec();
       fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
-      fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
-      fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+      fireEvent.change(await screen.findByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
       const warning = await screen.findByText(/FRX\.26\.0000001: партия занята/);
       expect(warning.closest(".warning-banner")).toBeTruthy();
     });
@@ -1143,9 +1146,9 @@ describe("ProjectsPage", () => {
 
       const list = await screen.findByRole("list", { name: "КБ проекта" });
       expect(within(list).getByText("уже отправлена: REQ.26.0000018 · Недоукомплектован")).toBeTruthy();
-      expect(within(list).getByText("уйдёт")).toBeTruthy();
+      expect(within(list).getByText("не отправлена")).toBeTruthy();
       fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
-      fireEvent.click(screen.getByRole("button", { name: "Отправить КБ2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Отправить: КБ2" }));
       await waitFor(() => expect(posts).toHaveLength(1));
     });
 
@@ -1361,14 +1364,14 @@ describe("ProjectsPage", () => {
     await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
-    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
-    expect(screen.getByText("Укажите дедлайн.")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
+    expect(await screen.findByText("Укажите дедлайн.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2020-10-10" } });
-    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
     expect(screen.getByText("Дедлайн уже прошёл — выберите сегодня или позже.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-10" } });
-    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
-    expect(await screen.findByText("Заявок создано: 1, из них ждут поставки: 1. В-26-0001 (недобор)")).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: "Отправить: КБ1" }));
+    expect(await screen.findByText("Заявок создано: 1, из них ждут поставки: 1. КБ1 — В-26-0001 (недобор)")).toBeTruthy();
   });
 
   it("links КД from ERP, shows old Drive links as archive and detaches from ERP", async () => {

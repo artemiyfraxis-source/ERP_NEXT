@@ -222,43 +222,69 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [kbs, setKbs] = useState<KitsetIssueAssembly[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [ticked, setTicked] = useState<string[]>([]);
   useEffect(() => {
     let live = true;
     kitsetsApi.issueState(project)
-      .then((result) => { if (live && Array.isArray(result.assemblies)) setKbs(result.assemblies); })
-      .catch(() => undefined);  // без списка окно работает как раньше: повтор КБ отклонит сервер
+      .then((result) => {
+        if (!live) return;
+        if (!Array.isArray(result.assemblies)) { setLoadFailed(true); return; }
+        setKbs(result.assemblies);
+        // Молча ничего не отмечается (прод 663К.3, 09.12.2026) — кроме единственной КБ, которую вообще можно отправить.
+        const sendable = result.assemblies.filter((item) => !item.request && item.has_items);
+        if (sendable.length === 1) setTicked([sendable[0].index]);
+      })
+      .catch(() => { if (live) setLoadFailed(true); });
     return () => { live = false; };
   }, [project]);
   const sent = (kbs ?? []).filter((item) => item.request);
   const toSend = (kbs ?? []).filter((item) => !item.request && item.has_items);
-  const nothingLeft = sent.length > 0 && !toSend.length;
+  const nothingLeft = kbs !== null && !toSend.length;
+  const chosen = toSend.filter((item) => ticked.includes(item.index)).map((item) => item.index);
+  function toggle(index: string) {
+    setTicked((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index]);
+    setError("");
+  }
   async function submit() {
-    if (busy) return;
+    if (busy || !chosen.length) return;
     if (!deadline) { setError("Укажите дедлайн."); return; }
     if (deadline < today) { setError("Дедлайн уже прошёл — выберите сегодня или позже."); return; }
     setBusy(true); setError("");
     try {
-      const result = await kitsetsApi.issue(project, deadline);
-      const numbers = result.created.map((item) => item.no + (item.shortfall.length ? " (недобор)" : "")).join(", ");
+      const result = await kitsetsApi.issue(project, deadline, chosen);
+      const numbers = result.created.map((item) => `${item.index} — ${item.no}${item.shortfall.length ? " (недобор)" : ""}`).join(", ");
       done(`${result.message} ${numbers}`.trim(), result.reserve_error || "");
     } catch (reason) { setError(message(reason, "Заявки не созданы")); }
     finally { setBusy(false); }
   }
-  const label = toSend.length && sent.length ? `Отправить ${toSend.map((item) => item.index).join(", ")}`
-    : toSend.length ? `Отправить ${toSend.length} КБ` : "Отправить";
+  const label = chosen.length ? `Отправить: ${chosen.join(", ")}` : "Отправить";
+  const hint = chosen.length ? undefined
+    : loadFailed ? "список КБ не загрузился — закройте окно и откройте снова"
+    : kbs === null ? "загружаю список КБ"
+    : nothingLeft ? "отправлять нечего" : "отметьте КБ";
   return <ProjectWindow title={`Отправить на комплектацию · ${project}`} label="Отправить на комплектацию" busy={busy} close={close}
-    onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: nothingLeft, hint: nothingLeft ? "все КБ уже отправлены" : undefined }}>
-    <p className="page-sub">По заявке на каждую КБ проекта. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
+    onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: !chosen.length, hint }}>
+    <p className="page-sub">По заявке на каждую отмеченную КБ. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
+    {kbs === null && !loadFailed && <div className="empty" role="status">Загрузка…</div>}
+    {loadFailed && <div className="error-banner" role="alert">Нет списка КБ проекта — окно не может показать, что уйдёт.</div>}
     {kbs && kbs.length > 0 && <ul className="issue-kbs" aria-label="КБ проекта">
-      {kbs.map((item) => <li key={item.index} className={item.request || !item.has_items ? "muted" : undefined} aria-disabled={Boolean(item.request) || !item.has_items}>
-        <strong>{item.index}</strong> <span>{item.name}</span>
-        <span className={item.request ? "issue-kb-state" : item.has_items ? "issue-kb-state tone-ok" : "issue-kb-state"}>
-          {item.request ? `уже отправлена: ${item.request.no} · ${item.request.status}` : item.has_items ? "уйдёт" : "нет состава"}
-        </span>
-      </li>)}
+      {kbs.map((item) => {
+        const sendable = !item.request && item.has_items;
+        const run = item.run ? ` · тираж ${item.run}` : "";
+        return <li key={item.index} className={sendable ? undefined : "muted"}>
+          {sendable
+            ? <input type="checkbox" aria-label={`Отправить ${item.index}`} checked={ticked.includes(item.index)} onChange={() => toggle(item.index)} />
+            : <span aria-hidden="true" />}
+          <strong>{item.index}</strong> <span>{item.name}{run}</span>
+          <span className={sendable ? "issue-kb-state tone-ok" : "issue-kb-state"}>
+            {item.request ? `уже отправлена: ${item.request.no} · ${item.request.status}` : item.has_items ? "не отправлена" : "нет состава — отправить нельзя"}
+          </span>
+        </li>;
+      })}
     </ul>}
     {nothingLeft
-      ? <div className="warning-inline">Все КБ уже отправлены: {sent.map((item) => `${item.index} (${item.request!.no})`).join(", ")}. Чтобы отправить КБ заново, отмените её заявку в «Комплектации».</div>
+      ? sent.length > 0 && <div className="warning-inline">Все КБ уже отправлены: {sent.map((item) => `${item.index} (${item.request!.no})`).join(", ")}. Чтобы отправить КБ заново, отмените её заявку в «Комплектации».</div>
       : <label>Дедлайн<input type="date" min={today} value={deadline} onChange={(event) => { setDeadline(event.target.value); setError(""); }} /></label>}
     {error && <div className="error-banner" role="alert">{error}</div>}
   </ProjectWindow>;
