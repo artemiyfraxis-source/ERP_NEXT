@@ -72,9 +72,12 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
 }
 
 /** Изделия КБ: строка кликается и открывает изделие справа; кнопок в строках нет. */
-function SerialTable({ kb, card, picked, onPick }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void }) {
+function SerialTable({ kb, card, picked, onPick, focusKey = 0 }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void;
+  /** Меняется — фокус на строку выбранного изделия (после решения окно перешло к следующему: кнопка, открывшая решение, ушла). */
+  focusKey?: number }) {
   const selected = useRef<HTMLTableRowElement>(null);
   useEffect(() => { selected.current?.scrollIntoView?.({ block: "nearest" }); }, [picked]);
+  useEffect(() => { if (focusKey) selected.current?.focus({ preventScroll: true }); }, [focusKey]);
   const showVswr = kb.vswr_mode !== "none";
   const rows = [...card.items].sort((left, right) => left.position - right.position);
   return <table className="qcp-serials" aria-label={`Изделия ${kb.kb}`}>
@@ -190,6 +193,9 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [lengths, setLengths] = useState<Partial<Record<string, string>>>({});
   // Итог решения здесь же («КБ1.5 — брак записан»): до следующего действия контролёра.
   const [localNotice, setLocalNotice] = useState("");
+  // Решение по изделию перевело к следующему: кнопка, открывшая окно решения, размонтирована — фокус на строку следующего,
+  // а не в никуда (иначе случайный Esc с <body> закрыл бы всё рабочее место).
+  const [focusRow, setFocusRow] = useState(0);
 
   /** Другая КБ — с чистого листа: прибор, запомненный у прошлой КБ, итог и строка скана к ней не относятся. Один путь для
    *  выбора КБ слева, скана в строке над таблицей и скана на доске. */
@@ -280,7 +286,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано" : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
   if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
-      workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => setPicked({ kind: "serial", id: serialId })}
+      workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
       lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
       // Вернулись из окна действия (замеры, «Принять партию», карточка задания) — изделие справа перечитывается тоже.
       refreshKey={refresh}
@@ -352,7 +358,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
               : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={userPick} />
-              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} />
+              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} focusKey={focusRow} />
               : cardError ? <p className="error-banner" role="alert">{cardError}</p>
               : <p className="empty qcp-load">Загрузка…</p>}
             {card && cardError && <p className="error-banner" role="alert">{cardError}</p>}

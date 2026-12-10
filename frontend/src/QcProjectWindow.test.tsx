@@ -329,6 +329,35 @@ it("opens the batch measurement files of a VSWR КБ and the task card of the ch
   expect(onOpenTask).toHaveBeenCalledWith("t4");
 });
 
+// Ревью #1351: спрятанное рабочее место инертно — Esc закрывает только окно действия, скан и клавиши идут в окно действия.
+it("keeps the hidden workplace inert: Esc closes only the action window, typing does not reach the hidden scan field", async () => {
+  vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
+  const { close } = show();
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить замеры…" }));
+  const files = screen.getByRole("dialog", { name: "Замеры КСВН партии · 831К. · КБ4" });
+  const scan = document.querySelector<HTMLInputElement>('input[name="qcwp-scan"]')!;
+  expect(scan.closest("[hidden]")).not.toBeNull();
+  expect(files.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "7" });
+  expect(scan).toHaveValue("");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: /Замеры КСВН партии/ })).not.toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "ОТК · проект 831К." })).toBeInTheDocument();
+});
+
+// Ревью #1351: после «Брак…» с переходом к следующему изделию кнопка «Брак…» размонтирована — фокус на строку следующего,
+// не на <body> (оттуда случайный Esc закрыл бы всё рабочее место).
+it("puts the focus on the next item's row after a decision moved on", async () => {
+  show();
+  await table();
+  fireEvent.click(rowOf(3));
+  fireEvent.click(screen.getByRole("button", { name: "брак" }));
+  await waitFor(() => expect(rowOf(4)).toHaveAttribute("aria-selected", "true"));
+  expect(document.activeElement).toBe(rowOf(4));
+});
+
 it("offers no batch files for a КБ without VSWR control or without the inspector's right", async () => {
   show({ project: project([kb({ vswr_mode: "none", vswr_norm: null })]) });
   await table();

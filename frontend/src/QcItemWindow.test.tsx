@@ -219,20 +219,37 @@ it("in the workplace takes the instrument of the previous item for the same chec
   expect(onToolPicked).toHaveBeenCalledWith("dimensions", "si10");
 });
 
-// Повторный обход 10.12.2026: длину «Размеров» набирали заново у каждого изделия КБ. Набранная у прошлого изделия —
-// подставлена (правится), а решение «Годно» / «Не годно» — всё равно нажатие у этого изделия.
-it("in the workplace pre-fills the length typed at the previous item of the КБ and reports a new one; the verdict stays a press", async () => {
+// Повторный обход 10.12.2026: длину «Размеров» набирали заново у каждого изделия КБ. Ревью #1351: поле не заполняется само —
+// иначе одно нажатие «Годно» записало бы изделию замер, которого у него не было. Длина прошлого изделия — кнопкой рядом.
+it("in the workplace offers the previous item's length as a button: the field starts empty and nothing is sent unless it is tapped", async () => {
   const posted = vi.spyOn(qualityApi, "check").mockResolvedValue({ version: 2, attempt: 1 });
   const onLengthTyped = vi.fn();
   vi.spyOn(qualityApi, "item").mockResolvedValue(card());
   render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace lengths={{ "2:Размеры": "500" }} onLengthTyped={onLengthTyped} onChanged={vi.fn()} />);
   const length = await screen.findByLabelText("Замер «Размеры»");
+  expect(length).toHaveValue("");
+  expect(screen.getByRole("button", { name: "как у прошлого: 500 мм" })).toBeInTheDocument();
+  // Без нажатия на кнопку «Годно» не несёт чужую длину: значение пустое.
+  fireEvent.click(screen.getByRole("button", { name: "Годно: Размеры" }));
+  await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 2, { version: 0, result: "ok", value: "", instrument_id: "si10" }));
+  expect(onLengthTyped).not.toHaveBeenCalled();
+  posted.mockClear();
+  // Нажатие на кнопку — сознательно: длина в поле, правится; уходит взятая.
+  fireEvent.click(await screen.findByRole("button", { name: "как у прошлого: 500 мм" }));
   expect(length).toHaveValue("500");
-  expect(screen.getByText("как у прошлого изделия")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Годно: Размеры" })).toHaveAttribute("aria-pressed", "false");
-  expect(posted).not.toHaveBeenCalled();
-  fireEvent.change(length, { target: { value: "502" } });
-  expect(screen.queryByText("как у прошлого изделия")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "как у прошлого: 500 мм" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Годно: Размеры" }));
+  await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 2, { version: 0, result: "ok", value: "500", instrument_id: "si10" }));
+  expect(onLengthTyped).toHaveBeenCalledWith("2:Размеры", "500");
+});
+
+it("sends a length typed over the offered one and remembers it", async () => {
+  const posted = vi.spyOn(qualityApi, "check").mockResolvedValue({ version: 2, attempt: 1 });
+  const onLengthTyped = vi.fn();
+  vi.spyOn(qualityApi, "item").mockResolvedValue(card());
+  render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace lengths={{ "2:Размеры": "500" }} onLengthTyped={onLengthTyped} onChanged={vi.fn()} />);
+  fireEvent.change(await screen.findByLabelText("Замер «Размеры»"), { target: { value: "502" } });
+  expect(screen.queryByRole("button", { name: "как у прошлого: 500 мм" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Годно: Размеры" }));
   await waitFor(() => expect(posted).toHaveBeenCalledWith("s3", 2, { version: 0, result: "ok", value: "502", instrument_id: "si10" }));
   expect(onLengthTyped).toHaveBeenCalledWith("2:Размеры", "502");
@@ -242,7 +259,7 @@ it("does not carry a length over an item's own recorded value", async () => {
   vi.spyOn(qualityApi, "item").mockResolvedValue(card({ checks: card().checks.map((row) => (row.kind === "dimensions" ? { ...row, value: "498", result: "ok" as const } : row)) }));
   render(<QcItemPanel serialId="s3" canQuality instruments={[]} workplace lengths={{ "2:Размеры": "500" }} onChanged={vi.fn()} />);
   expect(await screen.findByLabelText("Замер «Размеры»")).toHaveValue("498");
-  expect(screen.queryByText("как у прошлого изделия")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /как у прошлого/ })).not.toBeInTheDocument();
 });
 
 it("shows why an item cannot be checked yet and offers no actions to a viewer", async () => {

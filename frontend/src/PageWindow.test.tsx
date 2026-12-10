@@ -159,4 +159,29 @@ describe("PageWindow", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(document.activeElement).toBe(opener);
   });
+
+  it("Esc при спрятанном окне закрывает только видимое окно действия, и с <body> тоже", () => {
+    const lower = vi.fn(); const upper = vi.fn();
+    render(<PageWindow label="Рабочее место" close={lower}><PageWindow label="Брак" close={upper} replace>b</PageWindow></PageWindow>);
+    (document.activeElement as HTMLElement | null)?.blur();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(upper).toHaveBeenCalledTimes(1);
+    expect(lower).not.toHaveBeenCalled();
+  });
+
+  it("возвращает прокрутку спрятанного окна и его частей", () => {
+    function Tree({ action }: { action: boolean }) {
+      return <PageWindow label="Рабочее место" close={() => {}}>
+        <div data-testid="list" style={{ overflow: "auto" }}>список</div>
+        {action && <PageWindow label="Брак" close={() => {}} replace>b</PageWindow>}
+      </PageWindow>;
+    }
+    const view = render(<Tree action={false} />);
+    const list = screen.getByTestId("list");
+    list.scrollTop = 240;
+    view.rerender(<Tree action />);
+    list.scrollTop = 0;   // display:none в браузере сбрасывает прокрутку
+    view.rerender(<Tree action={false} />);
+    expect(list.scrollTop).toBe(240);
+  });
 });

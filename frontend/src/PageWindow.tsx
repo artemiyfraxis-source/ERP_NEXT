@@ -21,8 +21,9 @@ function foreignLayerOver(overlay: HTMLElement): boolean {
     || !layer.closest("[data-page-window]"));
 }
 
+/** Верхнее окно — последнее ВИДИМОЕ: окно, спрятанное на время окна действия (`replace` / `hidden`), Esc не получает. */
 function topmostOverlay(): Element | undefined {
-  const all = document.querySelectorAll("[data-page-window]");
+  const all = Array.from(document.querySelectorAll<HTMLElement>("[data-page-window]")).filter((overlay) => !overlay.hidden);
   return all[all.length - 1];
 }
 
@@ -48,6 +49,7 @@ export function PageWindow({ label, close, width = 1040, dismissable = false, re
   // Кнопка этого окна, с которой ушли в окно действия: окно снова видно, а фокус никуда не вернули (окно соседа открыли
   // по `hidden`) — фокус на неё.
   const restoreTo = useRef<HTMLElement | null>(null);
+  const scrolled = useRef<Array<{ element: HTMLElement; top: number; left: number }>>([]);
   const sync = () => {
     const own = overlay.current;
     if (!own) return;
@@ -55,9 +57,17 @@ export function PageWindow({ label, close, width = 1040, dismissable = false, re
     if (hide && !own.hidden) {
       const active = document.activeElement;
       restoreTo.current = active instanceof HTMLElement && own.contains(active) ? active : null;
+      // display:none сбрасывает прокрутку: запоминаем её у самого окна и у всего, что внутри прокручено (таблица, правая часть).
+      scrolled.current = [own, ...Array.from(own.querySelectorAll<HTMLElement>("*"))]
+        .filter((element) => element.scrollTop > 0 || element.scrollLeft > 0)
+        .map((element) => ({ element, top: element.scrollTop, left: element.scrollLeft }));
     } else if (!hide && own.hidden) {
       const target = restoreTo.current;
       restoreTo.current = null;
+      const positions = scrolled.current;
+      scrolled.current = [];
+      own.hidden = false;
+      for (const { element, top, left } of positions) if (element.isConnected) { element.scrollTop = top; element.scrollLeft = left; }
       setTimeout(() => {
         const active = document.activeElement;
         if (target?.isConnected && (!active || active === document.body)) target.focus();

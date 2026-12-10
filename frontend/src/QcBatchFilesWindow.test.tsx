@@ -42,6 +42,8 @@ const preview = (position: number, max: number, verdict: "pass" | "fail") => ({ 
   serial_id: `s${position}`, attempt: 1, band_mhz: [1000, 18000], max_vswr: max, max_vswr_mhz: 6200, norm_vswr_max: 1.35, verdict,
   verdict_name: verdict === "pass" ? "Годно" : "Не годно", awaits_confirmation: false, verdict_reason: "", file_name: "" } }) as Awaited<ReturnType<typeof productionApi.previewVswr>>;
 
+/** Ответ записи замера: вердикт сервера по записи. */
+const written = (position: number, verdict: "pass" | "fail") => ({ position, measurement: { verdict } as never });
 /** Карточка задания после записи: состояние ОТК изделий (`accepted` — принято по годному замеру). */
 const taskCard = (states: Record<string, string>) => ({ items: Object.entries(states).map(([serial_id, state]) => ({ serial_id, state })) }) as unknown as QcTaskCard;
 
@@ -104,13 +106,18 @@ it("shows the server refusal of a file in its row and does not count it", async 
 it("does not write two files for one item until one is moved or removed; after writing shows the result and «Готово»", async () => {
   localStorage.setItem("erp-quality-batch-vna", "vna");
   vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => preview(payload.position, 1.2, "pass"));
-  vi.spyOn(productionApi, "uploadVswr").mockResolvedValue({ measurement: {} as never, position: 0 });
+  vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, "pass"));
   vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({ s4: "accepted", s7: "accepted" }));
   const { close } = show();
   await addFiles(["FRX.830К.1.КБ1.4.s2p", "КБ1.4 повтор.csv"]);
   expect(await screen.findAllByText("второй файл на это изделие — выберите другое или уберите строку")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Записать" })).toBeDisabled();
   fireEvent.change(screen.getByRole("combobox", { name: "Изделие для файла КБ1.4 повтор.csv" }), { target: { value: "7" } });
+  // Изделие выбрано руками — галочку ставит сам контролёр.
+  const tick = screen.getByRole("checkbox", { name: "Записать КБ1.4 повтор.csv" });
+  await waitFor(() => expect(tick).toBeEnabled());
+  expect(tick).not.toBeChecked();
+  fireEvent.click(tick);
   fireEvent.click(await screen.findByRole("button", { name: "Записать 2 замера" }));
   const result = await screen.findByRole("status", { name: "Итог записи" });
   await waitFor(() => expect(result).toHaveTextContent("Годных 2: принято в ОТК по замеру — 2"));
@@ -125,7 +132,7 @@ it("after writing tells how many are written, accepted by the measurement and wa
   localStorage.setItem("erp-quality-batch-vna", "vna");
   vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) =>
     payload.position === 6 ? preview(6, 1.48, "fail") : preview(payload.position, 1.2, "pass"));
-  vi.spyOn(productionApi, "uploadVswr").mockResolvedValue({ measurement: {} as never, position: 0 });
+  vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, payload.position === 6 ? "fail" : "pass"));
   const cardRead = vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({ s4: "accepted", s5: "waiting", s6: "waiting" }));
   const onSaved = vi.fn();
   show(onSaved);
@@ -259,4 +266,40 @@ it("writes only the ticked rows", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Записать 1 замер" }));
   await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(1));
   expect(uploaded.mock.calls[0][0]).toMatchObject({ position: 4 });
+});
+
+// Ревью #1351: файл без номера, изделие которому выбрано руками, ставился на запись сразу, а файл другого проекта — нет.
+// Одна строгость: любой файл с изделием, выбранным руками, пишется только с галочкой контролёра.
+it("writes a file without a number given an item by hand only once ticked", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => preview(payload.position, 1.2, "pass"));
+  const uploaded = vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, "pass"));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({}));
+  show();
+  await addFiles(["Изделие 8 (2).s2p"]);
+  const row = await screen.findByRole("row", { name: /Изделие 8/ });
+  fireEvent.change(within(row).getByRole("combobox", { name: "Изделие для файла Изделие 8 (2).s2p" }), { target: { value: "8" } });
+  const tick = within(row).getByRole("checkbox", { name: "Записать Изделие 8 (2).s2p" });
+  await waitFor(() => expect(tick).toBeEnabled());
+  expect(tick).not.toBeChecked();
+  expect(row).toHaveTextContent("изделие выбрано вручную — проверьте и отметьте галочку");
+  expect(screen.getByRole("button", { name: "Записать" })).toBeDisabled();
+  fireEvent.click(tick);
+  fireEvent.click(screen.getByRole("button", { name: "Записать 1 замер" }));
+  await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(1));
+  expect(uploaded.mock.calls[0][0]).toMatchObject({ position: 8 });
+});
+
+// Ревью #1351: итог — по тому, что сервер записал и как судил, а не по предпросмотру.
+it("counts the result by the verdicts of the write, not of the preview", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => preview(payload.position, 1.2, "pass"));
+  vi.spyOn(productionApi, "uploadVswr").mockImplementation(async (payload) => written(payload.position, payload.position === 5 ? "fail" : "pass"));
+  vi.spyOn(qualityApi, "task").mockResolvedValue(taskCard({ s4: "accepted" }));
+  show();
+  await addFiles(["КБ1.4.csv", "КБ1.5.csv"]);
+  fireEvent.click(await screen.findByRole("button", { name: "Записать 2 замера" }));
+  const result = await screen.findByRole("status", { name: "Итог записи" });
+  expect(result).toHaveTextContent("Не годных 1: решение «Брак…» — в карточке изделия.");
+  await waitFor(() => expect(result).toHaveTextContent("Годных 1: принято в ОТК по замеру — 1"));
 });

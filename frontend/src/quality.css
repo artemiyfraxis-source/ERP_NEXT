@@ -121,6 +121,7 @@
 .qc-result-actions input { width: 132px; }
 .qc-result-actions input.qc-value { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
 .qci-carried { font-size: 12px; white-space: nowrap; }
+@media (max-width: 1180px), (pointer: coarse) { .qci-pane .qci-carried { min-height: 44px; } }
 .qc-result-actions button.on { border-color: var(--tone-ok); color: var(--tone-ok); }
 .qc-result-actions button.on-danger { border-color: var(--tone-danger); color: var(--tone-danger); }
 .qc-result-actions .button-link { text-decoration: none; display: inline-flex; align-items: center; }

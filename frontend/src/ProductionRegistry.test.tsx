@@ -559,3 +559,37 @@ it("exports words, Russian dates and decimal commas, and the order of each КБ"
   expect(compactItemColumns(["visual"], HARNESS_PLAN).map((column) => column.title)).toEqual(["Заводской №", "Задание", "Статус", "Контролёр", "Паспорт", "Дата"]);
   expect(span("2025-12-30", "2026-01-02")).toBe("30.12.2025 — 02.01.2026");
 });
+
+// Ревью #1351: окна действий ОТК (`QcRejectWindow`, `VswrUploadWindow`) теперь встают на место окна, из которого открыты.
+// Реестр открывает изделие только на просмотр: окон действий там нет, окно изделия открывается и закрывается как прежде.
+it("opens an item of the registry read-only: no action windows, and closing returns the focus to its row", async () => {
+  serve();
+  const { qualityApi } = await import("./qualityApi");
+  vi.spyOn(qualityApi, "item").mockResolvedValue({
+    item: { serial_id: "s1", position: 1, serial_number: "ПЗ-000123-0001", factory_number: "FRX.591К.3.КБ1.1", short: ".КБ1.1", state: "accepted",
+      state_name: "Годен", attempt: 1, version: 1, review_version: 1, reason: "", defect_number: null, defect_character: "", defect_description: "",
+      decided_at: "2026-12-01T10:00:00+03:00", inspector: "Иванова А. А.", disposition: null, act_reference: "", disposed_by: "", disposed_at: null,
+      task: { id: "t1", number: "ПЗ-000123", project: "591К.3", item: "591К.3.КБ1", name: COAX.name, quantity: 3 },
+      etk: { item_index: "КБ1", product_name: "", revision: 4, current_revision: 4 }, handed_at: null, status: "Принято ОТК", can_check: true,
+      blocked: "", state_label: "Годен" },
+    checks: [{ position: 1, kind: "visual", title: "Внешний осмотр", criterion: "без дефектов", source: "СТО", tools: "лупа", required: true,
+      result: "ok", value: "", instrument_id: null, suggested_instrument_id: null, checked_by: "Иванова А. А.", checked_at: null }],
+    vswr: null, measurements: [], attempts: [], instruments: [], defects: [], sto: { designation: "СТО ФРАК-001-2026", revision: "3", title: "" },
+    machine: { vna: false, analyser_id: null, link: "" },
+  } as never);
+  render(<ProductionRegistry />);
+  fireEvent.click(await screen.findByText("Кабель ВЧ RG-316, SMA–SMA"));
+  const items = await screen.findByRole("region", { name: "Изделия КБ КБ1" });
+  const row = within(items).getByText("FRX.591К.3.КБ1.1").closest("tr")!;
+  row.tabIndex = 0;
+  row.focus();
+  fireEvent.click(row);
+  const item = await screen.findByRole("dialog", { name: "ОТК · FRX.591К.3.КБ1.1" });
+  await within(item).findByRole("table", { name: "Чек-лист ОТК изделия" });
+  for (const name of [/^Брак/, /^На доработку/, /Загрузить файл замера/, /Измерить КСВН/]) {
+    expect(within(item).queryByRole("button", { name })).not.toBeInTheDocument();
+  }
+  fireEvent.click(within(item).getAllByRole("button", { name: "Закрыть" })[0]);
+  expect(screen.queryByRole("dialog", { name: /^ОТК · / })).not.toBeInTheDocument();
+  expect(document.activeElement).toBe(row);
+});
