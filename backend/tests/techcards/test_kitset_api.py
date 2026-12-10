@@ -1566,3 +1566,33 @@ def test_the_projects_table_reads_a_fixed_number_of_statements_and_no_purchasing
         assert len(statements) == one
     finally:
         event.remove(Engine, "before_cursor_execute", count)
+
+
+def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api):
+    """«Где сейчас» (UX 09.12.2026): строка на каждую КБ; число раздела, который читателю не открыт, не считается."""
+    client, _lot = kitset_api
+    _load(client)
+    only_projects = client.get("/api/techcards/kitsets/708К.4/now").json()
+    assert only_projects["rights"] == {"work": False, "quality": False, "shipping": False, "kitting": False}
+    assert [kb["index"] for kb in only_projects["kbs"]] == ["КБ1", "КБ2"]
+    kb = only_projects["kbs"][0]
+    assert (kb["in_work"], kb["defects"], kb["accepted"], kb["sent"], kb["kit"]) == (None, None, None, None, "")
+
+    app.dependency_overrides[authenticated_principal] = _principal({
+        "projects": "view", "production": "view", "quality": "view", "shipping": "view", "fulfillment": "view",
+    })
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 403
+    full = client.get("/api/techcards/kitsets/708К.4/now").json()
+    assert full["rights"] == {"work": True, "quality": True, "shipping": True, "kitting": True}
+    kb = full["kbs"][0]
+    assert (kb["in_work"], kb["defects"], kb["accepted"], kb["waiting_pack"], kb["packed"], kb["sent"], kb["kit"]) == (
+        "0", 0, "0", "0", "0", "0", "не отправлен",
+    )
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view", "fulfillment": "view"})
+    sent = client.get("/api/techcards/kitsets/708К.4/now").json()["kbs"][0]
+    assert (sent["kit"], sent["kit_request"]) == ("отправлен", "REQ.26.0000001")
+    assert client.get("/api/techcards/kitsets/708К.4/now").status_code == 200
+    app.dependency_overrides[authenticated_principal] = _principal({"production": "edit"})
+    assert client.get("/api/techcards/kitsets/708К.4/now").status_code == 403

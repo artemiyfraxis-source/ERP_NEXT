@@ -4,10 +4,10 @@
 .projects-blocker { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; max-width: 100%; }
 .projects-blocker .muted { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: normal; }
 tr.projects-row-closed td { color: var(--muted-foreground); }
-/* 1366–1500 px: «Дальше» и «Блокер» видны без прокрутки вбок — прячется «Комплект» (его шаг — в «Дальше»). */
+/* 1366–1500 px: «Дальше» и «Блокер» видны без прокрутки вбок — ячейки уже («Комплект» выключен в «Колонках» по умолчанию). */
 @media (max-width: 1500px) {
-  .projects-table th[data-col="kit"], .projects-table td[data-label="Комплект"] { display: none; }
   .projects-table table th, .projects-table table td { padding-left: 6px !important; padding-right: 6px !important; }
 }
 /* «Блокер» и «Дальше» переносятся на вторую строку, но не раздувают таблицу (общий `.grid td.text` держит 220 px). */
-.projects-table .grid td.text { min-width: 0; max-width: 150px; }
+.projects-table .grid td.text { min-width: 0; max-width: 140px; }
+.projects-table .projects-next { padding: 0; min-height: 0; text-align: left; white-space: normal; font: inherit; font-weight: 500; }

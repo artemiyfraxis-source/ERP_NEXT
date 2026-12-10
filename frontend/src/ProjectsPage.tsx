@@ -39,11 +39,11 @@ export function ProjectsPage({ principal }: { principal: Principal }) {
         <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => { setProjectsListTab(key); setPlace(projectsPlace()); }}>{label}</button>)}
     </div>
     {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} />
-      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} />}
+      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} principal={principal} />}
   </>;
 }
 
-function ProjectsHub({ canEdit, canRequest }: { canEdit: boolean; canRequest: boolean }) {
+function ProjectsHub({ canEdit, canRequest, principal }: { canEdit: boolean; canRequest: boolean; principal: Principal }) {
   const [list, setList] = useState<ProjectList | null>(null);
   const [error, setError] = useState("");
   const [flash] = useState<Flash | null>(takeFlash);
@@ -70,7 +70,7 @@ function ProjectsHub({ canEdit, canRequest }: { canEdit: boolean; canRequest: bo
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
     {list === null && !error && <div className="empty">Загрузка…</div>}
     {list && !list.items.length && <div className="empty">Проектов пока нет — создайте первый из расчёта.</div>}
-    {list && list.items.length > 0 && <ProjectsTable list={list} canEdit={canEdit} open={(project) => openProjectInUrl(project)} changed={() => void load()} />}
+    {list && list.items.length > 0 && <ProjectsTable list={list} canEdit={canEdit} principal={principal} open={(project) => openProjectInUrl(project)} changed={() => void load()} />}
   </section>;
 }
 

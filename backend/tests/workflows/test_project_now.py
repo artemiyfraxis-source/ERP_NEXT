@@ -84,3 +84,24 @@ def test_a_new_project_asks_for_the_techcard_then_the_kit_then_the_launch():
     def step(tc, kit):
         return project_now.next_step("Новый", terminal=False, tc_ready=tc, kit_picked=kit, ordered=Decimal("10"), made=Decimal("0"), shipped=Decimal("0"))
     assert (step(False, False), step(True, False), step(True, True)) == ("Выпустить ТК", "Набрать комплект", "Запустить в цех")
+
+
+EXPECTED_PLACES = {
+    "Новый": "tc", "В работе": "shop", "Готово": "shop", "ОТК": "qc", "ОТК пройден": "stock",
+    "Принято складом": "stock", "Упаковано": "stock", "Отгружено": "",
+}
+
+
+@pytest.mark.parametrize("stage", [*KIT_STAGES, *PROJECT_TERMINALS])
+def test_every_next_step_names_the_place_where_it_is_done(stage):
+    """Действие строки живёт в строке: у каждого шага — место, где он делается (экран открывает его по праву читателя)."""
+    text, place = project_now.next_action(stage, terminal=stage in PROJECT_TERMINALS, tc_ready=False, kit_picked=False,
+                                          ordered=Decimal("10"), made=Decimal("4"), shipped=Decimal("0"))
+    assert (text, place) == (EXPECTED_STEPS.get(stage, ""), EXPECTED_PLACES.get(stage, ""))
+    assert place in (*project_now.STEP_PLACES, "")
+
+
+def test_a_new_project_with_the_techcard_goes_to_kitting_then_to_the_shop():
+    def action(kit):
+        return project_now.next_action("Новый", terminal=False, tc_ready=True, kit_picked=kit, ordered=Decimal("10"), made=Decimal("0"), shipped=Decimal("0"))
+    assert (action(False), action(True)) == (("Набрать комплект", "kit"), ("Запустить в цех", "shop"))

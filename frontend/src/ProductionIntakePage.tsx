@@ -104,7 +104,8 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
   const [opened, setOpened] = useState<Opened | null>(null);
   // `?tab=journal` открывает только «Журнал»; `?shipment=` — окно отправки, а если её нет на доске (старше 30 дней, отменена) — «Журнал».
   const linkedShipment = useRef(linked.current.get("tab") === "journal" ? null : linked.current.get("shipment"));
-  const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: null } : null);
+  // `&focus=` — поле окна отправки, к которому ведёт действие менеджера из карточки проекта («Вписать № УПД…»).
+  const [card, setCard] = useState<{ id: string; focus: FocusField | null } | null>(linkedShipment.current ? { id: `s:${linkedShipment.current}`, focus: linked.current.get("focus") } : null);
   const [header, setHeader] = useState<"journal" | "positions" | "good" | "request" | "customers" | null>(linked.current.get("tab") === "journal" ? "journal" : null);
   const [label, setLabel] = useState<Label | null>(null);
   const [projectData, setProjectData] = useState<{ project: string; stage: DispatchStage } | null>(null);

@@ -34,11 +34,13 @@ interface RowPlan {
   good: FinishedGood; qty: number; remaining: number; shortage: number; lots: Taken[]; taken: number; freeTotal: number; covered: number;
 }
 
-export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
+export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProject = "" }: {
   close: () => void; reload: () => Promise<void> | void; onPrintLabel?: (grn: string) => Promise<void> | void;
+  /** Проект уже выбран — заявка открыта из карточки проекта. */
+  initialProject?: string;
 }) {
   const [goods, setGoods] = useState<FinishedGood[] | null>(null);
-  const [project, setProject] = useState("");
+  const [project, setProject] = useState(initialProject);
   const [draft, setDraft] = useState(blank);
   const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [lotsByGood, setLotsByGood] = useState<Record<string, StockLot[]>>({});

@@ -6,7 +6,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import logging
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -20,30 +21,45 @@ from app.modules.techcards.kitsets import Kitset
 from app.workflows.production_plan import project_deadline
 from app.workflows.project_deadlines import burning
 
+logger = logging.getLogger(__name__)
+
 ZERO = Decimal("0")
+
+# Где делается шаг «Дальше» (UX: действие строки живёт в строке): экран открывает это место, если читателю раздел открыт.
+STEP_PLACES = ("tc", "kit", "shop", "qc", "stock")
+
+
+def next_action(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
+                shipped: Decimal) -> tuple[str, str]:
+    """(«Дальше», где он делается) строки проекта — по лестнице этапов (`KIT_STAGES`, этап проекта = низший этап его
+    КБ), а не по одной сумме: сделанное, но ещё не принятое на склад ГП, — шаг ОТК или приёмки, а не «Изготовить».
+    Место: tc — техкарта проекта, kit — комплектация, shop — цех (ресурсное планирование), qc — ОТК, stock — склад ГП и
+    отгрузка; пустое — шага нет."""
+    if terminal or stage in ("Отменён", "Отгружено"):
+        return "", ""
+    left = max(made - shipped, ZERO)
+    to_ship = (f"Отгрузить {_number(left)} шт" if left > 0 else "Отгрузить", "stock")
+    if stage == "Новый":
+        if not tc_ready:
+            return "Выпустить ТК", "tc"
+        return ("Набрать комплект", "kit") if not kit_picked else ("Запустить в цех", "shop")
+    if stage == "В работе":
+        rest = max(ordered - made, ZERO)
+        return (f"Изготовить {_number(rest)} шт" if rest > 0 else "Изготовить"), "shop"
+    return {
+        "Готово": ("Сдать в ОТК", "shop"),
+        "ОТК": ("Проверить в ОТК", "qc"),
+        "ОТК пройден": ("Принять на склад ГП", "stock"),
+        "Принято складом": to_ship,
+        "Упаковано": to_ship,
+    }.get(stage, ("", ""))
+
 
 def next_step(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
               shipped: Decimal) -> str:
-    """«Дальше» строки проекта — по лестнице этапов (`KIT_STAGES`, этап проекта = низший этап его КБ), а не по одной
-    сумме: сделанное, но ещё не принятое на склад ГП, — шаг ОТК или приёмки, а не «Изготовить»."""
-    if terminal or stage in ("Отменён", "Отгружено"):
-        return ""
-    left = max(made - shipped, ZERO)
-    to_ship = f"Отгрузить {_number(left)} шт" if left > 0 else "Отгрузить"
-    if stage == "Новый":
-        if not tc_ready:
-            return "Выпустить ТК"
-        return "Набрать комплект" if not kit_picked else "Запустить в цех"
-    if stage == "В работе":
-        rest = max(ordered - made, ZERO)
-        return f"Изготовить {_number(rest)} шт" if rest > 0 else "Изготовить"
-    return {
-        "Готово": "Сдать в ОТК",
-        "ОТК": "Проверить в ОТК",
-        "ОТК пройден": "Принять на склад ГП",
-        "Принято складом": to_ship,
-        "Упаковано": to_ship,
-    }.get(stage, "")
+    """Текст «Дальше» (`next_action` без места)."""
+    return next_action(stage, terminal=terminal, tc_ready=tc_ready, kit_picked=kit_picked,
+                       ordered=ordered, made=made, shipped=shipped)[0]
 
 
 @dataclass(frozen=True)
@@ -74,8 +90,11 @@ class ProjectFacts:
         }
 
     def next_step(self, stage: str, *, tc_ready: bool, kit_picked: bool) -> str:
-        return next_step(stage, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
-                         ordered=self.ordered, made=self.made, shipped=self.shipped)
+        return self.next_action(stage, tc_ready=tc_ready, kit_picked=kit_picked)[0]
+
+    def next_action(self, stage: str, *, tc_ready: bool, kit_picked: bool) -> tuple[str, str]:
+        return next_action(stage, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
+                           ordered=self.ordered, made=self.made, shipped=self.shipped)
 
 
 def _number(value: Decimal) -> str:
@@ -146,4 +165,140 @@ def project_facts(
             kit_eta=_eta(supply.get(canon)),
             terminal=terminal,
         )
+    return result
+
+
+def read_supply(requests_uow, procurement_uow, project: str) -> dict[str, SupplySummary]:
+    """Сводка снабжения ОДНОГО проекта (строка фактов карточки) — та же, что колонка «Комплектующие» плана: заявки и
+    строки закупки только этого проекта по индексу ключа (ревью #1330: без чтения всех заявок ERP); сбой — пусто."""
+    from app.workflows.production_plan import _supply  # одна сводка на план и карточку
+
+    try:
+        requests = () if requests_uow is None else _read(requests_uow, lambda uow: tuple(uow.requests.for_project(project)))
+        lines = () if procurement_uow is None else _read(procurement_uow, lambda uow: tuple(uow.procurement.for_project(
+            project, tuple(request.id for request in requests),
+        )))
+        return _supply(requests, lines)
+    except Exception:  # noqa: BLE001
+        logger.warning("project card: supply unreadable", exc_info=True)
+        return {}
+
+
+def _read(factory, reader):
+    with factory() as uow:
+        return reader(uow)
+
+# ── «Где сейчас» карточки проекта (макет manager 02) ─────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class NowRights:
+    """Какие числа читателю можно показать: только то, что он может открыть сам (цех, ОТК, отгрузка, комплектация)."""
+
+    work: bool = False
+    quality: bool = False
+    shipping: bool = False
+    kitting: bool = False
+
+
+@dataclass(frozen=True)
+class KbNow:
+    index: str
+    name: str
+    run: Decimal
+    kit: str = ""
+    kit_request: str = ""
+    in_work: Decimal | None = None
+    task_id: str = ""
+    tasks: int = 0
+    defects: int | None = None
+    accepted: Decimal | None = None
+    waiting_pack: Decimal | None = None
+    packed: Decimal | None = None
+    sent: Decimal | None = None
+
+    def payload(self) -> dict[str, Any]:
+        def number(value: Decimal | None) -> str | None:
+            return None if value is None else _number(value)
+        return {
+            "index": self.index, "name": self.name, "run": _number(self.run),
+            "kit": self.kit, "kit_request": self.kit_request,
+            "in_work": number(self.in_work), "task_id": self.task_id or None, "tasks": self.tasks,
+            "defects": self.defects,
+            "accepted": number(self.accepted), "waiting_pack": number(self.waiting_pack),
+            "packed": number(self.packed), "sent": number(self.sent),
+        }
+
+
+# Слова заявки на комплектацию в строке КБ — как на экране «Комплектация и выдача».
+KIT_WORDS = {
+    "Новая": "отправлен", "Недоукомплектован": "набирается", "Укомплектован": "набран", "Готов к выдаче": "готов к выдаче",
+    "Выдана частично": "выдан частично", "КБ Выдана": "выдан", "КБ Возвращена": "возвращён", "Готово": "выдан",
+}
+
+
+def kb_rows(
+    kitset: Kitset, *, rights: NowRights, tasks: Iterable = (), delivered: Mapping[str, Any] | None = None,
+    defects: Mapping[str, int] | None = None, goods: Iterable = (), kit_requests: Mapping[str, Any] | None = None,
+) -> list[KbNow]:
+    """Строка на каждую КБ набора. «В работе» — запущено в цех и ещё не принято на склад ГП (в цеху, в ОТК, ждёт
+    приёмки); «Сдано на ГП» — принято на склад; из него «Ждёт упаковки» / «Упаковано» / «Отгружено» (уехало).
+    Без права на раздел число не считается (None): карточка не раскрывает того, что человек не откроет сам."""
+    delivered = delivered or {}
+    defects = defects or {}
+    kit_requests = kit_requests or {}
+    live_by_kb: dict[str, list] = {}
+    for task in tasks:
+        if getattr(task.status, "value", task.status) == "Отменено":
+            continue
+        live_by_kb.setdefault(_kb_key(task.item), []).append(task)
+    goods_by_kb: dict[str, list] = {}
+    for good in goods:
+        goods_by_kb.setdefault(_kb_key(good.item_index), []).append(good)
+    rows = []
+    for assembly in kitset.assemblies:
+        key = _kb_key(assembly.index)
+        kb_goods = goods_by_kb.get(key, [])
+        accepted = sum((good.accepted for good in kb_goods), ZERO)
+        picked = sum((good.shipped for good in kb_goods), ZERO)
+        sent = sum((good.sent for good in kb_goods), ZERO)
+        live = live_by_kb.get(key, [])
+        launched = next((item.run for item in delivered.values() if _kb_key(item.item_index) == key), ZERO)
+        running = [task for task in live if getattr(task.status, "value", task.status) == "Запущено"]
+        request = kit_requests.get(key)
+        status = getattr(getattr(request, "status", None), "value", "") if request is not None else ""
+        rows.append(KbNow(
+            index=assembly.index, name=assembly.name, run=assembly.run,
+            kit=(KIT_WORDS.get(status, status.lower()) if request is not None else "не отправлен") if rights.kitting else "",
+            kit_request=str(getattr(request, "number", "") or "") if rights.kitting and request is not None else "",
+            in_work=max(launched - accepted, ZERO) if rights.work else None,
+            task_id=str((running or live)[0].id) if rights.work and (running or live) else "",
+            tasks=len(live) if rights.work else 0,
+            defects=defects.get(key, 0) if rights.quality else None,
+            accepted=accepted if rights.shipping else None,
+            waiting_pack=max(accepted - picked, ZERO) if rights.shipping else None,
+            packed=max(picked - sent, ZERO) if rights.shipping else None,
+            sent=sent if rights.shipping else None,
+        ))
+    return rows
+
+
+def read_defects(production_uow: Callable[[], Any] | None, tasks: Iterable) -> dict[str, int]:
+    """Брак ОТК по КБ: штуки, забракованные при приёмке коробок, плюс изделия, чья последняя проверка — «Брак»."""
+    live = [task for task in tasks if getattr(task.status, "value", task.status) != "Отменено"]
+    if production_uow is None or not live:
+        return {}
+    result: dict[str, int] = {}
+    with production_uow() as uow:
+        kb_of_task = {task.id: _kb_key(task.item) for task in live}
+        for record in uow.qc.box_inspections(task_ids=list(kb_of_task)):
+            result[kb_of_task[record.task_id]] = result.get(kb_of_task[record.task_id], 0) + int(record.rejected or 0)
+        for task in live:
+            latest: dict[Any, Any] = {}
+            for review in uow.qc_reviews.for_task(task.id):
+                if review.serial_id not in latest or review.attempt > latest[review.serial_id].attempt:
+                    latest[review.serial_id] = review
+            rejected = sum(1 for review in latest.values() if getattr(review.state, "value", review.state) == "rejected")
+            if rejected:
+                result[kb_of_task[task.id]] = result.get(kb_of_task[task.id], 0) + rejected
     return result

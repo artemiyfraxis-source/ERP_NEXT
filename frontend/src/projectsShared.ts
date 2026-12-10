@@ -81,3 +81,12 @@ export function setProjectsListTab(tab: "commercial" | "internal") {
 export function setCardTabInUrl(project: string, tab: string) {
   window.history.replaceState({}, "", projectsUrl({ project, tab }));
 }
+
+/** Переход в другой раздел по ссылке из карточки: адрес — только новый раздел и его параметры (как у меню оболочки). */
+export function goToSection(section: string, extra: Record<string, string> = {}) {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.searchParams.set("section", section);
+  for (const [key, value] of Object.entries(extra)) url.searchParams.set(key, value);
+  moveTo(url);
+}

@@ -19,7 +19,10 @@ from pydantic import BaseModel, Field, StrictInt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
-from app.modules.fulfillment.application import ConcurrentFulfillmentUpdate, free_for_project, project_reserve_by_lot
+from app.modules.fulfillment.application import (
+    ConcurrentFulfillmentUpdate, free_for_project, kit_requests_by_kb, project_reserve_by_lot,
+)
+from app.modules.fulfillment.domain import item_index_key
 from app.modules.fulfillment.domain import DuplicateKitRequest, FulfillmentValidationError
 from app.modules.production.domain import ProductionValidationError
 from app.modules.requests.application import CalcSheetError
@@ -31,7 +34,9 @@ from app.modules.production.plan import (
 )
 from app.modules.production.plan_application import AddPlanEventCommand, ProjectStatusConflict, StageChangeConflict, add_plan_event
 from app.shared.clock import moscow_now, moscow_today
-from app.shared.http_auth import Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal
+from app.shared.http_auth import (
+    Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal, section_allowed,
+)
 from app.shared.stored_files import file_response
 from app.workflows import kitset_reserve as reserve_flow
 from app.workflows import kd_from_folder as kd_flow
@@ -40,6 +45,7 @@ from app.workflows.folders_from_calc import (
 )
 from app.workflows import project_kitset as flow
 from app.workflows import project_now as now_flow
+from app.workflows.finished_goods import read_delivered
 from app.workflows.project_deadlines import shop_calendar
 from app.workflows import project_track as track_flow
 from app.workflows import stage_cascade
@@ -170,6 +176,11 @@ def _kb_stage(stage) -> dict[str, Any]:
     }
 
 
+def _next(action: tuple[str, str]) -> dict[str, str]:
+    """«Дальше» и где он делается (`project_now.next_action`) — одинаково в списке и в карточке."""
+    return {"next_step": action[0], "next_place": action[1]}
+
+
 @router.get("")
 def kitsets(
     request: Request,
@@ -203,7 +214,7 @@ def kitsets(
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
             **markers.payload(),
             **extra[kitset.project].payload(),
-            "next_step": extra[kitset.project].next_step(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked),
+            **_next(extra[kitset.project].next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
         })
     rows = sort_kitsets(rows, sort, statuses)
     for row in rows:
@@ -501,6 +512,60 @@ def change_run(
         "ship": result.ship, "ship_error": result.ship_error,
         "kit": result.kit, "kit_error": result.kit_error, "reserve_error": reserve_error,
     }}
+
+
+@router.get("/{project}/now")
+def project_now(
+    project: str,
+    request: Request,
+    principal: Annotated[Principal, Depends(projects_view_principal)],
+    today: Annotated[date, Depends(moscow_today)],
+) -> dict:
+    """«Где сейчас» карточки проекта (UX 09.12.2026, макет manager 02): строка фактов (срок, осталось, приход,
+    изготовлено / отгружено) и строка на каждую КБ — комплект, в работе, брак, сдано на ГП, ждёт упаковки, упаковано,
+    отгружено. Только чтение. Число раздела, который читателю не открыт (цех, ОТК, отгрузка, комплектация), не
+    считается — `null`, а `rights` говорит экрану, какие колонки показать."""
+    kitset = _kitset(request, project)
+    rights = now_flow.NowRights(
+        work=section_allowed(principal, ("production",), "view"),
+        quality=section_allowed(principal, ("quality",), "view"),
+        shipping=section_allowed(principal, ("shipping", "shipping_goods"), "view"),
+        kitting=section_allowed(principal, ("fulfillment", "handout"), "view"),
+    )
+    facts = _facts(request)
+    canon = normalize_project_number(kitset.project)
+    tasks = [task for task in facts.tasks if normalize_project_number(task.project) == canon]
+    goods = [good for good in facts.goods if normalize_project_number(good.project) == canon]
+    production = production_factory(request)
+    delivered = {}
+    if rights.work and production is not None and tasks:
+        with production() as uow:
+            delivered = read_delivered(uow, tasks)
+    defects = now_flow.read_defects(production, tasks) if rights.quality else {}
+    kit_requests = {}
+    fulfillment = fulfillment_factory(request)
+    if rights.kitting and fulfillment is not None:
+        with fulfillment() as uow:
+            kit_requests = kit_requests_by_kb(uow, kitset.project)
+    holidays, weekdays = shop_calendar(production)
+    header = now_flow.project_facts(
+        [kitset], events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
+        holidays=holidays, weekdays=weekdays,
+        supply=now_flow.read_supply(requests_factory(request), procurement_factory(request), kitset.project),
+    )[kitset.project]
+    rows = now_flow.kb_rows(
+        kitset, rights=rights, tasks=tasks, delivered=delivered, defects=defects, goods=goods,
+        kit_requests={item_index_key(key): value for key, value in kit_requests.items()},
+    )
+    stage, _blocker = flow.kitset_stages([kitset], facts)[kitset.project]
+    markers = project_markers(stage, summarize_plan_marks(facts.events).get(canon))
+    return {
+        "project": kitset.project, "customer": kitset.customer, **header.payload(),
+        # Тот же «Дальше», что в строке списка: одна функция по лестнице этапов.
+        **_next(header.next_action(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked)),
+        "rights": {"work": rights.work, "quality": rights.quality, "shipping": rights.shipping, "kitting": rights.kitting},
+        "kbs": [row.payload() for row in rows],
+    }
 
 
 @router.get("/{project}/supply")

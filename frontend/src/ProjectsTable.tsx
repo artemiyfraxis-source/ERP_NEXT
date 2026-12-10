@@ -1,4 +1,7 @@
+import type { Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
+import { canSee } from "./navigation";
+import { goToSection, openProjectInUrl } from "./projectsShared";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectStatus } from "./ProjectStatus";
 import { StatusChip } from "./StatusChip";
@@ -12,6 +15,9 @@ import "./projectsList.css";
     одно правило со строкой фактов карточки и главной менеджера; здесь только пороги цвета «Осталось». */
 const BURNING_DAYS = 5;
 const SOON_DAYS = 12;
+
+/** 16" ноутбук и уже: колонку «Комплект» прячем по умолчанию, чтобы «Дальше» была видна без прокрутки вбок. */
+const narrowScreen = () => typeof window !== "undefined" && window.innerWidth <= 1500;
 
 const num = (value: string | undefined) => toNumber(value ?? "") ?? 0;
 
@@ -46,8 +52,10 @@ export function burning(row: ProjectRow): boolean {
  *  выдано (прежние «не проверена N» / «с погрешностями N» плитки, ревью #1330). */
 export function tcState(row: ProjectRow): { text: string; tone: "success" | "info" | "warning" | "danger"; title?: string } {
   const { total, done } = share(row, "tc");
-  const manual = row.tc_manual ? `отмечено вручную: ${row.tc_manual}` : undefined;
-  if (!tcReady(row)) return done > 0 && total > 1 ? { text: `${done} из ${total}`, tone: "info", title: manual ?? `ТК выдана на ${done} КБ из ${total}` } : { text: "нет", tone: "warning", title: manual };
+  // Ручная отметка «ТК готова» без выданных ТК — не «проверена»: показываем, что выдано на самом деле.
+  const manual = row.tc_manual ? `отмечено вручную: ТК ${row.tc_manual === "да" ? "готова" : "не готова"}` : undefined;
+  if (!done) return { text: "нет", tone: "warning", title: manual };
+  if (done < total) return { text: `${done} из ${total}`, tone: "info", title: manual ?? `ТК выдана на ${done} КБ из ${total}` };
   const issued = row.kb_stages.filter((kb) => kb.tc);
   const defects = issued.filter((kb) => kb.review?.value === "с погрешностями").map((kb) => kb.index);
   const unchecked = issued.filter((kb) => !kb.review?.value || kb.review.value === "не проверена").map((kb) => kb.index);
@@ -56,9 +64,10 @@ export function tcState(row: ProjectRow): { text: string; tone: "success" | "inf
   return { text: "проверена", tone: "success", title: manual };
 }
 
-/** ТК не готовы к работе: выдана не на все КБ, не проверена или с погрешностями (обратное прежнему «Скрыть с проверенными ТК»). */
+/** Выданная ТК ждёт проверки или с погрешностями (обратное прежнему «Скрыть с проверенными ТК» — только среди проектов,
+ *  где ТК уже выдана; проекты без ТК — чип «Без техкарты»). */
 export function tcNotChecked(row: ProjectRow): boolean {
-  return tcState(row).tone !== "success";
+  return row.kb_stages.some((kb) => kb.tc && (!kb.review?.value || kb.review.value === "не проверена" || kb.review.value === "с погрешностями"));
 }
 
 function leftText(row: ProjectRow): string {
@@ -70,7 +79,26 @@ function leftText(row: ProjectRow): string {
 function leftTone(row: ProjectRow): string {
   const left = row.work_days_left;
   if (left === null || left === undefined || isClosed(row)) return "";
-  return left <= BURNING_DAYS ? "danger" : left <= SOON_DAYS ? "warn" : "";
+  return burning(row) ? "danger" : left <= SOON_DAYS ? "warn" : "";
+}
+
+/** Где делается шаг «Дальше» (сервер `next_place`), кто его делает и куда ведёт ссылка — по праву читателя. */
+const PLACES: Record<string, { who: string; can: (principal: Principal) => boolean; go: (row: ProjectRow) => void }> = {
+  tc: { who: "выпускает технолог («Генератор техкарт»)", can: (p) => canSee(p, "tcgen"), go: (row) => openProjectInUrl(row.project, "gen") },
+  kit: { who: "набирает склад («Комплектация и выдача»)", can: (p) => canSee(p, "fulfillment") || canSee(p, "handout"), go: (row) => goToSection("kitting", { q: row.project }) },
+  shop: { who: "ведёт мастер цеха («Ресурсное планирование»)", can: (p) => canSee(p, "production"), go: () => goToSection("production") },
+  qc: { who: "проверяет ОТК", can: (p) => canSee(p, "quality"), go: (row) => goToSection("quality", { project: row.project }) },
+  stock: { who: "делает склад ГП («Приёмка с производства»)", can: (p) => canSee(p, "shipping") || canSee(p, "shipping_goods"), go: () => goToSection("intake") },
+};
+
+/** «Дальше» — действие строки (UX: действие живёт в строке): ссылка туда, где шаг делается; без права — текст и кто делает. */
+function NextStep({ row, principal }: { row: ProjectRow; principal: Principal }) {
+  if (!row.next_step) return <span className="muted">—</span>;
+  const place = PLACES[row.next_place ?? ""];
+  if (!place) return <>{row.next_step}</>;
+  if (!place.can(principal)) return <span title={`Шаг ${place.who}; раздел вам не открыт`}>{row.next_step}</span>;
+  return <button type="button" className="link-button projects-next" title={`Открыть, где это делается: ${place.who}`}
+    onClick={(event) => { event.stopPropagation(); place.go(row); }} onKeyDown={(event) => event.stopPropagation()}>{row.next_step}</button>;
 }
 
 function kitChip(row: ProjectRow) {
@@ -85,13 +113,13 @@ function ofText(part: string | undefined, whole: string | undefined): string {
   return num(whole) > 0 ? `${formatNumber(part ?? "0")} из ${formatNumber(whole ?? "0")}` : "";
 }
 
-export function ProjectsTable({ list, canEdit, open, changed }: {
-  list: ProjectList; canEdit: boolean; open: (project: string) => void; changed: () => void;
+export function ProjectsTable({ list, canEdit, open, changed, principal }: {
+  list: ProjectList; canEdit: boolean; open: (project: string) => void; changed: () => void; principal: Principal;
 }) {
   const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
   const columns: DataColumn<ProjectRow>[] = [
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <strong className="tabular">{row.project}</strong> },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer, maxWidth: 160 },
+    { key: "customer", title: "Заказчик", value: (row) => row.customer, maxWidth: 125 },
     {
       key: "status", title: "Этап", value: (row) => row.status, filter: true,
       // Меню этапа в строке: щелчок по нему не открывает карточку.
@@ -105,23 +133,24 @@ export function ProjectsTable({ list, canEdit, open, changed }: {
       render: (row) => { const state = tcState(row); return <StatusChip status={state.text} tone={state.tone} title={state.title} />; },
       hint: "ТК: нет / выдана на часть КБ / не проверена N / с погрешностями N / проверена",
     },
-    { key: "kit", title: "Комплект", value: (row) => (kitPicked(row) ? "набран" : "не набран"), render: kitChip, filter: true,
-      hint: "На узком экране (до 1500 px) колонка прячется: «Дальше» говорит «Набрать комплект», чип «Ждут комплект» работает" },
+    // На узком экране (до 1500 px) по умолчанию выключена в «Колонках» — «Дальше» говорит «Набрать комплект», чип «Ждут
+    // комплект» работает; включённая руками — видна.
+    { key: "kit", title: "Комплект", value: (row) => (kitPicked(row) ? "набран" : "не набран"), render: kitChip, filter: true, hidden: narrowScreen() },
     { key: "deadline", title: "Дедлайн", value: (row) => row.deadline ?? "", render: (row) => (row.deadline ? formatDay(row.deadline) : <span className="tone-warn">не задан</span>), align: "right" },
     {
-      key: "left", title: "Осталось", value: (row) => (isClosed(row) ? null : row.work_days_left ?? null), numeric: true,
+      key: "left", title: "Осталось, раб. дн.", value: (row) => (isClosed(row) ? null : row.work_days_left ?? null), numeric: true,
       render: (row) => (leftText(row) ? <span className={`projects-left ${leftTone(row) ? `tone-${leftTone(row)}` : ""}`}>{leftText(row)}</span> : <span className="muted">—</span>),
       hint: `Осталось рабочих дней до дедлайна по графику цеха; красным — ${BURNING_DAYS} и меньше («Горят»), жёлтым — до ${SOON_DAYS}`,
     },
     { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
     { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
     {
-      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, maxWidth: 140,
+      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, maxWidth: 115,
       render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
       hint: "Активный блокер; причина — рядом и в подсказке",
     },
     { key: "blocker_text", title: "Причина блокера", value: (row) => row.blocker_text ?? "", hidden: true },
-    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => row.next_step || <span className="muted">—</span>, wrap: true, maxWidth: 130,
+    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep row={row} principal={principal} />, wrap: true, maxWidth: 130,
       hint: "Чего проект ждёт следующим шагом — по этапу проекта" },
     { key: "updated", title: "Обновлён", value: (row) => row.updated_at, render: (row) => formatDay(row.updated_at), hidden: true, align: "right" },
   ];
