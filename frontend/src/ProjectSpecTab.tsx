@@ -189,7 +189,7 @@ export function LotPicker({ project, component, batch, current, close, pick }: {
     if (failure) { setError(failure); setUnbinding(false); setStamp((value) => value + 1); setBusy(false); }
   }
   const unbind = current ? <button type="button" className="danger" disabled={busy} onClick={() => setUnbinding(true)}>Снять привязку</button> : undefined;
-  return <ProjectWindow title={`ГРН для «${component.name || component.art}»`} label="Выбор ГРН" width="table" busy={busy} close={close}
+  return <ProjectWindow title={`ГРН для «${component.name || component.art}»`} label="Выбор ГРН" size="table" busy={busy} close={close}
     onSubmit={() => undefined} danger={unbind}
     confirming={unbinding ? { text: "ГРН перестанет быть зарезервирован под позицию.", verb: "Снять привязку", run: () => void choose(null), back: () => setUnbinding(false) } : null}>
     <p className="page-sub">Нужно на партию: {batch}. Выбранный ГРН резервируется сразу при выборе.</p>

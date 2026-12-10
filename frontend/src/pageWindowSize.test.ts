@@ -10,7 +10,6 @@ declare const process: { cwd(): string };
    которые переключатся на `size` при ребейзе, — как только файл переведён, его надо убрать из списка. */
 const ON_OLD_WIDTH = [
   "FulfillmentPage.tsx", "FulfillmentPortion.tsx", "FulfillmentUnitFix.tsx", // полоса KIT-MERGE
-  "ProjectData.tsx", "ProjectWindow.tsx",                                     // окна карточки проекта, PR #1368
   "GenPfScheme.tsx", "GenCheck.tsx", "TcGenerator.tsx",                        // файлы генератора, PR #1369 / #1370
 ];
 const dir = `${process.cwd()}/src`;
