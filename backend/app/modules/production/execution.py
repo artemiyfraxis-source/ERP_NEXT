@@ -16,6 +16,7 @@ from app.modules.shipping.domain import AcceptanceAct, FinishedGood, MoveContext
 
 from .application import CalendarRepository, ConcurrentProductionUpdate, OperatorRepository, ProductionRepository, SkillRepository, lock_reflow_projects, record_fact, release_fact
 from .domain import ProductionOperation, ProductionStatus, ProductionTask, ProductionValidationError, operation_duration_seconds
+from .downtime import DowntimeConflict
 from .launchable import stage_name
 from .traceability import (
     ConsumptionEdge,
@@ -399,7 +400,43 @@ def _input_boxes(numbers: Sequence[str], item: str, previous_position: int | tup
     return boxes
 
 
-def start_work(command: StartWorkCommand, uow: ExecutionUnitOfWork) -> WorkSession:
+def end_own_downtime(uow, worker: Actor, actor: Actor, now: datetime, *, task_id: UUID | None = None,
+                     task_number: str = "", started: str = "") -> list[str]:
+    """Простой и работа не идут одновременно (walk 08.12, myops F4): начало работы — «Начать» операции, группы резки
+    или прогона станка — заканчивает открытый простой самого исполнителя (любого его задания) в этот момент, иначе
+    одни минуты считались бы и простоем, и работой. Простой задания целиком (отметил мастер) не трогается — о нём
+    только предупреждение. started — какая работа начата (для журнала). Возвращает предупреждения для экрана."""
+    repository = getattr(uow, "downtimes", None)
+    if repository is None:
+        return []
+    ended: list[str] = []
+    stops: list[str] = []
+    for item in repository.open_all():
+        if item.equipment_id is not None:
+            continue
+        if item.operator_id == worker.id:
+            try:
+                closed = item.close(now, actor.id, actor.name)
+                repository.close(closed)
+            except (DowntimeConflict, ProductionValidationError):
+                continue  # закончили другим нажатием (или часы назад) — работа начинается всё равно
+            uow.audit.add(AuditEvent(
+                id=uuid4(), aggregate_id=item.task_id or item.id, event_type="production.downtime_ended",
+                actor=actor, occurred_at=now,
+                details={"downtime_id": str(item.id), "reason": item.reason.value, "comment": item.comment,
+                         "operator_id": str(item.operator_id), "task_number": item.task_number,
+                         "ended_by_work": started},
+            ))
+            where = " · ".join(part for part in (item.project, item.item, item.stage) if part)
+            ended.append(f"Простой «{item.reason_name}» ({where}) закончен: начата работа.")
+        elif item.operator_id is None and task_id is not None and item.task_id == task_id:
+            stops.append(f"Задание {task_number} отмечено простоем целиком («{item.reason_name}») — закончить его может мастер.")
+    return ended + stops
+
+
+def start_work(command: StartWorkCommand, uow: ExecutionUnitOfWork, notes: list[str] | None = None) -> WorkSession:
+    """«Начать работу». notes — сюда пишутся предупреждения для экрана (закончен простой исполнителя)."""
+    notes = notes if notes is not None else []
     with uow:
         lock_reflow_projects(uow, (command.task_id,), command.now)
         worker = _worker(command)
@@ -452,6 +489,8 @@ def start_work(command: StartWorkCommand, uow: ExecutionUnitOfWork) -> WorkSessi
                     "операция собирается из полуфабрикатов всех входящих этапов.",
                 )
             inputs = tuple(WorkInput(box.id, box.available) for box in boxes)
+        notes.extend(end_own_downtime(uow, worker, command.actor, command.now, task_id=task.id, task_number=task.number,
+                                      started=str(task.id)))
         session = WorkSession.start(task.id, operation.id, worker.id, command.now)
         if getattr(uow, "cutting", None) is not None:
             uow.cutting.freeze(operation.id, command.now)

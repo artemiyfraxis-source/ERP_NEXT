@@ -57,10 +57,12 @@ from app.modules.production import machine_writes as commands
 from app.modules.production import machines as rules
 from app.modules.production import manual_jobs as manual
 from app.modules.production.api import production_uow_factory
+from app.modules.production.execution import end_own_downtime
 from app.modules.references.infrastructure import EquipmentMachineRow
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal
+from app.shared.identity import Actor
 
 from .machine_writes_api import (COUNT_UNKNOWN, _can_edit, _closed, _confirm, _enqueue, _journal, _link, _wire_choices,
                                  _wire_plan, can_control, confirm_active_run, confirmed_transfer_plan, ExpectedSource,
@@ -217,6 +219,41 @@ def _over_remaining(plan: dict, payload: RunPayload) -> str:
     return f"; сверх задания +{excess} шт"
 
 
+def _run_worker(uow, payload: RunPayload, principal: Principal) -> Actor | None:
+    """Чей простой кончается с прогоном: исполнитель работы, а не тот, кто нажал за него (мастер запускает прогон
+    монтажнику — кончается простой монтажника). Ручная работа — её исполнитель; резка — назначенный на операции группы
+    (нажал один из них — он; назначен один — он; несколько и нажал не из них — неизвестно, простой не трогается);
+    отдельная партия провода исполнителя не имеет — тот, кто нажал."""
+    actor = principal.actor
+    if payload.kind == "manual":
+        job = uow.session.get(manual.ManualJobRow, payload.job_id) if payload.job_id else None
+        if job is None:
+            return None
+        return actor if job.operator_id == actor.id else Actor(id=job.operator_id, name=job.operator_name, department="")
+    if payload.kind == "cutting":
+        if payload.group_id is None:
+            return None
+        people: list = []
+        for member in uow.cutting.members(payload.group_id):
+            task = uow.production.get(member.task_id)
+            operation = next((item for item in task.operations if item.id == member.operation_id), None) if task else None
+            if operation is not None:
+                people.extend(operation.operator_ids)
+        people = list(dict.fromkeys(people))
+        if actor.id in people:
+            return actor
+        if len(people) != 1:
+            return None
+        operator = uow.operators.get(people[0])
+        return Actor(id=people[0], name=operator.name if operator else "", department="")
+    return actor
+
+
+def _noted(result: dict, notes: list[str]) -> dict:
+    """Ответ «Передать на станок» с предупреждениями (закончен простой того, кто начал прогон)."""
+    return {**result, "warnings": notes} if notes else result
+
+
 @router.post("/card/{inventory}/run")
 def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: Factory, now: Now) -> dict:
     with factory() as uow:
@@ -228,8 +265,13 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
                else runs.manual(payload.job_id, "", None))
         confirm_active_run(session, link.equipment_id, payload.expected_active_run_id, job)
         refuse_unknown_run(session, link.equipment_id, now)
+        # Прогон станка — начало работы: открытый простой его исполнителя кончается (walk 08.12, myops F4); отказ ниже
+        # откатывает и это.
+        worker = _run_worker(uow, payload, principal)
+        notes = (end_own_downtime(uow, worker, principal.actor, now, started=f"прогон станка {inventory}")
+                 if worker is not None else [])
         if payload.kind == "wire":
-            return _wire_run(uow, link, payload, principal, now)
+            return _noted(_wire_run(uow, link, payload, principal, now), notes)
         if payload.kind == "cutting":
             if payload.group_id is None or not payload.length_mm.strip():
                 raise HTTPException(422, "Выберите задание резки")
@@ -281,7 +323,7 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
                 new_job = not (runs.is_open(current) and runs.same_job(runs.info(current), job))
                 writes += marking_writes(plan, new_job=new_job)
                 run = cutting_run(plan, payload.length_mm)
-            return _enqueue(uow, link, principal, "transfer", writes, summary, now, run=run)
+            return _noted(_enqueue(uow, link, principal, "transfer", writes, summary, now, run=run), notes)
         job = session.get(manual.ManualJobRow, payload.job_id) if payload.job_id else None
         if job is None or job.equipment_id != link.equipment_id:
             raise HTTPException(404, "Работа этого станка не найдена")
@@ -305,8 +347,8 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
                                              f"{format(job.length_mm.normalize(), 'f').replace('.', ',')} мм"
                                              if job.length_mm is not None else "") if part)
         run = {**runs.manual(job.id, label, _whole(values.get("total_set"))), "expect": runs.expect(values)}
-        return _enqueue(uow, link, principal, "transfer", writes, f"Передать на станок: работа {label}", now,
-                        run=run)
+        return _noted(_enqueue(uow, link, principal, "transfer", writes, f"Передать на станок: работа {label}", now,
+                               run=run), notes)
 
 
 @router.post("/card/{inventory}/run/reset")

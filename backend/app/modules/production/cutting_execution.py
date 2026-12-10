@@ -14,7 +14,7 @@ from .cutting_infrastructure import CuttingActionRow, CuttingOutputRow, CuttingW
 from .domain import ProductionStatus, ProductionValidationError
 from .downtime import Downtime, DowntimeReason
 from .downtime_infrastructure import SqlAlchemyDowntimeRepository
-from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, operation_quantity, record_work_output
+from .execution import SessionCommand, SubmitWorkCommand, _card_versions, _log, end_own_downtime, operation_quantity, record_work_output
 from .cutting_batch import good_allowed, units_ready
 from .traceability import MaterialInput, WorkSession, WorkStatus
 from .worklog import WorkEvent
@@ -73,6 +73,8 @@ def _start(group, members, actor, worker, now, key, uow):
     _same_machines(group, members, worker, uow)
     _, task, operation = next((member, task, op) for member, task, op in members
                               if uow.outputs.total_for_operation(op.id) < operation_quantity(task, op))
+    notes = end_own_downtime(uow, worker, actor, now, task_id=task.id, task_number=task.number,
+                             started=f"группа резки {group.number}")
     session = WorkSession.start(task.id, operation.id, worker.id, now)
     uow.work.save(session)
     uow.session.flush()
@@ -88,6 +90,7 @@ def _start(group, members, actor, worker, now, key, uow):
         if uow.outputs.total_for_operation(operation.id) < operation_quantity(child, operation):
             record_fact(uow, task_id=child.id, operation_id=operation.id, operator_id=worker.id,
                         actor=actor, now=now, started=True)
+    return notes
 
 
 def _materials(task, values, uow):
@@ -305,8 +308,9 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
         uow.session.add(entry)
         uow.session.flush()
         outputs = []
+        warnings: list[str] = []
         if action == "start":
-            _start(group, members, actor, worker, now, key, uow)
+            warnings = _start(group, members, actor, worker, now, key, uow)
         else:
             work = uow.cutting.work(group.id)
             session = uow.work.get(work.session_id) if work else None
@@ -321,7 +325,9 @@ def execute_group(group_id, payload, action, key, actor, worker, now, uow, *, cu
         group.version += 1
         audit(group, action.replace("/", "_"), uow, actor, now, operator_id=str(worker.id), key=key)
         uow.session.flush()
-        result = {"group": describe_group(group, uow), "outputs": outputs}
+        result = {"group": describe_group(group, uow), "outputs": outputs,
+                  # warnings — закончен простой исполнителя при начале группы.
+                  **({"warnings": warnings} if warnings else {})}
         entry.result = result
         uow.commit()
         return result

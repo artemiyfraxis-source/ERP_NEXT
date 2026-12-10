@@ -81,13 +81,15 @@ def test_cancel_and_restore_take_project_lock(project_lock_setup, cancelled):
 
     @event.listens_for(engine, "before_cursor_execute")
     def assert_locked(connection, cursor, statement, parameters, context, executemany):
+        # Проект под замком раньше первой записи; замок берётся до чтения (ревью #1284) и ещё раз при записи — оба раза
+        # тот же проект.
         if context.isinsert or context.isupdate or context.isdelete:
-            assert len(calls) == 1 and calls[0][1] == "591К.3"
+            assert calls and {call[1] for call in calls} == {"591К.3"}
 
     updated = set_production_cancelled(SetProductionCancelledCommand(
         task.id, task.version, cancelled, Actor(name="Мастер", department="Производство"), task.created_at,
     ), factory())
-    assert len(calls) == 1 and calls[0][1] == "591К.3"
+    assert calls and {call[1] for call in calls} == {"591К.3"}
     with factory() as uow:
         assert uow.production.get(task.id) == updated
 

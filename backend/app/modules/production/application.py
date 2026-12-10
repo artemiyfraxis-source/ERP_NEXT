@@ -1035,8 +1035,11 @@ def _record_fact(
                 window = (min(before[0], now), now)
             else:
                 rest = remaining_seconds(operation, task.operation_units(operation.id, Decimal(target) - done), people, skills)
-                begin = next_working_moment(now, calendar.holidays, calendar.shift)
-                window = (min(before[0], now), add_work_seconds(begin, rest, calendar.holidays, calendar.shift))
+                # Остаток — с ближайшего рабочего момента, но не раньше своего окна: «Уже сделано» после смены по доле
+                # на завтра ставило её с «сейчас» (18:07, вне смены) поверх его другой работы (walk 08.12, F07/PROD-22).
+                # Доля, чьё окно уже началось, держит своё начало и кончается по остатку, как раньше.
+                begin = max(before[0], next_working_moment(now, calendar.holidays, calendar.shift))
+                window = (min(before[0], begin), add_work_seconds(begin, rest, calendar.holidays, calendar.shift))
         for item in moving:
             changed[item.operator_id] = replace(
                 item, planned_start=window[0], planned_finish=window[1],
@@ -1126,8 +1129,15 @@ def hand_over_production(command: HandOverProductionCommand, uow: UnitOfWork) ->
 
 
 def set_production_cancelled(command: SetProductionCancelledCommand, uow: UnitOfWork) -> ProductionTask:
+    """«Отменить» / «Вернуть в работу». Сначала замок проекта и строки задания (тот же, что берёт «Начать» монтажника),
+    и только потом чтение, версия и начатая работа (ревью #1284): иначе «Начать», успевшее между чтением и записью,
+    оставалось открытой работой отменённого задания. Отменить задание с работой «В работе» / «Пауза» нельзя — сначала
+    её сдают или отменяют, как перед «Отдать в ЖУК»."""
     with uow:
+        uow.production.lock(command.task_id)
         task = _task(command.task_id, command.expected_version, uow)
+        if command.cancelled:
+            refuse_open_work(task, uow)
         if not command.cancelled and command.kb_runs is not None:
             _check_run_on_restore(task, command.kb_runs, uow)
         updated = task.set_cancelled(command.cancelled)
@@ -1160,9 +1170,19 @@ def _check_run_on_restore(task: ProductionTask, kb_runs: Mapping[str, int], uow:
         )
 
 
+def refuse_open_work(task: ProductionTask, uow) -> None:
+    """Задание с работой «В работе» / «Пауза» не отменяется (ревью #1284): работа сдаётся или отменяется исполнителем.
+    Вызывать под замком задания (`uow.production.lock`), иначе «Начать» проскочит между проверкой и записью."""
+    started = open_work((task,), uow).get(task.id)
+    if started:
+        raise ResourceConflict(f"Сначала завершите или отмените начатую работу: {open_work_text(started)}")
+
+
 def cancel_task_in(task: ProductionTask, actor: Actor, now: datetime, uow, details: dict | None = None) -> ProductionTask:
     """«Отменено» inside the caller's transaction (the caller commits) — the same transition and audit event as
-    `set_production_cancelled`, with the caller's ``details`` (why it was cancelled)."""
+    `set_production_cancelled`, with the caller's ``details`` (why it was cancelled). The caller holds the task lock;
+    started work refuses the cancel here as there (`refuse_open_work`)."""
+    refuse_open_work(task, uow)
     updated = task.set_cancelled(True)
     uow.production.add(updated)
     _audit(updated, "production.cancelled", actor, now, dict(details or {}), uow)

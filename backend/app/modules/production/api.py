@@ -1396,14 +1396,16 @@ def start_execution(
     performer = _performer(uow_factory, principal, on_behalf_of)
     _check_cutting_start(operation_id, uow_factory, techcards_factory)
     card_versions = _start_card_versions(task_id, operation_id, uow_factory, techcards_factory)
+    notes: list[str] = []
     session = _execution(lambda: start_work(StartWorkCommand(
         task_id=task_id, operation_id=operation_id,
         box_numbers=tuple(payload.inputs),
         actor=principal.actor, now=now,
         materials=tuple(MaterialInput(item.fulfillment_line_id, item.quantity) for item in payload.materials),
         performer=performer, idempotency_key=_replay_key(idempotency_key), card_versions=card_versions,
-    ), uow_factory()))
-    return {"session": _session_result(session)}
+    ), uow_factory(), notes))
+    # warnings — закончен простой исполнителя (простой и работа не идут одновременно).
+    return {"session": _session_result(session), "warnings": notes}
 
 
 def _session_command(session_id: UUID, principal: Principal, now: datetime, uow_factory, on_behalf_of: UUID | None, idempotency_key: str | None) -> SessionCommand:
