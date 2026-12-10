@@ -4,8 +4,8 @@ import { markPlan } from "./GenMarkTable";
 import { genSnapshot, snapshotFromConfig } from "./genBuildState";
 import { initState, makeGen, type GenData, type GenState } from "./tcGenLogic";
 import {
-  kitMarkParse, markMaterialOptions, markMatsFromRecords, markPlaceText, markPrinterFromConfig, markPrinterOfCalc, markRowsByConnectors, markRowsFromConfig,
-  markRowsFromKit, markSpecs, markTargetIs, markTargets, markTubeOfSize, mergeMarkRows, newMarkRow,
+  kitMarkParse, markLenShort, markMaterialOptions, markMaterialShort, markTextLenMm, markTubeSize, markMatsFromRecords, markPlaceText, markPrinterFromConfig, markPrinterOfCalc, markRowsByConnectors, markRowsFromConfig,
+  MARK_KIND_ITEM, MARK_KIND_TP80E, markRowsFromKit, markSpecs, markTargetIs, markTargets, markTubeOfSize, mergeMarkRows, newMarkRow,
 } from "./tcGenMarks";
 import { DSA, harness, R } from "./tcGenRealHarness.fixture";
 
@@ -32,9 +32,10 @@ it("a kit position «Маркировка ‹X› d/dмм» is text X + tube d/d
   expect(markTubeOfSize([], { before: 4, after: 2 })).toBe("Трубка термоусаживаемая 4/2 мм");
   const rows = markRowsFromKit([...KIT_MARKS, { art: "Бирка ТМ", name: "Бирка ТМ", qty: 2 }], MATS, [{ name: "A6", art: "SMR-04V-B" }]);
   expect(rows.map((row) => [row.target, row.text, row.material, row.kit, row.qty, row.place, row.len])).toEqual([
-    ["", "5", "ТУТ(HF) 4/2 белая", 'Маркировка "5" 4/2мм', "1", "body", "15"],
-    ["", "I3", "ТУТ(HF) 4/2 белая", 'Маркировка "I3" 4/2мм', "1", "body", "15"],
-    ["", "C", "ТУТ(HF) 4/2 белая", 'Маркировка "C" 4/2мм', "1", "body", "15"],
+    // Разъёма с такой надписью нет — место «По КД», не «от корпуса разъёма» без разъёма (ревью 10.12).
+    ["", "5", "ТУТ(HF) 4/2 белая", 'Маркировка "5" 4/2мм', "1", "kd", "15"],
+    ["", "I3", "ТУТ(HF) 4/2 белая", 'Маркировка "I3" 4/2мм', "1", "kd", "15"],
+    ["", "C", "ТУТ(HF) 4/2 белая", 'Маркировка "C" 4/2мм', "1", "kd", "15"],
     ["Ветвь A6 (SMR-04V-B)", "A6", "ТУТ(HF) 4/2 белая", 'Маркировка "A6" 4/2мм', "1", "body", "15"],
   ]);
   expect(markPlaceText(newMarkRow({ place: "body", mm: "20" }))).toBe("20 мм от корпуса разъёма");
@@ -155,6 +156,26 @@ it("review 10.12: the print operation carries the texts — TP80E as marks (the 
   expect(saved(two).find((o) => o.opKey === "cutMark")!.markTexts).toEqual(["5", "5", "I3", "C", "A6"]);
 });
 
+it("ПФ split (review 10.12): a mark without a branch keeps the connectors in the product; a tag mark does not change the split", () => {
+  // The rule: a tube mark aimed at the whole harness, a wire or the serial number is put on in the product before the connectors
+  // are mounted (a tube does not pass over an assembled connector) — so the connectors are not assembled ahead as their own ПФ.
+  const blocks = (S: GenState) => makeGen(DM, S).pfGraph()!.blocks.map((b) => b.key).filter((key) => /^pf-[AB]\d/.test(key));
+  const S0 = harness(DM);
+  // No branches, no marks: a harness with splices and 2+ connectors assembles each connector as its own ПФ.
+  expect(blocks({ ...S0, mark: false })).toEqual(["pf-A1", "pf-A2", "pf-A3", "pf-A4", "pf-B1", "pf-B2"]);
+  // Branches + branch marks: the ПФ are the side-A branches, each with its mark.
+  const gen0 = makeGen(DM, S0);
+  const onBranches = markRowsByConnectors(gen0.markConnectors_(), "", gen0.markComps_(), MATS);
+  expect(blocks(withMarks(S0, onBranches))).toEqual(["pf-A1", "pf-A2", "pf-A3", "pf-A4"]);
+  // No branches + a product-level tube mark (TP80E on the whole harness, on a wire, the serial number): no connector ПФ.
+  for (const [target, text] of [["Жгут целиком", "W1"], ["Провод НВ4 0,2 красный", "W2"], ["Жгут целиком", "FRX.713К.4.КБ1.{№:3}"]]) {
+    expect(blocks(withMarks(S0, [newMarkRow({ target, text, material: MARK_KIND_TP80E, place: "item" })]))).toEqual([]);
+  }
+  // A tag («Хлястик») on the whole harness is tied on the finished harness: the split stays as without marks.
+  expect(blocks(withMarks(S0, [newMarkRow({ target: "Жгут целиком", text: "W1", material: MARK_KIND_ITEM, place: "item" })])))
+    .toEqual(["pf-A1", "pf-A2", "pf-A3", "pf-A4", "pf-B1", "pf-B2"]);
+});
+
 it("an old card keeps its printer on rebuild: taken from its own print card, not from today's calc", () => {
   const config = { ops: [{ opKey: "cutMark", opNum: "PRINT_MARK_TUBE" }], gen_state: genSnapshot(DM.components, harness(DM), {}, {}) };
   expect(markPrinterFromConfig(config)).toBe("tube");
@@ -182,4 +203,31 @@ it("G15: the tube list for wire marks holds only tubes that go on the wire and s
   expect(choices.length).toBeGreaterThan(0);
   expect(choices.length).toBeLessThan(gen.wireMarkTubeOptions_().length);
   expect(choices).not.toContain("ТУТ 8/4 белая");
+});
+
+it("review 10.12 small fixes: real d/d sizes only, all tubes when none fits, text longer than the tube", () => {
+  // «TMS-SCE-1/4-2.0-4» is a tag article, not a 1/4 tube: the tag row keeps every tube of the reference.
+  expect(markTubeSize("Бирка маркировочная TMS-SCE-1/4-2.0-4 жёлтая")).toBeNull();
+  expect([markTubeSize("ТУТ(HF) 4/2 белая"), markTubeSize("ТТК 4,8/1,6"), markTubeSize('Маркировка "A6" 4/2мм')])
+    .toEqual([{ before: 4, after: 2 }, { before: 4.8, after: 1.6 }, { before: 4, after: 2 }]);
+  const tag = newMarkRow({ material: "Бирка маркировочная TMS-SCE-1/4-2.0-4 жёлтая" });
+  expect(markMaterialOptions(tag, [], MATS, false)).toEqual(expect.arrayContaining(["ТУТ(HF) 4/2 белая", "ТУТ 8/4 белая", "ТТК 3/1 черная"]));
+  // Short material names; a TP80E mark names its Ø.
+  expect(markMaterialShort("ТУТнг 4/2 черная")).toBe("ТУТ 4/2 чёрн.");
+  expect(markMaterialShort("Термотрубка TP80E (авто Ø)", [], 3.2)).toBe("TP80E Ø 3,2");
+  // The text-length rule is calibrated on the TP80E serial (30 mm): it fits; «XP1/XS2/XS3» does not fit 15 mm.
+  expect(markLenShort(newMarkRow({ text: "FRX.713К.4.КБ1.{№:3}", material: "Термотрубка TP80E (авто Ø)" }))).toBeNull();
+  expect(markTextLenMm("XP1/XS2/XS3")).toBe(20);
+  expect(markLenShort(newMarkRow({ text: "XP1/XS2/XS3", material: "ТУТ(HF) 4/2 белая", len: "15" }))).toBe(20);
+  expect(markLenShort(newMarkRow({ text: "A6", material: "ТУТ(HF) 4/2 белая", len: "15" }))).toBeNull();
+  expect(markLenShort(newMarkRow({ text: "XP1/XS2/XS3", material: "Хлястик" }))).toBeNull();
+  // Wire marks: no tube goes onto the wire — the list holds every tube and the form says so.
+  const S = { ...harness(DM), wireMarks: { enabled: true, kind: "tube" as const, mat: "", len: "", dist: "" } };
+  const thin: GenData = { ...DM, markMats: markMatsFromRecords([{ "Наименование": "ТТК 1/0,5 черная", "Группа": "ТТК", "Ед. изм.": "м" }]) };
+  const gen = makeGen(thin, S);
+  const rows = gen.wireMarkList_().rows;
+  expect(gen.wireMarkTubeChoices_(rows)).toEqual(gen.wireMarkTubeOptions_());
+  expect(gen.wireMarkTubeOptions_().length).toBeGreaterThan(0);
+  expect(gen.wireMarkTubeNote_(rows)).toBe("ни одна трубка не подходит по Ø");
+  expect(makeGen(DM, S).wireMarkTubeNote_(rows)).toBe("");
 });

@@ -258,6 +258,16 @@ export function markRowsFromConfig(config: unknown): MarkRow[] {
   });
 }
 
+/** Метки формы при открытии карты (TcGenerator): у собранной карты метки по КД возвращаются в форму; собранная карта без них
+ *  открывается без засева меток из состава (10.12) — пересборка та же, что была; новая карта — с засевом `init`. Принтер
+ *  меток — по карте её печати. */
+export function seedMarks<T extends { mark: boolean; markRows: MarkRow[]; markPrint?: MarkPrinter }>(init: T, config: unknown): T {
+  const markRows = markRowsFromConfig(config);
+  const markPrint = markPrinterFromConfig(config);
+  const seeded = markRows.length ? { ...init, mark: true, markRows } : config ? { ...init, markRows: [] } : init;
+  return markPrint ? { ...seeded, markPrint } : seeded;
+}
+
 /** opKey печати меток TP80E по КД (сервер etk_builder KD_PRINT_KEY). */
 export const KD_PRINT_KEY = "cutKdMark";
 
@@ -279,10 +289,15 @@ export function markTargetIs(target: string, name: string): boolean {
 }
 export const markTargetIsBranch = (target: string) => /^Ветвь\s/.test(target.trim());
 
-/** Размер трубки «4/2мм», «ТУТ(HF) 4/2 белая», «ТТК 4,8/1,6»: до и после усадки, мм; нет — null. */
+/** Размер трубки «4/2мм», «ТУТ(HF) 4/2 белая», «ТТК 4,8/1,6»: до и после усадки, мм; нет — null. Только настоящий размер d/d
+ *  (ревью 10.12): не часть артикула через дефис («TMS-SCE-1/4-2.0-4» — бирка, не трубка 1/4) и до усадки больше, чем после. */
 export function markTubeSize(text: string): { before: number; after: number } | null {
-  const m = /(?:^|[^\d.,])(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)(?![\d.,]*\d)/.exec(String(text || ""));
-  return m ? { before: Number(m[1].replace(",", ".")), after: Number(m[2].replace(",", ".")) } : null;
+  const re = /(?:^|[^\d.,\-])(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)(?![\d.,]*\d)(?!\s*-)/g;
+  for (let m = re.exec(String(text || "")); m; m = re.exec(String(text || ""))) {
+    const before = Number(m[1].replace(",", ".")), after = Number(m[2].replace(",", "."));
+    if (before > after) return { before, after };
+  }
+  return null;
 }
 const sameSize = (a: { before: number; after: number }, b: { before: number; after: number }) =>
   Math.abs(a.before - b.before) < 0.05 && Math.abs(a.after - b.after) < 0.05;
@@ -310,7 +325,8 @@ export function markRowsFromKit(kitMarks: Array<CompLike & { qty?: number | stri
     const material = parsed.size ? markTubeOfSize(mats, parsed.size) : MARK_KIND_DEFAULT;
     const qty = Number(String(item.qty ?? "").replace(",", "."));
     return [newMarkRow({
-      target: conn ? markBranchTarget(conn.name, conn.art) : "", text: parsed.text, material, place: "body", qty: qty > 0 ? String(qty).replace(".", ",") : "1",
+      // Разъёма с этой надписью нет (ревью 10.12) — место «По КД», а не «от корпуса разъёма» без разъёма.
+      target: conn ? markBranchTarget(conn.name, conn.art) : "", text: parsed.text, material, place: conn ? "body" : "kd", qty: qty > 0 ? String(qty).replace(".", ",") : "1",
       kit: item.art || item.name || "", len: MARK_TUBE_LEN_MM,
     })];
   });
@@ -331,6 +347,44 @@ export function markMaterialOptions(row: Pick<MarkRow, "material" | "kit">, kitM
 export function productMarkRow(designation: string): MarkRow {
   const name = designation.trim();
   return newMarkRow({ target: `Изделие ${name}`.trim(), text: name, material: MARK_KIND_ITEM, place: "item", qty: "1" });
+}
+
+/** Короткие подписи мест для узкой графы «Где» (ревью 10.12: таблица меток помещается в колонку формы на 1366); полные — в подсказке. */
+export const MARK_PLACES_SHORT: Record<MarkPlace, string> = {
+  conn: "у разъёма", body: "от корпуса", ends: "на концах", dist: "от конца", kd: "по КД", item: "на изделии", free: "своё",
+};
+
+const COLOR_SHORT: Array<[RegExp, string]> = [[/^бел\S*/i, "бел."], [/^ч[её]рн\S*/i, "чёрн."], [/^прозр\S*/i, "прозр."], [/^красн\S*/i, "кр."],
+  [/^ж[её]лт\S*/i, "жёлт."], [/^син\S*/i, "син."], [/^зел[её]н\S*/i, "зел."], [/^голуб\S*/i, "голуб."], [/^ор[ае]нж\S*/i, "оранж."]];
+/** Материал метки коротко для узкой графы (ревью 10.12): «ТУТ(HF) 4/2 белая» → «ТУТ 4/2 бел.»; марка без исполнения, если среди
+ *  `all` так не совпадёт с другой; TP80E — «TP80E Ø 3,2» при известном Ø. Полное наименование — в подсказке поля. */
+export function markMaterialShort(name: string, all: string[] = [], tp80eMm = 0): string {
+  if (markIsTp80e(name)) return tp80eMm > 0 ? `TP80E Ø ${String(tp80eMm).replace(".", ",")}` : "TP80E авто Ø";
+  const short = (value: string, plain: boolean) => {
+    const m = /^(ТУТ|ТТК)(\S*)\s+(\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?)\s*(?:мм)?\s*(.*)$/i.exec(value.trim());
+    if (!m) return value;
+    const color = m[4].trim().split(/\s+/).filter(Boolean).map((word) => COLOR_SHORT.find(([re]) => re.test(word))?.[1] ?? word).join(" ");
+    return [`${m[1]}${plain ? "" : m[2]}`, m[3].replace(/\s+/g, ""), color].filter(Boolean).join(" ");
+  };
+  const plain = short(name, true);
+  return all.some((other) => other !== name && short(other, true) === plain) ? short(name, false) : plain;
+}
+
+/** Длина надписи на трубке, мм (ревью 10.12): знаки надписи (номер изделия — тремя цифрами) по 1,4 мм и по 2 мм поля с краёв, вверх
+ *  до целого. Калибровка — правило TP80E (kdMarkLen): заводской номер «FRX.713К.4.КБ1.001» (18 знаков) входит в его 30 мм. */
+export const MARK_CHAR_MM = 1.4;
+export const MARK_TEXT_MARGIN_MM = 2;
+export function markTextLenMm(text: string): number {
+  const shown = text.replace(/\{№(?::\d)?\}/g, "001").replace(/\s+/g, " ").trim();
+  return shown ? Math.ceil(shown.length * MARK_CHAR_MM + 2 * MARK_TEXT_MARGIN_MM) : 0;
+}
+/** Надпись не помещается на трубку строки: нужная длина, мм; помещается, не трубка или длина не задана — null. */
+export function markLenShort(row: Pick<MarkRow, "text" | "material" | "len">): number | null {
+  if (!markIsTube(row.material) && !markIsTp80e(row.material)) return null;
+  const len = markIsTp80e(row.material) ? kdMarkLen(row) : markLength(row.len);
+  if (len === undefined) return null;
+  const need = markTextLenMm(row.text);
+  return need > len ? need : null;
 }
 
 /** Отрезок метки-трубки по умолчанию, мм (713К.4 КБ1: «Маркировка "5" 4/2мм» — 10–15 мм по КД). */

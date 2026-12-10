@@ -152,7 +152,7 @@ import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
 import { markingApi } from "./markingApi";
 import { applyEnd, firstFreePin, pinConns, pinRows, pinSummary, spliceLines } from "./tcGenPinTable";
 import { useTerminalPairs } from "./useTerminalPairs";
-import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness, markTargets, mergeMarkRows, markPrinterFromConfig, type MarkPrinter } from "./tcGenMarks";
+import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromHarness, markTargets, mergeMarkRows, seedMarks, type MarkPrinter } from "./tcGenMarks";
 
 /** library — карточки библиотеки операций целиком (код, сторона, нормы) для «Ручной сборки». */
 type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[] };
@@ -474,8 +474,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (seededFor.current && seededFor.current.card === card.id && seededFor.current.kit === kit) return;
     seededFor.current = { card: card.id, kit };
     const restored = manualFromConfig(card.document?.build_config);
-    // Метки по КД собранной карты возвращаются в форму: следующая сборка их не теряет.
-    const markRows = markRowsFromConfig(card.document?.build_config);
+    // Метки по КД собранной карты возвращаются в форму (seedMarks ниже): следующая сборка их не теряет.
     // Свой порядок операций собранной карты («Выше/Ниже» в схеме) возвращается в форму вместе с метками.
     // Новая карта «Сложной сборки» — без засева кабелей (владелец 13.10); пересборка — с ним: распиновка прошлой сборки
     // привязана к кабелям засева.
@@ -484,10 +483,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Старая карта «Сложной сборки» открывается на своей вкладке (иначе эвристика состава показывала «Межплатную»).
     const onTab = !restored && savedComplex(card.document?.build_config) ? switchGenTab(base, "complex") : base;
     // Собранная карта без меток по КД открывается без засева меток из состава (10.12) — пересборка та же, что была; принтер меток —
-    // по карте её печати.
-    const markPrint = markPrinterFromConfig(card.document?.build_config);
-    const seeded = { ...(markRows.length ? { ...onTab, mark: true, markRows } : card.document?.build_config ? { ...onTab, markRows: [] } : onTab),
-      ...(markPrint ? { markPrint } : {}) };
+    // по карте её печати (seedMarks).
+    const seeded = seedMarks(onTab, card.document?.build_config);
     // Распиновка и её проверка — из прошлой сборки (build_config.pinout), если разъёмы и провода те же.
     // Карта, собранная после 14.10, несёт снимок формы: открывается с ним, сверенным с нынешним составом набора.
     const snap = restored ? null : snapshotFromConfig(card.document?.build_config);
@@ -1985,7 +1982,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           onByConnectors={marksByConnectors} onFromDrawing={() => void marksFromDrawing()} drawingBusy={markDrawing.busy} note={markDrawing.note} tp80eMm={gen.kdMarkTubeMm_}
           {...(complex ? { printer: gen.markPrinter_(), onPrinter: (markPrint: MarkPrinter) => update({ markPrint }) } : {})} plan={markPlanNow} />
         {complex && <WireMarks cfg={S.wireMarks} onChange={(wireMarks) => update({ wireMarks })} rows={wireMarkList.rows} skipped={wireMarkList.skipped}
-          note={wireMarkList.rows.length ? gen.wireMarkCrimpNote_(wireMarkList.rows) : ""} tubes={gen.wireMarkTubeChoices_(wireMarkList.rows)} autoTube={gen.wireMarkTube_(wireMarkList.rows)}
+          note={wireMarkList.rows.length ? [gen.wireMarkCrimpNote_(wireMarkList.rows), gen.wireMarkTubeNote_(wireMarkList.rows)].filter(Boolean).join(" · ") : ""} tubes={gen.wireMarkTubeChoices_(wireMarkList.rows)} autoTube={gen.wireMarkTube_(wireMarkList.rows)}
           wireDia={gen.wireMarkDia_(wireMarkList.rows)} cover={wireMarkCover} printedTubeMm={wireMarkPrintedTube} />}
       </div>
     </section>

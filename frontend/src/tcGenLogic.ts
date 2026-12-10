@@ -3868,16 +3868,21 @@ export function makeGen(D: GenData, S: GenState) {
     return [...new Set([...kit, ...(D.markMats || []).filter((m) => markIsTube(m.name)).map((m) => m.name)].filter(Boolean))];
   }
   /** Трубки в выбор формы (10.12, G15): только те, что налезут на самый толстый маркируемый провод (до усадки ≥ Ø + 0,5 мм) и
-   *  сядут плотно (после усадки ≤ Ø); таких нет — все, что налезут; Ø неизвестен — все. */
-  function wireMarkTubeChoices_(rows: WireMarkRow[]): string[] {
+   *  сядут плотно (после усадки ≤ Ø); таких нет — все, что налезут; не налезет ни одна или Ø неизвестен — все (ревью 10.12:
+   *  пустой список прятал выбор; форма говорит wireMarkTubeNote_). */
+  function wireMarkTubeFit_(rows: WireMarkRow[]): { tubes: string[]; misfit: boolean } {
     const all = wireMarkTubeOptions_();
     const dia = wireMarkDia_(rows);
-    if (!(dia > 0)) return all;
+    if (!(dia > 0)) return { tubes: all, misfit: false };
     const sized = all.map((name) => ({ name, size: markTubeSize(name) }));
     const onto = sized.filter((x) => !!x.size && x.size.before >= dia + WIRE_MARK_TUBE_MARGIN_MM - 1e-9);
     const tight = onto.filter((x) => x.size!.after <= dia + 1e-9);
-    return (tight.length ? tight : onto).map((x) => x.name);
+    if (!onto.length) return { tubes: all, misfit: all.length > 0 };
+    return { tubes: (tight.length ? tight : onto).map((x) => x.name), misfit: false };
   }
+  function wireMarkTubeChoices_(rows: WireMarkRow[]): string[] { return wireMarkTubeFit_(rows).tubes; }
+  /** Подсказка к списку трубок: ни одна не налезет на провод — список полный, выбор за технологом. */
+  function wireMarkTubeNote_(rows: WireMarkRow[]): string { return wireMarkTubeFit_(rows).misfit ? "ни одна трубка не подходит по Ø" : ""; }
   /** Ø изоляции самого толстого из маркируемых проводов (0 — неизвестен): по нему трубка «по Ø провода» и запомненный Ø. */
   function wireMarkDia_(rows: WireMarkRow[]): number {
     const idxs = new Set(rows.map((r) => r.idx));
@@ -5225,7 +5230,7 @@ export function makeGen(D: GenData, S: GenState) {
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
     twistGeom_, twistDiaValue, twistDiaMissing_, twistDiaOld_, twistNote, complexWarning, isComplexKit_, isCoaxAssembly_, coaxFakra_, coaxCables_, coaxFakraMarks_, getActiveOpsFakra_, coaxBomConnectors_, coaxBomCable_, coaxBomCableComp_,
     coaxBomTut_, coaxCableDiaLookup_, matchCoaxRec_, coaxInfo, coaxMachineAuto_, coaxMachine_, coaxShieldOf_, coaxCableOuterMm_, getActiveOps, templateIdFor, stickTemplates, opRow, buildConfig, validate,
-    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
+    wireMarkList_, wireMarkTubeOptions_, wireMarkTubeChoices_, wireMarkTubeNote_, wireMarkTube_, wireMarkDia_, wireMarkCrimpNote_, harnessSleeveComps_, rjEndsInBom_, hsDefaultOn_, hsComp_, hsRowSkip_, hsTubeOptions_, markComps_, bomTut_, shrinkCandidates_, defaultShrinkComp_, shrinkOf_,
     defaultJacketShrinkComp_, cableJacketShrink_, jacketShrinkItems_, freeJacketShrinkComp_, housingOn_, housingDefault_, sleeveWarning_,
     /** Разъёмы сторон для меток: обозначение (подпись разъёма, иначе А1/В1) и артикул. */
     kdMarkTubeMm_, kdMarkDiaWarnings_, rotaryMachineWarnings_, markPrinter_, markConnectors_: () => (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side).filter((e) => e.connId).map((e) => {
