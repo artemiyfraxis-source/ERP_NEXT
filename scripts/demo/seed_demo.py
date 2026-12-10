@@ -567,7 +567,8 @@ def production():
         d = sorted(rows, key=lambda x: x["number"])[0]
         m.ok("POST", f"/api/production/defects/{d['id']}/decide", "defect_decisions",
              json={"version": d["version"], "disposition": "Списание", "act_reference": "АКТ-БР-014"})
-    m.ok("PUT", "/api/production/plan/projects-snapshot", json={"projects": [
+    # Реестр проектов меняет только «Проекты: правка» (#1279) — мастер его не пишет, пишет руководитель.
+    S["adm"].ok("PUT", "/api/production/plan/projects-snapshot", json={"projects": [
         {"project": "614К.1", "customer": "ООО «Стойка-Про»", "opened_on": D(-20), "deadline": D(25), "status": "В работе", "terminal": False},
         {"project": "621К.2", "customer": "АО «ПромАвтоматика»", "opened_on": D(-10), "deadline": D(40), "status": "Новый", "terminal": False},
         {"project": "708К.2", "customer": "ООО «Контроллер»", "opened_on": D(-30), "deadline": D(15), "status": "В работе", "terminal": False}]})

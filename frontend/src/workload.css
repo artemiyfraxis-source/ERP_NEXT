@@ -6,6 +6,7 @@
 .wl-summary b { color: var(--foreground); }
 .wl-kinds { font-size: 12px; color: var(--muted-foreground); }
 .wl-source { font-size: 12px; color: var(--muted-foreground); }
+.wl-off { font-size: 12px; color: var(--chip-warning-fg); white-space: nowrap; }
 .wl-how { font-size: 13px; color: var(--muted-foreground); max-width: 960px; }
 .wl-how summary { cursor: pointer; color: var(--foreground); }
 

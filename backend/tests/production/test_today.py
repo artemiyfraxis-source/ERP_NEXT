@@ -1,6 +1,7 @@
 """«Сегодня» мастера участка: участок экрана, кто что делает, план на сегодня, просроченное, что стоит и почему.
 Ничего не пишет."""
 
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
@@ -180,6 +181,11 @@ def test_today_shows_running_work_overdue_and_late_projects(production_api):  # 
         operation = UUID(task["operations"][0]["id"])
         uow.work.save(WorkSession.start(UUID(task["id"]), operation, operator_id, datetime(2026, 9, 22, 9, 30)))
         uow.commit()
+    # 803К.1 — ЭТК выдана, срок прошёл, а проекта нет в реестре «Проекты»: «Сегодня» всё равно его называет.
+    stray = issue_card("803К.1", "КБ1", OPS)
+    with app.state.techcards_uow_factory() as uow:
+        uow.techcards.save(replace(stray, deadline=date(2026, 9, 21)))
+        uow.commit()
     app.dependency_overrides[moscow_now] = lambda: datetime(2026, 9, 22, 15, 0)
 
     body = client.get("/api/production/today").json()
@@ -199,7 +205,7 @@ def test_today_shows_running_work_overdue_and_late_projects(production_api):  # 
         "deadline": "2026-09-20", "days": 2, "site": "ЦАР",
     }]
     projects = body["overdue"]["projects"]
-    assert [item["project"] for item in projects] == ["801К.1"] and projects[0]["deadline"] == "2026-09-21"
+    assert [item["project"] for item in projects] == ["801К.1", "803К.1"] and projects[0]["deadline"] == "2026-09-21"
     # По заданию уже работают — комплект и ЭТК не спрашиваются; вход этапа 1 — из комплекта.
     assert [item["kind"] for item in body["stuck"]] == []
 

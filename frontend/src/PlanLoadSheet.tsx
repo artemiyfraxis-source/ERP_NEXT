@@ -676,11 +676,37 @@ function suppliedTone(value: string) {
   return value === "Ч/Т" ? "part" : value === "ДА" ? "yes" : "no";
 }
 
+/** «Приход» набранного комплекта: комплектующие уже в КБ, своей даты нет; «Набран частично · ждём N» — часть в пути. */
+const KIT_PICKED_WORD = "Набран";
+const KIT_PARTIAL_PREFIX = "Набран частично";
+
 function arrivalTone(value: string, late: boolean) {
   if (late) return "zg-late-text";
   if (value === "Ждем") return "zg-arrival-wait";
   if (value === "???") return "zg-arrival-unknown";
   if (value === "Склад") return "zg-arrival-stock";
+  if (value === KIT_PICKED_WORD) return "zg-arrival-picked";
+  if (value.startsWith(KIT_PARTIAL_PREFIX)) return "zg-arrival-wait";
+  return "";
+}
+
+/** Подсказка о комплектующих (F7): набрано КБ и что ещё ждём по заявкам — у набранного это не дата в колонке. */
+export function kitSupplyNote(row: Pick<ProductionPlanRow, "kit_supply" | "supply">): string {
+  const kit = row.kit_supply;
+  if (!kit) return "";
+  const kbs = kit.kbs > 1 && kit.picked_kbs > 0 && (kit.state !== "picked" || kit.picked_kbs < kit.kbs)
+    ? `набрано КБ: ${kit.picked_kbs} из ${kit.kbs}` : "";
+  const open = kit.open > 0
+    ? `по заявкам ещё ждём ${kit.open} поз.${kit.eta ? ` — приход ${formatDate(kit.eta)}${kit.overdue ? ", срок прошёл" : ""}` : ""}` : "";
+  if (kit.state === "picked") {
+    return [kit.open > 0 ? "Комплект КБ набран частично — часть позиций ещё в пути" : "Комплект КБ набран — комплектующие уже в наборе", kbs, open]
+      .filter(Boolean).join("; ");
+  }
+  if (kit.state === "stock") return ["Все комплектующие на складе, КБ ещё не набраны", kbs].filter(Boolean).join("; ");
+  if (kit.state === "waiting") {
+    const stock = row.supply ? `На складе ${row.supply.stock} из ${row.supply.total} поз.` : "";
+    return [stock, open, kbs].filter(Boolean).join("; ");
+  }
   return "";
 }
 
@@ -756,7 +782,9 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
         const next = checked ? "нет" : "да";
         // Вернули расчётное значение — ручная отметка снимается.
         void mark(row.project, key, next === cell?.auto ? "авто" : next);
-      }}>{checked ? "✓" : "—"}</button>, "zg-center", { title: manualTitle(cell) ?? columnTitle(column) });
+      }}>{checked ? "✓" : "—"}</button>, "zg-center", {
+      title: manualTitle(cell) ?? ((key === "kit_present" && kitSupplyNote(row)) || columnTitle(column)),
+    });
   }
   if (key === "customer_supplied") {
     const shownValue = <span className={`zg-supplied s-${suppliedTone(value)}`} aria-hidden={canEdit || undefined}>{value && value !== "НЕТ" ? value : "—"}</span>;
@@ -796,8 +824,13 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const overdue = date && value < today && row.sheet?.kit_present?.value !== "да";
     const reason = overdue ? `Приход ожидался ${formatDate(value)} — комплекта на складе нет` : late ? `Приход ${formatDate(value)} — позже дедлайна` : "";
     const manualNote = manualTitle(cell, (auto) => /^\d{4}-\d{2}-\d{2}$/.test(auto) ? formatDate(auto) : auto);
-    return td(date ? formatDayMonth(value) : value || dash, `zg-center ${arrivalTone(value, late || overdue)} ${editable}`, {
-      title: [reason, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
+    // Набранный комплект с открытыми заявками: число позиций рядом со словом, дата и срок — в подсказке (F7).
+    // Набран частично, а ожидаемый приход докупки прошёл — тон просрочки на самой ячейке, не только в подсказке.
+    const partlyLate = !cell?.manual && value.startsWith(KIT_PARTIAL_PREFIX) && Boolean(row.kit_supply?.overdue);
+    const supplyNote = cell?.manual ? "" : kitSupplyNote(row);
+    return td(date ? formatDayMonth(value) : value || dash,
+      `zg-center ${arrivalTone(value, late || overdue || partlyLate)} ${value.startsWith(KIT_PARTIAL_PREFIX) ? "zg-arrival-partial" : ""} ${editable}`, {
+      title: [reason, supplyNote, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
     });
   }
   // comment

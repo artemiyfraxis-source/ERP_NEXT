@@ -108,6 +108,76 @@ def _flag(value: bool) -> str:
     return "да" if value else "нет"
 
 
+# Комплектующие проекта на листе (обход 08.12, F7) — три разных состояния, лист их не смешивает:
+# «ждём» (заявки ещё не на складе — дата прихода или «Ждем»), «на складе» (всё пришло, КБ ещё не набраны — «Склад»),
+# «набран» (комплект КБ уже набран или выдан — «Набран»: комплектующие ушли со склада в КБ). Набранный комплект с
+# открытыми заявками (выдан частью из «Недоукомплектован») — тот же третий, но честно: «Набран частично · ждём N»,
+# без ✓ в «Комплект на складе» (решение координатора 10.12). «Нет заявок» — четвёртое, пустое: ни заявок, ни набора.
+KIT_NONE = "none"
+KIT_WAITING = "waiting"
+KIT_STOCK = "stock"
+KIT_PICKED = "picked"
+KIT_ARRIVAL_PICKED = "Набран"
+KIT_ARRIVAL_PARTIAL = "Набран частично · ждём {open}"
+
+
+@dataclass(frozen=True)
+class KitSupply:
+    """Состояние комплектующих проекта для «Приход комплектующих» / «Комплект на складе».
+
+    ``open`` — позиций заявок, которых ещё нет на складе, ``eta`` — когда придёт последняя из них, ``overdue`` — эта
+    дата уже прошла (сегодня по Москве; приход сегодня — не просрочен). У набранного комплекта открытые позиции дают
+    «Набран частично · ждём N» вместо даты (дата — в подсказке) и снимают ✓ «на складе». ``picked_kbs`` / ``kbs`` — сколько
+    КБ проекта набрано.
+    """
+
+    state: str
+    open: int = 0
+    eta: date | None = None
+    overdue: bool = False
+    picked_kbs: int = 0
+    kbs: int = 0
+
+    @property
+    def arrival(self) -> str:
+        if self.state == KIT_PICKED:
+            return KIT_ARRIVAL_PARTIAL.format(open=self.open) if self.open else KIT_ARRIVAL_PICKED
+        if self.state == KIT_STOCK:
+            return "Склад"
+        if self.state == KIT_WAITING:
+            return self.eta.isoformat() if self.eta else "Ждем"
+        return ""
+
+    @property
+    def partial(self) -> bool:
+        """Комплект набран, а часть позиций по заявкам ещё в пути."""
+        return self.state == KIT_PICKED and self.open > 0
+
+    @property
+    def present(self) -> bool:
+        return self.state == KIT_STOCK or (self.state == KIT_PICKED and not self.open)
+
+
+def kit_supply(*, picked: bool, stage: ProjectStage, supply: SupplySummary | None, today: date) -> KitSupply:
+    """`picked` — «Комплект набран» проекта, как его показывает лист (факты или ручная отметка `project_markers`)."""
+    total = supply.total if supply else 0
+    open_positions = max(total - supply.stock, 0) if supply else 0
+    eta = _date(supply.eta) if supply and open_positions else None
+    common = dict(
+        open=open_positions, eta=eta, overdue=bool(eta and eta < today),
+        picked_kbs=sum(1 for kit in stage.kits if kit.kit), kbs=len(stage.kits),
+    )
+    if picked:
+        state = KIT_PICKED
+    elif not total:
+        state = KIT_NONE
+    elif not open_positions:
+        state = KIT_STOCK
+    else:
+        state = KIT_WAITING
+    return KitSupply(state, **common)
+
+
 def sheet_cells(
     *,
     stage: ProjectStage,
@@ -116,8 +186,13 @@ def sheet_cells(
     assigned: int,
     ready: str,
     marks: Mapping[str, str],
+    today: date | None = None,
+    kit: KitSupply | None = None,
 ) -> dict[str, SheetCell]:
-    """Auto value of every sheet column next to the manual mark that overrides it (the status has no mark)."""
+    """Auto value of every sheet column next to the manual mark that overrides it (the status has no mark).
+
+    ``kit`` — `kit_supply` of the row, computed once by the caller; without it — from ``today`` (one of the two is given).
+    """
     # «ТК готова» / «Комплект набран» — the one marker rule (`project_markers`); the plan mark overrides it below.
     markers = project_markers(stage)
     if supply is None or not supply.customer_supplied:
@@ -126,15 +201,14 @@ def sheet_cells(
         supplied = "ДА"
     else:
         supplied = "Ч/Т"
-    in_stock = bool(supply and supply.total and supply.stock >= supply.total)
     to_buy = supply.total - supply.customer_supplied if supply else 0
-    if supply is None or not supply.total:
-        arrival = ""
-    elif in_stock:
-        arrival = "Склад"
-    else:
-        eta = _date(supply.eta)
-        arrival = eta.isoformat() if eta else "Ждем"
+    # «Комплект на складе» и «Приход» знают о наборе КБ: набранный комплект — не «нет на складе, придёт 29.12».
+    if kit is None:
+        if today is None:
+            raise ValueError("sheet_cells: give kit or today")
+        kit = kit_supply(picked=project_markers(stage, marks).kit_picked, stage=stage, supply=supply, today=today)
+    in_stock = kit.present
+    arrival = kit.arrival
     auto = {
         "comment": "",
         "status": shop_status_auto(stage.status, blocker),
@@ -205,7 +279,8 @@ def calendar_span(today: date) -> tuple[date, date]:
 
 
 __all__ = [
-    "CALENDAR_AFTER_DAYS", "CALENDAR_BEFORE_DAYS", "SHEET_GROUPS", "SHOP_DONE_STAGES", "SHOP_HOLD", "SHOP_PRODUCED_STAGES",
+    "CALENDAR_AFTER_DAYS", "CALENDAR_BEFORE_DAYS", "KIT_ARRIVAL_PARTIAL", "KIT_ARRIVAL_PICKED", "KIT_NONE", "KIT_PICKED", "KIT_STOCK",
+    "KIT_WAITING", "KitSupply", "SHEET_GROUPS", "kit_supply", "SHOP_DONE_STAGES", "SHOP_HOLD", "SHOP_PRODUCED_STAGES",
     "SHOP_STATUSES",
     "STAGE_SHOP_STATUS", "SheetCalendar", "SheetCell", "calendar_span", "ready_percent", "sheet_calendar",
     "sheet_cells", "sheet_group", "shop_status_auto",

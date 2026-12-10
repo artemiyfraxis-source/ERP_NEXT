@@ -1173,6 +1173,8 @@ export interface WorkloadProject {
   project: string;
   customer: string;
   deadline: string | null;
+  /** Выданная ЭТК проекта, которого нет в реестре «Проекты» (и в листе): часы в расчёте, строка помечена. */
+  outside_registry?: boolean;
   hours: number;
   unknown_operations?: number;
   by_site: Record<string, number>;
@@ -1205,6 +1207,10 @@ export interface ShopWorkload {
   weeks: Array<{ start: string; end: string; sites: Record<string, WorkloadWeekSite> }>;
   bottlenecks: Array<{ site: string; start: string; demand: number; capacity: number; kinds: Array<[string, number]> }>;
   no_run: string[];
+  /** Открытые проекты листа «Загрузка цеха» без выданной ЭТК — часов у них нет. */
+  no_etk?: string[];
+  /** Проекты с выданной ЭТК, которых нет в реестре «Проекты» (и в листе): их часы в расчёте, сами они названы отдельно. */
+  outside?: Array<{ project: string; hours: number; unknown_operations?: number }>;
 }
 
 export interface ProductionLaunchable {
@@ -1384,6 +1390,15 @@ export interface ProductionPlanRow {
     customer_supplied: number;
     customer_supplied_stock: number;
     eta: string;
+  };
+  /** Комплектующие: ждём приход / всё на складе / комплект КБ набран; открытые позиции заявок и их приход (ISO). */
+  kit_supply?: null | {
+    state: "none" | "waiting" | "stock" | "picked";
+    open: number;
+    eta: string | null;
+    overdue: boolean;
+    picked_kbs: number;
+    kbs: number;
   };
   plan: null | {
     tasks: number;

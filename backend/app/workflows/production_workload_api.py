@@ -13,7 +13,7 @@ from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import moscow_today
 from app.shared.http_auth import Principal, production_overview_principal
 from app.workflows.finished_goods import read_delivered
-from app.workflows.production_plan import project_deadline
+from app.workflows.production_plan import plan_project_closed, plan_projects, project_deadline
 
 from app.modules.production.api import closed_kbs, production_uow_factory, techcards_uow_factory
 from app.modules.production.application import UnitOfWork, _shift
@@ -70,12 +70,13 @@ def workload(
     shipping_factory: Annotated[Callable[[], Any] | None, Depends(_shipping)],
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
 ) -> dict:
-    cards: list = []
+    all_cards: list = []
     kitsets: tuple = ()
     if techcards_factory is not None:
         with techcards_factory() as techcards:
-            cards = [card for card in techcards.techcards.list() if card.status is TechcardStatus.ISSUED]
+            all_cards = list(techcards.techcards.list())
             kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
+    cards = [card for card in all_cards if card.status is TechcardStatus.ISSUED]
     goods: list = []
     if shipping_factory is not None:
         with shipping_factory() as shipping:
@@ -83,7 +84,8 @@ def workload(
     with uow_factory() as uow:
         tasks = [task for task in uow.production.list(limit=10_000) if task.status is not ProductionStatus.CANCELLED]
         delivered = read_delivered(uow, tasks)
-        snapshots = {normalize_project_number(item.project): item for item in uow.plan_projects.list()}
+        registry = tuple(uow.plan_projects.list())
+        snapshots = {normalize_project_number(item.project): item for item in registry}
         journal = summarize_journal(uow.plan_events.list())
         holidays = uow.calendar.holidays()
         absences = tuple(AbsenceSpan(item.operator_id, item.from_date, item.to_date) for item in uow.calendar.absences())
@@ -106,11 +108,19 @@ def workload(
     for card in cards:
         cards_by_project.setdefault(normalize_project_number(card.project), []).append(card)
 
+    # Проекты сверены с листом «Загрузка цеха» (`plan_projects`, F17): закрытый проект нагрузкой не считается. Выданная
+    # ЭТК проекта вне реестра — работа цеха: её часы в расчёте и в прогнозе («Сегодня», прогноз отгрузок), строка
+    # помечена `outside_registry`, а сам проект назван отдельно (`outside`) — в листе его нет (решение координатора 10.12).
+    in_plan = plan_projects(registry, kitsets, all_cards, journal)
+    active = {project for project, snapshot in in_plan.items() if not plan_project_closed(snapshot, journal.get(project))}
+
     grouped: dict[str, list[KbLoad]] = {}
     customers: dict[str, str] = {}
     no_run: list[str] = []
     for key, card in sorted(current.items()):
         project = normalize_project_number(card.project) or card.project.strip()
+        if project in in_plan and project not in active:
+            continue
         good = goods_by_key.get(key)
         shop = delivered.get(key)
         done = done_of(shop.delivered if shop else ZERO, good.accepted if good else ZERO, good.sent if good else ZERO)
@@ -160,6 +170,7 @@ def workload(
                 by_kind[kind] = by_kind.get(kind, ZERO) + hours
         rows.append({
             "project": item.project, "customer": item.customer, "deadline": _iso(item.deadline),
+            **({"outside_registry": True} if item.project not in in_plan else {}),
             "hours": _hours(item.hours),
             **({"unknown_operations": unknown} if unknown else {}),
             "by_site": {site: _hours(hours) for site, hours in item.by_site.items()},
@@ -178,6 +189,16 @@ def workload(
             } for kb in sorted(item.kbs, key=lambda kb: kb.index)],
         })
     rows.sort(key=lambda row: (row["order"], row["project"]))
+    # Открытый проект листа без единой выданной ЭТК: часов у него нет — назван, а не пропал (621К.2 на обходе 08.12).
+    issued = {normalize_project_number(card.project) for card in cards}
+    no_etk = sorted(project for project in active if project not in grouped and project not in issued)
+    # Вне реестра — только проекты с работой: часы или операции без нормы (не голые нули без тиража).
+    outside = [
+        {"project": item.project, "hours": _hours(item.hours),
+         **({"unknown_operations": unknown} if (unknown := sum(kb.unknown_operations for kb in item.kbs)) else {})}
+        for item in sorted(projects, key=lambda load: load.project)
+        if item.project not in in_plan and (item.hours > 0 or any(kb.unknown_operations for kb in item.kbs))
+    ]
     return {
         "today": today.isoformat(),
         "horizon_to": days[-1].day.isoformat() if days else today.isoformat(),
@@ -199,4 +220,7 @@ def workload(
             "capacity": _hours(item.capacity), "kinds": [[kind, _hours(hours)] for kind, hours in item.kinds],
         } for item in bottlenecks(week_rows)],
         "no_run": no_run,
+        # Проекты листа без выданной ЭТК — часов нет; проекты с ЭТК вне реестра «Проекты» — в часах, но не в листе.
+        "no_etk": no_etk,
+        "outside": outside,
     }

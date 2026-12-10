@@ -326,6 +326,43 @@ it("highlights a past arrival date while the kit is not in stock (F6)", async ()
   expect(cellOf("kit_arrival")).not.toHaveClass("zg-late-text");
 });
 
+it("tells a picked kit from one in stock and one still awaited; open requests stay in the hint (F7)", async () => {
+  const kitRow = (arrival: string, present: string, kit: NonNullable<ProductionPlanRow["kit_supply"]>): ProductionPlanRow => ({
+    ...row, deadline: "2027-01-31", supply: { ...row.supply!, total: 7, stock: 4 }, kit_supply: kit,
+    sheet: { ...row.sheet, kit_arrival: { value: arrival, auto: arrival, manual: false }, kit_present: { value: present, auto: present, manual: false } },
+  });
+  const picked = kitRow("Набран", "да", { state: "picked", open: 0, eta: null, overdue: false, picked_kbs: 2, kbs: 2 });
+  const mounted = render(<PlanLoadSheet {...props} rows={[picked]} />);
+  await settle();
+  expect(cellOf("kit_arrival")).toHaveTextContent(/^Набран$/);
+  expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-picked");
+  expect(cellOf("kit_arrival")).toHaveAttribute("title", "Комплект КБ набран — комплектующие уже в наборе");
+  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "true");
+  expect(cellOf("kit_present")).toHaveAttribute("title", expect.stringContaining("Комплект КБ набран"));
+
+  // Набран частично (выдан частью, докупка в пути): без ✓, честный текст; приход прошёл — тон просрочки на ячейке.
+  const partial = (overdue: boolean) => kitRow("Набран частично · ждём 3", "нет", { state: "picked", open: 3, eta: "2026-11-01", overdue, picked_kbs: 2, kbs: 2 });
+  mounted.rerender(<PlanLoadSheet {...props} rows={[partial(false)]} />);
+  expect(cellOf("kit_arrival")).toHaveTextContent("Набран частично · ждём 3");
+  expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-wait");
+  expect(cellOf("kit_arrival")).not.toHaveClass("zg-late-text");
+  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "false");
+  mounted.rerender(<PlanLoadSheet {...props} rows={[partial(true)]} />);
+  expect(cellOf("kit_arrival")).toHaveClass("zg-late-text");
+  expect(cellOf("kit_arrival")).toHaveAttribute("title",
+    "Комплект КБ набран частично — часть позиций ещё в пути; по заявкам ещё ждём 3 поз. — приход 01.11.2026, срок прошёл");
+
+  mounted.rerender(<PlanLoadSheet {...props} rows={[kitRow("Склад", "да", { state: "stock", open: 0, eta: null, overdue: false, picked_kbs: 0, kbs: 2 })]} />);
+  expect(cellOf("kit_arrival")).toHaveTextContent(/^Склад$/);
+  expect(cellOf("kit_arrival")).toHaveClass("zg-arrival-stock");
+  expect(cellOf("kit_arrival")).toHaveAttribute("title", "Все комплектующие на складе, КБ ещё не набраны");
+
+  mounted.rerender(<PlanLoadSheet {...props} rows={[kitRow("2026-12-29", "нет", { state: "waiting", open: 3, eta: "2026-12-29", overdue: false, picked_kbs: 1, kbs: 2 })]} />);
+  expect(cellOf("kit_arrival")).toHaveTextContent("29.12");
+  expect(cellOf("kit_arrival")).toHaveAttribute("title", "На складе 4 из 7 поз.; по заявкам ещё ждём 3 поз. — приход 29.12.2026; набрано КБ: 1 из 2");
+  expect(screen.getByRole("checkbox", { name: "Комплект на складе · 708К.4" })).toHaveAttribute("aria-checked", "false");
+});
+
 it("reaches the calendar from the keyboard: one Tab stop per row on today, arrows move, Enter opens the day mark (F18)", async () => {
   render(<PlanLoadSheet {...props} />);
   await settle();
