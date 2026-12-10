@@ -85,13 +85,14 @@ def test_the_setter_corrects_a_strip_a_new_revision_and_the_technologist_is_told
     ({"version": 1, "length_mm": "330"}, "только зачистка начала и конца"),
     ({"version": 1, "pull_front_mm": "7"}, "только зачистка начала и конца"),
     ({"version": 1, "diameter_mm": "0,5"}, "только зачистка начала и конца"),
-    ({"version": 1, "strip_back_mm": "4"}, "не разделывается"),
+    ({"version": 1, "strip_back_mm": "4"}, "Зачистка конца (сторона В): эта сторона провода не разделывается"),
     ({"version": 1, "strip_front_mm": "5,555"}, "0,01"),
-    ({"version": 1, "strip_front_mm": "1E+30"}, "от 0 до 1000 мм"),  # past quantize's precision: no 500
-    ({"version": 1, "strip_front_mm": "Infinity"}, "от 0 до 1000 мм"),
-    ({"version": 1, "strip_front_mm": "NaN"}, "от 0 до 1000 мм"),
-    ({"version": 1, "strip_front_mm": "1000"}, "от 0 до 1000 мм"),
-    ({"version": 1, "strip_front_mm": "-1"}, "от 0 до 1000 мм"),
+    ({"version": 1, "strip_front_mm": "1E+30"}, "от 0 до 999,99 мм"),  # past quantize's precision: no 500
+    ({"version": 1, "strip_front_mm": "Infinity"}, "от 0 до 999,99 мм"),
+    ({"version": 1, "strip_front_mm": "NaN"}, "от 0 до 999,99 мм"),
+    # 1000 itself is refused — the text says so, and names the side as the screen does (TC-16)
+    ({"version": 1, "strip_front_mm": "1000"}, "Зачистка начала (сторона А): число от 0 до 999,99 мм"),
+    ({"version": 1, "strip_front_mm": "-1"}, "от 0 до 999,99 мм"),
     ({"version": 1}, "Укажите размер"),
 ])
 def test_only_the_strip_sizes_of_the_cut_are_written(etk_api, body, detail):

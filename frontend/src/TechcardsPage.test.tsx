@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { TechcardsPage } from "./TechcardsPage";
 import type { Principal, ProjectTechcard } from "./api";
+import type { TechcardRow } from "./techcardsListApi";
 import { capturePrintFrames } from "./testPrintFrames";
 
 const engineer: Principal = {
@@ -40,25 +41,133 @@ function json(body: unknown, status = 200) {
   });
 }
 
-afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
+afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/"); });
 
-it("opens only the linked techcard from the project card, without a creation form", async () => {
-  window.history.replaceState({}, "", `/?section=techcards&card=${card.id}`);
+/** ЭТК открыта ссылкой `?card=` (строка списка пишет её же): окно поверх списка. */
+function openLinked(target: ProjectTechcard) {
+  window.history.replaceState({}, "", `/?section=techcards&card=${target.id}`);
+}
+
+/** Строка списка — сводка без документа, как её отдаёт сервер. */
+function summary(target: ProjectTechcard, extra: Partial<TechcardRow> = {}): TechcardRow {
+  return {
+    id: target.id, version: target.version, project: target.project, item_index: target.item_index, product_name: target.product_name,
+    deadline: target.deadline, status: target.status, revision: target.revision, has_document: target.document !== null, operations: 0,
+    pf_pending: false, review_note: null, updated_at: target.updated_at, issued_at: target.issued_at, ...extra,
+  };
+}
+
+const rowNames = () => within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) => within(row).getAllByRole("cell").slice(0, 2).map((cell) => cell.textContent).join(" "));
+
+it("opens the linked techcard in a window over the list; «Карточка проекта» goes back to the project", async () => {
+  openLinked(card);
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/techcards/projects") return json({ items: [card, { ...card, id: "other", project: "P-200" }] });
-    if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
+    if (path === "/api/techcards/projects") return json({ items: [summary(card), summary({ ...card, id: "other", project: "P-200" })] });
+    if (path === `/api/techcards/projects/${card.id}`) return json(card);
     if (path.endsWith("/revisions")) return json({ items: [] });
     return json({});
   });
 
   render(<TechcardsPage principal={engineer} view="projects" />);
-  expect(await screen.findByRole("heading", { name: "Техкарта 01" })).toBeInTheDocument();
-  expect(screen.queryByText("Новая карточка изделия")).toBeNull();
-  expect(screen.queryByText("P-200")).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "← P-100" }));
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  expect(within(dialog).getByRole("heading", { name: "P-100 · 01" })).toBeInTheDocument();
+  expect(await screen.findByText("P-200")).toBeInTheDocument(); // список остаётся под окном
+  fireEvent.click(within(dialog).getByRole("button", { name: "Карточка проекта P-100" }));
   expect(window.location.search).toBe("?section=projects&project=P-100");
-  window.history.replaceState({}, "", "/");
+});
+
+it("TC-PAGE: a row opens its ETK in a window read by id; × closes it and the address forgets the card", async () => {
+  const paths: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    paths.push(path);
+    if (path === "/api/techcards/projects") return json({ items: [summary(card), summary({ ...card, id: "other", project: "P-200" })] });
+    if (path === `/api/techcards/projects/${card.id}`) return json(card);
+    if (path.endsWith("/revisions")) return json({ items: [] });
+    return json({});
+  });
+  window.history.replaceState({}, "", "/?section=techcards");
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  fireEvent.click(await screen.findByText("P-100"));
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  expect(window.location.search).toBe(`?section=techcards&card=${card.id}`);
+  expect(paths).toContain(`/api/techcards/projects/${card.id}`);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(window.location.search).toBe("?section=techcards");
+  expect(screen.getByText("P-200")).toBeInTheDocument();
+  expect(paths.filter((path) => path === "/api/techcards/projects")).toHaveLength(1); // список не перечитывается
+});
+
+it("TC-17: an unknown ?card says «не найдена» and opens no other card", async () => {
+  window.history.replaceState({}, "", "/?section=techcards&card=00000000-0000-0000-0000-000000000000");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [summary(card)] });
+    if (path.startsWith("/api/techcards/projects/")) return json({ detail: "Карточка проекта не найдена" }, 404);
+    return json({});
+  });
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  expect(await screen.findByText(/Техкарта по ссылке не найдена/)).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(window.location.search).toBe("?section=techcards");
+});
+
+it("TC-02/TC-18: ?project= shows only its cards and opens none; «Все проекты» clears the address too", async () => {
+  window.history.replaceState({}, "", "/?section=techcards&project=999К.9");
+  const paths: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    paths.push(path);
+    if (path === "/api/techcards/projects") return json({ items: [summary(card), summary({ ...card, id: "other", project: "P-200" })] });
+    return json({});
+  });
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  expect(await screen.findByText("Карточек проекта 999К.9 нет.")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(paths).toEqual(["/api/techcards/projects"]);
+  fireEvent.click(screen.getByRole("button", { name: "Все проекты" }));
+  expect(await screen.findByText("P-200")).toBeInTheDocument();
+  expect(window.location.search).toBe("?section=techcards");
+});
+
+it("TC-13/TC-12: КБ in natural order; the «ПФ не настроены» chip counts the rows that carry the marker, drafts too", async () => {
+  const row = (item: string, extra: Partial<TechcardRow> = {}) => summary({ ...card, id: `id-${item}`, project: "708К.", item_index: item }, extra);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [
+      row("КБ10", { status: "Выдана", pf_pending: true, has_document: true }), row("КБ2", { pf_pending: true, has_document: true }), row("КБ1"),
+      summary({ ...card, id: "p33", project: "33МФ.2", item_index: "КБ1" }),
+    ] });
+    return json({});
+  });
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  await screen.findByText("33МФ.2");
+  expect(rowNames()).toEqual(["33МФ.2 КБ1 · Жгут", "708К. КБ1 · Жгут", "708К. КБ2 · Жгут", "708К. КБ10 · Жгут"]);
+  expect(screen.getAllByText("ПФ не настроены").filter((node) => node.closest("td"))).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: /ПФ не настроены · 2/ }));
+  expect(rowNames()).toEqual(["708К. КБ2 · Жгут", "708К. КБ10 · Жгут"]);
+});
+
+it("a failed list says so with «Повторить» instead of «Техкарт пока нет», and «Повторить» loads it", async () => {
+  let calls = 0;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") { calls += 1; return calls === 1 ? json({ detail: "Сбой" }, 500) : json({ items: [summary(card)] }); }
+    return json({});
+  });
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  const retry = await screen.findByRole("button", { name: "Повторить" });
+  expect(screen.queryByText(/Техкарт пока нет/)).toBeNull();
+  fireEvent.click(retry);
+  expect(await screen.findByText("P-100")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
 });
 
 it("shows the operation library and opens a structured template", async () => {
@@ -93,17 +202,19 @@ it("shows connector housing pin layout on an installation operation", async () =
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [withHousing] });
+    if (path === `/api/techcards/projects/${withHousing.id}`) return json(withHousing);
     if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
-  const { container } = render(<TechcardsPage principal={engineer} />);
+  openLinked(withHousing);
+  render(<TechcardsPage principal={engineer} />);
   const sketch = await screen.findByRole("region", { name: "Эскиз" });
   // Торец серии с номерами контактов и легенда «конт. — провод» — SVG, одна и та же разметка на экране и в печати.
   expect(sketch.querySelector("svg")?.textContent).toContain("конт. 1 — красный");
   expect(sketch.textContent).toContain("вид со стороны проводов");
-  expect(container.textContent).toContain("Загрузить картинку эскиза");
+  expect(document.body.textContent).toContain("Загрузить картинку эскиза");
 });
 
 it("NAV-1: «Шаблоны техкарт» shows only the operation library", async () => {
@@ -147,10 +258,12 @@ it("walks the ETK route with ← → like SUPPLYMAP renderEtk_", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issuedEtk] });
+    if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(issuedEtk);
   render(<TechcardsPage principal={engineer} view="projects" />);
   expect(await screen.findByText("Отрезать провод")).toBeInTheDocument();
   expect(screen.getByText(/операция 1 из 2/)).toBeInTheDocument();
@@ -168,6 +281,7 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issuedEtk] });
+    if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
     if (path.endsWith("/revisions")) return json({ items: [] });
     if (path.includes("/operations/") && init?.method === "PUT") {
       sent = { path, body: JSON.parse(String(init.body)) };
@@ -179,6 +293,7 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(issuedEtk);
   render(<TechcardsPage principal={engineer} view="projects" />);
   fireEvent.click(await screen.findByRole("button", { name: /Править/ }));
   expect(screen.getByText("Сохранение — ревизия 2")).toBeInTheDocument();
@@ -210,10 +325,12 @@ it("shows the operation field chips and the sketch on the ETK screen (renderEtk_
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [withFields] });
+    if (path === `/api/techcards/projects/${withFields.id}`) return json(withFields);
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(withFields);
   render(<TechcardsPage principal={engineer} view="projects" />);
   const chips = await screen.findByLabelText("Параметры операции");
   expect(chips).toHaveTextContent("АппликаторAP-22");
@@ -243,10 +360,12 @@ it("lays an ETK operation out in production order with the soldering mode and pi
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [soldering] });
+    if (path === `/api/techcards/projects/${soldering.id}`) return json(soldering);
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(soldering);
   render(<TechcardsPage principal={engineer} view="projects" />);
   const solder = await screen.findByLabelText("Режим пайки");
   expect(solder).toHaveTextContent(/Жало паяльника.*Массивное/);
@@ -279,10 +398,12 @@ it("shows per-wire times beside their rows and no «— Шт.» for a missing no
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [cutting] });
+    if (path === `/api/techcards/projects/${cutting.id}`) return json(cutting);
     if (path.endsWith("/revisions")) return json({ items: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(cutting);
   render(<TechcardsPage principal={engineer} view="projects" />);
   const time = await screen.findByLabelText("Расчётное время");
   expect(time).toHaveTextContent("Расчётное время, итого170 мин · 2 ч 50 мин");
@@ -298,10 +419,12 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issuedEtk] });
+    if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
     if (path.endsWith("/revisions")) return json({ items: [{ id: "r1", revision: 1, reason: "Первая выдача", actor_name: "Инженер", occurred_at: "2026-09-29T10:00:00+03:00", document: {} }] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(issuedEtk);
   render(<TechcardsPage principal={engineer} view="projects" />);
   await screen.findByText("Отрезать провод");
   await waitFor(() => expect(screen.getByText(/Первая выдача/)).toBeInTheDocument());
@@ -615,12 +738,14 @@ it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the gene
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [issued] });
+    if (path === `/api/techcards/projects/${issued.id}`) return json(issued);
     if (path === "/api/techcards/templates") return json({ metadata: null, items: [] });
     if (path.endsWith("/revisions")) return json({ items: [] });
     if (path.includes("/kitsets/")) return json({ detail: "нет набора" }, 404);
     throw new Error(`Unexpected request: ${path}`);
   });
 
+  openLinked(issued);
   render(<TechcardsPage principal={engineer} view="projects" />);
   const list = await screen.findByRole("region", { name: "Техкарты проектов" });
   expect(list.querySelector(".status-chip")?.textContent).toBe("Выдана");
@@ -767,7 +892,13 @@ it("an operation without a template opens, edits its parameters and sends only t
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(patches).toHaveLength(1));
   expect(patches[0].edits).toEqual([{ field: "Машина", old: "Лазер", value: "Лазер-2" }]);
-  expect(await screen.findByText("Лазер-2")).toBeInTheDocument();
+  // окно карточки и таблица под ним (она не размонтируется) показывают новое значение
+  expect(await within(screen.getByRole("dialog", { name: "Операция LASER_MARK" })).findByText("Лазер-2")).toBeInTheDocument();
+  expect(within(screen.getByRole("table")).getByText("Лазер-2")).toBeInTheDocument();
+  expect(window.location.search).toBe("?op=LASER_MARK");
+  fireEvent.click(screen.getByRole("button", { name: "← Все операции" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(window.location.search).toBe("");
 });
 
 it("one «Править» edits the template and the parameters; an unchanged template is not re-saved, changed fields only", async () => {
@@ -872,4 +1003,41 @@ it("«Операции»: no own-column tools without the reference edit right",
   await screen.findByText("LASER_MARK");
   expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   expect(document.querySelector("td.dt-editable")).toBeNull();
+});
+
+it("TC-PAGE: × on the ETK window with an open operation edit asks before closing", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [summary(issuedEtk)] });
+    if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
+    if (path.endsWith("/revisions")) return json({ items: [] });
+    return json({});
+  });
+  openLinked(issuedEtk);
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  fireEvent.click(await within(dialog).findByRole("button", { name: /Править/ }));
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
+  const ask = await screen.findByRole("dialog", { name: "Несохранённые правки" });
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к правке" }));
+  expect(screen.getByRole("dialog", { name: "ЭТК P-100 · 01" })).toBeInTheDocument();
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Несохранённые правки" })).getByRole("button", { name: "Закрыть без сохранения" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(window.location.search).toBe("?section=techcards");
+});
+
+it("TC-PAGE: ?op=<код> opens that operation card over the table", async () => {
+  window.history.replaceState({}, "", "/?section=tctemplates&op=LASER_MARK");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/templates") return json({ metadata: null, items: libraryItems });
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, records: opRows });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<TechcardsPage principal={{ ...engineer, permissions: { ...engineer.permissions, erpref: "edit" } }} view="templates" />);
+  const dialog = await screen.findByRole("dialog", { name: "Операция LASER_MARK" });
+  expect(within(dialog).getByText(/Шаблона листа \(БД\.ТК\) у этой операции нет/)).toBeInTheDocument();
+  expect(screen.getByRole("table")).toBeInTheDocument();
 });

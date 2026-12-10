@@ -3,7 +3,7 @@
 
 from datetime import date, datetime
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +16,7 @@ from app.modules.fulfillment.domain import (
     FulfillmentKind, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, LotSnapshot,
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
+from app.modules.techcards.etk_read import card_views
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, KitLot, Kitset
 from app.shared.clock import moscow_now
@@ -183,9 +184,14 @@ def test_the_list_reads_the_bindings_of_all_cards_in_one_query_each(world):
     _hand_out(sessions, "180К.11 · КБ1 · Жгут", [(MOLEX, "Г-202", "", Decimal("4"))])
     statements.clear()
 
-    items = {item["id"]: item for item in client.get("/api/techcards/projects").json()["items"]}
+    # the list of «Техкарты проектов» answers summaries; several cards are read whole together by `card_views`
+    # (production's task screens), one query each for the kitsets and the issued lots
+    with SqlAlchemyTechcardsUnitOfWork(sessions) as uow:
+        found = [uow.techcards.get(UUID(card)) for card in cards]
+        statements.clear()
+        views = card_views(uow, found, issued=IssuedKitLots(lambda: SqlAlchemyFulfillmentUnitOfWork(sessions)))
 
-    grn = [items[card]["document"]["operations"][0]["components"][0]["grn"] for card in cards]
+    grn = [view["document"]["operations"][0]["components"][0]["grn"] for view in views]
     assert grn == ["Г-202", "Г-СНИМОК", "Г-101"]
     assert sum("FROM techcard_kitsets" in sql for sql in statements) == 1
     assert sum("FROM fulfillment_requests JOIN fulfillment_lines" in sql for sql in statements) == 1

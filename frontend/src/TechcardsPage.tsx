@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
@@ -9,6 +9,8 @@ import { pfPending } from "./pfPropose";
 import { categoryOrder, recordCategory } from "./etkOperation";
 import { operationCardApi, type CardOpEdits, type VersionedOperationCard } from "./operationCardApi";
 import {
+  ApiError,
+  failureText,
   referencesApi,
   techcardsApi,
   type OperationCardSummary,
@@ -17,6 +19,10 @@ import {
   type ProjectTechcard,
   type TechOperationRecord,
 } from "./api";
+import { PageWindow } from "./PageWindow";
+import { hasUnsaved } from "./EditSection";
+import { techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
+import "./techcards.css";
 import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { groupModels, operationField } from "./equipmentModel";
@@ -186,7 +192,7 @@ function OperationsTable({ entries, onOpen, toolbar, own, editing, loading = fal
   />;
 }
 
-/** «← проект»: назад в карточку проекта, откуда открыли ЭТК. */
+/** «Карточка проекта»: в карточку проекта, откуда открывают ЭТК. */
 function backToProject(project: string) {
   const url = new URL(window.location.href);
   url.searchParams.set("section", "projects");
@@ -196,12 +202,118 @@ function backToProject(project: string) {
   window.dispatchEvent(new PopStateEvent("popstate"));
 }
 
+const urlParam = (name: string) => new URLSearchParams(window.location.search).get(name) ?? "";
+
+/** Параметр адреса без новой записи в истории: перезагрузка и ссылка открывают то же окно, «Назад» уводит из раздела, как
+    раньше (popstate пересоздаёт страницу — список терял бы прокрутку). */
+function setUrlParam(name: string, value: string) {
+  const url = new URL(window.location.href);
+  if (value) url.searchParams.set(name, value); else url.searchParams.delete(name);
+  window.history.replaceState(window.history.state, "", url);
+}
+
+/** Строка списка из карточки, которую вернула правка в окне: список не перечитывается после каждой правки. */
+export function rowOf(card: ProjectTechcard): TechcardRow {
+  const operations = Array.isArray(card.document?.operations) ? (card.document.operations as unknown[]).filter((op) => op && typeof op === "object").length : 0;
+  return {
+    id: card.id, version: card.version, project: card.project, item_index: card.item_index, product_name: card.product_name,
+    deadline: card.deadline, status: card.status, revision: card.revision, has_document: card.document !== null, operations,
+    pf_pending: pfPending(card), review_note: card.review_note ?? null, updated_at: card.updated_at, issued_at: card.issued_at,
+  };
+}
+
+/** Закрытие окна с открытой правкой (строка «Сохранить» `.tc-bar` в окне или блок с несохранённым) спрашивает окном ERP. */
+function useGuardedClose(box: RefObject<HTMLElement | null>, close: () => void): [() => void, ReactNode] {
+  const [asking, setAsking] = useState(false);
+  const attempt = () => {
+    if (box.current?.querySelector(".tc-bar") || hasUnsaved()) setAsking(true);
+    else close();
+  };
+  const dialog = asking && <PageWindow label="Несохранённые правки" width={560} close={() => setAsking(false)}><div className="panel">
+    <h2>Закрыть без сохранения?</h2>
+    <p>Правка не сохранена: если закрыть окно сейчас, она пропадёт.</p>
+    <div className="form-actions">
+      <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
+      <button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к правке</button>
+    </div>
+  </div></PageWindow>;
+  return [attempt, dialog];
+}
+
+/** Шапка окна: название, факты справа и ×; остаётся видна при прокрутке ЭТК. */
+function WindowHead({ title, sub, children, close }: { title: ReactNode; sub?: ReactNode; children?: ReactNode; close: () => void }) {
+  return <header className="manual-stock-head tc-window-head">
+    <div className="tc-window-title"><h2>{title}</h2>{sub && <span className="muted">{sub}</span>}</div>
+    <div className="tc-window-acts">{children}<button type="button" className="tc-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></div>
+  </header>;
+}
+
+type Opened = { id: string; card: ProjectTechcard | null; error: string };
+
+/** ЭТК изделия окном поверх списка (владелец: записи открываются окнами; аудит 09.12 «одно окно ЭТК по клику на
+    строку»): список остаётся на месте и с той же прокруткой, у окна своя прокрутка, адрес помнит `?card=`. */
+function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }: {
+  row: TechcardRow | undefined; opened: Opened; principal: Principal; canGenerate: boolean;
+  onChange: (card: ProjectTechcard) => void; close: () => void;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const [guardedClose, ask] = useGuardedClose(box, close);
+  const card = opened.card;
+  const issued = card?.status === "Выдана";
+  // ЭТК-3: под выданной ЭТК генератор свёрнут, пока не нажали «Пересобрать».
+  const [rebuilding, setRebuilding] = useState(false);
+  const [notice, setNotice] = useState("");
+  const setupUnits = useCardSetupUnits(card?.id ?? "");
+  const head = card ?? row;
+  const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
+  return <PageWindow label={label} width={1280} close={guardedClose}>
+    <div ref={box} className="panel tc-window">
+      <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
+        {head && <StatusChip status={head.status} />}
+        {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => backToProject(head.project)}>Карточка проекта {head.project}</button>}
+      </WindowHead>
+      {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
+      {!card && !opened.error && <p className="empty">Загрузка…</p>}
+      {notice && <div className="success-banner">{notice}</div>}
+      {card && <article className="project-etk tc-etk">
+        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={onChange} onRebuild={issued ? () => setRebuilding(true) : undefined} />
+        {canGenerate && (!issued || rebuilding) && <>
+          {issued && <div className="tc-gen-head"><strong>Пересборка ЭТК</strong><button className="secondary small" onClick={() => setRebuilding(false)}>Свернуть генератор</button></div>}
+          <GeneratorPane key={card.id} card={card} principal={principal} onChange={onChange} onDone={(updated) => {
+            // Выданная ЭТК снова сворачивает генератор; итог сборки остаётся строкой наверху окна.
+            setRebuilding(false);
+            setNotice(updated.status !== "Выдана" ? "Черновик ЭТК собран — выдаёт технолог" : updated.revision > 1 ? `Техкарта пересобрана · ревизия ${updated.revision}` : "Техкарта создана");
+            box.current?.closest(".page-window")?.scrollTo({ top: 0 });
+          }} />
+        </>}
+      </article>}
+    </div>
+    {ask}
+  </PageWindow>;
+}
+
+/** Карточка операции окном поверх таблицы (таблица с поиском остаётся под ним, `?op=` помнит код). */
+function OperationWindow({ code, close, children }: { code: string; close: () => void; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [guardedClose, ask] = useGuardedClose(box, close);
+  return <PageWindow label={`Операция ${code}`} width={1280} close={guardedClose}>
+    <div ref={box} className="tc-op-window">
+      {/* Название и код — в листе карточки ниже; шапка окна — что это за окно и × */}
+      <WindowHead close={guardedClose} title="Карточка операции" />
+      {children}
+    </div>
+    {ask}
+  </PageWindow>;
+}
+
 /** NAV-1: «Техкарты проектов» and «Шаблоны техкарт» are separate sections, as in SUPPLYMAP; without `view` both show.
     `embedded`: the templates view as a tab of «База данных» — the tab bar is the heading. */
 export function TechcardsPage({ principal, view, embedded = false }: { principal: Principal; view?: "projects" | "templates"; embedded?: boolean }) {
   const showProjects = view !== "templates";
   const showLibrary = view !== "projects";
-  const [cards, setCards] = useState<ProjectTechcard[]>([]);
+  // null — список ещё не пришёл (или не пришёл с ошибкой): пустой текст «Техкарт пока нет» только после ответа.
+  const [cards, setCards] = useState<TechcardRow[] | null>(null);
+  const [listError, setListError] = useState("");
   const [templates, setTemplates] = useState<OperationCardSummary[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   // БД.ОП rows (only with the reference-book grant): op-only operations become cards too, and every card shows its row.
@@ -215,36 +327,38 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   const [newOpOpen, setNewOpOpen] = useState(false);
   // Код только что созданной операции: её карточка открывается сразу в «Править».
   const [freshCode, setFreshCode] = useState("");
-  // ЭТК-3: под выданной ЭТК генератор свёрнут, пока не нажали «Пересобрать».
-  const [rebuilding, setRebuilding] = useState(false);
-  const [selectedId, setSelectedId] = useState("");
   // ?project= — opened as «Карточка проекта» from the production plan: only that project's cards.
-  const [projectFilter, setProjectFilter] = useState(() => new URLSearchParams(window.location.search).get("project") ?? "");
-  // ?card= — ЭТК открыта из карточки проекта (вкладки «Генератор» / «ТК КБn»): как в SUPPLYMAP, видна только она.
-  const [linkedCard] = useState(() => new URLSearchParams(window.location.search).get("card") ?? "");
+  const [projectFilter, setProjectFilter] = useState(() => urlParam("project"));
+  // ?card= — открытая ЭТК (строка списка, вкладки «Генератор» / «ТК КБn» карточки проекта, ссылка): окно поверх списка.
+  const [openId, setOpenId] = useState(() => (view === "templates" ? "" : urlParam("card")));
+  const [opened, setOpened] = useState<Opened>({ id: "", card: null, error: "" });
+  // Ссылка на техкарту, которой нет (удалена, опечатка): так и сказано, чужая карточка не открывается.
+  const [missingCard, setMissingCard] = useState(false);
+  // Последняя открытая строка подсвечена: после закрытия окна видно, где был.
+  const [lastId, setLastId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   // ID-3: the matrix alone decides — «Техкарты проектов» edit for cards, «Генератор техкарт» (tcgen) for the builder.
-  const canEdit = principal.permissions.techcards === "edit";
   const canEditTemplates = principal.permissions.erptctpl === "edit";
   const canGenerate = Boolean(principal.permissions.tcgen);
-  const selected = useMemo(() => cards.find((card) => card.id === selectedId) ?? null, [cards, selectedId]);
-  const issued = selected?.status === "Выдана";
-  const setupUnits = useCardSetupUnits(selected?.id ?? "");
-  useEffect(() => setRebuilding(false), [selectedId]);
   const shownCards = useMemo(() => {
     const project = projectFilter.trim().toLocaleUpperCase("ru-RU");
-    return project ? cards.filter((card) => card.project.toLocaleUpperCase("ru-RU") === project) : cards;
+    const rows = cards ?? [];
+    return project ? rows.filter((card) => card.project.toLocaleUpperCase("ru-RU") === project) : rows;
   }, [cards, projectFilter]);
-  const cardColumns: DataColumn<ProjectTechcard>[] = [
+  const anyDeadline = shownCards.some((card) => card.deadline);
+  const cardColumns: DataColumn<TechcardRow>[] = [
     { key: "project", title: "Проект", value: (card) => card.project },
     { key: "item", title: "Изделие", value: (card) => `${card.item_index} · ${card.product_name}`, grow: true },
     { key: "status", title: "Статус", value: (card) => card.status, render: (card) => <StatusChip status={card.status} /> },
     { key: "revision", title: "Ревизия", value: (card) => card.revision || "", numeric: true },
+    { key: "operations", title: "Операций", value: (card) => card.operations || "", numeric: true },
     // ЭТК со схемой «по ПФ на операцию» — технолог проходит их в «Править ПФ» (владелец 13.10).
-    { key: "pf", title: "ПФ", value: (card) => (pfPending(card) ? "не настроены" : card.document ? "настроены" : ""),
-      render: (card) => (pfPending(card) ? <StatusChip status="ПФ не настроены" tone="warning" /> : card.document ? <span className="muted">настроены</span> : "") },
-    { key: "deadline", title: "Срок", value: (card) => card.deadline ?? "" },
+    { key: "pf", title: "ПФ", value: (card) => (card.pf_pending ? "не настроены" : card.has_document ? "настроены" : ""),
+      render: (card) => (card.pf_pending ? <StatusChip status="ПФ не настроены" tone="warning" /> : card.has_document ? <span className="muted">настроены</span> : <span className="cell-empty">—</span>) },
+    // «Срок» карточки; на проде у карточек его нет — пустой столбец не показываем (правило: колонки с данными).
+    ...(anyDeadline ? [{ key: "deadline", title: "Срок", value: (card: TechcardRow) => card.deadline ?? "",
+      render: (card: TechcardRow) => (card.deadline ? formatDayMonth(card.deadline) : <span className="cell-empty">—</span>) }] : []),
   ];
   // Одна запись на код операции — один шаблон (миграция 0192).
   const records = templates;
@@ -291,31 +405,74 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     const made = result.templates[0];
     setFreshCode(result.code);
     setNotice(`Операция ${result.code} создана`);
+    setUrlParam("op", result.code);
     if (made) { setSelectedOpCode(""); setSelectedTemplateId(made.id); } else setSelectedOpCode(result.code);
   }
   const replaceOp = (record: TechOperationRecord) => setOpRows((rows) => rows.map((row) => (row.id === record.id ? record : row)));
+  /** Карточка операции — окно поверх таблицы; `?op=<код>` помнит её для перезагрузки и ссылки. */
+  function openOperation(entry: OperationEntry, edit: boolean) {
+    setNotice("");
+    setUrlParam("op", entry.code);
+    if (entry.template) { setSelectedOpCode(""); setEditOnOpen(edit); setSelectedTemplateId(entry.template.id); } else setSelectedOpCode(entry.code);
+  }
+  function closeOperation() {
+    setSelectedOpCode(""); setSelectedTemplateId(""); setFreshCode(""); setEditOnOpen(false); setUrlParam("op", "");
+  }
+  // ?op=<код> при открытии раздела: карточка открывается, когда пришли шаблоны и строки БД.ОП (только просмотр).
+  const [wantedOp, setWantedOp] = useState(() => (showLibrary ? urlParam("op") : ""));
+  useEffect(() => {
+    if (!wantedOp || !libraryReady || !opsReady) return;
+    const entry = operationEntries.find((item) => item.code === wantedOp);
+    setWantedOp("");
+    if (entry) openOperation(entry, false); else setUrlParam("op", "");
+  }, [wantedOp, libraryReady, opsReady, operationEntries]);
 
-  async function load() {
+  /** Список — сводки без ЭТК; саму ЭТК окно читает по id. */
+  async function loadCards() {
+    setListError("");
     try {
-      const [projectResult, libraryResult] = await Promise.all([
-        showProjects ? techcardsApi.list() : Promise.resolve({ items: [] as ProjectTechcard[] }),
-        showLibrary ? techcardsApi.templates() : Promise.resolve({ items: [] as OperationCardSummary[], metadata: null }),
-      ]);
-      setCards((current) => current.length ? current : projectResult.items);
-      // «Проекты» → «Генератор»/«ТК КБn» открывают здесь карточку изделия: ?card=<id>; план — ?project=<№>.
-      const linked = new URLSearchParams(window.location.search).get("card") || "";
-      const wanted = projectFilter.trim().toLocaleUpperCase("ru-RU");
-      const first = projectResult.items.find((card) => !wanted || card.project.toLocaleUpperCase("ru-RU") === wanted) ?? projectResult.items[0];
-      setSelectedId((current) => current || (projectResult.items.some((card) => card.id === linked) ? linked : "") || first?.id || "");
-      setTemplates(libraryResult.items);
+      const result = await techcardsListApi.list();
+      setCards([...result.items].sort(techcardOrder));
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить техкарты");
+      setListError(failureText(reason, "Не удалось загрузить техкарты"));
+    }
+  }
+
+  async function loadLibrary() {
+    try {
+      setTemplates((await techcardsApi.templates()).items);
+    } catch (reason) {
+      setError(failureText(reason, "Не удалось загрузить шаблоны техкарт"));
     } finally {
       setLibraryReady(true);
     }
   }
 
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (showProjects) void loadCards();
+    if (showLibrary) void loadLibrary(); else setLibraryReady(true);
+  }, []);
+  // Открытая ЭТК: читается целиком по id (её же видит ссылка `?card=`); чужая или удалённая — «не найдена».
+  useEffect(() => {
+    let live = true;
+    setOpened({ id: openId, card: null, error: "" });
+    if (!openId) return;
+    void techcardsApi.get(openId).then((card) => { if (live) setOpened({ id: openId, card, error: "" }); }, (reason) => {
+      if (!live) return;
+      if (reason instanceof ApiError && (reason.status === 404 || reason.status === 422)) { closeCard(); setMissingCard(true); return; }
+      setOpened({ id: openId, card: null, error: failureText(reason, "Техкарта не открылась") });
+    });
+    return () => { live = false; };
+  }, [openId]);
+  function openCard(id: string) {
+    setMissingCard(false); setLastId(id); setOpenId(id); setUrlParam("card", id);
+  }
+  function closeCard() {
+    setOpenId(""); setUrlParam("card", "");
+  }
+  function allProjects() {
+    setProjectFilter(""); setUrlParam("project", "");
+  }
   useEffect(() => {
     if (!showLibrary || !principal.permissions.erpref) { setOpsReady(true); return; }
     void loadOps().catch(() => undefined).finally(() => setOpsReady(true));
@@ -336,20 +493,26 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
   }
   const cardSaved = (code: string) => { setError(""); setNotice(`Карточка ${code} сохранена`); };
 
+  /** Правка в окне: окно получает карточку целиком, строка списка — её сводку (список не перечитывается). */
   function replaceCard(updated: ProjectTechcard) {
-    setCards((current) => current.map((card) => card.id === updated.id ? updated : card));
+    setOpened((current) => (current.id === updated.id ? { ...current, card: updated } : current));
+    setCards((current) => current && current.map((card) => (card.id === updated.id ? rowOf(updated) : card)));
   }
+
+  const openRow = cards?.find((card) => card.id === openId);
+  const listEmpty = projectFilter ? `Карточек проекта ${projectFilter} нет.` : cards?.length ? "Ничего не найдено." : "Техкарт пока нет: их заводит «Генератор» в карточке проекта.";
 
   return <section className={embedded ? "techcards-page embedded" : "page techcards-page"}>
     {showProjects ? <>
-    {linkedCard && selected ? <header className="page-head">
-      <button className="secondary small" onClick={() => backToProject(selected.project)}>← {selected.project}</button>
-      <h1>Техкарта {selected.item_index}</h1>
-    </header> : <header className="page-head"><h1>Техкарты проектов</h1><span className="page-count">{cards.length}</span></header>}
+    <header className="page-head"><h1>Техкарты проектов</h1>{cards && <span className="page-count">{shownCards.length}</span>}</header>
+    {listError && <div className="error-banner tc-retry" role="alert"><span>{listError}</span>
+      <button type="button" className="secondary small" onClick={() => void loadCards()}>Повторить</button></div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
-    {projectFilter && <div className="plan-acts"><span>Проект {projectFilter}</span><button className="secondary small" onClick={() => setProjectFilter("")}>Все проекты</button></div>}
-    {!(linkedCard && selected) && <DataTable
+    {missingCard && <div className="warning-inline tc-missing" role="status"><span>Техкарта по ссылке не найдена — её удалили или ссылка неполная. Выберите техкарту в списке.</span>
+      <button type="button" className="link-button" onClick={() => setMissingCard(false)}>Скрыть</button></div>}
+    {projectFilter && <div className="plan-acts"><span>Проект {projectFilter}</span><button className="secondary small" onClick={allProjects}>Все проекты</button></div>}
+    <DataTable
       rows={shownCards}
       columns={cardColumns}
       rowKey={(card) => card.id}
@@ -359,24 +522,17 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
       presets={[
         { label: "Черновики", test: (card) => card.status === "Черновик" },
         { label: "Выданные", test: (card) => card.status === "Выдана" },
-        { label: "ПФ не настроены", test: (card) => card.status === "Выдана" && pfPending(card) },
+        // Тот же признак, что в столбце «ПФ» (и у черновика).
+        { label: "ПФ не настроены", test: (card) => card.pf_pending },
       ]}
-      rowClassName={(card) => (selectedId === card.id ? "selected" : "")}
-      onRowClick={(card) => setSelectedId(card.id)}
+      rowClassName={(card) => (card.id === (openId || lastId) ? "selected" : "")}
+      onRowClick={(card) => openCard(card.id)}
       rowTitle={(card) => `Открыть ЭТК: ${card.project} · ${card.item_index}`}
-      emptyText={projectFilter ? `Карточек проекта ${projectFilter} нет.` : cards.length ? "Ничего не найдено." : "Техкарт пока нет: их заводит «Генератор» в карточке проекта."}
-    />}
-    {selected && <article className="panel project-etk tc-etk">
-      <EtkSheet card={selected} principal={principal} setupUnits={setupUnits} onChange={replaceCard} onRebuild={issued ? () => setRebuilding(true) : undefined} />
-      {canGenerate && (!issued || rebuilding) && <>
-        {issued && <div className="tc-gen-head"><strong>Пересборка ЭТК</strong><button className="secondary small" onClick={() => setRebuilding(false)}>Свернуть генератор</button></div>}
-        <GeneratorPane key={selected.id} card={selected} principal={principal} onChange={replaceCard} onDone={(updated) => {
-          // Выданная ЭТК снова сворачивает генератор; итог сборки остаётся строкой наверху.
-          setRebuilding(false);
-          setNotice(updated.status !== "Выдана" ? "Черновик ЭТК собран — выдаёт технолог" : updated.revision > 1 ? `Техкарта пересобрана · ревизия ${updated.revision}` : "Техкарта создана");
-        }} />
-      </>}
-    </article>}
+      loading={cards === null && !listError}
+      emptyText={cards === null ? (listError ? "Список не загрузился — нажмите «Повторить»." : "Загрузка…") : listEmpty}
+    />
+    {openId && <TechcardWindow key={openId} row={openRow} opened={opened.id === openId ? opened : { id: openId, card: null, error: "" }} principal={principal}
+      canGenerate={canGenerate} onChange={replaceCard} close={closeCard} />}
     </> : <>
     {!embedded && <header className="page-head"><h1>Шаблоны техкарт</h1></header>}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -384,22 +540,21 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
     </>}
     {showLibrary && <>
     {!embedded && <header className="page-head library-head"><h2>Библиотека операций</h2><span className="page-count">{records.length}</span></header>}
-    {sheetsOpen ? <TcTemplateSheets canEdit={canEditTemplates} onBack={() => setSheetsOpen(false)} onChanged={() => {
+    {sheetsOpen ? <TcTemplateSheets canEdit={canEditTemplates} onBack={() => { setSheetsOpen(false); setNotice(""); }} onChanged={() => {
       void techcardsApi.templates().then((library) => setTemplates(library.items)).catch(() => undefined);
-    }} /> : selectedOp ? <OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
-      canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={() => { setSelectedOpCode(""); setFreshCode(""); }} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
-      onSaved={cardSaved} equipment={equipment}
-    /> : templateDetail && selectedTemplateId ? <OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
-      canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={() => { setSelectedTemplateId(""); setFreshCode(""); setEditOnOpen(false); }} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
-      onSaved={cardSaved} equipment={equipment}
-    /> : <>
+    }} /> : <>
     <OperationsTable entries={operationEntries} loading={!libraryReady || !opsReady}
       own={{ names: opOwn, canEdit: canEditOps, onEdited: () => loadOps().catch(() => undefined), removeOf: opRemoval.removeOf }}
       editing={{ canEdit: canEditOps, equipment }}
-      toolbar={<>{canCreateOp && <button type="button" className="primary small" onClick={() => setNewOpOpen(true)}>Новая операция</button>}<button type="button" className="secondary small" title="Каталог листов БД.ТК, из которого собирает генератор" onClick={() => setSheetsOpen(true)}>Шаблоны-листы</button>
-        {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => {
-      if (entry.template) { setSelectedOpCode(""); setEditOnOpen(canEditTemplates); setSelectedTemplateId(entry.template.id); } else setSelectedOpCode(entry.code);
-    }} />
+      toolbar={<>{canCreateOp && <button type="button" className="primary small" onClick={() => setNewOpOpen(true)}>Новая операция</button>}<button type="button" className="secondary small" title="Каталог листов БД.ТК, из которого собирает генератор" onClick={() => { setNotice(""); setError(""); setSheetsOpen(true); }}>Шаблоны-листы</button>
+        {canEditOps && opRows.length > 0 && <AddColumnButton tab="op" onAdded={async (name) => { await loadOps().catch(() => undefined); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}</>} onOpen={(entry) => openOperation(entry, canEditTemplates)} />
+    {selectedOp ? <OperationWindow code={opCode(selectedOp.fields)} close={closeOperation}><OperationCard code={opCode(selectedOp.fields)} name={selectedOp.fields.opName || selectedOp.fields["Название"] || ""} op={selectedOp}
+      canEditTemplate={false} canEditOp={canEditOps} initialEdit={freshCode === selectedOpCode} onBack={closeOperation} onSaveTemplate={async () => undefined} onOpSaved={replaceOp}
+      onSaved={cardSaved} equipment={equipment}
+    /></OperationWindow> : templateDetail && selectedTemplateId ? <OperationWindow code={templateDetail.code} close={closeOperation}><OperationCard code={templateDetail.code} name={templateDetail.name} template={templateDetail} op={opByCode.get(templateDetail.code)}
+      canEditTemplate={canEditTemplates} canEditOp={canEditOps} initialEdit={editOnOpen || freshCode === templateDetail.code} onBack={closeOperation} onSaveTemplate={saveTemplate} onOpSaved={replaceOp}
+      onSaved={cardSaved} equipment={equipment}
+    /></OperationWindow> : null}
     </>}
     {opRemoval.dialog}
     {newOpOpen && <NewOperationDialog operations={operationEntries.map((entry) => ({ code: entry.code, name: entry.name }))} onClose={() => setNewOpOpen(false)} onCreated={(result) => void opCreated(result)} />}

@@ -86,7 +86,7 @@ from .generator_drafts import (
     get_generator_draft,
     save_generator_draft,
 )
-from .etk_builder import attach_route, propose_route
+from .etk_builder import attach_route, document_route, fill_generator_chain, propose_route
 from .mark_defaults import last_builds, project_mark_defaults
 from .etk_parts import attach_parts
 from .template_sheets import TemplateDraftConflict, TemplateSheetNotFound
@@ -670,14 +670,51 @@ def create_operation_endpoint(
     }
 
 
+def _operation_count(document: Any) -> int:
+    operations = document.get("operations") if isinstance(document, dict) else None
+    return sum(isinstance(op, dict) for op in operations) if isinstance(operations, list) else 0
+
+
+def pf_pending(document: Any) -> bool:
+    """«ПФ не настроены»: the ETK has a block scheme, but only the one derived «по ПФ на операцию» — nobody cut it into
+    semi-finished items (owner 13.10). The same scheme the card's read gives (`document_route` over the document with
+    its generator chain filled, as `card_view` reads it); the screen's `pfPending` applies the same rule to it."""
+    if not isinstance(document, dict):
+        return False
+    route = document_route(fill_generator_chain(document))
+    return bool(route and route.get("blocks")) and route.get("source") not in ("manual", "generated")
+
+
+def card_summary(card: ProjectTechcard) -> dict:
+    """A row of «Техкарты проектов»: what the list shows, without the document (≈35–120 KB per card enriched with parts,
+    housings and live templates — 173 cards on production did not answer in 20 s). The ETK itself is read by the card's
+    own GET when the technologist opens it."""
+    return {
+        "id": str(card.id),
+        "version": card.version,
+        "project": card.project,
+        "item_index": card.item_index,
+        "product_name": card.product_name,
+        "deadline": card.deadline.isoformat() if card.deadline else None,
+        "status": card.status.value,
+        "revision": card.revision,
+        "has_document": card.document is not None,
+        "operations": _operation_count(card.document),
+        "pf_pending": pf_pending(card.document),
+        "review_note": card.review_note or None,
+        "updated_at": card.updated_at.isoformat(),
+        "issued_at": card.issued_at.isoformat() if card.issued_at else None,
+    }
+
+
 @router.get("/techcards/projects", dependencies=[Depends(techcards_view_principal)])
 def project_techcards(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
-    etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
+    """The list of project cards as summaries (`card_summary`); `GET /techcards/projects/{id}` gives one card whole."""
     with uow_factory() as uow:
         cards = uow.techcards.list()
-    return {"items": etk.many(cards)}
+    return {"items": [card_summary(card) for card in cards]}
 
 
 @router.post("/techcards/projects", status_code=201)
@@ -896,6 +933,8 @@ etk_sizes_principal = require_section(
 # strip of each end (`fields.strip` lenA / lenB): length, pull-offs, cut Ø and knife back-off are the machine's or the
 # generator's — refused as the machine card's correction refuses them.
 ETK_SIZE_SIDES = {"strip_front_mm": ("a", "зачистка начала"), "strip_back_mm": ("b", "зачистка конца")}
+# The side as the ETK screen names the field («Зачистка начала (сторона А), мм»): refusals name it the same way.
+_SIZE_SIDE_NAMES = {"a": "сторона А", "b": "сторона В"}
 ETK_SIZES_ONLY_STRIP = ("В ЭТК правится только зачистка начала и конца; длину и остальное правит технолог")
 _WIRE_CUTS = ("cutWire", "cutWireStrip")  # workflows/ob019_setup.py WIRE_CUTS
 _SIZE_STEP = Decimal("0.01")
@@ -920,7 +959,7 @@ def _size_mm(label: str, text: str) -> Decimal:
         raise HTTPException(status_code=422, detail=f"{label}: нужно число, мм") from error
     # Bounds first: quantize raises on an infinite value or one past the context precision («1E+30»).
     if not value.is_finite() or value < 0 or value >= _SIZE_LIMIT:
-        raise HTTPException(status_code=422, detail=f"{label}: число от 0 до 1000 мм")
+        raise HTTPException(status_code=422, detail=f"{label}: число от 0 до 999,99 мм")
     if value != value.quantize(_SIZE_STEP):
         raise HTTPException(status_code=422, detail=f"{label}: число с точностью 0,01 мм")
     return value
@@ -970,9 +1009,10 @@ def edit_project_etk_sizes(
     strip, changes = dict(strip), []
     for key, text in sizes.items():
         side, label = ETK_SIZE_SIDES[key]
-        value = _size_mm(label.capitalize(), text)
+        shown = f"{label.capitalize()} ({_SIZE_SIDE_NAMES[side]})"
+        value = _size_mm(shown, text)
         if not strip.get(side):
-            raise HTTPException(status_code=422, detail=f"{label.capitalize()}: эта сторона провода не разделывается")
+            raise HTTPException(status_code=422, detail=f"{shown}: эта сторона провода не разделывается")
         old = str(strip.get("len" + side.upper()) or "")
         try:
             unchanged = Decimal(old.replace(",", ".") or "0") == value
