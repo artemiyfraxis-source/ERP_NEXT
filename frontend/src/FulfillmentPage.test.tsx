@@ -1193,7 +1193,7 @@ it("marks one line «нет на складе»: it stays open, shows who and wh
   fireEvent.click(await screen.findByRole("button", { name: "Нет на складе" }));
   expect(await screen.findByText("Набрано 0 из 1 поз. · нет на складе: 1")).toBeInTheDocument();
   expect(screen.getByText("нет на складе")).toBeInTheDocument();
-  expect(screen.getByText("Кладовщик · 12.10.2026, 09:30")).toBeInTheDocument();
+  expect(screen.getByText("Кладовщик · 12.10.2026 09:30")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Есть, не заведено" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Передать к выдаче" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Снять отметку" }));
