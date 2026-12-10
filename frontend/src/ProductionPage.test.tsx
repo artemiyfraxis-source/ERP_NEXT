@@ -1063,7 +1063,7 @@ it("opens the operation's ETK read-only on that operation through the production
   expect(screen.queryByText("Разделка кабеля")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Назад|Далее/ })).not.toBeInTheDocument();
   expect(document.querySelector(".etk-sheet")).not.toBeNull();
-  expect(screen.queryByRole("button", { name: "Выдать ЭТК" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Выпустить ЭТК" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Пересобрать/ })).not.toBeInTheDocument();
 });
 

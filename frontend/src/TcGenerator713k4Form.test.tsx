@@ -7,6 +7,7 @@ import { genSnapshot } from "./genBuildState";
 import { makeGen } from "./tcGenLogic";
 import { DSA, FULL_OPS, FULL_TEMPLATES, fullHarness, harness, R } from "./tcGenRealHarness.fixture";
 import type { KitsetBom, ProjectTechcard } from "./api";
+import { pressIssue } from "./test/pressBuild";
 
 // Вся форма перерисовывается на каждое поле: в jsdom ~1 с на правку, прогон — около минуты.
 vi.setConfig({ testTimeout: 150_000 });
@@ -142,11 +143,13 @@ it("713К.4 КБ1: the owner sets the processing through the form and gets the s
   ]);
 
   // Предупреждения формы (Ø провода свивки не в справочнике теста, гильзы НШВ состава при пайке не нужны) — «Всё равно создать».
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-  button("Создать");
-  if (document.querySelector('[role="dialog"][aria-label="Распиновка не проверена"]')) button("Создать всё равно");
+  // Теперь это строки шага «Проверка» (RD9): выпуск — через окно ERP с одной причиной для непринятых; окон браузера нет.
+  const confirm = vi.spyOn(window, "confirm");
+  button("Проверить ЭТК");
+  expect(document.querySelectorAll(".gen-check-row.is-warn").length).toBeGreaterThan(0);
+  pressIssue();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
-  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(confirm).not.toHaveBeenCalled();
   const config = onBuild.mock.calls[0][0] as { ops: Array<{ label: string; templateId: string }>; route: { blocks: Array<{ key: string; name?: string }> } };
 
   const expected = makeGen(DSA, fullHarness()).buildConfig() as typeof config;

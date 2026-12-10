@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
-import { pressBuild } from "./test/pressBuild";
+import { backToInput, pressBuild, toCheck } from "./test/pressBuild";
 
 /* «Норма заказчика (КД)» на вкладке КОАКС под «Контролем КСВН» (владелец 23.10: «норма заказчика — на этапе ТК; я
    главный на производстве по технологии, я задаю»). */
@@ -76,16 +76,20 @@ it("validates the fields, stops «Пересобрать» on an error and sends
   const norm = await group();
   fireEvent.change(within(norm).getByLabelText("Норма заказчика: основание"), { target: { value: "" } });
   expect(within(norm).getByRole("alert")).toHaveTextContent("Норма заказчика: укажите основание — ТУ, КД или заказ");
-  vi.spyOn(window, "confirm").mockReturnValue(true);
-  pressBuild("Пересобрать");
-  expect(await screen.findByText("Норма заказчика: укажите основание — ТУ, КД или заказ", { selector: ".gen-error" })).toBeInTheDocument();
+  // «Проверка»: блокирующая строка, выпуск закрыт с причиной.
+  toCheck();
+  expect(within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText(/Норма заказчика: укажите основание — ТУ, КД или заказ/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Выпустить ревизию 2" })).toBeDisabled();
+  expect(screen.getByText(/Выпуск закрыт: исправьте 1 блокирующую строку/)).toBeInTheDocument();
   expect(onBuild).not.toHaveBeenCalled();
+  backToInput();
+  const form = await group();
 
-  fireEvent.change(within(norm).getByLabelText("Норма заказчика: основание"), { target: { value: "заказ 77" } });
-  fireEvent.change(within(norm).getByLabelText("Норма заказчика: полоса до, МГц"), { target: { value: "500" } });
-  expect(within(norm).getByRole("alert")).toHaveTextContent("Норма заказчика: начало полосы должно быть больше 0 и меньше конца");
-  fireEvent.change(within(norm).getByLabelText("Норма заказчика: полоса до, МГц"), { target: { value: "3000" } });
-  expect(within(norm).queryByRole("alert")).toBeNull();
+  fireEvent.change(within(form).getByLabelText("Норма заказчика: основание"), { target: { value: "заказ 77" } });
+  fireEvent.change(within(form).getByLabelText("Норма заказчика: полоса до, МГц"), { target: { value: "500" } });
+  expect(within(form).getByRole("alert")).toHaveTextContent("Норма заказчика: начало полосы должно быть больше 0 и меньше конца");
+  fireEvent.change(within(form).getByLabelText("Норма заказчика: полоса до, МГц"), { target: { value: "3000" } });
+  expect(within(form).queryByRole("alert")).toBeNull();
   pressBuild("Пересобрать");
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][0].coax.vswrCustomer).toEqual({ vswrMax: 1.5, fromMhz: 700, toMhz: 3000, basis: "заказ 77" });

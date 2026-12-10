@@ -7,4 +7,3 @@
 .tcgen .gnum:hover > .gnum-err, .tcgen .gnum:focus-within > .gnum-err { display: block; }
 .tcgen .pt-len .gnum { display: inline-block; width: 76px; }
 .tcgen .ep-per .gnum { display: inline-block; width: 54px; }
-.contacts-ask-list { display: grid; gap: 4px; margin: 0; padding-left: 18px; font-variant-numeric: tabular-nums; }

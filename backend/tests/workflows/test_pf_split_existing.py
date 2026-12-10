@@ -250,6 +250,42 @@ def test_regenerate_moves_an_old_two_crimps_pf_onto_a_crimp_per_side_with_new_na
     assert card(library, old["id"])["version"] == after["version"]
 
 
+WARNED = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала 39000038 для провода 16AWG"
+
+
+@pytest.mark.parametrize("still_there", [True, False])
+def test_regenerate_keeps_an_acceptance_while_its_warning_is_there(library, monkeypatch, still_there):
+    """RD9 review 2: the rebuild keeps «Принято как есть» (who and when as they were) for a warning the new build still
+    has; one whose warning is gone goes with it."""
+    from app.modules.techcards import application
+    from app.modules.techcards.etk_derive import open_warnings
+
+    if still_there:
+        real = application.build_etk
+
+        def build(*args, **kwargs):
+            built = real(*args, **kwargs)
+            return {**built, "warnings": [*built.get("warnings", []), WARNED]}
+
+        monkeypatch.setattr(application, "build_etk", build)
+    etk = {**old_generated(), "warnings": [WARNED],
+           "accepted_warnings": [{"key": WARNED, "text": "Нет нормы обжима", "reason": "норма будет позже"}]}
+    old = issued(library.api, "КБ3", etk)
+    stamp = old["document"]["accepted_warnings"]
+    assert [item["by"] for item in stamp] == ["Технолог"]
+
+    text, code = regenerate(library, apply=True)
+
+    assert code == 0 and "новая ревизия 2" in text
+    after = card(library, old["id"])
+    assert after["revision"] == 2
+    if still_there:
+        assert after["document"]["accepted_warnings"] == stamp
+        assert open_warnings(after["document"]) == []
+    else:
+        assert "accepted_warnings" not in after["document"]
+
+
 def test_regenerate_leaves_hand_edited_schemes_and_other_tabs_alone(library):
     by_hand = old_generated()
     by_hand["route"]["source"] = "manual"

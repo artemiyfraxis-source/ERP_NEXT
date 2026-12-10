@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
+import { pressBuild } from "./test/pressBuild";
 
 /* Длина зачистки у разъёма (владелец 14.10: «под каждый разъём длину зачистки, если записана — из БД») и снимок формы в
    собранной карте (14.10: «когда пересобираю, прошлые настройки должны сохраняться»). */
@@ -94,7 +95,7 @@ async function builtConfig() {
   fireEvent.change(screen.getByLabelText("Длина по чертежу"), { target: { value: "350" } });
   fireEvent.change(norms("В1").getByLabelText(/^Зачистка/), { target: { value: "3,5" } });
   fireEvent.change(norms("А1").getByLabelText("L−"), { target: { value: "2" } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   const anyway = screen.queryByRole("button", { name: "Создать всё равно" });
   if (anyway) fireEvent.click(anyway);
   await waitFor(() => expect(onBuild, screen.queryByRole("alert")?.textContent || "no alert").toHaveBeenCalled());

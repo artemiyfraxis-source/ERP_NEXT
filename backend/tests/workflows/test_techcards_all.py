@@ -162,6 +162,37 @@ def test_a_held_build_stays_a_draft_with_its_reason_and_the_rest_of_the_batch_is
     assert "Собрано черновиком, не выдано: 1" in text and reason in text
 
 
+def test_a_build_with_an_open_server_warning_stays_a_draft_listed_with_its_warning(state, monkeypatch):
+    """RD9 review 2 (coordinator 10.12.2026): the bulk path issues only cards without open warnings; the rest stay
+    drafts and the run's result lists them with their warnings."""
+    from app.modules.techcards import application
+
+    warned = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала 39000038 для провода 16AWG"
+    real = application.build_etk
+
+    def build(config, *args, **kwargs):
+        built = real(config, *args, **kwargs)
+        return {**built, "warnings": [*built.get("warnings", []), warned]} if config.get("_test_warn") else built
+
+    monkeypatch.setattr(application, "build_etk", build)
+
+    def generator(payload):
+        return {"items": [{"key": item["key"], "error": "", "warnings": [],
+                           "config": {**CONFIG, "_test_warn": (item["bom"]["project"], item["bom"]["index"]) == ("708К.4", "КБ1")}}
+                          for item in payload["items"]]}
+
+    report = generate(state, generator, None, actor=ACTOR, now=NOW, apply=True)
+
+    assert len(report.held) == 1
+    assert report.held[0].startswith("708К.4 КБ1: собран черновик (операций ")
+    assert report.held[0].endswith(f"не выдан — непринятые предупреждения (1): {warned}")
+    assert "708К.4 КБ1" not in [line.split(" — ")[0] for line in report.done]
+    cards = _cards(state)
+    assert cards[("708К.4", "КБ1")].status is TechcardStatus.DRAFT
+    assert cards[("708К.4", "КБ2")].status is TechcardStatus.ISSUED
+    assert warned in format_report("ТК", report, apply=True, done_title="Выдано")
+
+
 def test_generator_errors_are_reported_and_leave_no_card(state):
     def generator(payload):
         return {"items": [{"key": item["key"], "config": None, "error": error, "warnings": []}

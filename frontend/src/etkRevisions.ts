@@ -2,6 +2,16 @@
 
 export interface RevisionChange { operation_key: string; label: string; field: string; old: unknown; new: unknown }
 
+export interface RevisionAccepted { text: string; reason: string; by: string; at: string }
+
+/** Принятое как есть в этой ревизии (`diff.accepted`: кто и когда — от сервера). */
+export function revisionAccepted(diff: unknown): RevisionAccepted[] {
+  const raw = diff && typeof diff === "object" && !Array.isArray(diff) ? (diff as { accepted?: unknown }).accepted : null;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === "object" && String(item.reason ?? "").trim() !== "")
+    .map((item) => ({ text: String(item.text || item.key || ""), reason: String(item.reason), by: String(item.by ?? ""), at: String(item.at ?? "") }));
+}
+
 /** Список изменений ревизии: массив {operation_key, label, field, old, new} (или обёртка {changes: [...]}). */
 export function revisionChanges(diff: unknown): RevisionChange[] {
   const raw = Array.isArray(diff) ? diff : diff && typeof diff === "object" ? (diff as { changes?: unknown }).changes : null;

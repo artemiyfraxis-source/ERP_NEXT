@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
+import { pressBuild } from "./test/pressBuild";
 
 /* «Предложить из КД» на «Ручной сборке»: схема из чертежа жгута в КД позиции (POST …/harness/{index}/derive), карточки
    операций — подбором генератора, версия чертежа — в build_config. */
@@ -103,7 +104,7 @@ it("takes the КД scheme into an empty scheme with the generator's cards and sa
   fireEvent.click(within(bar).getByRole("button", { name: "Закрыть" }));
   expect(screen.queryByRole("region", { name: "Предложение из КД" })).not.toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config).toMatchObject({ mode: "manual", kdHarnessVersion: "1" });
@@ -160,7 +161,7 @@ it("marks a scheme from an older drawing, shows what the КД would change and m
   expect(screen.queryByRole("button", { name: "КД изменена — предложить заново" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Предложить из КД" })).toBeEnabled();
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config.kdHarnessVersion).toBe("1");
