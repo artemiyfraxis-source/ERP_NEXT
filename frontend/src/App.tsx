@@ -28,6 +28,7 @@ import {
   isViewOnly,
   isSection,
   manualJobsDestination,
+  myWork,
   navKey,
   procurementMenuTab,
   runsTheSystem,
@@ -48,8 +49,7 @@ import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPa
 import { UpdateFailure } from "./UpdateBanner";
 import { useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
-import { BlockIcon } from "./BlockIcon";
-import { countLabel } from "./format";
+import { HomeTodayPage } from "./HomeToday";
 import { FulfillmentPage } from "./FulfillmentPage";
 import { ProcurementPage } from "./ProcurementPage";
 import { PurchasingRefsPage } from "./PurchasingRefsPage";
@@ -269,6 +269,7 @@ export function App() {
   const setupAvailable = setupState?.state === "ready";
   const visibleNav = useMemo(() => (principal ? visibleNavFor(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
+  const myWorkItems = useMemo(() => (principal ? myWork(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
 
   // A section or block this person cannot open, or one the ERP does not have: home with a line saying which and why,
   // and the address bar corrected to home — not a silent home screen under the old address (SHELL-20).
@@ -342,13 +343,6 @@ export function App() {
   // «Личная карточка»: own (no id) or someone else's (staffdir view); the edit form of «Сотрудники» opens on the card's «Редактировать».
   const openCard = (user?: string) => goAsk({ section: "card", block: null, user: user ?? null });
   const openStaffEdit = (user: string) => goAsk({ section: "staff", block: null, user });
-  // A block with a single visible section opens that section directly: a screen with one card is a
-  // wasted click (SUPPLYMAP openHomeBlock).
-  function openBlock(id: BlockId) {
-    const block = blocks.find((item) => item.id === id);
-    if (block?.items.length === 1) openItem(block.items[0]);
-    else goAsk({ section: "cabinet", block: id });
-  }
 
   // «Режим админа» (SUPPLYMAP toggleAdmin → portalToggleAdmin): the role and sections change, so back to the home screen.
   const [switching, setSwitching] = useState(false);
@@ -566,7 +560,8 @@ export function App() {
         {runsTheSystem(principal) && <UpdateFailure />}
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
-        {activeSection === "cabinet" && !activeBlock && <Home principal={principal} blocks={blocks} openBlock={openBlock} />}
+        {/* Главная «Сегодня» (RD5a): дела сотрудника по его правам вместо плиток блоков; `?block=` открывает блок, как раньше. */}
+        {activeSection === "cabinet" && !activeBlock && <HomeTodayPage principal={principal} workItems={myWorkItems} open={openItem} showNotifications={seesNotifications} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => goAsk({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}
@@ -682,44 +677,6 @@ function NavButton({
 }
 
 type VisibleBlock = ReturnType<typeof visibleBlocks>[number];
-
-// Home: the four SUPPLYMAP blocks as tiles; a block with no section open to this principal is hidden.
-function Home({
-  principal,
-  blocks,
-  openBlock,
-}: {
-  principal: Principal;
-  blocks: VisibleBlock[];
-  openBlock: (id: BlockId) => void;
-}) {
-  return (
-    <section className="page">
-      <header className="page-header">
-        <div><span className="eyebrow">Главная</span><h1>Добрый день, {principal.user.name}</h1><p>Выберите блок — внутри его разделы.</p></div>
-      </header>
-      <div className="tiles block-tiles">
-        {blocks.map((block) => {
-          const names = block.items.map((item) => item.label).join(" · ");
-          return (
-            <button className="tile block-tile" key={block.id} onClick={() => openBlock(block.id)} aria-label={block.title}>
-              <span className="tile-icon" aria-hidden="true"><BlockIcon id={block.id} /></span>
-              <span className="tile-body">
-                <strong className="t-h">{block.title}</strong>
-                {/* With few sections the block's promise would lie; print the sections themselves. */}
-                <span className="t-sub">{block.items.length >= 3 ? block.sub : names}</span>
-                {block.items.length >= 3 && <span className="t-in">{names}</span>}
-              </span>
-              {/* Счётчик с подписью (владелец 16.10: «1, 2, 2 — непонятно, что считают»): разделы блока, открытые сотруднику. */}
-              <span className="tile-count">{countLabel(block.items.length, ["раздел", "раздела", "разделов"])}</span>
-            </button>
-          );
-        })}
-      </div>
-      {!blocks.length && <div className="empty">Разделов для вашего уровня доступа пока нет. Обратитесь к администратору.</div>}
-    </section>
-  );
-}
 
 function BlockPage({
   principal,

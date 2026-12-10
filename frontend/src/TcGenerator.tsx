@@ -1029,7 +1029,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setPinAsk(false); setContactsAsk(null);
     const payload = manualTab ? manualPayload() : typicalPayload(skipped);
     if (!payload) return;
-    const fromDraft = manualTab ? draftId : "";
+    // Not `fromDraft`: Babel (legacy bundle) fails on a local that shadows PurchasingUpdCard.tsx `fromDraft` in one chunk.
+    const sourceDraft = manualTab ? draftId : "";
     if (card.status === "Выдана" && !window.confirm(`Техкарта ${card.item_index} уже выдана.\n\nПересобрать? ЭТК пересоберётся новой ревизией.`)) {
       setStatus({ text: "Пересборка отменена.", error: true });
       return;
@@ -1037,10 +1038,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setStatus({ text: card.status === "Выдана" ? "Пересобираю техкарты…" : "Создаю техкарты…", error: false });
     try {
       const sent = manualTab ? origin : null;
-      const built = sent ? await onBuild(payload, fromDraft || undefined, sent) : await onBuild(payload, fromDraft || undefined);
+      const built = sent ? await onBuild(payload, sourceDraft || undefined, sent) : await onBuild(payload, sourceDraft || undefined);
       setStatus({ text: "", error: false });
       if (built !== false) draft.clear();
-      if (fromDraft && built !== false) { setDraftId(""); setBuiltId(fromDraft); void reloadDrafts(); }
+      if (sourceDraft && built !== false) { setDraftId(""); setBuiltId(sourceDraft); void reloadDrafts(); }
     } catch (reason) {
       const text = reason instanceof Error ? reason.message : "ЭТК не собрана";
       if (text.startsWith("Схема полуфабрикатов")) { setRouteError(text); setStatus({ text: "", error: false }); }
