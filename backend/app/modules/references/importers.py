@@ -74,6 +74,7 @@ from .cable_structure import (
 )
 from .cables import CABLE_KIND_LABELS, CableKind, cable_mark, diameter_index, hookup_series, left_hookups
 from .wire_makers import STANDARD_FIELD
+from .core_colors import CORE_COLORS_FIELD, core_colors_problem
 from .domain import (
     BASE_COLUMNS, CABLE_COLUMNS, CABLE_DROPPED, CABLE_KIND_BY_TAB, CABLE_KIND_VALUES, CABLE_NEW_ROW_EXTRA, CABLE_TABS,
     CABLE_WRITABLE, COUNTRY_BY_MANUFACTURER, SUPPLIER_BY_LINK, TERMINAL_TABS, ReferenceEntry, cable_list_own, cable_tab,
@@ -989,6 +990,9 @@ def _load_fields(spec: _TechTable, records: Sequence[TechOperationRecord], uow: 
                    *custom_columns(spec.tab, uow)]
     if spec.cables:
         fields += [*(cable_custom_columns(uow) if spec.family else custom_columns(spec.tab, uow)), KIND_FIELD]
+        # «Цвета жил» (10.12.2026) is a column of the многожильные only, not of the old БД.ПРОВ header: a load takes it
+        # too; a row of another list is refused by its list's columns (`_TechTarget`), the value by `core_colors`.
+        fields.append(CORE_COLORS_FIELD)
     if spec.tab in MATERIAL_TABS:
         # A legacy БД.МАТ load can update a moved row, including its existing payload.
         # A catalog's schema and new custom columns remain independent of its siblings.
@@ -1155,6 +1159,8 @@ class _TechTarget(_Target):
             if foreign := _foreign_cells(fields, (*self._columns_of(kind), *extra), {}):
                 raise RowRefused(_foreign_reason(foreign, kind))
             stored = _wire_fields(kind, fields, self.uow, pad_all=True)
+            if kind == CableKind.MULTI and (problem := core_colors_problem(stored)):
+                raise RowRefused(problem)
             if kind == CableKind.WIRE:  # one colour; no other row of this mark and colour (`_prov_forms` found none)
                 try:
                     _check_wire_row(stored, self.uow)
@@ -1209,6 +1215,9 @@ class _TechTarget(_Target):
             if foreign := _foreign_cells(changes, (*self._columns_of(kind), *CABLE_WRITABLE[kind.value]), record.fields):
                 raise RowRefused(_foreign_reason(foreign, kind))
         fields = {**record.fields, **changes}
+        if (self.table.cables and record.cable_kind == CableKind.MULTI.value
+                and set(changes) & {CORE_COLORS_FIELD, CORES_FIELD} and (problem := core_colors_problem(fields))):
+            raise RowRefused(problem)
         if self.table.tab in EQUIPMENT_TABS:
             try:
                 fields = sync_name_edits(record.fields, fields, changes)

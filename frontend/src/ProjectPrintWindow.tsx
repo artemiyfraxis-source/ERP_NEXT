@@ -109,7 +109,7 @@ export function ProjectPrintWindow({ project, close }: { project: string; close:
   const title = `Печать чертежей ${view?.project ?? project}`;
   // Пока запрос печати в пути, окно не закрывается (Esc и «×» тоже): человек должен увидеть ответ.
   const closeIfIdle = () => { if (!sending) close(); };
-  return <PageWindow label={title} close={closeIfIdle} width={960}>
+  return <PageWindow label={title} close={closeIfIdle} size="table">
     <section className="panel pp-window">
       <header className="pp-head"><h2>{title}</h2>
         {view && <span className="muted">{view.assemblies.length} КБ</span>}

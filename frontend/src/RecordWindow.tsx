@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import { changedValues, useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { countLabel } from "./format";
 import { PageWindow } from "./PageWindow";
-import { recordWindowWidth, refusedFields, wideField } from "./recordFields";
+import { recordWindowSize, refusedFields, wideField } from "./recordFields";
 import "./recordWindow.css";
 
 /* Окно записи «Базы данных» по стандарту окна (PRINCIPLES §3, макет frame/02; RD8 10.12.2026): шапка — что за запись и
@@ -144,14 +144,14 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   }
 
   const fieldErrors = Object.keys(errors).length;
-  const width = recordWindowWidth(fields.length);
+  const size = recordWindowSize(fields.length);
   const primary = saving ? "Сохраняем…"
     : open.length ? `Сохранить поверх чужих правок (${open.length})`
     : isNew ? "Сохранить запись"
     : pendingLabel && pending > 0 && count === pending ? pendingLabel
     : count ? `Сохранить ${countLabel(count, ["правку", "правки", "правок"])}` : "Сохранить";
   return <>
-    <PageWindow label={label} width={width} close={attempt}>
+    <PageWindow label={label} size={size} close={attempt}>
       <form className="panel rw" aria-label={label} noValidate onSubmit={(event) => void submit(event)}>
         <header className="rw-head">
           <div className="rw-title"><h2>{title}</h2><p className="rw-crumb">{crumb}</p></div>

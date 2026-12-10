@@ -132,7 +132,7 @@ export function TerminalCard({ record, canEdit, onEdit, onClose }: {
   const subtitle = card ? [card.maker, card.series, card.product].map(trim).filter(Boolean)
     .filter((part, index, parts) => parts.indexOf(part) === index).join(" · ") : "";
   const lines = card ? terminalCardLines(card) : null;
-  return <PageWindow label="Карточка контакта" width={640} dismissable close={onClose}>
+  return <PageWindow label="Карточка контакта" size="m" dismissable close={onClose}>
     <article className="panel eq-card">
       <header className="eq-head">
         <div className="eq-title"><b className="tnum">{trim(card?.article) || record.display_text || "—"}</b>{subtitle && <span className="muted">{subtitle}</span>}</div>

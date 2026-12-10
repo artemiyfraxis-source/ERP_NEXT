@@ -188,7 +188,7 @@ export function TcCardEditForm({ code, initial, nameEditable = true, number, sav
     {failure}
     {buttons}
   </>;
-  const ask = asking && <PageWindow label="Несохранённая правка операции" width={560} close={() => setAsking(false)}>
+  const ask = asking && <PageWindow label="Несохранённая правка операции" size="confirm" close={() => setAsking(false)}>
     <div className="panel tc-ask">
       <h2>Выйти без сохранения?</h2>
       <p>Правки операции пропадут.</p>
@@ -198,7 +198,7 @@ export function TcCardEditForm({ code, initial, nameEditable = true, number, sav
       </div>
     </div>
   </PageWindow>;
-  const confirm = confirming && <PageWindow label="Подтверждение сохранения" width={560} close={() => setConfirming(false)}>
+  const confirm = confirming && <PageWindow label="Подтверждение сохранения" size="confirm" close={() => setConfirming(false)}>
     <div className="panel tc-ask">
       <h2>{saveLabel}?</h2>
       <p>{confirmSave}</p>

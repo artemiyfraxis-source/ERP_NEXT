@@ -26,7 +26,7 @@ export function useLeaveAsk(): [leave: (proceed: () => void, scope?: string) => 
     if (hasUnsaved(scope)) setPending(() => proceed);
     else proceed();
   }, []);
-  const node = pending && <PageWindow label="Несохранённые правки" width={560} close={() => setPending(null)}><div className="panel">
+  const node = pending && <PageWindow label="Несохранённые правки" size="confirm" close={() => setPending(null)}><div className="panel">
     <h2>Уйти без сохранения?</h2>
     <p>Есть несохранённые правки: если уйти сейчас, они будут потеряны.</p>
     <div className="form-actions">

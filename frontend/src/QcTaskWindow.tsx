@@ -208,7 +208,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       aria-label={`Файл замера ${row.number} ${formatMoment(row.measured_at)}`}>Файл</a> },
   ];
 
-  return <PageWindow label={`ОТК · ${title}`} width={1280} close={close}>
+  return <PageWindow label={`ОТК · ${title}`} size="table" close={close}>
     <div className="panel qc-task">
       {!card && !loadError && <div className="empty">Загрузка карточки задания…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}

@@ -84,7 +84,7 @@ export function TdIssueWindow({ cardId, issue, previous, isFirst, close, onSaved
   }
 
   const title = issue ? `Правка выпуска ${issue.designations.vtd}` : needsNotice ? "Извещение об изменении" : "Новый выпуск комплекта ТД";
-  return <PageWindow label={title} width={960} close={close}>
+  return <PageWindow label={title} size="l" close={close}>
     <form className="panel td-form" onSubmit={(event) => void save(event)}>
       <div className="td-head"><h2>{title}</h2>
         <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></div>

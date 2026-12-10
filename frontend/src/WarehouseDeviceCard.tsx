@@ -87,8 +87,8 @@ function NoteLine({ note }: { note: Note }) {
   return <p className={`machine-cmd-note device-note ${note ? toneText(note.tone) : ""}`} role="status">{note?.text ?? ""}</p>;
 }
 
-function Shell({ title, sub = "", close, width = 1100, children }: { title: string; sub?: string; close: () => void; width?: number; children: ReactNode }) {
-  return <PageWindow label={title} close={close} width={width} dismissable>
+function Shell({ title, sub = "", close, children }: { title: string; sub?: string; close: () => void; children: ReactNode }) {
+  return <PageWindow label={title} close={close} size="table" dismissable>
     <section className="panel machine-card device-card">
       <header className="machine-card-head">
         <div><h2>{title}</h2>{sub && <div className="lp-head-sub">{sub}</div>}</div>
@@ -264,7 +264,7 @@ function LabelPrinterCard({ title, close }: { title: string; close: () => void }
   const { data, error, reload } = usePolled(load, 5000, "Не удалось загрузить принтер этикеток");
   useEffect(() => { templatesApi.settings().then((answer) => setSettings(answer.settings), () => undefined); }, [templates]);
   const sub = settings ? `${settings.dpi} dpi · лента ${settings.width_mm} мм${data?.agent.host ? ` · ПК ${data.agent.host}` : ""}` : "";
-  return <Shell title={title} sub={sub} close={close} width={1180}>
+  return <Shell title={title} sub={sub} close={close}>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!data && !error && <p className="empty">Загрузка…</p>}
     {data && <LabelPrinterCardView view={data} reload={reload} settings={settings} openTemplates={setTemplates} edited={edited} />}
@@ -523,7 +523,7 @@ export function MfpCardView({ view, reload, machineId }: { view: MfpView; reload
 function MfpCard({ title, machineId, close }: { title: string; machineId: string; close: () => void }) {
   const load = useCallback((signal: AbortSignal) => warehouseDevicesApi.mfp(machineId, signal), [machineId]);
   const { data, error, reload } = usePolled(load, 3000, "Не удалось загрузить МФУ");
-  return <Shell title={title} close={close} width={1280}>
+  return <Shell title={title} close={close}>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!data && !error && <p className="empty">Загрузка…</p>}
     {data && <MfpCardView view={data} reload={reload} machineId={machineId} />}

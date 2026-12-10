@@ -191,7 +191,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
   const [asking, setAsking] = useState(false);
   const filled = project.trim() !== "" || selected.length > 0 || noDocs || Object.values(draft).some(Boolean) || edited;
   const leave = () => { if (filled) setAsking(true); else close(); };
-  return <PageWindow label="Заявка на отгрузку" close={leave} width={1200}>
+  return <PageWindow label="Заявка на отгрузку" close={leave} size="table">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
       <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано». Разрешение упаковки по КБ для заявки не нужно: что есть на складе, набирается сразу.</p>
@@ -250,7 +250,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel, initialProj
         </span>
       </div>
     </form>
-    {asking && <PageWindow label="Несохранённая заявка на отгрузку" width={580} close={() => setAsking(false)}><div className="panel">
+    {asking && <PageWindow label="Несохранённая заявка на отгрузку" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Введённое в заявке будет потеряно.</p>
       <div className="form-actions"><button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к заявке</button>
         <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button></div>

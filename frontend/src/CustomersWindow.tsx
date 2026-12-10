@@ -32,7 +32,7 @@ export function CustomersWindow({ close }: { close: () => void }) {
     return () => { live = false; };
   }, []);
   const columns = useMemo(() => COLUMNS, []);
-  return <PageWindow label="Заказчики" width={1180} close={close}>
+  return <PageWindow label="Заказчики" size="table" close={close}>
     <section className="panel">
       <header className="page-head"><h2>Заказчики</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="customers-table-note">Ведётся сам по карточкам проектов и отправкам. Число после «×» — сколько раз значение применялось.</p>

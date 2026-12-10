@@ -294,7 +294,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   // «На границе» / ждёт подтверждения контролёра: решение — в карточке изделия.
   const heldTotal = written.length - passedTotal - failedTotal;
 
-  return <PageWindow label={`Замеры КСВН партии · ${label}`} width={1280} close={tryClose} replace>
+  return <PageWindow label={`Замеры КСВН партии · ${label}`} size="table" close={tryClose} replace>
     <div className="panel qcbf" onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
       <header className="qcw-head">
         <h2>Замеры КСВН партии · {label}</h2>
@@ -403,7 +403,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
           {writing ? "Записываю…" : ready.length ? `Записать ${ready.length} ${plural(ready.length, ["замер", "замера", "замеров"])}` : "Записать"}</button>}
       </footer>
     </div>
-    {confirmClose && <PageWindow label="Закрыть без записи?" width={560} close={() => setConfirmClose(false)}>
+    {confirmClose && <PageWindow label="Закрыть без записи?" size="confirm" close={() => setConfirmClose(false)}>
       <section className="panel qcbf-confirm"><h2>Закрыть без записи?</h2>
         <p>{pending.length} {plural(pending.length, ["файл", "файла", "файлов"])} ещё не {pending.length === 1 ? "записан" : "записаны"}: замеры не сохранятся.</p>
         {/* Опасное — слева и красным, «Вернуться» справа (стандарт окон §3). */}

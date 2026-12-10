@@ -142,7 +142,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   }
 
   const title = card ? `Принять партию · ${card.task.project} · ${card.task.kb}` : "Принять партию";
-  return <PageWindow label={title} close={close} width={1280} replace>
+  return <PageWindow label={title} close={close} size="table" replace>
     <div className="panel qca">
       <header className="qca-head">
         <h2>{title}</h2>

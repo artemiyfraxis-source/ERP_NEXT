@@ -586,8 +586,23 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .dialog-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(0, 26, 24, .35); }
 /* Окно, на месте которого открыто окно действия (`PageWindow` `replace` / `hidden`): спрятано, не размонтировано. */
 .dialog-overlay[hidden] { display: none; }
-/* PageWindow: панель страницы окном поверх неё (Простои, Календарь цеха, Компетенции, Запуск задания). */
-.page-window { max-height: calc(100vh - 32px); overflow: auto; overscroll-behavior: contain; outline: none; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); border-radius: 12px; }
+/* PageWindow: панель страницы окном поверх неё (Простои, Календарь цеха, Компетенции, Запуск задания).
+   РАЗМЕР ОКНА — ЕДИНСТВЕННОЕ МЕСТО (стандарт окон 10.12.2026): вид окна `data-size` (его ставит PageWindow из `size`)
+   задаёт ширину; окно растёт вместе с экраном в своих границах. Высота — до 92 % экрана (`--pw-max-h`), тело прокручивается. */
+:root { --pw-max-h: min(92vh, calc(100vh - 32px)); }
+/* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз (ProjectWindow и все окна). */
+@media (pointer: coarse) { :root { --pw-max-h: calc(100dvh - 32px); } }
+.page-window { width: min(720px, 100%); max-width: 96vw; max-height: var(--pw-max-h); overflow: auto; overscroll-behavior: contain; outline: none; box-shadow: 0 12px 40px rgba(0, 0, 0, .25); border-radius: 12px; }
+.page-window[data-size="confirm"] { width: clamp(440px, 30vw, 560px); }
+.page-window[data-size="s"] { width: clamp(560px, 30vw, 720px); }
+.page-window[data-size="m"] { width: clamp(900px, 50vw, 1200px); }
+.page-window[data-size="l"] { width: clamp(1180px, 70vw, 1600px); }
+/* Таблица: по ширине содержимого, но не уже общего для всех окон-таблиц пола, который растёт с экраном: 960 px на 1366–1450,
+   ≈1267 на 1920, ≈1690 на 2560; шире — только если таблице нужно, до 96 %. Свободное место получают текстовые колонки. */
+.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(72rem, 66vw)); }
+/* Числовые колонки таблицы в окне узкие (по содержимому, справа): лишнее место растёт в текстовые колонки. */
+@media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
+@media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
 .page-window > .panel { margin: 0; padding: 18px; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */
 .page-window .manual-stock-head:first-child { position: sticky; top: -18px; z-index: 2; margin: -18px -18px 0; padding: 18px 18px 10px; background: var(--card); border-bottom: 1px solid var(--border); }
@@ -4862,6 +4877,8 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .rc-cable-art { display: block; width: 128px; height: 32px; }
 .rc-jacket { fill: var(--rc-jacket); stroke: var(--rc-outline); stroke-width: 1; }
 .rc-core { fill: none; stroke-width: 2.4; stroke-linecap: round; }
+/* Двухцветная жила («белый/синий»): полоса пунктиром поверх основного цвета. */
+.rc-core-stripe { fill: none; stroke-width: 2.4; stroke-dasharray: 3 3; }
 .rc-core-edge { fill: none; stroke: var(--rc-outline); stroke-width: 3.6; stroke-linecap: round; }
 .rc-core-cu { stroke: var(--rc-copper); stroke-width: 3; stroke-linecap: round; }
 .rc-core-tin { stroke: var(--rc-tin); stroke-width: 3; stroke-linecap: round; }
@@ -5693,7 +5710,7 @@ a.button-link { display: inline-block; text-decoration: none; text-align: center
 .vna-bench-side-title { font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
 .vna-bench-fixture-chain .link-button { padding: 0; justify-self: start; font-size: 13px; }
 /* «Печать чертежей…» карточки проекта (09.12.2026): шапка и строка кнопок закреплены, между ними — настройки и список КБ. */
-.page-window > .pp-window { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.page-window > .pp-window { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: var(--pw-max-h); }
 .pp-head { display: flex; align-items: baseline; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--border); }
 .pp-head h2 { margin: 0; font-size: 16px; }
 .pp-head .muted { font-size: 13px; }

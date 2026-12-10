@@ -80,6 +80,7 @@ import {
   SPLICE_STRIP_MM_,
   updateEndpoint,
   updateWire,
+  changeWireComp,
   wireDiaFromRecords,
   WIRE_DIA_MISSING_,
   WIRE_DIA_OLD_,
@@ -134,7 +135,7 @@ import { GenDrawingPreview } from "./GenDrawingPreview";
 import { planTwist } from "./twistGroups";
 import {
   addBranch, assignPhysicalPin, autoFillPinout, confirmPinout, freeSide, pinFitWarnings, pinoutEnds, pinoutRecord, pinRouted, pinUnits, recolorWire, removeBranch, restorePinout, routingWarnings,
-  rememberColor, setBranchMode, setCableCoreColors, setCoreColor, setCoreNet, swapPins, syncRoutes, unassignPin, doublePin, undoublePin,
+  rememberColor, resetCableCoreColors, setBranchMode, setCableCoreColors, setShieldTo, setCoreColor, setCoreNet, swapPins, syncRoutes, unassignPin, doublePin, undoublePin,
 } from "./pinoutCheck";
 import { setCustomColors } from "./wireColors";
 import { GEN_STATE_KEY, genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromConfig } from "./genBuildState";
@@ -1806,7 +1807,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {lMinusGaps.length > 0 && <div className="warning-inline">Нет L− в БД.ТЕР: {lMinusGaps.join(", ")} — длина реза эти концы не вычитает. Впишите L− в разъёме и «Записать в БД».</div>}
       {complex
         ? <ComplexCables wires={S.wires} anyCores={anyCores} coresOf={(w) => gen.wireCores_(w)} update={update}
-          select={(w, n) => selectComps(wireOptions, w.compId, (id) => update((current) => updateWire(current, w.idx, { compId: id })), `Кабель ${n + 1}`, "— выберите —")} />
+          select={(w, n) => selectComps(wireOptions, w.compId, (id) => update((current) => changeWireComp(D, current, w.idx, id)), `Кабель ${n + 1}`, "— выберите —")} />
         : <>
       <div className="wire-list">
         {S.wires.length > 0 && <div className={`${wireCols} head`} aria-hidden="true"><span>Кабель</span>{S.advancedLength && <span>Длина по чертежу</span>}<span>Кол-во</span>{anyCores && <><span>Жил</span><span>{S.wires.some((w) => gen.wireCores_(w) > 1) ? "Разделка" : ""}</span></>}<span /></div>}
@@ -1814,7 +1815,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {S.wires.map((w, n) => {
           const cores = gen.wireCores_(w);
           return <div className={wireCols} key={w.idx}>
-            {selectComps(wireOptions, w.compId, (id) => update((current) => updateWire(current, w.idx, { compId: id })), `Кабель ${n + 1}`, "— выберите —")}
+            {selectComps(wireOptions, w.compId, (id) => update((current) => changeWireComp(D, current, w.idx, id)), `Кабель ${n + 1}`, "— выберите —")}
             {S.advancedLength && <NumInput unit="мм" aria-label={`Длина кабеля ${n + 1}`} length value={w.length || ""} onChange={(event) => update((current) => updateWire(current, w.idx, { length: lengthValue_(event.target.value) }))} />}
             <NumInput integer min={1} aria-label={`Кол-во кабеля ${n + 1}`} value={w.qty || 1} onChange={(event) => update((current) => updateWire(current, w.idx, { qty: parseDecimal_(event.target.value) || 1 }))} />
             {anyCores && <>
@@ -1822,9 +1823,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
               {cores > 1 ? <NumInput unit="мм" aria-label={`Разделка кабеля ${n + 1}`} min={1} value={w.jacket || JACKET_STRIP_MM_} onChange={(event) => update((current) => updateWire(current, w.idx, { jacket: event.target.value.trim() }))} /> : <span />}
             </>}
             <button type="button" className="btn-remove" title="Удалить кабель" aria-label={`Удалить кабель ${n + 1}`} onClick={() => update((current) => ({ ...current, wires: current.wires.filter((x) => x.idx !== w.idx) }))}>×</button>
-            {cores > 1 && <CableCoreColors label={`кабель ${n + 1}`} colors={gen.coreColors_(w).slice(0, cores)}
+            {cores > 1 && <CableCoreColors label={`кабель ${n + 1}`} colors={gen.coreColors_(w).slice(0, cores)} refColors={gen.refCoreColors_(w)}
               customs={S.colorHex} onCustom={(name, hex) => update((current) => rememberColor(current, name, hex))}
-              onSet={(patch) => update((current) => setCableCoreColors(D, current, w.idx, patch))} />}
+              onSet={(patch) => update((current) => setCableCoreColors(D, current, w.idx, patch))}
+              onReset={() => update((current) => resetCableCoreColors(current, w.idx))} />}
             {cableJacketShrinkRow(w, n)}
             {/* Кабель в оболочке (UL2575…), набранный N проводами по 1 жиле — так сохранены карты до 14.10. Сами не меняем:
                 предлагаем одним щелчком сделать его кабелем на N жил (цвета и контакты жил сохраняются). */}
@@ -1957,6 +1959,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         onCoreColor={(idx, unit, color) => update((current) => setCoreColor(D, current, idx, unit, color))}
         customColors={S.colorHex} onCustomColor={(name, hex) => update((current) => rememberColor(current, name, hex))}
         onCoreNet={(idx, unit, net) => update((current) => setCoreNet(D, current, idx, unit, net))}
+        onShieldTo={(idx, to) => update((current) => setShieldTo(current, idx, to))}
         onAssign={(epId, idx, unit, pin) => update((current) => assignPinJoined(D, current, epId, idx, unit, pin))}
         onUnassign={(epId, idx, unit) => update((current) => unassignPin(D, current, epId, idx, unit))}
         onSwap={(epId, a, b) => update((current) => swapPins(D, current, epId, a, b))}

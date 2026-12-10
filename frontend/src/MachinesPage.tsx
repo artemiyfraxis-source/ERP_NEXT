@@ -125,7 +125,7 @@ function MachineInfo({ row, close, canWrite, saved, journal }: {
     : [["Артикул", row.article], ["Связь", row.link.text, row.link.tone], ["Состояние", row.state.text, row.state.tone], ["Устройство", row.device],
       ["ПК", row.pc], ["IP", row.ip], ["Агент", row.service], ["Версия агента", row.version],
       ["Последний сигнал", row.last_seen ? formatMoment(row.last_seen) : ""], ["Также на ПК", row.others]];
-  return <PageWindow label={title} close={close} width={row.kind === "machine" ? 960 : 560} dismissable>
+  return <PageWindow label={title} close={close} size={row.kind === "machine" ? "table" : "s"} dismissable>
     <section className="panel machine-card">
       <header className="machine-card-head">
         <h2>{title}</h2>
@@ -158,7 +158,7 @@ function SetupWindow({ row, canWrite, setupViewer, close, saved }: {
     try { setViewer(viewer ?? await equipmentSetupApi.viewer()); setPanel(true); }
     catch { setError("Подбор по эталону сейчас недоступен"); }
   }
-  return <PageWindow label={`Наладка ${row.inventory}`} close={close} width={960} dismissable>
+  return <PageWindow label={`Наладка ${row.inventory}`} close={close} size="table" dismissable>
     <section className="panel machine-card">
       <header className="machine-card-head"><h2>Наладка · {titleOf(row)}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <p className="error-banner" role="alert">{error}</p>}
@@ -382,7 +382,7 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
       // Станок без связи: наладка одним окном — нужно по ЭТК с допуском, стоит сейчас, настроено, итог (RD7).
       ? <MachineSetupWindow row={setupOf} canWrite={canWrite} close={() => setSetupOf(null)} />
       : <SetupWindow row={setupOf} canWrite={canWrite} setupViewer={setupViewer} close={() => setSetupOf(null)} saved={() => undefined} />)}
-    {journalOf?.equipment_id && <PageWindow label={`Журнал · ${titleOf(journalOf)}`} close={() => setJournalOf(null)} width={1400} dismissable>
+    {journalOf?.equipment_id && <PageWindow label={`Журнал · ${titleOf(journalOf)}`} close={() => setJournalOf(null)} size="table" dismissable>
       <section className="panel machine-card">
       <header className="machine-card-head"><strong>Журнал · {titleOf(journalOf)}</strong>
         <button type="button" className="secondary machine-x" aria-label="Закрыть журнал" title="Закрыть (Esc)" onClick={() => setJournalOf(null)}>×</button></header>

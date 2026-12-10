@@ -153,7 +153,7 @@ export function Ob019SetupPanel({ machineId, viewer, close }: { machineId: strin
   const source = !proposal ? "" : proposal.recipe ? `рецепт «${proposal.recipe.title}», версия ${proposal.recipe.version} от ${formatDate(proposal.recipe.created_at)}`
     : proposal.etk ? "номинал ЭТК — рецепта для этого провода ещё нет" : "рецепта для этого провода ещё нет";
 
-  return <PageWindow label="Наладка ОБ.019" close={() => { if (!busy) close(); }} width={1160}><div className="panel equipment-setup ob019-setup">
+  return <PageWindow label="Наладка ОБ.019" close={() => { if (!busy) close(); }} size="table"><div className="panel equipment-setup ob019-setup">
     <div className="page-head"><h2>{context?.machine.inventory_number || "ОБ.019"} · наладка резки и зачистки</h2><button className="secondary" disabled={busy} onClick={close}>Закрыть</button></div>
     {error && <p className="error-banner" role="alert">{error}</p>}
     {notice && <p className="success-banner" role="status">{notice}</p>}

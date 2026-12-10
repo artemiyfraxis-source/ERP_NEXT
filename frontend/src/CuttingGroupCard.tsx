@@ -338,7 +338,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
       onAssigned={setGroup}
       summary={`${group.project} · ${lines.length} строк · ${rows.length} КБ · ${formatNumber(group.progress?.pieces_total ?? 0)} шт`} />}
     {view === "outside" && <MarkingOutsideWindow group={group} close={() => setView("")} onChange={() => setProgressTick((tick) => tick + 1)} />}
-    {view === "ready" && <PageWindow label="Готово по КБ" width={1280} close={() => { if (!disabled) setView(""); }}>
+    {view === "ready" && <PageWindow label="Готово по КБ" size="table" close={() => { if (!disabled) setView(""); }}>
       <div className="panel cutting-group-instruction">
         <div className="manual-stock-head"><div><h2>Готово по КБ</h2><small>{title} · {group.number}</small></div>
           <button type="button" className="secondary" disabled={disabled} onClick={() => setView("")}>Закрыть</button></div>
@@ -348,7 +348,7 @@ export function CuttingGroupCard({ group: initialGroup, readOnly, renderInstruct
         <DataTable rows={rows} columns={look === "mixed" ? columns : kindColumns[look as "cut" | "labels" | "tubes"]} rowKey={rowKey} label="Готово по КБ группы" compactBelow={Infinity} pageSize={1000} phoneCards={false} />
       </div>
     </PageWindow>}
-    {view === "instruction" && instruction && <PageWindow label={summary ? "Подробно по КБ" : "Инструкция группы резки"} width={1400} close={() => setView("")}>
+    {view === "instruction" && instruction && <PageWindow label={summary ? "Подробно по КБ" : "Инструкция группы резки"} size="table" close={() => setView("")}>
       <div className="panel cutting-group-instruction">
       {error && <div className="error-banner" role="alert">{error}</div>}
       {progressError && look === "labels" && <div className="error-banner" role="alert">{progressError}</div>}
@@ -405,7 +405,7 @@ function GroupSubmit({ group, close, submit, busy, error }: { group: CuttingGrou
   const field = (row: CuttingMember, kind: "good" | "defects") => <input type="number" name={`${kind}-${row.id}`} autoComplete="off" min="0" step="1" inputMode="numeric"
     disabled={busy} aria-label={`${kind === "good" ? "Годные" : "Брак"} ${row.item}`} value={values[row.id][kind]}
     onChange={(event) => setValues((current) => ({ ...current, [row.id]: { ...current[row.id], [kind]: event.target.value } }))} />;
-  return <PageWindow label="Сдать группу резки" width={1280} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Сдать группу резки" size="table" close={() => { if (!busy) close(); }}>
     <div className="panel cutting-submit">
       <h2>Сдать группу · {group.project} · {rows.length} КБ</h2>
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -479,7 +479,7 @@ function GroupDefect({ group, batch, close, submit, busy, error }: { group: Cutt
     if (retry.current.payload !== payload) retry.current = { payload, key: crypto.randomUUID() };
     void submit(result, retry.current.key);
   }
-  return <PageWindow label="Брак группы резки" width={640} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Брак группы резки" size="m" close={() => { if (!busy) close(); }}>
     <div className="panel cutting-defect-form">
       <h2>Брак · {group.project} · {group.number}</h2>
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -517,7 +517,7 @@ function GroupDowntime({ busy, error, close, submit }: { busy: boolean; error: s
     if (retry.current.payload !== payload) retry.current = { payload, key: crypto.randomUUID() };
     void submit(reason, comment.trim(), retry.current.key);
   }
-  return <PageWindow label="Простой группы резки" width={560} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Простой группы резки" size="s" close={() => { if (!busy) close(); }}>
     <div className="panel"><h2>Простой группы резки</h2>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <label>Причина<select name="reason" autoComplete="off" disabled={busy} value={reason} onChange={(event) => setReason(event.target.value as DowntimeReason)}>
@@ -555,7 +555,7 @@ function GroupLabels({ group, close }: { group: CuttingGroup; close: () => void 
     void load().catch((reason) => { if (live) setError(failureText(reason, "Этикетки группы не загружены")); });
     return () => { live = false; };
   }, [group]);
-  return <PageWindow label="Этикетки группы" width={1280} close={close}>
+  return <PageWindow label="Этикетки группы" size="table" close={close}>
     <div className="panel cutting-labels">
       <div className="manual-stock-head"><h2>Этикетки группы · {group.project}</h2>
         {canPrint && <button type="button" className="primary" disabled={!labels?.length || Boolean(error) || group.partial_view} aria-haspopup="dialog" onClick={() => setPrinting(true)}>Печатать все</button>}

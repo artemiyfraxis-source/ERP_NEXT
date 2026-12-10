@@ -202,7 +202,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const head = <thead><tr><th scope="col">Параметр</th><th scope="col">Нужно по ЭТК</th><th scope="col">Допуск</th><th scope="col">Стоит сейчас</th>
     <th scope="col">Настроено</th><th scope="col">Итог</th></tr></thead>;
 
-  return <PageWindow label={`Наладка ${inventory}`} close={leave} width={1280}>
+  return <PageWindow label={`Наладка ${inventory}`} close={leave} size="table">
     <section className="panel ms-window">
       <header className="ms-head">
         <h2>Наладка · {inventory}</h2>

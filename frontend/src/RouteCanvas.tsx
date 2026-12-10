@@ -300,6 +300,7 @@ export function CableArt({ wire }: { wire: WireThumb }) {
     return <g key={`${dir}-${k}`}>
       <path d={d} className="rc-core-edge" />
       <path d={d} className="rc-core" style={{ stroke: fullHex(core.color) }} />
+      {core.stripe && <path d={d} className="rc-core-stripe" style={{ stroke: fullHex(core.stripe) }} />}
       {tip(end, to, y, dir === 1 ? -1 : 1, "t")}
     </g>;
   });

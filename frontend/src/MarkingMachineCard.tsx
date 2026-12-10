@@ -436,7 +436,7 @@ export function MarkingMachineCard({ row, close, canWrite, incoming }: { row: Ma
   const printNow = () => void (tab === "jobs" ? printJob(false) : printManual(false));
   const printTrial = () => void (tab === "jobs" ? printJob(true) : printManual(true));
 
-  return <PageWindow label={title} close={close} width={1280} dismissable>
+  return <PageWindow label={title} close={close} size="table" dismissable>
     <section className="panel machine-card marking-card">
       <header className="machine-card-head">
         <h2>{title}{row.article && <span className="machine-muted"> · {row.article}</span>}</h2>

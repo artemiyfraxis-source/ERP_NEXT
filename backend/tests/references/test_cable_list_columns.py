@@ -17,7 +17,7 @@ SUPPLY = ("Поставщик",)  # the base supply column; the others are the o
 # The group order of every list (identification → construction → electrical → mechanics → supply → service).
 GROUPS = [
     ["Марка", "Цвет", "Цвета", "Тип провода", "Категория", "Стандарт", "Производители"],
-    ["AWG", "Сечение, мм2", "Число жил", "Число пар", "Жила: проволок × диаметр, мм", "Материал жилы",
+    ["AWG", "Сечение, мм2", "Число жил", "Цвета жил", "Число пар", "Жила: проволок × диаметр, мм", "Материал жилы",
      "Материал изоляции жилы", "Экран", "Материал оболочки", "Прокладка", "Наружный диаметр, мм"],
     ["Волновое сопротивление, Ом", "Частота до, ГГц", "Напряжение, В"],
     ["Масса, г/м", "Темп. от, °C", "Темп. до, °C"],
@@ -35,7 +35,7 @@ def test_each_list_has_its_cleaned_set_of_columns():
         "Темп. до, °C", "Поставщик", "Ссылка на datasheet",
     )
     assert CABLE_COLUMNS["multi"] == (
-        "Марка", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил",
+        "Марка", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил", "Цвета жил",
         "Жила: проволок × диаметр, мм", "Экран",
         "Наружный диаметр, мм", "Напряжение, В", "Масса, г/м", "Темп. от, °C", "Темп. до, °C", "Поставщик",
         "Ссылка на datasheet",
@@ -182,6 +182,93 @@ def test_an_existing_row_still_takes_a_write_to_a_removed_column(references_api)
     assert fields["МГТФ 0,35"]["Стандарт"] == "ГОСТ 22483" and fields["МГТФ 0,35"]["Закупок"] == "3"
     assert fields["МГТФ 0,35"]["Источник данных"] == "Склад ЦАР; паспорт 25.10"
     assert fields["КСПВГ 4x0,20"]["Материал жилы"] == "медь" and fields["КСПВГ 4x0,20"]["Дата цены"] == "25.10.2026"
+
+
+def test_multicore_core_colours_are_a_column_of_the_multicore_list_only(references_api):
+    # 10.12.2026 (owner: «цвета многожильного провода не могу настроить»): «Цвета жил» — by core order, a two-colour
+    # core «белый/синий»; the generator fills the cable's cores from it. No column of the other lists.
+    assert "Цвета жил" in CABLE_COLUMNS["multi"]
+    assert not any("Цвета жил" in CABLE_COLUMNS[kind] for kind in ("wire", "coax", "lan"))
+    records = _seed_prov(references_api)
+    multi = records["КСПВГ 4x0,20"]
+    response = references_api.patch(f"/api/references/tech-operations/{multi['id']}", json={"edits": [
+        {"field": "Цвета жил", "old": "", "value": "белый, коричневый, зелёный, белый/синий"}]})
+    assert response.status_code == 200, response.text
+    body = references_api.get("/api/references/cables").json()
+    assert "Цвета жил" in body["columns_by_kind"]["multi"]
+    assert "Цвета жил" not in body["columns_by_kind"]["wire"]
+    fields = _prov_records(references_api)["КСПВГ 4x0,20"]["fields"]
+    assert fields["Цвета жил"] == "белый, коричневый, зелёный, белый/синий"
+    assert fields["Цвета"] == "белый, синий"  # the old jacket colours stay untouched
+
+
+def test_core_colours_are_checked_on_write_and_the_refusal_names_the_bad_item(references_api):
+    # Review of #1369 (10.12.2026): a typo («белй») or a count other than «Число жил» was stored and the generator then
+    # showed «4 из 4» with an undrawable core. Now refused in words; palette names, pairs, PE and «чёрный №n» pass.
+    multi = _seed_prov(references_api)["КСПВГ 4x0,20"]
+    url = f"/api/references/tech-operations/{multi['id']}"
+
+    def write(value: str, old: str = ""):
+        return references_api.patch(url, json={"edits": [{"field": "Цвета жил", "old": old, "value": value}]})
+
+    typo = write("белый, белй, зелёный, жёлтый")
+    assert typo.status_code == 422 and "«белй»" in typo.text and "Цвета жил" in typo.text
+    short = write("белый, коричневый, зелёный")
+    assert short.status_code == 422 and "цветов 3" in short.text and "4" in short.text
+    assert write("бело-синий, зелёно-жёлтый, чёрный №3, WH").status_code == 200
+    assert write("", old="бело-синий, зелёно-жёлтый, чёрный №3, WH").status_code == 200
+    # «Число жил» changed under the colours — the pair is checked together
+    assert write("белый, коричневый, зелёный, жёлтый").status_code == 200
+    cores = references_api.patch(url, json={"edits": [{"field": "Число жил", "old": "4", "value": "5"}]})
+    assert cores.status_code == 422 and "цветов 4" in cores.text
+    # a new row and a file load are checked the same way (a load knows the column once a row has it)
+    created = references_api.post("/api/references/tech-operations", json={"tab": "cab_multi", "fields": {
+        "Марка": "LiYCY 3x0,5", "Число жил": "3", "Цвета жил": "белый, болотный, зелёный"}})
+    assert created.status_code == 422 and "«болотный»" in created.text
+    report = references_api.post("/api/references/import/prov", params={"dry_run": 0}, json={"rows": [
+        {"fields": {"Марка": "КСПВГ 4x0,20", "Цвета жил": "белый, коричневый"}}]}).json()
+    assert len(report["refused"]) == 1 and "цветов 2" in report["refused"][0]["reason"]
+
+
+def _ts_palette() -> tuple[list[tuple[str, str, tuple[str, ...]]], dict[str, str]]:
+    """PALETTE (name, stem, aliases in order) and the one-letter LETTER map, parsed from frontend/src/wireColors.ts."""
+    import json
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "wireColors.ts").read_text(encoding="utf-8")
+    body = re.search(r"export const PALETTE: WireColor\[\] = \[(.*?)\n\];", source, re.S)
+    assert body, "PALETTE not found in wireColors.ts"
+    entry = re.compile(r'\{\s*name:\s*"([^"]+)",\s*hex:\s*"[^"]*",\s*stem:\s*"([^"]+)",\s*aliases:\s*\[([^\]]*)\]')
+    palette = [(name, stem, tuple(json.loads(f"[{aliases}]"))) for name, stem, aliases in entry.findall(body.group(1))]
+    assert len(palette) == body.group(1).count("{ name:"), "a PALETTE entry did not parse"
+    letters = re.search(r"const LETTER: Record<string, string> = \{([^}]*)\}", source)
+    assert letters, "LETTER not found in wireColors.ts"
+    return palette, dict(re.findall(r'(\S+?):\s*"([^"]+)"', letters.group(1)))
+
+
+def test_core_colour_palette_is_the_generators_wire_colors_ts():
+    # One source of truth: the server's palette (names, stems, aliases, letters) is what wireColors.ts has, read from it.
+    from app.modules.references import core_colors
+
+    palette, letters = _ts_palette()
+    assert len(palette) >= 20
+    assert list(core_colors._PALETTE) == palette
+    assert core_colors._LETTERS == letters
+
+
+def test_core_colour_names_mirror_the_generator_palette():
+    from app.modules.references.core_colors import core_colors_problem
+
+    ok = ["белый", "Бел.", "WH", "желтый", "тёмно-синий", "белый/синий", "бело-синий", "б/с", "тёмно-сине-белый",
+          "жёлто-зелёный", "зелёно-жёлтый", "чёрный №3", "красный № 12", "серый/розовый"]
+    for name in ok:
+        assert core_colors_problem({"Цвета жил": name}) is None, name
+    for name in ["белй", "болотный", "№3", "белый/белый", "синий/синий/красный"]:
+        assert core_colors_problem({"Цвета жил": name}), name
+    assert core_colors_problem({"Цвета жил": "белый; синий\nкрасный", "Число жил": "3"}) is None
+    assert core_colors_problem({"Цвета жил": "белый, синий", "Число жил": "8 (4 пары)"})  # count from the leading number
+    assert core_colors_problem({"Цвета жил": "белый, синий", "Число жил": ""}) is None  # no count — no count check
 
 
 def _load_prov(client, rows: list[dict]) -> dict:

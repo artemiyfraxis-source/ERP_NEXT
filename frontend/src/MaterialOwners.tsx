@@ -31,7 +31,7 @@ export function LotQuality({lot,onChanged}: {lot: WarehouseLot;onChanged:()=>voi
   async function save(){setBusy(true);setError('');try{await warehouseApi.decideQuality(lot,state,basis.trim());setChanged(true);}catch(reason){setError(failureText(reason,'Решение не сохранено'));setStale(reason instanceof ApiError && reason.status===409);}finally{setBusy(false);}}
   const close=()=>{setOpen(false);if(changed)onChanged();};
   return <><QualityChip passport={lot} quietLegacy/>{canDecide&&current&&<button type="button" className="secondary small" onClick={()=>setOpen(true)}>Решение ОТК…</button>}
-    {open&&<PageWindow label="Решение ОТК по месту" width={640} close={close}><section className="panel">
+    {open&&<PageWindow label="Решение ОТК по месту" size="m" close={close}><section className="panel">
       <h2>Решение ОТК по всему месту</h2><p>ГРН {lot.grn}{lot.package?` / ${lot.package}`:''} · {lot.balance} {lot.unit} · {lot.storage_location||'место не указано'}</p>
       {error&&<p className="error-banner" role="alert">{error}{stale&&<button type="button" className="secondary small" onClick={()=>{setOpen(false);onChanged();}}>Обновить место</button>}</p>}
       {changed?<><p className="success-banner" role="status">Решение ОТК сохранено — перепечатайте этикетку места.</p><LotLabel lotId={lot.id} grn={lot.grn}/><button className="secondary" onClick={close}>Закрыть</button></>:<form className="grn-quality-form" onSubmit={event=>{event.preventDefault();void save();}}>

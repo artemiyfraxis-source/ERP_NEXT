@@ -16,7 +16,7 @@ export function TrackWindow({ title, shipments, reload, close }: {
 }) {
   const { busy, error, notice, mutate } = useMutate(reload);
   const [tracks, setTracks] = useState<Record<string, string>>(() => Object.fromEntries(shipments.map((shipment) => [shipment.id, shipment.track_number])));
-  return <PageWindow label={`Трек ${title}`} close={close} width={980}>
+  return <PageWindow label={`Трек ${title}`} close={close} size="table">
     <section className="panel intake-window intake-track">
       <header className="page-head"><h2>Трек-номер · {title}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <Banners error={error} notice={notice} />

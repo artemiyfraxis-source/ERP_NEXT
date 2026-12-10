@@ -370,7 +370,7 @@ export function ReceivingPage({ readOnly = false }: { readOnly?: boolean } = {})
         onAccept={(group) => { setNotice(""); setUpdRows(null); setDelivery(group); }}
         onUpd={(group) => { setNotice(""); setUpdRows(null); setDelivery(null); setByUpd({ group }); }} />
       {/* Поставка — окном поверх очереди (владелец 14.10: «всё, что править, — окнами»); итог — на странице. */}
-      {delivery && !readOnly && <PageWindow label={`Поставка: ${delivery.supplier}`} width="min(1680px, calc(100vw - 32px))" close={() => setDelivery(null)}>
+      {delivery && !readOnly && <PageWindow label={`Поставка: ${delivery.supplier}`} size="table" close={() => setDelivery(null)}>
         <DeliveryPanel key={delivery.key} group={delivery} onClose={() => setDelivery(null)} onDone={(done) => { setNotice(deliveryDoneText(done)); void refreshAll().catch(() => undefined); }} />
       </PageWindow>}
       {byUpd && !readOnly && <UpdDeliveryWindow group={byUpd.group ?? undefined} onClose={() => setByUpd(null)} onDone={(done) => { setNotice(deliveryDoneText(done)); void refreshAll().catch(() => undefined); }} />}
@@ -454,7 +454,7 @@ function ReceivingWindow({ error, notice, close, ...card }: CardProps & { error:
   const { inspectable, placeable, unpackable } = cardActions(card.line, card.readOnly);
   const tryClose = () => { if (dirty.current) setAsking(true); else close(); };
   return (
-    <PageWindow label={`${inspectable ? "Входной контроль" : "Строка приёмки"} ${card.line.legacy_id}`} width={1240} dismissable={!(inspectable || placeable || unpackable)} close={tryClose}>
+    <PageWindow label={`${inspectable ? "Входной контроль" : "Строка приёмки"} ${card.line.legacy_id}`} size="table" dismissable={!(inspectable || placeable || unpackable)} close={tryClose}>
       <ReceivingCard
         key={`${card.line.id}:${card.line.version}`}
         {...card}
@@ -466,7 +466,7 @@ function ReceivingWindow({ error, notice, close, ...card }: CardProps & { error:
         </>}
       />
       {asking && (
-        <PageWindow label="Несохранённый входной контроль" width={480} close={() => setAsking(false)}>
+        <PageWindow label="Несохранённый входной контроль" size="confirm" close={() => setAsking(false)}>
           <section className="panel receiving-confirm">
             <h2>Закрыть без сохранения?</h2>
             <p>Введённые данные строки {card.line.legacy_id} не проведены — они пропадут.</p>

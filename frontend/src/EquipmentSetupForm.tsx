@@ -47,7 +47,7 @@ export function EquipmentSetupForm({ choices, saved, close, moreChoices, loading
       if (kind === "recipes") { const result = await equipmentSetupApi.recipes(machineId, recipes.length); setRecipes([...recipes, ...result.items]); setRecipeMore(result.items.length === result.limit); }
     } catch (reason) { setError(failureText(reason, "Не удалось загрузить варианты")); } finally { setLoading(false); }
   }
-  return <PageWindow label="Назначить наладку" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
+  return <PageWindow size="l" label="Назначить наладку" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault(); if (busy) return;
     if (!selected || !machine || !recipe || !executorId) { setError("Выберите операцию, станок, исполнителя и версию рецепта"); return; }
     // The viewer's clock, as the setup list shows it (09.12.2026: 08:00 МСК typed, 06:00 listed in Berlin).

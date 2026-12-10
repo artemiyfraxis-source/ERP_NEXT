@@ -2447,6 +2447,11 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
             end = "a" if op.get("side") == "B" else "b"
             fields["strip"][end] = True
             fields["strip"][f"len{end.upper()}"] = fields["strip"][f"len{end.upper()}"] or _tin_strip_length(config, end)
+    # Скрутка экрана многожильного кабеля (10.12.2026): куда экран — изолировать, на корпус или на контакт; выбор в
+    # распиновке генератора, строка «Экран» в параметрах операции.
+    shield_note = op.get("shieldNote") if operation_type == "stripCable" else None
+    if isinstance(shield_note, str) and shield_note.strip():
+        fields["shield"] = {"note": shield_note.strip()[:200]}
     if operation_type == "twist":
         twist = config.get("twist") if isinstance(config.get("twist"), Mapping) else {}
         wires = config.get("wires") or []
@@ -4528,7 +4533,7 @@ def _build_manual(
         })
 
     _distinct_generator_keys(items, built, seqs)
-    connections = _connections(config)
+    connections = _connections(config) + _case_rows(config)
     document = {
         "schema_version": ETK_VERSION,
         "kit": {
@@ -5000,7 +5005,7 @@ def _rework_config(config: Mapping[str, Any], cards: Sequence[OperationCardTempl
         normalized.append(op)
     # Other generator modes may have left their connection/sketch settings in an imported config.
     base = {key: deepcopy(value) for key, value in config.items() if key not in {
-        "coax", "connections", "pinout", "bigAssembly", "wireSources", "twist", "spl", "seal", "cap", "hs", "wrap",
+        "coax", "connections", "caseLinks", "pinout", "bigAssembly", "wireSources", "twist", "spl", "seal", "cap", "hs", "wrap",
     }}
     return {**base, "tab": "rework", "rework": {**deepcopy(dict(rework)), "input": incoming}, "ops": normalized, "wires": wires, "strip": {},
             "tin": {"stripLen": str(rework.get("stripLength") or "")}}
@@ -5104,6 +5109,50 @@ def _kit_not_in_operations(config: Mapping[str, Any]) -> list[str]:
     return [text for item in _list(config.get("kitNotInOperations")) if (text := str(item or "").strip())]
 
 
+CABLE_CUT_CARD_WARNING = ("карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки "
+                          "коаксиального кабеля")
+
+
+def _cable_cut_card_warnings(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]],
+                             codes: Sequence[str]) -> list[str]:
+    """713К.4 B06 (10.12.2026): cutting a multicore cable with stripping on the rotor asks for its own card (the generator
+    writes `cardWant` = CUT_CABLE+Nstrip); while the library lacks it the operation carries the coax card — said in the
+    document (on the sheet and in print). Cards built before 10.12 have no `cardWant`: nothing changes for them.
+
+    One rule with the generator's «Проверка» (tcGenLogic `cableCardWarnings_` mirrors it): `cardWant` asks for
+    CUT_CABLE+…, the operation's card is a coax rotor card CUT_COAX+… (a card the technologist picked by hand that is not
+    a coax card — no warning: the text would be false); the cables are the rows of `config.wires` whose (art, name) the
+    operation cuts — every one of them, `cores` is not needed (RJ configs carry none)."""
+    wires = [item for item in config.get("wires") or [] if isinstance(item, Mapping)]
+    key = lambda wire: (str(wire.get("art") or ""), str(wire.get("name") or ""))  # noqa: E731
+    result = []
+    for op, code in zip(operations, codes):
+        want = str(op.get("cardWant") or "").strip()
+        if (op.get("type") != "cutWireStrip" or not want.upper().startswith("CUT_CABLE+")
+                or not code.strip().upper().startswith("CUT_COAX+")):
+            continue
+        own = {key(wire) for wire in op.get("wires") or [] if isinstance(wire, Mapping)}
+        numbers = [str(pos) for pos, wire in enumerate(wires, start=1) if key(wire) in own]
+        if numbers:
+            result.append(f"{'Кабели' if len(numbers) > 1 else 'Кабель'} {', '.join(numbers)}: {CABLE_CUT_CARD_WARNING}")
+    return result
+
+
+def _case_rows(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Shield to the connector case (10.12.2026, 713К.4 B05): no contact, so not a link «end·pin → end·pin» — a row of
+    the connection table with the case end only: `{"wire": "LiYCY 4x0,5 · экран", "shield": True, "to": {"end": "А1",
+    "conn", "label", "case": True}}`. The generator writes `caseLinks` only from 10.12: older cards have none."""
+    rows = []
+    for item in config.get("caseLinks") or []:
+        to = item.get("to") if isinstance(item, Mapping) else None
+        end = str(to.get("end") or "").strip() if isinstance(to, Mapping) else ""
+        if not end:
+            continue
+        rows.append({"wire": str(item.get("wire") or ""), "shield": True,
+                     "to": {"end": end, "conn": str(to.get("conn") or ""), "label": str(to.get("label") or ""), "case": True}})
+    return rows
+
+
 def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]], codes: Sequence[str]) -> str:
     """Coax marks set in the input that no operation prints or puts on (708К. КБ11–14: marking tube without the printer
     flag ⇒ no print/label operations, пакет ЭТК 04.12, item 4c) — said in the document, never silently dropped."""
@@ -5181,8 +5230,9 @@ def build_etk(
         warnings.append(unprinted)
     if skipped := _kit_not_in_operations(config):
         warnings.append(f"{KIT_NOT_IN_OPERATIONS_WARNING}: {'; '.join(skipped)}")
+    warnings.extend(_cable_cut_card_warnings(config, operations, codes))
 
-    connections = _connections(config)
+    connections = _connections(config) + _case_rows(config)
     document = {
         "schema_version": ETK_VERSION,
         "output_version": ETK_OUTPUT_VERSION,

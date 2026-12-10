@@ -688,7 +688,7 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         }}>{busy === "release-unrestored" ? "Закрываем…" : "Закрыть без восстановления"}</button>}
     </div>}
     </>} />
-    {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} width={1100}>
+    {panel === "checks" && session && <PageWindow label="Проверки ВАЦ" close={closePanel} size="table">
       <div className="panel vna-window">
         <div className="vna-window-head"><h2>Проверки ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
@@ -696,14 +696,14 @@ export function VnaBench({ canEdit, connection, otkSerial, close, onJournal }: {
         <ChecksPanel state={state} session={session} canEdit={canAct} busy={Boolean(busy)} act={act} />
       </div>
     </PageWindow>}
-    {panel === "screens" && session && <PageWindow label="Экраны ВАЦ" close={closePanel} width={1100}>
+    {panel === "screens" && session && <PageWindow label="Экраны ВАЦ" close={closePanel} size="table">
       <div className="panel vna-window">
         <div className="vna-window-head"><h2>Экраны ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>
         <VnaScreensEditor session={session} calibrationValid={state.calibration.valid} canEdit={canEdit} show={showScreen} />
       </div>
     </PageWindow>}
-    {panel === "info" && <PageWindow label="Подключение ВАЦ" close={closePanel} width={900}>
+    {panel === "info" && <PageWindow label="Подключение ВАЦ" close={closePanel} size="m">
       <div className="panel vna-window">
         <div className="vna-window-head"><h2>Подключение ВАЦ</h2>
           <button type="button" className="secondary small" onClick={closePanel}>Закрыть</button></div>

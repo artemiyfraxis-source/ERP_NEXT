@@ -223,7 +223,7 @@ export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }:
   const title = row ? [row.inventory, row.name].filter(Boolean).join(" · ") : `${benchNumber ?? ""} · Анализатор цепей`;
   const [journal, setJournal] = useState(false);
   const work = planar && canQuality && bench;
-  return <PageWindow label={title} close={close} width={planar || row?.vna === "arinst" ? 1280 : 960}>
+  return <PageWindow label={title} close={close} size={planar || row?.vna === "arinst" ? "table" : "m"}>
     <section className="panel machine-card analyser-card">
       {/* Рабочее место ВАЦ ведёт свою шапку одной строкой: прибор, сеанс, «Журнал замеров», «···», «Закрыть» (04.12.2026). */}
       {!(work && planar) && <header className="machine-card-head">
@@ -239,7 +239,7 @@ export function AnalyserCard({ row, benchNumber, canQuality, close, otkSerial }:
             : benchNumber === "" ? <p className="warning-inline" role="status">Рабочее место ВАЦ на сервере сейчас не отвечает — обновите страницу позже.</p>
               : <p className="machine-muted">Рабочее место ВАЦ ведёт {benchNumber}; этим прибором оно не управляет.</p>)}
       {row?.vna === "arinst" && <ArinstWork row={row} canQuality={canQuality} />}
-      {journal && <PageWindow label="Журнал замеров ВАЦ" close={() => setJournal(false)} width={1100}>
+      {journal && <PageWindow label="Журнал замеров ВАЦ" close={() => setJournal(false)} size="table">
         <section className="panel machine-card">
           <header className="machine-card-head"><h2>Журнал замеров ВАЦ</h2>
             <button type="button" className="secondary small" onClick={() => setJournal(false)}>Закрыть</button></header>

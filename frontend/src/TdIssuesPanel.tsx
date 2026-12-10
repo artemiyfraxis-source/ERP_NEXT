@@ -57,7 +57,7 @@ function RouteSheetWindow({ close, onPrint }: { close: () => void; onPrint: (opt
   const [batch, setBatch] = useState("");
   const [qty, setQty] = useState("");
   const submit = (event: FormEvent) => { event.preventDefault(); onPrint({ serial: serial.trim(), batch: batch.trim(), qty: qty.trim() }); close(); };
-  return <PageWindow label="Сопроводительный лист" width={560} close={close}>
+  return <PageWindow label="Сопроводительный лист" size="s" close={close}>
     <form className="panel td-form" onSubmit={submit}>
       <WindowHead title="Сопроводительный лист" close={close} />
       <div className="td-form-top">
@@ -89,7 +89,7 @@ function AnnulWindow({ issue, busy, everApproved, nextChange, close, onAnnul }: 
   issue: TdIssue; busy: boolean; everApproved: boolean; nextChange: number; close: () => void; onAnnul: () => void;
 }) {
   const title = `Аннулировать выпуск ${issue.designations.vtd}${issue.change_no ? `, изм. ${issue.change_no}` : ""}?`;
-  return <PageWindow label="Аннулировать выпуск" width={560} close={close}>
+  return <PageWindow label="Аннулировать выпуск" size="s" close={close}>
     <div className="panel td-form">
       <WindowHead title={title} close={close} />
       <p>{issue.status === "active"

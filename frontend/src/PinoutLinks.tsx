@@ -59,6 +59,8 @@ export type SchemeWire = {
   key: string; num: string; name: string; color: string | null; stripe: string | null;
   /** Длина, мм (0 — не задана). */
   length: number; shield?: boolean; net?: string;
+  /** Экран на корпус: разъёмы (`SchemeConnector.id`), на корпус которых он выведен — строка «корп.» под контактами. */
+  cased?: string[];
   /** Цвет, выбранный на жиле («красный»); пусто — из наименования. */
   colorName?: string;
   at: Record<string, number | null>;
@@ -107,14 +109,15 @@ export function pinoutScheme(ends: PinoutEnd[], units: PinUnit[], housings: Reco
     wires: units.map((u) => {
       const w = drawn.get(u.key);
       return { key: u.key, num: u.num, name: u.name, color: u.color, stripe: u.stripe, length: u.length, shield: u.shield, net: u.net, colorName: u.colorName, at: u.at,
-        a: w ? w.a : [], b: w ? w.b : [] };
+        a: w ? w.a : [], b: w ? w.b : [], ...(u.cased?.length ? { cased: u.cased } : {}) };
     }),
     splices: (S.splices || []).map((s, i) => ({ id: s.id, label: `С${i + 1}` })),
     twists: info.twists || [],
   };
 }
 
-type Box = { end: SchemeConnector; x: number; y: number; rows: number; height: number };
+/** `rows` — строк таблицы: `pins` строк контактов, под ними — строки «корп.» экранов на корпус (`cased`). */
+type Box = { end: SchemeConnector; x: number; y: number; rows: number; pins: number; cased: SchemeWire[]; height: number };
 type Pt = { x: number; y: number };
 export type LinkLine = { w: SchemeWire; a: Pt; b: Pt; free: null | "tail" | "open"; left: boolean; d: string; twisted: boolean; front?: string[] };
 
@@ -145,9 +148,11 @@ export function schemeLayout(M: LinkScheme, room = 1200, showNet = false) {
     let y = 0;
     M.connectors.filter((e) => e.side === side).forEach((end) => {
       const used = units.map((u) => u.at[end.id] ?? 0);
-      const rows = Math.min(60, Math.max(1, end.pins || 0, ...used));
+      const pins = Math.min(60, Math.max(1, end.pins || 0, ...used));
+      const cased = units.filter((u) => u.cased?.includes(end.id));
+      const rows = pins + cased.length;
       const height = TITLE + COLS_H + rows * ROW + FOOT;
-      boxes.push({ end, x: side === "A" ? 0 : width - TABLE_W, y, rows, height });
+      boxes.push({ end, x: side === "A" ? 0 : width - TABLE_W, y, rows, pins, cased, height });
       y += height + GAP_Y;
     });
   });
@@ -309,6 +314,23 @@ export function LinkSchemeSvg({ scheme: M, layout: L, onNet, onColor, interact }
         <line x1={b.x} x2={b.x + TABLE_W} y1={b.y + TITLE + COLS_H} y2={b.y + TITLE + COLS_H} className="pin-links-rule is-strong" />
         {cols.slice(1).map((c) => <line key={c.key} x1={b.x + c.x} x2={b.x + c.x} y1={b.y + TITLE} y2={top + b.rows * ROW} className="pin-links-rule" />)}
         {Array.from({ length: b.rows }, (_, i) => {
+          if (i >= b.pins) {
+            // Экран на корпус: контакта нет — строка «корп.» под контактами (что и куда видно монтажнику; линии нет).
+            const shield = b.cased[i - b.pins], y = top + i * ROW, cells = rowCells([shield], "");
+            return <g key={`case-${shield.key}`} className="pin-links-row is-used is-case" data-pin="корпус" data-wires={shield.num}>
+              <line x1={b.x} x2={b.x + TABLE_W} y1={y} y2={y} className="pin-links-rule" />
+              {cols.map((c) => {
+                const cx = b.x + c.x;
+                if (c.key === "color") return <ColorChip key={c.key} units={[shield]} x={cx + (c.width - 12) / 2} y={y + 4} />;
+                if (c.key === "num") return <text key={c.key} x={cx + c.width / 2} y={y + 14} textAnchor="middle" className="pin-links-num"><title>Экран на корпус разъёма</title>корп.</text>;
+                // Терминала у экрана на корпус нет — в его колонке куда он идёт: «на корпус».
+                const value = c.key === "terminal" ? "на корпус" : cells[c.key];
+                if (!value) return null;
+                const shown = cut(value, c.width);
+                return <text key={c.key} x={cx + 5} y={y + 14} className="pin-links-cell">{shown !== value && <title>{value}</title>}{shown}</text>;
+              })}
+            </g>;
+          }
           const pin = i + 1, here = byPin(b.end.id, pin), y = top + i * ROW;
           const cells = rowCells(here, terminal);
           const held = !!interact?.held && interact.held.epId === b.end.id && interact.held.pin === pin;

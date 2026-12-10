@@ -412,17 +412,17 @@ it("a core colour is picked on the palette: single, two-colour (base + stripe), 
   expect(screen.queryByRole("dialog", { name: "Цвет жилы 1" })).not.toBeInTheDocument();
   expect(screen.getByRole("group", { name: "Провода" })).toHaveTextContent("Helukabel 15201 · красный");
   expect(dot("1").querySelector(".pin-swatch")).toHaveStyle({ background: "#d93a32" });
-  // Два цвета: основной белый, полоса синяя — «бело-синий».
+  // Два цвета: основной белый, полоса синяя — «белый/синий».
   fireEvent.click(dot("2"));
   const pop = screen.getByRole("dialog", { name: "Цвет жилы 2" });
   fireEvent.click(within(pop).getByRole("checkbox", { name: "Два цвета" }));
   fireEvent.click(within(pop).getByRole("button", { name: "Основной: белый" }));
   fireEvent.click(within(pop).getByRole("button", { name: "Полоса: синий" }));
-  expect(screen.getByRole("group", { name: "Провода" })).toHaveTextContent("Helukabel 15202 · бело-синий");
+  expect(screen.getByRole("group", { name: "Провода" })).toHaveTextContent("Helukabel 15202 · белый/синий");
   expect(dot("2").querySelector(".pin-swatch")).toHaveStyle({ background: "linear-gradient(135deg, #ffffff 50%, #2b5fd9 50%)" });
   // Сброс возвращает цвет из наименования.
   fireEvent.click(within(screen.getByRole("dialog", { name: "Цвет жилы 2" })).getByRole("button", { name: "Сбросить цвет" }));
-  expect(screen.getByRole("group", { name: "Провода" })).not.toHaveTextContent("бело-синий");
+  expect(screen.getByRole("group", { name: "Провода" })).not.toHaveTextContent("белый/синий");
   expect(screen.getByRole("group", { name: "Провода" })).toHaveTextContent("Helukabel 15201 · красный");
   void onBuild;
 });

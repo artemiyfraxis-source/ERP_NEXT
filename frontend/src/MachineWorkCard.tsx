@@ -183,7 +183,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     ? [configuration.wire, configuration.contact, configuration.values?.applicator].filter(Boolean).join(" · ") || "записана"
     : "";
 
-  return <PageWindow label={titleOf(row)} close={close} width={1280}>
+  return <PageWindow label={titleOf(row)} close={close} size="table">
     <section className="panel mw-card">
       <header className="mw-head">
         <h2>{titleOf(row)}</h2>

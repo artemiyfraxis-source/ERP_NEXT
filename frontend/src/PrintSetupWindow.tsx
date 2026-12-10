@@ -23,7 +23,7 @@ export function PrintSetupButton({ kind, readOnly = false }: { kind: LabelKind; 
 export const printerTemplatesUrl = (kind: LabelKind = "lot") => `?section=machines&printer=labels&templates=1&label_kind=${kind}`;
 /** `templatesLink` — off when opened from «Шаблоны этикеток» itself (the link would reload the page under its drafts). */
 export function PrintSetupWindow({ kind, readOnly = false, close, templatesLink = true }: { kind: LabelKind; readOnly?: boolean; close: () => void; templatesLink?: boolean }) {
-  return <PageWindow label="Настройка печати этикеток" close={close} width={1100}><section className="panel print-setup">
+  return <PageWindow label="Настройка печати этикеток" close={close} size="l"><section className="panel print-setup">
     <header className="page-head"><h2>Настройка печати этикеток</h2>{templatesLink && <a className="secondary small" href={printerTemplatesUrl(kind)}>Шаблоны этикеток в карточке принтера</a>}<button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
     <PrinterSettingsCard readOnly={readOnly}/>
   </section></PageWindow>;

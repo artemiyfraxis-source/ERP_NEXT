@@ -58,7 +58,7 @@ export function AddColumnButton({ tab, onAdded }: { tab: TechOperationTab; onAdd
   }
   return <>
     <button type="button" className="secondary small" onClick={() => setOpen(true)}>+ Столбец</button>
-    {open && <PageWindow label="Новый столбец" width={460} close={close}>
+    {open && <PageWindow label="Новый столбец" size="s" close={close}>
       <form className="panel" onSubmit={(event) => { event.preventDefault(); if (name.trim() && !busy) void save(); }}>
         <div className="manual-stock-head"><h2>Новый столбец</h2></div>
         {error && <div className="error-banner" role="alert">{error}</div>}
@@ -95,7 +95,7 @@ export function useColumnRemoval(tab: TechOperationTab, canEdit: boolean, filled
       setError(failureText(reason, "Столбец не удалён"));
     } finally { setBusy(false); }
   }
-  const dialog = name ? <PageWindow label="Удалить столбец" width={460} close={close}>
+  const dialog = name ? <PageWindow label="Удалить столбец" size="confirm" close={close}>
     <div className="panel">
       <div className="manual-stock-head"><h2>Удалить столбец «{name}»?</h2></div>
       {error && <div className="error-banner" role="alert">{error}</div>}

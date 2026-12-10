@@ -165,7 +165,7 @@ function Finish({ inventory, run, manual, onDone, onCancel }: {
         {busy ? "Сохранение…" : isManual ? "Завершить работу" : "Завершить задание"}</button>
       <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>
     </div>
-    {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
+    {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} size="confirm">
       <section className="panel machine-card ob019-touch">
         <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
         <p className="ob019-dialog-note">Проверка счёта: сколько станок должен был нарезать в прогоне.</p>
