@@ -104,6 +104,7 @@ class _Wire:
     size: Decimal | None
     awg: bool
     kind: str  # «Провод» | «Кабель» | ""
+    unit: bool = False  # the size in the mark carries its own unit («0,75мм2», «8мм»): no « мм²» after it
 
 
 class ReferenceNames:
@@ -133,7 +134,7 @@ class ReferenceNames:
         parts = mark.rsplit(" ", 1)
         size = _WIRE_SIZE.match(parts[1]) if len(parts) == 2 else None
         if size:
-            return _Wire(mark, compact(parts[0]), _number(size[1]), (size[2] or "").casefold() == "awg", kind)
+            return _Wire(mark, compact(parts[0]), _number(size[1]), (size[2] or "").casefold() == "awg", kind, bool(size[2]))
         return _Wire(mark, compact(mark), None, False, kind)
 
     def name(self, article: object) -> str:
@@ -198,7 +199,9 @@ class ReferenceNames:
 
     @staticmethod
     def _wire_text(wire: _Wire, colour: str) -> str:
-        section = " мм²" if wire.size is not None and not wire.awg else ""
+        # « мм²» only after a bare number («ПВАМ 0,35» → «0,35 мм²»): a mark with its own unit keeps it as typed —
+        # «Кабель высоковольтный 150kV 0,75мм2 8мм» was shown «… 8мм мм²» (обход 08.12, techcards2:TC-15).
+        section = " мм²" if wire.size is not None and not wire.awg and not wire.unit else ""
         return " ".join(part for part in (wire.kind, f"{wire.mark}{section}", colour) if part)
 
     # ── coverings (БД.МАТ: ТУТ/ТТК with Ø and colour) ──

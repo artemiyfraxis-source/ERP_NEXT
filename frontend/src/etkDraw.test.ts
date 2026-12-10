@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  etkLengthKdText,
   etkParams, etkConnectionRows, etkCutEnds, etkDrawCoax, etkDrawCrimp, etkDrawHarness, etkDrawPinout, etkDrawTubeCut, etkMarkText, etkDrawTwist, etkDrawWires, etkFigure,
   etkTolerance, etkTubePieces, etkWireColor,
 } from "./etkDraw";
@@ -104,7 +105,7 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
       "Терминал": "SSHL-002T-P0.2", "Аппликатор": "A4", "Высота обжима": "0,44–0,48 мм", "Отрыв": "≥ 5 Н", "Зачистка": "1,7 мм" });
     expect(find(params.sides[1].items)).toMatchObject({ "Терминал": "SXH-001T", "Аппликатор": "A2", "Отрыв": "9,8–39,2 Н", "Зачистка": "2,5 мм" });
     expect(find(params.common)).toEqual({
-      "Длина по КД": "300мм", "Допуск реза": "±5 мм", "Внешний диаметр": "—", "Сечение жилы": "30 AWG", "Время": "4 с на шт. · подгот. 60 мин" });
+      "Длина по КД": "300 мм", "Допуск реза": "±5 мм", "Внешний диаметр": "—", "Сечение жилы": "30 AWG", "Время": "4 с на шт. · подгот. 60 мин" });
   });
 
   it("jacketed cable on the rotor and at the connector: the jacket and the cores, two lines per side (owner 15.10)", () => {
@@ -557,6 +558,16 @@ describe("FAKRA cut parameters and strip sketches", () => {
     expect(JSON.stringify(params)).not.toContain("Длина готового изделия L");
     expect(JSON.stringify(params)).not.toMatch(/Припуск|L по КД|Допуск изделия/);
     expect(JSON.stringify(params)).toContain("Длина реза");
-    expect(JSON.stringify(params)).toContain("4855мм");
+    expect(JSON.stringify(params)).toContain("4855 мм");
+  });
+});
+
+describe("etkLengthKdText (обход 08.12, techcards1:TC-20)", () => {
+  it("shows the stored «264мм» with a space and leaves other values as they are", () => {
+    expect(etkLengthKdText("264мм")).toBe("264 мм");
+    expect(etkLengthKdText("10055мм")).toBe("10055 мм");
+    expect(etkLengthKdText("264 мм")).toBe("264 мм");
+    expect(etkLengthKdText("20 мм (центральные); 30 мм (концевые)")).toBe("20 мм (центральные); 30 мм (концевые)");
+    expect(etkLengthKdText("")).toBe("");
   });
 });

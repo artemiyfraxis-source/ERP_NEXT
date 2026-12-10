@@ -103,3 +103,24 @@ def test_report_lists_stored_and_shown(book):
     lines = name_report([("708К.4", "XHP-4", "", ""), ("708К.4", "ZZ-3", "Деталь", "")], book, StockNames())
     assert lines[0].split("\t")[:6] == ["708К.4", "XHP-4", "—", "→", "Корпус JST XH 4 конт.", "справочник"]
     assert lines[1].split("\t")[:6] == ["708К.4", "ZZ-3", "Деталь", "=", "Деталь", "спецификация"]
+
+
+@dataclass
+class _Ref:
+    tab: object
+    fields: dict
+
+
+def test_a_mark_with_its_own_unit_gets_no_second_mm2():
+    """Обход 08.12 (techcards2:TC-15): «Кабель высоковольтный 150kV 0,75мм2 8мм» читался «… 8мм мм²» — « мм²»
+    дописывается только к голому числу сечения («ПВАМ 0,35» → «0,35 мм²»)."""
+    from app.modules.references.domain import TechOperationTab
+
+    book = ReferenceNames([
+        _Ref(TechOperationTab.CAB_MULTI, {"Марка": "Кабель высоковольтный 150kV 0,75мм2 8мм", "Тип провода": "Кабель"}),
+        _Ref(TechOperationTab.WIRE, {"Марка": "МГТФ 0,12мм2", "Тип провода": "Провод"}),
+        _Ref(TechOperationTab.WIRE, {"Марка": "ПВАМ 0,35", "Тип провода": "Провод"}),
+    ])
+    assert book.name("Кабель высоковольтный 150kV 0,75мм2 8мм") == "Кабель высоковольтный 150kV 0,75мм2 8мм"
+    assert book.name("МГТФ 0,12мм2") == "Провод МГТФ 0,12мм2"
+    assert book.name("ПВАМ 0,35 красный") == "Провод ПВАМ 0,35 мм² красный"

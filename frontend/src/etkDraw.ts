@@ -644,6 +644,12 @@ function tubeLabel(value: string): string {
   return (at < 0 ? words : words.slice(0, at + 1)).join(" ");
 }
 
+/** «Длина по КД» как она хранится в ЭТК («264мм», выдана сборщиком) — на экран с пробелом перед единицей: «264 мм», как
+ *  «±3 мм» рядом (обход 08.12, techcards1:TC-20). Хранимое значение не меняется — выданные ЭТК не перевыпускаются. */
+export function etkLengthKdText(value: unknown): string {
+  return str(value).trim().replace(/(\d)\s*(мм|mm)$/i, "$1 мм");
+}
+
 /** Отрезки трубок операции резки (`cutTut`): вид, число на изделие и длина; не резка трубок — пусто. */
 export function etkTubePieces(operation: Row): EtkTubePiece[] {
   if (str(operation.type) !== "cutTut") return [];
@@ -1267,7 +1273,7 @@ export function etkParams(operation: Row): EtkParams {
   // Партия резки — провода разной длины: каждая длина со своим числом штук «180 мм ×3, 200 мм ×1», а не первая.
   const lengths = etkCutLengths(f);
   if (lengths.length > 1) common.push(["Длина по КД", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
-  else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", str(f.lengthKd)]);
+  else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", etkLengthKdText(f.lengthKd)]);
   if (f.cutTolerance) common.push(["Допуск реза", etkTolerance(f.cutTolerance)]);
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;
