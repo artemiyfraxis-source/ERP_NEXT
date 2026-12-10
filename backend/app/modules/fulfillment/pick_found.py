@@ -487,7 +487,8 @@ _STALE = "заявку изменили после загрузки — обно
 
 
 def _take_order(
-    position: FoundPosition, pins: Sequence[tuple[UUID, Decimal | None]], counted_for: Mapping[UUID, str] | None = None,
+    position: FoundPosition, pins: Sequence[tuple[UUID, Decimal | None]],
+    counted_for: Mapping[UUID, Sequence[str]] | None = None,
 ) -> list[tuple[UUID, Decimal]] | str:
     """Из каких партий и сколько берёт строка «найдено»: сначала закреплённые экраном (скан), потом ровно то, что экран
     показал строке (`position.lots[].take` — уже за вычетом КБ раньше неё), потом остальные точные партии по ГРН.
@@ -498,9 +499,9 @@ def _take_order(
     order: list[tuple[UUID, Decimal]] = []
     for lot_id, quantity in pins:
         if lot_id not in allowed:
-            kb = (counted_for or {}).get(lot_id, "")
-            if kb and kb != position.kb:
-                return f"партия уже посчитана для {kb} — снимите её там или возьмите другую"
+            kbs = [kb for kb in (counted_for or {}).get(lot_id, ()) if kb and kb != position.kb]
+            if kbs:
+                return f"партия уже посчитана для {', '.join(kbs)} — снимите её там или возьмите другую"
             return "отсканированная партия не подходит строке (другой артикул, единица или не выдаётся) — выберите партию"
         if quantity is not None and not ZERO < quantity <= need:
             return "количество из партии — больше нуля и не больше нужного строке"
@@ -573,9 +574,14 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                 )
             }
             picked_here = {line_id for _request, line_id in chosen}
-            # Партия, которую расчёт «найдено» отдал строке КБ выше (её у этой строки нет): скан такой партии называет КБ.
-            counted_for = {lot.lot_id: item.kb for item in positions.values() if item.group == FOUND
-                           for lot in item.lots if lot.take > 0}
+            # Партия, которую расчёт «найдено» отдал строкам КБ выше (её у этой строки нет): скан такой партии называет
+            # все эти КБ по порядку («для КБ1, КБ2»).
+            counted_for: dict[UUID, list[str]] = {}
+            for item in positions.values():
+                if item.group == FOUND:
+                    for lot in item.lots:
+                        if lot.take > 0 and item.kb not in counted_for.setdefault(lot.lot_id, []):
+                            counted_for[lot.lot_id].append(item.kb)
             for position in positions.values():  # КБ по порядку, как их считал «найдено»
                 if position.line_id not in picked_here:
                     continue
