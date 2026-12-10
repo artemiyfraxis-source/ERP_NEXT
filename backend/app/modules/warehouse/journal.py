@@ -73,6 +73,10 @@ class JournalReader(Protocol):
     def writeoff_entries(self) -> list[WriteOffEntry]: ...
 
 
+# where a lot label print came from (`source` of the print request)
+PRINT_SOURCES = {"delivery": "Поставка", "lot_card": "карточка партии", "printer": "принтер", "receipt": "печать по приходу"}
+
+
 def _number(value: object) -> str:
     """A quantity as the journal shows it: no trailing zeros, a decimal comma («2,75»)."""
     try:
@@ -255,10 +259,12 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
         return f"Отмена перевода в ГП, акт {_text(details, 'act_grn')}: +{_number(details.get('quantity'))}"
     if event_type == "warehouse.lot_label_requested":
         copies = _number(details.get("copies"))
+        ordinal = details.get("ordinal")
+        who, where = _text(details, "by"), PRINT_SOURCES.get(_text(details, "source"), "")
+        tail = "".join(f" · {part}" for part in (who, where) if part)
         if details.get("repeat"):
-            ordinal = details.get("ordinal")
-            return f"Этикетки напечатаны повторно: {copies} шт" + (f" · {ordinal}-й раз" if ordinal else "")
-        return f"Этикетки напечатаны: {copies} шт"
+            return f"Этикетки напечатаны повторно: {copies} шт" + (f" · {ordinal}-й раз" if ordinal else "") + tail
+        return f"Этикетки напечатаны: {copies} шт" + tail
     if event_type in _RESERVE_EVENTS:
         unit = _text(details, "unit")
         quantity = _number(details.get("quantity")) + (f" {unit}" if unit else "")

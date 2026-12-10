@@ -1567,3 +1567,18 @@ it("«В готовую продукцию…» is in the lot window's «Ещё�
   fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
   expect(dialog.getByRole("menuitem", { name: "В готовую продукцию…" })).toBeInTheDocument();
 });
+
+it("the lot history merges the prints that have no journal record from the print queue", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.startsWith("/api/stock/journal")) return json({ rows: [], total: 0, truncated: 0 });
+    if (path.endsWith("/label/history")) return json({ rows: [{
+      occurred_at: "2026-09-01T10:00:00+00:00", kind: "Этикетки", lot: "FRX.26.0000001", name: "Разъём", warehouse: "ЦАР",
+      event: "Этикетки напечатаны: 3 шт · Кладовщик", who: "Кладовщик" }] });
+    return json({ lots: [lot], total: 1, truncated: 0, next_cursor: null });
+  });
+  render(<WarehousePage admin />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  const history = within(await screen.findByRole("region", { name: "История партии" }));
+  expect(await history.findByText("Этикетки напечатаны: 3 шт · Кладовщик")).toBeInTheDocument();
+});

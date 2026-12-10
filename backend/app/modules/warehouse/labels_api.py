@@ -32,7 +32,7 @@ import base64
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from pydantic import BaseModel, Field
@@ -62,7 +62,8 @@ from .labels_application import (
     label_request_served,
     label_settings,
     lot_label_data,
-    lot_label_requests,
+    lot_label_prints_of,
+    lot_print_history,
     preview_png,
     preview_template_png,
     print_label,
@@ -90,6 +91,8 @@ class PrintPayload(BaseModel):
     # the screen's retry key: a lost answer + a retry with the same key never prints twice
     idempotency_key: UUID | None = None
     repeat: bool = False  # «Ещё раз…»: the storekeeper prints the lot's labels once more (journaled as a reprint)
+    # the screen that asked (the lot's history says where a print came from)
+    source: Literal["delivery", "lot_card", "printer", "receipt"] | None = None
 
 
 def lot_label_request_id(key: UUID) -> UUID:
@@ -222,6 +225,27 @@ def lot_label_png(
         uow_factory(), lot_content(lot_label_data(uow_factory(), lot_id)), label_settings(uow_factory()))))
 
 
+@router.get("/batches/{lot_id}/label/prints")
+def lot_label_print_count(
+    lot_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """`{prints}` — how many label print jobs the lot has: the screens ask «Ещё раз…» when it is above zero."""
+    return {"prints": lot_label_prints_of(uow_factory(), lot_id)}
+
+
+@router.get("/batches/{lot_id}/label/history")
+def lot_label_history(
+    lot_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """`{rows}` — the lot's print jobs without a journal record, as history rows (the lot window merges them into its
+    history). One lot, read only when its history is opened."""
+    return {"rows": lot_print_history(uow_factory(), lot_id)}
+
+
 @router.post("/batches/{lot_id}/label")
 def print_lot_label(
     lot_id: UUID,
@@ -232,26 +256,27 @@ def print_lot_label(
 ) -> dict:
     """`{copies, idempotency_key?, repeat?}` → `{status: queued, reason, file, copies, job_id}`: the job waits for the
     agent of the warehouse PC. A repeat with the same `idempotency_key` (its answer was lost) gets the same job, never a
-    second one. A keyed request is journaled («Этикетки напечатаны: 8 шт»); `repeat` («Ещё раз…») or an earlier keyed
-    print of the lot makes it a reprint with its ordinal («Этикетки напечатаны повторно: 8 шт · 2-й раз»)."""
+    second one. Every print is journaled («Этикетки напечатаны: 8 шт»); `repeat` («Ещё раз…») or an earlier print job of
+    the lot (from any screen) makes it a reprint with its ordinal («Этикетки напечатаны повторно: 8 шт · 2-й раз»)."""
     payload = payload or PrintPayload()
     copies, key = payload.copies, payload.idempotency_key
     replay = lot_label_request_id(key) if key is not None else None
-    earlier = lot_label_requests(uow_factory(), lot_id) if replay is not None else 0
-    repeat = payload.repeat or earlier > 0
 
-    def journal(job_id: UUID) -> AuditEvent:
-        return AuditEvent(id=replay, aggregate_id=lot_id, event_type=LOT_LABEL_REQUESTED,
+    def journal(job_id: UUID, earlier: int) -> AuditEvent:
+        # `earlier` — the lot's print jobs before this one, counted in the job's transaction (any screen's prints)
+        repeat = payload.repeat or earlier > 0
+        return AuditEvent(id=replay or uuid4(), aggregate_id=lot_id, event_type=LOT_LABEL_REQUESTED,
                           actor=principal.actor, occurred_at=now,
                           details={"lot_id": str(lot_id), "copies": copies, "job_id": str(job_id),
-                                   "idempotency_key": str(key), "repeat": repeat,
-                                   "ordinal": max(earlier + 1, 2) if repeat else 1})
+                                   **({"idempotency_key": str(key)} if key is not None else {}),
+                                   "repeat": repeat, "ordinal": max(earlier + 1, 2) if repeat else 1,
+                                   "by": principal.actor.name, "source": payload.source or ""})
 
     def run() -> dict:
         return _rendered(lambda: print_label(
             uow_factory(), lot_content(lot_label_data(uow_factory(), lot_id)), label_settings(uow_factory()), copies,
             now, kind="lot", lot_id=lot_id, created_by=principal.actor.name,
-            journal=journal if replay is not None else None, replay=replay,
+            journal=journal, replay=replay,
         )).as_dict()
 
     try:

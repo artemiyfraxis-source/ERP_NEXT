@@ -7,6 +7,7 @@ import { failureText } from "./api";
 import { EMPTY, formatMoment } from "./format";
 import { usePolled, type MachineRow, type Tone } from "./machinesApi";
 import { PageWindow } from "./PageWindow";
+import { RepeatConfirm, repeatAsk, type RepeatAsk } from "./LabelRepeat";
 import {
   warehouseDevicesApi, type DocumentPrint, type LabelJob, type LabelPrinterView, type MfpView, type PlainScan, type ScanColor,
   type WarehouseStation,
@@ -164,6 +165,8 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
   const [chosen, setChosen] = useState<LabelJob | null>(null);
   const [copies, setCopies] = useState(1);
   const { busy, run } = useAction(reload);
+  const retry = useRetryKey();
+  const [ask, setAsk] = useState<RepeatAsk | null>(null);
   const status = labelStatus(view);
   const printer = view.template_printer || settings?.printer_name || "";
   const format = (settings ? `${settings.width_mm}x${settings.height_mm}` : "58x30") as LabelFormat;
@@ -172,6 +175,18 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
     setChosen(job);
     setCopies(job.copies);
   };
+  /** «Ещё раз…»: the server's print count, then the ERP confirmation naming the count and the ordinal; the print itself
+   *  carries a retry key kept until a definite answer. */
+  async function askReprint(job: LabelJob) {
+    const lotId = job.lot_id;
+    if (!lotId) return;
+    let prints = 1;
+    try { prints = Math.max(1, (await warehouseDevicesApi.lotPrints(lotId)).prints); } catch { /* the server counts anyway */ }
+    const request = `${lotId}:${copies}`;
+    setAsk(repeatAsk(prints, copies, job.what.replace(/^ГРН\s+/, ""), () => void run("reprint",
+      async () => { await warehouseDevicesApi.reprintLot(lotId, copies, retry.key(request)); retry.done(); },
+      `${job.what}: этикетка отправлена`, setNote)));
+  }
   return <>
     <div className={`lp-strip is-${status.tone}`} role="status" aria-label="Состояние принтера">
       <strong className="lp-word">{status.title}</strong>
@@ -201,9 +216,7 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
         <label className="device-copies">Копий
           <input type="number" inputMode="numeric" min={1} max={COPIES_MAX} value={copies} name="label-copies"
             onChange={(event) => setCopies(Math.min(COPIES_MAX, Math.max(1, Number(event.target.value) || 1)))} /></label>
-        <button type="button" className="primary" disabled={!!busy}
-          onClick={() => void run("reprint", () => warehouseDevicesApi.reprintLot(chosen.lot_id as string, copies),
-            `${chosen.what}: этикетка отправлена`, setNote)}>Перепечатать</button>
+        <button type="button" className="primary" disabled={!!busy} onClick={() => void askReprint(chosen)}>Ещё раз…</button>
         <button type="button" className="secondary small" onClick={() => setChosen(null)}>Снять выбор</button>
       </div>}
       {view.jobs.length === 0
@@ -228,6 +241,7 @@ export function LabelPrinterCardView({ view, reload, settings = null, openTempla
           })}</tbody>
         </table></div>}
     </section>
+    <RepeatConfirm ask={ask} close={() => setAsk(null)} />
     <p className="lp-conn" aria-label="Подключение">Подключение: ПК <b>{view.agent.host || EMPTY}</b> · очередь Windows «<b>{view.agent.printer || EMPTY}</b>»
       {" · "}{view.agent.last_seen ? `последний сигнал ${formatMoment(view.agent.last_seen)}` : "агент ещё не выходил на связь"}</p>
   </>;

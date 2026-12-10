@@ -219,7 +219,7 @@ function ScanLotCard({ lot, readOnly, disabled, mutate, who, setWho, onChanged, 
       }} />
       <div className="scan-label">
         <button type="button" className="secondary small" aria-expanded={label} onClick={() => setLabel((open) => !open)}>{label ? "Скрыть этикетку" : "Этикетка…"}</button>
-        {label && <LotLabel key={lot.version} lotId={lot.id} />}
+        {label && <LotLabel key={lot.version} lotId={lot.id} grn={lot.grn} />}
       </div>
       <p className="page-sub">Enter в количестве — списать · Enter в месте — переместить · Esc — закрыть</p>
     </>}

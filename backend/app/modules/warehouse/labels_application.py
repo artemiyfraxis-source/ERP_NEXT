@@ -8,6 +8,8 @@ built-in one (`labels/defaults.py`)."""
 
 from __future__ import annotations
 
+import threading
+from contextlib import contextmanager
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
@@ -220,7 +222,7 @@ def sample_print_journal(kind: str, sample: str | None, content: LabelContent, a
     except ValueError:
         aggregate = UUID(int=0)
     number = content.value("inventory_number") or content.value("grn") or content.code
-    return lambda job_id: AuditEvent(
+    return lambda job_id, _earlier: AuditEvent(
         id=uuid4(), aggregate_id=aggregate, event_type=source.journal, actor=actor, occurred_at=now,
         details={"sample": sample, "number": number, "job_id": str(job_id),
                  "message": f"Пробная этикетка {number} из редактора шаблонов — в очереди принтера"})
@@ -590,14 +592,57 @@ def tspl_job(layout: LabelLayout, settings: PrintSettings, copies: int) -> bytes
 LOT_LABEL_REQUESTED = "warehouse.lot_label_requested"
 
 
-def lot_label_requests(uow, lot_id: UUID) -> int:
-    """How many keyed label prints of the lot are journaled (the ordinal of the next one is this + 1)."""
+def lot_label_prints(session, lot_id: UUID) -> int:
+    """How many label print jobs the lot has, from whatever screen they were made (a failed or cancelled job printed
+    nothing and does not count). The ordinal of the next print is this + 1."""
     from sqlalchemy import func, select
 
+    from .label_jobs import LabelJobRow
+    # only jobs of a STOCK lot: a finished-goods act label is a `kind="lot"` job too, with the act's id as `lot_id`
+    return int(session.scalar(select(func.count()).select_from(LabelJobRow).where(
+        LabelJobRow.lot_id == lot_id, LabelJobRow.kind == "lot", _is_stock_lot(lot_id),
+        LabelJobRow.status.not_in(("failed", "cancelled")))) or 0)
+
+
+def _is_stock_lot(lot_id: UUID):
+    from sqlalchemy import exists, select
+
+    from .infrastructure import StockLotRow
+    return exists(select(StockLotRow.id).where(StockLotRow.id == lot_id))
+
+
+def lot_print_history(uow, lot_id: UUID) -> list[dict]:
+    """The lot's print jobs that have no journal record (made before every print was journaled), as history rows: read-only,
+    nothing is written back. Read for one lot, only when its history is opened."""
+    from sqlalchemy import select
+
     from app.shared.persistence import AuditEventRow
+    from .infrastructure import StockLotRow
+    from .journal import event_text
+    from .label_jobs import LabelJobRow
     with uow:
-        return int(uow.session.scalar(select(func.count()).select_from(AuditEventRow).where(
-            AuditEventRow.aggregate_id == lot_id, AuditEventRow.event_type == LOT_LABEL_REQUESTED)) or 0)
+        lot = uow.session.get(StockLotRow, lot_id)
+        if lot is None:
+            return []
+        covered = {str((details or {}).get("job_id")) for (details,) in uow.session.execute(select(AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == lot_id, AuditEventRow.event_type == LOT_LABEL_REQUESTED))}
+        jobs = uow.session.execute(select(LabelJobRow.id, LabelJobRow.created_at, LabelJobRow.created_by, LabelJobRow.copies).where(
+            LabelJobRow.lot_id == lot_id, LabelJobRow.kind == "lot", LabelJobRow.status.not_in(("failed", "cancelled")))
+            .order_by(LabelJobRow.created_at, LabelJobRow.id)).all()
+        rows = []
+        for ordinal, (job_id, created_at, created_by, copies) in enumerate(jobs, start=1):
+            if str(job_id) in covered:
+                continue
+            details = {"copies": copies, "repeat": ordinal > 1, "ordinal": ordinal, "by": created_by or ""}
+            rows.append({"occurred_at": created_at.isoformat(), "kind": "Этикетки",
+                         "lot": lot.grn + (f" / {lot.package}" if lot.package else ""), "name": lot.name,
+                         "event": event_text(LOT_LABEL_REQUESTED, details), "who": created_by or "", "warehouse": lot.warehouse})
+        return rows
+
+
+def lot_label_prints_of(uow, lot_id: UUID) -> int:
+    with uow:
+        return lot_label_prints(uow.session, lot_id)
 
 
 def label_request_served(uow, replay: UUID) -> bool:
@@ -607,9 +652,23 @@ def label_request_served(uow, replay: UUID) -> bool:
         return uow.session.get(AuditEventRow, replay) is not None
 
 
+_LOT_PRINTS = threading.Lock()
+
+
+@contextmanager
+def _lot_print_guard(journaled: bool):
+    """A journaled lot print counts the lot's jobs and adds its own: in this process one at a time (SQLite takes no row
+    lock; PostgreSQL's `FOR UPDATE` on the lot row below covers the other processes)."""
+    if not journaled:
+        yield
+        return
+    with _LOT_PRINTS:
+        yield
+
+
 def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int, now: datetime, *, kind: LabelKind,
                 lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None,
-                journal: Callable[[UUID], AuditEvent] | None = None, replay: UUID | None = None) -> PrintResult:
+                journal: Callable[[UUID, int], AuditEvent] | None = None, replay: UUID | None = None) -> PrintResult:
     """The TSPL job (copies inside it) goes to the print queue; the agent of the warehouse PC prints it. The label is
     drawn from the template of `content.kind`; `kind` is the job's kind in the queue.
 
@@ -618,7 +677,7 @@ def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int
     if not 1 <= copies <= COPIES_MAX:
         raise ValueError(f"Копий — от 1 до {COPIES_MAX}")
     from .label_jobs import add_job
-    with uow:
+    with _lot_print_guard(journal is not None), uow:
         if replay is not None:
             from app.shared.persistence import AuditEventRow
             served = uow.session.get(AuditEventRow, replay)
@@ -634,10 +693,19 @@ def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int
             if lot is None:
                 raise KeyError("Партия не найдена")
             content = lot_content(_data_in(uow.session, lot, uow.warehouse.received_at(lot_id)))
+        earlier = 0
+        if journal is not None and lot_id is not None:
+            # The ordinal comes from the lot's JOBS, counted under the lot's row lock in the transaction of the new job:
+            # two prints at once wait for each other and get different ordinals.
+            from sqlalchemy import select
+
+            from .infrastructure import StockLotRow
+            uow.session.execute(select(StockLotRow.id).where(StockLotRow.id == lot_id).with_for_update()).all()
+            earlier = lot_label_prints(uow.session, lot_id)
         layout, snapshot = prepare_label_in(uow.session, content, settings, draft)
         job_id = add_job(uow.session, tspl=tspl_job(layout, settings, copies), copies=copies, kind=kind, lot_id=lot_id,
                          created_by=created_by, now=now, snapshot=snapshot)
         if journal is not None:  # in the job's transaction: no job without its record
-            uow.audit.add(journal(job_id))
+            uow.audit.add(journal(job_id, earlier))
         uow.commit()
     return PrintResult(status="queued", reason=QUEUED, file=str(job_id), copies=copies, job_id=str(job_id))
