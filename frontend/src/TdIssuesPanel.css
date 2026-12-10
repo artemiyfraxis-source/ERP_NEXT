@@ -1,0 +1,11 @@
+/* Комплект ТД (ЕСТД): окна по стандарту (× в шапке, «Отмена» и главная кнопка справа внизу), свёрнутая история,
+   код операции у замечания нормоконтроля. Цвета — только токены styles.css. */
+.td-x { margin-left: auto; min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.td-x:hover, .td-x:focus-visible { background: var(--accent); color: var(--foreground); }
+.td-window-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.td-history-toggle { margin-top: 6px; padding: 2px 0; border: 0; background: transparent; color: var(--muted-foreground);
+  font-size: 13px; cursor: pointer; }
+.td-history-toggle:hover, .td-history-toggle:focus-visible { color: var(--foreground); text-decoration: underline; }
+.td-finding-op-code { margin-left: 8px; font-size: 11px; color: var(--muted-foreground); }
+@media (pointer: coarse) { .td-x, .td-history-toggle { min-height: 44px; } }

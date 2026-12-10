@@ -124,6 +124,36 @@ def test_card_without_etk_cannot_be_issued(td):
     assert client.post(f"/api/techcards/projects/{uuid4()}/td-issues", json={"method_code": "85"}).status_code == 404
 
 
+def test_draft_etk_gets_no_td_issue_and_the_kit_says_so(td):
+    client, _ = td
+    draft = _card(client, issued=False)
+
+    refused = _open(client, draft)
+    kit = client.get(f"/api/techcards/projects/{draft['id']}/td-kit").json()
+
+    assert refused.status_code == 422 and "Сначала выдайте ЭТК" in refused.json()["detail"]
+    assert kit == {"etk_issued": False, "etk_revision": 0, "issues": []}
+    issued = client.post(f"/api/techcards/projects/{draft['id']}/issue", json={"version": draft["version"]}).json()
+    assert client.get(f"/api/techcards/projects/{draft['id']}/td-kit").json() == {"etk_issued": True, "etk_revision": issued["revision"], "issues": []}
+    assert _open(client, issued).status_code == 201
+    assert client.get(f"/api/techcards/projects/{uuid4()}/td-kit").status_code == 404
+
+
+def test_after_annulling_the_only_issue_a_new_change_opens(td):
+    client, _ = td
+    card = _card(client)
+    active = _activate(client, _open(client, card).json())
+    assert _move(client, active, "annulled").status_code == 200
+
+    kit = client.get(f"/api/techcards/projects/{card['id']}/td-kit").json()
+    assert [item["status"] for item in kit["issues"]] == ["annulled"]
+    assert _open(client, card).status_code == 422  # изменение 1 — по извещению
+    reopened = _open(client, card, notice_no="ИИ-00001-1", reason="Перевыпуск после аннулирования")
+    assert reopened.status_code == 201, reopened.text
+    assert (reopened.json()["change_no"], reopened.json()["sequence_no"]) == (1, active["sequence_no"])
+    assert _activate(client, reopened.json())["status"] == "active"
+
+
 def test_full_lifecycle_and_wrong_transitions(td):
     client, _ = td
     issue = _open(client, _card(client)).json()

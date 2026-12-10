@@ -144,7 +144,7 @@ def test_fields_are_copied_from_the_latest_issue_of_any_card(env):
                             "normcontrol": {"name": "Н", "position": "Н"}, "approver": {"name": "У", "position": "У"}},
         })
         uow.td_issues.add(TdIssue.open(
-            card_id=UUID(other["id"]), value=value, snapshot={"revision": 0, "document": {"operations": []}},
+            card_id=UUID(other["id"]), value=value, snapshot={"revision": 1, "document": {"operations": []}},
             existing=[], next_sequence=1, actor="Инженер", now=NOW,
         ))
         uow.commit()
