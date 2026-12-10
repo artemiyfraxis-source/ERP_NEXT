@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from app.modules.techcards.etk_builder import _resolve_card, _result_name, _suffix, _term_count, _topology, build_etk
+from app.modules.techcards.etk_builder import (
+    CABLE_CUT_CARD_WARNING, _resolve_card, _result_name, _suffix, _term_count, _topology, build_etk,
+)
 from app.modules.techcards.operation_cards import OperationCardStep, OperationCardTemplate, parse_operation_library
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardValidationError, operation_key
 from app.modules.references.technology import TerminalRecord
@@ -699,8 +701,25 @@ def test_multicore_rotor_cut_without_its_card_is_said_in_the_document():
     config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [{**cut, "cardWant": "CUT_CABLE+2strip"}]}
     warnings = build_etk(config, CARDS, operation_library_commit="x")["warnings"]
     assert "Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля" in warnings
+    assert sum("многожильного" in item for item in warnings) == 1
     # a card built before 10.12 (no `cardWant`) — the same document as before
     assert not any("многожильного" in item for item in build_etk({**config, "ops": [cut]}, CARDS, operation_library_commit="x")["warnings"])
+
+
+def _cable_warnings(config: dict) -> list[str]:
+    return [item for item in build_etk(config, CARDS, operation_library_commit="x")["warnings"] if "многожильного" in item]
+
+
+def test_multicore_rotor_cut_warning_without_cores_and_with_a_card_picked_by_hand():
+    # Review of #1369, round 2: one rule with the generator's «Проверка». RJ configs carry no `cores` — the warning stays;
+    # a card the technologist picked by hand that is not a coax card — no «показана карта резки коаксиального кабеля».
+    lan = {"name": "FTP 4x2x0,5", "art": "FTP 4x2x0,5", "qty": 1, "length": 300}
+    cut = {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [lan], "cardWant": "CUT_CABLE+2strip",
+           "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [lan], "ops": [cut]}
+    assert _cable_warnings(config) == [f"Кабель 1: {CABLE_CUT_CARD_WARNING}"]
+    by_hand = {**config, "ops": [{**cut, "opNum": "CUT_WIRE+2strip"}]}
+    assert _cable_warnings(by_hand) == []
 
 
 def test_shield_to_the_case_is_a_row_of_the_connection_table():

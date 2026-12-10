@@ -131,7 +131,8 @@ export type Endpoint = {
 /** Один провод «разъём · контакт → разъём · контакт» (end — «А1»/«В1» как на карточке разъёма). */
 export type ConnectionEnd = { end: string; conn: string; label: string; pin: number };
 /** `wirePos` — позиция строки «Кабели» в `config.wires`, `unit` — жила в ней (после жил — экраны): по ним «Построить
- *  чертёж» находит провод, не разбирая подпись `wire` («LiYCY 4x0,5 · белый»). Связи, сохранённые до 10.12, — без них. */
+ *  чертёж» находит провод, не разбирая подпись `wire` («LiYCY 4x0,5 · белый»). Только у связей цветного кабеля в оболочке
+ *  (у двух одинаковых кабелей подпись одна); у проводов, кабелей без цветов, «Сложной сборки» и связей до 10.12 — нет. */
 export type Connection = { wire: string; from: ConnectionEnd; to: ConnectionEnd; /** Экран кабеля с контакта на контакт. */ shield?: true;
   wirePos?: number; unit?: number };
 /** Экран кабеля на корпус разъёма (контакта нет): строка «экран → корпус А1» таблицы соединений. */
@@ -1295,8 +1296,7 @@ export function makeGen(D: GenData, S: GenState) {
       const pinEnd = (at: Extract<PhysicalConnectionEnd, { kind: "pin" }>): ConnectionEnd =>
         ({ end: endKey_(epById_(at.epId)!), conn: at.conn, label: at.label, pin: at.pin });
       return { list: physicalConnections_().flatMap((c) => c.from.kind === "pin" && c.to.kind === "pin"
-        ? [{ wire: c.wire, from: pinEnd(c.from), to: pinEnd(c.to), ...(c.shield ? { shield: true as const } : {}),
-          wirePos: posOf.get(c.idx) ?? -1, unit: c.unit }] : []), warnings: [] };
+        ? [{ wire: c.wire, from: pinEnd(c.from), to: pinEnd(c.to), ...(c.shield ? { shield: true as const } : {}) }] : []), warnings: [] };
     }
     const list: Connection[] = [], warnings: string[] = [];
     const ordered = (["A", "B"] as Side[]).flatMap((side) => endpointsOnSide_(side));
@@ -1313,6 +1313,10 @@ export function makeGen(D: GenData, S: GenState) {
       const n = Math.max(...ends.map((x) => x.cores.length));
       // Жила кабеля в оболочке — с цветом в таблице соединений: «LiYCY 4x0,5 · белый/синий» (10.12).
       const colors = wireCores_(w) > 1 ? coreColors_(w) : [];
+      // Строка и жила (`wirePos`, `unit`) — только у связей цветного кабеля в оболочке: по подписи с цветом «Построить
+      // чертёж» строку не найдёт. У проводов и кабелей без цветов связь записывается как до 10.12 — конфигурация выданных
+      // карт не меняется и «Пересобрать» без правок не выпускает ревизию (#1364).
+      const located = colors.some(Boolean);
       let paired = 0, shared = 0;
       for (let k = 0; k < n; k++) {
         const at = ends.filter((x) => x.cores[k] != null);
@@ -1325,7 +1329,7 @@ export function makeGen(D: GenData, S: GenState) {
         const color = colors[k] || "";
         const name = shield ? `${wire || "Кабель"} · экран` : color ? `${wire} · ${color}` : wire;
         at.slice(1).forEach((x) => list.push({ wire: name, from: end(at[0].ep, at[0].cores[k]!), to: end(x.ep, x.cores[k]!), ...(shield ? { shield: true as const } : {}),
-          wirePos: posOf.get(w.idx) ?? -1, unit: k }));
+          ...(located ? { wirePos: posOf.get(w.idx) ?? -1, unit: k } : {}) }));
       }
       // Ни одна жила не стоит на двух разъёмах: кабель расходится по разъёмам, у каждой жилы свой контакт — пар нет и
       // сравнивать нечего (по порядку здесь ничего не связывается).
@@ -3837,13 +3841,22 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** B06 (713К.4): резка с разделкой многожильного кабеля на роторе просит свою карту CUT_CABLE+Nstrip; пока её нет в
    *  библиотеке, в ЭТК стоит коаксиальная карта ротора — сказать об этом в документе (предупреждение сборки хранится в ЭТК,
-   *  видно на листе и в печати), а не только пометкой в схеме ПФ генератора. */
+   *  видно на листе и в печати), а не только пометкой в схеме ПФ генератора.
+   *  Правило одно с сервером (etk_builder `_cable_cut_card_warnings`), «Проверка» показывает то, что он запишет:
+   *  операция просит CUT_CABLE+… (`cardWant`), её карта — коаксиальная карта ротора CUT_COAX+… (карту не коакса технолог
+   *  выбрал сам — молчим); кабели — строки «Кабели» с той же маркой и наименованием, что режет операция. */
   function cableCardWarnings_(): string[] {
     const active = activeWires_();
-    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_CABLE\+/.test(op.tmplWant || "") && !hasTemplateCode_(op.tmplWant!))
+    const key = (w: WireEntry) => { const c = getCompById(w.compId); return `${c ? c.art : ""}\u0000${c ? c.name : ""}`; };
+    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_CABLE\+/i.test((op.tmplWant || "").trim()))
       .flatMap((op) => {
+        const row = opRow(op);
+        const tmpl = (D.templates || []).find((t) => t.id === row.templateId);
+        const code = tmpl ? String(tmpl.title || "").split("|")[0].trim() : (row.matched?.opNumber || "").trim();
+        if (!/^CUT_COAX\+/i.test(code)) return [];
         const set = new Set(op.wireIdxs || []);
-        const nums = active.flatMap((w, n) => (set.has(w.idx) && wireCores_(w) > 1 ? [n + 1] : []));
+        const own = new Set(active.filter((w) => set.has(w.idx)).map(key));
+        const nums = active.flatMap((w, n) => (own.has(key(w)) ? [n + 1] : []));
         if (!nums.length) return [];
         return [`${nums.length > 1 ? "Кабели" : "Кабель"} ${nums.join(", ")}: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля`];
       });

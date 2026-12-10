@@ -171,18 +171,61 @@ it("B04: a wire row ×4 changed to a 4-core cable becomes 1 cable (4 cores, not 
   expect(changeWireComp(D, cable, 90, "cab")).toBe(cable);
 });
 
+// Карты ротора в библиотеке: коаксиальные CUT_COAX+Nstrip и карты провода CUT_WIRE+Nstrip; CUT_CABLE+… — нет.
+const CUT_CARDS = [1, 2].flatMap((n) => [
+  { id: `coax${n}`, title: `CUT_COAX+${n}strip | Резка с разделкой`, category: "Резка" },
+  { id: `wire${n}`, title: `CUT_WIRE+${n}strip | Резка с разделкой`, category: "Резка" },
+]);
+/** Предупреждения «Проверки» (validate) о карте резки многожильного кабеля — то, что увидит технолог. */
+const cutWarnings = (g: ReturnType<typeof makeGen>) => { const v = g.validate(); expect(v.error).toBe(""); return v.warnings.filter((w) => w.includes("многожильного")); };
+const CABLE_CUT = "карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля";
+
 it("B06: the multicore cable on the rotor asks for its own cutting card CUT_CABLE+…, the coax card stays only as a stand-in", () => {
-  const S = { ...autoFillPinout(D, cableOnly(), { a1: 4, b1: 4 }).state, rotor: true };
-  const cut = makeGen(D, S).getActiveOps().find((op) => op.type === "cutWireStrip")!;
+  const DC = { ...D, templates: CUT_CARDS };
+  const S = { ...autoFillPinout(DC, cableOnly(DC), { a1: 4, b1: 4 }).state, rotor: true };
+  const cut = makeGen(DC, S).getActiveOps().find((op) => op.type === "cutWireStrip")!;
   expect(cut.tmplWant).toMatch(/^CUT_CABLE\+\dstrip$/);
   expect(cut.tmplHint).toMatch(/^CUT_COAX\+\dstrip$/);
-  const withCard = { ...D, templates: [{ id: "cc", title: `${cut.tmplWant} | Резка с разделкой многожильного кабеля`, category: "Резка" }] };
+  const withCard = { ...DC, templates: [...CUT_CARDS, { id: "cc", title: `${cut.tmplWant} | Резка с разделкой многожильного кабеля`, category: "Резка" }] };
   expect(makeGen(withCard, S).getActiveOps().find((op) => op.type === "cutWireStrip")!.tmplHint).toBe(cut.tmplWant);
-  // Карты нет — предупреждение сборки (и cardWant в конфиге: etk_builder пишет его в документ ЭТК); карта есть — тихо.
-  expect(makeGen(D, S).cableCardWarnings_()).toEqual(["Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля"]);
+  // Карты нет — одно предупреждение сборки (и cardWant в конфиге: etk_builder пишет его в документ ЭТК); карта есть — тихо.
+  expect(makeGen(DC, S).cableCardWarnings_()).toEqual([`Кабель 1: ${CABLE_CUT}`]);
+  expect(cutWarnings(makeGen(DC, { ...S, drawingLength: 300, sharedLengthText: "300" }))).toEqual([`Кабель 1: ${CABLE_CUT}`]);
   expect(makeGen(withCard, S).cableCardWarnings_()).toEqual([]);
-  const ops = (makeGen(D, S).buildConfig() as { ops: Array<Record<string, unknown>> }).ops;
+  const ops = (makeGen(DC, S).buildConfig() as { ops: Array<Record<string, unknown>> }).ops;
   expect(ops.find((op) => op.type === "cutWireStrip")).toMatchObject({ cardWant: cut.tmplWant });
+});
+
+it("B06, one rule with the server: a non-coax card picked by hand — no warning; no coax card at all — no warning", () => {
+  // Ревью #1369 (2-й круг): etk_builder пишет предупреждение, только когда у операции карта CUT_COAX+…; «Проверка» — то же.
+  const DC = { ...D, templates: CUT_CARDS };
+  const S = { ...autoFillPinout(DC, cableOnly(DC), { a1: 4, b1: 4 }).state, rotor: true };
+  const cut = makeGen(DC, S).getActiveOps().find((op) => op.type === "cutWireStrip")!;
+  const n = cut.tmplWant!.replace(/\D+/g, "");
+  const byHand = { ...S, selectedTemplates: { ...S.selectedTemplates, [cut.opKey]: `wire${n}` }, manualTemplates: [...S.manualTemplates, cut.opKey] };
+  expect(makeGen(DC, byHand).opRow(cut).templateId).toBe(`wire${n}`);
+  expect(makeGen(DC, byHand).cableCardWarnings_()).toEqual([]);
+  // Коаксиальную выбрали сами — она и показана: предупреждение есть.
+  const coaxByHand = { ...byHand, selectedTemplates: { ...byHand.selectedTemplates, [cut.opKey]: `coax${n}` } };
+  expect(makeGen(DC, coaxByHand).cableCardWarnings_()).toEqual([`Кабель 1: ${CABLE_CUT}`]);
+  // Без карты ротора в библиотеке — «показана коаксиальная» было бы неправдой: молчим (сервер скажет «нет карты»).
+  expect(makeGen(D, S).cableCardWarnings_()).toEqual([]);
+});
+
+it("B06 with RJ endpoints: config.wires carry no cores, the warning is still one and names the cable", () => {
+  const FTP = cableRecFromFields({ "Марка": "FTP 4x2x0,5", "Число жил": "8" }, "lan")!;
+  const DR: GenData = { ...data([FTP]), templates: CUT_CARDS, components: [
+    { id: "ftp", type: "Кабель", name: "FTP 4x2x0,5", art: "FTP 4x2x0,5", qty: 0.3 },
+    { id: "ra", type: "Соед", name: "Вилка RJ45 8P8C", art: "RJ45-8P8C", qty: 1 },
+    { id: "rb", type: "Соед", name: "Вилка RJ45 8P8C", art: "RJ45-8P8C", qty: 1 },
+  ] };
+  const S = { ...initState(DR), rotor: true };
+  const g = makeGen(DR, S);
+  const cut = g.getActiveOps().find((op) => op.type === "cutWireStrip" && op.tmplWant);
+  expect(cut?.tmplWant).toMatch(/^CUT_CABLE\+\dstrip$/);
+  const config = g.buildConfig() as { wires: Array<Record<string, unknown>> };
+  expect(config.wires[0].cores).toBeUndefined();
+  expect(cutWarnings(makeGen(DR, { ...S, drawingLength: 300, sharedLengthText: "300" }))).toEqual([`Кабель 1: ${CABLE_CUT}`]);
 });
 
 it("B05: the shield to the case is a «корп.» row of the connector table and a row «экран → корпус» of the ETK table", () => {

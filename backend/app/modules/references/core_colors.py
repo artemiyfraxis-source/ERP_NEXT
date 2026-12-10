@@ -6,7 +6,8 @@ The cell lists the core colours in core order, comma (or «;», line) separated.
 - the PE core «жёлто-зелёный» (also «зелёно-жёлтый», as ГОСТ 31947 writes it);
 - a palette colour with the number printed on the insulation: «чёрный №3».
 The generator reads the cell with `coreSchemes.parseCoreList` / `coreParts` over `wireColors.ts`; this module mirrors
-that palette (names, aliases, stems, the one-letter pair forms) — change both together. A custom colour («болотный»)
+that palette (names, aliases, stems, the one-letter pair forms) — change both together: the test
+`test_core_colour_palette_is_the_generators_wire_colors_ts` parses wireColors.ts and fails on any difference. A custom colour («болотный»)
 lives on a card with its hex (`GenState.colorHex`), the reference has no hex for it, so the generator could not draw it
 from here: refused. The count must equal «Число жил» when that is a number.
 """

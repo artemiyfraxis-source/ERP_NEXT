@@ -70,15 +70,21 @@ function connectionsPlan(config: Obj): GeneratorDrawingPlan {
   const connectors: PlanConnector[] = ordered.map(([key, end], index) => ({
     key, side: end.side, designation: end.label || `XS${index + 1}`, article: end.conn, terminal: "",
   }));
-  // Связь генератора с 10.12 знает строку «Кабели» и жилу (`wirePos`, `unit`): подпись провода у жилы кабеля в оболочке —
-  // с цветом («LiYCY 4x0,5 · белый»), по ней строку не найти. Связи, сохранённые раньше, — по марке и по порядку.
+  // Строка «Кабели» и жила связи:
+  //  • цветной кабель в оболочке — `wirePos`, `unit` связи (подпись «LiYCY 4x0,5 · белый» одна у двух одинаковых кабелей);
+  //  • «Сложная сборка» — `physicalConnections` (idx строки, жила): связи — их записи «контакт → контакт» по порядку;
+  //  • иначе (провода, кабели без цветов, связи до 10.12) — по марке и по порядку, как раньше.
   const groupOf = (mark: string) => configWires.findIndex((wire) => str(wire.art) === mark || str(wire.name) === mark);
   const index = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
+  const physical = list(config.physicalConnections).filter((c) => obj(c.from).kind === "pin" && obj(c.to).kind === "pin");
+  const posOfIdx = new Map(configWires.flatMap((wire, pos) => (index(wire.idx) !== null ? [[wire.idx as number, pos] as const] : [])));
+  const byPhysical = physical.length === links.length && physical.every((c) => posOfIdx.has(Number(c.idx)) && index(c.unit) !== null);
   const seen = new Map<number, number>();
   const shields = new Set<string>();
   const wires: PlanWire[] = [];
   links.forEach((link, index_) => {
-    const pos = index(link.wirePos), own = index(link.unit);
+    const pos = byPhysical ? posOfIdx.get(Number(physical[index_].idx))! : index(link.wirePos);
+    const own = byPhysical ? index(physical[index_].unit) : index(link.unit);
     const group = pos !== null && pos < configWires.length ? pos : groupOf(str(link.wire));
     const unit = pos !== null && own !== null ? own : seen.get(group) ?? 0;
     if (pos === null || own === null) seen.set(group, unit + 1);

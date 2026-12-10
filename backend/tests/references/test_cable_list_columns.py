@@ -230,6 +230,33 @@ def test_core_colours_are_checked_on_write_and_the_refusal_names_the_bad_item(re
     assert len(report["refused"]) == 1 and "цветов 2" in report["refused"][0]["reason"]
 
 
+def _ts_palette() -> tuple[list[tuple[str, str, tuple[str, ...]]], dict[str, str]]:
+    """PALETTE (name, stem, aliases in order) and the one-letter LETTER map, parsed from frontend/src/wireColors.ts."""
+    import json
+    import re
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[3] / "frontend" / "src" / "wireColors.ts").read_text(encoding="utf-8")
+    body = re.search(r"export const PALETTE: WireColor\[\] = \[(.*?)\n\];", source, re.S)
+    assert body, "PALETTE not found in wireColors.ts"
+    entry = re.compile(r'\{\s*name:\s*"([^"]+)",\s*hex:\s*"[^"]*",\s*stem:\s*"([^"]+)",\s*aliases:\s*\[([^\]]*)\]')
+    palette = [(name, stem, tuple(json.loads(f"[{aliases}]"))) for name, stem, aliases in entry.findall(body.group(1))]
+    assert len(palette) == body.group(1).count("{ name:"), "a PALETTE entry did not parse"
+    letters = re.search(r"const LETTER: Record<string, string> = \{([^}]*)\}", source)
+    assert letters, "LETTER not found in wireColors.ts"
+    return palette, dict(re.findall(r'(\S+?):\s*"([^"]+)"', letters.group(1)))
+
+
+def test_core_colour_palette_is_the_generators_wire_colors_ts():
+    # One source of truth: the server's palette (names, stems, aliases, letters) is what wireColors.ts has, read from it.
+    from app.modules.references import core_colors
+
+    palette, letters = _ts_palette()
+    assert len(palette) >= 20
+    assert list(core_colors._PALETTE) == palette
+    assert core_colors._LETTERS == letters
+
+
 def test_core_colour_names_mirror_the_generator_palette():
     from app.modules.references.core_colors import core_colors_problem
 

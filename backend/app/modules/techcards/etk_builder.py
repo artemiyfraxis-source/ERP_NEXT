@@ -5072,27 +5072,25 @@ def _cable_cut_card_warnings(config: Mapping[str, Any], operations: Sequence[Map
                              codes: Sequence[str]) -> list[str]:
     """713К.4 B06 (10.12.2026): cutting a multicore cable with stripping on the rotor asks for its own card (the generator
     writes `cardWant` = CUT_CABLE+Nstrip); while the library lacks it the operation carries the coax card — said in the
-    document (on the sheet and in print). Cards built before 10.12 have no `cardWant`: nothing changes for them."""
+    document (on the sheet and in print). Cards built before 10.12 have no `cardWant`: nothing changes for them.
+
+    One rule with the generator's «Проверка» (tcGenLogic `cableCardWarnings_` mirrors it): `cardWant` asks for
+    CUT_CABLE+…, the operation's card is a coax rotor card CUT_COAX+… (a card the technologist picked by hand that is not
+    a coax card — no warning: the text would be false); the cables are the rows of `config.wires` whose (art, name) the
+    operation cuts — every one of them, `cores` is not needed (RJ configs carry none)."""
     wires = [item for item in config.get("wires") or [] if isinstance(item, Mapping)]
     key = lambda wire: (str(wire.get("art") or ""), str(wire.get("name") or ""))  # noqa: E731
     result = []
     for op, code in zip(operations, codes):
         want = str(op.get("cardWant") or "").strip()
-        if op.get("type") != "cutWireStrip" or not want.upper().startswith("CUT_CABLE+") or code.casefold() == want.casefold():
+        if (op.get("type") != "cutWireStrip" or not want.upper().startswith("CUT_CABLE+")
+                or not code.strip().upper().startswith("CUT_COAX+")):
             continue
         own = {key(wire) for wire in op.get("wires") or [] if isinstance(wire, Mapping)}
-        numbers = [str(pos) for pos, wire in enumerate(wires, start=1)
-                   if key(wire) in own and _int_or_zero(wire.get("cores")) > 1]
+        numbers = [str(pos) for pos, wire in enumerate(wires, start=1) if key(wire) in own]
         if numbers:
             result.append(f"{'Кабели' if len(numbers) > 1 else 'Кабель'} {', '.join(numbers)}: {CABLE_CUT_CARD_WARNING}")
     return result
-
-
-def _int_or_zero(value: object) -> int:
-    try:
-        return int(value)  # type: ignore[arg-type]
-    except (TypeError, ValueError):
-        return 0
 
 
 def _case_rows(config: Mapping[str, Any]) -> list[dict[str, Any]]:

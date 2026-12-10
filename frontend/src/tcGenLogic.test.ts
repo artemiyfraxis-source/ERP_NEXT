@@ -82,9 +82,8 @@ it("pairs the wire ends by the order of both pin lists: А «1-2», В «2, 1» 
   const gen = makeGen(D, S);
   const cfg = gen.buildConfig() as Record<string, any>;
   expect(cfg.connections).toEqual([
-    // wirePos / unit — строка «Кабели» и жила (по ним «Построить чертёж» находит провод, не разбирая подпись).
-    { wire: "МГТФ 0,12", from: { end: "А1", conn: "XHP-2", label: "", pin: 1 }, to: { end: "В1", conn: "XHP-2", label: "", pin: 2 }, wirePos: 0, unit: 0 },
-    { wire: "МГТФ 0,12", from: { end: "А1", conn: "XHP-2", label: "", pin: 2 }, to: { end: "В1", conn: "XHP-2", label: "", pin: 1 }, wirePos: 0, unit: 1 },
+    { wire: "МГТФ 0,12", from: { end: "А1", conn: "XHP-2", label: "", pin: 1 }, to: { end: "В1", conn: "XHP-2", label: "", pin: 2 } },
+    { wire: "МГТФ 0,12", from: { end: "А1", conn: "XHP-2", label: "", pin: 2 }, to: { end: "В1", conn: "XHP-2", label: "", pin: 1 } },
   ]);
   expect(cfg.ops.map((op: any) => [op.type, op.epKey ?? ""])).toEqual([
     ["cutWire", ""], ["prsTerm", "А1"], ["insTerm", "А1"], ["prsTerm", "В1"], ["insTerm", "В1"],
