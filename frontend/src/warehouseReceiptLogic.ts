@@ -1,7 +1,7 @@
 import { grnError, type GrnInput } from "./grn";
 /* «Поставка» = шапка + таблица позиций с местом; все готовые строки принимаются одной кнопкой. No React here. */
 import { isWholeNumber, parseDecimal } from "./decimalInput";
-import { knownUnit, unitKey } from "./format";
+import { knownUnit, toNumber, unitKey } from "./format";
 import { appendParsedRows, applyGridPaste, dateToIso, hasHeaderRow, parseTsv, type PasteField } from "./gridPaste";
 import type {
   WarehouseArticleHints, WarehouseLot, WarehouseRackLayout, WarehouseReceipt, WarehouseReceiptAccept, WarehouseReceiptFields, WarehouseReceiptScan,
@@ -42,6 +42,10 @@ export type AcceptedInfo = {
   labels: number;
   /** the red reason the labels did not go out */
   labelError: string;
+  /** when this window last sent them to print (local «14:32»): the row's «Печать» becomes «Ещё раз…» */
+  printedAt?: string;
+  /** the retry key of the print request whose answer has not come: a retry sends it again — never a second job */
+  printKey?: string;
 };
 
 /** The cells a УПД scan fills from what the model made of the printed name: a known lot or the reference DB replaces
@@ -94,6 +98,8 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   notice?: string;
   /** the answer of «Проверить правило» when it found no rule or failed — shown with the rule controls, never a refusal */
   ruleNote?: string;
+  /** the storekeeper confirmed a second lot identical to an accepted row of this delivery («Принять ещё раз?») */
+  confirm_duplicate?: boolean;
 };
 
 /** The grid, left to right; the same order a headerless pasted block fills. «Паспорт» is the certificate. */
@@ -345,6 +351,18 @@ export function unresolvedReceipts(): string[] {
   }
 }
 
+const articleKey = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
+
+/** An accepted row of this delivery with the same article, quantity and unit as a typed one (F5 in the middle, then
+ *  the whole УПД typed again): such a row is accepted again only as a conscious act. */
+export function duplicateOf(line: ReceiptLine, lines: readonly ReceiptLine[]): ReceiptLine | undefined {
+  if (line.accepted || !articleKey(line.article)) return undefined;
+  const quantity = toNumber(line.quantity);
+  if (quantity === null) return undefined;
+  return lines.find((other) => other !== line && other.accepted && articleKey(other.article) === articleKey(line.article)
+    && toNumber(other.quantity) === quantity && unitKey(other.unit) === unitKey(line.unit));
+}
+
 /** The labels to print for a row: a whole number 1..LABELS_MAX, else null. */
 export function labelCount(line: Pick<ReceiptLine, "labels">): number | null {
   const count = Number(line.labels.trim());
@@ -469,6 +487,8 @@ export function acceptanceId(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+const SCAN_CELLS: LineKey[] = ["unit", "item_type", "manufacturer", "series", "purpose", "datasheet", "certificate"];
+
 export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: WarehouseReceiptScan): { header: ReceiptHeader; lines: ReceiptLine[]; added: number } {
   const found = scan.recognised ?? ({} as Partial<WarehouseReceiptScan["recognised"]>);
   const nextHeader = mergeHeader(header, {
@@ -485,7 +505,9 @@ export function applyScan(header: ReceiptHeader, lines: ReceiptLine[], scan: War
     article: text(line.article), name: text(line.name), unit: text(line.unit), quantity: cellValue("quantity", text(line.quantity)),
     item_type: text(line.item_type), manufacturer: text(line.manufacturer),
   }));
-  const result = appendParsedRows<LineKey, ReceiptLine>(lines, rows, { limit: RECEIPT_LIMIT, seed: emptyLine(), isBlank: isBlankLine });
+  // a recognised row goes only into a row nobody typed an item cell of (a place typed first may take it); a typed row wins
+  const untouched = (line: ReceiptLine) => isBlankLine(line) && SCAN_CELLS.every((key) => !line[key].trim());
+  const result = appendParsedRows<LineKey, ReceiptLine>(lines, rows, { limit: RECEIPT_LIMIT, seed: emptyLine(), isBlank: untouched });
   const first = result.positions.length - result.filled;
   const split = result.positions.map((line, index) => {
     if (line === lines[index]) return line;

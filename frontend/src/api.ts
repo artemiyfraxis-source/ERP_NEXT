@@ -488,6 +488,10 @@ export interface WarehouseReceipt extends WarehouseReceiptRef, Omit<WarehouseRec
   created_at: string;
   created_by: string;
   lots_count: number;
+  /** POST /receipts only: an open delivery of the same supplier + № УПД + date was returned, none was created */
+  found?: boolean;
+  /** GET /receipts: open (started within 24 h) and not finished — «Продолжить поставку» offers it */
+  continuable?: boolean;
 }
 
 export interface WarehouseReceiptAccept extends GrnInput {

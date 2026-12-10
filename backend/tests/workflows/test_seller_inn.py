@@ -119,9 +119,9 @@ def _file(sessions, pages) -> str:
     return f"/api/stock/receipts/files/{file_id}"
 
 
-def _registry_doc(client, sessions, link) -> UpdDocumentRow:
+def _registry_doc(client, sessions, link, upd_number="1187") -> UpdDocumentRow:
     receipt = client.post("/api/stock/receipts", json={**HEADER, "supplier": SELLER, "scan_file": link,
-                                                       "invoice_number": "512", "upd_number": "1187"})
+                                                       "invoice_number": "512", "upd_number": upd_number})
     assert receipt.status_code == 200, receipt.text
     accepted = client.post(f"/api/stock/receipts/{receipt.json()['id']}/accept", json={**LINE, "acceptance_id": str(uuid4())})
     assert accepted.status_code == 200, accepted.text
@@ -134,7 +134,7 @@ def test_the_registry_writes_the_corrected_inn_or_none_with_a_remark(stand):  # 
     doc = _registry_doc(client, sessions, _file(sessions, [PAGE]))
     assert doc.seller_inn == "" and FAILED in doc.issues and doc.status == "Требует проверки"
     _supplier(sessions)
-    doc = _registry_doc(client, sessions, _file(sessions, [PAGE]))
+    doc = _registry_doc(client, sessions, _file(sessions, [PAGE]), "1188")  # another УПД: the same one reopens
     assert doc.seller_inn == TRUE_INN and FIXED in doc.issues and doc.status == "Требует проверки"
     assert "не прошёл проверку" not in doc.issues
 

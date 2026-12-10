@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -419,4 +419,15 @@ it("labels to print are a whole number 1..50; a supplier rule reads in words", (
     pack_size: "5", quantity_basis: "packs" as const, quantity: null, warning: "" };
   expect(ruleWords(rule)).toBe("правило: ТУТ 2:1, 1 уп = 5 м");
   expect(ruleWords({ ...rule, pack_size: "" })).toBe("правило: ТУТ 2:1");
+});
+
+it("a typed row equal to an accepted one (article, quantity, unit — spelling aside) is its twin; another quantity or unit is not", () => {
+  const accepted = filled({ article: "XHP-4", quantity: "50.000", unit: "шт", accepted: { lotId: "l", grn: "PPM.26.000050", place: "2B5", labels: 0, labelError: "" } });
+  const typed = filled({ article: " xhp-4 ", quantity: "50", unit: "Шт." });
+  expect(duplicateOf(typed, [accepted, typed])).toBe(accepted);
+  expect(duplicateOf(filled({ article: "XHP-4", quantity: "40", unit: "шт" }), [accepted])).toBeUndefined();
+  expect(duplicateOf(filled({ article: "XHP-4", quantity: "50", unit: "м" }), [accepted])).toBeUndefined();
+  expect(duplicateOf(accepted, [accepted])).toBeUndefined();
+  // two typed rows alike are no twins until one of them is on stock
+  expect(duplicateOf(typed, [typed, filled({ article: "XHP-4", quantity: "50", unit: "шт" })])).toBeUndefined();
 });

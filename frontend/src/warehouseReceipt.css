@@ -55,7 +55,7 @@
 .wr-window .wr-table td.wr-col-article .wr-ro, .wr-window .wr-table td.wr-col-place .wr-ro { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
 /* the wide window (owner 10.12): the width goes to «Наименование» (auto) and «Тип»; «Место» and «Этикеток» hold the
    row's «Принять» / «Печать», «Проверка» the supplier rule */
-.wr-col-article { width: 160px; } .wr-col-name { width: auto; } .wr-col-quantity { width: 76px; } .wr-col-unit { width: 60px; }
+.wr-col-article { width: 160px; } .wr-col-name { width: auto; } .wr-col-quantity { width: 76px; } .wr-col-unit { width: 84px; }
 .wr-col-item_type { width: 220px; } .wr-col-place { width: 184px; } .wr-col-labels { width: 156px; } .wr-col-expiry_date { width: 128px; }
 .wr-col-manufacturer { width: 120px; } .wr-col-series { width: 110px; } .wr-col-purpose { width: 100px; } .wr-col-datasheet { width: 100px; }
 .wr-col-certificate { width: 90px; } .wr-col-grn { width: 150px; } .wr-col-status { width: 320px; } .wr-col-del { width: 36px; }
@@ -98,23 +98,29 @@
 /* «Место» + «Принять», «Этикеток» + «Печать»: the input and the row's button in one cell (owner 10.12) */
 .wr-cell-pair { display: flex; align-items: center; gap: 4px; padding-right: 4px; }
 .wr-cell-pair > input, .wr-cell-pair > .suggest { flex: 1 1 auto; min-width: 0; }
-.wr-window .wr-table .wr-row-btn { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 26px; min-height: 26px; padding: 0 8px; font-size: 12px; white-space: nowrap; }
+/* the row's buttons at the table-control height (.small, 28 px): «Принять» filled when the row is ready (the row's main
+   action), «Печать» filled once the row is on stock and its labels are not printed; a disabled one is outlined grey,
+   its reason in the tooltip (fix round of #1346) */
+.wr-window .wr-table .wr-row-btn { flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 28px; min-height: 28px; padding: 0 10px; font-size: 12.5px; white-space: nowrap; }
+.wr-window .wr-table .wr-row-accept { min-width: 76px; }
+.wr-window .wr-table .wr-row-btn:disabled { border-color: var(--border); color: var(--muted-foreground); background: transparent; }
 .wr-icon { flex: none; }
-/* the row's «Принять»: outlined teal — the window's one filled button stays bottom-right («Принять все N») */
-.wr-window .wr-table .wr-row-accept { border: 1px solid var(--primary); color: var(--primary); background: var(--card); font-weight: 600; }
-.wr-window .wr-table .wr-row-accept:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 10%, var(--card)); }
-.wr-window .wr-table .wr-row-accept:disabled { border-color: var(--border); color: var(--muted-foreground); }
 .wr-place-done { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 4px 6px; line-height: 1.35; }
 .wr-place-code, .wr-grn { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-variant-numeric: tabular-nums slashed-zero; }
 .wr-grn { color: var(--muted-foreground); }
 .wr-status-muted { color: var(--muted-foreground); }
-/* a scanned row's supplier rule inside «Проверка» (no sub-row): may take a second line */
-.wr-rule { display: contents; }
+/* a scanned row's supplier rule inside «Проверка» (no sub-row), one layout in every row: line 1 «По УПД: 8 шт · правило»,
+   line 2 «Проверить правило» · ☐ запомнить, left-aligned; the row's state or remark, when any, on a line above */
+.wr-status.wr-status-rule { flex-direction: column; flex-wrap: nowrap; align-items: stretch; gap: 2px; }
+.wr-rule-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; min-width: 0; }
+.wr-rule-sep { color: var(--muted-foreground); }
+/* with the row's ✓ in front of line 1, the next lines start under «По УПД», not under the ✓ (design-critique) */
+.wr-status-rule .wr-status-ok { display: inline-block; width: 12px; }
+.wr-rule-line.wr-rule-indent { padding-left: 20px; }
 .wr-remember { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 4px; font-size: 12px; color: var(--foreground); cursor: pointer; }
-.wr-remember input { width: 16px; height: 16px; margin: 0; padding: 0; }
-.wr-rule-pack { display: inline-flex; align-items: center; gap: 4px; }
-.wr-window .wr-table .wr-rule-pack select { width: auto; height: 26px; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; }
-.wr-window .wr-table .wr-rule-pack input { width: 88px; height: 26px; border: 1px solid var(--border); border-radius: 4px; text-align: right; font-size: 12px; }
+.wr-window .wr-table .wr-remember input { width: 14px; height: 14px; margin: 0; padding: 0; align-self: center; }
+.wr-window .wr-table .wr-rule-line select { width: auto; height: 26px; padding: 0 4px; border: 1px solid var(--border); border-radius: 4px; font-size: 12px; }
+.wr-window .wr-table .wr-rule-line input.tabular { width: 88px; height: 26px; border: 1px solid var(--border); border-radius: 4px; text-align: right; font-size: 12px; }
 /* the delivery-wide line under «Категория ГРН для всех строк» */
 .wr-head-note { grid-column: -2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 12px; color: var(--muted-foreground); }
 .wr-head input:disabled, .wr-head select:disabled, .wr-more input:disabled { color: var(--muted-foreground); background: var(--accent); }
@@ -133,8 +139,10 @@
   .wr-col-article { width: 140px; } .wr-col-item_type { width: 160px; } .wr-col-status { width: 260px; }
 }
 @media (max-width: 1400px) {
-  .wr-col-article { width: 124px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 52px; } .wr-col-item_type { width: 120px; }
-  .wr-col-place { width: 164px; } .wr-col-labels { width: 136px; } .wr-col-expiry_date { width: 116px; } .wr-col-status { width: 210px; }
+  .wr-col-article { width: 124px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 76px; } .wr-col-item_type { width: 120px; }
+  .wr-col-place { width: 150px; } .wr-col-labels { width: 136px; } .wr-col-expiry_date { width: 116px; } .wr-col-status { width: 226px; }
+  /* a narrow «Проверка»: line 2 («Проверить правило» · ☐ запомнить) keeps to one line without the indent */
+  .wr-rule-line.wr-rule-indent { padding-left: 0; }
 }
 @media (max-width: 1240px) {
   .wr-head { grid-template-columns: 96px minmax(0, 1.4fr) minmax(0, 1fr) 140px; }
@@ -150,5 +158,5 @@
   .wr-foot button { min-height: 44px; }
   .wr-del { opacity: 1; }
   .wr-window .wr-table .wr-row-btn { height: 40px; min-height: 40px; }
-  .wr-remember input { width: 20px; height: 20px; }
+  .wr-window .wr-table .wr-remember input { width: 20px; height: 20px; }
 }

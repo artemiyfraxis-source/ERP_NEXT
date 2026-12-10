@@ -132,7 +132,7 @@ def test_the_delivery_prd_goes_into_the_registry_as_the_payment_document(stand):
     _accept(client, receipt["id"])
     assert _doc(sessions, _scan_id(link)).payment_doc == "№ 916 от 19.10.2026"
     plain = _file(sessions)
-    _accept(client, _receipt(client, scan_file=plain)["id"])
+    _accept(client, _receipt(client, scan_file=plain, upd_number="124")["id"])  # another УПД
     assert _doc(sessions, _scan_id(plain)).payment_doc == ""
 
 
@@ -336,7 +336,7 @@ def test_a_delivery_without_a_file_or_without_accepted_lines_is_skipped(stand): 
     with sessions() as session:
         assert session.scalar(select(UpdDocumentRow)) is None
     link = _file(sessions)
-    receipt = _receipt(client, scan_file=link)
+    receipt = _receipt(client, scan_file=link, upd_number="124")  # another УПД
     result = flow.push_receipt(lambda: SqlAlchemyWarehouseUnitOfWork(sessions),
                                lambda: SqlAlchemyPurchasingUnitOfWork(sessions), UUID(receipt["id"]),
                                Actor(name="Кладовщик", department="Склад"), NOW)
@@ -349,8 +349,8 @@ def test_backfill_dry_run_writes_nothing_apply_pushes_each_delivery_once(stand, 
     scan = _file(sessions)
     edo = _file(sessions, UPD_XML, "application/xml", "upd.xml", reading=None)
     _accept(client, _receipt(client, scan_file=scan)["id"])
-    _accept(client, _receipt(client, scan_file=edo)["id"])
-    _receipt(client, scan_file=_file(sessions))  # no line accepted
+    _accept(client, _receipt(client, scan_file=edo, upd_number="124")["id"])
+    _receipt(client, scan_file=_file(sessions), upd_number="125")  # no line accepted
     _accept(client, _receipt(client, upd_number="—", scan_file="")["id"])  # no file
     with sessions() as session:
         assert session.scalar(select(UpdDocumentRow)) is None
