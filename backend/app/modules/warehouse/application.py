@@ -1634,7 +1634,11 @@ def warehouse_lots(
                 ids = {lot.receipt_id for lot in lots if lot.receipt_id is not None}
                 store = getattr(uow, "receipts", None)
                 receipts = store.by_ids(ids) if ids and store is not None else {}
-            lots = sort_stock_lots(lots, sort, desc, group, receipts)
+            arrived: dict = {}
+            if sort == "received_on":  # the acceptance day of each lot, one statement for the whole filter
+                from .labels_application import lot_arrivals
+                arrived = lot_arrivals(uow, [lot.id for lot in lots])
+            lots = sort_stock_lots(lots, sort, desc, group, receipts, arrived)
             start = 0
             if after_id is not None:
                 start = next((index + 1 for index, lot in enumerate(lots) if lot.id == after_id), len(lots))
@@ -1649,7 +1653,7 @@ def warehouse_lots(
 
 STOCK_RECEIPT_SORT_KEYS = ("invoice_number", "invoice_date", "upd_number", "upd_date", "prd_number", "prd_date")
 STOCK_SORT_KEYS = (
-    "type", "grn", "balance", "reserved", "available", "lots", "place", "series", "article", "name", "warehouse",
+    "type", "grn", "balance", "reserved", "available", "lots", "place", "received_on", "series", "article", "name", "warehouse",
     "maker", "maker_article", "supplier_article", "upd_name", "invoice_name", *STOCK_RECEIPT_SORT_KEYS,
 )
 
@@ -1661,6 +1665,7 @@ def _natural(value: str) -> list:
 
 def sort_stock_lots(
     lots: list[StockLot], sort: str, desc: bool, group: str = "", receipts: Mapping[UUID, object] | None = None,
+    arrived: Mapping[UUID, object] | None = None,
 ) -> list[StockLot]:
     """All lots in the order of the grouped stock table (frontend `warehouseGroups` + `compareArticles`): groups of the
     chosen grouping by name (the empty one last), inside a group the rows by the sorted column's value (numbers by
@@ -1672,6 +1677,7 @@ def sort_stock_lots(
     if group not in STOCK_GROUPS:
         raise ValueError(f"Unknown stock group: {group}")
     receipts = receipts or {}
+    arrived = arrived or {}
 
     def value(lot: StockLot):
         if sort in ("balance", "reserved", "available"):
@@ -1681,6 +1687,9 @@ def sort_stock_lots(
         if sort in STOCK_RECEIPT_SORT_KEYS:
             field = getattr(receipts.get(lot.receipt_id), sort, None) if lot.receipt_id is not None else None
             return _natural(field.isoformat() if hasattr(field, "isoformat") else str(field or ""))
+        if sort == "received_on":  # ISO days sort as text; no known day (old lots, no event) — the empty text first
+            day = arrived.get(lot.id)
+            return _natural(day.isoformat() if day else "")
         attribute = {"type": "item_type", "place": "storage_location", "maker": "manufacturer"}.get(sort, sort)
         return _natural(str(getattr(lot, attribute) or ""))
 

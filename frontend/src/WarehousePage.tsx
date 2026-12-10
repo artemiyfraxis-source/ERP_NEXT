@@ -586,7 +586,7 @@ function shelf(location: string) {
 
 /** The columns the grouped table is ordered by (the server's `sort`): every column but «Назначение» and «Файл УПД». */
 const SORT_KEYS = [
-  "type", "grn", "balance", "reserved", "available", "lots", "place", "series", "article", "name", "warehouse",
+  "type", "grn", "balance", "reserved", "available", "lots", "place", "received_on", "series", "article", "name", "warehouse",
   "maker", "maker_article", "supplier_article", "upd_name", "invoice_name", "invoice_number", "invoice_date", "upd_number", "upd_date", "prd_number", "prd_date",
 ] as const;
 type SortKey = typeof SORT_KEYS[number];
@@ -621,6 +621,7 @@ function hasColumnValue(key: ColumnKey, lot: WarehouseLot): boolean {
     case "lots": return true;
     case "type": value = lot.item_type; break;
     case "place": value = lot.storage_location; break;
+    case "received_on": return true; // a column of its own right: the empty cells say «до переноса» or nothing
     case "maker": value = lot.manufacturer; break;
     case "maker_article": value = makerArticle(lot); break;
     case "grn": value = `${lot.grn}${lot.package}`; break;
@@ -643,6 +644,7 @@ function sortValue(item: WarehouseArticle, key: SortKey): string | number {
     case "available": return Number(item.totals?.available ?? quantity(item.lots, "available"));
     case "lots": return item.totals?.lots ?? item.lots.length;
     case "place": return distinct(item.lots, "storage_location");
+    case "received_on": return lot?.received_on ?? "";
     case "series": return distinct(item.lots, "series");
     case "name": return distinct(item.lots, "name");
     case "warehouse": return distinct(item.lots, "warehouse");
@@ -786,6 +788,7 @@ function flatCell(key: ColumnKey, lot: WarehouseLot, pinned: boolean, brief?: It
     case "available": return <td key={key} className={classes("num", pinned && "stock-pin")} title={balanceTitle(lot.balance, lot.reserved, lot.unit)}><strong>{lot.available} {lot.unit}</strong></td>;
     case "reserved": return reserveCell(key, lot.reserved, lot.unit, [lot], pinned);
     case "place": return cutCell(key, lot.storage_location || "—", pinned);
+    case "received_on": return receivedCell(key, [lot], pinned);
     case "warehouse": return cutCell(key, lot.warehouse, pinned);
     case "purpose": return cutCell(key, purposeText(lot.purpose) || "—", pinned);
     case "series": return cutCell(key, lot.series || "—", pinned);
@@ -847,6 +850,7 @@ function articleCell(key: ColumnKey, item: WarehouseArticle, open: () => void, p
     }
     case "lots": return <td key={key} className={classes("num", pinned && "stock-pin")}>{item.totals ? item.totals.lots : "…"}</td>;
     case "place": return <td key={key} className={classes("cut", pinned && "stock-pin")} title={distinct(item.lots, "storage_location") || undefined}>{places(item.lots)}</td>;
+    case "received_on": return receivedCell(key, item.lots, pinned);
     case "warehouse": return dimCell(key, distinct(item.lots, "warehouse"), pinned);
     case "series": return dimCell(key, distinct(item.lots, "series"), pinned);
     case "type": return typeCell(key, distinct(item.lots, "item_type"), pinned);
@@ -886,6 +890,15 @@ function typeCell(key: ColumnKey, text: string, pinned: boolean) {
 }
 
 /** A position's value from its lots: the one they agree on, else «N разн.» with every value in the tooltip. */
+/** «Принято»: the day the lot was accepted, as the server reads it (Moscow day — never the browser's zone). A lot carried over
+ *  from the old system has no such day: an empty cell that says why; a lot without a record — an empty cell. */
+function receivedCell(key: ColumnKey, lots: WarehouseLot[], pinned: boolean) {
+  const shown = agreeing(lots.map((lot) => shortDate(lot.received_on)));
+  if (shown.text) return agreeCell(key, lots.map((lot) => shortDate(lot.received_on)), pinned, "num");
+  const before = lots.length > 0 && lots.every((lot) => lot.received_legacy);
+  return <td key={key} className={classes("cut stock-dim num", pinned && "stock-pin")} title={before ? "принято до переноса в ERP" : undefined}>—</td>;
+}
+
 function agreeCell(key: ColumnKey, values: string[], pinned: boolean, className = "") {
   const shown = agreeing(values);
   if (!shown.text) return <td key={key} className={classes("cut stock-dim", className, pinned && "stock-pin")}>—</td>;

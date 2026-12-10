@@ -14,7 +14,7 @@ import { parseServerTime } from "./serverTime";
 import { StockLinkDialog } from "./StockLinkDialog";
 import { SuggestInput } from "./SuggestInput";
 import { stockQuantity, UndoLast } from "./WarehouseScan";
-import { lotDocuments } from "./warehouseReceiptLogic";
+import { lotDocuments, shortDate } from "./warehouseReceiptLogic";
 import "./warehouseLot.css";
 
 /* The lot window (product walk 08.12, lane ST-3; window standard of 09.12): a row of the stock opens the lot in a modal
@@ -696,6 +696,7 @@ export function LotWindow({ lot, busy, disabled, mutate, onMove, history, readOn
         <div><dt>Резерв</dt><dd className={reserved ? undefined : "dim"} title={reserved ? lot.reserve_note || undefined : undefined}>{reserved ? `${lot.reserved}${unit}` : "—"}</dd></div>
         <div><dt>Место</dt><dd className="big">{lot.storage_location || "без места"}</dd></div>
         <div><dt>Склад</dt><dd>{lot.warehouse}</dd></div>
+        <div><dt>Принято</dt><dd className={lot.received_on ? undefined : "dim"} title={lot.received_on ? undefined : lot.received_legacy ? "принято до переноса в ERP" : undefined}>{lot.received_on ? shortDate(lot.received_on) : "—"}</dd></div>
         <div><dt>Назначение</dt><dd>{purposeText(lot.purpose) || "—"}</dd></div>
       </dl>
       {empty && <p className="warning-inline" role="status">Партия списана целиком — остатка нет.</p>}

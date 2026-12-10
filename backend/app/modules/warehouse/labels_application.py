@@ -306,6 +306,17 @@ def _day(moment: datetime | None) -> date | None:
     return moment.date() if moment.tzinfo is None else moment.astimezone(MOSCOW).date()
 
 
+def lot_arrivals(uow, lot_ids) -> dict[UUID, date | None]:
+    """The day each lot came on stock, as the label says it («поступило …»), for a whole list in one statement. A lot
+    carried over from the old system «came» on the day of the transfer: that is no acceptance, so its day is None
+    (but the lot is in the dict). A lot without any arrival event is absent."""
+    found = uow.warehouse.arrivals(lot_ids)
+    return {
+        lot_id: None if kind == "warehouse.legacy_imported" else _day(moment)
+        for lot_id, (moment, kind) in found.items()
+    }
+
+
 def lot_code(grn: str, package: str) -> str:
     """What the label's codes carry: the ГРН, with «-<пакет>» for a package — the scan field reads it back as that
     lot."""

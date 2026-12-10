@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 
 /** The columns of the two stock tables: «Остатки по позициям» (one row per article) and «Таблица склада» (one row per lot). */
-export type ColumnKey = "type" | "grn" | "balance" | "lots" | "place" | "series" | "article" | "name" | "warehouse" | "available" | "reserved" | "purpose"
+export type ColumnKey = "type" | "grn" | "balance" | "lots" | "place" | "received_on" | "series" | "article" | "name" | "warehouse" | "available" | "reserved" | "purpose"
   | "maker" | ArticleColumn | DocumentColumn;
 /** Three articles of a lot (owner 28.10.2026): «Артикул номенклатуры» is ours (`article`), these two are the maker's and
  *  the seller's codes — off until switched on in «Колонки», they stand right after ours. */
@@ -23,7 +23,7 @@ export const DOCUMENT_WIDTHS: Record<DocumentColumn, number> = {
 // With document columns on, every column but the name gets a fixed width (the % widths of styles.css would grow with
 // the wider table and squeeze the name); the name takes the rest, at least NAME_MIN.
 const FIXED_WIDTHS: Partial<Record<ColumnKey, number>> = {
-  type: 150, grn: 168, balance: 98, lots: 76, available: 96, reserved: 92, place: 110, series: 140, article: 200,
+  type: 150, grn: 168, balance: 98, lots: 76, available: 96, reserved: 92, place: 110, received_on: 96, series: 140, article: 200,
   maker_article: 170, supplier_article: 140,
   warehouse: 92, purpose: 104, maker: 150, ...DOCUMENT_WIDTHS,
 };
@@ -47,8 +47,8 @@ export type ColumnLayouts = Record<TableKind, ColumnLayout>;
 // the same order with «Партий» left out. Since 22.10 the quantity read first is «Свободно» (balance minus reserve): the
 // raw «Остаток» is optional (it stays in the tooltip of «Свободно» and in the group header).
 const DEFAULT_ORDER: Record<TableKind, ColumnKey[]> = {
-  grouped: ["type", "grn", "available", "reserved", "balance", "lots", "place", "series", "article", ...ARTICLE_COLUMNS, "name", "purpose", "warehouse", "maker", ...DOCUMENT_COLUMNS],
-  flat: ["type", "grn", "available", "reserved", "balance", "place", "series", "article", ...ARTICLE_COLUMNS, "name", "purpose", "warehouse", "maker", ...DOCUMENT_COLUMNS],
+  grouped: ["type", "grn", "available", "reserved", "balance", "lots", "place", "received_on", "series", "article", ...ARTICLE_COLUMNS, "name", "purpose", "warehouse", "maker", ...DOCUMENT_COLUMNS],
+  flat: ["type", "grn", "available", "reserved", "balance", "place", "received_on", "series", "article", ...ARTICLE_COLUMNS, "name", "purpose", "warehouse", "maker", ...DOCUMENT_COLUMNS],
 };
 // «Назначение» (the project a lot is kept for) is optional in both tables; «Остаток» is off in both
 // tables: «Свободно» + «Резерв» already say it, and reading the raw balance misleads (owner, 22.10). «Производитель» and
@@ -67,13 +67,14 @@ export const TABLE_KINDS: TableKind[] = ["grouped", "flat"];
 export const COLUMN_TITLES: Record<ColumnKey, string> = {
   name: "Наименование", article: "Артикул номенклатуры", maker_article: "Артикул производителя",
   supplier_article: "Артикул поставщика", grn: "ГРН", balance: "Остаток", lots: "Партий", available: "Свободно", reserved: "Резерв",
-  place: "Место", warehouse: "Склад", purpose: "Назначение", series: "Партия поставщика", type: "Тип", maker: "Производитель",
+  place: "Место", received_on: "Принято", warehouse: "Склад", purpose: "Назначение", series: "Партия поставщика", type: "Тип", maker: "Производитель",
   upd_name: "Наим. по УПД", invoice_name: "Наим. по счёту", invoice_number: "№ счёта", invoice_date: "Дата счёта",
   upd_number: "№ УПД", upd_date: "Дата УПД", prd_number: "№ ПРД", prd_date: "Дата ПРД", upd_file: "Файл УПД",
 };
 
 /** Header tooltips of the columns that need one. */
 export const COLUMN_HINTS: Partial<Record<ColumnKey, string>> = {
+  received_on: "день приёмки партии на склад (как «поступило» на этикетке); пусто — партия принята до переноса в ERP",
   available: "остаток минус резерв", reserved: "под какие заявки — в подсказке ячейки",
   article: "наш общепринятый артикул", maker_article: "артикул, с которым позиция вышла с завода",
   supplier_article: "артикул, под которым позиция в продаже у поставщика",
@@ -139,7 +140,7 @@ export const SPARSE_MIN_LOTS = 20;
 
 /** Whether a column with `filled` of `total` lots holding a value is worth a column. */
 export function filledEnough(key: ColumnKey, filled: number, total: number): boolean {
-  if (REQUIRED_STOCK_COLUMNS.includes(key)) return true;
+  if (REQUIRED_STOCK_COLUMNS.includes(key) || key === "received_on") return true; // asked for by the owner (10.12): never «junk»
   if (filled === 0) return false;
   return total < SPARSE_MIN_LOTS || filled / total >= SPARSE_SHARE;
 }

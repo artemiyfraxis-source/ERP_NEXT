@@ -2836,6 +2836,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .stock-col-reserved { width: 92px; }
 .stock-table td.stock-dim { color: var(--muted-foreground); }
 .stock-col-place { width: 110px; }
+.stock-col-received_on { width: 96px; }
 .stock-col-warehouse { width: 92px; }
 .stock-col-purpose { width: 104px; }
 .stock-col-series { width: 110px; }

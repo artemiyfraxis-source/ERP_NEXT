@@ -303,6 +303,20 @@ def _result(lot: StockLot) -> dict:
     }
 
 
+def _arrival_days(uow: UnitOfWork, lots: list[StockLot]) -> dict[UUID, date | None]:
+    """The day each lot of the page was accepted (the label's «поступило»), one statement for the page."""
+    from .labels_application import lot_arrivals
+    with uow:
+        return lot_arrivals(uow, [lot.id for lot in lots])
+
+
+def _received(arrived: dict[UUID, date | None], lot: StockLot) -> dict:
+    """`received_on` — the day of acceptance (Moscow, ISO), null when the data has none; `received_legacy` — the lot was
+    carried over from the old system: it came before the transfer, the day is not known."""
+    day = arrived.get(lot.id)
+    return {"received_on": day.isoformat() if day else None, "received_legacy": lot.id in arrived and day is None}
+
+
 def receipt_brief(receipt: WarehouseReceipt | None) -> dict | None:
     """The delivery a lot came with, as the lot list shows it (its document columns read the receipt, not the lot)."""
     if receipt is None:
@@ -455,7 +469,7 @@ def lots(
     q: Annotated[str, Query(max_length=255)] = "",
     zero: bool = False,
     warehouse: Annotated[str | None, Query(pattern="^(ЦАР|ЖУК)$")] = None,
-    sort: Annotated[str | None, Query(pattern="^(type|grn|balance|reserved|available|lots|place|series|article|name|warehouse|maker|maker_article|supplier_article|upd_name|invoice_name|invoice_number|invoice_date|upd_number|upd_date|prd_number|prd_date)$")] = None,
+    sort: Annotated[str | None, Query(pattern="^(type|grn|balance|reserved|available|lots|place|received_on|series|article|name|warehouse|maker|maker_article|supplier_article|upd_name|invoice_name|invoice_number|invoice_date|upd_number|upd_date|prd_number|prd_date)$")] = None,
     desc: bool = False,
     group: Annotated[str, Query(pattern="^(type|place|name|series|grn)?$")] = "",
 ) -> dict:
@@ -477,10 +491,12 @@ def lots(
     page = lots[:limit] if limit is not None else lots
     holders = _reserve_holders(request, [lot for lot in page if lot.reserved > 0])
     receipts = lot_receipts(uow_factory(), page)
+    arrived = _arrival_days(uow_factory(), page)
     return {
         "lots": [
             {
                 **_result(lot),
+                **_received(arrived, lot),
                 "reserve_holders": holders.get(lot.id, []),
                 "reserve_note": _reserve_note(holders.get(lot.id, [])),
                 "receipt": receipt_brief(receipts.get(lot.receipt_id)),
