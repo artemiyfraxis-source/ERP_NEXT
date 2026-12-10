@@ -22,5 +22,6 @@
 /* «Сроки проектов»: шаг и его действие в одной ячейке; длинные заголовки чисел — в две строки. */
 .deadlines-table { min-width: 0; }
 .deadlines-table th { white-space: normal; }
-.deadline-step { display: grid; grid-template-columns: 200px max-content; align-items: center; gap: 8px; white-space: normal; }
+.deadline-step { display: grid; grid-template-columns: minmax(160px, 1fr) max-content; align-items: center; gap: 8px; white-space: normal; }
+.deadline-burning { font-weight: 500; }
 .deadline-step button { white-space: nowrap; }

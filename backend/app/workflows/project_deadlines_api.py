@@ -1,9 +1,14 @@
 """HTTP: «Сроки проектов» — экран планировщика (RD6, UX-проход 09.12.2026, макет production 05). Только чтение.
 
 Проекты производственного плана (открытые, `plan_projects`) по сроку: дедлайн, прогноз готовности «Загрузки» (тот же
-расчёт и те же слова состояния, что у «Загрузки» и прогноза отгрузок — `compose_workload`), запас или опоздание в
-рабочих днях по календарю цеха (`work_days_left` от прогноза до дедлайна), шаг, который держит проект, и чей он, и куда
-идти, чтобы его сделать. Нет прогноза — так и сказано, с причиной.
+расчёт, что у «Загрузки» и прогноза отгрузок — `compose_workload`), шаг, который держит проект, чей он и можно ли его
+сделать вызывающему (`can` по его правам). Нет прогноза — так и сказано, с причиной.
+
+Две разные вещи, у каждой одно правило (решение координатора 10.12, ревью #1356):
+* «До срока, раб. дн.» и «горит» — общее правило «Проектов» и главной (`project_deadlines.burning`, календарь цеха
+  `shop_calendar`): проект, который горит там, горит и здесь.
+* «Запас, раб. дн.» — дедлайн минус прогноз в рабочих днях по тому же календарю; состояние — из этого числа на сервере
+  (`slack_state`): < 0 «не успевает», 0–2 «риск», ≥ 3 «в срок». Правило «Загрузки» (календарные дни) не меняется.
 
 Одно чтение проектов на открытие: факты лестницы этапов (`kitset_facts`), из них этапы, закрытые КБ и «Загрузка»;
 производство — ещё одним коротким чтением (сданное цехом, календарь, люди). Правила планирования не меняются."""
@@ -17,17 +22,23 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import select
 
 from app.modules.production.api import production_read_uow_factory, techcards_uow_factory
+from app.modules.production.cutting_infrastructure import CuttingGroupRow, CuttingMemberRow
 from app.modules.production.domain import ProductionStatus
+from app.modules.production.launchable import ready_cards
 from app.modules.production.plan import (
     normalize_project_number, project_markers, summarize_journal, summarize_plan_marks, work_days_left,
 )
 from app.shared.clock import moscow_today
-from app.shared.http_auth import Principal, production_overview_principal
+from app.modules.production.today import made_by
+from app.modules.techcards.project_cards import TechcardStatus
+from app.shared.http_auth import Principal, production_overview_principal, section_allowed
 from app.workflows import project_now
 from app.workflows.finished_goods import read_delivered
 from app.workflows.production_plan import plan_project_closed, plan_projects, project_deadline
+from app.workflows.project_deadlines import burning, shop_calendar
 from app.workflows.production_today_api import _fulfillment
 from app.workflows.production_workload_api import _shipping, compose_workload, shop_capacity
 from app.workflows.project_kitset import closed_from_stages, kitset_facts, project_stages
@@ -39,9 +50,17 @@ ZERO = Decimal(0)
 TECHNOLOGIST, WAREHOUSE, MASTER, SHOP, QC, MANAGER, SUPPLY = (
     "технолог", "склад", "мастер", "цех", "ОТК", "менеджер", "снабжение",
 )
-# Куда вести строку (раздел ERP); подпись кнопки — на экране.
-PLACE_PROJECT, PLACE_KITTING, PLACE_PLAN, PLACE_QC, PLACE_INTAKE = "project", "kitting", "plan", "quality", "intake"
+# Куда вести строку (раздел ERP); подпись кнопки — на экране, по шагу.
+PLACE_PROJECT, PLACE_KITTING, PLACE_PLAN, PLACE_QC, PLACE_INTAKE, PLACE_TECHCARDS, PLACE_SUPPLY = (
+    "project", "kitting", "plan", "quality", "intake", "techcards", "procurement",
+)
 BLOCKER_OWNERS = {"ОЖИД КОМПЛ": SUPPLY}
+# Кто может сделать шаг в своём месте: правка этих разделов (иначе строка — текстом, кто его делает).
+PLACE_SECTIONS = {
+    PLACE_PROJECT: ("projects",), PLACE_KITTING: ("fulfillment",), PLACE_PLAN: ("production",),
+    PLACE_QC: ("quality",), PLACE_INTAKE: ("shipping", "shipping_goods"), PLACE_TECHCARDS: ("techcards",),
+    PLACE_SUPPLY: ("procurement",),
+}
 
 
 @dataclass(frozen=True)
@@ -57,11 +76,12 @@ def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_op
     запущенных заданий → следующий шаг лестницы этапов (`project_now.next_step`)."""
     if blocker:
         text = f"Проект на {blocker}" + (f": {blocker_text}" if blocker_text else "")
-        return Step(text, BLOCKER_OWNERS.get(blocker, MANAGER), PLACE_PROJECT)
+        owner = BLOCKER_OWNERS.get(blocker, MANAGER)
+        return Step(text, owner, PLACE_SUPPLY if owner == SUPPLY else PLACE_PROJECT)
     if unknown_operations:
-        return Step(f"Задать нормы времени: {unknown_operations} оп.", TECHNOLOGIST, PLACE_PROJECT)
+        return Step(f"Задать нормы времени: {unknown_operations} оп.", TECHNOLOGIST, PLACE_TECHCARDS)
     if no_etk or next_step == "Выпустить ТК":
-        return Step("Выпустить ТК", TECHNOLOGIST, PLACE_PROJECT)
+        return Step("Выпустить ТК", TECHNOLOGIST, PLACE_TECHCARDS)
     if next_step == "Набрать комплект":
         return Step(next_step, WAREHOUSE, PLACE_KITTING)
     if unassigned:
@@ -81,14 +101,53 @@ def blocking_step(*, blocker: str, blocker_text: str, next_step: str, unknown_op
 
 # Одно состояние — одно слово (как у «Загрузки»); «неполные нормы» и «нет часов» — это «нет прогноза» с причиной.
 NO_FORECAST = "нет прогноза"
-STATE_ORDER = ("не успевает", "риск", NO_FORECAST, "в срок", "без срока")
+LATE, RISK, ON_TIME = "не успевает", "риск", "в срок"
+STATE_ORDER = (LATE, RISK, NO_FORECAST, ON_TIME, "без срока")
+RISK_WORK_DAYS = 3
+# Этапы проекта, на которых работа цеха ещё не сделана (до ОТК).
+BEFORE_QC = ("", "Новый", "ТК готова", "КБ набрана", "В работе")
 
 
-def forecast_of(row: dict | None, *, no_etk: bool, stage: str) -> tuple[str, str | None, str]:
-    """(состояние, дата прогноза, почему нет прогноза) из строки «Загрузки»."""
+def slack_state(slack: int | None) -> str | None:
+    """Состояние по запасу в рабочих днях (дедлайн − прогноз по календарю цеха): < 0 — «не успевает», 0–2 — «риск»,
+    ≥ 3 — «в срок»; запаса нет (нет прогноза или срока) — None."""
+    if slack is None:
+        return None
+    return LATE if slack < 0 else RISK if slack < RISK_WORK_DAYS else ON_TIME
+
+
+def timing(due: date | None, ready: date | None, today: date, holidays, weekdays) -> tuple[int | None, bool, int | None]:
+    """(рабочих дней до срока, горит ли — правило «Проектов» и главной, запас прогноза до срока в рабочих днях)."""
+    left = work_days_left(due, today, holidays, weekdays) if due else None
+    slack = work_days_left(due, ready, holidays, weekdays) if due and ready else None
+    return left, burning(left), slack
+
+
+def zero_norms(cards, kitsets, closed: frozenset[str]) -> dict[str, int]:
+    """Операций без времени по выданным ЭТК проекта (последняя ревизия КБ): нормы не заданы вовсе или нулевые. Такой КБ
+    «Загрузка» не считает (часов нет) — прогноза нет из-за норм, а не потому, что работа сделана."""
+    current: dict[tuple[str, str], Any] = {}
+    for card in ready_cards([card for card in cards if card.status is TechcardStatus.ISSUED], kitsets, closed):
+        key = (normalize_project_number(card.project), card.index)
+        if key not in current or card.revision >= current[key].revision:
+            current[key] = card
+    found: dict[str, int] = {}
+    for (project, _index), card in current.items():
+        count = sum(1 for step in card.route.steps
+                    if step.unknown_operations or (step.seconds_per_unit <= 0 and step.setup_seconds <= 0))
+        if count:
+            found[project] = found.get(project, 0) + count
+    return found
+
+
+def forecast_of(row: dict | None, *, no_etk: bool, stage: str, zero: int = 0) -> tuple[str, str | None, str]:
+    """(состояние «Загрузки», дата прогноза, почему нет прогноза) из строки «Загрузки»; ``zero`` — операций без времени
+    по выданным ЭТК (`zero_norms`)."""
     if row is None:
         if no_etk:
             return NO_FORECAST, None, "ЭТК не выдана — часов работы нет"
+        if zero and stage in BEFORE_QC:
+            return NO_FORECAST, None, f"нормы времени не заданы: {zero} оп."
         if stage in ("Новый", ""):
             return NO_FORECAST, None, "нет выданных ЭТК с тиражом"
         return NO_FORECAST, None, "работа цеха сделана"
@@ -102,9 +161,25 @@ def forecast_of(row: dict | None, *, no_etk: bool, stage: str) -> tuple[str, str
     return status, row["ready"], ""
 
 
+def unassigned_operations(tasks, made: dict, grouped: set) -> dict[str, int]:
+    """Операций запущенных заданий без исполнителя по проектам — без сделанных (сдано не меньше нужного) и без операций
+    групп резки (их назначают группой)."""
+    found: dict[str, int] = {}
+    for task in tasks:
+        if task.status is not ProductionStatus.RUNNING or task.handed_to:
+            continue
+        free = sum(1 for operation in task.operations
+                   if not operation.operator_ids and operation.id not in grouped
+                   and made.get(operation.id, ZERO) < task.required_units(operation.id))
+        if free:
+            project = normalize_project_number(task.project)
+            found[project] = found.get(project, 0) + free
+    return found
+
+
 @router.get("")
 def deadlines(
-    _principal: Annotated[Principal, Depends(production_overview_principal)],
+    principal: Annotated[Principal, Depends(production_overview_principal)],
     today: Annotated[date, Depends(moscow_today)],
     uow_factory: Annotated[Callable[[], Any], Depends(production_read_uow_factory)],
     techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
@@ -125,15 +200,22 @@ def deadlines(
     ], facts)
     closed = closed_from_stages({kitset.project: stages[kitset.project] for kitset in kitsets})
     tasks = [task for task in facts.tasks if task.status is not ProductionStatus.CANCELLED]
+    running = [task.id for task in tasks if task.status is ProductionStatus.RUNNING and not task.handed_to]
     with uow_factory() as uow:
         delivered = read_delivered(uow, tasks)
         holidays, absences, shift, operators = shop_capacity(uow)
+        done_by_operation, _by_operator = made_by(uow.outputs.active_for_tasks(tuple(running))) if running else ({}, {})
+        grouped = set(uow.session.scalars(
+            select(CuttingMemberRow.operation_id).join(CuttingGroupRow, CuttingGroupRow.id == CuttingMemberRow.group_id)
+            .where(CuttingMemberRow.task_id.in_(running), CuttingMemberRow.state == "active",
+                   CuttingGroupRow.state != "cancelled"))) if running else set()
+    # «Горит» и запас — по календарю цеха, как у «Проектов» и главной.
+    days_off, weekdays = shop_calendar(uow_factory)
     load = compose_workload(
         today, closed, all_cards=list(facts.cards), kitsets=kitsets, goods=list(facts.goods), tasks=tasks,
         delivered=delivered, registry=facts.projects, journal=journal, holidays=holidays, absences=absences,
         shift=shift, operators=operators,
     )
-    weekdays = tuple(shift.weekdays)
     by_project = {normalize_project_number(row["project"]): row for row in load["projects"]}
     no_etk = {normalize_project_number(item) for item in load["no_etk"]}
     # Выданная ЭТК проекта вне реестра — тоже работа цеха со сроком (как в «Загрузке»): строкой здесь.
@@ -142,17 +224,16 @@ def deadlines(
     plan_marks = summarize_plan_marks(facts.events)
     extra = project_now.project_facts(
         kitsets, events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
-        holidays=holidays, weekdays=weekdays,
+        holidays=days_off, weekdays=weekdays,
     )
     cards_of: dict[str, list] = {}
     for card in facts.cards:
         cards_of.setdefault(normalize_project_number(card.project), []).append(card)
-    unassigned: dict[str, int] = {}
-    for task in tasks:
-        if task.status is ProductionStatus.RUNNING and not task.handed_to:
-            free = sum(1 for operation in task.operations if not operation.operator_ids)
-            project = normalize_project_number(task.project)
-            unassigned[project] = unassigned.get(project, 0) + free
+    unassigned = unassigned_operations(tasks, done_by_operation, grouped)
+    # Нормы без времени — только у проектов без строки «Загрузки» (там их считает сама «Загрузка»).
+    missing = {project for project in [*in_plan, *outside] if project not in by_project and project not in no_etk}
+    zero = zero_norms([card for card in facts.cards if normalize_project_number(card.project) in missing],
+                      kitsets, closed) if missing else {}
 
     rows = []
     for project in [*in_plan, *outside]:
@@ -174,25 +255,30 @@ def deadlines(
             kit_picked=bool(markers and markers.kit_picked), ordered=made.ordered if made else ZERO,
             made=made.made if made else ZERO, shipped=made.shipped if made else ZERO,
         ) if stage is not None else ""
-        state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name)
+        state, ready, why = forecast_of(work, no_etk=project in no_etk, stage=stage_name, zero=zero.get(project, 0))
         due = project_deadline(entry, snapshot, cards_of.get(project, []))
+        left, hot, slack = timing(due, date.fromisoformat(ready) if ready else None, today, days_off, weekdays)
+        if made_facts := (extra.get(kitset.project) if kitset else None):
+            hot = made_facts.burning  # та же строка, что в «Проектах»
         if due is None and state != NO_FORECAST:
             state = "без срока"
-        slack = work_days_left(due, date.fromisoformat(ready), holidays, weekdays) if due and ready else None
-        left = work_days_left(due, today, holidays, weekdays) if due else None
+        elif slack is not None:
+            state = slack_state(slack)  # из запаса в рабочих днях, не из календарных дней «Загрузки»
         step = blocking_step(
             blocker=blocker, blocker_text=entry.blocker.text if entry and entry.blocker else "",
-            next_step=next_text, unknown_operations=(work or {}).get("unknown_operations", 0),
+            next_step=next_text,
+            unknown_operations=(work or {}).get("unknown_operations", 0) or (zero.get(project, 0) if not work else 0),
             no_etk=project in no_etk, unassigned=unassigned.get(project, 0),
         )
         rows.append({
             "project": name,
             "customer": (work or {}).get("customer") or (snapshot.customer if snapshot else "") or (kitset.customer if kitset else ""),
-            "deadline": due.isoformat() if due else None, "work_days_left": left,
+            "deadline": due.isoformat() if due else None, "work_days_left": left, "burning": hot,
             "ready": ready, "state": state, "no_forecast": why,
             "slack_days": slack, "hours": (work or {}).get("hours"),
             "stage": stage_name, "unassigned": unassigned.get(project, 0),
             "step": step.text if step else "", "owner": step.owner if step else "", "place": step.place if step else "",
+            "can": bool(step) and section_allowed(principal, PLACE_SECTIONS[step.place], "edit"),
         })
     rows.sort(key=lambda row: (
         STATE_ORDER.index(row["state"]) if row["state"] in STATE_ORDER else 99,

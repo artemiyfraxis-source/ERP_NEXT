@@ -13,19 +13,21 @@ afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, "", "/")
 const planner: Principal = {
   user: { id: "p1", name: "Планировщик", email: "p@example.test", department: "Производство" },
   roles: ["staff"], access_level: "staff",
-  permissions: { production: "view", projects: "view", fulfillment: "view" },
+  permissions: { production: "edit", projects: "view", fulfillment: "edit" },
 } as unknown as Principal;
 
 function row(overrides: Partial<DeadlineRow>): DeadlineRow {
   return { project: "801К.1", customer: "Заказчик", deadline: "2026-12-23", work_days_left: 9, ready: "2026-12-12", state: "в срок",
     no_forecast: "", slack_days: 7, hours: 12, stage: "В работе", unassigned: 0, step: "Изготовить 40 шт", owner: "цех", place: "plan",
-    ...overrides };
+    burning: false, can: true, ...overrides };
 }
 
 const rows = [
-  row({ project: "716К.1", state: "не успевает", deadline: "2026-12-11", ready: "2026-12-15", slack_days: -2, step: "Распределить 7 оп.", owner: "мастер" }),
+  row({ project: "716К.1", state: "не успевает", deadline: "2026-12-11", ready: "2026-12-15", slack_days: -2, step: "Распределить 7 оп.", owner: "мастер",
+    work_days_left: 1, burning: true }),
   row({ project: "802К.1", state: "нет прогноза", ready: null, slack_days: null, no_forecast: "ЭТК не выдана — часов работы нет",
-    step: "Выпустить ТК", owner: "технолог", place: "project" }),
+    step: "Выпустить ТК", owner: "технолог", place: "techcards", can: false }),
+  row({ project: "715К.1", state: "риск", deadline: "2026-12-21", ready: "2026-12-18", slack_days: 1, work_days_left: 7 }),
   row({ project: "708К.2", deadline: "2027-01-15", step: "Набрать комплект", owner: "склад", place: "kitting" }),
 ];
 
@@ -40,16 +42,23 @@ it("lists projects with forecast, signed slack in working days, the holding step
   expect(within(late).getByText("−2")).toHaveClass("tone-danger");
   expect(within(late).getByText("15.12")).toBeInTheDocument();
   expect(within(late).getByText("мастер")).toBeInTheDocument();
-  fireEvent.click(within(late).getByRole("button", { name: "Распределить" }));
+  expect(within(late).getByText("+1")).toHaveClass("tone-danger");  // горит — правило «Проектов»
+  fireEvent.click(within(late).getByRole("button", { name: "Распределить…" }));
   expect(openPlan).toHaveBeenCalledWith("716К.1");
 
   const bare = within(table).getByText("802К.1").closest("tr")!;
   expect(within(bare).getByText("нет прогноза: ЭТК не выдана — часов работы нет")).toBeInTheDocument();
-  expect(within(bare).getByRole("button", { name: "Открыть проект" })).toBeInTheDocument();
+  // Шаг не его — текстом, кто делает.
+  expect(within(bare).queryByRole("button", { name: "Выпустить ТК…" })).toBeNull();
+  expect(within(bare).getByText("делает технолог")).toBeInTheDocument();
+
+  // Цвет запаса — по слову состояния: «+1» при «риск» — жёлтый.
+  const risk = within(table).getByText("715К.1").closest("tr")!;
+  expect(within(risk).getByText("+1")).toHaveClass("tone-warn");
 
   const next = within(table).getByText("708К.2").closest("tr")!;
   expect(within(next).getByText("15.01.2027")).toBeInTheDocument();  // другой год — с годом
-  fireEvent.click(within(next).getByRole("button", { name: "Открыть комплектацию" }));
+  fireEvent.click(within(next).getByRole("button", { name: "Набрать комплект…" }));
   expect(new URLSearchParams(window.location.search).get("section")).toBe("kitting");
   expect(new URLSearchParams(window.location.search).get("q")).toBe("708К.2");
 });

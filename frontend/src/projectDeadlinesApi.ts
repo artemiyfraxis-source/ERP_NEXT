@@ -1,11 +1,12 @@
 import { api } from "./api";
 
-/* «Сроки проектов» планировщика (`workflows/project_deadlines_api.py`): дедлайн, прогноз готовности «Загрузки», запас в
-   рабочих днях, шаг, который держит проект, и чей он. Только чтение. */
+/* «Сроки проектов» планировщика (`workflows/project_deadlines_api.py`): срок, «горит» (правило «Проектов» и главной),
+   прогноз готовности «Загрузки», запас в рабочих днях и состояние из него, шаг, который держит проект, чей он и может ли
+   смотрящий его сделать (`can`). Только чтение. */
 
 export type DeadlineState = "не успевает" | "риск" | "нет прогноза" | "в срок" | "без срока";
-/** Куда ведёт строка: карточка проекта, комплектация, «План по людям», ОТК, приёмка с производства. */
-export type DeadlinePlace = "project" | "kitting" | "plan" | "quality" | "intake" | "";
+/** Куда ведёт строка: карточка проекта, комплектация, «План по людям», ОТК, приёмка с производства, техкарты, снабжение. */
+export type DeadlinePlace = "project" | "kitting" | "plan" | "quality" | "intake" | "techcards" | "procurement" | "";
 
 export interface DeadlineRow {
   project: string;
@@ -13,8 +14,11 @@ export interface DeadlineRow {
   deadline: string | null;
   /** Рабочих дней до дедлайна от сегодня (минус — прошёл). */
   work_days_left: number | null;
+  /** Срок горит: не больше 5 рабочих дней или прошёл — то же правило, что в «Проектах» и на главной. */
+  burning: boolean;
   /** Прогноз готовности «Загрузки». */
   ready: string | null;
+  /** Из запаса в рабочих днях: < 0 «не успевает», 0–2 «риск», ≥ 3 «в срок». */
   state: DeadlineState;
   /** Почему нет прогноза (пусто, если он есть). */
   no_forecast: string;
@@ -27,6 +31,8 @@ export interface DeadlineRow {
   step: string;
   owner: string;
   place: DeadlinePlace;
+  /** Смотрящий может сделать этот шаг (правка нужного раздела); нет — шаг текстом, кто его делает. */
+  can: boolean;
 }
 
 export interface ProjectDeadlinesData {
