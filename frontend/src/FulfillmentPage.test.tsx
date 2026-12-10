@@ -900,10 +900,16 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
   expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toBeInTheDocument();
   expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1)" })).toBeInTheDocument();
   const rows = screen.getAllByRole("row").filter((row) => row.hasAttribute("data-kit-item"));
-  // «Весь заказ» — одна строка на позицию: КБ1 взята («есть, не заведено»), КБ2 ждёт с отметкой — «нет на складе», не «есть».
-  expect(rows.map((row) => [within(row).getAllByRole("cell")[4].textContent, row.querySelector(".status-chip")?.textContent])).toEqual([
-    ["КБ1, КБ2", "нет на складе"],
+  // «Весь заказ» — одна строка на позицию, КБ столбцами: КБ1 взята («есть, не заведено») — можно выдать, КБ2 ждёт с отметкой —
+  // «нет», не «есть»; примечание строки называет и то, и другое не цветом.
+  expect(rows).toHaveLength(1);
+  const cells = [...rows[0].querySelectorAll("td.kit-kb")];
+  expect(cells.map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")])).toEqual([
+    ["ready", "КБ1: нужно 4 шт — можно выдать (есть, не заведено)"],
+    ["none", "КБ2: нужно 4 шт — нет на складе (отмечено)"],
   ]);
+  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toHaveAttribute("data-kb", "ready");
+  expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1)" })).toHaveAttribute("data-kb", "none");
   expect(screen.getByRole("button", { name: "Взять отмеченные (0)" })).toBeDisabled();
 });
 

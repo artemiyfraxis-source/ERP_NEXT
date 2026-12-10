@@ -33,7 +33,7 @@ import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentRet
 import { CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, extraPositions, kbName, kbRow, openExtraFor, portionMax, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
-import { KitTable } from "./FulfillmentKitTable";
+import { KB_STATE_WORDS, KbLegend, kbChipState, KitTable, kitRows } from "./FulfillmentKitTable";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
@@ -577,6 +577,8 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   // Набор одной таблицей (обход 09.12): что нашёл сервер по каждой строке проекта; перечитывается с версиями заявок.
   const found = useFound(project, versionKey, canBulk);
   const foundByLine = useMemo(() => found ? new Map(found.positions.map((item) => [item.line_id, item])) : undefined, [found]);
+  // Цвет чипа КБ — по худшей позиции этой КБ (те же правила, что у ячеек КБ в таблице набора).
+  const kitByPosition = useMemo(() => found ? kitRows(found, requests) : [], [found, requests]);
   // «Выдать…» (owner 06.10.2026): the whole order or the КБ ticked, in one call; the chooser closes once it went through.
   const [choosing, setChoosing] = useState(openIssue);
   const canGive = cardProps.canHandout;
@@ -620,8 +622,10 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
       {requests.map((request) => {
         const { waiting: waitingPositions, absent } = positionStats(request.lines ?? []);
         const waiting = waitingPositions + absent;
-        return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip${tab === request.id ? " active" : ""}`} onClick={() => setTab(request.id)}>
-          {kbOf(request)}{CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}{absent ? ` (нет ${absent})` : ""}
+        const state = kbChipState(request, kitByPosition);
+        return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip kb-chip${tab === request.id ? " active" : ""}`}
+          data-kb={state} title={`${kbOf(request)}: ${KB_STATE_WORDS[state]}`} onClick={() => setTab(request.id)}>
+          <i className="kb-dot" data-kb={state} aria-hidden="true" />{kbOf(request)}{CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}{absent ? ` (нет ${absent})` : ""}
         </button>;
       })}
       {gone.map((request) => <span key={request.id} className="calendar-chip chip-cancelled" title={`Заявка ${request.number} отменена — КБ можно отправить на комплектацию заново из карточки проекта`}>
@@ -638,9 +642,10 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
         foundPositions={foundByLine} />
       : canBulk
         ? found ? <KitTable project={project} requests={requests} found={found} lots={cardProps.lots} busy={Boolean(busyId)} canEdit={canBulk} initialScan={initialScan}
-            run={(operation) => void cardProps.mutate(`project:${project}`, operation)} reload={reload} onCancel={inWindow ? onClose : undefined} />
+            run={(operation) => void cardProps.mutate(`project:${project}`, operation)} reload={reload} onCancel={inWindow ? onClose : undefined}
+            onKb={setTab} />
           : <div className="empty">Загружаю…</div>
-        : <div className="table-wrap"><table className="grid wide"><thead><tr><th>Артикул КД</th><th>Наименование</th><th>По КБ (набрано / нужно)</th><th className="num">Нужно</th><th className="num">Набрано</th></tr></thead><tbody>
+        : <><KbLegend /><div className="table-wrap"><table className="grid wide"><thead><tr><th>Артикул КД</th><th>Наименование</th><th>По КБ (набрано / нужно)</th><th className="num">Нужно</th><th className="num">Набрано</th></tr></thead><tbody>
           {positions.map((position) => <tr key={`${position.article}|${position.name}`}>
             <td>{position.article || "—"}</td><td><strong>{position.name}</strong><ComponentLinks links={position.links} /></td>
             <td>{[...position.kb.values()].map((kb) => <button type="button" key={kb.request.id} className="secondary small" onClick={() => setTab(kb.request.id)}>{kbOf(kb.request)} {round(kb.got + kb.off)} / {round(kb.need)}{kb.off > 0 ? ` · ${round(kb.off)} не заведено` : ""}{kb.absent > 0 ? " · нет на складе" : ""}</button>)}</td>
@@ -648,7 +653,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
             <td className="num">{round(position.got + position.off)}{position.off > 0 && <small>из них {round(position.off)} есть, не заведено</small>}{position.absent > 0 && <small>{round(position.absent)} нет на складе</small>}</td>
           </tr>)}
           {!positions.length && <tr><td colSpan={5} className="empty">Позиций нет.</td></tr>}
-        </tbody></table></div>}
+        </tbody></table></div></>}
   </div>;
 }
 

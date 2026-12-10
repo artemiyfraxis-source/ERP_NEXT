@@ -6,18 +6,19 @@ import { latinKeys, notAGrn, qty, scanLike, versionsOf } from "./FulfillmentPick
 import { matchLabelText } from "./stockCandidates";
 import { CorrectUnitWindow, canCorrectUnit } from "./FulfillmentUnitFix";
 import { CardMenu } from "./IntakeBoardView";
-import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
-import { kbName } from "./fulfillmentBoardModel";
-import { LotPicker, projectOf } from "./FulfillmentPage";
+import { CLOSED_STATUSES, kbName } from "./fulfillmentBoardModel";
+import { closedLine, LotPicker, projectOf } from "./FulfillmentPage";
+import { positionKey } from "./fulfillmentShared";
 import "./fulfillmentBoard.css";
 
 /* Набор проекта одной таблицей (обход склада 09.12.2026, макет 02-nabor-proekta): строки по местам хранения — как идти
    по складу; скан ГРН в единственное поле отмечает строку; одна кнопка «Взять отмеченные (N)» в закреплённой строке.
    «Весь заказ» (владелец 10.12.2026): ОДНА строка на позицию по всем КБ заказа (артикул, наименование и единица те же) —
-   «Нужно» и «Взято» суммой, «КБ» списком; одно «Взять» или «Выбрать…» резервирует всем КБ, которые её ждут, КБ по
-   порядку, каждой своей строкой (сервер `take-items`, всё или ничего). Как разложено по КБ — строкой под таблицей для
-   выбранной строки (без подстрок в таблице). Вкладки КБ остаются построчными (карточка заявки). Редкое — в «⋯» строки. */
+   «Нужно» и «Взято» суммой; одно «Взять» или «Выбрать…» резервирует всем КБ, которые её ждут, КБ по порядку, каждой
+   своей строкой (сервер `take-items`, всё или ничего). Каждая КБ заказа — свой узкий столбец: сколько ей нужно на фоне
+   цвета состояния (см. `kbCell`), раскладка словами — в подсказке ячейки. Место и позиция закреплены слева, «Берём» и
+   «⋯» — справа: при 18–30 КБ вбок прокручивается только середина. Вкладки КБ остаются построчными (карточка заявки). */
 
 type Pair = { request: FulfillmentRequest; line: FulfillmentLine };
 
@@ -34,6 +35,8 @@ export interface KitRow {
   /** Тихая вторая часть состояния — почему так: «по наименованию», «тот же артикул», «похожий артикул». */
   why: string;
   tone: Tone;
+  /** Примечание в строке (не состояние — его несут цвета КБ): «похоже по наименованию — проверьте», «есть, не заведено». */
+  note: string;
   /** «Взять» без выбора: у позиции есть точные партии (`take` > 0). */
   takeable: boolean;
   /** Порядок обхода: 0 — найдено/похоже (по месту), 1 — ждёт, 2 — набрано. */
@@ -72,8 +75,14 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     // Часть взята, точных партий больше нет: сервер называет КБ и сколько им не хватает.
     else if (/^не хватает/.test(item.note)) { state = item.note; tone = "warning"; }
     const bound = picked.find(({ line }) => line.lot)?.line.lot;
+    // Примечание строки — только то, что кладовщику надо сделать или знать сверх цвета КБ.
+    let note = "";
+    if (item.group === "similar") note = state === "похоже — проверьте" ? `${why || "похоже"} — проверьте` : state;
+    else if (item.group === "found" || item.group === "short") note = why && why !== "тот же артикул" ? `найдено ${why} — проверьте` : "";
+    else if (picked.some(({ line }) => isOffBook(line))) note = "есть, не заведено";
+    else if (waiting.some(({ line }) => absentMark(line))) note = "отмечено «нет на складе»";
     rows.push({
-      item, waiting, picked, state, why, tone, order,
+      item, waiting, picked, state, why, tone, order, note,
       place: lot?.place ?? bound?.storage_location ?? "",
       site: lot?.warehouse ?? bound?.warehouse ?? "",
       takeable: (item.group === "found" || item.group === "short") && num(item.take) > 0,
@@ -82,19 +91,87 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
   return rows.sort((a, b) => a.order - b.order || byPlace(a.place, b.place) || a.item.name.localeCompare(b.item.name, "ru"));
 }
 
+/* КБ столбцами с цветом состояния (владелец 10.12.2026: «все КБ видеть … вместо текстового — цветное»). Ячейка позиции
+   в КБ — сколько этой КБ нужно, фон — состояние позиции ДЛЯ ЭТОЙ КБ:
+   нет — ждёт, и ни взятого, ни партий на складе (в т.ч. отмечено «нет на складе»);
+   не полностью — ждёт, взято или найдено меньше нужного, или на складе только похожая партия (проверить);
+   можно выдать — всё взято (партия или «есть, не заведено») или на складе точно хватает («Взять» возьмёт всё), не выдано;
+   выдано — все строки позиции в КБ выданы.
+   Открытые КБ — по ответу «найдено» (`items[].kbs`: нужно / взято / ждёт / возьмёт «Взять»); КБ, которых сервер набора
+   уже не читает («Готов к выдаче», выданные), — по строкам их заявки с тем же ключом позиции. */
+export type KbState = "none" | "part" | "ready" | "issued";
+export const KB_STATES: readonly KbState[] = ["none", "part", "ready", "issued"];
+/** Слова легенды и подсказок: цвет никогда не единственный сигнал. */
+export const KB_STATE_WORDS: Record<KbState, string> = { none: "нет", part: "не полностью", ready: "можно выдать", issued: "выдано" };
+const KB_STATE_TITLES: Record<KbState, string> = { none: "нет на складе", part: "есть не полностью", ready: "можно выдать", issued: "выдано" };
+
+export interface KbCell {
+  state: KbState;
+  need: number;
+  /** «КБ2: нужно 6928 шт — нет на складе» — подсказка и aria-label ячейки. */
+  text: string;
+}
+
+/** Подпись столбца КБ: «КБ7»; довыдача той же КБ — «КБ7 д». */
+export const kbColumnLabel = (request: FulfillmentRequest) => `${kbName(request)}${request.kind === "extra" ? " д" : ""}`;
+
+/** Состояние позиции строки в одной КБ; null — позиции в этой КБ нет. */
+export function kbCell(row: KitRow, request: FulfillmentRequest): KbCell | null {
+  const unit = row.item.unit;
+  const label = kbColumnLabel(request);
+  const say = (state: KbState, need: number, detail = "") =>
+    ({ state, need, text: `${label}: нужно ${qty(need)} ${unit} — ${KB_STATE_TITLES[state]}${detail ? ` (${detail})` : ""}` });
+  const kb = row.item.kbs.find((entry) => entry.request_id === request.id);
+  if (kb) {
+    const need = num(kb.need); const waiting = num(kb.waiting); const taken = num(kb.taken); const take = num(kb.take);
+    const own = (pairs: Pair[]) => pairs.filter((pair) => pair.request.id === request.id);
+    if (waiting <= 0) {
+      const lines = own(row.picked);
+      if (lines.length && lines.every(({ line }) => num(line.issued) > 0)) return say("issued", need);
+      return say("ready", need, lines.some(({ line }) => isOffBook(line)) ? "есть, не заведено" : `взято ${qty(taken)}`);
+    }
+    if (take >= waiting) return say("ready", need, `на складе есть, «Взять» возьмёт ${qty(take)}`);
+    if (taken + take > 0) return say("part", need, [taken > 0 ? `взято ${qty(taken)}` : "", take > 0 ? `на складе ещё ${qty(take)}` : ""].filter(Boolean).join(", "));
+    if (row.item.group === "similar") return say("part", need, "на складе похожая партия — проверьте");
+    return say("none", need, own(row.waiting).some(({ line }) => absentMark(line)) ? "отмечено" : "");
+  }
+  const key = positionKey(row.item);
+  const lines = (request.lines ?? []).filter((line) => positionKey(line) === key);
+  if (!lines.length) return null;
+  const need = lines.reduce((sum, line) => sum + num(line.requirement), 0);
+  if (lines.every((line) => num(line.issued) > 0)) return say("issued", need);
+  const done = lines.filter((line) => num(line.issued) > 0 || closedLine(line));
+  if (done.length === lines.length) return say("ready", need);
+  return say(done.length ? "part" : "none", need);
+}
+
+/** Цвет чипа КБ — по худшей позиции: есть «нет» — красный; иначе есть «не полностью» — жёлтый; всё можно выдать —
+    синий; всё выдано (или заявка закрыта) — зелёный. Без ответа «найдено» — по строкам заявки. */
+export function kbChipState(request: FulfillmentRequest, rows: KitRow[]): KbState {
+  const lines = request.lines ?? [];
+  if (CLOSED_STATUSES.includes(request.status) || (lines.length > 0 && lines.every((line) => num(line.issued) > 0))) return "issued";
+  const states = rows.flatMap((row) => { const cell = kbCell(row, request); return cell ? [cell.state] : []; });
+  if (!states.length) {
+    const open = lines.filter((line) => !closedLine(line) && !(num(line.issued) > 0));
+    return !open.length ? "ready" : open.length < lines.length ? "part" : "none";
+  }
+  if (states.includes("none")) return "none";
+  if (states.includes("part")) return "part";
+  return states.every((state) => state === "issued") ? "issued" : "ready";
+}
+
+/** Строка легенды цветов — рядом с таблицей и чипами. */
+export function KbLegend() {
+  return <ul className="kb-legend" aria-label="Цвета КБ">
+    {KB_STATES.map((state) => <li key={state}><i className="kb-dot" data-kb={state} aria-hidden="true" />{KB_STATE_WORDS[state]}</li>)}
+  </ul>;
+}
+
 /** «в резерв: 24 м · 200 шт» — что резервируют отмеченные строки, по единицам (метры и штуки не складываются). */
 export function takeTotals(rows: KitRow[]) {
   const sums = new Map<string, number>();
   for (const row of rows) sums.set(row.item.unit, (sums.get(row.item.unit) ?? 0) + num(row.item.take));
   return [...sums.entries()].map(([unit, sum]) => `${qty(sum)} ${unit}`.trim()).join(" · ");
-}
-
-/** «КБ1 взято 400 из 400 · КБ2 нужно 300, берём 300» — раскладка позиции по КБ для строки под таблицей. */
-export function splitText(item: FulfillmentFoundItem) {
-  return item.kbs.map((kb) => {
-    const head = num(kb.taken) > 0 ? `${kb.kb} взято ${qty(kb.taken)} из ${qty(kb.need)}` : `${kb.kb} нужно ${qty(kb.need)}`;
-    return num(kb.take) > 0 ? `${head}, берём ${qty(kb.take)}` : head;
-  }).join(" · ");
 }
 
 /** Партия строки, чей ГРН — отсканированный код (регистр, пробелы и русская раскладка сканера не важны; «ГРН/пакет» — тоже). */
@@ -115,7 +192,7 @@ const asCandidates = (lots: FulfillmentFoundLot[]) => lots.map((lot) => ({
 
 type Run = (operation: () => Promise<{ message: string } | unknown>) => void;
 
-export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan }: {
+export function KitTable({ project, requests, found, lots, busy, canEdit, run, reload, onCancel, initialScan, onKb }: {
   project: string;
   requests: FulfillmentRequest[];
   found: FulfillmentFound;
@@ -127,6 +204,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   reload?: () => void | Promise<void>;
   /** «Отмена» слева от главной кнопки: закрывает окно (отметки не сохраняются — их нечего сохранять). */
   onCancel?: () => void;
+  /** Заголовок столбца КБ открывает её вкладку (карточку заявки). */
+  onKb?: (requestId: string) => void;
   /** Скан с доски, который открыл это окно: строка ответа с «отменить» — здесь, а не под окном. */
   initialScan?: FulfillmentScanResult;
 }) {
@@ -163,14 +242,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const scanning = useRef(false);
   const queue = useRef<string[]>([]);
 
-  const shown = rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, row.state,
+  const shown = rows.filter((row) => matchesWords([row.place, row.site, row.item.name, row.item.article, row.state, row.note,
     ...row.item.kbs.map((kb) => kb.kb), ...row.item.lots.map((lot) => lot.grn)], query));
   const takeable = rows.filter((row) => row.takeable);
   const marked = takeable.filter((row) => checked.has(row.item.key));
   const allOn = takeable.length > 0 && marked.length === takeable.length;
   const toggle = (key: string) => setChecked((current) => { const next = new Set(current); if (next.has(key)) next.delete(key); else next.add(key); return next; });
-  // Строка раскладки под таблицей есть всегда (первая строка, пока ни одну не выбрали): окно не прыгает под курсором.
-  const focused = rows.find((row) => row.item.key === focusKey) ?? shown[0] ?? null;
 
   const asItem = (row: KitRow, lotId?: string, only = false): FulfillmentTakeItem => ({
     article: row.item.article, name: row.item.name, unit: row.item.unit,
@@ -297,13 +374,14 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     return items;
   }
 
-  const cols = many ? 14 : 13;
+  const cols = 12 + requests.length;
+  const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
   return <div className="kit-table">
-    <form className="kit-scan" onSubmit={(event) => void submit(event)}>
+    <div className="kit-scan-row"><form className="kit-scan" onSubmit={(event) => void submit(event)}>
       <input ref={field} type="search" value={query} autoFocus autoComplete="off" aria-label="Скан ГРН или поиск по набору"
         placeholder="Сканируйте ГРН с коробки — строка отметится сама; или ищите позицию, артикул, место"
         onChange={(event) => { setQuery(event.target.value); setScanNote(null); }} />
-    </form>
+    </form><KbLegend /></div>
     {scanNote && <div className={scanNote.tone === "ok" ? "fb-scan-res" : "fb-scan-err"} role={scanNote.tone === "ok" ? "status" : "alert"}>
       <span>{scanNote.text}</span>
       {scanNote.scan?.scan_id && <button type="button" className="link-button" disabled={busy} onClick={() => void undoScan()}>отменить</button>}</div>}
@@ -311,9 +389,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       <thead><tr>
         <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
           onChange={(event) => setChecked(event.target.checked ? new Set(takeable.map((row) => row.item.key)) : new Set())} /></label>}</th>
-        <th>Место</th><th>Позиция</th><th className="kit-art">Артикул КД</th>{many && <th className="kit-kbs">КБ</th>}
-        <th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="num kit-take">Берём</th><th className="kit-unit">Ед.</th>
-        <th>ГРН</th><th className="num">На месте</th><th>Состояние</th><th aria-label="Действия" />
+        <th className="kit-place">Место</th><th className="kit-name">Позиция</th><th className="kit-art">Артикул КД</th>
+        {requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[kbChipState(request, rows)]}`}>
+          {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
+            : kbColumnLabel(request)}</th>)}
+        <th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="kit-unit">Ед.</th>
+        <th>ГРН</th><th className="num">На месте</th><th className="kit-note">Примечание</th><th className="num kit-take">Берём</th><th className="kit-act" aria-label="Действия" />
       </tr></thead>
       <tbody>
         {shown.map((row) => {
@@ -330,13 +411,22 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               onClick={() => setFocusKey(key)} onFocus={(event) => { if (keyboardFocus(event.target)) setFocusKey(key); }}>
               <td className="chk">{canEdit && row.takeable && <label className="kit-hit"><input type="checkbox" aria-label={`Взять: ${label}`}
                 checked={checked.has(key)} disabled={busy} onChange={() => toggle(key)} /></label>}</td>
-              <td className="loc" data-label="Место" title={row.site ? `Площадка ${row.site}` : undefined}>{row.place ? `${row.place}${row.site ? ` · ${row.site}` : ""}` : "—"}</td>
+              <td className="loc kit-place" data-label="Место" title={row.site ? `Площадка ${row.site}` : undefined}>{row.place ? `${row.place}${row.site ? ` · ${row.site}` : ""}` : "—"}</td>
               <td className="kit-name" title={row.item.name}>{row.item.name}</td>
               <td className="mono kit-art" data-label="Артикул КД">{row.item.article || "—"}</td>
-              {many && <td className="kit-kbs" data-label="КБ">{row.item.kbs.map((kb) => kb.kb).join(", ")}</td>}
+              {requests.map((request, index) => {
+                const cell = kbCell(row, request);
+                return cell ? <td key={request.id} className={`num kit-kb${edge(index)}`} data-kb={cell.state} title={cell.text} aria-label={cell.text}>{qty(cell.need)}</td>
+                  : <td key={request.id} className={`kit-kb is-out${edge(index)}`} title={`${kbColumnLabel(request)}: позиции нет`} aria-label={`${kbColumnLabel(request)}: позиции нет`} />;
+              })}
               <td className="num kit-need" data-label="Нужно">{qty(row.item.need)}<span className="kit-unit-inline"> {unit}</span></td>
               <td className="num kit-got" data-label="Взято">{num(row.item.taken) > 0 ? qty(row.item.taken) : "—"}</td>
               <td className="num kit-left" data-label="Осталось">{num(row.item.waiting) > 0 ? qty(row.item.waiting) : "—"}</td>
+              <td className="kit-unit">{unit}</td>
+              <td className="mono kit-grn" data-label="ГРН">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
+                : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.item.lots.length > 1 ? ` +${row.item.lots.length - 1}` : ""}` : "—"}</td>
+              <td className="num kit-free" data-label="На месте">{lot && row.item.group !== "picked" ? qty(lot.free) : "—"}</td>
+              <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.note}</td>
               <td className={`num kit-take${(canEdit && (row.takeable || (row.item.group === "similar" && anchor))) ? "" : " is-empty"}`}>{canEdit && row.takeable
                 ? <button type="button" className="secondary small kit-take-one" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
                   onClick={(event) => { event.stopPropagation(); takeOne(row); }}>Взять {qty(row.item.take)}</button>
@@ -345,11 +435,6 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                   onClick={(event) => { event.stopPropagation(); setPicker(picker?.key === key ? null : { kind: "lot", key }); }} aria-expanded={picker?.key === key}
                   aria-label={`Выбрать партию: ${label}`}>Выбрать…</button>
                 : "—"}</td>
-              <td className="kit-unit">{unit}</td>
-              <td className="mono kit-grn" data-label="ГРН">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
-                : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.item.lots.length > 1 ? ` +${row.item.lots.length - 1}` : ""}` : "—"}</td>
-              <td className="num kit-free" data-label="На месте">{lot && row.item.group !== "picked" ? qty(lot.free) : "—"}</td>
-              <td className="kit-state"><StatusChip tone={row.tone} title={row.why ? `${row.state} · ${row.why}` : row.state}>{row.state}{row.why && <span className="kit-why"> · {row.why}</span>}</StatusChip></td>
               <td className="kit-act">
                 <CardMenu items={items} label={row.item.name} />
                 {offBookAt?.key === key && (() => {
@@ -373,8 +458,6 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         {!shown.length && <tr><td colSpan={cols} className="empty">{rows.length ? "По запросу ничего нет — сотрите слова." : "Позиций нет."}</td></tr>}
       </tbody>
     </table></div>
-    {/* Раскладка выбранной позиции по КБ — строкой под таблицей: по ней кладовщик раскладывает материал по комплектам. */}
-    {focused && many && <p className="kit-split" role="status"><b>По КБ · {focused.item.name}:</b> {splitText(focused.item)} {focused.item.unit}</p>}
     {canEdit && <div className="kit-foot">
       <span className="kit-sum">Отмечено <b>{marked.length}</b> из {rows.filter((row) => row.item.group !== "picked").length}
         {marked.length > 0 && <> · в резерв: <b>{takeTotals(marked)}</b></>}</span>

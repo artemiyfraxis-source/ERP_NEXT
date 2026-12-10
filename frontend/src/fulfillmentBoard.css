@@ -182,7 +182,6 @@
 .kit-grid .kit-act > * + * { margin-left: 4px; }
 .kit-grid tr.is-on td { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
 .kit-grid tr.is-picked td { color: var(--muted-foreground); }
-.kit-grid .status-chip { white-space: nowrap; }
 .kit-foot { position: sticky; bottom: -18px; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 -18px -18px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); }
 .kit-sum { margin-right: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .kit-sum b { color: var(--foreground); }
@@ -199,7 +198,6 @@
   .kit-grid .kit-unit-inline { display: inline; }
   .kit-grid td, .kit-grid th { padding-left: 6px; padding-right: 6px; }
   .kit-grid .kit-name { max-width: 200px; white-space: normal; }
-  .kit-grid .status-chip { white-space: normal; }
 }
 /* Галочка: сама маленькая, а нажимается вся ячейка (≥ 44 px на планшете). */
 .kit-grid .kit-hit { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; cursor: pointer; }
@@ -221,36 +219,22 @@
 /* «713К.4 · КБ1, КБ2» не режется многоточием в узкой колонке (1024): заголовок переносится по словам. */
 .board.fb[data-mode="all"] .board-card-title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: break-word; }
 .board.fb .board-card.is-closed .board-card-tail.is-who { color: var(--foreground); white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: normal; word-break: keep-all; }
-/* Состояние строки набора: слово — само состояние, причина — тише (координатор RD3). «Взять» — в ячейке «Берём». */
-.kit-grid .kit-why { font-weight: 400; opacity: .75; }
 .kit-grid .kit-take-one { white-space: nowrap; }
 .project-issue-why { align-self: center; font-size: 12px; }
 @media (max-width: 1180px) { .kit-grid .kit-take { display: table-cell; } }
-@media (max-width: 1180px) { .kit-grid .kit-why { display: none; } }  /* причина — во всплывающей подсказке чипа */
 /* «Весь заказ» одной строкой на позицию (владелец 10.12.2026). Окно набора — по ширине своей таблицы, до 96 % экрана
    (PRINCIPLES «Ширина»): ширину задаёт таблица, а не длинный текст ответа или раскладки — они переносятся по ширине окна. */
 .page-window:has(> .fulfillment-project) { min-width: min(1280px, 100%); max-width: 96vw; }
 .page-window:has(> .fulfillment-project) > .success-banner, .page-window:has(> .fulfillment-project) > .error-banner,
-.fulfillment-project .kit-split, .fulfillment-project .fb-scan-res, .fulfillment-project .fb-scan-err,
+.fulfillment-project .fb-scan-res, .fulfillment-project .fb-scan-err,
 .fulfillment-project .procurement-title, .fulfillment-project .project-kb-bar { width: 0; min-width: 100%; box-sizing: border-box; }
-.kit-grid .kit-kbs { white-space: nowrap; }
-/* Длинная причина состояния переносится в своей ячейке: ширину окна задают колонки, а не текст причины (критика 10.12). */
-.kit-grid .kit-state { max-width: 360px; }
-.kit-grid .kit-state .status-chip { display: inline-block; height: auto; white-space: normal; line-height: 1.35; padding-top: 2px; padding-bottom: 2px; }
 .kit-grid tr.is-focus td { box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--primary) 45%, transparent); }
 .kit-grid tr.is-focus td:first-child { box-shadow: inset 3px 0 0 var(--primary), inset 0 -1px 0 color-mix(in srgb, var(--primary) 45%, transparent); }
-.kit-split { margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); font-size: 13px; font-variant-numeric: tabular-nums; }
-.kit-split b { font-weight: 500; }
 /* Ноутбук 1366: таблица помещается без прокрутки вбок — причина у состояния уходит в подсказку, длинные слова переносятся. */
 @media (max-width: 1500px) {
-  .kit-grid .kit-why { display: none; }
   .kit-grid .kit-name { min-width: 140px; max-width: 220px; white-space: normal; }
-  .kit-grid .kit-kbs { white-space: normal; min-width: 72px; }
-  .kit-grid .kit-state { min-width: 150px; max-width: 190px; }
   .kit-grid .kit-unit { display: none; }  /* единица уходит в «Нужно» */
   .kit-grid .kit-unit-inline { display: inline; }
-  .kit-grid .kit-state .status-chip { display: inline-block; height: auto; line-height: 1.35; padding-top: 2px; padding-bottom: 2px; }
-  .kit-grid .status-chip { white-space: normal; }
   .kit-grid td, .kit-grid th { padding-left: 6px; padding-right: 6px; }
 }
 /* Телефон: окно на весь экран, строка позиции — карточкой: позиция и «⋯» сверху, числа с подписями, кнопка строки на всю
@@ -262,7 +246,7 @@
   .kit-grid thead { display: none; }
   .kit-grid tr.kit-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) auto; gap: 4px 8px; padding: 10px 12px;
     border-bottom: 1px solid var(--border);
-    grid-template-areas: "chk name name name act" ". loc kbs kbs kbs" ". need got left left" ". grn grn free free" ". state state state state" "take take take take take"; }
+    grid-template-areas: "chk name name name act" ". loc loc loc loc" ". need got left left" ". grn grn free free" ". note note note note" "take take take take take"; }
   .kit-table .kit-grid tr.kit-row td { padding: 0; border: 0; background: transparent !important; box-shadow: none; min-width: 0; max-width: none; white-space: normal; }
   .kit-grid tr.kit-row.is-on { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
   /* Артикул КД на телефоне не показывается: карточку узнают по позиции, скан ищет и по артикулу. */
@@ -271,18 +255,59 @@
   .kit-grid tr.kit-row td.kit-name { grid-area: name; font-weight: 500; }
   .kit-grid tr.kit-row td.kit-act { grid-area: act; }
   .kit-grid tr.kit-row td.loc { grid-area: loc; }
-  .kit-grid tr.kit-row td.kit-kbs { grid-area: kbs; }
   .kit-grid tr.kit-row td.kit-need { grid-area: need; text-align: left; }
   .kit-grid tr.kit-row td.kit-got { grid-area: got; text-align: left; }
   .kit-grid tr.kit-row td.kit-left { grid-area: left; text-align: left; }
   .kit-grid tr.kit-row td.kit-grn { grid-area: grn; }
   .kit-grid tr.kit-row td.kit-free { grid-area: free; text-align: left; }
-  .kit-grid tr.kit-row td.kit-state { grid-area: state; }
+  .kit-grid tr.kit-row td.kit-note { grid-area: note; }
+  .kit-grid tr.kit-row td.kit-note:empty { display: none; }
+  /* КБ на телефоне — цвет у чипов КБ над таблицей; в карточке позиции их нет (узко). */
+  .kit-table .kit-grid tr.kit-row td.kit-kb { display: none; }
+  .kit-scan-row { flex-wrap: wrap; }
+  .kit-table > .table-wrap { max-height: none; }
   .kit-grid tr.kit-row td.kit-take { grid-area: take; display: block; text-align: left; }
   .kit-grid tr.kit-row td.kit-take.is-empty, .kit-grid tr.kit-row td.kit-unit { display: none; }
   .kit-grid tr.kit-row td.kit-take button { width: 100%; min-height: 44px; margin-top: 4px; }
   .kit-grid tr.kit-row td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted-foreground); }
   .kit-grid .kit-unit-inline { display: inline; }
   .kit-grid tr.detail td { display: block; padding: 8px; }
-  .kit-split { font-size: 12px; }
 }
+/* КБ столбцами с цветом состояния (владелец 10.12.2026: «все КБ видеть … вместо текстового — цветное»). Ячейка КБ — сколько
+   ей нужно на фоне её состояния; легенда — у поля скана. Место и позиция закреплены слева, «Берём» и «⋯» — справа: при 18–30
+   КБ вбок прокручивается только середина таблицы, шапка закреплена сверху (таблица прокручивается в своей рамке). */
+.kit-scan-row { display: flex; align-items: center; gap: 16px; }
+.kit-scan-row .kit-scan { flex: 1 1 auto; min-width: 0; }
+.kb-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.kb-legend li { display: inline-flex; align-items: center; gap: 4px; }
+.kb-dot { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; background: var(--muted-foreground); }
+.kb-dot[data-kb="none"] { background: var(--kb-none); }
+.kb-dot[data-kb="part"] { background: var(--kb-part); }
+.kb-dot[data-kb="ready"] { background: var(--kb-ready); }
+.kb-dot[data-kb="issued"] { background: var(--kb-issued); }
+.calendar-chip.kb-chip { display: inline-flex; align-items: center; gap: 6px; }
+.kit-table { --kit-chk: 32px; --kit-place: 104px; }
+.kit-table > .table-wrap { overflow: auto; max-height: max(280px, calc(var(--pw-max-h) - 330px)); overscroll-behavior: contain; }
+.kit-grid { border-collapse: separate; border-spacing: 0; }
+.kit-grid td { background: var(--card); }
+.kit-grid th.chk, .kit-grid td.chk, .kit-grid .kit-place, .kit-grid th.kit-name, .kit-grid td.kit-name,
+.kit-grid th.kit-take, .kit-grid td.kit-take, .kit-grid th.kit-act, .kit-grid td.kit-act { position: sticky; z-index: 1; }
+.kit-grid thead th.chk, .kit-grid thead .kit-place, .kit-grid thead th.kit-name, .kit-grid thead th.kit-take, .kit-grid thead th.kit-act { z-index: 3; }
+.kit-grid .chk { left: 0; width: var(--kit-chk); min-width: var(--kit-chk); max-width: var(--kit-chk); }
+.kit-grid .kit-place { left: var(--kit-chk); width: var(--kit-place); min-width: var(--kit-place); max-width: var(--kit-place); overflow: hidden; text-overflow: ellipsis; }
+.kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 260px; box-shadow: 1px 0 0 var(--border); }
+.kit-grid .kit-act { right: 0; width: 40px; min-width: 40px; }
+.kit-grid .kit-take { right: 40px; box-shadow: -1px 0 0 var(--border); }
+.kit-grid th.kit-kb { min-width: 44px; padding: 4px 2px; text-align: center; font-variant-numeric: tabular-nums; }
+.kit-grid td.kit-kb { min-width: 44px; padding: 4px 6px; border-left: 1px solid var(--card); font-weight: 500; }
+.kit-grid .kit-kb.is-first { border-left: 2px solid var(--border); }
+.kit-grid .kit-kb.is-last { border-right: 2px solid var(--border); }
+.kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
+.kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
+.kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
+.kit-table .table-wrap .kit-grid tbody tr.kit-row > td.kit-kb[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }
+.kit-kb-head { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
+.kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
+.kit-grid .kit-note { max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: var(--chip-warning-fg); font-size: 12px; }
+@media (pointer: coarse) { .kit-table { --kit-chk: 52px; } .kit-kb-head { min-height: 40px; } }

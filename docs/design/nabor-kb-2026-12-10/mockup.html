@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Набор: КБ столбцами с цветом состояния — макет</title>
+<style>
+:root {
+  --background: #f7fafa; --foreground: #001a18; --card: #fff; --primary: #00b09b; --accent: #f0f1f5;
+  --muted-foreground: #5f6b85; --border: #e2e4ea; --table-head: #f3f6f6; --table-head-fg: #3d4a5c; --table-zebra: #f3f6f7;
+  --tone-ok: #15803d; --tone-warn: #a16207; --tone-danger: #b91c1c; --tone-info: #1d4ed8;
+  --chip-success-fg: #1e6b3c; --chip-info-fg: #1d4f91; --chip-warning-fg: #7f5300; --chip-danger-fg: #a8231a;
+  --kb-none: color-mix(in srgb, var(--tone-danger) 20%, var(--card));
+  --kb-part: color-mix(in srgb, #eab308 30%, var(--card));
+  --kb-ready: color-mix(in srgb, var(--tone-info) 18%, var(--card));
+  --kb-issued: color-mix(in srgb, var(--tone-ok) 22%, var(--card));
+}
+:root[data-theme="dark"] {
+  --background: #111417; --foreground: #e5e8eb; --card: #191d22; --primary: #19b9a5; --accent: #20252b;
+  --muted-foreground: #939ba4; --border: #2a3037; --table-head: #1d2227; --table-head-fg: #b9c0c8; --table-zebra: #15191d;
+  --tone-ok: #6fcf97; --tone-warn: #e0b04a; --tone-danger: #f08080; --tone-info: #7aa7ff;
+  --chip-success-fg: #86d9a6; --chip-info-fg: #9ab9ff; --chip-warning-fg: #f0c46a; --chip-danger-fg: #f4a59d;
+  --kb-none: color-mix(in srgb, var(--tone-danger) 30%, var(--card));
+  --kb-part: color-mix(in srgb, var(--tone-warn) 32%, var(--card));
+  --kb-ready: color-mix(in srgb, var(--tone-info) 30%, var(--card));
+  --kb-issued: color-mix(in srgb, var(--tone-ok) 28%, var(--card));
+}
+* { box-sizing: border-box; }
+body { margin: 0; font: 14px "Open Sans", "Segoe UI", Arial, sans-serif; color: var(--foreground); background: color-mix(in srgb, #000 35%, var(--background)); }
+.win { margin: 16px auto; max-width: 96vw; width: max-content; min-width: min(1280px, 100%); background: var(--card); border-radius: 12px; border: 1px solid var(--border); overflow: hidden; }
+.head { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.head strong { font-size: 16px; } .muted { color: var(--muted-foreground); font-size: 13px; }
+.x { margin-left: auto; border: 0; background: none; font-size: 20px; color: var(--muted-foreground); }
+.body { padding: 12px 18px 0; display: grid; gap: 8px; }
+.bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card); font-size: 13px; color: var(--foreground); }
+.chip.active { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); font-weight: 600; }
+.chip i, .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.none { background: var(--kb-none); } .part { background: var(--kb-part); } .ready { background: var(--kb-ready); } .issued { background: var(--kb-issued); }
+i.none { background: var(--tone-danger); } i.part { background: #ca8a04; } i.ready { background: var(--tone-info); } i.issued { background: var(--tone-ok); }
+.primary { margin-left: auto; height: 32px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--primary); color: #fff; font-weight: 600; opacity: .55; }
+.why { font-size: 12px; color: var(--muted-foreground); }
+.scanrow { display: flex; gap: 16px; align-items: center; }
+.scanrow input { flex: 1; min-height: 36px; padding: 6px 12px; border: 1px solid var(--primary); border-radius: 8px; font-size: 14px; background: var(--card); color: var(--foreground); }
+.legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.legend span { display: inline-flex; gap: 4px; align-items: center; }
+.wrap { overflow: auto; max-height: calc(100vh - 250px); border: 1px solid var(--border); border-radius: 12px; }
+table { border-collapse: separate; border-spacing: 0; font-size: 13px; }
+th { position: sticky; top: 0; z-index: 2; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 500; text-align: left; padding: 8px; white-space: nowrap; border-bottom: 1px solid var(--border); }
+td { padding: 4px 8px; height: 30px; border-bottom: 1px solid var(--border); white-space: nowrap; background: var(--card); }
+tr:nth-child(even) td { background: var(--table-zebra); }
+.num { text-align: right; font-variant-numeric: tabular-nums; }
+.mono { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.sl { position: sticky; z-index: 1; } th.sl { z-index: 3; }
+.c0 { left: 0; width: 32px; min-width: 32px; max-width: 32px; } .c1 { left: 32px; width: 104px; min-width: 104px; max-width: 104px; overflow: hidden; text-overflow: ellipsis; } .c2 { left: 136px; box-shadow: 1px 0 0 var(--border); }
+.sr { position: sticky; z-index: 1; } th.sr { z-index: 3; } .r1 { right: 0; width: 36px; min-width: 36px; } .r0 { right: 36px; box-shadow: -1px 0 0 var(--border); }
+.name { max-width: 240px; min-width: 200px; overflow: hidden; text-overflow: ellipsis; }
+th.kb { text-align: center; padding: 8px 2px; min-width: 44px; }
+td.kb { text-align: right; padding: 4px 6px; min-width: 44px; font-variant-numeric: tabular-nums; border-left: 1px solid var(--card); font-weight: 500; }
+td.kb.none { color: var(--chip-danger-fg); background: var(--kb-none); } td.kb.part { color: var(--chip-warning-fg); background: var(--kb-part); }
+td.kb.ready { color: var(--chip-info-fg); background: var(--kb-ready); } td.kb.issued { color: var(--chip-success-fg); background: var(--kb-issued); }
+td.kb.off { color: transparent; }
+th.kb.first, td.kb.first { border-left: 2px solid var(--border); }
+th.kb.last, td.kb.last { border-right: 2px solid var(--border); }
+.note { font-size: 12px; color: var(--chip-warning-fg); max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.btn { height: 26px; padding: 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--foreground); font-size: 12px; }
+.foot { position: sticky; bottom: 0; display: flex; gap: 8px; align-items: center; justify-content: flex-end; padding: 12px 18px; margin-top: 8px; border-top: 1px solid var(--border); background: var(--card); }
+.foot .sum { margin-right: auto; color: var(--muted-foreground); font-size: 13px; }
+.foot .primary { margin-left: 0; opacity: 1; }
+</style>
+</head>
+<body>
+<div class="win" id="win"></div>
+<script>
+const params = new URLSearchParams(location.search);
+if (params.get("theme") === "dark") document.documentElement.dataset.theme = "dark";
+const kbCount = Number(params.get("kb") || 3);
+const kbs = Array.from({ length: kbCount }, (_, i) => `КБ${i + 1}`);
+const STATE = { none: "нет на складе", part: "есть не полностью", ready: "можно выдать", issued: "выдано" };
+const items = [
+  ["2B4 · ЦАР", "Наконечник НШВИ 0.34-8", "НШВИ 0.34-8", "шт", 2793, ["ready", "part", "none"], "FRX.26.0000041", 1500, "Взять 1500", ""],
+  ["2B5 · ЦАР", "Провод МГШВ 0,35 белый", "МГШВ 0,35 бел", "м", 6928, ["ready", "ready", "ready"], "FRX.26.0000112", 9000, "Взять 6928", ""],
+  ["3A1 · ЦАР", "Розетка SMA на кабель RG316", "SMA-KFD-316", "шт", 24, ["issued", "ready", "ready"], "FRX.26.0000037", 18, "Взять 16", "по наименованию — проверьте"],
+  ["3A2 · ЦАР", "Трубка ТУТ 6/3 чёрная", "ТУТ 6/3 ч", "м", 12, ["ready", "ready", "ready"], "FRX.26.0000203", 40, "Выбрать…", "похоже по наименованию — проверьте"],
+  ["—", "Кабель RG316", "RG316", "м", 49, ["none", "none", "none"], "—", "", "—", ""],
+  ["—", "Вилка TNC прямая", "TNC-J-316", "шт", 12, ["none", "", "none"], "—", "", "—", "отмечено «нет на складе»"],
+  ["4C2 · ЖУК", "Наконечник кольцевой НКИ 1,5-4", "НКИ 1,5-4", "шт", 60, ["issued", "issued", "ready"], "FRX.26.0000301", "", "—", "есть, не заведено"],
+  ["4C3 · ЖУК", "Втулка обжимная 0,5", "ВО-0,5", "шт", 120, ["part", "", "part"], "FRX.26.0000310", 40, "Взять 40", ""],
+];
+const pattern = (states, i) => states[i % states.length];
+const per = (total, n) => Math.max(1, Math.round(total / n));
+const win = document.getElementById("win");
+const chipState = (i) => kbCount === 3 ? ["part", "none", "none"][i] : ["issued", "ready", "part", "none"][i % 4];
+const waitN = (i) => [8, 7, 7][i] ?? (i % 4 === 0 ? 0 : 3 + (i % 5));
+win.innerHTML = `
+<div class="head"><strong>Набор · ${kbCount === 3 ? "820К.4" : "663К.2"}</strong><span class="muted">КБ ${kbCount}</span><span class="muted">срок 14.12</span><button class="x">×</button></div>
+<div class="body">
+  <div class="muted">КБ: ${kbCount} · набрано 3 из ${items.length} поз. по заказу</div>
+  <div class="bar">
+    <span class="chip active">Весь заказ</span>
+    ${kbs.map((kb, i) => { const s = chipState(i); return `<span class="chip" title="${kb}: ${STATE[s]}"><i class="${s}"></i>${kb}${s === "issued" ? " · закрыто" : s === "ready" ? " ✓" : ` · ждут ${waitN(i)}`}</span>`; }).join("")}
+    <button class="primary">Выдать комплекты</button>
+  </div>
+  <div class="scanrow"><input placeholder="Сканируйте ГРН с коробки — строка отметится сама; или ищите позицию, артикул, место">
+    <div class="legend" aria-label="Цвета КБ"><span><i class="none"></i>нет</span><span><i class="part"></i>не полностью</span><span><i class="ready"></i>можно выдать</span><span><i class="issued"></i>выдано</span></div></div>
+  <div class="wrap"><table>
+    <thead><tr><th class="sl c0"><input type="checkbox" checked></th><th class="sl c1">Место</th><th class="sl c2">Позиция</th><th>Артикул КД</th>
+      ${kbs.map((kb, i) => `<th class="kb${i === 0 ? " first" : ""}${i === kbCount - 1 ? " last" : ""}">${kb}</th>`).join("")}
+      <th class="num">Нужно</th><th class="num">Взято</th><th class="num">Осталось</th><th>Ед.</th><th>ГРН</th><th class="num">На месте</th><th>Примечание</th><th class="num sr r0">Берём</th><th class="sr r1"></th></tr></thead>
+    <tbody>${items.map(([place, name, art, unit, need, states, grn, free, take, note]) => `<tr>
+      <td class="sl c0">${take.startsWith("Взять") ? `<input type="checkbox" ${take !== "Взять 40" ? "checked" : ""}>` : ""}</td>
+      <td class="sl c1 mono">${place}</td><td class="sl c2 name" title="${name}">${name}</td><td class="mono">${art}</td>
+      ${kbs.map((kb, i) => { const s = pattern(states, i); const n = per(need, kbCount); const cls = `kb ${s || "off"}${i === 0 ? " first" : ""}${i === kbCount - 1 ? " last" : ""}`;
+        return s ? `<td class="${cls}" title="${kb}: нужно ${n} ${unit} — ${STATE[s]}">${n.toLocaleString("ru")}</td>` : `<td class="${cls}" title="${kb}: позиции нет в КБ"></td>`; }).join("")}
+      <td class="num">${need.toLocaleString("ru")}</td><td class="num">${states.includes("issued") || states.includes("ready") ? per(need, 3).toLocaleString("ru") : "—"}</td>
+      <td class="num">${states.every((s) => s === "issued") ? "—" : (need - per(need, 3)).toLocaleString("ru")}</td>
+      <td>${unit}</td>
+      <td class="mono">${grn}</td><td class="num">${free === "" ? "—" : free.toLocaleString("ru")}</td>
+      <td class="note" title="${note}">${note}</td><td class="num sr r0">${take === "—" ? "—" : `<button class="btn">${take}</button>`}</td><td class="sr r1">⋯</td></tr>`).join("")}</tbody>
+  </table></div>
+</div>
+<div class="foot"><span class="sum">Отмечено <b>4</b> из 8 · в резерв: <b>1 516 шт · 6 940 м</b></span><button class="btn">Отмена</button><button class="primary">Взять отмеченные (4)</button></div>`;
+</script>
+</body>
+</html>
