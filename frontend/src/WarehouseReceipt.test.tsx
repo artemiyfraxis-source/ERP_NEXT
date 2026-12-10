@@ -587,12 +587,101 @@ it("resumes a recent supply: its accepted lots come back as read-only rows", asy
     "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }, lots: [lot] }),
   });
   await openSupply();
-  fireEvent.change(await screen.findByLabelText("Продолжить поставку"), { target: { value: "r1" } });
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
 
   expect(await screen.findByText("FRX.26.0000009", { selector: ".wr-grn" })).toBeInTheDocument();
   expect(screen.getByText("1F4")).toBeInTheDocument();
   expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Ромашка");
   expect(screen.getByLabelText("№ УПД *")).toHaveValue("5");
+});
+
+it("the opened delivery has its own «Закрыть поставку…»: the same confirmation, then the window starts a new delivery", async () => {
+  const calls = mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }] }),
+    "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }, lots: [lot] }),
+    "GET /api/stock/receipts/r1/unaccepted": () => json({ lines: 2, accepted: 1, missing: ["CON-2"] }),
+    "POST /api/stock/receipts/r1/close": () => json({ id: "r1", closed: true }),
+  });
+  await openSupply();
+  expect(screen.queryByRole("button", { name: "Закрыть поставку…" })).not.toBeInTheDocument(); // no delivery opened yet
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await screen.findByText("FRX.26.0000009", { selector: ".wr-grn" });
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть поставку…" }));
+  expect(await screen.findByText("Из 2 строк скана принято 1; не принята: CON-2.")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Причина закрытия"), { target: { value: "Скан посчитан неверно" } });
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть поставку" }));
+  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/r1/close"))?.body).toEqual({ reason: "Скан посчитан неверно" }));
+  await waitFor(() => expect(screen.getByLabelText("№ УПД *")).toHaveValue(""));
+});
+
+it("closing the shown delivery names the typed rows that are dropped", async () => {
+  const finished = false;
+  mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }] }),
+    "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }, lots: [lot] }),
+    "GET /api/stock/receipts/r1/unaccepted": () => json({ lines: 2, accepted: finished ? 2 : 1, missing: finished ? [] : ["CON-2"], finished }),
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await screen.findByText("FRX.26.0000009", { selector: ".wr-grn" });
+  type("Артикул", "A", 2); type("Кол-во", "1", 2);
+  fireEvent.click(await screen.findByRole("button", { name: "Закрыть поставку…" }));
+  expect(await screen.findByText("В окне 1 непринятая строка — она будет сброшена.")).toBeInTheDocument();
+  const ask = screen.getByRole("dialog", { name: "Закрыть поставку" });
+  // the danger button is on the left, the way back on the right
+  const buttons = within(ask).getAllByRole("button").map((button) => button.textContent);
+  expect(buttons.indexOf("Закрыть поставку")).toBeLessThan(buttons.indexOf("Вернуться"));
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться" }));
+});
+
+it("a delivery the server says is finished has no «Закрыть поставку…»", async () => {
+  mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }] }),
+    "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, supplier: "ООО Ромашка", upd_number: "5", lots_count: 1 }, lots: [lot] }),
+    "GET /api/stock/receipts/r1/unaccepted": () => json({ lines: 1, accepted: 1, missing: [], finished: true }),
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await screen.findByText("FRX.26.0000009", { selector: ".wr-grn" });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(screen.queryByRole("button", { name: "Закрыть поставку…" })).not.toBeInTheDocument();
+});
+
+it("the list of deliveries to continue closes on Esc", async () => {
+  mockApi({ "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, id: "r1", supplier: "Открытая", upd_number: "5", continuable: true }] }) });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  expect(await screen.findByRole("list", { name: "Незаконченные поставки" })).toBeInTheDocument();
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Незаконченные поставки" })).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.mouseDown(document.body);
+  await waitFor(() => expect(screen.queryByRole("list", { name: "Незаконченные поставки" })).not.toBeInTheDocument());
+});
+
+it("a row equal to a lot of the CLOSED delivery of the same УПД asks first and «Принять все» stops there", async () => {
+  const calls = mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, id: "r2", supplier: "ООО Ромашка", upd_number: "—", lots_count: 0 }] }),
+    "GET /api/stock/receipts/r2": () => json({ receipt: { ...receipt, id: "r2", supplier: "ООО Ромашка", upd_number: "—", lots_count: 0 }, lots: [],
+      earlier: [{ ...lot, article: "XHP-4", inbound: "50.000", unit: "шт", grn: "PPM.26.000050", delivery_closed_at: "2026-11-30T10:00:00+03:00" }] }),
+    "POST /api/stock/receipts/r2/accept": (call) => json({ lot: { ...lot, id: `l-${call.body?.article}`, grn: `PPM.26.0${call.body?.article}`,
+      storage_location: String(call.body?.storage_location) }, label_job_id: null, label_error: "" }),
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
+  await screen.findByText(/Поставка продолжена/);
+  type("Артикул", "xhp-4", 1); type("Кол-во", "50", 1);
+  type("Артикул", "C", 2); type("Кол-во", "1", 2);
+  chooseCategories();
+  expect(await screen.findByText("уже принято в закрытой поставке от 30.11: ГРН PPM.26.000050")).toBeInTheDocument();
+  fireEvent.click(bulkAccept()!);
+  expect(await screen.findByText(/повторяет принятую в закрытой поставке от 30\.11 \(ГРН PPM\.26\.000050\)/)).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(0);
 });
 
 it("scans a УПД: fills the empty header fields, appends the lines and shows the note", async () => {
@@ -1114,7 +1203,8 @@ it("a row equal to one already accepted asks «Принять ещё раз?»; 
       storage_location: String(call.body?.storage_location) }, label_job_id: null, label_error: "" }),
   });
   await openSupply();
-  fireEvent.change(await screen.findByLabelText("Продолжить поставку"), { target: { value: "r1" } }); // F5 in the middle
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ })); // F5 in the middle
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить: / }));
   await screen.findByText("PPM.26.000050", { selector: ".wr-grn" });
   type("Артикул", "A", 2); type("Кол-во", "1", 2);
   type("Артикул", "xhp-4", 3); type("Кол-во", "50", 3);
@@ -1122,7 +1212,7 @@ it("a row equal to one already accepted asks «Принять ещё раз?»; 
   chooseCategories();
   expect(screen.getByText("уже принято в этой поставке: ГРН PPM.26.000050")).toBeInTheDocument();
   fireEvent.click(bulkAccept()!);
-  expect(await screen.findByText(/^Принято: 1 позицию; строка 3 повторяет принятую \(ГРН PPM\.26\.000050\)/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Принято: 1 позицию; строка 3 повторяет принятую в этой поставке \(ГРН PPM\.26\.000050\)/)).toBeInTheDocument();
   expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.article)).toEqual(["A"]);
   // its own «Принять» asks in the ERP window; «Вернуться» sends nothing
   fireEvent.click(rowAccept(3));
@@ -1186,8 +1276,29 @@ it("«Продолжить поставку» offers only deliveries that can be
     ] }),
   });
   await openSupply();
-  const select = await screen.findByLabelText("Продолжить поставку");
-  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выбрать —", expect.stringMatching(/^Открытая · УПД 5/)]);
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку \(1\)/ }));
+  const list = await screen.findByRole("list", { name: "Незаконченные поставки" });
+  expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual([expect.stringMatching(/^Открытая · УПД 5/)]);
+});
+
+it("«Закрыть поставку…» sits in the row of the list: it names what is not accepted, needs a reason, and the delivery leaves the list", async () => {
+  let closed = false;
+  const calls = mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: closed ? [] : [{ ...receipt, id: "r1", supplier: "Открытая", upd_number: "5", continuable: true }] }),
+    "GET /api/stock/receipts/r1/unaccepted": () => json({ lines: 5, accepted: 4, missing: ["CON-5 — Разъём"] }),
+    "POST /api/stock/receipts/r1/close": () => { closed = true; return json({ id: "r1", closed: true }); },
+  });
+  await openSupply();
+  fireEvent.click(await screen.findByRole("button", { name: /^Продолжить поставку/ }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Закрыть поставку: Открытая/ }));
+  expect(await screen.findByText("Из 5 строк скана принято 4; не принята: CON-5 — Разъём.")).toBeInTheDocument();
+  const confirm = screen.getByRole("button", { name: "Закрыть поставку" });
+  expect(confirm).toBeDisabled(); // the reason is mandatory
+  fireEvent.change(screen.getByLabelText("Причина закрытия"), { target: { value: "Строка принята отдельно" } });
+  fireEvent.click(confirm);
+  expect(await screen.findByText("Поставка закрыта")).toBeInTheDocument();
+  expect(calls.find((call) => call.path.endsWith("/close"))?.body).toEqual({ reason: "Строка принята отдельно" });
+  await waitFor(() => expect(screen.queryByRole("button", { name: /^Продолжить поставку/ })).not.toBeInTheDocument());
 });
 
 it("the rack layout did not load: the header says places are checked by their form only, once", async () => {

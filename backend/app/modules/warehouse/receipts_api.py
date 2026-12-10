@@ -54,8 +54,11 @@ from .receipts_application import (
     ExpectedInReceiving,
     accept_receipt_line,
     acceptance_of,
+    close_receipt,
     continuable,
+    unaccepted_lines,
     open_or_create_receipt,
+    receipt_earlier,
     receipt_with_lots,
     recent_receipts,
     scan_file,
@@ -139,11 +142,18 @@ def receipt_dict(receipt: WarehouseReceipt, lots_count: int) -> dict:
         "created_at": receipt.created_at.isoformat(),
         "created_by": receipt.created_by,
         "lots_count": lots_count,
+        "closed": receipt.is_closed,
     }
 
 
 def _lot(lot, receipt: WarehouseReceipt | None) -> dict:
     return {**_result(lot), "receipt": receipt_brief(receipt)}
+
+
+def _earlier(pairs) -> list[dict]:
+    """The lots of the other deliveries of the same УПД; a closed delivery says when it was closed."""
+    return [{**_lot(lot, other), "delivery_closed_at": other.closed_at.isoformat() if other.closed_at else None}
+            for other, lot in pairs]
 
 
 def _checked(operation):
@@ -181,7 +191,7 @@ def new_receipt(
     """A new delivery, or the open one of the same supplier + № УПД + date on this warehouse (`found: true`, its
     `created_by` / `created_at` say who started it and when) — never a second delivery for one paper УПД."""
     opened = _checked(lambda: open_or_create_receipt(uow_factory(), payload.header(), principal.actor, now))
-    return {**receipt_dict(opened.receipt, opened.lots_count), "found": opened.found}
+    return {**receipt_dict(opened.receipt, opened.lots_count), "found": opened.found, "earlier": _earlier(opened.earlier)}
 
 
 @router.get("/receipts/files/{file_id}")
@@ -197,6 +207,34 @@ def receipt_scan_file(
     return file_response(content, name)
 
 
+class ClosePayload(BaseModel):
+    reason: str = Field(default="")  # its length is checked by the delivery itself (a Russian 422)
+
+
+@router.get("/receipts/{receipt_id}/unaccepted")
+def receipt_unaccepted(
+    receipt_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """`{lines, accepted, missing, finished}` — what the delivery's read УПД scan has that is not on stock (for «Закрыть поставку…»)."""
+    return _checked(lambda: unaccepted_lines(uow_factory(), receipt_id))
+
+
+@router.post("/receipts/{receipt_id}/close")
+def close_delivery(
+    receipt_id: UUID,
+    payload: ClosePayload,
+    principal: Annotated[Principal, Depends(warehouse_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: UowFactory,
+) -> dict:
+    """«Закрыть поставку…»: `{reason}` (required) — the delivery will never be completed; it is no longer offered or
+    joined and takes no lines. Journaled; moves no stock."""
+    closed = _checked(lambda: close_receipt(uow_factory(), receipt_id, payload.reason, principal.actor, now))
+    return {**receipt_brief(closed), "closed": True, "closed_reason": closed.closed_reason}
+
+
 @router.get("/receipts/{receipt_id}")
 def receipt(
     receipt_id: UUID,
@@ -204,7 +242,8 @@ def receipt(
     uow_factory: UowFactory,
 ) -> dict:
     found, lots = _checked(lambda: receipt_with_lots(uow_factory(), receipt_id))
-    return {"receipt": receipt_dict(found, len(lots)), "lots": [_lot(lot, found) for lot in lots]}
+    earlier = _checked(lambda: receipt_earlier(uow_factory(), receipt_id))
+    return {"receipt": receipt_dict(found, len(lots)), "lots": [_lot(lot, found) for lot in lots], "earlier": _earlier(earlier)}
 
 
 @router.post("/receipts/learning-preview")

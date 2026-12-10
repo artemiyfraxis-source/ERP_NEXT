@@ -4,6 +4,7 @@ import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from ".
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
 import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
 import { formatWallMoment, knownUnit, plural, UNIT_CHOICES } from "./format";
+import { CloseDeliveryWindow, closeDeliveryApi } from "./CloseDeliveryWindow";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -13,7 +14,7 @@ import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import {
-  GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader,
+  GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, earlierLines, twinWhere, joinHeader,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
   labelCount, lineFromLot as lotLine, lineTitle, ruleWords, loadUnresolved, mergeHeader, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
@@ -72,6 +73,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [receipt, setReceipt] = useState<ReceiptDoc | null>(null);
   const [scanFile, setScanFile] = useState("");
   const [recent, setRecent] = useState<ReceiptDoc[]>([]);
+  const [resumeOpen, setResumeOpen] = useState(false);
+  const resumeBox = useRef<HTMLDivElement>(null);
+  const [closing, setClosing] = useState<{ id: string; title: string; warning: string } | null>(null);
+  // the lots of the other (closed) deliveries of this УПД: a typed row equal to one of them is asked about, not accepted twice
+  const earlierRef = useRef<ReceiptLine[]>([]);
+  // does the server say the shown delivery still has scan lines not on stock (only then it can be closed)
+  const [unfinished, setUnfinished] = useState(false);
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [scanning, setScanning] = useState(false);
@@ -133,6 +141,25 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     void warehouseApi.receipts(20).then(({ receipts }) => { if (!cancelled) setRecent(receipts); }).catch(() => undefined);
     return () => { cancelled = true; };
   }, []);
+  // the server says whether the shown delivery still has scan lines not on stock (the window never knows lines it did not load)
+  const acceptedHere = lines.filter((line) => line.accepted).length;
+  useEffect(() => {
+    if (!receipt) { setUnfinished(false); return; }
+    let live = true;
+    closeDeliveryApi.unaccepted(receipt.id).then((state) => { if (live) setUnfinished(state.finished !== true); }, () => { if (live) setUnfinished(false); });
+    return () => { live = false; };
+  }, [receipt?.id, acceptedHere]);
+  // the list of deliveries to continue closes on Esc and on a click outside it
+  useEffect(() => {
+    if (!resumeOpen) return;
+    const close = (event: Event) => {
+      if (event instanceof KeyboardEvent) { if (event.key === "Escape") { event.stopPropagation(); setResumeOpen(false); } return; }
+      if (resumeBox.current && event.target instanceof Node && !resumeBox.current.contains(event.target)) setResumeOpen(false);
+    };
+    document.addEventListener("keydown", close, true);
+    document.addEventListener("mousedown", close);
+    return () => { document.removeEventListener("keydown", close, true); document.removeEventListener("mousedown", close); };
+  }, [resumeOpen]);
   useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
   // rows whose lot may be on stock outlive the window (close, F5) until the server says what happened to them
   useEffect(() => { if (receipt) saveUnresolved(receipt.id, lines); }, [receipt, lines]);
@@ -533,7 +560,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   async function resume(id: string) {
     setError("");
     try {
-      const { receipt: saved, lots } = await warehouseApi.receipt(id);
+      const loaded = await warehouseApi.receipt(id);
+      const { receipt: saved, lots } = loaded;
+      earlierRef.current = earlierLines((loaded as { earlier?: unknown }).earlier);
       // rows of this delivery whose lot may be on stock come back locked, as they went, and are asked about at once
       const restored = loadUnresolved(id);
       epoch.current += 1;
@@ -614,6 +643,22 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const unknownText = (left: ReceiptLine[]) => `По ${left.length} ${plural(left.length, ["строке", "строкам", "строкам"])} исход неизвестен — партия могла быть принята. `
     + `Проверьте склад по артикулу: ${left.map((line) => line.article.trim() || "без артикула").join(", ")}.`;
 
+  /** «Закрыть поставку…»: rows with an unknown outcome are settled first (the identical request is asked again) and one still
+   *  unknown blocks the close; the typed rows that would be dropped with the shown delivery are named in the question. */
+  async function askClose(id: string, title: string) {
+    if (busy || checking || inFlight.size > 0) return;
+    const { left, found } = await settleUnknown();
+    if (found) return; // the found rows are shown accepted first
+    const shown = id === receipt?.id;
+    if (left.length && shown) {
+      setError(`${unknownText(left)} Пока исход неизвестен, поставку закрыть нельзя: проверьте склад и откройте окно снова.`);
+      return;
+    }
+    const plain = shown ? linesRef.current.filter((line) => !line.accepted && !isBlankLine(line) && !line.unknown && !line.stuck).length : 0;
+    setClosing({ id, title, warning: plain
+      ? `В окне ${plain} ${plural(plain, ["непринятая строка", "непринятые строки", "непринятых строк"])} — ${plural(plain, ["она будет сброшена", "они будут сброшены", "они будут сброшены"])}.` : "" });
+  }
+
   async function askResume(id: string) {
     if (!id || busy || checking) return;
     const { left, found } = await settleUnknown();
@@ -674,6 +719,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const current = receiptRef.current;
     if (!current) {
       const created = await warehouseApi.createReceipt(fields);
+      earlierRef.current = earlierLines((created as { earlier?: unknown }).earlier);
       setReceiptDoc(created);
       if (!created.found) return created;
       await joinOpen(created);
@@ -692,7 +738,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const started = `Поставка по этому УПД уже начата ${saved.created_by || "другим пользователем"}, ${formatWallMoment(saved.created_at)} — продолжаем её`;
     let lots: WarehouseLot[];
     try {
-      ({ lots } = await warehouseApi.receipt(saved.id));
+      const loaded = await warehouseApi.receipt(saved.id);
+      lots = loaded.lots;
+      earlierRef.current = earlierLines((loaded as { earlier?: unknown }).earlier);
     } catch (reason) {
       setError(`${started}, но её принятые строки не загрузились: ${failureText(reason, "ошибка сервера")}. Откройте её через «Продолжить поставку»`);
       return;
@@ -732,11 +780,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (!rows.length || busy) return;
     if (row !== null && !again) {
       const line = snapshot[row];
-      const twin = !line.unknown && !line.confirm_duplicate ? duplicateOf(line, snapshot) : undefined;
+      const twin = !line.unknown && !line.confirm_duplicate ? duplicateOf(line, [...snapshot, ...earlierRef.current]) : undefined;
       if (twin) {
         setAsk({
           title: "Принять ещё раз?", yes: "Принять ещё раз", tone: "primary",
-          text: `В этой поставке уже есть ${lineWords(twin)}, ГРН ${twin.accepted!.grn}. Принять строку ${row + 1} ещё одной партией?`,
+          text: `${twinWhere(twin)[0].toUpperCase()}${twinWhere(twin).slice(1)} уже есть ${lineWords(twin)}, ГРН ${twin.accepted!.grn}. Принять строку ${row + 1} ещё одной партией?`,
           run: () => void acceptRows(row, true),
         });
         return;
@@ -771,9 +819,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         for (const [index, at] of rows.entries()) {
           const id = ids.get(at)!;
           const line = { ...snapshot[at], acceptance_id: id };
-          const twin = !line.unknown && !line.confirm_duplicate && !confirmed.has(id) ? duplicateOf(line, [...linesRef.current, ...done]) : undefined;
+          const twin = !line.unknown && !line.confirm_duplicate && !confirmed.has(id) ? duplicateOf(line, [...linesRef.current, ...done, ...earlierRef.current]) : undefined;
           if (twin) {
-            setNote(`${accepted ? `Принято: ${accepted} ${plural(accepted, POSITIONS)}; ` : ""}строка ${at + 1} повторяет принятую (ГРН ${twin.accepted!.grn}) — `
+            setNote(`${accepted ? `Принято: ${accepted} ${plural(accepted, POSITIONS)}; ` : ""}строка ${at + 1} повторяет принятую ${twinWhere(twin)} (ГРН ${twin.accepted!.grn}) — `
               + "примите её своей кнопкой «Принять», если это вторая партия; остальные ждут");
             return;
           }
@@ -878,6 +926,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setLines([emptyLine()]);
     epoch.current += 1;
     setReceiptDoc(null);
+    earlierRef.current = [];
     setScanFile("");
     setScanPages([]);
     setScanEdo(false);
@@ -1051,8 +1100,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       head = <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>;
     }
     const ready = state.kind === "ready" && !line.unknown;
-    const twin = ready && !line.confirm_duplicate ? duplicateOf(line, lines) : undefined;
-    const warning = !ready ? "" : twin ? `уже принято в этой поставке: ГРН ${twin.accepted!.grn}`
+    const twin = ready && !line.confirm_duplicate ? duplicateOf(line, [...lines, ...earlierRef.current]) : undefined;
+    const warning = !ready ? "" : twin ? `уже принято ${twinWhere(twin)}: ГРН ${twin.accepted!.grn}`
       : line.notice || (articleLooksLikeName(line) ? "артикул похож на наименование" : line.expected && !line.confirm_expected ? `ожидается в Приёмке: ${line.expected}` : "");
     const ok = ready ? <span className="wr-status-ok" aria-label="готова">✓</span> : null;
     const remark = warning ? <span className="wr-status-warn">{warning}</span> : null;
@@ -1116,14 +1165,22 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           <h2>Поставка</h2>
           <span className="wr-top-sub">{subtitle}</span>
           <span className="rg-spacer" />
-          {continuable.length > 0 && <label className="wr-resume">Продолжить поставку
-            <select aria-label="Продолжить поставку" value="" disabled={busy || inFlight.size > 0} onChange={(event) => void askResume(event.target.value)}>
-              <option value="">— выбрать —</option>
-              {continuable.map((item) => <option key={item.id} value={item.id}>
-                {[item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ")}
-              </option>)}
-            </select>
-          </label>}
+          {continuable.length > 0 && <div className="wr-resume-box" ref={resumeBox}>
+            <button type="button" className="secondary small" aria-expanded={resumeOpen}
+              disabled={busy || inFlight.size > 0} onClick={() => setResumeOpen((open) => !open)}>Продолжить поставку ({continuable.length})</button>
+            {resumeOpen && <div className="wr-resume-list" data-esc-layer role="list" aria-label="Незаконченные поставки">
+              {continuable.map((item) => {
+                const what = [item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ");
+                return <div key={item.id} role="listitem" className="wr-resume-row">
+                  <span className="wr-resume-what" title={what}>{what}</span>
+                  <button type="button" className="secondary small" aria-label={`Продолжить: ${what}`} onClick={() => { setResumeOpen(false); void askResume(item.id); }}>Продолжить</button>
+                  <button type="button" className="danger small" aria-label={`Закрыть поставку: ${what}`} onClick={() => { setResumeOpen(false); void askClose(item.id, what); }}>Закрыть поставку…</button>
+                </div>;
+              })}
+            </div>}
+          </div>}
+          {receipt && unfinished && <button type="button" className="danger small" disabled={busy || checking || inFlight.size > 0}
+            onClick={() => void askClose(receipt.id, [header.supplier || "без поставщика", header.upd_number ? `УПД ${header.upd_number}` : ""].filter(Boolean).join(" · "))}>Закрыть поставку…</button>}
           <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={() => void requestClose()}>×</button>
         </header>
         <div className="wr-body">
@@ -1309,6 +1366,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           </div>
         </div>
       </PageWindow>}
+      {closing && <CloseDeliveryWindow id={closing.id} title={closing.title} warning={closing.warning} onClose={() => setClosing(null)}
+        onDone={() => {
+          const wasShown = closing.id === receipt?.id;
+          setClosing(null);
+          if (wasShown) startNext();
+          else void warehouseApi.receipts(20).then(({ receipts }) => setRecent(receipts)).catch(() => undefined);
+          setNote("Поставка закрыта");
+        }} />}
       {inReceiving && <UpdDeliveryWindow start={inReceiving} onClose={() => setInReceiving(null)}
         onDone={(done) => acceptedInReceiving(done.map((line) => line.id), inReceiving)} />}
     </PageWindow>

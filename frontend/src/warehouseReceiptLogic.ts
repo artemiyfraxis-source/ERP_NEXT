@@ -35,6 +35,8 @@ export type LineKey =
   | "expiry_date" | "datasheet" | "certificate" | "place";
 
 export type AcceptedInfo = {
+  /** set on a lot of ANOTHER delivery of the same УПД that was closed: «30.11» — the day it was closed */
+  closedOn?: string;
   lotId: string;
   grn: string;
   place: string;
@@ -774,6 +776,20 @@ export function lineFromLot(lot: WarehouseLot): ReceiptLine {
     accepted: { lotId: lot.id, grn: lot.grn, place: lot.storage_location, labels: 0, labelError: "" },
   };
 }
+
+/** The lots of the other deliveries of the same УПД (the server's `earlier`), as accepted rows to compare typed rows with. */
+export function earlierLines(raw: unknown): ReceiptLine[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item) => {
+    const line = lineFromLot(item as WarehouseLot);
+    const closed = (item as { delivery_closed_at?: string | null }).delivery_closed_at;
+    return { ...line, accepted: { ...line.accepted!, closedOn: closed ? shortDate(closed).slice(0, 5) : "другой поставке" } };
+  });
+}
+
+/** Where a twin was accepted: «в этой поставке», «в закрытой поставке от 30.11». */
+export const twinWhere = (twin: ReceiptLine) => (twin.accepted?.closedOn
+  ? (twin.accepted.closedOn === "другой поставке" ? "в другой поставке этого УПД" : `в закрытой поставке от ${twin.accepted.closedOn}`) : "в этой поставке");
 
 export function headerFromReceipt(receipt: WarehouseReceipt): ReceiptHeader {
   return {

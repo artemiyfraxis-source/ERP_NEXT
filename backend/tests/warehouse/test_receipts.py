@@ -823,3 +823,149 @@ def test_scan_merge_refuses_a_foreign_link_and_a_wrong_count(stand):
         response = client.post("/api/stock/receipts/scan-merge", json={"files": links})
         assert response.status_code == 422, links
         assert any("а" <= ch.lower() <= "я" for ch in response.json()["detail"])
+
+
+# --- «Закрыть поставку…» (migration 0264) -----------------------------------------------------------------------
+
+
+def _scanned_delivery(client, sessions, lines=2):
+    from dataclasses import replace
+
+    from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+    from app.modules.warehouse.receipt_scan import RecognisedUpd
+    from app.modules.warehouse.scan_reading import ScanReading, reading_json
+    from app.modules.warehouse.upd_lines import UpdLine
+
+    file_id = uuid4()
+    line = UpdLine(article="CON-001", name="Разъём", quantity=Decimal("10"), unit="шт", invoice_quantity=Decimal("10"),
+                   invoice_unit="шт")
+    scanned = tuple(replace(line, article=f"CON-00{index + 1}") for index in range(lines))
+    with sessions() as session:
+        session.add(WarehouseReceiptFileRow(id=file_id, file_name="УПД.pdf", content_type="application/pdf", size=1,
+                                            content=b"%", uploaded_by="Кладовщик", uploaded_at=NOW,
+                                            recognition=reading_json(ScanReading(RecognisedUpd(), scanned))))
+        session.commit()
+    return _receipt(client, scan_file=f"/api/stock/receipts/files/{file_id}")
+
+
+def test_closing_a_delivery_needs_a_reason_is_journaled_and_takes_it_out_of_the_list(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions, lines=3)
+    assert _accept(client, receipt["id"], labels=0, article="CON-001").status_code == 200
+    state = client.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
+    assert state == {"lines": 3, "accepted": 1, "missing": ["CON-002 — Разъём", "CON-003 — Разъём"], "finished": False}
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "  "}).status_code == 422
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={}).status_code == 422
+    listed = lambda: {row["id"]: (row["continuable"], row["closed"])  # noqa: E731
+                      for row in client.get("/api/stock/receipts").json()["receipts"]}
+    assert listed()[receipt["id"]] == (True, False)
+    with sessions() as session:
+        lots_before = session.scalars(select(StockLotRow.inbound)).all()
+    done = client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Две строки приняты отдельно"})
+    assert done.status_code == 200, done.text
+    assert listed()[receipt["id"]] == (False, True)
+    again = client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "ещё раз"})
+    assert again.status_code == 409
+    with sessions() as session:
+        assert session.scalars(select(StockLotRow.inbound)).all() == lots_before  # no stock moved
+        [event] = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "warehouse.receipt_closed")).all()
+    assert event.details["reason"] == "Две строки приняты отдельно"
+    assert (event.details["lines"], event.details["accepted"]) == (3, 1)
+    assert event_text("warehouse.receipt_closed", event.details).startswith(
+        "Поставка закрыта: принято 1 из 3; не принята: CON-002 — Разъём; CON-003 — Разъём · причина: Две строки")
+
+
+def test_a_closed_delivery_is_not_joined_again_and_takes_no_lines(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions)
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Скан посчитан неверно"}).status_code == 200
+    refused = _accept(client, receipt["id"], labels=0)
+    assert refused.status_code == 409 and refused.json()["detail"] == (
+        "Поставка закрыта (Скан посчитан неверно). Чтобы принять оставшееся, начните новую поставку с тем же УПД.")
+    again = client.post("/api/stock/receipts", json={**HEADER, "scan_file": receipt["scan_file"]}).json()
+    assert again["found"] is False and again["id"] != receipt["id"]  # the same УПД opens a new delivery
+
+
+def test_a_finished_delivery_cannot_be_closed_and_a_closed_one_keeps_its_header(stand):
+    client, sessions = stand
+    done = _scanned_delivery(client, sessions, lines=1)
+    assert _accept(client, done["id"], labels=0, article="CON-001").status_code == 200
+    assert client.get(f"/api/stock/receipts/{done['id']}/unaccepted").json()["finished"] is True
+    refused = client.post(f"/api/stock/receipts/{done['id']}/close", json={"reason": "лишнее"})
+    assert refused.status_code == 409 and refused.json()["detail"] == "Поставка принята целиком — закрывать нечего"
+    other = _scanned_delivery(client, sessions, lines=2)
+    assert client.post(f"/api/stock/receipts/{other['id']}/close", json={"reason": "Строку приняли отдельно"}).status_code == 200
+    edited = client.put(f"/api/stock/receipts/{other['id']}", json={**HEADER, "version": 2})
+    assert edited.status_code == 409 and "Поставка закрыта (Строку приняли отдельно)" in edited.json()["detail"]
+
+
+def test_closing_needs_the_edit_right_a_known_delivery_and_a_reason_of_sane_length(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions)
+    assert client.post(f"/api/stock/receipts/{uuid4()}/close", json={"reason": "x"}).status_code == 404
+    assert client.get(f"/api/stock/receipts/{uuid4()}/unaccepted").status_code == 404
+    long = client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "я" * 501})
+    assert long.status_code == 422 and long.json()["detail"] == "Причина закрытия — не длиннее 500 знаков"
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(name="Наблюдатель", department="Склад"), email="viewer@example.test",
+        roles=frozenset({"viewer"}), permissions={"warehouse": "view"})
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Нет прав"}).status_code == 403
+
+
+def test_one_lot_closes_only_one_scan_line_and_a_repeated_article_counts_twice(stand):
+    from dataclasses import replace
+
+    from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+    from app.modules.warehouse.receipt_scan import RecognisedUpd
+    from app.modules.warehouse.scan_reading import ScanReading, reading_json
+    from app.modules.warehouse.upd_lines import UpdLine
+
+    client, sessions = stand
+    file_id = uuid4()
+    line = UpdLine(article="CON-001", name="Разъём", quantity=Decimal("10"), unit="шт", invoice_quantity=Decimal("10"),
+                   invoice_unit="шт", supplier_code="SUP-1")
+    scanned = (line, replace(line), replace(line, article="CON-002", name="Клемма"))  # CON-001 twice
+    with sessions() as session:
+        session.add(WarehouseReceiptFileRow(id=file_id, file_name="УПД.pdf", content_type="application/pdf", size=1,
+                                            content=b"%", uploaded_by="Кладовщик", uploaded_at=NOW,
+                                            recognition=reading_json(ScanReading(RecognisedUpd(), scanned))))
+        session.commit()
+    receipt = _receipt(client, scan_file=f"/api/stock/receipts/files/{file_id}")
+    assert _accept(client, receipt["id"], labels=0, article="CON-001").status_code == 200
+    state = client.get(f"/api/stock/receipts/{receipt['id']}/unaccepted").json()
+    assert (state["accepted"], state["missing"]) == (1, ["CON-001 — Разъём", "CON-002 — Клемма"])
+
+
+def test_a_new_delivery_of_the_same_upd_gets_the_lots_of_the_closed_one(stand):
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions, lines=3)
+    assert _accept(client, receipt["id"], labels=0, article="CON-001").status_code == 200
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Остальное пришло отдельно"}).status_code == 200
+    again = client.post("/api/stock/receipts", json={**HEADER, "scan_file": receipt["scan_file"]}).json()
+    assert again["found"] is False and again["id"] != receipt["id"]
+    assert [(lot["article"], bool(lot["delivery_closed_at"])) for lot in again["earlier"]] == [("CON-001", True)]
+    shown = client.get(f"/api/stock/receipts/{again['id']}").json()
+    assert [lot["article"] for lot in shown["earlier"]] == ["CON-001"]
+    assert client.get(f"/api/stock/receipts/{receipt['id']}").json()["earlier"] == []  # the new one has no lots yet
+
+
+def test_close_takes_the_delivery_lock_and_counts_in_the_same_transaction(stand, monkeypatch):
+    from app.modules.warehouse import receipt_learning, receipts_application
+
+    client, sessions = stand
+    receipt = _scanned_delivery(client, sessions)
+    order: list[str] = []
+    real_lock, real_count = receipt_learning.lock_acceptance, receipts_application._unaccepted_in
+
+    def lock(session, receipt_id):
+        order.append("lock")
+        return real_lock(session, receipt_id)
+
+    def count(uow, found):
+        order.append("count")
+        return real_count(uow, found)
+
+    monkeypatch.setattr(receipt_learning, "lock_acceptance", lock)
+    monkeypatch.setattr(receipts_application, "_unaccepted_in", count)
+    assert client.post(f"/api/stock/receipts/{receipt['id']}/close", json={"reason": "Две строки лишние"}).status_code == 200
+    assert order == ["lock", "count"]
