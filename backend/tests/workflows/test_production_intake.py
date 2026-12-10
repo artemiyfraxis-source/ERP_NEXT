@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.main import app
+from app.modules.fulfillment.domain import FulfillmentStatus
+from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.production.domain import FinishBasis, ProductionOperation, ProductionStatus, ProductionTask, TaskDelivery
 from app.modules.production.infrastructure import (
     SqlAlchemyDeliveryRepository,
@@ -231,6 +233,28 @@ def test_intake_reads_in_bulk_not_per_kb(intake_api):
     assert sum("FROM finished_goods_acts" in sql for sql in statements) == 1
     assert sum("FROM techcard_kitsets" in sql for sql in statements) == 1
     assert len(statements) < 60
+
+
+def test_intake_answers_with_picked_kit_requests_closed_remainder_included(intake_api):
+    """Набранная заявка на комплект (и заявка с закрытым остатком) читается колонками: экран не падает (прод 10.12:
+    500 на каждой открытой «Приёмке с производства», пока есть хоть одна набранная заявка)."""
+    client, engine = intake_api
+    with Session(engine) as session:
+        session.add(FulfillmentRequestRow(
+            id=uuid4(), number="REQ.26.0900", source_idempotency_key="intake-kit", source_fingerprint="f" * 64,
+            version=1, created_at=NOW, requester="Инженер", purpose="708К.4 КБ2", deadline=None,
+            status=FulfillmentStatus.COMPLETE.value, handout_location=None, return_location=None,
+        ))
+        session.add(FulfillmentRequestRow(
+            id=uuid4(), number="REQ.26.0901", source_idempotency_key="intake-kit-short", source_fingerprint="e" * 64,
+            version=1, created_at=NOW, requester="Инженер", purpose="708К.4 КБ3", deadline=None,
+            status=FulfillmentStatus.DONE.value, handout_location=None, return_location=None,
+            kb_quantity=5, pieces_issued=5, remainder_closed_kb=20, remainder_closed_by="Кладовщик",
+            remainder_closed_at=NOW, remainder_closed_reason="нет материала",
+        ))
+        session.commit()
+    rows = {row["item_index"]: row for row in _rows(client) if row["project"] == "708К.4"}
+    assert {"КБ2", "КБ3"} <= set(rows)
 
 
 def test_intake_needs_shipping_view(intake_api):
