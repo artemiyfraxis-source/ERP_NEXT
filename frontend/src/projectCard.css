@@ -1,0 +1,35 @@
+/* Карточка проекта (UX-проход 09.12.2026, макет manager 02): шапка с одной главной кнопкой, строка фактов, «Где сейчас». */
+.kit-head .kit-head-end { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; }
+.pf-strip { display: flex; flex-wrap: wrap; margin: 0 0 16px; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.pf-fact { display: grid; gap: 4px; padding: 8px 12px; min-width: 0; border-right: 1px solid var(--border); }
+.pf-fact:last-child { border-right: 0; }
+.pf-wide { flex: 1 1 160px; max-width: 320px; }
+.pf-label { font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+.pf-value { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-value .link-button.pf-edit { font: inherit; font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; text-decoration: underline; text-underline-offset: 3px; }
+.now-pane { display: grid; gap: 16px; }
+.now-table-wrap { overflow-x: auto; background: var(--card); border: 1px solid var(--border); border-radius: 8px; }
+.now-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.now-table th { padding: 8px 12px; text-align: left; font-size: 12px; font-weight: 500; color: var(--muted-foreground); border-bottom: 1px solid var(--border); white-space: nowrap; }
+.now-table td { padding: 6px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.now-table tbody tr:last-child td { border-bottom: 0; }
+.now-table tbody tr:nth-child(even) td { background: var(--accent); }
+.now-table .num { text-align: right; }
+.now-table .now-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
+.now-table .now-action { text-align: right; }
+.now-cell-act { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+/* 16" и уже: строка с действием помещается без прокрутки вбок — уже отступы и короче наименование (полное — в подсказке). */
+@media (max-width: 1500px) {
+  .now-table th, .now-table td { padding-left: 8px; padding-right: 8px; }
+  .now-table .now-name { max-width: 200px; }
+}
+.now-table .now-link { padding: 0; min-height: 0; height: auto; line-height: inherit; vertical-align: baseline; font-size: inherit; font-variant-numeric: tabular-nums; font-weight: 600; }
+.now-note { margin: -8px 0 0; font-size: 12px; }
+.now-shipments { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }
+.now-shipments .now-table th:first-child, .now-shipments .now-table td:first-child { padding-left: 16px; }
+.now-shipments-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.now-shipments-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.now-shipments > .empty, .now-shipments > .error-banner { margin: 12px 16px; }
+@media (pointer: coarse) { .now-link, .pf-edit { min-height: 44px; } }
+.kit-more .more-menu-list a { display: flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px; color: var(--foreground); font-size: 13px; text-decoration: none; white-space: nowrap; }
+.kit-more .more-menu-list a:hover, .kit-more .more-menu-list a:focus-visible { background: var(--accent); }

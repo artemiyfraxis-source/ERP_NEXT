@@ -7,10 +7,18 @@ import {
   type KitsetCard,
   type KitsetDeleteResult,
   type KitsetJournalEvent,
+  type ItemAddressee,
   type KdPullResult,
   type Principal,
+  shippingApi,
 } from "./api";
-import { canSee } from "./navigation";
+import { canAct, canSee } from "./navigation";
+import { ProjectFactsStrip } from "./ProjectFactsStrip";
+import "./projectCard.css";
+import { ProjectNowTab } from "./ProjectNowTab";
+import { projectNowApi, type ProjectNow } from "./projectsApi";
+import { PackingPermissionWindow } from "./PackingPermissionWindow";
+import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { PendingLesson } from "./AssemblyDrafts";
 import { EtkSheet, GeneratorPane, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
@@ -21,7 +29,7 @@ import { ProjectTrack } from "./ProjectTrack";
 import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
 import { SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
-import { SpecTab } from "./ProjectSpecTab";
+import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
 
 // Редактор чертежа жгута — отдельным куском, вкладкой карточки проекта («Чертёж КБn»).
@@ -115,9 +123,9 @@ const DELETE_TEXT = "Проект уйдёт целиком: состав и с�
   + "комплект, работа в цеху или задание, отданное в ЖУК, заявка в закупке, приход или отгрузка готовой продукции. "
   + "После удаления будет видно, что осталось и почему.";
 
-type Tab = "sostav" | "supply" | "spec" | "gen" | "journal" | "track" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
+type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "journal" | "track" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
-const TABS = /^(sostav|supply|spec|gen|journal|track|(tc|hn|rt):.+)$/;
+const TABS = /^(now|sostav|supply|spec|gen|journal|track|(tc|hn|rt):.+)$/;
 
 export function KitsetCardView({ project, principal, canEdit, canRequest, back = backToProjects }: {
   project: string; principal: Principal; canEdit: boolean; canRequest: boolean; back?: (result?: Flash) => void;
@@ -130,9 +138,22 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   // Вкладка — в адресе (`&tab=spec`): F5 и ссылка открывают ту же вкладку.
   const [tab, setTabState] = useState<Tab>(() => {
     const wanted = projectsPlace().tab;
-    return (TABS.test(wanted) ? wanted : "sostav") as Tab;
+    return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
-  const setTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "sostav" ? "" : next); };
+  const setTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
+  // «Где сейчас» и строка фактов (UX 09.12.2026): срок, осталось, изготовлено / отгружено, строка на каждую КБ.
+  const [now, setNow] = useState<ProjectNow | null>(null);
+  // Доставка по КБ — только тому, кому открыта отгрузка (как на доске приёмки).
+  const seesShipping = canSee(principal, "shipping") || canSee(principal, "shipping_goods");
+  const managesShipping = canAct(principal, "shipping") || canAct(principal, "shipping_goods");
+  const [delivery, setDelivery] = useState<ItemAddressee[] | null>(null);
+  const [kitLeft, setKitLeft] = useState<number | null>(null);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [requesting, setRequesting] = useState(false);
+  const [permitting, setPermitting] = useState(false);
+  const [issuing, setIssuing] = useState(false);
+  // «Генератор» — редактор техкарты технолога: только с правом на него (PJ-CARD PRJ-03 / F-02 / M4).
+  const canGen = canSee(principal, "tcgen");
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [warning, setWarning] = useState("");
@@ -187,6 +208,18 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   }
   useEffect(() => { void load(); }, [project]);
 
+  /** Факты «Где сейчас», доставка КБ и сколько КБ ещё не ушло на комплектацию — после каждой правки карточки. */
+  async function loadNow() {
+    try { setNow(await projectNowApi.now(project)); }
+    catch (reason) { if (!gone(reason)) setError(message(reason, "Не удалось прочитать, где сейчас проект")); }
+    if (seesShipping) shippingApi.itemAddressees(project).then((result) => setDelivery(result.items ?? [])).catch(() => setDelivery(null));
+    if (canEdit) kitsetsApi.issueState(project)
+      .then((result) => setKitLeft((result.assemblies ?? []).filter((item) => !item.request && item.has_items).length))
+      .catch(() => setKitLeft(null));
+    setRefreshKey((key) => key + 1);
+  }
+  useEffect(() => { if (card) void loadNow(); }, [card?.version, card?.status, card?.blocker, card?.deadline]);  // eslint-disable-line react-hooks/exhaustive-deps
+
   /** Удаление после подтверждения в окне: итог уходит баннером в список проектов. */
   async function remove() {
     try {
@@ -198,7 +231,12 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     }
   }
 
-  function openGen(index: string) { setGenIndex(index); setTab("gen"); }
+  function openGen(index: string) {
+    if (canGen) { setGenIndex(index); setTab("gen"); return; }
+    // Без генератора щелчок по КБ открывает её выданную ТК, если она есть.
+    const assembly = card?.assemblies.find((item) => item.index === index);
+    if (assembly?.techcard && assembly.techcard.stages > 0) setTab(`tc:${index}`);
+  }
 
   const toList = <button className="secondary small" onClick={() => back()}>← Проекты</button>;
   if (missing) return <section className="page projects-page">
@@ -218,7 +256,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
 
   const tcTabs = card.assemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
   const tabs: Array<[Tab, string]> = [
-    ["sostav", "Состав"], ["supply", "Снабжение"], ["spec", "Спецификация"], ["gen", "Генератор"],
+    ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
+    ...(canGen ? [["gen", "Генератор"] as [Tab, string]] : []),
     ...tcTabs.map((assembly) => [`tc:${assembly.index}` as Tab, `ТК ${assembly.index}`] as [Tab, string]),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
     // «Маршрут КБn» — рядом с чертежом: карточки полуфабрикатов, построенные по нему.
@@ -229,52 +268,68 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   ];
   const blockerInfo = card.blocker_info;
 
-  /* Шапка и вкладки — как карточка проекта SUPPLYMAP (kitCardRender_): строка «заказчик · расчёт · обновлено»,
-     небольшие кнопки действий и сегментные вкладки Состав / Снабжение / Спецификация / Генератор / ТК КБn. */
+  const closed = Boolean(now?.terminal) || (card.terminals ?? []).includes(card.status);
+  const waitingPack = (now?.kbs ?? []).reduce((sum, kb) => sum + (Number(kb.waiting_pack) || 0), 0);
+  const printable = canSee(principal, "print", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"));
+  /* Одна главная кнопка следующего шага (макет manager 02): готовое лежит на складе ГП — «Заявка на отгрузку»; КБ ещё не
+     ушли на комплектацию — «Отправить на комплектацию»; иначе главной кнопки нет — всё остальное в «Ещё ▾». */
+  const primary = closed ? null
+    : managesShipping && waitingPack > 0 ? { label: "Заявка на отгрузку", run: () => setRequesting(true) }
+    : canEdit && kitLeft !== null && kitLeft > 0 ? { label: "Отправить на комплектацию", run: () => setIssuing(true) }
+    : null;
+  const more: MoreItem[] = [
+    ...(printable ? [{ label: "Печать чертежей…", run: () => setPrinting(true) }] : []),
+    ...(card.calc_source ? [{ label: "Открыть расчёт", href: card.calc_source }] : []),
+    ...(card.folder_url ? [{ label: "Открыть папку проекта", href: card.folder_url }]
+      : canEdit && card.calc_source ? [{ label: folderFinding ? "Ищу папку…" : "Найти папку по расчёту", run: () => void findFolder(), disabled: folderFinding }] : []),
+    ...(canEdit && (card.calc_source || card.folder_url) ? [{ label: pullingKd ? "Подтягиваю КД…" : "Подтянуть КД из папки", run: () => void pullKd(), disabled: pullingKd }] : []),
+    ...(canEdit && card.calc_source ? [{ label: refreshing ? "Читаю расчёт…" : "Обновить из расчёта", run: () => void refresh(), disabled: refreshing }] : []),
+    ...(canRequest && card.calc_source ? [{ label: "Оформить заявку из расчёта", run: () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) }] : []),
+    ...(canEdit && primary?.label !== "Отправить на комплектацию" && kitLeft ? [{ label: "Отправить на комплектацию…", run: () => setIssuing(true) }] : []),
+    ...(managesShipping && primary?.label !== "Заявка на отгрузку" && !closed ? [{ label: "Заявка на отгрузку…", run: () => setRequesting(true) }] : []),
+    ...(canEdit ? [{ label: "Ссылка на папку проекта…", run: () => setFolderOpen(true) }] : []),
+    ...(canEdit ? [{ label: "Удалить проект…", run: () => setDeleting(true), danger: true }] : []),
+  ];
+
+  /* Шапка (макет manager 02): «← Проекты», номер, этап с отметками, справа «Ещё ▾» и одна главная кнопка; под ней строка
+     фактов, первая вкладка — «Где сейчас». Всё, что раньше было кнопками и ссылками шапки, — в «Ещё ▾». */
   return <section className="page projects-page kit-card">
     <header className="page-head kit-head">{toList}<h1>{card.project}</h1>
       <ProjectStatus project={card.project} status={card.status} blocker={card.blocker} canEdit={canEdit}
         tcReady={card.tc_ready} kitPicked={card.kit_picked} tcManual={card.tc_manual} kitManual={card.kit_manual}
         stages={card.stages} terminals={card.terminals} blockers={card.blockers} onChanged={setCard} onError={setError} />
-      {/* Рабочие действия — в «Ещё» рядом с этапом (владелец 12.10: «много кнопок рудиментов»); «Отгрузить» убрана:
-          отгрузка идёт через приёмку кладовщика на экране «Отгрузка». Без прав на правку и заявку меню нет. */}
-      {/* «Печать чертежей…» (владелец 09.12.2026): PDF КБ на МФУ цеха; право — «Печать документов» на правку. */}
-      {canSee(principal, "print", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"))
-        && <button type="button" className="secondary small" onClick={() => setPrinting(true)}>Печать чертежей…</button>}
-      {(canEdit || (canRequest && card.calc_source)) && <CardMoreMenu project={card.project}
-        refreshing={refreshing} onRefresh={canEdit ? () => void refresh() : undefined}
-        onRequest={canRequest && card.calc_source ? () => openSection("newrequest", { calc_url: card.calc_source, calc_project: card.project }) : undefined}
-        onFolder={canEdit ? () => setFolderOpen(true) : undefined}
-        onDelete={canEdit ? () => setDeleting(true) : undefined} />}
+      <span className="kit-head-end">
+        {more.length > 0 && <CardMoreMenu project={card.project} items={more} />}
+        {primary && <button type="button" className="primary" onClick={primary.run}>{primary.label}</button>}
+      </span>
     </header>
-    <p className="kit-meta kit-links">
-      {card.calc_source && <a className="kit-calc-link" href={card.calc_source} target="_blank" rel="noopener">Расчёт</a>}
-      {card.folder_url
-        ? <a className="kit-calc-link" href={card.folder_url} target="_blank" rel="noopener">Папка</a>
-        : canEdit && card.calc_source && <button type="button" className="link-button" disabled={folderFinding}
-            title="Найти папку проекта по ссылке на расчёт" onClick={() => void findFolder()}>Папка?</button>}
-      {canEdit && (card.calc_source || card.folder_url) && <button type="button" className="link-button" disabled={pullingKd}
-        title="Вложить чертежи из папки проекта на Диске по децимальному номеру КБ" onClick={() => void pullKd()}>
-        {pullingKd ? "Подтягиваю…" : "Подтянуть КД"}
-      </button>}
-      <KdLinks card={card} />
-    </p>
+    <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
+      openGenerator={canGen ? () => setTab("gen") : undefined} />
     {blockerInfo && <p className="kit-blocker"><StatusChip status={blockerInfo.type} /> <span>с {formatDay(blockerInfo.since)} · {blockerInfo.text} — {blockerInfo.who}</span></p>}
     {note && <div className="kit-actions"><span className="muted" role="status">{note}</span></div>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}
       onSaved={(next) => { setCard(next); setFolderOpen(false); }} />}
     {printing && <ProjectPrintWindow project={card.project} close={() => setPrinting(false)} />}
+    {requesting && <ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void loadNow()} />}
+    {permitting && <PackingPermissionWindow project={card.project} editable={managesShipping} close={() => setPermitting(false)} saved={loadNow} />}
+    {issuing && <IssueKitWindow project={card.project} deadline={now?.deadline ?? card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
+      setIssuing(false); setNote(text);
+      setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
+      void load();
+    }} />}
     {deleting && <DeleteProjectDialog project={card.project} remove={remove} onClose={() => setDeleting(false)} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
     <div className="seg-tabs" role="tablist">
       {tabs.map(([key, label]) => <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}
     </div>
+    {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
+      : <div className="empty">Загрузка…</div>)}
     {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {tab === "spec" && <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />}
-    {tab === "gen" && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
+    {tab === "gen" && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
       done={(index) => { void load(); setTab(`tc:${index}`); setNote(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}
     {tab === "journal" && <JournalTab card={card} canEdit={canEdit} changed={setCard} />}
@@ -298,12 +353,12 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   </section>;
 }
 
-/** «Ещё ▾» карточки проекта: «Обновить из расчёта», «Оформить заявку из расчёта» и — последним, красным — «Удалить
- *  проект…». Заявка — отдельный шаг, как в SUPPLYMAP: «Оформить заявку → Из расчёта» открывается с этой ссылкой и
- *  номером, оператор проверяет строки. Пункт показан только если действие доступно. */
-function CardMoreMenu({ project, refreshing, onRefresh, onRequest, onFolder, onDelete }: {
-  project: string; refreshing: boolean; onRefresh?: () => void; onRequest?: () => void; onFolder?: () => void; onDelete?: () => void;
-}) {
+/** Пункт «Ещё ▾»: действие или ссылка (открывается в новой вкладке); `danger` — последним, красным. */
+type MoreItem = { label: string; run?: () => void; href?: string; disabled?: boolean; danger?: boolean };
+
+/** «Ещё ▾» карточки проекта: всё, что не главная кнопка, — печать, расчёт, папка, КД, заявки и последним, красным,
+ *  «Удалить проект…». Пункт показан только если действие доступно. */
+function CardMoreMenu({ project, items }: { project: string; items: MoreItem[] }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -317,34 +372,18 @@ function CardMoreMenu({ project, refreshing, onRefresh, onRequest, onFolder, onD
     setOpen(false);
     root.current?.querySelector<HTMLButtonElement>(".more-menu-trigger")?.focus();
   }}>
-    <button type="button" className="secondary small more-menu-trigger" aria-haspopup="menu" aria-expanded={open}
+    <button type="button" className="secondary more-menu-trigger" aria-haspopup="menu" aria-expanded={open}
       aria-label={`Ещё действия с проектом ${project}`} onClick={() => setOpen((value) => !value)}>Ещё ▾</button>
     {open && <div className="more-menu-list" role="menu">
-      {onRefresh && <button type="button" role="menuitem" autoFocus disabled={refreshing} onClick={() => { setOpen(false); onRefresh(); }}>{refreshing ? "Читаю расчёт…" : "Обновить из расчёта"}</button>}
-      {onRequest && <button type="button" role="menuitem" autoFocus={!onRefresh} onClick={() => { setOpen(false); onRequest(); }}>Оформить заявку из расчёта</button>}
-      {onFolder && <button type="button" role="menuitem" autoFocus={!onRefresh && !onRequest} onClick={() => { setOpen(false); onFolder(); }}>Папка проекта…</button>}
-      {onDelete && <button type="button" role="menuitem" className="kit-more-danger" autoFocus={!onRefresh && !onRequest && !onFolder} onClick={() => { setOpen(false); onDelete(); }}>Удалить проект…</button>}
+      {items.map((item, index) => item.href
+        ? <a key={item.label} role="menuitem" href={item.href} target="_blank" rel="noopener" autoFocus={index === 0} onClick={() => setOpen(false)}>{item.label}</a>
+        : <button key={item.label} type="button" role="menuitem" className={item.danger ? "kit-more-danger" : undefined} autoFocus={index === 0} disabled={item.disabled}
+          onClick={() => { setOpen(false); item.run?.(); }}>{item.label}</button>)}
     </div>}
   </div>;
 }
 
 /** Ссылка на папку проекта: поле адреса, «Сохранить» (пусто — то же, что убрать) и «Убрать ссылку», если она задана. */
-/** КД, приложенный к КБ проекта: один файл — прямая ссылка, несколько — список «КБ1 · имя файла»; чертёж жгута — не файл. */
-function KdLinks({ card }: { card: KitsetCard }) {
-  const files = card.assemblies.flatMap((assembly) => assembly.kd
-    .filter((document) => document.kind !== "harness" && document.kind !== "harness_unlinked")
-    .map((document) => ({
-      id: document.id, label: `${assembly.index} · ${document.name.replace(/^\S+\s+—\s+/, "")}`,
-      href: document.stored || !document.url ? kitsetsApi.documentUrl(card.project, document.id) : document.url,
-    })));
-  if (!files.length) return null;
-  if (files.length === 1) return <a className="kit-calc-link" href={files[0].href} target="_blank" rel="noopener" title={files[0].label}>КД</a>;
-  return <details className="kit-kd-list">
-    <summary>КД · {files.length}</summary>
-    <ul>{files.map((file) => <li key={file.id}><a href={file.href} target="_blank" rel="noopener">{file.label}</a></li>)}</ul>
-  </details>;
-}
-
 export function folderUrlError(value: string) {
   const url = value.trim();
   if (!url) return "";

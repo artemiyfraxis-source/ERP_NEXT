@@ -810,6 +810,50 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
     )
 
 
+def project_kitset_facts(kitset: Kitset, techcards, production=None, fulfillment=None, shipping=None) -> KitsetFacts:
+    """`kitset_facts` of ONE project (карточка проекта, «Где сейчас»): every reader filters by the project's key in the
+    base — tasks, their boxes and work sessions, the project's journal, techcards, kit requests and finished goods —
+    and returns the same full domain objects as the whole-base read, so `kitset_stages` / `project_facts` run unchanged.
+    The card used to read the whole base (≈1.2 s per open on prod with ~170 projects)."""
+    project = kitset.project
+    canon = normalize_project_number(project)
+
+    def read(factory, reader, default=()):
+        if factory is None:
+            return default
+        with factory() as uow:
+            return reader(uow)
+
+    def read_production(uow):
+        tasks = tuple(uow.production.for_project(project))
+        events = tuple(sorted(uow.plan_events.of_project(project), key=lambda event: (event.project, event.sequence)))
+        projects = tuple(item for item in uow.plan_projects.list() if normalize_project_number(item.project) == canon)
+        ids = [task.id for task in tasks]
+        worked = frozenset(uow.production.worked(ids)) if ids else frozenset()
+        boxes = tuple(uow.boxes.for_tasks(ids)) if ids else ()
+        own = {box.id for box in boxes}
+        inspected = frozenset(box_id for box_id in uow.qc.inspected_box_ids() if box_id in own) if own else frozenset()
+        return tasks, events, projects, boxes, inspected, worked
+
+    tasks, events, projects, boxes, inspected, worked = read(
+        production, read_production, ((), (), (), (), frozenset(), frozenset()),
+    )
+    cards = read(techcards, lambda uow: tuple(uow.techcards.for_project(project)))
+    return KitsetFacts(
+        cards=cards,
+        tasks=tasks,
+        fulfillment=read(fulfillment, lambda uow: tuple(uow.fulfillment.for_project(project))),
+        goods=read(shipping, lambda uow: tuple(uow.goods.for_project(project))),
+        events=events,
+        projects=projects,
+        boxes=boxes,
+        inspected=inspected,
+        worked=worked,
+        runs=issued_runs(cards, (kitset,)),
+        kitsets=(kitset,),
+    )
+
+
 def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
     """Stage facts and marks of the ladder; `kit_stage_facts` rebuilds a mark for an issued card — the stages a manual
     pick jumped (`KitMark.skipped`) are carried over from the journal."""

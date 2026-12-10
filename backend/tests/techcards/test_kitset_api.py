@@ -1566,3 +1566,84 @@ def test_the_projects_table_reads_a_fixed_number_of_statements_and_no_purchasing
         assert len(statements) == one
     finally:
         event.remove(Engine, "before_cursor_execute", count)
+
+
+def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api):
+    """«Где сейчас» (UX 09.12.2026): строка на каждую КБ; число раздела, который читателю не открыт, не считается."""
+    client, _lot = kitset_api
+    _load(client)
+    only_projects = client.get("/api/techcards/kitsets/708К.4/now").json()
+    assert only_projects["rights"] == {"work": False, "quality": False, "shipping": False, "kitting": False}
+    assert [kb["index"] for kb in only_projects["kbs"]] == ["КБ1", "КБ2"]
+    kb = only_projects["kbs"][0]
+    assert (kb["in_work"], kb["defects"], kb["accepted"], kb["sent"], kb["kit"]) == (None, None, None, None, "")
+
+    app.dependency_overrides[authenticated_principal] = _principal({
+        "projects": "view", "production": "view", "quality": "view", "shipping": "view", "fulfillment": "view",
+    })
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 403
+    full = client.get("/api/techcards/kitsets/708К.4/now").json()
+    assert full["rights"] == {"work": True, "quality": True, "shipping": True, "kitting": True}
+    kb = full["kbs"][0]
+    assert (kb["in_work"], kb["defects"], kb["accepted"], kb["waiting_pack"], kb["packed"], kb["sent"], kb["kit"]) == (
+        "0", 0, "0", "0", "0", "0", "не отправлена",
+    )
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view", "fulfillment": "view"})
+    sent = client.get("/api/techcards/kitsets/708К.4/now").json()["kbs"][0]
+    assert (sent["kit"], sent["kit_request"]) == ("отправлена", "REQ.26.0000001")
+    assert client.get("/api/techcards/kitsets/708К.4/now").status_code == 200
+    app.dependency_overrides[authenticated_principal] = _principal({"production": "edit"})
+    assert client.get("/api/techcards/kitsets/708К.4/now").status_code == 403
+
+
+def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statements(kitset_api):
+    """Карточка проекта читает ОДИН проект (было: факты всей базы на каждое открытие, ≈1,2 с на проде): число запросов
+    «Где сейчас» и карточки ограничено и не растёт, когда в базе прибавляются проекты, их заявки и задания."""
+    import re
+
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    app.dependency_overrides[authenticated_principal] = _principal({
+        "projects": "edit", "production": "view", "quality": "view", "shipping": "view", "fulfillment": "view",
+    })
+    statements: list[str] = []
+
+    def count(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    whole_base = ("production_tasks", "fulfillment_requests", "finished_goods", "techcard_projects", "production_boxes")
+
+    def one_project(reads):
+        # Ни одного чтения этих таблиц целиком: только по ключу проекта / по его заданиям.
+        unfiltered = [item for item in reads for table in whole_base
+                      if re.search(rf"FROM {table}\b", item) and not re.search(r"\sWHERE\s", item)]
+        assert not unfiltered, unfiltered
+
+    def measure():
+        statements.clear()
+        now = client.get("/api/techcards/kitsets/708К.4/now")
+        assert now.status_code == 200, now.text
+        reads = len(statements)
+        one_project(statements)
+        statements.clear()
+        assert client.get("/api/techcards/kitsets/708К.4").status_code == 200
+        one_project(statements)
+        return reads, len(statements), now.json()
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        now_reads, card_reads, now = measure()
+        assert now["kbs"][0]["kit"] == "отправлена"
+        assert now_reads <= 14, statements
+        assert card_reads <= 12, statements
+        _load(client, number="709К.1")
+        assert client.post("/api/techcards/kitsets/709К.1/issue", json={"deadline": "2026-10-10"}).status_code == 200
+        assert measure()[:2] == (now_reads, card_reads)
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)

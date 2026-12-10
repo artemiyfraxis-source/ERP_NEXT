@@ -20,7 +20,7 @@ const tiles = [
   {
     project: "708К.4", customer: "ООО Заказчик", calc_source: "708К.4 Расчет.xlsx", updated_at: "2026-09-29T10:00:00",
     updated_by: "Технолог", assemblies: 2, lines: 3, kbs: ["КБ1", "КБ2"], status: "Новый", blocker: "", tc_ready: true, kit_picked: false, tc_manual: "да", kit_manual: null,
-    deadline: "2026-12-25", work_days_left: 3, burning: true, next_step: "Набрать комплект", ordered: "12", made: "4", shipped: "0", blocker_text: "", kit_eta: null, terminal: false,
+    deadline: "2026-12-25", work_days_left: 3, burning: true, next_step: "Набрать комплект", next_place: "kit", ordered: "12", made: "4", shipped: "0", blocker_text: "", kit_eta: null, terminal: false,
     kb_stages: [
       { index: "КБ1", status: "ТК готова", manual: false, tc: true, kit: false, review: { value: "проверена", text: "", who: "" } },
       { index: "КБ2", status: "Новый", manual: false, tc: false, kit: false, review: null },
@@ -29,7 +29,7 @@ const tiles = [
   {
     project: "591К.3", customer: "АО Другой", calc_source: "", updated_at: "2026-09-20T10:00:00", updated_by: "",
     assemblies: 2, lines: 1, kbs: ["КБ1", "КБ2"], status: "В работе", blocker: "СТОП",
-    deadline: null, work_days_left: null, burning: false, next_step: "Изготовить 5 шт", ordered: "5", made: "0", shipped: "0", blocker_text: "ждём оплату", kit_eta: null, terminal: false,
+    deadline: null, work_days_left: null, burning: false, next_step: "Изготовить 5 шт", next_place: "shop", ordered: "5", made: "0", shipped: "0", blocker_text: "ждём оплату", kit_eta: null, terminal: false,
     kb_stages: [
       { index: "КБ1", status: "В работе", manual: true, tc: true, kit: false, review: null },
       { index: "КБ2", status: "В работе", manual: true, tc: false, kit: false, review: null },
@@ -62,6 +62,19 @@ function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status });
 }
 
+/** Открыть карточку 708К.4 из списка и перейти на «Состав» (первая вкладка карточки — «Где сейчас»). */
+async function openCard(tab = "Состав") {
+  fireEvent.click(await screen.findByText("708К.4"));
+  fireEvent.click(await screen.findByRole("tab", { name: tab }));
+}
+
+const now = {
+  project: "708К.4", customer: "ООО Заказчик", deadline: "2026-12-25", work_days_left: 3, burning: true, next_step: "Набрать комплект", next_place: "kit", ordered: "10", made: "4", shipped: "0",
+  blocker_text: "", kit_eta: null, terminal: false, rights: { work: false, quality: false, shipping: false, kitting: false },
+  kbs: [{ index: "КБ1", name: "Жгут питания", run: "10", kit: "", kit_request: "", in_work: null, task_id: null, tasks: 0,
+    defects: null, accepted: null, waiting_pack: null, packed: null, sent: null }],
+};
+
 describe("ProjectsPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -72,6 +85,7 @@ describe("ProjectsPage", () => {
       const method = init?.method || "GET";
       if (url.startsWith("/api/techcards/kitsets?sort=")) return json({ items: tiles, statuses });
       if (url === "/api/techcards/kitsets/708К.4" && method === "GET") return json(card);
+      if (url === "/api/techcards/kitsets/708К.4/now") return json(now);
       if (url.startsWith("/api/techcards/kitsets/708К.4/status/preview")) return json(preview());
       if (url === "/api/techcards/kitsets/708К.4/lines") return json({ res: { updated: 1 } });
       if (url === "/api/techcards/kitsets/708К.4/issue") return json({ created: [{ no: "В-26-0001", index: "КБ1", shortfall: ["x"] }], skipped: [], message: "Заявок создано: 1, из них ждут поставки: 1." });
@@ -95,7 +109,8 @@ describe("ProjectsPage", () => {
     expect(blocked).toHaveTextContent("не задан");
     expect(within(blocked).getByText("1 из 2")).toBeTruthy(); // ТК выдана на одну КБ из двух
     expect(blocked).toHaveTextContent("Изготовить 5 шт"); // «Дальше» — от сервера, по этапу
-    expect(within(row).getByText("проверена")).toBeTruthy();
+    // ТК отмечена готовой вручную, а выдана на одну КБ из двух — ячейка говорит, что выдано на самом деле.
+    expect(within(row).getByText("1 из 2").getAttribute("title")).toBe("отмечено вручную: ТК готова");
     // Фильтры названы утвердительно и считают свои строки; по умолчанию — открытые.
     expect(screen.getByRole("button", { name: "Открытые · 2" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Горят · 1" })).toBeTruthy();
@@ -105,12 +120,36 @@ describe("ProjectsPage", () => {
     expect(document.body.textContent).not.toMatch(/[⛔🗑✓]/u);
   });
 
+  it("makes «Дальше» the row's action: a link to where the step is done, plain text without the right", async () => {
+    const { unmount } = render(<ProjectsPage principal={editor} />);
+    let table = await screen.findByRole("table");
+    expect(within(table).getByRole("columnheader", { name: /Осталось, раб\. дн\./ })).toBeTruthy();
+    // Без права на комплектацию — текст и кто делает.
+    expect(within(table).queryByRole("button", { name: "Набрать комплект" })).toBeNull();
+    expect(within(table).getByText("Набрать комплект").getAttribute("title")).toMatch(/набирает склад/);
+    unmount();
+    render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, fulfillment: "view" as const } }} />);
+    table = await screen.findByRole("table");
+    fireEvent.click(within(table).getByRole("button", { name: "Набрать комплект" }));
+    expect(window.location.search).toBe(`?section=kitting&q=${encodeURIComponent("708К.4")}`);
+  });
+
+  it("makes «Дальше» of the card's facts strip the same link as in the list", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, fulfillment: "view" as const } }} />);
+    const strip = await screen.findByLabelText("Факты проекта");
+    fireEvent.click(await within(strip).findByRole("button", { name: "Набрать комплект" }));
+    expect(window.location.search).toBe(`?section=kitting&q=${encodeURIComponent("708К.4")}`);
+  });
+
   it("shows the techcard check as one chip: with defects in red, then unchecked (signal of the old tile)", async () => {
     const stage = (index: string, review: string | null) => ({ index, status: "Новый", manual: false, tc: true, kit: false, review: review ? { value: review, text: "", who: "" } : null });
     const checked = [
       { ...tiles[0], project: "600К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена"), stage("КБ2", null)] },
       { ...tiles[0], project: "610К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "с погрешностями"), stage("КБ2", null)] },
       { ...tiles[0], project: "620К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена")] },
+      // «ТК готова» вручную, а ни одной ТК не выдано.
+      { ...tiles[0], project: "630К.1", tc_ready: true, tc_manual: "да", kb_stages: [{ ...stage("КБ1", null), tc: false }] },
     ];
     const fetchMock = vi.mocked(fetch);
     const base = fetchMock.getMockImplementation()!;
@@ -121,8 +160,10 @@ describe("ProjectsPage", () => {
     expect(within(within(table).getByText("600К.1").closest("tr")!).getByText("не проверена 1")).toBeTruthy();
     expect(within(within(table).getByText("610К.1").closest("tr")!).getByText("с погрешностями 1").getAttribute("data-tone")).toBe("danger");
     expect(within(within(table).getByText("620К.1").closest("tr")!).getByText("проверена")).toBeTruthy();
+    expect(within(within(table).getByText("630К.1").closest("tr")!).getByText("нет")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "ТК не проверены · 2" }));
     expect(within(table).queryByText("620К.1")).toBeNull();
+    expect(within(table).queryByText("630К.1")).toBeNull(); // ТК нет вовсе — это «Без техкарты», не «не проверены»
   });
 
   it("filters by the chips and searches by number or customer", async () => {
@@ -168,7 +209,7 @@ describe("ProjectsPage", () => {
   });
 
   it("shows the two marks next to the stage in the card header and sets them by hand from the menu", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const marked = { ...card, tc_ready: true, kit_picked: false, tc_manual: "да", kit_manual: null };
     const calls: unknown[] = [];
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -190,7 +231,7 @@ describe("ProjectsPage", () => {
   });
 
   it("shows both marks per КБ in the project card table", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const marked = { ...card, assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, tc: true, kit: false } }] };
     vi.mocked(fetch).mockImplementation(async (input) => {
       const url = decodeURIComponent(String(input));
@@ -205,7 +246,7 @@ describe("ProjectsPage", () => {
   });
 
   it("edits only the selected КБ quantities and refreshes its stage and counts after saving", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     let saved = false;
     const posted: unknown[] = [];
     const state: KbProgressState = { project: card.project, kb: "КБ2", run: 10, sequence: 7,
@@ -242,7 +283,7 @@ describe("ProjectsPage", () => {
   });
 
   it("refreshes quantities after a conflict and retries using the fresh sequence and run", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     let loads = 0;
     const posted: unknown[] = [];
     const base = vi.mocked(fetch).getMockImplementation()!;
@@ -274,7 +315,7 @@ describe("ProjectsPage", () => {
   });
 
   it("shows an unavailable run and unknown quantities without inventing zeros", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4/progress/КБ1"
       ? json({ project: card.project, kb: "КБ1", run: null, sequence: 7, counts: { started: null, done: null, qc: null, passed: null }, warnings: [], unavailable: "Тираж КБ не задан." }) : base(input, init));
@@ -288,7 +329,7 @@ describe("ProjectsPage", () => {
   });
 
   it("shows quantities to a viewer but hides the edit action", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const progress = { run: 10, counts: { started: 0, done: null, qc: null, passed: null }, warnings: [] };
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4"
@@ -300,7 +341,7 @@ describe("ProjectsPage", () => {
   });
 
   it.each(["loading", "error", "unavailable", "loaded"] as const)("focuses quantities and closes with Escape from the active element in the %s state", async (phase) => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       if (decodeURIComponent(String(input)) !== "/api/techcards/kitsets/708К.4/progress/КБ1") return base(input, init);
@@ -391,7 +432,7 @@ describe("ProjectsPage", () => {
   });
 
   it("«Состав» has no finished-goods column and never asks for it (owner 14.10)", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
     expect(await screen.findByLabelText("Этап КБ1")).toBeTruthy();
     expect(screen.queryByRole("columnheader", { name: "Готовая продукция" })).toBeNull();
@@ -399,7 +440,7 @@ describe("ProjectsPage", () => {
   });
 
   it("saves a typed run of a КБ with the card version, marks it «вручную» and shows what did not follow (115К.5)", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     let current: unknown = card;
     let runs = 0;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -450,7 +491,7 @@ describe("ProjectsPage", () => {
   });
 
   it("shows the run as a plain number with its «вручную» mark to a viewer", async () => {
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const manual = { ...card, assemblies: [{ ...card.assemblies[0], run: "90", run_manual: true }] };
     vi.mocked(fetch).mockImplementation(async () => json(manual));
     render(<ProjectsPage principal={viewer} />);
@@ -471,7 +512,7 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4/journal") { posted.push(JSON.parse(String(init?.body))); return json({ card: held }); }
       return base(input, init);
     });
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
     expect(await screen.findByRole("button", { name: "Статус проекта 708К.4: В работе, блокер СТОП" })).toBeTruthy();
     expect(screen.getByText("с 28.09.2026 · ждём оплату — РП")).toBeTruthy();
@@ -499,7 +540,7 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4/marks") { marks.push(JSON.parse(String(init?.body))); return json({ msg: "КБ1: Отгружено → Новый." }); }
       return base(input, init);
     });
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
     const select = await screen.findByLabelText("Этап КБ1");
     expect(screen.getByText("пропущен").getAttribute("title")).toBe("Пропущены: КБ на складе");
@@ -542,7 +583,8 @@ describe("ProjectsPage", () => {
     const body = JSON.parse(String(init?.body));
     expect(body.url).toBe("https://docs.google.com/spreadsheets/d/1AbC/edit");
     expect(body.content_b64).toBeUndefined();    // Дождаться открытой карточки: иначе её загрузка дорисовывается уже после теста.
-    expect(await screen.findByText("Жгут питания")).toBeInTheDocument();
+    expect(await screen.findByRole("tab", { name: "Где сейчас", selected: true })).toBeInTheDocument();
+    expect(new URLSearchParams(window.location.search).get("project")).toBe("708К.4.1");
   });
 
   it("files purchase requests with the project only when the box is ticked", async () => {
@@ -614,9 +656,9 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    expect((await screen.findByRole("link", { name: "Расчёт" })).getAttribute("href")).toBe(linked.calc_source);
-    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    expect(screen.getByRole("menuitem", { name: "Открыть расчёт" }).getAttribute("href")).toBe(linked.calc_source);
     fireEvent.click(screen.getByRole("menuitem", { name: /Обновить из расчёта/ }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/techcards/kitsets/load")).toBe(true));
     const [, init] = fetchMock.mock.calls.find(([url]) => String(url) === "/api/techcards/kitsets/load")!;
@@ -633,18 +675,19 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" });
-    expect(screen.queryByRole("link", { name: "Папка" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
-    fireEvent.click(screen.getByRole("menuitem", { name: /Папка проекта/ }));
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    expect(screen.queryByRole("menuitem", { name: "Открыть папку проекта" })).toBeNull();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Ссылка на папку проекта…" }));
     const input = await screen.findByLabelText("Ссылка на папку");
     fireEvent.change(input, { target: { value: "drive.google.com/x" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     expect((await screen.findByRole("alert")).textContent).toContain("http://");
     fireEvent.change(input, { target: { value: folder } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
-    const link = await screen.findByRole("link", { name: "Папка" });
+    await waitFor(() => expect(screen.queryByLabelText("Ссылка на папку")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    const link = screen.getByRole("menuitem", { name: "Открыть папку проекта" });
     expect(link.getAttribute("href")).toBe(folder);
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener");
@@ -662,12 +705,15 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    fireEvent.click(await screen.findByRole("button", { name: "Папка?" }));
-    const link = await screen.findByRole("link", { name: "Папка" });
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Найти папку по расчёту" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/folder/from-calc"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    const link = await screen.findByRole("menuitem", { name: "Открыть папку проекта" });
     expect(link.getAttribute("href")).toBe(folder);
     expect(link.getAttribute("target")).toBe("_blank");
-    expect(screen.queryByRole("button", { name: "Папка?" })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: "Найти папку по расчёту" })).toBeNull();
   });
 
   it("shows a Russian error when the folder cannot be found by the calculation", async () => {
@@ -678,37 +724,43 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    fireEvent.click(await screen.findByRole("button", { name: "Папка?" }));
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Найти папку по расчёту" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Нет доступа к файлу расчёта");
-    expect(screen.getByRole("button", { name: "Папка?" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    expect(screen.getByRole("menuitem", { name: "Найти папку по расчёту" })).toBeTruthy();
   });
 
-  it("keeps only «Расчёт», «Папка» and «КД» in the header line, КД opening in a new tab", async () => {
-    const fetchMock = vi.mocked(fetch);
-    const base = fetchMock.getMockImplementation()!;
-    const doc = (id: string, name: string) => ({ id, index: "КБ1", name, size: 3, stored: true, url: null, uploaded_at: "2026-09-29T10:00:00", who: "Технолог" });
-    const withKd = (docs: ReturnType<typeof doc>[]) => ({ ...card, deadline: "2026-10-28", assemblies: [{ ...card.assemblies[0], kd: docs }] });
-    let current = withKd([doc("d1", "708К.4КБ1 — Чертёж.pdf")]);
-    fetchMock.mockImplementation(async (input, init) => {
-      if (decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(current);
+  it("shows the facts strip and keeps the header to one primary button with the rest under «Ещё ▾»", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    const base = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/708К.4/issue" && (init?.method || "GET") === "GET") {
+        return json({ project: "708К.4", assemblies: [{ index: "КБ1", name: "Жгут питания", has_items: true, request: null }] });
+      }
       return base(input, init);
     });
-    const first = render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    const kd = await screen.findByRole("link", { name: "КД" });
-    expect(kd.getAttribute("href")).toBe("/api/techcards/kitsets/708%D0%9A.4/documents/d1");
-    expect(kd.getAttribute("target")).toBe("_blank");
-    expect(kd.getAttribute("rel")).toBe("noopener");
-    expect(document.querySelector(".kit-links")!.textContent).not.toMatch(/дедлайн|обновлено|ООО Заказчик/);
-    first.unmount();
-
-    current = withKd([doc("d1", "708К.4КБ1 — Чертёж.pdf"), doc("d2", "708К.4КБ1 — ТЗ.docx")]);
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    await screen.findByText("КД · 2");
-    const names = Array.from(document.querySelectorAll(".kit-kd-list a")).map((link) => [link.textContent, link.getAttribute("target")]);
-    expect(names).toEqual([["КБ1 · Чертёж.pdf", "_blank"], ["КБ1 · ТЗ.docx", "_blank"]]);
+    const strip = await screen.findByLabelText("Факты проекта");
+    await waitFor(() => expect(strip).toHaveTextContent("25.12.2026"));
+    expect(strip).toHaveTextContent("ООО Заказчик");
+    expect(strip).toHaveTextContent("3 раб. дн.");
+    expect(strip).toHaveTextContent("4 из 10");
+    // Тот же «Дальше», что в строке списка, и то же правило: без права на комплектацию — текст и кто делает шаг.
+    expect(within(strip).queryByRole("button", { name: "Набрать комплект" })).toBeNull();
+    expect(within(strip).getByText("Набрать комплект").getAttribute("title")).toMatch(/набирает склад/);
+    expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Генератор" })).toBeNull(); // без права на генератор вкладки нет (PRJ-03)
+    expect(await screen.findByRole("button", { name: "Отправить на комплектацию" })).toHaveClass("primary");
+    expect(document.querySelector(".kit-links")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual([
+      "Открыть расчёт", "Найти папку по расчёту", "Подтянуть КД из папки", "Обновить из расчёта", "Ссылка на папку проекта…", "Удалить проект…",
+    ]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Удалить проект…" }));
+    expect(await screen.findByRole("dialog", { name: "Удалить проект 708К.4" })).toBeTruthy();
   });
 
   it("opens the assembly techcard right inside the project card, as SUPPLYMAP does", async () => {
@@ -727,7 +779,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     // SUPPLYMAP renderSostav_: клик по строке сборки открывает её генератор.
     fireEvent.click(await screen.findByText("Жгут питания"));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
@@ -756,7 +808,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByText("Жгут питания"));
     expect(await screen.findByText(/Нет связи с ERP/)).toBeTruthy();
     expect(screen.queryByText("Читаю состав КБ1…")).toBeNull();
@@ -781,7 +833,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "готова · 1 эт." }));
     expect(await screen.findByRole("tab", { name: "ТК КБ1", selected: true })).toBeTruthy();
     expect(await screen.findByText("Отрезать")).toBeTruthy();
@@ -802,7 +854,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     expect(await screen.findByText("Жгут питания")).toBeTruthy();
     // «Отгрузить» нет совсем, рабочие действия и удаление — только внутри «Ещё».
     expect(screen.queryByRole("button", { name: "Отгрузить" })).toBeNull();
@@ -859,7 +911,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", techcards: "edit", tcgen: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Генератор" }));
     expect(await screen.findByRole("tab", { name: "КБ1", selected: true })).toBeTruthy();
     expect(screen.queryByText(/Выбери/)).toBeNull();
@@ -874,7 +926,7 @@ describe("ProjectsPage", () => {
 
   it("autosaves one spec row with the recalculated batch and picks a warehouse lot", async () => {
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     const per = screen.getByLabelText("На 1 шт UL1007 22AWG");
     fireEvent.change(per, { target: { value: "2" } });
@@ -911,7 +963,7 @@ describe("ProjectsPage", () => {
     }
     async function openSpec() {
       render(<ProjectsPage principal={editor} />);
-      fireEvent.click(await screen.findByText("708К.4"));
+      await openCard();
       fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     }
 
@@ -958,8 +1010,8 @@ describe("ProjectsPage", () => {
         ? json({ created: [], skipped: [], message: "Заявок создано: 0.", reserve_error: "FRX.26.0000001: партия занята" })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию" }));
-      fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2026-10-20" } });
+      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
+      fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
       fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
       const warning = await screen.findByText(/FRX\.26\.0000001: партия занята/);
       expect(warning.closest(".warning-banner")).toBeTruthy();
@@ -977,12 +1029,12 @@ describe("ProjectsPage", () => {
         return json({ created: [{ no: "REQ.26.0000030", index: "КБ2", shortfall: [] }], skipped: [], message: "Заявок создано: 1; уже отправлены: КБ1 (REQ.26.0000018)." });
       });
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию" }));
+      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
 
       const list = await screen.findByRole("list", { name: "КБ проекта" });
       expect(within(list).getByText("уже отправлена: REQ.26.0000018 · Недоукомплектован")).toBeTruthy();
       expect(within(list).getByText("уйдёт")).toBeTruthy();
-      fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2026-10-20" } });
+      fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-20" } });
       fireEvent.click(screen.getByRole("button", { name: "Отправить КБ2" }));
       await waitFor(() => expect(posts).toHaveLength(1));
     });
@@ -994,7 +1046,7 @@ describe("ProjectsPage", () => {
         ] })
         : undefined);
       await openSpec();
-      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию" }));
+      fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
 
       expect(await screen.findByText(/Все КБ уже отправлены: КБ1 \(REQ\.26\.0000018\)/)).toBeTruthy();
       expect((screen.getByRole("button", { name: "Отправить" }) as HTMLButtonElement).disabled).toBe(true);
@@ -1004,7 +1056,7 @@ describe("ProjectsPage", () => {
 
   it("shows a piece line's batch in whole pieces while typing", async () => {
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
     fireEvent.change(screen.getByLabelText("На 1 шт 43025-0400"), { target: { value: "1,5" } });
     // Выдаём вровень (10.10.2026): запас на брак не добавляется — 1,5 × 10 = 15 шт; провод 1,5 × 10 = 15 м.
@@ -1035,7 +1087,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", newrequest: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
 
     expect(await screen.findByRole("button", { name: "Заказать недостающее (2)" })).toBeTruthy();
@@ -1066,7 +1118,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", newrequest: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
     const metres = await screen.findByLabelText("Заказать REF-1 (м)");
     const pieces = screen.getByLabelText("Заказать REF-1 (шт)");
@@ -1099,7 +1151,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit", newrequest: "edit" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
 
     expect(await screen.findByRole("columnheader", { name: /Без ГРН/ })).toBeTruthy();
@@ -1129,7 +1181,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
     expect((await screen.findByText("Корпус JST XH 4 конт.")).getAttribute("title")).toBe("Из справочника ERP");
     const unknown = screen.getByText("артикул неизвестен").parentElement!;
@@ -1163,7 +1215,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={{ ...editor, permissions: { projects: "view", warehouse: "view" } }} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
 
     expect(await screen.findByText("ГРН OLD.26.0000002 · 40 шт")).toBeTruthy();
@@ -1187,7 +1239,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Снабжение" }));
     expect(await screen.findByText("Корпус Molex")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Заказать недостающее/ })).toBeNull();
@@ -1196,12 +1248,15 @@ describe("ProjectsPage", () => {
 
   it("sends the kit to picking only with a deadline", async () => {
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("tab", { name: "Спецификация" }));
-    fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отправить на комплектацию…" }));
     fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
     expect(screen.getByText("Укажите дедлайн.")).toBeTruthy();
-    fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2026-10-10" } });
+    fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2020-10-10" } });
+    fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
+    expect(screen.getByText("Дедлайн уже прошёл — выберите сегодня или позже.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Дедлайн"), { target: { value: "2099-10-10" } });
     fireEvent.click(screen.getByRole("button", { name: "Отправить" }));
     expect(await screen.findByText("Заявок создано: 1, из них ждут поставки: 1. В-26-0001 (недобор)")).toBeTruthy();
   });
@@ -1220,7 +1275,7 @@ describe("ProjectsPage", () => {
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     expect((await screen.findByRole("link", { name: "Чертёж.pdf" })).getAttribute("href"))
       .toBe("/api/techcards/kitsets/708%D0%9A.4/documents/d1");
     expect(screen.getByRole("link", { name: "Старый.pdf" }).getAttribute("href")).toBe("https://drive.google.com/file/d/f-old/view");
@@ -1239,8 +1294,8 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(current);
       return base(input, init);
     });
-    const view = render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    const view = render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
+    await openCard();
     expect(await screen.findByRole("button", { name: "Создать в редакторе" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "＋ файл" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Чертёж жгута" })).toBeNull();
@@ -1256,8 +1311,8 @@ describe("ProjectsPage", () => {
 
     window.history.replaceState({}, "", "/?section=projects");
     current = { ...card, assemblies: [{ ...card.assemblies[0], kd: [drawing] }] };
-    render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    render(<ProjectsPage principal={{ ...editor, permissions: { ...editor.permissions, tcgen: "view" as const } }} />);
+    await openCard();
     const open = await screen.findByRole("button", { name: "Чертёж жгута" });
     expect(screen.getByRole("tab", { name: "Чертёж КБ1" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Создать в редакторе" })).toBeNull();
@@ -1283,7 +1338,7 @@ describe("ProjectsPage", () => {
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     fireEvent.click(await screen.findByRole("button", { name: "Отвязать" }));
     expect(confirm).toHaveBeenCalledWith("Отвязать чертёж жгута от КБ1? Он останется в КД отвязанным — вернуть можно кнопкой «Вернуть».");
     expect(await screen.findByText("Отвязанный чертёж жгута · сохранён 06.10.2026 14:30")).toBeTruthy();
@@ -1310,7 +1365,7 @@ describe("ProjectsPage", () => {
     });
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     const remove = await screen.findByRole("button", { name: "Удалить" });
     expect(screen.getAllByRole("button", { name: "Удалить" })).toHaveLength(1); // только у отвязанного
     fireEvent.click(remove);
@@ -1332,7 +1387,7 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={viewer} />);
-    fireEvent.click(await screen.findByText("708К.4"));
+    await openCard();
     expect(await screen.findByRole("button", { name: "Чертёж жгута" })).toBeTruthy();
     expect(screen.getByText("Отвязанный чертёж жгута · сохранён 06.10.2026 14:30")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Отвязать" })).toBeNull();
@@ -1354,7 +1409,7 @@ describe("ProjectsPage", () => {
       }
       return base(input, init);
     });
-    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
     const tab = await screen.findByRole("tab", { name: "Трек" });
     expect(trackCalls).toHaveLength(0);
@@ -1378,8 +1433,9 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    fireEvent.click(await screen.findByRole("button", { name: "Подтянуть КД" }));
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Подтянуть КД из папки" }));
     expect(await screen.findByRole("status")).toHaveTextContent("Вложено файлов: 1; уже были 2; без файлов: КБ3; не к чему привязать: лишний.pdf");
   });
 
@@ -1390,10 +1446,10 @@ describe("ProjectsPage", () => {
       return base(input, init);
     });
     render(<ProjectsPage principal={editor} />);
-    fireEvent.click(await screen.findByText("708К.4"));
-    fireEvent.click(await screen.findByRole("button", { name: "Подтянуть КД" }));
+    await openCard();
+    fireEvent.click(await screen.findByRole("button", { name: "Ещё действия с проектом 708К.4" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Подтянуть КД из папки" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Нет доступа к папке");
-    expect(screen.getByRole("button", { name: "Подтянуть КД" })).toBeTruthy();
   });
 
   it("mirrors the server batch formula and delete summary", () => {

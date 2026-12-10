@@ -12,6 +12,7 @@ import {
 import { DataTable, type DataColumn } from "./DataTable";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
+import { ProjectWindow } from "./ProjectWindow";
 
 /** «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока не добавляется — как `SCRAP_APPLIED` на сервере. */
 export const KIT_SCRAP_APPLIED = false;
@@ -124,9 +125,9 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
   return <div className="kit-pane">
     <p className="page-sub">«ГРН склада» резервируется сразу при выборе; без ГРН позиция ждёт поставки. Правки сохраняются сами.{KIT_SCRAP_APPLIED ? "" : " Выдаём вровень: «% брака» пока не добавляется к «На партию», нехватку довыдают."}</p>
     {canEdit
-      ? <div className="page-actions"><button className="primary" onClick={() => setIssuing(true)}>Отправить на комплектацию</button><span className="muted kit-autosave">{autosave}</span></div>
+      ? <div className="page-actions"><button className="secondary" onClick={() => setIssuing(true)}>Отправить на комплектацию…</button><span className="muted kit-autosave">{autosave}</span></div>
       : <p className="page-sub">Раздел открыт на просмотр — править и отправлять нельзя.</p>}
-    {issuing && <IssueDialog project={card.project} close={() => setIssuing(false)} done={(text, reserveError) => {
+    {issuing && <IssueKitWindow project={card.project} deadline={card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
       setIssuing(false); setNote(text);
       setWarning(reserveError ? `Резерв ГРН пересчитан не полностью: ${reserveError}` : "");
       void reload();
@@ -195,9 +196,14 @@ function LotPicker({ project, component, batch, current, close, pick }: {
 }
 
 /* «Отправить на комплектацию» уходит по одной заявке на КБ; КБ с живой заявкой (не «Отменена») второй раз не уходит
-   (прод 180К.11, 10.10.2026: двойное нажатие задвоило КБ1 и её резерв) — окно показывает их с номером заявки. */
-function IssueDialog({ project, close, done }: { project: string; close: () => void; done: (text: string, reserveError: string) => void }) {
-  const [deadline, setDeadline] = useState("");
+   (прод 180К.11, 10.10.2026: двойное нажатие задвоило КБ1 и её резерв) — окно показывает их с номером заявки.
+   Окно по стандарту 09.12.2026 (Esc, ×, строка действий внизу); срок по умолчанию — дедлайн проекта, если он ещё впереди
+   (PJ-SPEC PRJ-16), раньше сегодняшнего не ставится. Открывается главной кнопкой карточки и со вкладки «Спецификация». */
+export function IssueKitWindow({ project, deadline: projectDeadline, close, done }: {
+  project: string; deadline?: string | null; close: () => void; done: (text: string, reserveError: string) => void;
+}) {
+  const today = localDay(new Date());
+  const [deadline, setDeadline] = useState(projectDeadline && projectDeadline >= today ? projectDeadline : "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [kbs, setKbs] = useState<KitsetIssueAssembly[] | null>(null);
@@ -214,6 +220,7 @@ function IssueDialog({ project, close, done }: { project: string; close: () => v
   async function submit() {
     if (busy) return;
     if (!deadline) { setError("Укажите дедлайн."); return; }
+    if (deadline < today) { setError("Дедлайн уже прошёл — выберите сегодня или позже."); return; }
     setBusy(true); setError("");
     try {
       const result = await kitsetsApi.issue(project, deadline);
@@ -222,9 +229,11 @@ function IssueDialog({ project, close, done }: { project: string; close: () => v
     } catch (reason) { setError(message(reason, "Заявки не созданы")); }
     finally { setBusy(false); }
   }
-  return <div className="panel kit-modal" role="dialog" aria-label="Отправить на комплектацию">
-    <h3>Отправить на комплектацию</h3>
-    <p className="page-sub">По заявке на каждую КБ проекта {project}. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
+  const label = toSend.length && sent.length ? `Отправить ${toSend.map((item) => item.index).join(", ")}`
+    : toSend.length ? `Отправить ${toSend.length} КБ` : "Отправить";
+  return <ProjectWindow title={`Отправить на комплектацию · ${project}`} label="Отправить на комплектацию" busy={busy} close={close}
+    onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: nothingLeft, hint: nothingLeft ? "все КБ уже отправлены" : undefined }}>
+    <p className="page-sub">По заявке на каждую КБ проекта. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
     {kbs && kbs.length > 0 && <ul className="issue-kbs" aria-label="КБ проекта">
       {kbs.map((item) => <li key={item.index} className={item.request || !item.has_items ? "muted" : undefined} aria-disabled={Boolean(item.request) || !item.has_items}>
         <strong>{item.index}</strong> <span>{item.name}</span>
@@ -235,11 +244,11 @@ function IssueDialog({ project, close, done }: { project: string; close: () => v
     </ul>}
     {nothingLeft
       ? <div className="warning-inline">Все КБ уже отправлены: {sent.map((item) => `${item.index} (${item.request!.no})`).join(", ")}. Чтобы отправить КБ заново, отмените её заявку в «Комплектации».</div>
-      : <label>Дедлайн<input type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} /></label>}
+      : <label>Дедлайн<input type="date" min={today} value={deadline} onChange={(event) => { setDeadline(event.target.value); setError(""); }} /></label>}
     {error && <div className="error-banner" role="alert">{error}</div>}
-    <div className="page-actions">
-      <button className="primary" disabled={busy || nothingLeft} onClick={() => void submit()}>{toSend.length && sent.length ? `Отправить ${toSend.map((item) => item.index).join(", ")}` : "Отправить"}</button>
-      <button className="secondary" onClick={close}>Отмена</button>
-    </div>
-  </div>;
+  </ProjectWindow>;
+}
+
+function localDay(date: Date) {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
