@@ -13,7 +13,7 @@ from app.main import app
 from app.modules.production.infrastructure import ProductionBoxRow, ProductionDefectDecisionRow, ProductionOutputRow
 from app.shared.persistence import AuditEventRow
 from tests.production.test_api import production_api  # noqa: F401 — фикстура
-from tests.production.test_stage_after_defects import _boxes, _decide, _done, _listed, _op, _rework, _work
+from tests.production.test_stage_after_defects import _boxes, _correct, _decide, _done, _listed, _op, _returned, _rework, _work
 from tests.production.test_walk_execution_facts import _as_master, _as_operator, _chain
 
 
@@ -210,6 +210,80 @@ def test_after_scrapping_the_rest_a_hand_in_is_neither_added_nor_cancelled(produ
     _as_operator(operator_id)
     again = _rework(client, after, 1)
     assert again.status_code == 422, again.text
+
+
+def test_after_scrapping_the_rest_the_rework_hand_in_cannot_be_raised(production_api):  # noqa: F811
+    """Ревью #1362 п. 1: брак 3 шт «Доработка», после доработки сдано 1, остаток 2 списан. ОТК вернул коробку сдачи после
+    доработки — исправить её можно только вниз: 1 → 3 вернуло бы в годные списанные по акту штуки."""
+    client, operator_id = production_api
+    task = _chain(client, operator_id, "rw-scrap-raise", quantity=3, stages=("Резка", "Монтаж"))
+    first = _work(client, operator_id, task, 1, 0, 3)
+    record = _decide(client, first["defect"])
+    _as_operator(operator_id)
+    back = _rework(client, record, 1)
+    assert back.status_code == 200, back.text
+    assert _scrap(client, _defect(client, task)).status_code == 200
+    box = _returned(client, back.json()["box"])
+
+    raised = _correct(client, operator_id, box, back.json()["output"]["id"], 3)
+
+    assert raised.status_code == 422, raised.text
+    assert raised.json()["detail"] == (
+        f"Остаток по браку {record['number']} списан — вернуть в годные нельзя: годных можно оставить не больше 1 шт")
+    assert _defect(client, task)["reworked"] == "1"
+    same = _correct(client, operator_id, box, back.json()["output"]["id"], 1)
+    assert same.status_code == 200, same.text
+    assert _defect(client, task)["reworked"] == "1"
+
+
+def test_the_cancel_event_holds_everything_about_the_deleted_hand_in(production_api):  # noqa: F811
+    """Ревью #1362 п. 2: строки сдачи и коробки удаляются — журнал хранит годные, коробку, монтажника, время сдачи, брак
+    и причину, а у исправленной сдачи — всю цепочку записей."""
+    client, operator_id = production_api
+    task, back = _mistaken(client, operator_id, "rw-event", defect=2)
+    box = _returned(client, back["box"])
+    corrected = _correct(client, operator_id, box, back["output"]["id"], 2)
+    assert corrected.status_code == 200, corrected.text
+    defect = _defect(client, task)
+    [hand_in] = defect["hand_ins"]
+
+    assert _cancel(client, hand_in, defect["version"]).status_code == 200
+
+    with app.state.production_uow_factory() as uow:
+        [event] = uow.session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "production.rework_cancelled")).all()
+        aggregate_id, details = event.aggregate_id, dict(event.details)
+        operator = uow.operators.get(operator_id)
+    assert aggregate_id == UUID(back["output"]["id"])  # первая запись сдачи: её id — из ключа повтора
+    assert (details["good"], details["box_id"], details["box"]) == ("2", back["box"]["id"], back["box"]["code"] or back["box"]["number"])
+    assert (details["operator_id"], details["operator_name"]) == (str(operator_id), operator.name)
+    assert details["handed_in_at"] and details["reason"] == "ошибся: сдал 1, а доработано 0"
+    assert (details["defect_id"], details["defect_number"]) == (defect["id"], defect["number"])
+    assert details["output_id"] == corrected.json()["output"]["id"]
+    assert details["outputs"] == [corrected.json()["output"]["id"], back["output"]["id"]]
+
+
+def test_a_retry_after_the_cancel_is_refused_and_writes_nothing(production_api):  # noqa: F811
+    """Ревью #1362 п. 3: ответ монтажнику потерялся, мастер отменил сдачу, клиент повторяет с тем же ключом — 409, сдача и
+    коробка заново не появляются."""
+    client, operator_id = production_api
+    task = _chain(client, operator_id, "rw-retry", quantity=10, stages=("Резка", "Монтаж"))
+    first = _work(client, operator_id, task, 1, 8, 2)
+    record = _decide(client, first["defect"])
+    _as_operator(operator_id)
+    sent = _rework(client, record, 1, key="rw-retry-key")
+    assert sent.status_code == 200, sent.text
+    defect = _defect(client, task)
+    assert _cancel(client, defect["hand_ins"][0], defect["version"]).status_code == 200
+
+    _as_operator(operator_id)
+    retry = _rework(client, record, 1, key="rw-retry-key")
+
+    assert retry.status_code == 409, retry.text
+    assert retry.json()["detail"].startswith(f"Сдачу после доработки по браку {record['number']} отменил мастер — обновите страницу")
+    after = _defect(client, task)
+    assert (after["reworked"], after["hand_ins"]) == ("0", [])
+    with app.state.production_uow_factory() as uow:
+        assert uow.session.get(ProductionBoxRow, UUID(sent.json()["box"]["id"])) is None
 
 
 def test_unknown_hand_in_is_404(production_api):  # noqa: F811

@@ -683,6 +683,21 @@ def _collect_events(session, scope: Scope, plan: Plan, read: _Reader, events) ->
                 plan.kept.append(f"{_at(row.occurred_at)} сдача после доработки по браку {details.get('defect_number', '')}"
                                  " — не откатывается автоматически")
             continue
+        if kind == "production.rework_cancelled":
+            # Отмена удалила сдачу и коробку — откат её не восстанавливает (ревью #1362 п. 4): в плане с пометкой.
+            if not employee or str(details.get("operator_id") or "") == employee:
+                plan.kept.append(
+                    f"{_at(row.occurred_at)} отмена сдачи после доработки по браку {details.get('defect_number', '')}"
+                    f" ({details.get('good', '')} шт, коробка {details.get('box', '')}) — не откатывается автоматически:"
+                    " если штуки доработаны, сдайте их заново")
+            continue
+        if kind == "production.defect_rest_scrapped" and row.aggregate_id not in plan.defect_ids:
+            defect = session.get(ProductionDefectRow, row.aggregate_id)
+            if not employee or (defect is not None and defect.operator_id == scope.employee_id):
+                plan.kept.append(
+                    f"{_at(row.occurred_at)} списание остатка доработки по браку {details.get('number', '')}"
+                    f" ({details.get('scrapped', '')} шт) — не откатывается автоматически: решение по браку меняет мастер")
+            continue
         if kind in ("production.defect_decided", "production.defect_rest_scrapped"):
             if row.aggregate_id in plan.defect_ids:
                 plan.audit_ids.add(row.id)

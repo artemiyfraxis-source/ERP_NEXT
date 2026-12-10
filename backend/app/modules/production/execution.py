@@ -1218,12 +1218,18 @@ def handoff_box(command: HandoffBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
 
 
 def _check_rework_correction(defect_id: UUID, replaced_good: Decimal, good: Decimal, defect: Decimal, uow) -> None:
-    """Исправление сдачи после доработки: только годные и не больше, чем по браку ещё можно доработать."""
+    """Исправление сдачи после доработки: только годные и не больше, чем по браку ещё можно доработать. Решение по браку
+    уже не «Доработка» («Списать остаток доработки» — «Списание», ревью #1362 п. 1) — только вниз: списанные штуки в
+    годные не возвращаются, акт остаётся верным."""
     if defect != 0:
         raise ProductionValidationError("В сдаче после доработки брака нет — новый брак сдайте обычной сдачей")
     record = uow.defects.get(defect_id)
     if record is None:
         raise KeyError(f"Production defect not found: {defect_id}")
+    if good > replaced_good and uow.defects.dispositions((defect_id,)).get(defect_id) is not DefectDisposition.REWORK:
+        raise ProductionValidationError(
+            f"Остаток по браку {record.number} списан — вернуть в годные нельзя: годных можно оставить не больше "
+            f"{_count(replaced_good)} шт")
     left = record.quantity - (uow.outputs.reworked(defect_id) - replaced_good)
     if good > left:
         raise ProductionValidationError(
@@ -1307,9 +1313,14 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
 def _rework_replayed(command: ReworkHandInCommand, output_id: UUID, record: DefectRecord, uow,
                      ) -> tuple[ProductionBox, ProductionOutput, DefectRecord] | None:
     """Сдача после доработки с этим ключом уже записана: те же штуки — она же (коробка, запись брака сейчас), другие —
-    отказ «Уже сдано после доработки: N шт в коробке …». Нет такой — None, сдаётся заново."""
+    отказ «Уже сдано после доработки: N шт в коробке …». Сдачу с этим ключом мастер отменил (`production.rework_cancelled`
+    на её id, ревью #1362 п. 3) — отказ 409, повтор не сдаёт её заново. Нет такой — None, сдаётся заново."""
     output = uow.outputs.get(output_id)
     if output is None:
+        if uow.audit.for_aggregate(output_id, ("production.rework_cancelled",)):
+            raise ConcurrentProductionUpdate(
+                f"Сдачу после доработки по браку {record.number} отменил мастер — обновите страницу и, если штуки "
+                "действительно доработаны, сдайте их заново")
         return None
     box = uow.boxes.get(output.output_box_id)
     if box is None:
@@ -1404,13 +1415,19 @@ def cancel_rework_hand_in(command: CancelReworkCommand, uow: ExecutionUnitOfWork
             raise ProductionValidationError(
                 f"Сдачу после доработки по браку {record.number} не отменить: {label} — {'; '.join(dict.fromkeys(reasons))}")
         updated = record.rework_cancelled(uow.defects.dispositions((record.id,)).get(record.id))
+        # Строки удаляются: всё о сдаче — в журнал (ревью #1362 п. 2). Сдача с исправлениями — цепочка записей;
+        # событие пишется на ПЕРВУЮ (её id выведен из ключа повтора), чтобы повтор с тем же ключом нашёл отмену (п. 3).
+        lineage = uow.outputs.lineage(output.id)
+        operator = uow.operators.get(output.operator_id) if hasattr(uow, "operators") else None
         uow.boxes.delete_with_outputs(box.id)
         uow.defects.save(updated)
-        _audit(output.id, "production.rework_cancelled", command.actor, command.now, {
+        _audit(lineage[-1], "production.rework_cancelled", command.actor, command.now, {
             "task_id": str(task.id), "operation_id": str(output.operation_id), "defect_id": str(record.id),
             "defect_number": record.number, "good": _count(output.good_quantity), "box_id": str(box.id),
             "box": box.code or box.number, "operator_id": str(output.operator_id),
+            "operator_name": getattr(operator, "name", "") or "",
             "handed_in_at": output.finished_at.isoformat(), "reason": reason,
+            "output_id": str(output.id), "outputs": [str(item) for item in lineage],
         }, uow)
         uow.commit()
         return updated, box, output
