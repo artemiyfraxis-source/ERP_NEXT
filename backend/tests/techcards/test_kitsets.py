@@ -689,6 +689,8 @@ def test_repository_round_trip_of_exclusions_and_their_history(kitset_session):
         assert [(item.reason, item.restored_by, item.active) for item in rows] == [
             ("Снята", "Н", False), ("Снова", None, True),
         ]
+        # Equal timestamps (one clock tick): the closed row reads first, the open one is always last for its КБ.
+        assert rows[0].excluded_at == rows[1].excluded_at and rows[-1].active
         assert repository.delete("708К.4") == 1
         session.commit()
         assert session.scalar(select(func.count()).select_from(KitExclusionRow)) == 0

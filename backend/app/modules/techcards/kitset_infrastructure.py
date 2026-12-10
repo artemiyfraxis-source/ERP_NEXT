@@ -168,7 +168,12 @@ class SqlAlchemyKitsetRepository:
         statement = (
             select(KitsetRow, KitExclusionRow)
             .outerjoin(KitExclusionRow, KitExclusionRow.project_key == KitsetRow.project_key)
-            .order_by(KitsetRow.project, KitExclusionRow.excluded_at, KitExclusionRow.id)
+            # History in the order it happened, even within one clock tick (restore and exclude again): a closed row
+            # before the open one of the same moment, then by when it was closed; the id only breaks exact twins.
+            .order_by(
+                KitsetRow.project, KitExclusionRow.excluded_at, KitExclusionRow.restored_at.is_(None),
+                KitExclusionRow.restored_at, KitExclusionRow.id,
+            )
         )
         if where is not None:
             statement = statement.where(where)
