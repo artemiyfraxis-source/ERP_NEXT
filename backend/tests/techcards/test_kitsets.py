@@ -555,3 +555,156 @@ def test_placeholder_customer_is_detected(value):
 @pytest.mark.parametrize("value", ['ООО "Вионет"', "ИП Иванов", "Индивидуальный предприниматель Петров", "LLC Acme", "АО «Вектор»", "Вионет"])
 def test_real_customer_is_not_a_placeholder(value):
     assert not customer_is_placeholder(value)
+
+
+# ── КБ снята с заказа (владелец 10.12.2026, 663К.3 КБ4) ──
+
+
+LATER = datetime(2026, 9, 30, 12, 0)
+
+
+def _two_kb():
+    return write_from_calc(parse(calc_sheets(), "708К.4"), None, who="Т", now=NOW)
+
+
+def test_excluded_kb_leaves_the_order_with_reason_who_and_when():
+    kitset = _two_kb()
+    excluded = kitset.excluded(" кб2 ", reason="  Заказчик  снял  ", who="Технолог", now=LATER)
+    row = excluded.exclusion("КБ2")
+    assert (row.item_index, row.reason, row.excluded_by, row.excluded_at, row.active) == (
+        "КБ2", "Заказчик снял", "Технолог", LATER, True,
+    )
+    assert [item.index for item in excluded.live_assemblies] == ["КБ1"]
+    assert [item.index for item in excluded.assemblies] == ["КБ1", "КБ2"]  # the composition is kept
+    assert excluded.version == kitset.version + 1 and excluded.updated_by == "Технолог"
+    assert excluded.lines == kitset.lines - max(1, len(kitset.assembly("КБ2").components))
+    assert kitset.exclusion("КБ2") is None and kitset.live_assemblies == kitset.assemblies
+
+
+@pytest.mark.parametrize("index, reason, message", [
+    ("КБ9", "Снята", "нет сборки «КБ9»"),
+    ("КБ2", "   ", "Укажите причину"),
+    ("КБ2", None, "Укажите причину"),
+])
+def test_exclusion_refuses_unknown_kb_and_empty_reason(index, reason, message):
+    with pytest.raises(KitsetValidationError, match=message):
+        _two_kb().excluded(index, reason=reason, who="Технолог", now=LATER)
+
+
+def test_exclusion_refuses_a_kb_already_excluded_and_restore_of_a_kb_in_the_order():
+    excluded = _two_kb().excluded("КБ2", reason="Снята", who="Технолог", now=LATER)
+    with pytest.raises(KitsetValidationError, match="уже снята"):
+        excluded.excluded("кб2", reason="Ещё раз", who="Технолог", now=LATER)
+    with pytest.raises(KitsetValidationError, match="не снята"):
+        excluded.restored("КБ1", who="Технолог", now=LATER)
+    with pytest.raises(KitsetValidationError, match="раньше"):
+        excluded.restored("КБ2", who="Технолог", now=NOW)
+
+
+def test_restore_closes_the_row_and_a_repeat_exclusion_adds_a_new_one():
+    excluded = _two_kb().excluded("КБ2", reason="Снята", who="Технолог", now=LATER)
+    restored = excluded.restored("КБ2", who="Начальник", now=LATER)
+    assert restored.exclusion("КБ2") is None
+    assert [item.index for item in restored.live_assemblies] == ["КБ1", "КБ2"]
+    (closed,) = restored.exclusions
+    assert (closed.restored_by, closed.restored_at, closed.active) == ("Начальник", LATER, False)
+    again = restored.excluded("КБ2", reason="Снова снята", who="Технолог", now=LATER)
+    assert [(item.reason, item.active) for item in again.exclusions] == [("Снята", False), ("Снова снята", True)]
+    assert again.exclusions[0].id != again.exclusions[1].id
+
+
+def test_exclusion_survives_the_refresh_from_the_calculation():
+    data = parse(calc_sheets(), "708К.4")
+    excluded = write_from_calc(data, None, who="Т", now=NOW).excluded("КБ2", reason="Снята", who="Т", now=LATER)
+    refreshed = write_from_calc(data, excluded, who="Т", now=LATER)
+    assert refreshed.exclusions == excluded.exclusions
+    assert [item.index for item in refreshed.live_assemblies] == ["КБ1"]
+
+
+def test_issue_tasks_and_supply_skip_an_excluded_kb():
+    kitset = _two_kb()
+    excluded = kitset.excluded("КБ2", reason="Снята", who="Т", now=LATER)
+    assert [task.index for task in issue_tasks(kitset, set())] == ["КБ1", "КБ2"]
+    assert [task.index for task in issue_tasks(excluded, set())] == ["КБ1"]
+    before = {line.article: line for line in supply_lines(kitset, [])}
+    after = {line.article: line for line in supply_lines(excluded, [])}
+    only_kb2 = {article for article, line in before.items() if line.kbs == ("КБ2",)}
+    assert only_kb2 and not only_kb2 & after.keys()
+    assert all("КБ2" not in line.kbs for line in after.values())
+
+
+@pytest.fixture()
+def kitset_session():
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session, sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.shared.persistence import create_schema
+
+    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    create_schema(engine)
+    yield sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
+    engine.dispose()
+
+
+def test_repository_round_trip_of_exclusions_and_their_history(kitset_session):
+    from sqlalchemy import func, select
+
+    from app.modules.techcards.kitset_infrastructure import KitExclusionRow, SqlAlchemyKitsetRepository
+
+    data = parse(calc_sheets(), "708К.4")
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        repository.save(write_from_calc(data, None, who="Т", now=NOW))
+        session.commit()
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        current = repository.get("708К.4")
+        assert current.exclusions == ()
+        repository.save(current.excluded("КБ2", reason="Снята", who="Т", now=LATER), expected_version=current.version)
+        session.commit()
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        stored = repository.get("708к.4")
+        assert [(item.item_index, item.reason, item.active) for item in stored.exclusions] == [("КБ2", "Снята", True)]
+        assert [item.index for item in repository.for_projects(["708К.4"])["708К.4"].live_assemblies] == ["КБ1"]
+        assert [item.index for item in repository.list()[0].live_assemblies] == ["КБ1"]
+        # «Обновить из расчёта» and a card written without its exclusions leave the row as it is.
+        refreshed = write_from_calc(data, stored, who="Т", now=LATER)
+        repository.save(refreshed)
+        session.commit()
+        repository.save(replace(refreshed, exclusions=(), version=refreshed.version + 1))
+        session.commit()
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        stored = repository.get("708К.4")
+        assert [item.index for item in stored.live_assemblies] == ["КБ1"]
+        # Restore and exclude again in one save: the closing UPDATE goes before the new row (partial UNIQUE).
+        again = stored.restored("КБ2", who="Н", now=LATER).excluded("КБ2", reason="Снова", who="Т", now=LATER)
+        repository.save(again)
+        session.commit()
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        rows = repository.get("708К.4").exclusions
+        assert [(item.reason, item.restored_by, item.active) for item in rows] == [
+            ("Снята", "Н", False), ("Снова", None, True),
+        ]
+        assert repository.delete("708К.4") == 1
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(KitExclusionRow)) == 0
+
+
+def test_database_refuses_a_second_live_exclusion_of_one_kb(kitset_session):
+    from sqlalchemy.exc import IntegrityError
+
+    from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
+
+    with kitset_session() as session:
+        repository = SqlAlchemyKitsetRepository(session)
+        card = _two_kb().excluded("КБ2", reason="Снята", who="Т", now=LATER)
+        repository.save(card)
+        session.commit()
+        # Two «Снять с заказа» computed from the same read: the second row hits the partial UNIQUE index.
+        twin = replace(card, exclusions=(), version=card.version).excluded("КБ2", reason="Тоже", who="Т", now=LATER)
+        with pytest.raises(IntegrityError):
+            repository.save(replace(twin, version=card.version))

@@ -16,7 +16,9 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from app.shared.persistence import Base
 from app.shared.advisory_lock import lock_project_run
 
-from .kitsets import KitAssembly, KitComponent, KitDocument, KitLot, Kitset, KitsetVersionConflict, project_key
+from .kitsets import (
+    KitAssembly, KitComponent, KitDocument, KitExclusion, KitLot, Kitset, KitsetVersionConflict, project_key,
+)
 
 
 class KitsetRow(Base):
@@ -70,6 +72,53 @@ Index(
 )
 
 
+class KitExclusionRow(Base):
+    """«КБ снята с заказа» (migration 0265): who, when and why a КБ left the order, and who returned it. Keyed by the
+    project key and the КБ index, apart from the assemblies JSON, so «Обновить из расчёта» does not drop it. No foreign
+    key: a project is renamed by its key."""
+
+    __tablename__ = "techcard_kit_exclusions"
+    __table_args__ = (
+        CheckConstraint(
+            "item_index = UPPER(item_index) AND LENGTH(TRIM(item_index)) > 0", name="ck_techcard_kit_exclusions_index",
+        ),
+        CheckConstraint("LENGTH(TRIM(reason)) > 0", name="ck_techcard_kit_exclusions_reason"),
+        CheckConstraint(
+            "(restored_by IS NULL AND restored_at IS NULL) OR (restored_by IS NOT NULL AND restored_at IS NOT NULL)",
+            name="ck_techcard_kit_exclusions_restored",
+        ),
+        CheckConstraint(
+            "restored_at IS NULL OR restored_at >= excluded_at", name="ck_techcard_kit_exclusions_restored_after",
+        ),
+        Index("ix_techcard_kit_exclusions_project", "project_key"),
+    )
+
+    id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
+    project_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    project: Mapped[str] = mapped_column(String(255), nullable=False)
+    item_index: Mapped[str] = mapped_column(String(64), nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    excluded_by: Mapped[str] = mapped_column(String(255), nullable=False)
+    excluded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    restored_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    restored_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# At most one live exclusion per КБ: two «Снять с заказа» at once — the second hits this index.
+_LIVE_EXCLUSION = text("restored_at IS NULL")
+Index(
+    "ux_techcard_kit_exclusions_live", KitExclusionRow.project_key, KitExclusionRow.item_index,
+    unique=True, sqlite_where=_LIVE_EXCLUSION, postgresql_where=_LIVE_EXCLUSION,
+)
+
+
+def _exclusion(row: KitExclusionRow) -> KitExclusion:
+    return KitExclusion(
+        id=row.id, item_index=row.item_index, reason=row.reason, excluded_by=row.excluded_by,
+        excluded_at=row.excluded_at, restored_by=row.restored_by, restored_at=row.restored_at,
+    )
+
+
 def _component_json(component: KitComponent) -> dict[str, Any]:
     lot = component.lot
     return {
@@ -113,8 +162,21 @@ class SqlAlchemyKitsetRepository:
     def __init__(self, session: Session):
         self.session = session
 
+    def _exclusions(self, keys) -> dict[str, tuple[KitExclusion, ...]]:
+        """Exclusion rows by project key, oldest first (`keys` None — every project)."""
+        statement = select(KitExclusionRow).order_by(KitExclusionRow.excluded_at, KitExclusionRow.id)
+        if keys is not None:
+            keys = set(keys)
+            if not keys:
+                return {}
+            statement = statement.where(KitExclusionRow.project_key.in_(keys))
+        found: dict[str, list[KitExclusion]] = {}
+        for row in self.session.scalars(statement):
+            found.setdefault(row.project_key, []).append(_exclusion(row))
+        return {key: tuple(rows) for key, rows in found.items()}
+
     @staticmethod
-    def _domain(row: KitsetRow) -> Kitset:
+    def _domain(row: KitsetRow, exclusions: tuple[KitExclusion, ...] = ()) -> Kitset:
         return Kitset(
             project=row.project, customer=row.customer, calc_source=row.calc_source,
             assemblies=tuple(
@@ -128,22 +190,28 @@ class SqlAlchemyKitsetRepository:
             ),
             updated_at=row.updated_at, updated_by=row.updated_by, created_at=row.created_at, version=row.version,
             folder_url=row.folder_url or "",
+            exclusions=exclusions,
         )
 
     def get(self, project: str) -> Kitset | None:
         row = self.session.scalar(select(KitsetRow).where(KitsetRow.project_key == project_key(project)))
-        return self._domain(row) if row is not None else None
+        if row is None:
+            return None
+        return self._domain(row, self._exclusions({row.project_key}).get(row.project_key, ()))
 
     def for_projects(self, projects) -> dict[str, Kitset]:
         """Kitsets of several projects in one query, by `project_key` (the ETK list reads its ГРН bindings so)."""
         keys = {project_key(project) for project in projects if str(project or "").strip()}
         if not keys:
             return {}
-        rows = self.session.scalars(select(KitsetRow).where(KitsetRow.project_key.in_(keys)))
-        return {row.project_key: self._domain(row) for row in rows}
+        rows = list(self.session.scalars(select(KitsetRow).where(KitsetRow.project_key.in_(keys))))
+        exclusions = self._exclusions({row.project_key for row in rows})
+        return {row.project_key: self._domain(row, exclusions.get(row.project_key, ())) for row in rows}
 
     def list(self) -> list[Kitset]:
-        return [self._domain(row) for row in self.session.scalars(select(KitsetRow).order_by(KitsetRow.project))]
+        rows = list(self.session.scalars(select(KitsetRow).order_by(KitsetRow.project)))
+        exclusions = self._exclusions(None) if rows else {}
+        return [self._domain(row, exclusions.get(row.project_key, ())) for row in rows]
 
     def save(self, kitset: Kitset, *, expected_version: int | None = None) -> None:
         """Write the card. `expected_version` — save only over that stored version (`KitsetVersionConflict`
@@ -179,10 +247,38 @@ class SqlAlchemyKitsetRepository:
         row.created_at = kitset.created_at
         row.updated_at = kitset.updated_at
         row.updated_by = kitset.updated_by
+        self._save_exclusions(kitset)
+
+    def _save_exclusions(self, kitset: Kitset) -> None:
+        """New exclusion rows are added, a restored one is closed; a row is never deleted or reopened here, and a card
+        written without its exclusions (a reader that built it anew) leaves the stored rows as they are."""
+        if not kitset.exclusions:
+            return
+        key = project_key(kitset.project)
+        stored = {
+            row.id: row for row in self.session.scalars(
+                select(KitExclusionRow).where(KitExclusionRow.project_key == key)
+            )
+        }
+        for item in kitset.exclusions:
+            row = stored.get(item.id)
+            if row is None:
+                self.session.add(KitExclusionRow(
+                    id=item.id, project_key=key, project=kitset.project, item_index=item.item_index,
+                    reason=item.reason, excluded_by=item.excluded_by, excluded_at=item.excluded_at,
+                    restored_by=item.restored_by, restored_at=item.restored_at,
+                ))
+            elif row.restored_at is None and item.restored_at is not None:
+                row.restored_by = item.restored_by
+                row.restored_at = item.restored_at
+        # The partial UNIQUE index sees the closing UPDATE before the new row of a repeat exclusion.
+        self.session.flush()
 
     def delete(self, project: str) -> int:
         lock_project_run(self.session, project)
-        result = self.session.execute(delete(KitsetRow).where(KitsetRow.project_key == project_key(project)))
+        key = project_key(project)
+        self.session.execute(delete(KitExclusionRow).where(KitExclusionRow.project_key == key))
+        result = self.session.execute(delete(KitsetRow).where(KitsetRow.project_key == key))
         return result.rowcount or 0
 
     # ── КД ──

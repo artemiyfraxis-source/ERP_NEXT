@@ -3,6 +3,7 @@
 Inventory (column policies below are also the executable per-table inventory):
 
 * techcard_kitsets: project, key and assemblies move; calc_source/folder_url stay as provenance.
+* techcard_kit_exclusions (0265): project and key move with the card; КБ index, reason, who and when stay.
 * techcard_partner_projects: our_project_key moves (the link follows our project); project_key and
   partner_number are the partner's number and stay.
 * techcard_projects: project/key and document/inputs/overrides move; UUIDs, ETK revision numbers,
@@ -104,6 +105,7 @@ class RenameRefused(ValueError):
 # d: c plus generated project.NNN designation; j: structured JSON identity scalars.
 POLICIES: dict[str, dict[str, str]] = {
     "techcard_kitsets": {"project": "p", "project_key": "k", "assemblies": "j"},
+    "techcard_kit_exclusions": {"project": "p", "project_key": "k"},
     "techcard_partner_projects": {"our_project_key": "k"},
     "techcard_projects": {"project": "p", "project_key": "k", "document": "j", "inputs": "j", "overrides": "j"},
     "techcard_revisions": {"document": "j", "diff": "j"},
