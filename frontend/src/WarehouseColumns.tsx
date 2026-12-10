@@ -102,20 +102,46 @@ export function defaultLayout(kind: TableKind): ColumnLayout {
 
 export const REQUIRED_STOCK_COLUMNS: readonly ColumnKey[] = ["name", "available", "place"];
 
-/** «Свободно» and the place never sit right of «Наименование»: the name is the flexible column, so in a wide personal view
- *  everything after it runs off a 16" screen (prod check 26.11.2026). Late ones move just before the name; earlier positions
- *  are kept. */
+/** The columns the storekeeper finds a lot by: they never sit right of «Наименование». */
+const KEY_COLUMNS: readonly ColumnKey[] = ["grn", "available", "place"];
+
+/** ГРН, «Свободно» and the place never sit right of «Наименование»: the name is the flexible column, so in a wide personal
+ *  view everything after it runs off a 16" screen (prod checks 26.11 and 08.12.2026: ГРН ended at 1891 px). Late ones move
+ *  just before the name; earlier positions are kept. */
 export function stockInView(order: ColumnKey[]): ColumnKey[] {
-  const late: ColumnKey[] = order.slice(order.indexOf("name") + 1).filter((key) => key === "available" || key === "place");
+  const late: ColumnKey[] = order.slice(order.indexOf("name") + 1).filter((key) => KEY_COLUMNS.includes(key));
   if (!order.includes("name") || !late.length) return order;
   const rest = order.filter((key) => !late.includes(key));
   const at = rest.indexOf("name");
   return [...rest.slice(0, at), ...late, ...rest.slice(at)];
 }
 
+/** The optional columns of a table wider than the screen: the documents, the maker's and seller's articles and the maker. */
+const TAIL_COLUMNS: ReadonlySet<ColumnKey> = new Set<ColumnKey>([...WIDENING, "maker"]);
+
+/** A table wider than the screen (a widening column is on) puts its own columns first and the optional ones after them, each
+ *  part in the person's order: the name, ГРН, «Свободно» and the place stay in the first screen at 1536 px and the documents
+ *  are read by scrolling (product walk 08.12, STK-20: on prod four optional columns pushed ГРН and the name off a 16" screen). */
+export function wideOrder(keys: ColumnKey[]): ColumnKey[] {
+  if (!keys.some((key) => WIDENING.has(key))) return keys;
+  return [...keys.filter((key) => !TAIL_COLUMNS.has(key)), ...keys.filter((key) => TAIL_COLUMNS.has(key))];
+}
+
 /** Required stock columns stay visible even in an older personal view; grouping replaces its own column. */
 export function shownColumns(layout: ColumnLayout, groupColumn: ColumnKey | null): ColumnKey[] {
   return stockInView(layout.order).filter((key) => REQUIRED_STOCK_COLUMNS.includes(key) || (key !== groupColumn && !layout.hidden.includes(key)));
+}
+
+/** An optional column filled in fewer than this share of the lots is junk for the table (owner 23.10, sparse columns): it is
+ *  neither shown nor offered in «Колонки». Below `SPARSE_MIN_LOTS` loaded lots every filled column counts. */
+export const SPARSE_SHARE = 0.05;
+export const SPARSE_MIN_LOTS = 20;
+
+/** Whether a column with `filled` of `total` lots holding a value is worth a column. */
+export function filledEnough(key: ColumnKey, filled: number, total: number): boolean {
+  if (REQUIRED_STOCK_COLUMNS.includes(key)) return true;
+  if (filled === 0) return false;
+  return total < SPARSE_MIN_LOTS || filled / total >= SPARSE_SHARE;
 }
 
 /** The columns of the chooser, in the order of the table. */

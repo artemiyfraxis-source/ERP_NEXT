@@ -49,7 +49,7 @@ function stage(routes: Record<string, (call: Call) => Response> = {}) {
 async function scan(code: string) {
   const input = await screen.findByRole("textbox", { name: "Поиск по складу" });
   // The page must have loaded the stock: actions are refused while it is loading.
-  await screen.findAllByRole("button", { name: /Показать партии/ });
+  await screen.findAllByRole("button", { name: /^Открыть партию/ });
   fireEvent.change(input, { target: { value: code } });
   fireEvent.submit(input.closest("form")!);
   return input;
@@ -158,14 +158,15 @@ it("«Отменить последнее» in the scan card shows what it takes
   expect(await card.findByText("Последнее движение — уже отмена. Если нужно, сделай действие заново.")).toBeInTheDocument();
 });
 
-it("a lot card in the table reads the undo line only on the first click", async () => {
+it("the lot window reads the undo line only when «Ещё → Отменить последнее…» is chosen", async () => {
   const calls = stage({
     [`GET /api/stock/batches/${lot.id}/undo`]: () => json({ undo: null, reason: "По этой партии нечего отменять." }),
   });
   render(<WarehousePage />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /Показать партии/ }))[0]);
-  const cards = await screen.findAllByRole("button", { name: "Отменить последнее…" });
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть партию/ }))[0]);
+  const card = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(card.getByRole("button", { name: /^Ещё/ }));
   expect(calls.some((call) => call.path.endsWith("/undo"))).toBe(false);
-  fireEvent.click(cards[0]);
+  fireEvent.click(card.getByRole("menuitem", { name: "Отменить последнее…" }));
   expect(await screen.findByText("По этой партии нечего отменять.")).toBeInTheDocument();
 });

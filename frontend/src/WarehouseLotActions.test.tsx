@@ -40,10 +40,17 @@ const posts = (calls: Call[]) => calls.filter((call) => call.method === "POST");
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); forgetPersonalViews(); });
 
+/** The lot window's rare actions sit behind its own «Ещё ▾». */
+async function lotMenu(name: string) {
+  const dialog = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
+  fireEvent.click(dialog.getByRole("menuitem", { name }));
+}
+
 async function openWriteoff() {
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Списать…" }));
   return within(await screen.findByRole("dialog", { name: "Списать" }));
 }
 
@@ -127,8 +134,8 @@ describe("write-off and return windows", () => {
       [`POST /api/stock/batches/${lot.id}/return`]: () => json({ lot: { ...written, version: 5 } }),
     });
     render(<WarehousePage />);
-    fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Вернуть на склад" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+    await lotMenu("Вернуть на склад…");
     const dialog = within(await screen.findByRole("dialog", { name: "Вернуть на склад" }));
     fireEvent.change(dialog.getByLabelText("Откуда возврат"), { target: { value: "713К.4" } });
     fireEvent.change(dialog.getByLabelText("Количество возврата"), { target: { value: "4,5" } });
@@ -142,7 +149,7 @@ describe("write-off and return windows", () => {
     expect(posts(calls)[0].body).toMatchObject({ quantity: "1.5", source: "713К.4" });
   });
 
-  it("after a write-off the focus goes back to «− Списать» of the same card", async () => {
+  it("after a write-off the lot window is back with the focus on «Списать…»", async () => {
     stage([lot], {
       [`POST /api/stock/batches/${lot.id}/writeoff`]: () => json({ lot: { ...lot, version: 5, written_off: "7", balance: "113", available: "113" } }),
     });
@@ -151,15 +158,15 @@ describe("write-off and return windows", () => {
     fireEvent.change(dialog.getByLabelText("Назначение списания"), { target: { value: "713К.4" } });
     fireEvent.click(dialog.getByRole("button", { name: "Списать" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Списать" })).not.toBeInTheDocument());
-    await waitFor(() => expect(screen.getByRole("button", { name: "− Списать" })).toHaveFocus());
-    expect(screen.getByText(/свободно · остаток 113/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Списать…" })).toHaveFocus());
+    expect(screen.getByText("Остаток", { selector: "dt" }).nextElementSibling).toHaveTextContent("113 м");
   });
 });
 
 it("the passport line reads «2,75 г» and «Техническое описание»", async () => {
   stage([{ ...lot, unit_mass_g: "2.75", datasheet: "https://example.com/ds.pdf" }]);
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
   const passport = await screen.findByLabelText("Паспорт партии");
   expect(passport).toHaveTextContent("Масса 1 шт: 2,75 г");
   expect(passport).toHaveTextContent("Техническое описание: https://example.com/ds.pdf");
@@ -183,26 +190,33 @@ it("a sort by «Свободно» orders the groups too, not only the lots insi
   await waitFor(() => expect(groups()).toEqual(["A", "C", "B"]));
 });
 
-it("«Таблица склада»: a row opens the lot card with its actions; the name is the keyboard way in", async () => {
+it("«Таблица склада»: a row opens the lot window with its actions; the name is the keyboard way in; Esc closes it", async () => {
   stage([lot]);
   render(<WarehousePage />);
   await screen.findByText(lot.grn);
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
   const table = within(screen.getByRole("table", { name: "Таблица склада" }));
-  const name = table.getByRole("button", { name: `Показать карточку партии ${lot.grn}` });
-  expect(name).toHaveAttribute("aria-expanded", "false");
+  const name = table.getByRole("button", { name: `Открыть партию ${lot.grn}` });
+  expect(name).toHaveAttribute("aria-haspopup", "dialog");
   fireEvent.click(table.getByText(lot.grn).closest("tr")!);
-  const card = within(await table.findByRole("article", { name: `Партия ${lot.grn}` }));
-  for (const action of ["− Списать", "Вернуть на склад", "✎ Правка", "История"]) expect(card.getByRole("button", { name: action })).toBeInTheDocument();
-  fireEvent.click(table.getByRole("button", { name: `Скрыть карточку партии ${lot.grn}` }));
-  expect(table.queryByRole("article", { name: `Партия ${lot.grn}` })).not.toBeInTheDocument();
+  const card = within(await screen.findByRole("dialog", { name: `Партия ${lot.grn}` }));
+  for (const action of ["Списать…", "Переместить…", "Правка…", "Этикетка…"]) expect(card.getByRole("button", { name: action })).toBeInTheDocument();
+  expect(card.getByRole("region", { name: "История партии" })).toBeInTheDocument();
+  fireEvent.click(card.getByRole("button", { name: /^Ещё/ }));
+  expect(card.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Вернуть на склад…", "Позиция номенклатуры…", "Отменить последнее…"]);
+  fireEvent.click(card.getByRole("button", { name: /^Ещё/ }));
+  fireEvent.keyDown(document.body, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: `Партия ${lot.grn}` })).not.toBeInTheDocument());
+  // The keyboard opens it too.
+  fireEvent.click(name);
+  expect(await screen.findByRole("dialog", { name: `Партия ${lot.grn}` })).toBeInTheDocument();
 });
 
 it("«Позиция номенклатуры…» says it searches and that nothing was found", async () => {
   stage([lot], { "GET /api/purchasing/items?q=": () => json({ items: [], counts: {}, total: 0, page: 1, page_size: 50 }) });
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(screen.getByRole("button", { name: "Позиция номенклатуры…" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  await lotMenu("Позиция номенклатуры…");
   const dialog = within(await screen.findByRole("dialog", { name: "Позиция номенклатуры" }));
   fireEvent.change(dialog.getByLabelText("Найти позицию номенклатуры"), { target: { value: "Клемма" } });
   expect(dialog.getByRole("status")).toHaveTextContent("Ищем…");

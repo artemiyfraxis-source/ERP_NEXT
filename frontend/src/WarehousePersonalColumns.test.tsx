@@ -159,8 +159,8 @@ it("the layout is the person's own: read from the server, a change is saved ther
   const calls = mockServer([lot], { "stock.grouped": { order: ["name", "maker", "grn", "available"], hidden: ["type", "reserved", "lots", "place", "article", "warehouse", "balance"] } });
   render(<WarehousePage />);
   await screen.findByText("Amphenol RF");
-  // The stock stays in the first screen: «Свободно» and «Место» come just before the name, whatever the saved order.
-  expect(headerNames()).toEqual(["Свободно", "Место", "Наименование", "Производитель", "ГРН"]);
+  // The lot stays in the first screen: ГРН, «Свободно» and «Место» come just before the name, whatever the saved order.
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Наименование", "Производитель"]);
 
   fireEvent.click(openChooser().getByLabelText("Склад"));
   await waitFor(() => expect(writes(calls)).toHaveLength(1), { timeout: 2000 });
@@ -233,8 +233,8 @@ it("the server's layout wins over this browser's; without the server the browser
   const { unmount } = render(<WarehousePage />);
   await screen.findByText("SMA-KWE-RG402");
   await waitFor(() => expect(offline.length).toBe(1));
-  // The browser's order leads with «Склад»; «Свободно» and «Место» stand just before the name.
-  expect(headerNames().slice(0, 4)).toEqual(["Склад", "Свободно", "Место", "Наименование"]);
+  // The browser's order leads with «Склад»; ГРН, «Свободно» and «Место» stand just before the name.
+  expect(headerNames().slice(0, 5)).toEqual(["Склад", "ГРН", "Свободно", "Место", "Наименование"]);
   expect(writes(offline)).toHaveLength(0);
   unmount();
 
@@ -386,8 +386,8 @@ it("retains populated receipt columns when a mutation answers with lot fields bu
     return json({ group: "series", groups: [], articles: [] });
   });
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(screen.getByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Списать…" }));
   fireEvent.change(screen.getByLabelText("Количество"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Назначение списания"), { target: { value: "Склад" } });
   fireEvent.click(screen.getByRole("button", { name: "Списать" }));

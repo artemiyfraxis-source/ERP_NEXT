@@ -68,7 +68,7 @@ it("minutesSince counts whole minutes and tolerates a missing moment", () => {
 });
 
 async function openLotDialog() {
-  fireEvent.click((await screen.findAllByRole("button", { name: /Показать партии/ }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть партию/ }))[0]);
   const card = within(await screen.findByRole("article", { name: "Партия FRX.26.0000001" }));
   fireEvent.click(await card.findByRole("button", { name: "Этикетка…" }));
   return within(await screen.findByRole("dialog", { name: "Этикетка" }));

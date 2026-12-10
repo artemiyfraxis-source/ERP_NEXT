@@ -4,6 +4,7 @@ import { WarehousePage } from "./WarehousePage";
 import type { WarehouseLot } from "./api";
 import { capturePrintFrames } from "./testPrintFrames";
 import { forgetPersonalViews } from "./personalViews";
+import { defaultLayout } from "./WarehouseColumns";
 
 const lot: WarehouseLot = {
   id: "40000000-0000-0000-0000-000000000001",
@@ -39,6 +40,13 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.clear(); 
 async function openMore() {
   fireEvent.click(await screen.findByRole("button", { name: /^Ещё/ }));
   return within(screen.getByRole("menu"));
+}
+
+/** The lot window's rare actions sit behind its own «Ещё ▾». */
+async function lotMenu(name: string) {
+  const dialog = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
+  fireEvent.click(dialog.getByRole("menuitem", { name }));
 }
 
 it("warns instead of printing when nothing is waiting to be put away", async () => {
@@ -102,8 +110,8 @@ it("writes off stock with its optimistic version and stated reason", async () =>
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Списать…" }));
   fireEvent.change(await screen.findByLabelText("Количество"), {
     target: { value: "2" },
   });
@@ -139,8 +147,8 @@ it("scrap shows the fixed destination of its reason and sends no purpose", async
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Списать…" }));
   fireEvent.change(await screen.findByLabelText("Количество"), { target: { value: "1" } });
   fireEvent.change(screen.getByLabelText("Основание"), { target: { value: "Брак" } });
   const destination = screen.getByLabelText("Назначение списания") as HTMLInputElement;
@@ -163,8 +171,8 @@ it("offers «Выдача в производство» as the write-off basis a
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Списать…" }));
   expect(screen.getByRole("dialog", { name: "Списать" })).toBeInTheDocument();
   expect(screen.getByLabelText("Основание")).toHaveValue("Выдача в производство");
   fireEvent.change(screen.getByLabelText("Количество"), { target: { value: "1" } });
@@ -192,8 +200,8 @@ it("returns a write-off to the lot with where it comes back from", async () => {
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Вернуть на склад" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  await lotMenu("Вернуть на склад…");
   expect(screen.getByLabelText("Количество возврата")).toHaveAttribute("placeholder", "не больше 4");
   expect(screen.getByLabelText("Откуда возврат")).toBeRequired();
   fireEvent.change(screen.getByLabelText("Количество возврата"), { target: { value: "3" } });
@@ -225,8 +233,8 @@ function returnStock(destinations: unknown[] | null) {
 
 async function openReturn() {
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Вернуть на склад" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  await lotMenu("Вернуть на склад…");
 }
 
 const out = (name: string, outstanding: string) => ({ name, written_off: "4", returned: "0", outstanding, unit: "шт", last_date: "2026-09-21T12:00:00" });
@@ -270,39 +278,106 @@ it("offers no return on a lot that was never written off", async () => {
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "− Списать" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  const dialog = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
 
-  expect(screen.getByRole("button", { name: "Списать" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Вернуть на склад" })).not.toBeInTheDocument();
+  expect(dialog.getByRole("menuitem", { name: "Позиция номенклатуры…" })).toBeInTheDocument();
+  expect(dialog.queryByRole("menuitem", { name: "Вернуть на склад…" })).not.toBeInTheDocument();
 });
 
-it("edits article, description, and manufacturer series without changing the lot number", async () => {
+it("one «Правка» form saves article, name, supplier lot and place in one row edit, then shows the lot again", async () => {
   let payload: unknown;
+  const calls: string[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
+    calls.push(`${init?.method ?? "GET"} ${path}`);
     if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [lot], total: 1, truncated: 0, next_cursor: null });
-    if (path.endsWith("/identity") && init?.method === "PUT") {
+    if (path.endsWith("/row") && init?.method === "PUT") {
       payload = JSON.parse(String(init.body));
-      return json({ lot: { ...lot, version: 5 } });
+      return json({ lot: { ...lot, version: 5, article: "CON-001", name: "Разъём питания", series: "LOT-2410", storage_location: "2B3" }, changes: [], message: "" });
     }
     throw new Error(`Unexpected request: ${path}`);
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.change(screen.getAllByLabelText("Артикул номенклатуры")[0], { target: { value: "CON-001" } });
-  fireEvent.change(screen.getAllByLabelText("Наименование")[0], { target: { value: "Разъём питания" } });
-  fireEvent.change(screen.getAllByLabelText("Партия поставщика")[0], { target: { value: "LOT-2410" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить карточку" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  // Every field once, one save.
+  expect(form.getAllByLabelText(/^Наименование/)).toHaveLength(1);
+  expect(form.getAllByRole("button", { name: /^Сохранить/ })).toHaveLength(1);
+  fireEvent.change(form.getByLabelText(/^Артикул номенклатуры/), { target: { value: "CON-001" } });
+  fireEvent.change(form.getByLabelText("Наименование"), { target: { value: "Разъём питания" } });
+  fireEvent.change(form.getByLabelText("Партия поставщика"), { target: { value: "LOT-2410" } });
+  fireEvent.change(form.getByLabelText("Место хранения"), { target: { value: "2B3" } });
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 4\sправки$/ }));
 
   await waitFor(() => expect(payload).toEqual({
     version: 4,
     article: "CON-001",
     name: "Разъём питания",
     series: "LOT-2410",
+    storage_location: "2B3",
   }));
+  expect(calls.filter((call) => call.startsWith("PUT"))).toHaveLength(1);
+  // Back in the lot window, with the saved values.
+  const card = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  expect(card.getByRole("heading", { level: 2 })).toHaveTextContent("Разъём питания");
+  expect(card.getByText("2B3")).toBeInTheDocument();
+});
+
+it("«Правка» shows a server refusal under its field and a stale lot at the top, never saving silently", async () => {
+  let answer = json({ detail: "Артикул обязателен" }, 422);
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [lot], total: 1, truncated: 0, next_cursor: null });
+    if (path.endsWith("/row") && init?.method === "PUT") return answer;
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<WarehousePage />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  // A required field left empty is refused under it before anything is sent.
+  fireEvent.change(form.getByLabelText(/^Ед\. изм\./), { target: { value: " " } });
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  expect(await form.findByText("Ед. изм. — обязательное поле.")).toBeInTheDocument();
+  expect(form.getByLabelText(/^Ед\. изм\./)).toHaveAttribute("aria-invalid", "true");
+  fireEvent.change(form.getByLabelText(/^Ед\. изм\./), { target: { value: "шт" } });
+
+  fireEvent.change(form.getByLabelText(/^Артикул номенклатуры/), { target: { value: "X" } });
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  expect(await form.findByText("Артикул обязателен")).toHaveAttribute("id", "lot-edit-article-error");
+
+  answer = json({ detail: "Партия изменилась после загрузки формы" }, 409);
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  expect(await form.findByText(/^Не сохранено: Партия изменилась после загрузки формы\. Читаем партию заново/)).toBeInTheDocument();
+  expect(screen.getByRole("form", { name: "Правка партии" })).toBeInTheDocument();
+});
+
+it("asks in an ERP window before closing «Правка» with typed changes", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [lot], total: 1, truncated: 0, next_cursor: null });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<WarehousePage />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  fireEvent.change(form.getByLabelText("Наименование"), { target: { value: "Разъём питания" } });
+  fireEvent.click(form.getByRole("button", { name: "Отмена" }));
+  const ask = within(await screen.findByRole("dialog", { name: "Несохранённые правки" }));
+  fireEvent.click(ask.getByRole("button", { name: "Вернуться к правкам" }));
+  expect(form.getByLabelText("Наименование")).toHaveValue("Разъём питания");
+  fireEvent.click(form.getByRole("button", { name: "Закрыть окно" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Несохранённые правки" })).getByRole("button", { name: "Уйти без сохранения" }));
+  // Back to the lot, nothing sent.
+  expect(await screen.findByRole("dialog", { name: /^Партия / })).toBeInTheDocument();
+  expect(screen.queryByRole("form", { name: "Правка партии" })).toBeNull();
 });
 
 it("renders the target stock table and sends its filters to the native API", async () => {
@@ -354,14 +429,21 @@ it("groups article rows by ГРН, packages of one ГРН under one header", asy
   expect(screen.getByText("GHR-06V-S")).toBeInTheDocument();
 });
 
-it("opens the lot cards by a click anywhere on the article row", async () => {
+it("opens the lot window by a click anywhere on the row; × closes it", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
 
   render(<WarehousePage />);
   fireEvent.click(await screen.findByText("GHR-04V-S"));
-  expect(await screen.findByText("ГРН FRX.26.0000001")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Скрыть партии (1)" }));
-  expect(screen.queryByText("ГРН FRX.26.0000001")).not.toBeInTheDocument();
+  const dialog = within(await screen.findByRole("dialog", { name: "Партия FRX.26.0000001" }));
+  // No card is put into the table: the window is the card.
+  expect(document.querySelector(".stock-cards-row")).toBeNull();
+  // The main action is the last of the bottom row; the rare ones are behind «Ещё ▾».
+  const bottom = dialog.getAllByRole("button").filter((button) => button.closest(".lot-window-foot"));
+  expect(bottom.map((button) => button.textContent)).toEqual(["Ещё ▾", "Этикетка…", "Правка…", "Переместить…", "Списать…"]);
+  expect(bottom[bottom.length - 1]).toHaveClass("primary");
+  expect(dialog.getByText("Назначение")).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole("button", { name: "Закрыть окно" }));
+  expect(screen.queryByRole("dialog", { name: "Партия FRX.26.0000001" })).not.toBeInTheDocument();
 });
 
 it("keeps an unnamed legacy lot expandable so its article can be entered", async () => {
@@ -370,11 +452,12 @@ it("keeps an unnamed legacy lot expandable so its article can be entered", async
 
   render(<WarehousePage />);
   expect(await screen.findByText("Без наименования")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
 
-  expect(screen.getByRole("button", { name: "Сохранить карточку" })).toBeInTheDocument();
-  expect(screen.getAllByLabelText("Артикул номенклатуры")[0]).toHaveValue("");
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  expect(form.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  expect(form.getByLabelText(/^Артикул номенклатуры/)).toHaveValue("");
 });
 
 const page2 = { ...lot, id: "40000000-0000-0000-0000-000000000002", grn: "FRX.26.0000002", balance: "5", available: "4" };
@@ -394,7 +477,7 @@ it("shows the first server page at once and joins the next page on «Показ�
   render(<WarehousePage />);
 
   // The first page is on screen while the page2 was never asked for.
-  expect(await screen.findByRole("button", { name: "Показать партии (1)" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть партию/ })).toBeInTheDocument();
   expect(paths).toEqual(["/api/stock?sort=article&group=series"]);
   expect(screen.getByRole("status")).toHaveTextContent("Показано 1 из 2");
 
@@ -402,7 +485,7 @@ it("shows the first server page at once and joins the next page on «Показ�
   expect(await screen.findByRole("button", { name: "Загружаем…" })).toBeDisabled();
   release();
   // Owner 27.10.2026: a row is one lot — the second page's lot of the same article is its own row.
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Показать партии (1)" })).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Открыть партию/ })).toHaveLength(2));
   expect(screen.queryByRole("button", { name: "Показать ещё" })).toBeNull();
 });
 
@@ -420,7 +503,7 @@ it("«Загрузить всё» reads every remaining page", async () => {
 
   render(<WarehousePage />);
   fireEvent.click(await screen.findByRole("button", { name: "Загрузить всё" }));
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Показать партии (1)" })).toHaveLength(3));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Открыть партию/ })).toHaveLength(3));
   expect(paths).toEqual(["/api/stock?sort=article&group=series", "/api/stock?after=c1&sort=article&group=series", "/api/stock?after=c2&sort=article&group=series"]);
 });
 
@@ -447,7 +530,7 @@ it("shows the same group totals on page 1 as after «Загрузить всё»
   const onPageOne = header.textContent;
 
   fireEvent.click(screen.getByRole("button", { name: "Загрузить всё" }));
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Показать партии (1)" })).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByRole("button", { name: /^Открыть партию/ })).toHaveLength(2));
   expect(screen.getByText(/2\sпартии · остаток 15 шт/).textContent).toBe(onPageOne);
   expect(requested.filter((path) => path.startsWith("/api/stock/totals")).length).toBeGreaterThan(0);
 });
@@ -463,8 +546,8 @@ it("updates only the edited row after a write-off and does not re-read the list"
   });
 
   render(<WarehousePage />);
-  fireEvent.click((await screen.findAllByRole("button", { name: "Показать партии (1)" }))[0]);
-  fireEvent.click((await screen.findAllByRole("button", { name: "− Списать" }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть партию/ }))[0]);
+  fireEvent.click((await screen.findAllByRole("button", { name: "Списать…" }))[0]);
   fireEvent.change(await screen.findByLabelText("Количество"), { target: { value: "2" } });
   fireEvent.change(screen.getByLabelText("Назначение списания"), { target: { value: "FRX.001" } });
   fireEvent.change(screen.getByLabelText("Основание"), { target: { value: "Выдача в производство" } });
@@ -493,7 +576,7 @@ it("moves a whole storage location, the target picked from the rack layout with 
   });
 
   render(<WarehousePage />);
-  await screen.findAllByRole("button", { name: "Показать партии (1)" });
+  await screen.findAllByRole("button", { name: /^Открыть партию/ });
   fireEvent.click(screen.getByRole("button", { name: "↔ Переместить" }));
   const dialog = screen.getByRole("dialog", { name: "Переместить" });
   fireEvent.change(within(dialog).getByLabelText("Исходное место"), { target: { value: "18С3" } });
@@ -523,8 +606,10 @@ it("moves the lot opened from its card: ГРН preset, no package field, other w
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(screen.getAllByRole("button", { name: "Переместить" })[0]);
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Переместить…" }));
+  // The lot window steps aside: no window on a window.
+  expect(screen.queryByRole("dialog", { name: /^Партия / })).toBeNull();
   const dialog = screen.getByRole("dialog", { name: "Переместить" });
   expect(within(dialog).getByLabelText("Партия")).toHaveTextContent("ГРН FRX.26.0000001");
   expect(within(dialog).getByLabelText("Партия")).toHaveTextContent("Разъём · 10 шт · ЦАР, место 1F4");
@@ -537,6 +622,8 @@ it("moves the lot opened from its card: ГРН preset, no package field, other w
   fireEvent.click(within(dialog).getByRole("button", { name: "Переместить" }));
 
   await waitFor(() => expect(payload).toEqual({ version: 4, storage_location: "", warehouse: "ЖУК" }));
+  // The move done, the lot window is back with the lot as it is now.
+  expect(await screen.findByRole("dialog", { name: /^Партия / })).toHaveTextContent("ЖУК");
 });
 
 it("asks for the package only when one typed ГРН has several", async () => {
@@ -555,7 +642,7 @@ it("asks for the package only when one typed ГРН has several", async () => {
   });
 
   render(<WarehousePage />);
-  await screen.findAllByRole("button", { name: "Показать партии (1)" });
+  await screen.findAllByRole("button", { name: /^Открыть партию/ });
   fireEvent.click(screen.getByRole("button", { name: "↔ Переместить" }));
   const dialog = screen.getByRole("dialog", { name: "Переместить" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Одну партию (ГРН)" }));
@@ -568,13 +655,13 @@ it("asks for the package only when one typed ГРН has several", async () => {
   await waitFor(() => expect(path_).toBe(`/api/stock/batches/${second.id}/move`));
 });
 
-it("writes an old address as is from the lot operations and shows a lot without a place", async () => {
+it("writes an old address as is from «Правка» and shows a lot without a place", async () => {
   let payload: unknown;
   const unplaced = { ...lot, storage_location: "" };
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path.split("?")[0] === "/api/stock" && !init?.method) return json({ lots: [unplaced], total: 1, truncated: 0, next_cursor: null });
-    if (path.endsWith("/location") && init?.method === "PUT") {
+    if (path.endsWith("/row") && init?.method === "PUT") {
       payload = JSON.parse(String(init.body));
       return json({ lot: { ...lot, version: 5, storage_location: "A-01" } });
     }
@@ -584,11 +671,11 @@ it("writes an old address as is from the lot operations and shows a lot without 
   render(<WarehousePage />);
   fireEvent.change(await screen.findByLabelText("Группировка склада"), { target: { value: "place" } });
   expect(await screen.findByText(/^Без места · 1\sартикул$/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Показать партии (1)" }));
-  expect(screen.getByText("без места")).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.change(screen.getByLabelText("Место как есть"), { target: { value: " A-01 " } });
-  fireEvent.click(screen.getByRole("button", { name: "Записать место" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Открыть партию/ }));
+  expect(within(await screen.findByRole("dialog", { name: /^Партия / })).getByText("без места")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  fireEvent.change(screen.getByLabelText("Место хранения"), { target: { value: " A-01 " } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
 
   await waitFor(() => expect(payload).toEqual({ version: 4, storage_location: "A-01" }));
 });
@@ -607,10 +694,9 @@ it("edits row details and sends only changed text fields without stock quantitie
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
-  const form = within(screen.getByRole("form", { name: "Правка строки" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
   expect(form.queryByText(/ключ строки/)).toBeNull();
   expect(form.queryByLabelText("ГРН")).toBeNull();
   fireEvent.change(form.getByLabelText("Тип"), { target: { value: " Разъёмы " } });
@@ -619,7 +705,7 @@ it("edits row details and sends only changed text fields without stock quantitie
   for (const label of ["Приход", "Списано", "Резерв"]) expect(form.queryByLabelText(label)).not.toBeInTheDocument();
   expect(form.queryByRole("spinbutton")).not.toBeInTheDocument();
   expect(form.queryByText(/Баланс станет|Пустое число/)).not.toBeInTheDocument();
-  fireEvent.click(form.getByRole("button", { name: "Сохранить строку" }));
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 3\sправки$/ }));
 
   await waitFor(() => expect(payload).toEqual({
     version: 4,
@@ -643,14 +729,13 @@ it("sends «Срок годности обязателен» from the lot card o
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
-  const form = within(screen.getByRole("form", { name: "Правка строки" }));
-  const box = form.getByLabelText("Срок годности обязателен");
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  const box = form.getByLabelText("обязателен");
   expect(box).toBeChecked();
   fireEvent.click(box);
-  fireEvent.click(form.getByRole("button", { name: "Сохранить строку" }));
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
 
   await waitFor(() => expect(payload).toEqual({ version: 4, expiry_required: false }));
 });
@@ -659,13 +744,12 @@ it("does not send a row edit when nothing changed", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
-  const form = within(screen.getByRole("form", { name: "Правка строки" }));
-  fireEvent.click(form.getByRole("button", { name: "Сохранить строку" }));
-
-  expect(form.getByRole("status")).toHaveTextContent("Изменений нет.");
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  expect(form.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  expect(form.getByText("Изменений нет")).toBeInTheDocument();
+  fireEvent.submit(screen.getByRole("form", { name: "Правка партии" }));
   expect(fetch.mock.calls.every(([, init]) => !init?.method)).toBe(true);
 });
 
@@ -723,10 +807,10 @@ it("ID-6: view mode reads the stock with no entry, move, writeoff or edit contro
 
   render(<WarehousePage readOnly />);
 
-  fireEvent.click(await screen.findByRole("button", { name: /Показать партии/ }));
-  expect(await screen.findByText("ГРН FRX.26.0000001")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  expect(await screen.findByRole("dialog", { name: "Партия FRX.26.0000001" })).toBeInTheDocument();
   expect(screen.getByText("Склад открыт вам только на просмотр.")).toBeInTheDocument();
-  for (const name of ["+ Внести позиции", "↔ Переместить", "Стеллажи", "Типы", "Выгрузить", "Загрузить правки", "Лист перемещения", "− Списать", "✎ Правка"]) {
+  for (const name of ["+ Внести позиции", "↔ Переместить", "Стеллажи", "Типы", "Выгрузить", "Загрузить правки", "Лист перемещения", "Списать…", "Правка…", "Переместить…", "Этикетка…"]) {
     expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
   }
   // Nothing is left for «Ещё» to hold, so the menu itself is gone; the read-only tools stay.
@@ -738,19 +822,20 @@ it("ID-6: view mode reads the stock with no entry, move, writeoff or edit contro
     || call === "GET /api/auth/ui-settings")).toBe(true); // the page only reads (its own layout included)
 });
 
-it("«История» is on a lot for the storekeeper too, not for a view-only user (owner 12.10.2026)", async () => {
+it("«История» is in the lot window for the storekeeper too, not for a view-only user (owner 12.10.2026)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
   const { unmount } = render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  expect(screen.getByRole("button", { name: "История" })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  expect(await screen.findByRole("region", { name: "История партии" })).toBeInTheDocument();
   unmount();
 
   render(<WarehousePage readOnly />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  expect(screen.queryByRole("button", { name: "История" })).not.toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  await screen.findByRole("dialog", { name: /^Партия / });
+  expect(screen.queryByRole("region", { name: "История партии" })).not.toBeInTheDocument();
 });
 
-it("«История» on a lot opens a window with the journal of its ГРН only (administrator)", async () => {
+it("«История» in the lot window lists the journal of its ГРН only (administrator)", async () => {
   const requested: string[] = [];
   const at = "2026-09-01T10:00:00+00:00";
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
@@ -766,15 +851,12 @@ it("«История» on a lot opens a window with the journal of its ГРН on
   });
 
   render(<WarehousePage admin />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(screen.getByRole("button", { name: "История" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
 
-  const dialog = within(await screen.findByRole("dialog", { name: "История" }));
-  expect(await dialog.findByText("2 шт · Выдача в производство")).toBeInTheDocument();
-  expect(dialog.queryByText("Петров")).toBeNull();
+  const history = within(await screen.findByRole("region", { name: "История партии" }));
+  expect(await history.findByText("2 шт · Выдача в производство")).toBeInTheDocument();
+  expect(history.queryByText("Петров")).toBeNull();
   expect(requested.some((path) => path.includes("FRX.26.0000001"))).toBe(true);
-  fireEvent.click(dialog.getByRole("button", { name: "Закрыть" }));
-  expect(screen.queryByRole("dialog", { name: "История" })).not.toBeInTheDocument();
 });
 
 it("keeps the daily actions in the row and the reference tools behind «Ещё ▾»", async () => {
@@ -1005,8 +1087,8 @@ it("a damaged or old saved set gives the default order; a column the saved order
   render(<WarehousePage />);
   await screen.findByText("GHR-04V-S");
   // The name cannot be hidden by a saved set; the unknown ones are dropped, the missing ones follow in the default order;
-  // «Свободно» and «Место» never stand right of the name.
-  expect(headerNames()).toEqual(["Склад", "Свободно", "Место", "Наименование", "ГРН", "Резерв", "Артикул номенклатуры"]);
+  // ГРН, «Свободно» and «Место» never stand right of the name.
+  expect(headerNames()).toEqual(["Склад", "ГРН", "Свободно", "Место", "Наименование", "Резерв", "Артикул номенклатуры"]);
 });
 
 it("the first column stays in view when the table is scrolled sideways: Тип, or ГРН when the rows are grouped by type", async () => {
@@ -1132,14 +1214,17 @@ it("«Резерв» stands after «Остаток» in both tables: the reserve
   expect(within(lotRow).getByText("10 шт").closest("td")!).toHaveAttribute("title", "остаток 60 шт · резерв 50 шт");
 });
 
-it("a lot card leads with the free quantity; the balance and the reserve are the small line", async () => {
+it("a lot window leads with the free quantity; the balance and the reserve stand beside it, each labelled", async () => {
   mockStock([reservedSecond]);
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  const card = within(screen.getByRole("article", { name: "Партия FRX.26.0000003" }));
-  expect(card.getAllByText("10 шт")[0]).toHaveClass("lot-card-big");
-  expect(card.getByText("свободно · остаток 60 · резерв 50")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  const card = within(await screen.findByRole("article", { name: "Партия FRX.26.0000003" }));
+  const fact = (term: string) => card.getByText(term, { selector: "dt" }).nextElementSibling;
+  expect(fact("Свободно")).toHaveTextContent("10 шт");
+  expect(fact("Свободно")).toHaveClass("big");
+  expect(fact("Остаток")).toHaveTextContent("60 шт");
+  expect(fact("Резерв")).toHaveTextContent("50 шт");
 });
 
 it("the reserve of a group and of the page head come from the server sums, a row shows its own lot", async () => {
@@ -1194,7 +1279,7 @@ it("a saved set that does not know «Резерв» or «Свободно» gets
   await screen.findByText("GHR-04V-S");
   expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
   fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
-  expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).toEqual(["Склад", "Остаток", "Место", "Партия поставщика", "Артикул номенклатуры", "Свободно", "Резерв", "Наименование", "ГРН", "Тип"]);
+  expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).toEqual(["Склад", "Остаток", "Место", "Партия поставщика", "Артикул номенклатуры", "Свободно", "Резерв", "ГРН", "Наименование", "Тип"]);
 });
 
 it("a long name is cut to its column and carries the full text as a tooltip", async () => {
@@ -1202,7 +1287,7 @@ it("a long name is cut to its column and carries the full text as a tooltip", as
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [{ ...lot, name: long }], total: 1, truncated: 0, next_cursor: null }));
 
   render(<WarehousePage />);
-  const name = await screen.findByRole("button", { name: "Показать партии (1)" });
+  const name = await screen.findByRole("button", { name: /^Открыть партию/ });
   expect(name).toHaveTextContent(long);
   expect(name).toHaveAttribute("title", long);
   expect(screen.getByText("GHR-04V-S").closest("td")).toHaveAttribute("title", "GHR-04V-S");
@@ -1261,10 +1346,9 @@ it("keeps the search hint and removes direct quantity editing (owner 23.11)", as
 
   render(<WarehousePage />);
   expect(await screen.findByPlaceholderText("Скан, ГРН, место или слова: артикул, название…")).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
-  const form = within(screen.getByRole("form", { name: "Правка строки" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
   for (const label of ["Приход", "Списано", "Резерв"]) expect(form.queryByLabelText(label)).not.toBeInTheDocument();
   expect(form.queryByRole("spinbutton")).not.toBeInTheDocument();
   expect(form.queryByText(/Баланс станет|Пустое число/)).not.toBeInTheDocument();
@@ -1292,16 +1376,16 @@ it("shows the nomenclature item under the lot and links a lot by hand", async ()
   const posted: string[] = [];
   itemsFetch(calls, posted);
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  expect(await screen.findByText(/Позиция: Разъём SMA \(номенклатура\)/)).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  expect(await screen.findByText(/Позиция номенклатуры: Разъём SMA \(номенклатура\)/)).toBeInTheDocument();
   expect(calls.filter((path) => path.startsWith("/api/purchasing/items/for-lots"))).toEqual([`/api/purchasing/items/for-lots?ids=${lot.id}`]);
-  fireEvent.click(screen.getByRole("button", { name: "Позиция номенклатуры…" }));
+  await lotMenu("Позиция номенклатуры…");
   fireEvent.change(screen.getByLabelText("Найти позицию номенклатуры"), { target: { value: "друг" } });
   fireEvent.click(await screen.findByRole("button", { name: "Связать" }));
   await waitFor(() => expect(posted).toEqual([JSON.stringify({ lot_id: lot.id, item_id: "i2" })]));
 });
 
-it("shows the supply a lot came with on its card, leaving empty parts out", async () => {
+it("shows the supply a lot came with in its window, leaving empty parts out", async () => {
   const supplied: WarehouseLot = {
     ...lot,
     receipt: { id: "r1", supplier: "ООО Ромашка", invoice_number: "С-7", invoice_date: "2026-10-02", upd_number: "", upd_date: "2026-10-01" },
@@ -1309,8 +1393,12 @@ it("shows the supply a lot came with on its card, leaving empty parts out", asyn
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ lots: [supplied], total: 1, truncated: 0, next_cursor: null }));
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  expect(await screen.findByText("Приход: ООО Ромашка · УПД от 01.10.2026 · счёт С-7 от 02.10.2026")).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  const docs = within(await screen.findByRole("region", { name: "Документы" }));
+  expect(docs.getByText("Поставщик").nextElementSibling).toHaveTextContent("ООО Ромашка");
+  expect(docs.getByText("Счёт").nextElementSibling).toHaveTextContent("С-7 от 02.10.2026");
+  expect(docs.getByText("УПД").nextElementSibling).toHaveTextContent("от 01.10.2026");
+  expect(docs.queryByText("ПРД")).toBeNull();
 });
 
 // Owner 26.10.2026: «склад увеличиваем: там должно быть, но скрыто — наименование по счёту, по УПД, даты, файлы, номера».
@@ -1347,11 +1435,10 @@ it("the lot table hides the document columns until switched on in «Колонк
   expect(table.getByRole("link", { name: `Файл УПД партии ${lot.grn}` })).toHaveAttribute("href", "/api/stock/receipts/files/f1");
 });
 
-it("the lot's «Правка» shows its documents read-only", async () => {
+it("the lot window shows its documents read-only", async () => {
   mockStock([documented]);
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
   const docs = within(await screen.findByRole("region", { name: "Документы" }));
   expect(docs.getByText("№ 17 от 20.10.2026")).toBeInTheDocument();
   expect(docs.getByText("№ 916 от 19.10.2026")).toBeInTheDocument();
@@ -1377,8 +1464,12 @@ it("the lot table shows the maker's and the supplier's article beside ours once 
 
   const chooser = openChooser();
   for (const name of ["Артикул производителя", "Артикул поставщика"]) fireEvent.click(chooser.getByRole("checkbox", { name }));
+  // They widen the table, so they stand after the table's own columns: the name and ГРН stay on a 16" screen (STK-20).
   expect(headerNames(table)).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Партия поставщика", "Артикул номенклатуры",
-    "Артикул производителя", "Артикул поставщика", "Наименование", "Склад"]);
+    "Наименование", "Склад", "Артикул производителя", "Артикул поставщика"]);
+  // «Колонки» lists them in the same order as the table.
+  const shown = headerNames(table);
+  expect(chooser.getAllByRole("checkbox").map((box) => box.closest("label")!.textContent).filter((name) => shown.includes(name!))).toEqual(shown);
   expect(await table.findByText("VLnhv-6.0-12(100)")).toBeInTheDocument();
   expect(table.getByText("1396474")).toBeInTheDocument();
 
@@ -1388,6 +1479,51 @@ it("the lot table shows the maker's and the supplier's article beside ours once 
   for (const name of ["Артикул производителя", "Артикул поставщика"]) fireEvent.click(positions.getByRole("checkbox", { name }));
   fireEvent.click(screen.getByRole("button", { name: /^Артикул поставщика/ }));
   expect(screen.getByRole("columnheader", { name: /^Артикул поставщика/ })).toHaveAttribute("aria-sort", "ascending");
+});
+
+it("a column filled in under 5 % of the lots is neither shown nor offered in «Колонки» (owner 23.10, STK-20)", async () => {
+  const many = Array.from({ length: 40 }, (_, index) => ({
+    ...lot, id: `40000000-0000-0000-0000-${String(index).padStart(12, "0")}`, grn: `FRX.26.${String(index).padStart(7, "0")}`,
+    maker_article: index === 0 ? "VL-1" : "", supplier_article: index < 4 ? "S-1" : "",
+  }));
+  mockStock(many);
+  render(<WarehousePage />);
+  await screen.findByText("FRX.26.0000000");
+  fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
+  const chooser = openChooser();
+  expect(chooser.queryByRole("checkbox", { name: "Артикул производителя" })).toBeNull(); // 1 of 40
+  expect(chooser.getByRole("checkbox", { name: "Артикул поставщика" })).toBeInTheDocument(); // 4 of 40
+});
+
+it("the 5 % rule is decided per read: «Показать ещё» does not take a column away, a column switched on stays", async () => {
+  const make = (from: number, count: number, fill: (index: number) => Partial<WarehouseLot>) => Array.from({ length: count }, (_, offset) => {
+    const index = from + offset;
+    return { ...lot, id: `40000000-0000-0000-0000-${String(index).padStart(12, "0")}`, grn: `FRX.26.${String(index).padStart(7, "0")}`, ...fill(index) };
+  });
+  const first = make(0, 20, (index) => ({ supplier_article: index < 2 ? "S-1" : "", maker_article: index === 0 ? "VL-1" : "" }));
+  const second = make(20, 60, () => ({}));
+  // This browser keeps a «Таблица склада» with «Артикул производителя» switched on by the person.
+  window.localStorage.setItem("erp-table:stock-columns:v3", JSON.stringify({ flat: { order: defaultLayout("flat").order, hidden: ["balance", "purpose", "maker", "supplier_article", "upd_name", "invoice_name", "invoice_number", "invoice_date", "upd_number", "upd_date", "prd_number", "prd_date", "upd_file"] } }));
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.split("?")[0] === "/api/stock") return path.includes("after=") ? json({ lots: second, total: 80, truncated: 0, next_cursor: null }) : json({ lots: first, total: 80, truncated: 60, next_cursor: "c1" });
+    return json({});
+  });
+  render(<WarehousePage />);
+  await screen.findByText("FRX.26.0000000");
+  fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
+  await screen.findByRole("table", { name: "Таблица склада" });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Загрузить всё" })).toBeEnabled());
+  await new Promise((resolve) => setTimeout(resolve, 400)); // the table's own re-read after the switch
+  const chooser = openChooser();
+  // 2 of 20 = 10 %: offered. 1 of 20 = 5 %: offered, and switched on by the person anyway.
+  expect(chooser.getByRole("checkbox", { name: "Артикул поставщика" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /^Артикул производителя/ })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить всё" }));
+  await screen.findByText("FRX.26.0000079");
+  // 2 of 80 and 1 of 80 now, but the read of the stock decided: nothing vanishes in the middle of the work.
+  expect(openChooser().getByRole("checkbox", { name: "Артикул поставщика" })).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /^Артикул производителя/ })).toBeInTheDocument();
 });
 
 it("the row edit changes the maker's and the supplier's article", async () => {
@@ -1403,29 +1539,31 @@ it("the row edit changes the maker's and the supplier's article", async () => {
   });
 
   render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "✎ Правка" }));
-  expect(screen.getByLabelText("Артикул номенклатуры")).toHaveValue("НШВ 6,0-12");
-  fireEvent.click(screen.getByRole("button", { name: "Править строку" }));
-  const form = within(screen.getByRole("form", { name: "Правка строки" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Правка…" }));
+  const form = within(screen.getByRole("form", { name: "Правка партии" }));
+  expect(form.getByLabelText(/^Артикул номенклатуры/)).toHaveValue("НШВ 6,0-12");
   expect(form.getByLabelText("Артикул производителя")).toHaveValue("VLnhv-6.0-12(100)");
   fireEvent.change(form.getByLabelText("Артикул производителя"), { target: { value: " VLnhv-6.0-12 " } });
   fireEvent.change(form.getByLabelText("Артикул поставщика"), { target: { value: "" } });
-  fireEvent.click(form.getByRole("button", { name: "Сохранить строку" }));
+  fireEvent.click(form.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
 
   await waitFor(() => expect(payload).toEqual({ version: nshv.version, maker_article: "VLnhv-6.0-12", supplier_article: "" }));
 });
 
 // Coordinator 08.12.2026 (#1272): the conversion creates a ГП act — without «Отгрузка — склад» on edit the card has no button.
-it("«В готовую продукцию…» is on the lot card only with «Отгрузка — склад» on edit", async () => {
+it("«В готовую продукцию…» is in the lot window's «Ещё» only with «Отгрузка — склад» on edit", async () => {
   mockStock([lot]);
   const { unmount } = render(<WarehousePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  await screen.findByRole("button", { name: "− Списать" });
-  expect(screen.queryByRole("button", { name: "В готовую продукцию…" })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  let dialog = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
+  expect(dialog.queryByRole("menuitem", { name: "В готовую продукцию…" })).toBeNull();
   unmount();
   mockStock([lot]);
   render(<WarehousePage canFinish />);
-  fireEvent.click(await screen.findByRole("button", { name: "Показать партии (1)" }));
-  expect(await screen.findByRole("button", { name: "В готовую продукцию…" })).toBeInTheDocument();
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть партию/ }));
+  dialog = within(await screen.findByRole("dialog", { name: /^Партия / }));
+  fireEvent.click(dialog.getByRole("button", { name: /^Ещё/ }));
+  expect(dialog.getByRole("menuitem", { name: "В готовую продукцию…" })).toBeInTheDocument();
 });
