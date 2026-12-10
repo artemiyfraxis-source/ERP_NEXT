@@ -164,3 +164,27 @@ it("RD9: без автоматических ревизий фраза чест�
     issued_follow: 2, issued_edited: 0, drafts_follow: 0, auto_revision: false };
   expect(usageEffect(usage)).toBe("Изменение дойдёт до 2 выданных ЭТК при их пересборке.");
 });
+
+it("RD9: «останется / останутся» и «собрана вручную» по числу", async () => {
+  const { usageEffect } = await import("./OperationUsage");
+  const base = { template: { id: "t", code: "T", title: "T" }, cards: [], cards_count: 9, issued_follow: 0, issued_edited: 1, drafts_follow: 0, auto_revision: true };
+  expect(usageEffect(base)).toBe("Изменение выданных ЭТК не изменит; 1 ЭТК с ручной правкой операции останется как есть.");
+  for (const n of [2, 4, 5, 11]) expect(usageEffect({ ...base, issued_edited: n })).toContain(`${n} ЭТК с ручной правкой операции останутся как есть`);
+  expect(usageEffect({ ...base, issued_edited: 21 })).toContain("останется");
+  expect(usageEffect({ ...base, issued_edited: 0, issued_hand_built: 2 })).toBe("Изменение выданных ЭТК не изменит; 2 ЭТК, собранных вручную, не пересобираются.");
+});
+
+it("RD9: без права на «Техкарты проектов» — фраза с числами, без таблицы и ссылок", async () => {
+  const usage = { template: { id: "sdr-tin", code: "SDR_tin", title: "Лужение" }, cards: [], cards_count: 3, restricted: true,
+    issued_follow: 2, issued_edited: 0, drafts_follow: 0, auto_revision: true };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input) === "/api/techcards/templates/sdr-tin/usage") return json(usage);
+    throw new Error(`Unexpected request: ${String(input)}`);
+  });
+  const { unmount } = render(<OperationCard {...props} canEditTemplate code="SDR_tin" name="Лужение" template={template} />);
+  const block = await screen.findByRole("region", { name: "Где используется" });
+  expect(await within(block).findByText("Изменение дойдёт до 2 выданных ЭТК новой ревизией.")).toBeInTheDocument();
+  expect(within(block).queryByRole("table")).toBeNull();
+  expect(within(block).queryByRole("link")).toBeNull();
+  unmount();
+});

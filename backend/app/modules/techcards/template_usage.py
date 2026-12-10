@@ -11,8 +11,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from .etk_live import follows_template
-from .operation_cards import takes_template
+from .etk_live import follows_template, template_for
 from .project_cards import TechcardStatus
 from .template_sheets import TemplateSheetNotFound
 
@@ -43,26 +42,44 @@ def operation_usage(uow, source_id: str) -> dict[str, Any]:
         # Plain values, read inside the unit of work: the row is detached after it (DetachedInstanceError otherwise).
         template_id, code = str(row.id), str(row.code or "")
         template = {"id": template_id, "code": code, "title": row.title}
+        templates = uow.operation_cards.list()
         found = uow.operation_cards.card_documents_using(template_id, code)
+    by_id = {card.source_id: card for card in templates}
     cards: list[dict[str, Any]] = []
-    for card_id, project, item, product, status, revision, manual, document in found:
+    for card_id, project, item, product, status, revision, manual, document, has_inputs in found:
         operations = [op for op in document.get("operations") or [] if isinstance(op, dict)]
+        # The reading code's own resolution (`template_for`): an own operation of «Ручная сборка» with the same code, or one
+        # of ANOTHER template, is not this template's.
         ops = [{
             "position": int(op.get("position") or index),
             "label": _label(op, index),
             "follows": follows_template(op, manual),
-        } for index, op in enumerate(operations, start=1) if takes_template(op, template_id, code)]
+        } for index, op in enumerate(operations, start=1)
+            if getattr(template_for(op, by_id, templates), "source_id", None) == template_id]
+        if not ops:
+            continue
+        issued = status == TechcardStatus.ISSUED.value
+        # The automatic revision rebuilds only the cards with `inputs`; an issued one without them (assembled by hand, or old)
+        # stays as it is. A draft is refilled on read either way.
+        hand_built = issued and not has_inputs
+        if hand_built:
+            for op in ops:
+                op["follows"] = False
         cards.append({
             "card_id": str(card_id), "project": project, "item_index": item, "product_name": product,
-            "status": status, "revision": revision, "operations": ops,
+            "status": status, "revision": revision, "operations": ops, "hand_built": hand_built,
             "follows": any(op["follows"] for op in ops),
         })
-    issued = [card for card in cards if card["status"] == TechcardStatus.ISSUED.value]
+    issued_cards = [card for card in cards if card["status"] == TechcardStatus.ISSUED.value]
     return {
         "template": template,
         "cards": cards,
-        "issued_follow": sum(1 for card in issued if card["follows"]),
-        "issued_edited": sum(1 for card in issued if not card["follows"]),
+        "cards_count": len(cards),
+        "restricted": False,
+        # An upper bound: a template change that leaves the document as it was gives no revision.
+        "issued_follow": sum(1 for card in issued_cards if card["follows"]),
+        "issued_edited": sum(1 for card in issued_cards if not card["follows"] and not card["hand_built"]),
+        "issued_hand_built": sum(1 for card in issued_cards if card["hand_built"]),
         "drafts_follow": sum(1 for card in cards if card["status"] != TechcardStatus.ISSUED.value and card["follows"]),
         "auto_revision": os.getenv(AUTO_REVISION_FLAG, "").strip() == "1",
     }

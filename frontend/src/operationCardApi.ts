@@ -26,9 +26,16 @@ export interface OperationUsage {
   template: { id: string; code: string; title: string };
   cards: Array<{
     card_id: string; project: string; item_index: string; product_name: string; status: string; revision: number;
-    follows: boolean; operations: Array<{ position: number; label: string; follows: boolean }>;
+    follows: boolean; /** Выданная ЭТК без исходных данных: собрана вручную, автоматически не пересобирается. */ hand_built?: boolean;
+    operations: Array<{ position: number; label: string; follows: boolean }>;
   }>;
-  /** Выданные ЭТК, до которых правка дойдёт новой ревизией. */
+  /** ЭТК, чьи операции берут шаблон (при `restricted` строк `cards` нет, число остаётся). */
+  cards_count?: number;
+  /** Нет права на «Техкарты проектов»: только числа, без проектов и ссылок. */
+  restricted?: boolean;
+  /** Выданные ЭТК, собранные вручную (без исходных данных): не пересобираются. */
+  issued_hand_built?: number;
+  /** Выданные ЭТК, до которых правка дойдёт новой ревизией (верхняя граница: правка, не меняющая документ, ревизии не даст). */
   issued_follow: number;
   /** Выданные ЭТК, где все операции шаблона правлены вручную: останутся как есть. */
   issued_edited: number;

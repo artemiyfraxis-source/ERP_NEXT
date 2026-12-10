@@ -644,22 +644,23 @@ class SqlAlchemyOperationCardRepository:
                 found.append((project, item, status, str(card_id)))
         return found
 
-    def card_documents_using(self, template_id: str, code: str) -> list[tuple[UUID, str, str, str, str, int, list[str], dict]]:
-        """(id, project, item, product, status, revision, manual operation keys, document) of the ETKs whose operations
-        take this template (`takes_template`) — «Где используется» карточки операции. One statement; the document is
-        read here only to find the operations, nothing is handed on as a domain card."""
-        found: list[tuple[UUID, str, str, str, str, int, list[str], dict]] = []
+    def card_documents_using(self, template_id: str, code: str) -> list[tuple[UUID, str, str, str, str, int, list[str], dict, bool]]:
+        """(id, project, item, product, status, revision, manual operation keys, document, has inputs) of the ETKs whose
+        operations MAY take this template (`takes_template`, a wide pre-filter: the caller narrows it with
+        `etk_live.template_for`) — «Где используется» карточки операции. One statement; the document is read here only
+        to find the operations, nothing is handed on as a domain card."""
+        found: list[tuple[UUID, str, str, str, str, int, list[str], dict, bool]] = []
         rows = self.session.execute(select(
             ProjectTechcardRow.id, ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.product_name,
             ProjectTechcardRow.status, ProjectTechcardRow.revision, ProjectTechcardRow.manual_operation_keys,
-            ProjectTechcardRow.document,
+            ProjectTechcardRow.document, ProjectTechcardRow.inputs,
         ).where(ProjectTechcardRow.document.is_not(None)).order_by(
             ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.id,
         ))
-        for card_id, project, item, product, status, revision, manual, document in rows:
+        for card_id, project, item, product, status, revision, manual, document, inputs in rows:
             operations = document.get("operations") if isinstance(document, dict) else None
             if any(isinstance(op, dict) and takes_template(op, template_id, code) for op in operations or []):
-                found.append((card_id, project, item, product, status, revision, list(manual or []), document))
+                found.append((card_id, project, item, product, status, revision, list(manual or []), document, bool(inputs)))
         return found
 
     def put_draft(self, draft: TemplateDraft) -> None:
