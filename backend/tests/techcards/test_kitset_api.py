@@ -1398,12 +1398,13 @@ def test_a_kit_already_issued_keeps_the_new_run_and_says_why_its_request_did_not
         uow.commit()
 
     version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
-    # Выданный комплект — предупреждение (N1): без подтверждения тираж не меняется, с ним — меняется.
+    # Выданный комплект — предупреждение (N1): без подтверждения его кода тираж не меняется, с ним — меняется.
     refused = _run(client, "90", version)
     assert refused.status_code == 409 and refused.json()["detail"]["confirm"] is True
-    assert "уже выдан" in refused.json()["detail"]["warnings"][0]
+    assert refused.json()["detail"]["warnings"][0]["code"] == "kit"
+    assert "уже выдан" in refused.json()["detail"]["warnings"][0]["text"]
     assert client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["run"] == "10"
-    changed = _run(client, "90", version, confirm=True)
+    changed = _run(client, "90", version, confirmed=["kit"])
 
     assert changed.status_code == 200, changed.text
     res = changed.json()["res"]
@@ -1731,11 +1732,12 @@ def test_the_run_preview_shows_what_the_save_will_do_and_leaves_nothing_behind(k
     assert (wire["before"], wire["after"], wire["unit"]) == ("15", "135", "м")
     assert body["ordered"] == {"from": "10", "to": "90"} and body["ship_error"] == ""
     assert body["kit"]["no"] == "REQ.26.0000001" and body["kit"]["items"]["UL1007 22AWG"] == "15 → 135"
-    assert body["journal"] == "Тираж КБ1: 10 → 90 · причина: по письму"
+    # Причина в предпросмотр не входит: запись «Истории» — шаблон, окно подставляет причину на место «…».
+    assert (body["journal"], body["reason_placeholder"]) == ("Тираж КБ1: 10 → 90 · причина: …", "…")
     assert _rows() == before
     # Сохранение делает ровно то, что показал предпросмотр.
     res = _run(client, 90, version, reason="по письму").json()["res"]
-    assert (res["kit"]["items"], res["journal"]) == (body["kit"]["items"], body["journal"])
+    assert (res["kit"]["items"], res["journal"]) == (body["kit"]["items"], body["journal"].replace("…", "по письму"))
 
 
 def test_the_preview_tells_a_shipped_kb_keeps_its_ordered_and_refuses_below_accepted(kitset_api):
@@ -1803,3 +1805,58 @@ def test_run_preview_and_change_need_the_projects_edit_right(kitset_api):
     payload = {"index": "КБ1", "run": 12, "version": version, "reason": "x"}
     assert client.post("/api/techcards/kitsets/708К.4/run/preview", json=payload).status_code == 403
     assert client.put("/api/techcards/kitsets/708К.4/run", json=payload).status_code == 403
+
+
+def test_a_warning_that_appeared_after_the_preview_refuses_the_save_until_seen(kitset_api):
+    """Ревью #1343: подтверждение — список кодов показанных предупреждений, а не голый флаг. Комплект выдали после
+    предпросмотра — сохранение отвечает 409 «Предупреждения изменились — посмотрите ещё раз», тираж не меняется;
+    новый предпросмотр показывает предупреждение, с его кодом сохранение проходит."""
+    from app.modules.fulfillment.domain import FulfillmentStatus
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    payload = {"index": "КБ1", "run": 90, "version": version}
+    assert client.post("/api/techcards/kitsets/708К.4/run/preview", json=payload).json()["warnings"] == []
+    with app.state.fulfillment_uow_factory() as uow:
+        kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
+        uow.fulfillment.add(replace(kb1, status=FulfillmentStatus.ISSUED))
+        uow.commit()
+
+    stale = _run(client, 90, version, confirmed=[])
+    assert stale.status_code == 409
+    assert stale.json()["detail"]["changed"] is True
+    assert stale.json()["detail"]["message"].startswith("Предупреждения изменились — посмотрите ещё раз")
+    assert client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["run"] == "10"
+    warnings = client.post("/api/techcards/kitsets/708К.4/run/preview", json=payload).json()["warnings"]
+    assert [warning["code"] for warning in warnings] == ["kit"]
+    assert _run(client, 90, version, confirmed=["kit"]).status_code == 200
+
+
+def test_finished_goods_accepted_while_saving_keep_the_run_from_falling_below_them(kitset_api, monkeypatch):
+    """Ревью #1343: граница «не меньше принятого на склад ГП» перепроверяется в транзакции записи тиража под блокировкой
+    строки ГП (той же, что берёт приёмка): принятое между проверкой и записью — отказ, тираж и журнал не меняются."""
+    client, _lot = kitset_api
+    _load(client)
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    assert client.post("/api/techcards/kitsets/708К.4/run/preview",
+                       json={"index": "КБ1", "run": 25, "version": version}).json()["refusals"] == []
+    real = flow._run_facts
+
+    def accepted_meanwhile(*args, **kwargs):
+        facts = real(*args, **kwargs)
+        with app.state.shipping_uow_factory() as uow:  # the warehouse accepts 30 right after the check
+            good = next(item for item in uow.goods.by_project("708К.4") if item.item_index == "КБ1")
+            uow.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.id == good.id).values(
+                ordered=Decimal("30"), accepted=Decimal("30")))
+            uow.commit()
+        return facts
+
+    monkeypatch.setattr(flow, "_run_facts", accepted_meanwhile)
+    refused = _run(client, 25, version)
+    assert refused.status_code == 422, refused.text
+    assert "не может быть меньше 30" in refused.json()["detail"]
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert card["assemblies"][0]["run"] == "10"
+    assert not [event for event in card["journal"] if event["text"].startswith("Тираж")]

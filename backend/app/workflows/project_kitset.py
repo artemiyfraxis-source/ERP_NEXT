@@ -134,6 +134,7 @@ from app.modules.shipping.application import (
     set_project_addressee,
 )
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
+from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
@@ -530,8 +531,9 @@ class ChangeRunCommand:
     now: datetime
     # Почему меняют тираж (окно «Изменить тираж», ревью #1343 B2): обязательна для смены, уходит записью в журнал.
     reason: str = ""
-    # Человек видел предупреждения (работа по КБ начата, комплект выдан) и подтвердил смену (N1).
-    confirm: bool = False
+    # Коды предупреждений, которые человек видел в предпросмотре и подтвердил (N1): «work» — работа по КБ начата,
+    # «kit» — комплект выдан. Сохранение сверяет их с предупреждениями на момент записи: появилось новое — отказ.
+    confirmed: tuple[str, ...] = ()
     # Предпросмотр: тот же путь, те же блокировки, но каждая транзакция откатывается — в базе не остаётся ничего.
     dry_run: bool = False
 
@@ -547,8 +549,9 @@ class ChangeRunResult:
     kit_error: str = ""
     # «Заказано» готовой продукции КБ: {"from", "to"}; None — строки ГП нет.
     ordered: dict[str, str] | None = None
-    # Предупреждения смены (работа начата, комплект выдан): сохранение с ними — только с `confirm`.
-    warnings: tuple[str, ...] = ()
+    # Предупреждения смены: (код, текст) — работа начата («work»), комплект выдан («kit»); сохранение — только когда
+    # все их коды подтверждены (`confirmed`).
+    warnings: tuple[tuple[str, str], ...] = ()
     # Живые задания цеха по КБ: их количество тираж сам не меняет.
     tasks: int = 0
     # Запись журнала проекта, которую смена кладёт (или положила бы) в «Историю»; пусто — тираж тот же (повтор).
@@ -560,10 +563,11 @@ class RunReasonRequired(KitsetValidationError):
 
 
 class RunChangeNeedsConfirm(Exception):
-    """Смена тиража при начатой работе / выданном комплекте без подтверждения (409 с предупреждениями)."""
+    """Смена тиража с предупреждением, которого человек не подтверждал (409). Окно не даёт сохранить, не подтвердив
+    показанные, — значит, с предпросмотра появилось новое (например, комплект выдали): «посмотрите ещё раз»."""
 
-    def __init__(self, warnings: tuple[str, ...]):
-        super().__init__("Подтвердите изменение тиража: " + " ".join(warnings))
+    def __init__(self, warnings: tuple[tuple[str, str], ...]):
+        super().__init__("Предупреждения изменились — посмотрите ещё раз: " + " ".join(text for _code, text in warnings))
         self.warnings = warnings
 
 
@@ -617,6 +621,8 @@ class _RunFacts:
 
     floor: Decimal = Decimal("0")
     floor_why: str = ""
+    # Строка ГП КБ: граница перепроверяется по ней под блокировкой приёмки в транзакции записи тиража.
+    good_id: UUID | None = None
     tasks: int = 0
     started: tuple[str, ...] = ()
     kit: FulfillmentRequest | None = None
@@ -624,16 +630,11 @@ class _RunFacts:
 
 def _run_facts(project: str, index: str, shipping_uow, production_uow, fulfillment_uow) -> _RunFacts:
     key = item_index_key(index)
-    floor, why = Decimal("0"), ""
+    floor, why, good = Decimal("0"), "", None
     if shipping_uow is not None:
         with shipping_uow() as uow:
             good = next((item for item in uow.goods.for_project(project) if item_index_key(item.item_index) == key), None)
-        if good is not None:
-            accepted, sent = Decimal(good.accepted or 0), Decimal(good.sent or 0)
-            floor = max(accepted, sent)
-            if floor > 0:
-                why = (f"столько уже принято на склад ГП ({kit_number_payload(accepted)} шт"
-                       + (f", отгружено {kit_number_payload(sent)} шт)" if sent > 0 else ")"))
+        floor, why = _run_floor(good)
     tasks: list[ProductionTask] = []
     worked: set = set()
     if production_uow is not None:
@@ -647,7 +648,24 @@ def _run_facts(project: str, index: str, shipping_uow, production_uow, fulfillme
     if fulfillment_uow is not None:
         with fulfillment_uow() as uow:
             kit = kit_requests_by_kb(uow, project).get(key)
-    return _RunFacts(floor=floor, floor_why=why, tasks=len(tasks), started=started, kit=kit)
+    return _RunFacts(floor=floor, floor_why=why, good_id=good.id if good is not None else None, tasks=len(tasks),
+                     started=started, kit=kit)
+
+
+def _run_floor(good: FinishedGood | None) -> tuple[Decimal, str]:
+    """Тираж КБ не меньше принятого на склад ГП и отгруженного (владелец: тираж КБ — жёсткий предел)."""
+    if good is None:
+        return Decimal("0"), ""
+    accepted, sent = Decimal(good.accepted or 0), Decimal(good.sent or 0)
+    floor = max(accepted, sent)
+    why = (f"столько уже принято на склад ГП ({kit_number_payload(accepted)} шт"
+           + (f", отгружено {kit_number_payload(sent)} шт)" if sent > 0 else ")")) if floor > 0 else ""
+    return floor, why
+
+
+def _refuse_below_floor(index: str, run: Decimal, floor: Decimal, why: str) -> None:
+    if run < floor:
+        raise KitsetValidationError(f"Тираж {index} не может быть меньше {kit_number_payload(floor)}: {why}.")
 
 
 def change_kitset_run(
@@ -664,7 +682,8 @@ def change_kitset_run(
     again re-sends only the follow-ups (a retry after `*_error`), with no journal record and no reason needed.
 
     Hard limit (owner: the КБ run is the hard limit, stage quantities only warn): never below what finished goods
-    accepted or shipped. Warnings — work on the КБ started, its kit issued — need ``confirm``.
+    accepted or shipped — checked before and again inside the write transaction under the finished-goods row lock the
+    acceptance takes. Warnings — work on the КБ started, its kit issued — need their codes in ``confirmed``.
     ``dry_run`` — the preview: the very same path and row locks, every unit of work rolled back on exit."""
     if command.dry_run:
         techcards_uow, shipping_uow, fulfillment_uow = (
@@ -684,21 +703,19 @@ def change_kitset_run(
         raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
     changed = assembly.run != before.run
     facts = _run_facts(kitset.project, assembly.index, shipping_uow, production_uow, fulfillment_uow)
-    warnings: list[str] = []
+    warnings: list[tuple[str, str]] = []
     if changed:
-        if assembly.run < facts.floor:
-            raise KitsetValidationError(
-                f"Тираж {assembly.index} не может быть меньше {kit_number_payload(facts.floor)}: {facts.floor_why}."
-            )
+        _refuse_below_floor(assembly.index, assembly.run, facts.floor, facts.floor_why)
         if facts.started:
-            warnings.append(f"Работа по {assembly.index} начата ({', '.join(facts.started)}): количество в заданиях "
-                            "цеха само не меняется.")
+            warnings.append(("work", f"Работа по {assembly.index} начата ({', '.join(facts.started)}): количество в "
+                                     "заданиях цеха само не меняется."))
         if facts.kit is not None and facts.kit.status in _ISSUED_KITS:
-            warnings.append(f"Комплект {assembly.index} уже выдан ({facts.kit.number} — {facts.kit.status.value}): "
-                            "выданное новый тираж не возвращает и не довыдаёт.")
+            warnings.append(("kit", f"Комплект {assembly.index} уже выдан ({facts.kit.number} — "
+                                    f"{facts.kit.status.value}): выданное новый тираж не возвращает и не довыдаёт."))
         if not reason and not command.dry_run:
             raise RunReasonRequired("Напишите причину изменения тиража — она попадёт в «Историю» проекта.")
-        if warnings and not command.confirm and not command.dry_run:
+        unconfirmed = [code for code, _text in warnings if code not in command.confirmed]
+        if unconfirmed and not command.dry_run:
             raise RunChangeNeedsConfirm(tuple(warnings))
     with techcards_uow() as uow:
         fresh = uow.kitsets.get(command.project)
@@ -706,6 +723,12 @@ def change_kitset_run(
             raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
         if fresh.version != current.version:
             raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
+        if changed and facts.good_id is not None:
+            # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
+            # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
+            goods = SqlAlchemyFinishedGoodsRepository(uow.session)
+            goods.lock(facts.good_id)
+            _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
         uow.kitsets.save(kitset)
         events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
         _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {

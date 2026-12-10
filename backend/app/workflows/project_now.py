@@ -208,6 +208,8 @@ class KbNow:
     run: Decimal
     kit: str = ""
     kit_request: str = ""
+    # Подсказка к слову комплектации: закрытый остаток — даже когда ручная отметка говорит «набрана».
+    kit_note: str = ""
     in_work: Decimal | None = None
     task_id: str = ""
     tasks: int = 0
@@ -222,7 +224,7 @@ class KbNow:
             return None if value is None else _number(value)
         return {
             "index": self.index, "name": self.name, "run": _number(self.run),
-            "kit": self.kit, "kit_request": self.kit_request,
+            "kit": self.kit, "kit_request": self.kit_request, "kit_note": self.kit_note,
             "in_work": number(self.in_work), "task_id": self.task_id or None, "tasks": self.tasks,
             "defects": self.defects,
             "accepted": number(self.accepted), "waiting_pack": number(self.waiting_pack),
@@ -240,8 +242,16 @@ KIT_REMAINDER_CLOSED = "остаток закрыт"  # слово доски «
 KIT_WORDS = {"Новая": "отправлена", "Недоукомплектован": "набирается"}
 
 
-def kit_word(request: Any, *, picked: bool) -> str:
-    """Слово колонки «Комплектация» для КБ: заявка на комплектацию (или None) и набрана ли КБ по лестнице этапов."""
+KIT_PICKED_MANUAL = "набрана · отмечено вручную"
+KIT_REMAINDER_NOTE = "Комплект выдан не полностью — остаток закрыт"
+
+
+def kit_word(request: Any, *, picked: bool, manual: bool = False) -> str:
+    """Слово колонки «Комплектация» для КБ: заявка на комплектацию (или None) и набрана ли КБ по лестнице этапов.
+    ``manual`` — ручная отметка проекта «КБ набрана»: она побеждает и в чипе шапки, и в строке (ревью #1343) — строка
+    говорит «набрана · отмечено вручную», а закрытый остаток остаётся в подсказке (`kit_note`)."""
+    if manual:
+        return KIT_PICKED_MANUAL
     if request is not None and getattr(request, "remainder_closed", None) is not None:
         return KIT_REMAINDER_CLOSED
     if picked:
@@ -255,7 +265,7 @@ def kit_word(request: Any, *, picked: bool) -> str:
 def kb_rows(
     kitset: Kitset, *, rights: NowRights, tasks: Iterable = (), delivered: Mapping[str, Any] | None = None,
     defects: Mapping[str, int] | None = None, goods: Iterable = (), kit_requests: Mapping[str, Any] | None = None,
-    kit_picked: Mapping[str, bool] | None = None,
+    kit_picked: Mapping[str, bool] | None = None, kit_manual: bool = False,
 ) -> list[KbNow]:
     """Строка на каждую КБ набора. «В работе» — запущено в цех и ещё не принято на склад ГП (в цеху, в ОТК, ждёт
     приёмки); «Сдано на ГП» — принято на склад; из него «Ждёт упаковки» / «Упаковано» / «Отгружено» (уехало).
@@ -286,7 +296,8 @@ def kb_rows(
         request = kit_requests.get(key)
         rows.append(KbNow(
             index=assembly.index, name=assembly.name, run=assembly.run,
-            kit=kit_word(request, picked=bool(kit_picked.get(key))) if rights.kitting else "",
+            kit=kit_word(request, picked=bool(kit_picked.get(key)), manual=kit_manual) if rights.kitting else "",
+            kit_note=KIT_REMAINDER_NOTE if rights.kitting and getattr(request, "remainder_closed", None) is not None else "",
             kit_request=str(getattr(request, "number", "") or "") if rights.kitting and request is not None else "",
             in_work=max(launched - accepted, ZERO) if rights.work else None,
             task_id=str((running or live)[0].id) if rights.work and (running or live) else "",

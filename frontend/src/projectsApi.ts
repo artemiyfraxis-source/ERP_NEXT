@@ -41,6 +41,8 @@ export interface ProjectNowKb {
   /** Заявка на комплектацию словом («отправлен», «набран», «выдан», «не отправлен»); пусто — комплектация не открыта. */
   kit: string;
   kit_request: string;
+  /** Подсказка к слову комплектации: «Комплект выдан не полностью — остаток закрыт». */
+  kit_note?: string;
   in_work: string | null;
   task_id: string | null;
   tasks: number;
@@ -84,8 +86,8 @@ export interface RunPreview {
   version: number;
   /** Отказ: такой тираж сервер не примет (меньше принятого на склад ГП, не целое число). */
   refusals: string[];
-  /** Сохранение только с подтверждением (`confirm`): работа по КБ начата, комплект выдан. */
-  warnings: string[];
+  /** Сохранение — с кодами подтверждённых (`confirmed`): «work» — работа по КБ начата, «kit» — комплект выдан. */
+  warnings: Array<{ code: string; text: string }>;
   lines: Array<{ art: string; name: string; unit: string; before: string; after: string; short: string | null }>;
   tasks?: number;
   /** «Заказано» готовой продукции КБ; null — строки ГП нет. */
@@ -93,22 +95,24 @@ export interface RunPreview {
   ship_error?: string;
   kit?: { no: string; status: string; changed: boolean; note?: string; items?: Record<string, string> } | null;
   kit_error?: string;
-  /** Запись, которую сохранение положит в «Историю»; пусто — тираж тот же (только пересчёт следом). */
+  /** Запись, которую сохранение положит в «Историю», шаблоном: причина — на месте `reason_placeholder` в конце; пусто —
+   *  тираж тот же (только пересчёт следом). */
   journal?: string;
+  reason_placeholder?: string;
   reserve?: boolean;
 }
 
 export type RunSaved = KitsetRunResult & { journal?: string };
 
 /** Тираж КБ: причина обязательна для смены (сервер пишет её в журнал в одной транзакции с тиражом); тот же тираж ещё
- *  раз — только пересчёт «Заказано» и заявки следом; `confirm` — человек видел предупреждения предпросмотра. */
+ *  раз — только пересчёт «Заказано» и заявки следом; `confirmed` — коды показанных и подтверждённых предупреждений предпросмотра. */
 export const projectEditApi = {
-  previewRun: (project: string, index: string, run: string, version: number, reason: string) =>
+  previewRun: (project: string, index: string, run: string, version: number) =>
     api<RunPreview>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run/preview`, {
-      method: "POST", body: JSON.stringify({ index, run, version, reason }),
+      method: "POST", body: JSON.stringify({ index, run, version }),
     }),
-  setRun: (project: string, index: string, run: string, version: number, reason: string, confirm = false) =>
+  setRun: (project: string, index: string, run: string, version: number, reason: string, confirmed: string[] = []) =>
     api<{ res: RunSaved }>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run`, {
-      method: "PUT", body: JSON.stringify({ index, run, version, reason, confirm }),
+      method: "PUT", body: JSON.stringify({ index, run, version, reason, confirmed }),
     }),
 };

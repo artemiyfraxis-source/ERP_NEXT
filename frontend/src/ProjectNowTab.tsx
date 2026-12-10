@@ -18,13 +18,12 @@ const num = (value: string | null | undefined) => toNumber(value ?? "") ?? 0;
 
 /** Слово колонки «Комплектация» — от сервера (`project_now.kit_word`, слово лестницы этапов); здесь только цвет. */
 const KIT_TONE: Record<string, "success" | "warning" | "info" | "danger"> = {
-  "набрана": "success", "не отправлена": "warning", "остаток закрыт": "danger",
+  "набрана": "success", "набрана · отмечено вручную": "success", "не отправлена": "warning", "остаток закрыт": "danger",
 };
 
 function kitTitle(kb: ProjectNowKb): string | undefined {
-  const request = kb.kit_request ? `Заявка ${kb.kit_request}` : "";
-  if (kb.kit === "остаток закрыт") return [`Комплект выдан не полностью — остаток закрыт`, request].filter(Boolean).join(" · ");
-  return request || undefined;
+  // Закрытый остаток — в подсказке и тогда, когда ручная отметка «КБ набрана» победила в слове строки.
+  return [kb.kit_note, kb.kit_request ? `Заявка ${kb.kit_request}` : ""].filter(Boolean).join(" · ") || undefined;
 }
 const SENT = new Set(["Отгружена", "Закрыта"]);
 

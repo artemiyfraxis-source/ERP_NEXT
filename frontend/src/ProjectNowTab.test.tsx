@@ -62,8 +62,14 @@ describe("ProjectNowTab", () => {
   });
 
   it("says a kit with a closed remainder is not issued, with the board's word", () => {
-    render(<ProjectNowTab now={now({ kbs: [kb({ kit: "остаток закрыт" })] })} canManage permitPacking={vi.fn()} refreshKey={0} />);
+    render(<ProjectNowTab now={now({ kbs: [kb({ kit: "остаток закрыт", kit_note: "Комплект выдан не полностью — остаток закрыт" })] })} canManage permitPacking={vi.fn()} refreshKey={0} />);
     const chip = screen.getByText("остаток закрыт");
+    expect(chip.closest("[title]")?.getAttribute("title")).toBe("Комплект выдан не полностью — остаток закрыт · Заявка REQ.26.0000004");
+  });
+
+  it("lets a manual «КБ набрана» win in the row and keeps the closed remainder in the tooltip", () => {
+    render(<ProjectNowTab now={now({ kbs: [kb({ kit: "набрана · отмечено вручную", kit_note: "Комплект выдан не полностью — остаток закрыт" })] })} canManage permitPacking={vi.fn()} refreshKey={0} />);
+    const chip = screen.getByText("набрана · отмечено вручную");
     expect(chip.closest("[title]")?.getAttribute("title")).toBe("Комплект выдан не полностью — остаток закрыт · Заявка REQ.26.0000004");
   });
 

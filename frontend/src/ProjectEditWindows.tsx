@@ -43,6 +43,8 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
   const [reasonError, setReasonError] = useState("");
   const [error, setError] = useState("");
   // Тираж уже сохранён, а следом что-то не пошло (или ответ потерялся): окно предлагает пересчёт тем же тиражом.
+  // Предупреждения изменились с предпросмотра (409 `changed`): предпросмотр перечитывается.
+  const [refresh, setRefresh] = useState(0);
   const [retry, setRetry] = useState<{ run: string; from: string; version: number; problems: string[] } | null>(null);
   const text = draft.trim();
   const valid = /^\d+$/.test(text) && Number(text) >= 1;
@@ -53,7 +55,7 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
     if (retry || !changed) { setPreview(null); setPreviewError(""); return; }
     let live = true;
     const timer = window.setTimeout(() => {
-      projectEditApi.previewRun(project, assembly.index, text, version, why)
+      projectEditApi.previewRun(project, assembly.index, text, version)
         .then((result) => { if (live) { setPreview(result); setPreviewError(""); } })
         .catch((reason) => {
           if (!live) return;
@@ -63,7 +65,9 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
         });
     }, 300);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [project, assembly.index, assembly.run, text, version, why, changed, retry]);
+    // Причина в предпросмотр не входит: пробный прогон (запись в сессию, блокировки, чтение склада) — только на смену
+    // тиража, а не на каждую паузу набора причины; запись «Истории» окно собирает из шаблона сервера.
+  }, [project, assembly.index, assembly.run, text, version, changed, retry, refresh]);
   useEffect(() => { setConfirmed(false); }, [text]);
 
   const current = preview && preview.run_to === text ? preview : null;
@@ -86,7 +90,8 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
     if (!current || refusal || (warnings.length && !confirmed)) return;
     setBusy(true); setError(""); setReasonError("");
     try {
-      const { res } = await projectEditApi.setRun(project, assembly.index, text, version, why, warnings.length > 0);
+      // Подтверждены ровно показанные предупреждения: появилось новое — сервер ответит 409 и окно покажет его.
+      const { res } = await projectEditApi.setRun(project, assembly.index, text, version, why, warnings.map((warning) => warning.code));
       await saved(res);
       const problems = followUpErrors(res);
       if (problems.length) setRetry({ run: res.run, from: res.run_from, version: res.version, problems }); else close();
@@ -94,6 +99,7 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
       const detail = detailOf(reason);
       if (detail?.field === "reason") setReasonError(String(detail.message));
       else if (detail?.already) setRetry({ run: String(detail.run), from: assembly.run, version: Number(detail.version), problems: [String(detail.message)] });
+      else if (detail?.changed) { setError("Предупреждения изменились — посмотрите ещё раз."); setConfirmed(false); setPreview(null); setRefresh((value) => value + 1); }
       else setError(message(reason, "Тираж не сохранён"));
     } finally { setBusy(false); }
   }
@@ -133,10 +139,10 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
         : previewError ? <div className="error-banner" role="alert">{previewError}</div>
         : !current ? <p className="muted">Считаю…</p>
         : refusal ? <p className="muted">Такой тираж сервер не примет — пересчитывать нечего.</p>
-        : <RunEffects preview={current} index={assembly.index} />}
+        : <RunEffects preview={current} index={assembly.index} reason={why} />}
     </section>
     {warnings.length > 0 && <div className="warning-inline" role="alert">
-      <ul className="pw-list">{warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+      <ul className="pw-list">{warnings.map((warning) => <li key={warning.code}>{warning.text}</li>)}</ul>
       <label className="pw-check"><input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} /> Понимаю — изменить тираж</label>
     </div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
@@ -144,7 +150,11 @@ export function RunChangeWindow({ project, assembly, version, close, saved }: {
 }
 
 /** «Что пересчитается» — строки ответа предпросмотра сервера, как есть. */
-function RunEffects({ preview, index }: { preview: RunPreview; index: string }) {
+function RunEffects({ preview, index, reason }: { preview: RunPreview; index: string; reason: string }) {
+  // Шаблон записи «Истории» с сервера: «…» на месте причины — подставляем набранную.
+  const placeholder = preview.reason_placeholder ?? "…";
+  const journal = preview.journal && reason && preview.journal.endsWith(placeholder)
+    ? preview.journal.slice(0, -placeholder.length) + reason : preview.journal;
   const kitItems = Object.entries(preview.kit?.items ?? {}).map(([name, change]) => `${name} ${change}`).join("; ");
   return <>
     {preview.lines.length ? <table className="pw-table">
@@ -168,7 +178,7 @@ function RunEffects({ preview, index }: { preview: RunPreview; index: string }) 
       <li>{preview.ship_error ? <span className="tone-warn">Не пойдёт следом: {preview.ship_error}</span>
         : preview.ordered ? `«Заказано» в готовой продукции: ${preview.ordered.from} → ${preview.ordered.to} шт.` : `Строки готовой продукции по ${index} нет.`}</li>
       {preview.reserve && <li>Резерв ГРН строк {index} пересчитается следом.</li>}
-      {preview.journal && <li>В «Историю» проекта: «{preview.journal}».</li>}
+      {journal && <li>В «Историю» проекта: «{journal}».</li>}
     </ul>
   </>;
 }

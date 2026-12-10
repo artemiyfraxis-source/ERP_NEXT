@@ -489,14 +489,15 @@ class RunPayload(BaseModel):
     # Почему меняют тираж (окно «Изменить тираж»): обязательна для смены — сервер пишет «было → стало · причина» в
     # журнал проекта в одной транзакции с тиражом (ревью #1343, B2). Повтор того же тиража (пересчёт следом) — без неё.
     reason: str = Field(default="", max_length=500)
-    # Человек видел предупреждения предпросмотра (работа начата, комплект выдан) и подтвердил смену.
-    confirm: bool = False
+    # Коды предупреждений предпросмотра, которые человек видел и подтвердил («work», «kit»): сохранение сверяет их с
+    # предупреждениями на момент записи и отказывает (409 `changed`), если появилось новое.
+    confirmed: list[Annotated[str, Field(max_length=16)]] = Field(default_factory=list, max_length=8)
 
 
 def _run_command(project: str, payload: RunPayload, principal: Principal, now: datetime, *, dry_run: bool):
     return flow.ChangeRunCommand(
         project=project, index=payload.index, run=payload.run, expected_version=payload.version,
-        actor=principal.actor, now=now, reason=payload.reason, confirm=payload.confirm, dry_run=dry_run,
+        actor=principal.actor, now=now, reason=payload.reason, confirmed=tuple(payload.confirmed), dry_run=dry_run,
     )
 
 
@@ -533,7 +534,10 @@ def preview_run(
     base = {"project": kitset.project, "index": current.index, "run_from": _number(current.run), "version": kitset.version}
     try:
         result = flow.change_kitset_run(
-            _run_command(project, payload, principal, now, dry_run=True), techcards_factory(request),
+            # Причина в предпросмотр не входит (ревью: не гонять пробный прогон на каждую паузу набора): запись «Истории»
+            # приходит шаблоном с «…» на месте причины, окно подставляет набранную.
+            _run_command(project, payload.model_copy(update={"reason": ""}), principal, now, dry_run=True),
+            techcards_factory(request),
             shipping_factory(request), fulfillment_factory(request),
             references_uow=references_factory(request), production_uow=production_factory(request),
         )
@@ -564,9 +568,10 @@ def preview_run(
             "short": None if missing is None else _number(missing),
         })
     return {
-        **base, "run_to": _number(assembly.run), "refusals": [], "warnings": list(result.warnings),
+        **base, "run_to": _number(assembly.run), "refusals": [],
+        "warnings": [{"code": code, "text": text} for code, text in result.warnings],
         "lines": lines, "tasks": result.tasks, "ordered": result.ordered, "ship_error": result.ship_error,
-        "kit": result.kit, "kit_error": result.kit_error, "journal": result.journal,
+        "kit": result.kit, "kit_error": result.kit_error, "journal": result.journal, "reason_placeholder": "…",
         "reserve": any(component.lot is not None for component in assembly.components),
     }
 
@@ -593,9 +598,10 @@ def change_run(
             raise _already_changed(error) from error
         except flow.RunReasonRequired as error:  # под полем «Причина», не баннером
             raise HTTPException(status_code=422, detail={"message": str(error), "field": "reason"}) from error
-        except flow.RunChangeNeedsConfirm as error:
+        except flow.RunChangeNeedsConfirm as error:  # окно перечитывает предпросмотр и показывает новые предупреждения
             raise HTTPException(status_code=409, detail={
-                "message": str(error), "warnings": list(error.warnings), "confirm": True,
+                "message": str(error), "warnings": [{"code": code, "text": text} for code, text in error.warnings],
+                "confirm": True, "changed": True,
             }) from error
 
     result = _run(attempt)
@@ -662,6 +668,8 @@ def project_now(
             item_index_key(item.item_index): item.kit if markers.kit_manual is None else markers.kit_picked
             for item in stage.kits
         },
+        # Ручная отметка «КБ набрана» побеждает и в строке (как в чипе шапки), закрытый остаток — в подсказке.
+        kit_manual=markers.kit_manual == "да",
     )
     return {
         "project": kitset.project, "customer": kitset.customer, **header.payload(),

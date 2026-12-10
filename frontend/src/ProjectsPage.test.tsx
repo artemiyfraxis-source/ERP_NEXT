@@ -443,7 +443,7 @@ describe("ProjectsPage", () => {
     project: "708К.4", index: "КБ1", run_from: "10", run_to: "90", version: 2, refusals: [], warnings: [],
     lines: [{ art: "UL1007 22AWG", name: "Провод", unit: "м", before: "15", after: "135", short: "20" }],
     tasks: 1, ordered: { from: "10", to: "90" }, ship_error: "", kit: { no: "REQ.26.0000142", status: "Новая", changed: true, items: { "UL1007 22AWG": "15 → 135" } },
-    kit_error: "", journal: "Тираж КБ1: 10 → 90 · причина: заказчик добавил 80 шт", reserve: false, ...over,
+    kit_error: "", journal: "Тираж КБ1: 10 → 90 · причина: …", reason_placeholder: "…", reserve: false, ...over,
   });
 
   it("changes a КБ run in a window that shows the server's preview, and offers a retry when a follow-up failed (115К.5, #1343)", async () => {
@@ -485,16 +485,23 @@ describe("ProjectsPage", () => {
     expect(within(dialog).getByLabelText("Причина").getAttribute("aria-describedby")).toBe("run-change-reason-error");
     expect(document.getElementById("run-change-reason-error")?.textContent).toMatch(/Напишите причину/);
     expect(puts).toHaveLength(0);
+    const previews = () => vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run/preview"));
+    const asked = previews().length;
     fireEvent.change(within(dialog).getByLabelText("Причина"), { target: { value: "заказчик добавил 80 шт" } });
+    // Причина не гоняет пробный прогон сервера: запись «Истории» — из шаблона предпросмотра.
+    expect(within(dialog).getByText("В «Историю» проекта: «Тираж КБ1: 10 → 90 · причина: заказчик добавил 80 шт».")).toBeTruthy();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(previews()).toHaveLength(asked);
+    expect(JSON.parse(String(previews()[0][1]?.body))).toEqual({ index: "КБ1", run: "90", version: 2 });
     fireEvent.click(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" }));
     expect(await screen.findByText("КБ1: тираж 10 → 90; заявка на комплектацию REQ.26.0000142 — Недоукомплектован")).toBeTruthy();
-    expect(puts[0]).toEqual({ index: "КБ1", run: "90", version: 2, reason: "заказчик добавил 80 шт", confirm: false });
+    expect(puts[0]).toEqual({ index: "КБ1", run: "90", version: 2, reason: "заказчик добавил 80 шт", confirmed: [] });
     // Резерв не пошёл следом: окно остаётся и предлагает пересчёт тем же тиражом (B3).
     const retry = await within(dialog).findByRole("button", { name: "Повторить пересчёт заявки/заказа" });
     expect(within(dialog).getByText("Резерв ГРН пересчитан не полностью: нет связи со складом")).toBeTruthy();
     fireEvent.click(retry);
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Изменить тираж КБ1" })).toBeNull());
-    expect(puts[1]).toEqual({ index: "КБ1", run: "90", version: 3, reason: "", confirm: false });
+    expect(puts[1]).toEqual({ index: "КБ1", run: "90", version: 3, reason: "", confirmed: [] });
     const marker = await screen.findByText("вручную");
     expect(marker.getAttribute("title")).toBe("Тираж введён вручную — «Обновить из расчёта» его не меняет");
     expect(screen.getByRole("button", { name: "Изменить тираж КБ1: 90" })).toBeTruthy();
@@ -508,7 +515,7 @@ describe("ProjectsPage", () => {
       if (url === "/api/techcards/kitsets/708К.4/run/preview") {
         const run = JSON.parse(String(init?.body)).run;
         return json(run === "6" ? runPreview({ run_to: "6", lines: [], refusals: ["Тираж КБ1 не может быть меньше 8: столько уже принято на склад ГП (8 шт)."] })
-          : runPreview({ run_to: run, warnings: ["Работа по КБ1 начата (ПЗ-0001): количество в заданиях цеха само не меняется."] }));
+          : runPreview({ run_to: run, warnings: [{ code: "work", text: "Работа по КБ1 начата (ПЗ-0001): количество в заданиях цеха само не меняется." }] }));
       }
       if (url === "/api/techcards/kitsets/708К.4/run") { puts.push(JSON.parse(String(init?.body))); return json({ res: { project: "708К.4", index: "КБ1", run: "90", run_from: "10", version: 3, ship_error: "", kit: null, kit_error: "", reserve_error: "" } }); }
       if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(card);
@@ -526,7 +533,34 @@ describe("ProjectsPage", () => {
     expect(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" })).toBeDisabled();
     fireEvent.click(within(dialog).getByRole("checkbox", { name: "Понимаю — изменить тираж" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" }));
-    await waitFor(() => expect(puts).toEqual([{ index: "КБ1", run: "90", version: 2, reason: "по письму", confirm: true }]));
+    await waitFor(() => expect(puts).toEqual([{ index: "КБ1", run: "90", version: 2, reason: "по письму", confirmed: ["work"] }]));
+  });
+
+  it("re-reads the preview when the server says the warnings changed since it was shown", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
+    let issued = false;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      const url = decodeURIComponent(String(input));
+      if (url === "/api/techcards/kitsets/708К.4/run/preview") {
+        return json(runPreview(issued ? { warnings: [{ code: "kit", text: "Комплект КБ1 уже выдан (REQ.26.0000142 — КБ Выдана)." }] } : {}));
+      }
+      if (url === "/api/techcards/kitsets/708К.4/run") {
+        issued = true;
+        return json({ detail: { message: "Предупреждения изменились — посмотрите ещё раз: …", warnings: [], confirm: true, changed: true } }, 409);
+      }
+      if (url === "/api/techcards/kitsets/708К.4" && (init?.method || "GET") === "GET") return json(card);
+      return json({});
+    });
+    render(<ProjectsPage principal={editor} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить тираж КБ1: 10" }));
+    const dialog = screen.getByRole("dialog", { name: "Изменить тираж КБ1" });
+    fireEvent.change(within(dialog).getByLabelText("Станет"), { target: { value: "90" } });
+    fireEvent.change(within(dialog).getByLabelText("Причина"), { target: { value: "по письму" } });
+    await within(dialog).findByText("135");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" }));
+    expect(await within(dialog).findByText("Предупреждения изменились — посмотрите ещё раз.")).toBeTruthy();
+    expect(await within(dialog).findByText(/Комплект КБ1 уже выдан/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" })).toBeDisabled();
   });
 
   it("explains a run already changed (lost answer) instead of a bare 409 and offers the retry (N2)", async () => {
