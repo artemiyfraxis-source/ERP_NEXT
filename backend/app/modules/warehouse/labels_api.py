@@ -32,13 +32,14 @@ import base64
 from collections.abc import Callable
 from datetime import datetime
 from typing import Annotated, Any, Literal
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, Security
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from app.shared.clock import moscow_now
+from app.shared.events import AuditEvent
 from app.shared.http_auth import (
     TOKEN_SCOPE_PREFIX, Principal, authenticated_principal, section_allowed, warehouse_edit_principal,
     warehouse_view_principal,
@@ -83,6 +84,13 @@ UowFactory = Annotated[Callable[[], UnitOfWork], Depends(warehouse_uow_factory)]
 
 class PrintPayload(BaseModel):
     copies: int = Field(default=1, ge=1, le=COPIES_MAX)
+    # the screen's retry key: a lost answer + a retry with the same key never prints twice
+    idempotency_key: UUID | None = None
+
+
+def lot_label_request_id(key: UUID) -> UUID:
+    """The journal record of one lot label request with a retry key (its id is the key's: one record, one job)."""
+    return uuid5(NAMESPACE_URL, f"warehouse-lot-label:{key}")
 
 
 class ClaimPayload(BaseModel):
@@ -218,12 +226,31 @@ def print_lot_label(
     uow_factory: UowFactory,
     payload: PrintPayload | None = None,
 ) -> dict:
-    """`{copies}` → `{status: queued, reason, file, copies, job_id}`: the job waits for the agent of the warehouse PC."""
-    copies = (payload or PrintPayload()).copies
-    return _rendered(lambda: print_label(
-        uow_factory(), lot_content(lot_label_data(uow_factory(), lot_id)), label_settings(uow_factory()), copies, now,
-        kind="lot", lot_id=lot_id, created_by=principal.actor.name,
-    )).as_dict()
+    """`{copies, idempotency_key?}` → `{status: queued, reason, file, copies, job_id}`: the job waits for the agent of the
+    warehouse PC. A repeat with the same `idempotency_key` (its answer was lost) gets the same job, never a second one."""
+    payload = payload or PrintPayload()
+    copies, key = payload.copies, payload.idempotency_key
+    replay = lot_label_request_id(key) if key is not None else None
+
+    def journal(job_id: UUID) -> AuditEvent:
+        return AuditEvent(id=replay, aggregate_id=lot_id, event_type="warehouse.lot_label_requested",
+                          actor=principal.actor, occurred_at=now,
+                          details={"lot_id": str(lot_id), "copies": copies, "job_id": str(job_id),
+                                   "idempotency_key": str(key)})
+
+    def run() -> dict:
+        return _rendered(lambda: print_label(
+            uow_factory(), lot_content(lot_label_data(uow_factory(), lot_id)), label_settings(uow_factory()), copies,
+            now, kind="lot", lot_id=lot_id, created_by=principal.actor.name,
+            journal=journal if replay is not None else None, replay=replay,
+        )).as_dict()
+
+    try:
+        return run()
+    except IntegrityError:
+        if replay is None:
+            raise
+        return run()  # the same key served at the same moment by another request: answer its job
 
 
 # --- The label designer's templates (owner 23.10.2026) ------------------------------------------------------------

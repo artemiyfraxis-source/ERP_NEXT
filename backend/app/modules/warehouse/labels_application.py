@@ -589,13 +589,25 @@ def tspl_job(layout: LabelLayout, settings: PrintSettings, copies: int) -> bytes
 
 def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int, now: datetime, *, kind: LabelKind,
                 lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None,
-                journal: Callable[[UUID], AuditEvent] | None = None) -> PrintResult:
+                journal: Callable[[UUID], AuditEvent] | None = None, replay: UUID | None = None) -> PrintResult:
     """The TSPL job (copies inside it) goes to the print queue; the agent of the warehouse PC prints it. The label is
-    drawn from the template of `content.kind`; `kind` is the job's kind in the queue."""
+    drawn from the template of `content.kind`; `kind` is the job's kind in the queue.
+
+    `replay` — the id of the journal record `journal` writes for a request with an idempotency key: when it is there
+    already, the request was served (its answer may have been lost) and its job is answered again, no second job."""
     if not 1 <= copies <= COPIES_MAX:
         raise ValueError(f"Копий — от 1 до {COPIES_MAX}")
     from .label_jobs import add_job
     with uow:
+        if replay is not None:
+            from app.shared.persistence import AuditEventRow
+            served = uow.session.get(AuditEventRow, replay)
+            if served is not None:
+                details = dict(served.details)
+                if (details.get("lot_id"), details.get("copies")) != (str(lot_id) if lot_id else None, copies):
+                    raise ValueError("Повтор печати с тем же номером содержит другие данные")
+                job_id = str(details["job_id"])
+                return PrintResult(status="queued", reason=QUEUED, file=job_id, copies=copies, job_id=job_id)
         # A reprint reads current stock and quality in the same transaction as its immutable job.
         if lot_id is not None and content.kind == "lot":
             lot = uow.warehouse.get(lot_id)

@@ -10,14 +10,19 @@ lot: the lot stays, `label_error` says why."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from io import BytesIO
 from pathlib import PurePath
 from uuid import UUID, uuid4
 
+from sqlalchemy import text
+
+from app.shared.advisory_lock import lock_key
 from app.shared.events import AuditEvent
+from app.shared.rack_layout_lock import is_postgres
 from app.shared.file_types import sniffed_type
 from app.shared.identity import Actor
 
@@ -100,12 +105,60 @@ def _audit(uow, receipt: WarehouseReceipt, event_type: str, actor: Actor, now: d
 
 
 def create_receipt(uow: UnitOfWork, header: ReceiptHeader, actor: Actor, now: datetime) -> WarehouseReceipt:
+    return open_or_create_receipt(uow, header, actor, now).receipt
+
+
+# A delivery has no «closed» state: one started within this window counts as still open (being accepted).
+OPEN_RECEIPT_WINDOW = timedelta(hours=24)
+# SQLite (tests, preview, the shop PC) is one process: this lock stands in for PostgreSQL's advisory lock below.
+_create_guard = threading.Lock()
+_QUOTES = str.maketrans("", "", "«»\"'“”„")
+
+
+def supplier_key(name: str) -> str:
+    """«ООО "Ромашка"» ≡ ООО «Ромашка» ≡ ооо  ромашка — the same supplier for finding an open delivery."""
+    return " ".join(str(name or "").translate(_QUOTES).casefold().split())
+
+
+def same_upd(a: WarehouseReceipt, b: WarehouseReceipt) -> bool:
+    """The same paper УПД: warehouse, № and date equal, the supplier by name (and by ИНН when both have one)."""
+    if (a.warehouse, a.upd_number.strip(), a.upd_date) != (b.warehouse, b.upd_number.strip(), b.upd_date):
+        return False
+    if a.supplier_inn and b.supplier_inn and a.supplier_inn != b.supplier_inn:
+        return False
+    return supplier_key(a.supplier) == supplier_key(b.supplier)
+
+
+@dataclass(frozen=True)
+class OpenedReceipt:
+    receipt: WarehouseReceipt
+    found: bool  # an open delivery of the same УПД was returned, nothing was created
+    lots_count: int
+
+
+def open_or_create_receipt(uow: UnitOfWork, header: ReceiptHeader, actor: Actor, now: datetime) -> OpenedReceipt:
+    """«Поставка»: a delivery of a supplier + № УПД + date that already has an open one on this warehouse (two tabs, two
+    PCs, a reload typing the same УПД) gets THAT delivery back, never a second one. Find-or-create is serialized per
+    warehouse and № УПД (PostgreSQL advisory lock for the transaction; a process lock on SQLite). No № УПД or «—» —
+    nothing identifies the paper: always a new delivery."""
     receipt = WarehouseReceipt.create(header, now=now, created_by=actor.name)
-    with uow:
+    upd = receipt.upd_number.strip()
+    keyed = bool(upd) and upd not in NO_UPD
+    with _create_guard, uow:
+        session = getattr(uow, "session", None)
+        finder = getattr(uow.receipts, "with_upd", None)
+        if keyed and finder is not None:
+            if session is not None and is_postgres(session):
+                session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
+                                {"key": lock_key("warehouse-receipt-upd", f"{receipt.warehouse}|{upd}")})
+            for current in finder(receipt.warehouse, upd, now - OPEN_RECEIPT_WINDOW):
+                if same_upd(current, receipt):
+                    count = uow.receipts.lots_count([current.id]).get(current.id, 0)
+                    return OpenedReceipt(receipt=current, found=True, lots_count=count)
         uow.receipts.add(receipt)
         _audit(uow, receipt, "warehouse.receipt_created", actor, now)
         uow.commit()
-    return receipt
+    return OpenedReceipt(receipt=receipt, found=False, lots_count=0)
 
 
 def update_receipt(
@@ -132,6 +185,32 @@ def recent_receipts(uow: UnitOfWork, limit: int = 20) -> list[tuple[WarehouseRec
         receipts = uow.receipts.recent(max(1, min(limit, RECEIPTS_LIST_LIMIT)))
         counts = uow.receipts.lots_count([receipt.id for receipt in receipts])
     return [(receipt, counts.get(receipt.id, 0)) for receipt in receipts]
+
+
+def receipt_open(receipt: WarehouseReceipt, now: datetime) -> bool:
+    """Still being accepted: started within OPEN_RECEIPT_WINDOW (a delivery has no «closed» state of its own)."""
+    created, current = receipt.created_at, now
+    if (created.tzinfo is None) != (current.tzinfo is None):  # SQLite gives the stored moment back without its zone
+        created, current = created.replace(tzinfo=None), current.replace(tzinfo=None)
+    return created >= current - OPEN_RECEIPT_WINDOW
+
+
+def continuable(uow: UnitOfWork, listed: Sequence[tuple[WarehouseReceipt, int]], now: datetime) -> set[UUID]:
+    """The deliveries «Продолжить поставку» offers: open ones (see `receipt_open`) that are not finished — a delivery
+    whose scanned УПД lists N lines and N of them are on stock is finished. Without a read scan nothing says it is."""
+    from .scan_reading import reading_from_json
+
+    found: set[UUID] = set()
+    with uow:
+        for receipt, count in listed:
+            if not receipt_open(receipt, now):
+                continue
+            file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
+            reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
+            if reading is not None and reading.lines and count >= len(reading.lines):
+                continue
+            found.add(receipt.id)
+    return found
 
 
 def receipt_with_lots(uow: UnitOfWork, receipt_id: UUID) -> tuple[WarehouseReceipt, list[StockLot]]:
@@ -197,8 +276,9 @@ def accept_receipt_line(
     """«Принять»: the line → one lot of the delivery (НАЗНАЧЕНИЕ: the line's, else the delivery's, else «Склад») and its
     labels into the print queue, one transaction. Row errors are WarehouseValidationError (422); the line awaited in
     «Приёмка» is ExpectedInReceiving (409) until the storekeeper confirms it."""
-    if not 1 <= command.labels <= COPIES_MAX:
-        raise WarehouseValidationError(f"Этикеток — от 1 до {COPIES_MAX}")
+    # 0 — the lot goes on stock without a label job: «Поставка» prints with its own «Печать» in the row (owner 10.12)
+    if not 0 <= command.labels <= COPIES_MAX:
+        raise WarehouseValidationError(f"Этикеток — от 0 до {COPIES_MAX}")
     if command.acceptance_id is None:
         raise WarehouseValidationError("Нужен стабильный номер операции приёмки")
     # The line's place is checked (check_line / manual_lot / place_manual_lots) against the layout read in this
@@ -242,7 +322,8 @@ def accept_receipt_line(
             operation_ids={0: str(command.acceptance_id)}, context_validator=context_validator,
             request_details={"labels": command.labels, "confirm_expected": command.confirm_expected,
                              "learning": receipt_learning.request_snapshot(command)["learning"]})
-        job_id, label_error = _queue_labels(uow, placed.lot, command.labels, command.actor, command.now)
+        job_id, label_error = (_queue_labels(uow, placed.lot, command.labels, command.actor, command.now)
+                               if command.labels else (None, ""))
         if command.learning is not None:
             receipt_learning.confirm_line(uow.session, command, receipt, placed.lot, job_id, label_error)
         uow.audit.add(AuditEvent(id=acceptance_event_id(command.acceptance_id), aggregate_id=placed.lot.id,

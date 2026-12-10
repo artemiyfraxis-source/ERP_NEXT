@@ -1,11 +1,14 @@
 """«Приход на склад» HTTP contract (owner 23.10.2026). Writes take warehouse edit (as «Внести позиции»), reads view.
 
 - `POST /api/stock/receipts` `{warehouse, supplier, invoice_number, invoice_date, upd_number, upd_date, purpose,
-  scan_file}` → the receipt; `PUT /api/stock/receipts/{id}` the same + `version` → the receipt (409 — stale version);
-  `GET /api/stock/receipts?limit=20` → `{receipts}` newest first; `GET /api/stock/receipts/{id}` → `{receipt, lots}`.
+  scan_file}` → the receipt + `found` (true — an open delivery of the same supplier, № УПД and date on that warehouse,
+  started within 24 h, is returned instead of a second one); `PUT /api/stock/receipts/{id}` the same + `version` → the receipt (409 — stale version);
+  `GET /api/stock/receipts?limit=20` → `{receipts}` newest first, each with
+  `continuable` (open — started within 24 h — and not finished: a read УПД scan whose every line is on stock); `GET /api/stock/receipts/{id}` → `{receipt, lots}`.
   A receipt: `{id, version, warehouse, supplier, invoice_number, invoice_date, upd_number, upd_date, purpose,
   scan_file, created_at, created_by, lots_count}`; dates ГГГГ-ММ-ДД or null.
-- `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}`; 422 — the line's error
+- `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}` (`labels: 0` — no label job,
+  the window prints with «Печать» in the row); 422 — the line's error
   (a missing «Тип» / «Наименование» / «Место» by name, a type outside the list: the dictionary, then the types already on the stock — `check_line`),
   409 — the article is awaited in «Приёмка» (re-send with `confirm_expected: true`) or the receipt is unknown 404.
 - `GET /api/stock/receipts/{id}/acceptances/{acceptance_id}` → `{lot, label_job_id, label_error}` of the row accepted with
@@ -51,7 +54,8 @@ from .receipts_application import (
     ExpectedInReceiving,
     accept_receipt_line,
     acceptance_of,
-    create_receipt,
+    continuable,
+    open_or_create_receipt,
     receipt_with_lots,
     recent_receipts,
     scan_file,
@@ -158,10 +162,13 @@ def _checked(operation):
 @router.get("/receipts")
 def receipts(
     _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: UowFactory,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:
-    return {"receipts": [receipt_dict(receipt, count) for receipt, count in recent_receipts(uow_factory(), limit)]}
+    listed = recent_receipts(uow_factory(), limit)
+    can = continuable(uow_factory(), listed, now)
+    return {"receipts": [{**receipt_dict(receipt, count), "continuable": receipt.id in can} for receipt, count in listed]}
 
 
 @router.post("/receipts")
@@ -171,8 +178,10 @@ def new_receipt(
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: UowFactory,
 ) -> dict:
-    receipt = _checked(lambda: create_receipt(uow_factory(), payload.header(), principal.actor, now))
-    return receipt_dict(receipt, 0)
+    """A new delivery, or the open one of the same supplier + № УПД + date on this warehouse (`found: true`, its
+    `created_by` / `created_at` say who started it and when) — never a second delivery for one paper УПД."""
+    opened = _checked(lambda: open_or_create_receipt(uow_factory(), payload.header(), principal.actor, now))
+    return {**receipt_dict(opened.receipt, opened.lots_count), "found": opened.found}
 
 
 @router.get("/receipts/files/{file_id}")

@@ -217,6 +217,106 @@ def test_accept_puts_one_lot_of_the_delivery_and_one_label_job_with_a_copy_per_b
     assert [row["grn"] for row in detail["lots"]] == ["PPM.26.000001"]
 
 
+def test_accept_with_no_labels_puts_the_lot_and_no_label_job(stand):
+    """«Поставка» (owner 10.12): «Принять» and «Печать» are two actions in the row — the accept sends 0 labels."""
+    client, sessions = stand
+    receipt = _receipt(client)
+    response = _accept(client, receipt["id"], labels=0)
+    assert response.status_code == 200, response.text
+    assert response.json()["label_job_id"] is None and response.json()["label_error"] == ""
+    with sessions() as session:
+        assert len(session.scalars(select(StockLotRow)).all()) == 1
+        assert session.scalars(select(LabelJobRow)).all() == []
+    printed = client.post(f"/api/stock/batches/{response.json()['lot']['id']}/label", json={"copies": 4})
+    assert printed.status_code == 200, printed.text
+    with sessions() as session:
+        [job] = session.scalars(select(LabelJobRow)).all()
+    assert (job.copies, str(job.lot_id)) == (4, response.json()["lot"]["id"])
+
+
+def test_the_same_upd_opens_the_open_delivery_instead_of_a_second_one(stand):
+    """Two tabs / two PCs / a reload typing the same paper УПД (fix round of #1346): one delivery, said as found."""
+    client, _ = stand
+    first = _receipt(client)
+    assert first["found"] is False
+    assert _accept(client, first["id"], labels=0).status_code == 200
+    # the same supplier spelled otherwise, the same № and date: that delivery, with who started it and when
+    again = _receipt(client, supplier="ооо  \"Ромашка Электро\"", invoice_number="")
+    assert (again["id"], again["found"], again["lots_count"]) == (first["id"], True, 1)
+    assert (again["created_by"], again["created_at"], again["supplier"]) == ("Кладовщик", first["created_at"],
+                                                                            "ООО «Ромашка Электро»")
+    # another date, supplier, warehouse — another paper: a delivery of its own
+    others = [_receipt(client, upd_date="2026-10-21"), _receipt(client, supplier="ООО «Другой»"),
+              _receipt(client, warehouse="ЖУК")]
+    assert all(not other["found"] for other in others)
+    assert len({first["id"], *(other["id"] for other in others)}) == 4
+    # no № УПД or «—»: nothing identifies the paper — always a new delivery
+    dashes = [_receipt(client, upd_number="—", scan_file=""), _receipt(client, upd_number="—", scan_file="")]
+    assert dashes[0]["id"] != dashes[1]["id"] and not dashes[1]["found"]
+    listed = client.get("/api/stock/receipts?limit=20").json()["receipts"]
+    assert len(listed) == 6
+
+
+def test_a_delivery_older_than_a_day_is_not_open_any_more(stand):
+    client, _ = stand
+    first = _receipt(client)
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 11, 59)
+    assert _receipt(client)["id"] == first["id"]
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 12, 1)
+    later = _receipt(client)
+    assert later["id"] != first["id"] and later["found"] is False
+
+
+def test_continue_offers_open_deliveries_that_are_not_finished(stand):
+    """«Продолжить поставку» (re-walk 10.12): a delivery whose scanned УПД lines are all on stock, or one older than a
+    day, is not offered; one without a read scan is — nothing says it is finished."""
+    from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+    from app.modules.warehouse.scan_reading import ScanReading, reading_json
+    from dataclasses import replace
+
+    from app.modules.warehouse.receipt_scan import RecognisedUpd
+    from app.modules.warehouse.upd_lines import UpdLine
+
+    client, sessions = stand
+    file_id = uuid4()
+    line = UpdLine(article="CON-001", name="Разъём", quantity=Decimal("10"), unit="шт", invoice_quantity=Decimal("10"),
+                   invoice_unit="шт")
+    with sessions() as session:
+        session.add(WarehouseReceiptFileRow(id=file_id, file_name="УПД.pdf", content_type="application/pdf", size=1,
+                                            content=b"%", uploaded_by="Кладовщик", uploaded_at=NOW,
+                                            recognition=reading_json(ScanReading(RecognisedUpd(), (line, replace(line, article="CON-2"))))))
+        session.commit()
+    scanned = _receipt(client, scan_file=f"/api/stock/receipts/files/{file_id}")
+    typed = _receipt(client, upd_number="—", scan_file="")
+    listed = lambda: {row["id"]: row["continuable"] for row in client.get("/api/stock/receipts").json()["receipts"]}  # noqa: E731
+    assert _accept(client, scanned["id"], labels=0).status_code == 200
+    assert listed() == {scanned["id"]: True, typed["id"]: True}  # 1 of 2 УПД lines on stock
+    assert _accept(client, scanned["id"], labels=0, article="CON-2").status_code == 200
+    assert listed() == {scanned["id"]: False, typed["id"]: True}  # every line of the УПД is on stock
+    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 12, 1)
+    assert listed() == {scanned["id"]: False, typed["id"]: False}  # a day later neither is open
+
+
+def test_a_lot_label_request_with_a_key_prints_once_on_a_retry(stand):
+    """«Печать» in the row of «Поставка»: a lost answer + a retry with the same key never makes a second job."""
+    client, sessions = stand
+    lot_id = _accept(client, _receipt(client)["id"], labels=0).json()["lot"]["id"]
+    key = str(uuid4())
+    first = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": key})
+    again = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": key})
+    assert first.status_code == again.status_code == 200, (first.text, again.text)
+    assert first.json()["job_id"] == again.json()["job_id"]
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == 1
+    other = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 3, "idempotency_key": key})
+    assert other.status_code == 422 and "другие данные" in other.json()["detail"]
+    # «Ещё раз…» is a new request: a new key, a second job
+    more = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": str(uuid4())})
+    assert more.status_code == 200 and more.json()["job_id"] != first.json()["job_id"]
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == 2
+
+
 def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
     client, sessions = stand
     receipt = _receipt(client)
@@ -242,8 +342,8 @@ def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
     ({"item_type": "", "name": "", "storage_location": ""}, "Укажите тип, наименование и место"),
     ({"quantity": "0"}, "кол-во должно быть больше нуля"),
     ({"article": "", "name": ""}, "Укажите наименование"),
-    ({"labels": 0}, "Этикеток — от 1 до 50"),
-    ({"labels": 51}, "Этикеток — от 1 до 50"),
+    ({"labels": -1}, "Этикеток — от 0 до 50"),
+    ({"labels": 51}, "Этикеток — от 0 до 50"),
     ({"item_type": " "}, "Укажите тип"),
     ({"name": ""}, "Укажите наименование"),
     ({"item_type": "", "name": ""}, "Укажите тип и наименование"),
@@ -304,7 +404,7 @@ def test_a_complete_line_is_accepted_with_type_name_and_place(stand):
 def test_line_purpose_falls_back_to_the_delivery_then_to_sklad(stand):
     client, _ = stand
     with_purpose = _receipt(client)
-    without = _receipt(client, purpose="")
+    without = _receipt(client, purpose="", upd_number="124")  # another УПД: the same one reopens its delivery
     assert _accept(client, with_purpose["id"], purpose="ВП-001").json()["lot"]["purpose"] == "ВП-001"
     assert _accept(client, with_purpose["id"]).json()["lot"]["purpose"] == "591К.3"
     assert _accept(client, without["id"]).json()["lot"]["purpose"] == "Склад"
@@ -330,7 +430,7 @@ def test_a_row_whose_answer_was_lost_is_found_by_its_acceptance_id_and_a_repeat_
     with sessions() as session:
         assert len(session.scalars(select(StockLotRow)).all()) == 1
     # another delivery does not see this row
-    second = _receipt(client)
+    second = _receipt(client, upd_number="124")
     assert client.get(f"/api/stock/receipts/{second['id']}/acceptances/{acceptance}").status_code == 404
 
 
