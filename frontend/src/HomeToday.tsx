@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
-import { api, failureText, operationsApi, productionApi, type NotificationItem, type Principal, type ProductionTask } from "./api";
+import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask } from "./api";
 import { canAct, hasFullAccess, openPlace, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
 import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { OperationEtk } from "./ProductionWorkForms";
 import { notificationKind } from "./notificationLabels";
+import { notificationsApi, openNotificationPlace, type LinkedNotification } from "./notificationLinks";
 import "./homeToday.css";
 
 /* Главная «Сегодня» (RD5a, макеты 01-home-today, 01b-…-operator-tablet, 05-home-proposal прохода 09.12.2026): вместо
@@ -35,10 +36,12 @@ export const todayApi = {
 
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
 
-/** «четверг, 10.12.2026» — день рядом с приветствием (макет 05-home-proposal). */
-export function todayLine(now = new Date()): string {
-  const day = String(now.getDate()).padStart(2, "0"), month = String(now.getMonth() + 1).padStart(2, "0");
-  return `${WEEKDAYS[now.getDay()]}, ${day}.${month}.${now.getFullYear()}`;
+/** «четверг, 10.12.2026» — день цеха рядом с приветствием (макет 05-home-proposal); день присылает сервер (`today`),
+ *  часы браузера (другой пояс, сбитые часы планшета) его не решают. */
+export function todayLine(serverDay: string): string {
+  const day = parseServerTime(serverDay);
+  if (!day) return "";
+  return `${WEEKDAYS[day.getDay()]}, ${String(day.getDate()).padStart(2, "0")}.${String(day.getMonth() + 1).padStart(2, "0")}.${day.getFullYear()}`;
 }
 
 export interface DeedGroup { title: string; count: number; rows: TodayRow[] }
@@ -80,15 +83,16 @@ export function openRow(row: Pick<TodayRow, "section" | "params">) {
   openPlace(row.section, row.params);
 }
 
-type Load<T> = { state: "loading" } | { state: "error"; error: string } | { state: "ready"; data: T };
+export type TodayData = { today: string; rows: TodayRow[] };
+export type Load<T> = { state: "loading" } | { state: "error"; error: string } | { state: "ready"; data: T };
 
 /** «Мои дела» одним запросом; `refresh` — перечитать (возврат на главную). */
-export function useToday(principal: Principal, refresh = 0): Load<TodayRow[]> {
-  const [load, setLoad] = useState<Load<TodayRow[]>>({ state: "loading" });
+export function useToday(principal: Principal, refresh = 0): Load<TodayData> {
+  const [load, setLoad] = useState<Load<TodayData>>({ state: "loading" });
   useEffect(() => {
     let live = true;
     todayApi.rows()
-      .then((result) => { if (live) setLoad({ state: "ready", data: result.rows ?? [] }); })
+      .then((result) => { if (live) setLoad({ state: "ready", data: { today: result.today ?? "", rows: result.rows ?? [] } }); })
       .catch((reason) => { if (live) setLoad({ state: "error", error: failureText(reason, "Дела не загрузились") }); });
     return () => { live = false; };
   }, [principal.user.id, principal.access_level, refresh]);
@@ -104,9 +108,11 @@ const planFinish = ({ operation }: MyOperation) => operation.my_share?.planned_f
 const isDone = ({ operation }: MyOperation) => operation.state === "выполнена" || operation.readiness?.state === "done"
   || Boolean(operation.my_share?.finished_at);
 
-/** На сегодня: начатые и всё, что запланировано на сегодня и раньше; без плана — тоже (мастер ещё не назначил время). */
-export function todayOperations(tasks: ProductionTask[], now = new Date()): { open: MyOperation[]; done: number } {
-  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+/** На сегодня: начатые и всё, что запланировано на сегодня и раньше; без плана — тоже (мастер ещё не назначил время).
+ *  «Сегодня» — день цеха от сервера (`serverDay`, «2026-12-10»). */
+export function todayOperations(tasks: ProductionTask[], serverDay: string): { open: MyOperation[]; done: number } {
+  const day = parseServerTime(serverDay) ?? new Date();
+  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
   const all = tasks.flatMap((task) => task.operations.map((operation) => ({ task, operation })));
   const open = all.filter((item) => !isDone(item)).filter((item) => {
     if (item.operation.state === "в работе") return true;
@@ -116,13 +122,20 @@ export function todayOperations(tasks: ProductionTask[], now = new Date()): { op
   return { open, done: all.length - all.filter((item) => !isDone(item)).length };
 }
 
+/** «09.12 09:07–10:03»; через полночь — обе даты: «08.12 17:19 – 09.12 09:06». */
+export function planWindow(start: string, finish: string | null | undefined): string {
+  if (!finish) return formatServerMoment(start);
+  const from = formatServerMoment(start), to = formatServerMoment(finish);
+  return from.slice(0, 5) === to.slice(0, 5) ? `${from}–${formatServerClock(finish)}` : `${from} – ${to}`;
+}
+
 function OperationCard({ item, openEtk }: { item: MyOperation; openEtk: () => void }) {
   const { task, operation } = item;
   const running = operation.state === "в работе";
   const readiness = operation.readiness;
   const ready = running || readiness?.state === "ready" || readiness?.state === "assembly" || (!readiness && operation.first);
   const start = planStart(item), finish = planFinish(item);
-  const plan = start ? `план ${formatServerMoment(start)}${finish ? `–${formatServerClock(finish)}` : ""}` : "без плана";
+  const plan = start ? `план ${planWindow(start, finish)}` : "без плана";
   const where = [task.project, task.item ? `КБ${task.item.replace(/^КБ/i, "")}` : "", task.name, task.number, plan].filter(Boolean).join(" · ");
   const waits = readiness?.state === "waiting_stage" ? `Ждёт этап ${readiness.source_position ?? ""}`.trim()
     : readiness?.state === "waiting_master" ? "Ждёт мастера" : "Ждёт входа";
@@ -143,7 +156,7 @@ function OperationCard({ item, openEtk }: { item: MyOperation; openEtk: () => vo
 
 /** `own` — «Задания» среди своих экранов (монтажник): пустой список и ошибка видны. Иначе (бригадир, админ) блок
  *  появляется, только когда на человека правда назначены операции. */
-function MyOperations({ principal, own }: { principal: Principal; own: boolean }) {
+function MyOperations({ principal, own, serverDay }: { principal: Principal; own: boolean; serverDay: string }) {
   const [load, setLoad] = useState<Load<ProductionTask[]>>({ state: "loading" });
   const [etk, setEtk] = useState<MyOperation | null>(null);
   useEffect(() => {
@@ -153,7 +166,7 @@ function MyOperations({ principal, own }: { principal: Principal; own: boolean }
       .catch((reason) => { if (live) setLoad({ state: "error", error: failureText(reason, "Операции не загрузились") }); });
     return () => { live = false; };
   }, []);
-  const today = useMemo(() => load.state === "ready" ? todayOperations(load.data) : null, [load]);
+  const today = useMemo(() => load.state === "ready" && serverDay ? todayOperations(load.data, serverDay) : null, [load, serverDay]);
   if (!own && !today?.open.length) return null;
   return <section className="home-ops" aria-label="Мои операции на сегодня">
     {load.state === "loading" && <div className="empty">Загрузка операций…</div>}
@@ -211,15 +224,20 @@ function Deeds({ load }: { load: Load<TodayRow[]> }) {
 // --- Правая колонка ---------------------------------------------------------------------------------------------------
 
 function Notifications() {
-  const [load, setLoad] = useState<Load<{ items: NotificationItem[]; unread: number }>>({ state: "loading" });
+  const [load, setLoad] = useState<Load<{ items: LinkedNotification[]; unread: number }>>({ state: "loading" });
   useEffect(() => {
     let live = true;
-    operationsApi.notifications()
+    notificationsApi.inbox()
       .then((result) => { if (live) setLoad({ state: "ready", data: { items: result.notifications ?? [], unread: result.unread ?? 0 } }); })
       .catch((reason) => { if (live) setLoad({ state: "error", error: failureText(reason, "Уведомления не загрузились") }); });
     return () => { live = false; };
   }, []);
   const items = load.state === "ready" ? [...load.data.items].sort((a, b) => Number(a.read) - Number(b.read)).slice(0, 3) : [];
+  // Как в колокольчике (#1316): строка прочитана и ведёт к делу; без места — на страницу уведомлений.
+  const open = (item: LinkedNotification) => {
+    if (!item.read) operationsApi.markRead([item.id]).catch(() => undefined);
+    if (item.link) openNotificationPlace(item.link); else openPlace("notifications");
+  };
   return <section className="panel home-notes" aria-labelledby="home-notes-title">
     <header className="home-panel-head">
       <h2 id="home-notes-title">Уведомления {load.state === "ready" && load.data.unread > 0 && <span className="home-count">{countLabel(load.data.unread, ["новое", "новых", "новых"])}</span>}</h2>
@@ -230,10 +248,11 @@ function Notifications() {
     {load.state === "ready" && !items.length && <div className="empty">Новых событий нет.</div>}
     {items.length > 0 && <ul className="home-notes-list">
       {items.map((item) => <li key={item.id} className={item.read ? "read" : undefined}>
-        <button type="button" onClick={() => openPlace("notifications")}>
+        <button type="button" onClick={() => open(item)}>
           <span className="home-note-title">{item.title || notificationKind(item.type).label}</span>
           <time className="home-note-time">{formatServerMoment(item.created_at)}</time>
           {item.body && <span className="home-note-body">{item.body}</span>}
+          {item.link && <span className="home-note-link">{item.link.label} →</span>}
         </button>
       </li>)}
     </ul>}
@@ -258,20 +277,20 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
   workItems: NavItem[];
   open: (item: NavItem) => void;
   showNotifications: boolean;
-  today: Load<TodayRow[]>;
+  today: Load<TodayData>;
 }) {
   const operator = canAct(principal, "myops");
-  const deeds = useMemo<Load<TodayRow[]>>(() => today.state === "ready" ? { state: "ready", data: myDeeds(today.data, principal, workItems) } : today,
+  const deeds = useMemo<Load<TodayRow[]>>(() => today.state === "ready" ? { state: "ready", data: myDeeds(today.data.rows, principal, workItems) } : today,
     [today, principal, workItems]);
-  const [now] = useState(() => new Date());
+  const serverDay = today.state === "ready" ? today.data.today : "";
   return <section className="page home-today">
     <header className="home-head">
       <h1>Добрый день, {principal.user.name}</h1>
-      <span className="muted">{[todayLine(now), principal.user.department].filter(Boolean).join(" · ")}</span>
+      <span className="muted">{[todayLine(serverDay), principal.user.department].filter(Boolean).join(" · ")}</span>
     </header>
     <div className="home-grid">
       <div className="home-main">
-        {operator && <MyOperations principal={principal} own={workItems.some((item) => item.id === "myops")} />}
+        {operator && <MyOperations principal={principal} own={workItems.some((item) => item.id === "myops")} serverDay={serverDay} />}
         {/* У монтажника без других дел (строк нет вовсе) — только его операции. */}
         {!(operator && deeds.state === "ready" && !deeds.data.length) && <Deeds load={deeds} />}
       </div>

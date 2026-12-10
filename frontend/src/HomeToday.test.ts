@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import type { Principal, ProductionTask } from "./api";
 import type { NavItem } from "./navigation";
-import { deedGroups, myDeeds, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { deedGroups, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { myWork } from "./navigation";
 
 const row = (key: string, group: string, count: number, date: string | null = null, section = "receiving"): TodayRow => ({
   key, group, label: `Дело ${key}`, count, forms: ["позиция", "позиции", "позиций"], date, date_label: "срок", overdue: false,
@@ -25,7 +26,8 @@ it("counts deeds per section for the menu", () => {
 });
 
 it("names the day in Russian", () => {
-  expect(todayLine(new Date(2026, 11, 10))).toBe("четверг, 10.12.2026");
+  expect(todayLine("2026-12-10")).toBe("четверг, 10.12.2026");
+  expect(todayLine("")).toBe("");
 });
 
 const op = (id: string, extra: Partial<ProductionTask["operations"][number]>) => ({
@@ -39,7 +41,6 @@ const task = (operations: ProductionTask["operations"]): ProductionTask => ({
 });
 
 it("keeps today's open operations: running, planned up to today, unplanned; not tomorrow's or done", () => {
-  const now = new Date(2026, 11, 10, 9, 0);
   const result = todayOperations([task([
     op("running", { state: "в работе", planned_start: "2026-12-15T08:00:00" }),
     op("today", { planned_start: "2026-12-10T13:00:00" }),
@@ -47,7 +48,7 @@ it("keeps today's open operations: running, planned up to today, unplanned; not 
     op("unplanned", {}),
     op("tomorrow", { planned_start: "2026-12-11T08:00:00" }),
     op("done", { state: "выполнена", planned_start: "2026-12-10T08:00:00" }),
-  ])], now);
+  ])], "2026-12-10");
   expect(result.open.map((item) => item.operation.id)).toEqual(["running", "today", "late", "unplanned"]);
   expect(result.done).toBe(1);
 });
@@ -58,4 +59,17 @@ it("keeps the deeds of the person's own screens; full access keeps all", () => {
   const work = [{ id: "quality", label: "ОТК" }, { id: "registry", label: "Реестр изделий" }] as NavItem[];
   expect(myDeeds(rows, person("foreman"), work).map((item) => item.key)).toEqual(["b"]);
   expect(myDeeds(rows, person("superadmin"), []).map((item) => item.key)).toEqual(["a", "b", "c"]);
+});
+
+it("shows both dates of a plan that crosses midnight", () => {
+  expect(planWindow("2026-12-09T09:07:00", "2026-12-09T10:03:00")).toBe("09.12 09:07–10:03");
+  expect(planWindow("2026-12-08T17:19:00", "2026-12-09T09:06:00")).toBe("08.12 17:19 – 09.12 09:06");
+  expect(planWindow("2026-12-08T17:19:00", null)).toBe("08.12 17:19");
+});
+
+it("an inspector without the reference books still sees «Отдать на поверку»: the registry is one of her screens", () => {
+  const inspector: Principal = { user: { id: "1", email: "", name: "", department: "" }, roles: ["foreman"], access_level: "foreman",
+    permissions: { quality: "edit", myops: "edit", receiving: "edit" } };
+  const rows = [row("instruments_due", "ОТК", 1, null, "references"), row("receiving_wait", "Приёмка", 2)];
+  expect(myDeeds(rows, inspector, myWork(inspector)).map((item) => item.key)).toEqual(["instruments_due"]);
 });

@@ -16,33 +16,33 @@ from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentRequestRow
 from app.modules.production.api import production_read_uow_factory
-from app.modules.production.infrastructure import (
-    ProductionHolidayRow, ProductionInstrumentRow, ProductionPlanProjectRow,
-)
-from app.modules.production.plan import work_days_left
+from app.modules.production.infrastructure import ProductionInstrumentRow
+from app.modules.production.plan import PROJECT_TERMINALS, summarize_journal, work_days_left
 from app.modules.production.qc_items import final_boxes
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.traceability import InstrumentKind, InstrumentStatus
 from app.modules.receiving.domain import ReceivingStatus
 from app.modules.receiving.infrastructure import ReceivingLineRow
-from app.modules.shipping.domain import ShipmentStatus, gap_labels, shipping_gap_codes
-from app.modules.shipping.infrastructure import ShipmentRow, SqlAlchemyShipmentRepository
-from app.modules.techcards.infrastructure import ProjectTechcardRow
+from app.modules.shipping.domain import (
+    DeliveryTerms, Shipment, ShipmentStatus, UpdType, gap_labels, shipping_gap_codes,
+)
+from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW, moscow_now
 from app.shared.http_auth import Principal, authenticated_principal, section_allowed
 from app.shared.project_number import normalize_project_number
+from app.workflows import project_kitset
+from app.workflows.production_plan import plan_project_closed, project_deadline
+from app.workflows.project_deadlines import burning, shop_calendar
 
 router = APIRouter(prefix="/api/today", tags=["today"])
 
-# «Сроки горят» (ux-manager, «Главная»): дедлайн прошёл или до него меньше 5 рабочих дней.
-HOT_WORK_DAYS = 5
 # Поверка СИ «истекает»: срок поверки в ближайшие 30 дней или уже прошёл.
 VERIFICATION_SOON_DAYS = 30
 HINTS = 3
@@ -108,13 +108,15 @@ def _see(principal: Principal, *sections: str) -> bool:
 
 def _receiving(session: Session, today: date) -> list[dict]:
     line = ReceivingLineRow
-    rows = session.execute(select(line.status, line.supplier, line.expected_arrival, line.warehouse_event_emitted).where(
-        line.status.in_((ReceivingStatus.IN_TRANSIT.value, ReceivingStatus.WAITING.value,
-                         ReceivingStatus.QUARANTINE.value, ReceivingStatus.ACCEPTED.value)),
-    ).order_by(line.expected_arrival, line.created_at)).all()
+    open_statuses = (ReceivingStatus.IN_TRANSIT.value, ReceivingStatus.WAITING.value, ReceivingStatus.QUARANTINE.value)
+    # Принятое и уже разложенное (вся история приёмки) не читается: только открытые строки и «Принято» без склада.
+    rows = session.execute(select(line.status, line.supplier, line.expected_arrival).where(or_(
+        line.status.in_(open_statuses),
+        and_(line.status == ReceivingStatus.ACCEPTED.value, line.warehouse_event_emitted.is_(False)),
+    )).order_by(line.expected_arrival, line.created_at)).all()
     waiting = [row for row in rows if row.status in (ReceivingStatus.IN_TRANSIT.value, ReceivingStatus.WAITING.value)]
     quarantine = [row for row in rows if row.status == ReceivingStatus.QUARANTINE.value]
-    to_stock = [row for row in rows if row.status == ReceivingStatus.ACCEPTED.value and not row.warehouse_event_emitted]
+    to_stock = [row for row in rows if row.status == ReceivingStatus.ACCEPTED.value]
     return [
         _row("receiving_wait", G_RECEIVING, "Принять поставку", PIECES, "receiving", "Принять", count=len(waiting),
              date_value=_earliest(row.expected_arrival for row in waiting), date_label="ждём",
@@ -130,8 +132,14 @@ _TO_PICK = (FulfillmentStatus.NEW.value, FulfillmentStatus.UNDERFILLED.value)
 _TO_ISSUE = (FulfillmentStatus.COMPLETE.value, FulfillmentStatus.READY.value, FulfillmentStatus.PARTLY_ISSUED.value)
 
 
+def _kb(item: object) -> str:
+    """«КБ2» из «2» или «КБ2» (индексы КБ хранятся и так, и так)."""
+    text = str(item or "").strip()
+    return f"КБ{text}" if text.isdigit() else text
+
+
 def _kit_label(row) -> str:
-    kb = f"КБ{row.item_index}" if row.item_index and str(row.item_index).isdigit() else (row.item_index or "")
+    kb = _kb(row.item_index)
     # Ключ проекта есть не у старых заявок: тогда назначение («614К.1 / КБ2»), без него — номер заявки.
     return " · ".join(part for part in (row.project_key or "", kb) if part) or (row.purpose or "").strip() or row.number
 
@@ -158,17 +166,38 @@ def _kitting(principal: Principal, session: Session, today: date) -> list[dict]:
 _OPEN_SHIPMENTS = (ShipmentStatus.NEW.value, ShipmentStatus.ASSEMBLED.value, ShipmentStatus.PACKED.value)
 
 
-def _project_of(shipment) -> str:
-    return next((line.project for line in shipment.lines if line.project), "") or shipment.number
+def _open_shipments(session: Session) -> tuple[list[Shipment], dict]:
+    """Открытые отправки двумя запросами (шапки + проект первой позиции), без коробок и строк: пробелам отправки
+    (`shipping_gap_codes`) нужны только поля шапки."""
+    rows = list(session.scalars(select(ShipmentRow).where(ShipmentRow.status.in_(_OPEN_SHIPMENTS))))
+    projects: dict = {}
+    if rows:
+        for shipment_id, project in session.execute(select(ShipmentLineRow.shipment_id, ShipmentLineRow.project).where(
+            ShipmentLineRow.shipment_id.in_([row.id for row in rows]),
+        ).order_by(ShipmentLineRow.shipment_id, ShipmentLineRow.position)):
+            if project:
+                projects.setdefault(shipment_id, project)
+    shipments = [Shipment(
+        id=row.id, number=row.number, version=row.version, created_at=row.created_at, status=ShipmentStatus(row.status),
+        customer=row.customer, receiver=row.receiver, shipping_point=row.shipping_point, contact=row.contact,
+        phone=row.phone, terms=DeliveryTerms(row.terms) if row.terms else None, carrier=row.carrier,
+        deadline=row.deadline, upd_type=UpdType(row.upd_type) if row.upd_type else None, upd_number=row.upd_number,
+        upd_date=row.upd_date, upd_url=row.upd_url, pl_number=row.pl_number, dn_number=row.dn_number,
+        track_number=row.track_number, packed_at=row.packed_at, shipped_at=row.shipped_at, manager=row.manager,
+        note=row.note, lines=(), no_upd_approved_by=row.no_upd_approved_by or "",
+        no_upd_approved_at=row.no_upd_approved_at,
+    ) for row in rows]
+    shipments.sort(key=lambda item: (item.deadline or date.max, item.number))
+    return shipments, projects
 
 
 def _shipping(principal: Principal, session: Session, today: date) -> list[dict]:
     """Склад отгружает всё открытое, кроме упакованного, что ждёт данных менеджера; менеджер вносит эти данные
     (то же правило, что карточка доски «Приёмка с производства»: пробелы `shipping_gaps` без трека и DN)."""
-    ids = list(session.scalars(select(ShipmentRow.id).where(ShipmentRow.status.in_(_OPEN_SHIPMENTS))))
-    repository = SqlAlchemyShipmentRepository(session)
-    shipments = [shipment for shipment in map(repository.get, ids) if shipment is not None]
-    shipments.sort(key=lambda item: (item.deadline or date.max, item.number))
+    shipments, projects = _open_shipments(session)
+
+    def _project_of(shipment: Shipment) -> str:
+        return projects.get(shipment.id) or shipment.number
 
     def manager_gaps(shipment) -> tuple[str, ...]:
         if shipment.status is not ShipmentStatus.PACKED:
@@ -207,7 +236,7 @@ def _qc_boxes(uow, today: date) -> dict:
         waiting += final_boxes([box for box in boxes if box.task_id == task.id], task)
     pieces = sum(int(box.available) for box in waiting)
     handed = _earliest(_day(box.closed_at or box.created_at) for box in waiting)
-    labels = (f"{tasks[box.task_id].project} · КБ{tasks[box.task_id].item}" for box in waiting)
+    labels = (f"{tasks[box.task_id].project} · {_kb(tasks[box.task_id].item)}" for box in waiting)
     return _row("qc_boxes", G_QC, "Проверить коробки", BOXES, "quality", "Проверить", count=len(waiting),
                 date_value=handed, date_label="сдана", hint=_first(labels), extra=f"{pieces} шт" if pieces else "")
 
@@ -229,42 +258,82 @@ def _instruments(session: Session, today: date) -> dict:
 # --- Проекты (менеджер) и техкарты (технолог) ------------------------------------------------------------------------
 
 
-def _open_plan_projects(session: Session) -> list:
-    plan = ProductionPlanProjectRow
-    return list(session.execute(select(plan.project, plan.deadline, plan.status).where(plan.terminal.is_(False))
-                                .order_by(plan.deadline, plan.project)).all())
+_CLOSED_STAGES = frozenset({"Отгружено", *PROJECT_TERMINALS})
 
 
-def _projects(principal: Principal, session: Session, projects: list, today: date) -> list[dict]:
-    holidays = set(session.scalars(select(ProductionHolidayRow.day)))
-    hot = [row for row in projects if row.deadline is not None
-           and (work_days_left(row.deadline, today, holidays) or 0) < HOT_WORK_DAYS]
-    without = [row for row in projects if row.deadline is None]
+class _Project:
+    """Проект списка «Проекты» (карточка набора) с теми же фактами, что у списка и плана: срок — журнал → реестр →
+    техкарты (`project_deadline`), закрыт — запись журнала сильнее реестра (`plan_project_closed`) или этап
+    «Отгружено» / «Отменён» по лестнице (`kitset_stages`)."""
+
+    __slots__ = ("project", "deadline", "days_left", "closed", "has_card")
+
+    def __init__(self, project, deadline, days_left, closed, has_card):
+        self.project, self.deadline, self.days_left, self.closed, self.has_card = (
+            project, deadline, days_left, closed, has_card)
+
+
+def _plan_projects(request: Request, today: date) -> tuple[list[_Project], list]:
+    """(проекты, техкарты) — один набор фактов `project_kitset.kitset_facts`, как у списка «Проекты»."""
+    state = request.app.state
+    techcards = getattr(state, "techcards_uow_factory", None)
+    if not callable(techcards):
+        return [], []
+    production = production_read_uow_factory(request)
+    with techcards() as uow:
+        kitsets = list(uow.kitsets.list())
+    facts = project_kitset.kitset_facts(techcards, production, getattr(state, "fulfillment_uow_factory", None),
+                                        getattr(state, "shipping_uow_factory", None))
+    stages = project_kitset.kitset_stages(kitsets, facts)
+    journal = summarize_journal(facts.events)
+    snapshots = {normalize_project_number(item.project): item for item in facts.projects}
+    cards: dict[str, list] = {}
+    for card in facts.cards:
+        cards.setdefault(normalize_project_number(card.project), []).append(card)
+    holidays, weekdays = shop_calendar(production)
+    projects = []
+    for kitset in kitsets:
+        canon = normalize_project_number(kitset.project)
+        entry, snapshot = journal.get(canon), snapshots.get(canon)
+        deadline = project_deadline(entry, snapshot, cards.get(canon, ()))
+        stage = stages[kitset.project][0]
+        projects.append(_Project(
+            kitset.project, deadline, work_days_left(deadline, today, holidays, weekdays),
+            plan_project_closed(snapshot, entry) or stage.status in _CLOSED_STAGES, canon in cards,
+        ))
+    projects.sort(key=lambda item: (item.deadline or date.max, item.project))
+    return projects, list(facts.cards)
+
+
+def _projects(principal: Principal, projects: list[_Project], today: date) -> list[dict]:
+    open_projects = [item for item in projects if not item.closed]
+    hot = [item for item in open_projects if burning(item.days_left)]
+    without = [item for item in open_projects if item.deadline is None]
     # «Сроки горят» ведут в «Производственный план» (там блокеры и этапы), без его права — в «Проекты».
     target = "prodplan" if _see(principal, "production") else "projects"
     return [
         _row("deadlines_hot", G_PROJECTS, "Сроки горят", PROJECTS, target, "Открыть", count=len(hot),
-             date_value=_earliest(row.deadline for row in hot), date_label="дедлайн",
-             hint=_first(row.project for row in hot), today=today),
+             date_value=_earliest(item.deadline for item in hot), date_label="дедлайн",
+             hint=_first(item.project for item in hot), today=today),
         _row("no_deadline", G_PROJECTS, "Задать дедлайн", PROJECTS, "projects", "Открыть", count=len(without),
-             hint=_first(row.project for row in without),
+             hint=_first(item.project for item in without),
              params={"project": without[0].project} if len(without) == 1 else None),
     ]
 
 
-def _techcards(session: Session, projects: list, today: date) -> list[dict]:
-    card = ProjectTechcardRow
-    drafts = session.execute(select(card.project, card.item_index, card.deadline).where(
-        card.status == TechcardStatus.DRAFT.value).order_by(card.deadline, card.project)).all()
-    with_cards = {normalize_project_number(value) for value in session.scalars(select(card.project).distinct())}
-    without = [row for row in projects if normalize_project_number(row.project) not in with_cards]
+def _techcards(projects: list[_Project], cards: list, today: date) -> list[dict]:
+    closed = {normalize_project_number(item.project) for item in projects if item.closed}
+    drafts = sorted((card for card in cards if card.status is TechcardStatus.DRAFT
+                     and normalize_project_number(card.project) not in closed),
+                    key=lambda card: (card.deadline or date.max, card.project, card.item_index))
+    without = [item for item in projects if not item.closed and not item.has_card]
     return [
         _row("etk_draft", G_TECHCARDS, "Выпустить ЭТК", CARDS, "techcards", "Открыть", count=len(drafts),
-             date_value=_earliest(row.deadline for row in drafts), date_label="срок",
-             hint=_first(f"{row.project} · {row.item_index}" for row in drafts), today=today),
+             date_value=_earliest(card.deadline for card in drafts), date_label="срок",
+             hint=_first(f"{card.project} · {card.item_index}" for card in drafts), today=today),
         _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Открыть", count=len(without),
-             date_value=_earliest(row.deadline for row in without), date_label="дедлайн",
-             hint=_first(row.project for row in without), today=today,
+             date_value=_earliest(item.deadline for item in without), date_label="дедлайн",
+             hint=_first(item.project for item in without), today=today,
              params={"project": without[0].project} if len(without) == 1 else None),
     ]
 
@@ -319,7 +388,7 @@ def today_rows(
     wants_store = _may(principal, "receiving", "fulfillment", "handout", "shipping_goods", "shipping")
     wants_plan = _may(principal, "projects", "techcards")
     wants_qc = _may(principal, "quality")
-    if wants_store or wants_plan or wants_qc:
+    if wants_store or wants_qc:
         factory: Callable = production_read_uow_factory(request)
         with factory() as uow:
             session: Session = uow.session
@@ -332,10 +401,10 @@ def today_rows(
                 rows += _kitting(principal, session, today)
             if _may(principal, "shipping_goods", "shipping"):
                 rows += _shipping(principal, session, today)
-            if wants_plan:
-                projects = _open_plan_projects(session)
-                if _may(principal, "projects"):
-                    rows += _projects(principal, session, projects, today)
-                if _may(principal, "techcards"):
-                    rows += _techcards(session, projects, today)
+    if wants_plan:
+        projects, cards = _plan_projects(request, today)
+        if _may(principal, "projects"):
+            rows += _projects(principal, projects, today)
+        if _may(principal, "techcards"):
+            rows += _techcards(projects, cards, today)
     return {"today": today.isoformat(), "rows": rows}

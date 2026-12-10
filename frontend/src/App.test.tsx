@@ -458,6 +458,24 @@ it("RD5a: home is «Мои дела» — one row per waiting thing, its date an
   expect(window.location.search).toBe("?section=receiving");
 });
 
+it("RD5a: a notification on the home screen opens its own place, like the bell", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("pm", { projects: "edit", shipping: "edit", shipping_goods: "view" }));
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [] });
+    if (path === "/api/notifications") return json({ unread: 1, read: 0, notifications: [
+      { id: "n1", created_at: "2026-12-08T17:19:00", type: "x", reference: "", title: "Разрешения упаковки: 614К.1", body: "КБ2 — 20 шт.",
+        read: false, link: { section: "intake", params: { q: "614К.1" }, label: "Открыть доску отгрузки" } },
+    ] });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  fireEvent.click(await screen.findByRole("button", { name: /Разрешения упаковки: 614К\.1/ }));
+  await waitFor(() => expect(window.location.search).toBe("?section=intake&q=614%D0%9A.1"));
+});
+
 it("RD5a: with nothing waiting the home says so", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
@@ -872,7 +890,8 @@ describe("frame navigation (SHELL-12, 15, 16, 20)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(text);
     expect(screen.getByText("Добрый день, Сотрудник")).toBeInTheDocument();
     expect(window.location.search).toBe("");
-    expect(document.title).toBe("Главная — Fraxis ERP");
+    // The title follows in a later effect than the «denied» line: under CI load it may still name the old screen.
+    await waitFor(() => expect(document.title).toBe("Главная — Fraxis ERP"));
     // The line belongs to that link only: the next screen opened from the menu has no trace of it.
     fireEvent.click(within(screen.getByRole("navigation", { name: "Основная навигация" })).getByRole("button", { name: "Главная" }));
     await waitFor(() => expect(screen.queryByText(text)).not.toBeInTheDocument());
