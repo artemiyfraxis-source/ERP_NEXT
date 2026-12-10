@@ -284,7 +284,7 @@ def test_defect_found_on_recount_opens_a_new_defect_record_without_moving_inputs
     box, output, _ = _submit(factory, operator, task, now, good="10", inputs=(WorkInput(source.id, Decimal("10")),))
     returned = _close_and_return(factory, master, operator, box, now)
 
-    with pytest.raises(ProductionValidationError, match="характер и описание"):
+    with pytest.raises(ProductionValidationError, match="обязателен характер"):
         _correct(factory, operator, returned, output, now, good="8", defect="2")
     corrected, correction, defect = _correct(
         factory, operator, returned, output, now, good="8", defect="2",
