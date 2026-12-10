@@ -2408,6 +2408,11 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
             end = "a" if op.get("side") == "B" else "b"
             fields["strip"][end] = True
             fields["strip"][f"len{end.upper()}"] = fields["strip"][f"len{end.upper()}"] or _tin_strip_length(config, end)
+    # Скрутка экрана многожильного кабеля (10.12.2026): куда экран — изолировать, на корпус или на контакт; выбор в
+    # распиновке генератора, строка «Экран» в параметрах операции.
+    shield_note = op.get("shieldNote") if operation_type == "stripCable" else None
+    if isinstance(shield_note, str) and shield_note.strip():
+        fields["shield"] = {"note": shield_note.strip()[:200]}
     if operation_type == "twist":
         twist = config.get("twist") if isinstance(config.get("twist"), Mapping) else {}
         wires = config.get("wires") or []

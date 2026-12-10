@@ -640,6 +640,8 @@ export type OpSpec = {
   tmplHint?: string; cat?: string; termArt?: string; firstTerm?: boolean; wireIdxs?: number[];
   /** Карта, которую операция хочет по правилу, когда tmplHint — замена за её отсутствием (CUT_WIRE+2crimp → +1crimp). */
   tmplWant?: string;
+  /** Скрутка экрана: куда экран — «скрутить и изолировать», «скрутить в вывод, на корпус», «на контакт А1·5 — 1, …». */
+  shieldNote?: string;
   /** «Надеть» коакса: стороны с прижимным экраном — на них гайка, шайба и уплотнитель вместо втулки экрана. */
   clampSides?: Side[];
   /** Разделка концов: lenA/lenB — зачистка конца (у кабеля в оболочке — оболочка), coreA/coreB — зачистка жил кабеля в
@@ -3481,8 +3483,11 @@ export function makeGen(D: GenData, S: GenState) {
               : onPin === total ? `Скрутка экрана в вывод на контакт ${where} — ${total} шт`
                 : `Скрутка экрана ${tags} — ${total} шт: ${rest.join(", ")}`;
           // Карты «Скрутка экрана» (БД.ОП TWST_SHILED) в библиотеке может не быть — тогда разделка экранированного кабеля.
+          // Куда экран — в ЭТК строкой «Экран» в параметрах операции (fields.shield.note): карта операции общая.
+          const shieldNote = toCase === total ? "скрутить в вывод, на корпус" : !onPin && !toCase ? "скрутить и изолировать"
+            : onPin === total ? `скрутить в вывод, на контакт ${where}` : rest.join(", ");
           out.push({ type: "stripCable", opKey: "shield" + side + ord, side, ord, cat: "Разделка", tutCount: total,
-            tmplHint: hasTemplateCode_(SHIELD_CODE_) ? SHIELD_CODE_ : "STRIP_CABLE_sheld", tmplWant: SHIELD_CODE_, label });
+            tmplHint: hasTemplateCode_(SHIELD_CODE_) ? SHIELD_CODE_ : "STRIP_CABLE_sheld", tmplWant: SHIELD_CODE_, label, shieldNote });
         }
         const idle = mine.reduce((s, x) => s + x.unused.length, 0);
         if (idle) {
@@ -4856,6 +4861,7 @@ export function makeGen(D: GenData, S: GenState) {
       }
       if (["cutTut", "insTut", "heatTut", "endCap", "foldCore", "stripCable"].includes(spec.type)) {
         op.tutArt = spec.tutArt || ""; op.tutName = spec.tutName || ""; op.tutCount = spec.tutCount || 0;
+        if (spec.shieldNote) op.shieldNote = spec.shieldNote;
         if (spec.harness) op.harness = true;
         if (/^(?:insSpl|heatSpl)\d*$/.test(spec.opKey) && welded) op.spliceWeld = true;
         if (spec.tutSegs) op.tutSegs = spec.tutSegs;

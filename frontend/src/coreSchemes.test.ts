@@ -111,6 +111,10 @@ it("the shield: «на корпус» changes the ETK operation text and survive
   const toCase = setShieldTo(S, S.wires[0].idx, "case");
   expect(labels(toCase)).toEqual(["Скрутка экрана в вывод на корпус А1 — 1 шт", "Скрутка экрана в вывод на корпус В1 — 1 шт"]);
   expect(pinUnits(makeGen(D, toCase), toCase).find((u) => u.shield)).toMatchObject({ shieldTo: "case" });
+  // В ЭТК — строкой «Экран» в параметрах операции (etk_builder fields.shield.note).
+  const notes = (state: GenState) => ((makeGen(D, state).buildConfig() as { ops: Array<{ shieldNote?: string }> }).ops).flatMap((op) => (op.shieldNote ? [op.shieldNote] : []));
+  expect(notes(S)).toEqual(["скрутить и изолировать", "скрутить и изолировать"]);
+  expect(notes(toCase)).toEqual(["скрутить в вывод, на корпус", "скрутить в вывод, на корпус"]);
   const record = pinoutRecord(makeGen(D, toCase), toCase);
   expect(record?.shieldsToCase).toEqual([0]);
   const back = restorePinout(D, cableOnly(), { pinout: record });

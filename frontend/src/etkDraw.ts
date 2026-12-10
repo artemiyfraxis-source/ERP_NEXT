@@ -1314,6 +1314,8 @@ export function etkParams(operation: Row): EtkParams {
   if (f.perItem) common.push(["На изделие", `${str(f.perItem)} шт.`]);
   if (f.params) common.push(["Параметры", str(f.params)]);
   if (f.note) common.push(["Примечание", str(f.note)]);
+  // Экран многожильного кабеля (10.12): куда его — изолировать, на корпус или на контакт (выбор в распиновке генератора).
+  if (f.shield && str(obj(f.shield).note)) common.push(["Экран", str(obj(f.shield).note)]);
   if (f.twist) {
     const twist = obj(f.twist);
     common.push(["Шаг свивки", twist.pitch ? `${str(twist.pitch)} мм` : "по КД"], ["Пар", str(twist.count)]);

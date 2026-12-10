@@ -91,7 +91,7 @@ export function CableCoreColors({ label, colors, refColors = [], customs, onCust
         {colors.map((value, k) => <div className={k === pick ? "cable-colors-row is-active" : "cable-colors-row"} role="group" aria-label={`Жила ${k + 1}`} key={k}>
           <span className="pin-num">{k + 1}</span><Dot name={value} />
           <button type="button" className={value ? "cable-colors-name" : "cable-colors-name muted"} aria-pressed={k === pick} aria-label={`Выбрать жилу ${k + 1}`}
-            onClick={() => setPick(k)}>{value || "не задан"}</button>
+            onClick={() => { setPick(k); setLayer("base"); }}>{value || "не задан"}</button>
           <button type="button" className="btn-link" aria-label={`Сбросить цвет жилы ${k + 1}`} title="Сбросить цвет" disabled={!value} onClick={() => onSet({ [k]: null })}>×</button>
         </div>)}
       </div>

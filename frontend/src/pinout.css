@@ -223,4 +223,8 @@
 .pin-ghost { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--primary); border-radius: 8px;
   background: var(--card); font-size: 12.5px; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); }
 .tcgen .pin-chip-wire .pin-num::before, .tcgen .pin-hand .pin-num::before { content: "№\00a0"; font-weight: 400; color: var(--muted-foreground); }
-.tcgen .pin-shield-to { align-self: center; height: 26px; padding: 0 4px; font-size: 12.5px; }
+/* Экран (10.12): «изолировать / на корпус / на контакт…» — рядом с чипом экрана, своей шириной. */
+.tcgen .pin-chip-wrap .pin-shield-to { flex: none; width: auto; min-width: 0; align-self: center; height: 30px; margin-left: 6px; padding: 0 6px; font-size: 12.5px; }
+.tcgen .pin-chip-wrap:has(.pin-shield-to) .pin-chip-wire { flex: 1 0 auto; }
+/* Подпись слева, кнопки — справа. */
+.cable-colors-pop .pin-color-foot > span:first-child { margin-right: auto; }

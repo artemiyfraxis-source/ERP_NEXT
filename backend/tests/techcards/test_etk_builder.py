@@ -675,6 +675,22 @@ def test_usb_core_strip_of_776k_kb2_reaches_the_etk_per_end():
     assert ops[2]["fields"]["strip"] == {"a": False, "b": True, "lenA": "", "lenB": "", "coreB": "3–4"}
 
 
+def test_shield_choice_of_a_multicore_cable_reaches_its_twist_operation():
+    # 10.12.2026 (713К.4, B05): экран многожильного кабеля — изолировать, на корпус или на контакт; выбор в распиновке
+    # генератора, строка «Экран» в параметрах операции. Без выбора (старые карты) — поля нет.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4,
+            "coreColors": ["белый", "коричневый", "зелёный", "белый/синий"]}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [
+        {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}},
+        {"type": "stripCable", "opNum": "STRIP_CABLE_sheld", "side": "A", "tutCount": 1, "shieldNote": " скрутить в вывод, на корпус "},
+        {"type": "stripCable", "opNum": "STRIP_CABLE_sheld", "side": "B", "tutCount": 1},
+    ]}
+    ops = build_etk(config, CARDS, operation_library_commit="x")["operations"]
+    assert ops[1]["fields"]["shield"] == {"note": "скрутить в вывод, на корпус"}
+    assert "shield" not in ops[2]["fields"]
+    assert "shield" not in ops[0]["fields"]
+
+
 def test_tinned_free_end_of_the_cut_crimp_takes_the_tin_strip_length():
     # 719К.2 КБ1: лужёный конец В без своей длины у операции («B ?») — длина зачистки под лужение из конфигурации.
     def strip_of(config: dict) -> dict:
