@@ -2,8 +2,9 @@ import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { useEffect, useRef, useState } from "react";
 import { refreshOpenDowntimes } from "./downtimeApi";
 import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
-import { canAct, canSee, hasFullAccess, openPlace, urlParam } from "./navigation";
+import { canAct, canSee, hasFullAccess, openPlace, urlParam, useUrlChoice } from "./navigation";
 import { ResourceBoard } from "./ResourceBoard";
+import { ShopNow } from "./ShopNow";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { CalendarForm, SkillsForm } from "./ProductionCalendarSkills";
 import { MyQueue, isDoneCard } from "./ProductionQueue";
@@ -36,6 +37,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   const [selectedTaskId, setSelectedTaskId] = useState(() => mine ? "" : urlParam("task"));
   const [selectedOperationId, setSelectedOperationId] = useState("");
   const [week, setWeek] = useState(0);
+  // Вкладки «Ресурсного планирования» (RD6): «Цех сейчас» — то, что мастер видит при открытии; «План по людям» — доска.
+  // Ссылка на проект или задание (`&project=`, `&task=`) по-прежнему открывает доску.
+  const [boardFallback] = useState<ResourceView>(() => (urlParam("project") || urlParam("task") ? "plan" : "now"));
+  const [view, setView] = useUrlChoice<ResourceView>("view", RESOURCE_VIEWS, boardFallback);
   // Сотрудник: планировщик выбирает монтажника и видит его очередь и коробки как он сам. Мастер его площадки и полный
   // доступ работают за него (владелец, 12.10.2026: «мне нужен полный функционал от неё»), остальные — только смотрят.
   // Выбор живёт в адресе (?operator=<id>): после F5 и по ссылке открывается очередь того же сотрудника.
@@ -113,11 +118,13 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     }
   }
 
+  // Задания, людей, календарь и компетенции читает только то, что их показывает: «Цех сейчас» читает своё одним запросом.
+  const needBoard = mine || !canOverview || view === "plan" || Boolean(selectedTaskId) || showCalendar || showSkills;
   useEffect(() => {
     // Другой сотрудник — чужие карточки не показываем, пока не пришла его очередь.
     if (mine) { setTasks([]); setCuttingGroups([]); setExecution({ session: null, boxes: [] }); setLoadedFor(null); setError(""); }
-    void reload();
-  }, [mine, viewAs]);
+    if (needBoard) void reload();
+  }, [mine, viewAs, needBoard]); // eslint-disable-line react-hooks/exhaustive-deps
   // Планшет весь день открыт на «Моих заданиях»: очередь перечитывается раз в минуту и при возврате на вкладку, но не
   // посреди действия (walk 08.12: вчерашние назначения висели до F5).
   const busyRef = useRef(busy);
@@ -137,11 +144,11 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   // Дедлайн проекта — из производственного плана (РП-1): у плитки и задания он подписан отдельно от срока задания.
   const [projectDeadlines, setProjectDeadlines] = useState<ProjectDeadlines>({});
   useEffect(() => {
-    if (mine || !canOverview) return;
+    if (mine || !canOverview || !needBoard) return;
     productionPlanApi.load()
       .then((result) => setProjectDeadlines(Object.fromEntries(result.rows.map((row) => [row.project.toLowerCase(), { deadline: row.deadline, days_left: row.days_left }]))))
       .catch(() => setProjectDeadlines({}));
-  }, [mine, canOverview]);
+  }, [mine, canOverview, needBoard]);
   function loadStaff() {
     productionApi.operators()
       .then((result) => { setStaff(result.operators); setStaffSite(result.viewer_site ?? ""); setStaffState("ok"); })
@@ -186,10 +193,15 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   return <section className="page production-page">
     <header className="page-head">
       <h1>{mine && viewAs ? "Задания" : mine ? "Мои задания" : "Ресурсное планирование"}</h1>
+      {!mine && canOverview && <div className="seg-tabs resource-tabs" role="tablist" aria-label="Ресурсное планирование">
+        {RESOURCE_TABS.map(([key, label]) => <button key={key} type="button" role="tab" aria-selected={view === key && !selectedTask}
+          className={view === key && !selectedTask ? "on" : ""}
+          onClick={() => { setView(key); if (selectedTask) { setSelectedTaskId(""); setSelectedOperationId(""); } }}>{label}</button>)}
+      </div>}
       {/* «Мои задания»: счётчик — невыполненные (выполненные — в «Выполнено · N»), владелец 16.10. */}
       {mine
         ? loadedFor === viewAs && <span className="page-count" title="Невыполненные операции и коробки на исправление">к выполнению: {queueCount}</span>
-        : loaded && <span className="page-count" title="Запущенные задания, без выполненных и отменённых">заданий в работе: {liveTasks}</span>}
+        : loaded && view === "plan" && <span className="page-count" title="Запущенные задания, без выполненных и отменённых">заданий в работе: {liveTasks}</span>}
       {canPick && <label className="view-as">Сотрудник
         <select aria-label="Сотрудник" style={{ width: "auto" }} value={viewAs} onChange={(event) => pickOperator(event.target.value)}>
           <option value="">Мои задания</option>
@@ -216,8 +228,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         <button type="button" className="secondary" onClick={() => pickOperator("")}>Вернуться к моим заданиям</button>
       </span></div>}
     {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
-    {showCalendar && canEdit && <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} />}
-    {showSkills && canEdit && <SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} />}
+    {showCalendar && canEdit && loaded && <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} />}
+    {showSkills && canEdit && loaded && <SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} />}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}
@@ -249,7 +261,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
         if (url.searchParams.has("task")) { url.searchParams.delete("task"); window.history.replaceState(window.history.state, "", url); }
       }}
     />}
-    {!mine && !selectedTask && loaded && canOverview && <ResourceBoard
+    {!mine && !selectedTask && canOverview && view === "now" && <ShopNow principal={principal}
+      openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
+      openPlan={() => setView("plan")} openSkills={canEdit ? () => setShowSkills(true) : undefined} />}
+    {!mine && !selectedTask && loaded && canOverview && view === "plan" && <ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
       shift={shift} holidays={holidays} projectDeadlines={projectDeadlines}
       canEdit={canEdit} busy={busy} mutate={mutate}
@@ -259,6 +274,10 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {mine && !viewedMissing && loadedFor === viewAs && !loadError && !tasks.length && !cuttingGroups.length && !(execution.session && !execution.session.cutting_group_id) && !returnedBoxes.length && <div className="empty">{viewAs ? "Операции сотруднику не назначены." : canPick ? "Вам операции не назначены. Выберите сотрудника, чтобы увидеть его задания." : "Операции вам пока не назначены — мастер назначает их в «Ресурсном планировании»."}</div>}
   </section>;
 }
+
+type ResourceView = "now" | "plan";
+const RESOURCE_VIEWS: readonly ResourceView[] = ["now", "plan"];
+const RESOURCE_TABS: ReadonlyArray<readonly [ResourceView, string]> = [["now", "Цех сейчас"], ["plan", "План по людям"]];
 
 // Поиск родословной отложен владельцем 29.09: сначала распределение задач из техкарт, прослеживаемость — потом.
 // Бэкенд и данные на месте; вернуть блок — поставить true.

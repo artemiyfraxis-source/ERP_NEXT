@@ -52,6 +52,7 @@ from .workflows import production_workload_api
 from .workflows import shipping_forecast_api
 from .workflows import production_launch_ready_api
 from .workflows import production_today_api
+from .workflows import shop_now_api
 from .modules.shipping import api as shipping_api
 from .modules.references import api as references_api
 from .modules.references import wire_dia_api as references_wire_dia_api
@@ -215,6 +216,7 @@ app.include_router(production_workload_api.router)
 app.include_router(shipping_forecast_api.router)
 app.include_router(production_launch_ready_api.router)
 app.include_router(production_today_api.router)
+app.include_router(shop_now_api.router)
 app.include_router(kitsets_api.router)
 app.include_router(assembly_api.router)
 app.include_router(harness_api.router)

@@ -1,0 +1,21 @@
+/* «Цех сейчас» (RD6) и вкладки «Ресурсного планирования»: плотные таблицы, действие строки — в строке. */
+.resource-tabs { margin: 0; }
+.shop-now { display: grid; gap: 12px; }
+.shop-now-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 14px; }
+.shop-now-head .seg-tabs { margin: 0; }
+.shop-now-head > button { margin-left: auto; }
+.shop-block { min-width: 0; }
+.shop-block h2 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.shop-block h2 .muted { margin-left: 8px; font-size: 13px; font-weight: 400; }
+.shop-block .empty { margin: 0; }
+/* Одно состояние — одно слово: точка тона и слово, без заливки ячейки. */
+.shop-state { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
+.shop-state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; flex: none; }
+.shop-now .link-button { padding: 0; font: inherit; font-weight: 600; cursor: pointer; }
+.shop-now .link-button:hover { text-decoration: underline; }
+.shop-now .link-button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.shop-now td button.small { white-space: nowrap; }
+.shop-now td { font-variant-numeric: tabular-nums; }
+@media (pointer: coarse) {
+  .shop-now td button.small, .shop-now-head button, .shop-now .link-button { min-height: 44px; }
+}

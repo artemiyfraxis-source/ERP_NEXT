@@ -11,6 +11,7 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import select
 
 from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentStatus
 from app.modules.techcards.project_cards import TechcardStatus
@@ -24,6 +25,8 @@ from app.modules.production.dispatch import local, localize
 from app.modules.production.domain import ProductionStatus, ProductionTask, skill_of
 from app.modules.production.downtime import Downtime, moscow
 from app.modules.production.downtime_infrastructure import SqlAlchemyDowntimeRepository
+from app.modules.production.infrastructure import ProductionWorkSessionRow, SqlAlchemyWorkRepository
+from app.modules.production.traceability import WorkStatus
 from app.modules.production.launchable import operation_code, stage_name
 from app.modules.production.plan import kit_key_from_purpose, kit_stage_key, normalize_project_number, summarize_journal
 from app.modules.production.today import (
@@ -91,6 +94,7 @@ def _line(line: ShareLine, names: dict[UUID, str], now: datetime) -> dict:
 def _stuck(item: Stuck, names: dict[UUID, str]) -> dict:
     task, operation = item.task, item.operation
     return {
+        "downtime_id": str(item.downtime_id) if item.downtime_id else None,
         "kind": item.kind, "project": item.project, "item": item.item, "reason": item.reason,
         "task_id": str(task.id) if task else None, "task_number": task.number if task else "",
         "operation_id": str(operation.id) if operation else None, "position": operation.position if operation else None,
@@ -102,6 +106,21 @@ def _stuck(item: Stuck, names: dict[UUID, str]) -> dict:
 
 def _downtime_text(item: Downtime) -> str:
     return f"Простой: {item.reason_name}" + (f" — {item.comment}" if item.comment else "")
+
+
+def _current_sessions(session, operator_ids: list[UUID]) -> dict[UUID, Any]:
+    """Открытая работа (в работе / пауза) каждого монтажника одним запросом — та же, что `uow.work.current`: последняя
+    по времени начала."""
+    if not operator_ids:
+        return {}
+    rows = session.scalars(select(ProductionWorkSessionRow).where(
+        ProductionWorkSessionRow.operator_id.in_(operator_ids),
+        ProductionWorkSessionRow.status.in_((WorkStatus.ACTIVE.value, WorkStatus.PAUSED.value)),
+    ).order_by(ProductionWorkSessionRow.started_at.desc(), ProductionWorkSessionRow.id))
+    found: dict[UUID, Any] = {}
+    for row in rows:
+        found.setdefault(row.operator_id, SqlAlchemyWorkRepository._domain(row))
+    return found
 
 
 @router.get("")
@@ -117,6 +136,33 @@ def today_view(
     closed: Annotated[frozenset[str], Depends(closed_kbs)],
     site: Annotated[str, Query(max_length=40)] = "",
 ) -> dict:
+    def late_projects(chosen: str) -> list[dict]:
+        load = workload(principal, today, uow_factory, techcards_factory, shipping_factory, closed)
+        return [
+            {"project": row["project"], "customer": row["customer"], "deadline": row["deadline"], "ready": row["ready"],
+             "slack_days": row["slack_days"], "hours": row["by_site"].get(chosen, 0) + row["by_site"].get(UNASSIGNED, 0)}
+            for row in load["projects"]
+            if row["status"] == "не успевает"
+            and (row["by_site"].get(chosen, 0) > 0 or row["by_site"].get(UNASSIGNED, 0) > 0)
+        ]
+
+    return shop_today(principal, now, today, uow_factory, techcards_factory, fulfillment_factory, closed, site,
+                      late_projects)
+
+
+def shop_today(
+    principal: Principal,
+    now: datetime,
+    today: date,
+    uow_factory: Callable[[], UnitOfWork],
+    techcards_factory: Callable[[], Any] | None,
+    fulfillment_factory: Callable[[], Any] | None,
+    closed: frozenset[str],
+    site: str = "",
+    late_projects: Callable[[str], list[dict]] | None = None,
+) -> dict:
+    """Тело «Сегодня» участка. ``late_projects`` — проекты «не успевает» из «Загрузки» (полное чтение проектов): «Цех
+    сейчас» (`shop_now_api`) его не зовёт, «Сегодня» — зовёт."""
     day_start, day_end = day_bounds(today, now)
     with uow_factory() as uow:
         viewer = uow.operators.get(principal.actor.id)
@@ -136,7 +182,7 @@ def today_view(
             (item for item in operators if item.active and item.shop_worker),
             key=lambda item: item.name.casefold(),
         )
-        sessions = {item.id: uow.work.current(item.id) for item in fitters}
+        sessions = _current_sessions(uow.session, [item.id for item in fitters])
 
     chosen, can_switch = resolve_site(viewer.site if viewer is not None else "", principal.full_access, site)
     names = {item.id: item.name for item in operators}
@@ -163,6 +209,9 @@ def today_view(
         task = by_id.get(session.task_id) if session is not None else None
         operation = next((item for item in task.operations if item.id == session.operation_id), None) if task else None
         mine = [line for line in today_lines if line.operator_id == person.id]
+        # Сколько сдано и осталось по текущей работе — доля этого монтажника в этой операции (как он сдаёт).
+        share = next((line for line in lines if session is not None and line.operator_id == person.id
+                      and line.operation.id == session.operation_id), None)
         planned, done = plan_counts(mine)
         upcoming = next((line for line in mine if not line.finished and not line.started), None)
         absence = away.get(person.id)
@@ -180,8 +229,12 @@ def today_view(
             "work": {
                 **_operation(task, operation), "since": _iso(local(session.started_at, now)),
                 "paused_since": _iso(local(session.pause_started_at, now)),
+                "quantity": _number(share.quantity) if share else None,
+                "done": _number(share.done) if share else None,
+                "remaining": _number(share.remaining) if share else None,
             } if state in ("работает", "пауза") else None,
             "downtime": {
+                "id": str(downtime.id), "reason_name": downtime.reason_name,
                 "reason": _downtime_text(downtime), "since": moscow(downtime.started_at).isoformat(),
                 "task_number": downtime.task_number, "project": downtime.project, "item": downtime.item,
                 "task_id": str(downtime.task_id) if downtime.task_id else None,
@@ -204,13 +257,6 @@ def today_view(
     # 3. Просрочено.
     late_lines = overdue_lines(lines, now)
     late_tasks = [task for task in overdue_tasks(running, today) if on_site(task, chosen, site_of)]
-    load = workload(principal, today, uow_factory, techcards_factory, shipping_factory, closed)
-    late_projects = [
-        {"project": row["project"], "customer": row["customer"], "deadline": row["deadline"], "ready": row["ready"],
-         "slack_days": row["slack_days"], "hours": row["by_site"].get(chosen, 0) + row["by_site"].get(UNASSIGNED, 0)}
-        for row in load["projects"]
-        if row["status"] == "не успевает" and (row["by_site"].get(chosen, 0) > 0 or row["by_site"].get(UNASSIGNED, 0) > 0)
-    ]
 
     # 4. Стоит и почему.
     cards: list = []
@@ -240,7 +286,7 @@ def today_view(
             operation = next((op for op in task.operations if op.id == item.operation_id), None) if task else None
             stuck.append(Stuck(
                 "downtime", item.project, item.item, _downtime_text(item), "task", task, operation,
-                item.operator_id, moscow(item.started_at),
+                item.operator_id, moscow(item.started_at), item.id,
             ))
     projects = {normalize_project_number(task.project) for task in site_tasks}
     for project in sorted(projects):
@@ -277,7 +323,7 @@ def today_view(
                 "name": task.name, "deadline": _iso(task.deadline), "days": (today - task.deadline).days,
                 "site": task_site(task, site_of),
             } for task in late_tasks],
-            "projects": late_projects,
+            "projects": late_projects(chosen) if late_projects is not None else [],
         },
         "stuck": [_stuck(item, names) for item in stuck],
     }

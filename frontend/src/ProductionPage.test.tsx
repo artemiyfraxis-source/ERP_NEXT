@@ -797,7 +797,8 @@ it("keeps only planning on the resource planning screen: no box confirmation, no
   // Отдельного шага «Запустить задание» нет (владелец 22.10): задание создаёт первое действие доски.
   // Вкладок и окон «Простои» / «Автоплан» нет: заголовок — только «Календарь цеха» и «Компетенции».
   expect(screen.getByRole("button", { name: "Компетенции" })).toBeInTheDocument();
-  expect(screen.queryByRole("tab")).toBeNull();
+  // Вкладки — только «Цех сейчас» и «План по людям» (RD6); ни «Простоев», ни «Автоплана».
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Цех сейчас", "План по людям"]);
   expect(screen.queryByRole("button", { name: "Автоплан" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Простои" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Запустить задание" })).not.toBeInTheDocument();
@@ -829,6 +830,7 @@ it("gives the planning actions by edit on production alone, whatever the level i
 it("keeps the planning actions away from a view grant on production", async () => {
   const requested: string[] = [];
   masterFetch((path) => { requested.push(path); return null; }, [task]);
+  window.history.replaceState({}, "", "/?view=plan");  // доска «План по людям»
   render(<ProductionPage principal={{ ...principal, roles: ["commercial"], access_level: "commercial", permissions: { production: "view" } }} />);
 
   await waitFor(() => expect(requested).toContain("/api/production/operators"));

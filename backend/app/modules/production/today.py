@@ -201,6 +201,7 @@ class Stuck:
     operation: ProductionOperation | None = None
     operator_id: UUID | None = None
     since: datetime | None = None
+    downtime_id: UUID | None = None  # открытый простой (kind «downtime»): «Закончить простой» в строке
 
 
 def waiting_input(line: ShareLine, by_operation: Mapping[UUID, Decimal]) -> ProductionOperation | None:
