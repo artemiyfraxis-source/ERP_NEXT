@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProductionOperator, ProductionSkill } from "./api";
-import { CalendarForm, SkillsForm, coefficientError, hoursError, operationLabel, overlappingAbsences, shortName } from "./ProductionCalendarSkills";
+import { CalendarForm, SkillsForm, cellSummary, coefficientError, hoursError, operationLabel, overlappingAbsences, shortName } from "./ProductionCalendarSkills";
 
 const VOLKOV = "10000000-0000-0000-0000-00000000000a";
 const SMIRNOVA = "10000000-0000-0000-0000-00000000000b";
@@ -55,6 +55,14 @@ it("reads «1,2» and «1.2» as 1,2 and refuses garbage", () => {
   expect(hoursError("75")).toBe("Больше 0 и не больше 24 ч");
   expect(hoursError("abc")).toBe("Введите число часов, например 7,5");
   expect(hoursError("7,555")).toBe("Не больше двух знаков после запятой");
+  // Знаки считаются по строке: в float 8,3 × 100 ≠ 830, и такие часы раньше отказывались.
+  for (const typed of ["8,3", "4,1", "1,1", "2,2", "9,2", "2,25", "2,250", "24"]) expect(hoursError(typed)).toBe("");
+  expect(hoursError("2,255")).toBe("Не больше двух знаков после запятой");
+  for (const typed of ["1,001", "1,003", "1,000001"]) expect(coefficientError(typed)).toBe("");
+  expect(coefficientError("1,0000001")).toBe("много знаков");
+  expect(cellSummary({ allowed: true, stars: 4, coefficient: "1.200000" })).toBe("4★ · коэфф. 1,2");
+  expect(cellSummary({ allowed: false, stars: 0, coefficient: "1" })).toBe("не допущен · коэфф. 1");
+  expect(cellSummary(undefined)).toBe("не задано");
   expect(operationLabel("CUT_WIRE_auto | Резка", "CUT_WIRE_auto")).toBe("Резка");
   expect(operationLabel("", "CUT")).toBe("CUT");
   expect(shortName("Волков Дмитрий")).toBe("Волков Д.");
@@ -147,18 +155,53 @@ it("shows the server's refusal next to the button and keeps the edits when anoth
   expect(within(footer).getByRole("button", { name: "Сохранить 1 изменение" })).toBeDisabled();
   expect(screen.getByLabelText("Допуск и звёзды: Намотка ленты — Смирнова Елена")).toHaveValue("4");
   expect(server.rows()).toEqual([]);
-  expect(within(footer).getByRole("button", { name: "Загрузить заново" })).toBeEnabled();
+  expect(within(footer).getByRole("button", { name: "Загрузить заново, отменив 1 правку" })).toBeEnabled();
 });
 
-/** Сервер календаря: `versions` — что отдаёт каждый следующий GET (последний повторяется). */
-function calendarServer(versions: unknown[]) {
+it("moves between cells with arrow keys, clears with Delete and shows both values in the cell tooltip", async () => {
+  skillsServer([{ operator_id: VOLKOV, operation_code: "INS_TUT", allowed: true, stars: 4, coefficient: "1.200000" }]);
+  render(<SkillsForm operators={operators} close={() => undefined} />);
+  await screen.findByRole("table");
+  const first = screen.getByLabelText("Допуск и звёзды: Намотка ленты — Волков Дмитрий");
+  first.focus();
+  fireEvent.keyDown(first, { key: "ArrowRight" });
+  expect(screen.getByLabelText("Допуск и звёзды: Намотка ленты — Смирнова Елена")).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(screen.getByLabelText("Допуск и звёзды: Надеть ТТК — Смирнова Елена")).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowLeft" });
+  const volkov = screen.getByLabelText("Допуск и звёзды: Надеть ТТК — Волков Дмитрий");
+  expect(volkov).toHaveFocus();
+  expect(volkov.closest("td")).toHaveAttribute("title", "Волков Дмитрий: 4★ · коэфф. 1,2");
+  fireEvent.keyDown(volkov, { key: "Delete" });
+  expect(volkov).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Сохранить 1 изменение" })).toBeEnabled();
+
+  // В коэффициенте стрелка вниз перескакивает клетки без допуска.
+  fireEvent.keyDown(volkov, { key: "Delete" });
+  fireEvent.change(volkov, { target: { value: "4" } });
+  fireEvent.change(screen.getByLabelText("Допуск и звёзды: Намотка ленты — Волков Дмитрий"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("Допуск и звёзды: Резка — Волков Дмитрий"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("button", { name: "Коэффициент" }));
+  const top = screen.getByLabelText("Коэффициент: Намотка ленты — Волков Дмитрий");
+  top.focus();
+  fireEvent.keyDown(top, { key: "ArrowDown" });
+  expect(screen.getByLabelText("Коэффициент: Надеть ТТК — Волков Дмитрий")).toHaveFocus();
+  fireEvent.keyDown(document.activeElement!, { key: "Enter" });
+  expect(screen.getByLabelText("Коэффициент: Резка — Волков Дмитрий")).toHaveFocus();
+  // Справа от Волкова в этих строках у Смирновой допуска нет — стрелка вправо остаётся на месте.
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  expect(screen.getByLabelText("Коэффициент: Резка — Волков Дмитрий")).toHaveFocus();
+});
+
+/** Сервер календаря: `versions` — что отдаёт каждый следующий GET (последний повторяется); `refuse` — ответ на PUT. */
+function calendarServer(versions: unknown[], refuse?: { status: number; detail: string }) {
   let reads = 0;
   const puts: unknown[] = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === "/api/production/calendar" && init?.method === "PUT") {
       puts.push(JSON.parse(String(init.body)));
-      return new Response(null, { status: 204 });
+      return refuse ? json({ detail: refuse.detail }, refuse.status) : new Response(null, { status: 204 });
     }
     if (path === "/api/production/calendar") return json(versions[Math.min(reads++, versions.length - 1)]);
     throw new Error(`Unexpected request: ${path}`);
@@ -183,6 +226,8 @@ it("takes «7,5» hours of net time and refuses «75» under the field", async (
   fireEvent.click(screen.getByRole("button", { name: "Сохранить календарь" }));
   await waitFor(() => expect(puts).toHaveLength(1));
   expect((puts[0] as { shift: { effective_hours: string } }).shift.effective_hours).toBe("7.5");
+  // Сверка на сервере: вместе с записью уходит то, что окно видело при открытии.
+  expect((puts[0] as { expected: unknown }).expected).toEqual({ holidays: [], absences: [], shift });
   await waitFor(() => expect(close).toHaveBeenCalled());
 });
 
@@ -204,22 +249,28 @@ it("warns about overlapping absences of one person before saving", async () => {
   ])).toEqual([]);
 });
 
-it("refuses to overwrite a calendar another computer changed and says so next to the button", async () => {
+it("shows the server's refusal next to the button and keeps what was typed when another computer changed the calendar", async () => {
   const puts = calendarServer([
     { holidays: [], absences: [], shift },
     { holidays: ["2026-12-31"], absences: [], shift },
-  ]);
+  ], { status: 409, detail: "Календарь изменён на другом компьютере — ваши правки не записаны. Загрузите календарь заново." });
   const close = vi.fn();
   render(<CalendarForm operators={operators} close={close} />);
   fireEvent.change(await screen.findByLabelText("Нерабочий день"), { target: { value: "2027-01-02" } });
   await waitFor(() => expect(screen.getByRole("button", { name: "Сохранить календарь" })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Добавить праздник" }));
+  fireEvent.change(screen.getByLabelText("Чистое время, ч"), { target: { value: "8,3" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить календарь" }));
 
   const footer = (await screen.findByRole("alert")).closest("footer")!;
   expect(footer).toHaveTextContent("Календарь изменён на другом компьютере");
-  expect(puts).toHaveLength(0);
+  expect(puts).toHaveLength(1);
   expect(close).not.toHaveBeenCalled();
-  fireEvent.click(within(footer).getByRole("button", { name: "Загрузить заново" }));
+  // Набранное не пропало, повторно сохранить нельзя — только загрузить заново.
+  expect(screen.getByRole("button", { name: "Удалить нерабочий день 02.01.2027" })).toBeInTheDocument();
+  expect(screen.getByLabelText("Чистое время, ч")).toHaveValue("8,3");
+  expect(within(footer).getByRole("button", { name: "Сохранить календарь" })).toBeDisabled();
+  fireEvent.click(within(footer).getByRole("button", { name: "Загрузить заново, отменив свои правки" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Удалить нерабочий день 31.12.2026" })).toBeInTheDocument());
+  expect(screen.queryByRole("button", { name: "Удалить нерабочий день 02.01.2027" })).toBeNull();
 });

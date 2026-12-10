@@ -157,10 +157,12 @@ class CalendarRepository(Protocol):
     def shift(self) -> WorkShift: ...
     def replace(self, holidays: frozenset[date], absences: tuple[Absence, ...], shift: WorkShift) -> None: ...
     def replace_leave_absences(self, absences: tuple[Absence, ...]) -> int: ...
+    def lock(self) -> None: ...
 
 
 class SkillRepository(Protocol):
     def list(self) -> Sequence[OperatorSkill]: ...
+    def lock(self) -> None: ...
     def replace_for_operator(self, operator_id: UUID, skills: tuple[OperatorSkill, ...]) -> None: ...
 
 
@@ -273,6 +275,26 @@ class ReplaceProductionCalendarCommand:
     actor: Actor
     now: datetime
     shift: WorkShift = DEFAULT_SHIFT
+    # Что окно видело при открытии; другое на сервере — CalendarChanged, ничего не записано. None — без сверки.
+    expected: CalendarSnapshot | None = None
+
+
+@dataclass(frozen=True)
+class CalendarSnapshot:
+    """Календарь, как его видел экран: праздники, отсутствия мастера (без заявлений) и смена (None — не сверять)."""
+    holidays: frozenset[date]
+    absences: tuple[tuple[UUID, date, date, str], ...]
+    shift: WorkShift | None
+
+
+class CalendarChanged(Exception):
+    """Календарь изменили с другого компьютера после того, как окно его прочитало."""
+
+
+def _manual_absences(absences) -> tuple[tuple[UUID, date, date, str], ...]:
+    return tuple(sorted(
+        (item.operator_id, item.from_date, item.to_date, item.kind) for item in absences if item.leave_request_id is None
+    ))
 
 
 @dataclass(frozen=True)
@@ -1328,6 +1350,14 @@ def allocate_factory_numbers_in(task: ProductionTask, serial_range: tuple[int, i
 
 def replace_production_calendar(command: ReplaceProductionCalendarCommand, uow: UnitOfWork) -> None:
     with uow:
+        uow.calendar.lock()
+        expected = command.expected
+        if expected is not None and (
+            uow.calendar.holidays() != expected.holidays
+            or _manual_absences(uow.calendar.absences()) != tuple(sorted(expected.absences))
+            or (expected.shift is not None and uow.calendar.shift() != expected.shift)
+        ):
+            raise CalendarChanged()
         operators = {operator.id for operator in uow.operators.list() if operator.active}
         # A screen that sends the leave-request absences back (they are listed with the master's) does not turn them
         # into the master's rows: the same person, period and kind as a leave row is that row.
@@ -1395,6 +1425,8 @@ def sync_leave_absences(command: SyncLeaveAbsencesCommand, uow: UnitOfWork) -> i
 
 def replace_operator_skills(command: ReplaceOperatorSkillsCommand, uow: UnitOfWork) -> None:
     with uow:
+        # The same lock as the bulk «Компетенции» save (skills_api.py): its check-then-write never interleaves with this.
+        uow.skills.lock()
         operator = uow.operators.get(command.operator_id)
         if operator is None or not operator.active:
             raise ProductionValidationError("Оператора нет в справочнике сотрудников")

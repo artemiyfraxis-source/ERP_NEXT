@@ -29,6 +29,8 @@ from .application import (
     AutoScheduleCommand,
     ConcurrentProductionUpdate,
     LaunchProductionCommand,
+    CalendarChanged,
+    CalendarSnapshot,
     ReplaceProductionCalendarCommand,
     ReplaceOperatorSkillsCommand,
     SetProductionCancelledCommand,
@@ -200,10 +202,28 @@ class ShiftPayload(BaseModel):
     effective_hours: Decimal = Field(gt=0, le=24, max_digits=5, decimal_places=2)
 
 
+class ExpectedShift(BaseModel):
+    """Смена, как её отдал GET /calendar (часы — любой точности: это сверка, не ввод)."""
+    weekdays: list[int] = Field(max_length=7)
+    start: time
+    finish: time
+    breaks: list[tuple[time, time]] = Field(default_factory=list, max_length=20)
+    effective_hours: Decimal
+
+
+class ExpectedCalendar(BaseModel):
+    """Что окно «Календарь цеха» видело при открытии: отсутствия мастера (без заявлений), праздники, смена."""
+    holidays: list[date] = Field(max_length=500)
+    absences: list[AbsencePayload] = Field(max_length=2000)
+    shift: ExpectedShift | None = None
+
+
 class CalendarPayload(BaseModel):
     holidays: list[date] = Field(max_length=500)
     absences: list[AbsencePayload] = Field(max_length=2000)
     shift: ShiftPayload | None = None
+    # Есть — запись только если на сервере всё ещё то же (иначе 409, ничего не записано).
+    expected: ExpectedCalendar | None = None
 
 
 class SkillPayload(BaseModel):
@@ -2185,9 +2205,31 @@ def replace_calendar(
             absences=tuple(Absence(uuid4(), item.operator_id, item.from_date, item.to_date, item.kind) for item in payload.absences),
             actor=principal.actor, now=now,
             shift=shift,
+            expected=_expected_calendar(payload.expected),
         ), uow_factory())
+    except CalendarChanged as error:
+        raise HTTPException(status_code=409, detail=(
+            "Календарь изменён на другом компьютере — ваши правки не записаны. Загрузите календарь заново."
+        )) from error
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+def _expected_calendar(expected: ExpectedCalendar | None) -> CalendarSnapshot | None:
+    if expected is None:
+        return None
+    shift = None
+    if expected.shift is not None:
+        shift = WorkShift(
+            weekdays=tuple(expected.shift.weekdays), start=expected.shift.start, finish=expected.shift.finish,
+            breaks=tuple(expected.shift.breaks),
+            effective_seconds=int((expected.shift.effective_hours * 3600).to_integral_value()),
+        )
+    return CalendarSnapshot(
+        holidays=frozenset(expected.holidays),
+        absences=tuple((item.operator_id, item.from_date, item.to_date, item.kind) for item in expected.absences),
+        shift=shift,
+    )
 
 
 @router.get("/skills")

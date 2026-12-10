@@ -6,7 +6,9 @@ from sqlalchemy import select
 
 from app.main import app
 from app.modules.identity.infrastructure import IdentityUserRow
+from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import AuditEventRow
+from tests.factories import Actor
 from tests.production.test_api import production_api  # noqa: F401 — фикстура
 
 SECOND_ID = UUID("10000000-0000-0000-0000-000000000003")
@@ -112,3 +114,21 @@ def test_refuses_bad_values_and_unknown_people(production_api):
     assert stranger.status_code == 422 and "справочнике" in stranger.json()["detail"]
     assert twice.status_code == 422 and "дважды" in twice.json()["detail"]
     assert _skills(client) == []
+
+
+def test_a_fitter_without_production_rights_cannot_save(production_api):
+    client, operator_id = production_api
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(id=operator_id, name="Оператор", department="Производство"),
+        email="operator@example.test", roles=frozenset({"operator"}), permissions={"myops": "edit"},
+    )
+
+    refused = client.put("/api/production/skills", json={"operators": [
+        {"operator_id": str(operator_id), "expected": [], "skills": [
+            {"operation_code": "CUT", "allowed": True, "stars": 5, "coefficient": "2"},
+        ]},
+    ]})
+
+    assert refused.status_code == 403, refused.text
+    with app.state.production_uow_factory() as uow:
+        assert uow.skills.list() == []

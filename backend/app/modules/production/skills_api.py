@@ -15,9 +15,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import text
 
-from app.shared.advisory_lock import lock_key
 from app.shared.clock import moscow_now
 from app.shared.events import AuditEvent
 from app.shared.http_auth import Principal, production_edit_principal
@@ -51,9 +49,7 @@ def _row(code: str, allowed: bool, stars: int, coefficient: Decimal) -> Row:
 
 def save_skills(payload: SaveSkillsPayload, uow: UnitOfWork, actor, now: datetime) -> None:
     with uow:
-        session = getattr(uow, "session", None)
-        if session is not None and session.get_bind().dialect.name == "postgresql":
-            session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key("production-skills", "all")})
+        uow.skills.lock()
         ids = [change.operator_id for change in payload.operators]
         if len(set(ids)) != len(ids):
             raise ProductionValidationError("Монтажник указан дважды")

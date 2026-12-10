@@ -326,6 +326,7 @@ it("saves shop holidays through the production calendar", async () => {
       weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30",
       breaks: [["13:00", "13:30"]], effective_hours: "7",
     },
+    expected: { holidays: [], absences: [], shift: null },
   }));
 });
 

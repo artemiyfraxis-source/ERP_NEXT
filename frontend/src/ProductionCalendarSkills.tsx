@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type KeyboardEvent } from "react";
 import { ApiError, failureText, productionApi, type ProductionAbsence, type ProductionOperator, type ProductionShift, type ProductionSkill } from "./api";
 import { parseDecimal } from "./decimalInput";
 import { formatDay, formatNumber, plural } from "./format";
 import { PageWindow } from "./PageWindow";
-import { saveSkillsTogether, type SkillRow } from "./productionSkillsApi";
+import { calendarExpected, saveCalendarChecked, saveSkillsTogether, type CalendarExpected, type SkillRow } from "./productionSkillsApi";
 import "./productionSkills.css";
 
 const DEFAULT_SHIFT: ProductionShift = {
@@ -11,12 +11,19 @@ const DEFAULT_SHIFT: ProductionShift = {
   breaks: [["13:00", "13:30"]], effective_hours: "7",
 };
 
+/** Знаков после запятой в набранном числе (по строке, без дробной арифметики: 8,3 × 100 в float — не 830). Нули в
+ *  конце не считаются: «2,250» — два знака. */
+export function fractionDigits(text: string): number {
+  const match = /[.,](\d*)$/.exec(text.trim());
+  return match ? match[1].replace(/0+$/, "").length : 0;
+}
+
 /** «7,5» / «7.5» → 7.5; иначе текст ошибки под полем (сервер: больше 0, не больше 24, два знака). */
 export function hoursError(text: string): string {
   const value = parseDecimal(text);
   if (value === null) return "Введите число часов, например 7,5";
   if (value <= 0 || value > 24) return "Больше 0 и не больше 24 ч";
-  if (Math.round(value * 100) !== value * 100) return "Не больше двух знаков после запятой";
+  if (fractionDigits(text) > 2) return "Не больше двух знаков после запятой";
   return "";
 }
 
@@ -25,7 +32,7 @@ export function coefficientError(text: string): string {
   const value = parseDecimal(text);
   if (value === null) return "не число";
   if (value <= 0 || value > 100) return "больше 0, до 100";
-  if (Math.round(value * 1e6) !== value * 1e6) return "много знаков";
+  if (fractionDigits(text) > 6) return "много знаков";
   return "";
 }
 
@@ -63,6 +70,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   // Walk 09.12: an absence added and the window closed without «Сохранить календарь» was lost silently — closing with
   // changes asks in an ERP window.
   const [loaded, setLoaded] = useState("");
+  const [expected, setExpected] = useState<CalendarExpected | null>(null);
   const [asking, setAsking] = useState(false);
   const dirty = loaded !== "" && (calendarSnapshot(holidays, absences, shift) !== loaded || Boolean(hoursProblem));
   const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
@@ -75,8 +83,9 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
         setHolidays(result.holidays); setAbsences(result.absences); setShift(shiftNow);
         setHoursText(formatNumber(shiftNow.effective_hours, { digits: 2 }));
         setLoaded(calendarSnapshot(result.holidays, result.absences, shiftNow));
+        setExpected(calendarExpected(result.holidays, result.absences, result.shift));
       })
-      .catch((reason) => { setLoaded(calendarSnapshot([], [], DEFAULT_SHIFT)); setError(failureText(reason, "Календарь не загружен")); })
+      .catch((reason) => { setLoaded(calendarSnapshot([], [], DEFAULT_SHIFT)); setExpected(null); setError(failureText(reason, "Календарь не загружен")); })
       .finally(() => setBusy(false));
   }
   useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -91,16 +100,12 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
     if (hoursProblem) return;
     setBusy(true); setError(""); setStale(false);
     try {
-      // Другой компьютер мог записать календарь, пока окно было открыто: тогда не затираем его правки.
-      const fresh = await productionApi.calendar();
-      if (loaded && calendarSnapshot(fresh.holidays, fresh.absences, fresh.shift ?? DEFAULT_SHIFT) !== loaded) {
-        setStale(true);
-        setError("Календарь изменён на другом компьютере — ваши правки не записаны. Загрузите календарь заново.");
-        return;
-      }
-      await productionApi.saveCalendar(holidays, absences, shift);
+      // Сервер сверяет календарь с тем, что окно видело при открытии: правки другого компьютера не затираются (409).
+      if (expected) await saveCalendarChecked(holidays, absences, shift, expected);
+      else await productionApi.saveCalendar(holidays, absences, shift);
       close();
     } catch (reason) {
+      setStale(reason instanceof ApiError && reason.status === 409);
       setError(failureText(reason, "Календарь не сохранён"));
     } finally {
       setBusy(false);
@@ -176,7 +181,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
     </div>
     <footer className="psk-foot">
       {error ? <span className="psk-status error" role="alert">{error}</span> : hoursProblem ? <span className="psk-status error">Не сохранено: исправьте «Чистое время»</span> : null}
-      {stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново</button>}
+      {stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново, отменив свои правки</button>}
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
       <button type="button" className="primary" disabled={busy || stale || Boolean(hoursProblem)} onClick={() => void save()}>Сохранить календарь</button>
     </footer>
@@ -214,6 +219,13 @@ export function shortName(name: string): string {
 }
 
 const without = (record: Record<string, string>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
+
+/** «4★ · коэфф. 1,2» / «не допущен · коэфф. 1» / «не задано». */
+export function cellSummary(cell?: { allowed: boolean; stars: number; coefficient: string }): string {
+  if (!cell) return "не задано";
+  const coefficient = `коэфф. ${formatNumber(cell.coefficient, { digits: 6 })}`;
+  return cell.allowed ? `${cell.stars}★ · ${coefficient}` : `не допущен · ${coefficient}`;
+}
 
 const changesWord = (count: number) => `${count} ${plural(count, ["изменение", "изменения", "изменений"])}`;
 
@@ -331,25 +343,57 @@ export function SkillsForm({ operators, close }: {
   const width = operators.length <= 2 ? 560 : operators.length <= 7 ? 960 : 1280;
   const saveLabel = changed.length ? `Сохранить ${changesWord(changed.length)}` : "Сохранить";
 
-  const cellView = (operator: ProductionOperator, code: string, label: string) => {
+  // Клавиатура как в таблице: стрелки — по клеткам (в поле коэффициента влево/вправо — по тексту, у краёв — в соседнюю
+  // клетку), Enter — открыть выбор (в коэффициенте — вниз), цифра — выбрать звёзды, Delete — «—» (не задано).
+  function navigate(event: KeyboardEvent<HTMLTableElement>) {
+    const target = event.target as HTMLElement;
+    const at = target.dataset.cell;
+    if (!at) return;
+    const [row, col] = at.split(":").map(Number);
+    const field = target instanceof HTMLInputElement ? target : null;
+    let dr = 0, dc = 0;
+    if (event.key === "ArrowUp") dr = -1;
+    else if (event.key === "ArrowDown") dr = 1;
+    else if (event.key === "ArrowLeft") { if (field && (field.selectionStart ?? 0) > 0) return; dc = -1; }
+    else if (event.key === "ArrowRight") { if (field && (field.selectionEnd ?? 0) < field.value.length) return; dc = 1; }
+    else if (event.key === "Enter" && field) dr = 1;
+    else if (event.key === "Enter") {
+      event.preventDefault();
+      try { (target as HTMLSelectElement & { showPicker?: () => void }).showPicker?.(); } catch { /* без поддержки — выбор цифрой */ }
+      return;
+    } else if ((event.key === "Delete" || event.key === "Backspace") && !field) {
+      event.preventDefault();
+      pickLevel(people[col].id, rows[row].code, "");
+      return;
+    } else return;
+    event.preventDefault();
+    for (let r = row + dr, c = col + dc; r >= 0 && c >= 0 && r < rows.length && c < people.length; r += dr, c += dc) {
+      const next = event.currentTarget.querySelector<HTMLElement>(`[data-cell="${r}:${c}"]`);
+      if (next) { next.focus(); if (next instanceof HTMLInputElement) next.select(); return; }
+    }
+  }
+
+  const cellView = (operator: ProductionOperator, code: string, label: string, row: number, col: number) => {
     const key = cellKey(operator.id, code);
     const cell = cells.get(key);
     const draft = drafts[key];
     const problem = cell && draft !== undefined ? coefficientError(draft) : "";
     const className = [problem ? "invalid" : "", !sameCell(server.get(key), cell) ? "dirty" : ""].filter(Boolean).join(" ") || undefined;
+    // Подсказка клетки — оба значения сразу: сравнить людей можно, не переключая режим.
+    const title = `${operator.name}: ${cellSummary(cell)}`;
     if (mode === "level") {
       const value = cell ? (cell.allowed ? String(cell.stars) : "no") : "";
-      return <td key={operator.id} className={className}>
+      return <td key={operator.id} className={className} title={title}>
         <select aria-label={`Допуск и звёзды: ${label} — ${operator.name}`} className={value === "no" ? "psk-no" : value === "" ? "psk-none" : undefined}
-          disabled={busy} value={value} onChange={(event) => pickLevel(operator.id, code, event.target.value)}>
+          data-cell={`${row}:${col}`} disabled={busy} value={value} onChange={(event) => pickLevel(operator.id, code, event.target.value)}>
           <option value="">—</option><option value="no">нет</option>
           {[0, 1, 2, 3, 4, 5].map((stars) => <option key={stars} value={String(stars)}>{stars}</option>)}
         </select>
       </td>;
     }
-    if (!cell) return <td key={operator.id}><span className="psk-none" title="Сначала задайте допуск">—</span></td>;
-    return <td key={operator.id} className={className}>
-      <input aria-label={`Коэффициент: ${label} — ${operator.name}`} inputMode="decimal" autoComplete="off" disabled={busy}
+    if (!cell) return <td key={operator.id} title={`${title} — сначала задайте допуск`}><span className="psk-none">—</span></td>;
+    return <td key={operator.id} className={className} title={title}>
+      <input aria-label={`Коэффициент: ${label} — ${operator.name}`} inputMode="decimal" autoComplete="off" disabled={busy} data-cell={`${row}:${col}`}
         aria-invalid={problem ? true : undefined}
         value={draft ?? formatNumber(cell.coefficient, { digits: 6 })}
         onChange={(event) => typeCoefficient(operator.id, code, event.target.value)}
@@ -370,14 +414,14 @@ export function SkillsForm({ operators, close }: {
       </div>
       <input type="search" aria-label="Найти операцию" placeholder="Название или код операции" value={query} onChange={(event) => setQuery(event.target.value)} />
       <div className="psk-legend">{mode === "level"
-        ? <><span><b>0–5</b> допущен, звёзды мастерства</span><span><b>нет</b> не допущен</span><span><b>—</b> не задано</span></>
-        : <><span><b>1</b> норма</span><span><b>1,2</b> на 20 % быстрее</span><span><b>0,8</b> медленнее</span></>}</div>
+        ? <><span><b>0–5</b> допущен, звёзды мастерства</span><span><b>нет</b> не допущен</span><span><b>—</b> не задано</span><span><b>стрелки</b> по клеткам, <b>цифра</b> — звёзды, <b>Delete</b> — «—»</span></>
+        : <><span><b>1</b> норма</span><span><b>1,2</b> на 20 % быстрее</span><span><b>0,8</b> медленнее</span><span><b>стрелки</b> по клеткам, <b>Enter</b> — вниз</span></>}</div>
     </div>
     <div className="psk-body">
       {busy && !codes.length ? <div className="psk-empty">Загрузка…</div>
         : !codes.length ? <div className="psk-empty">Нет выданных техкарт — операций для таблицы пока нет.</div>
           : !operators.length ? <div className="psk-empty">Нет монтажников — заведите сотрудников цеха в «Сотрудниках».</div>
-            : <div className="psk-wrap"><table className={showSites ? "psk-table has-sites" : "psk-table"}>
+            : <div className="psk-wrap"><table className={showSites ? "psk-table has-sites" : "psk-table"} onKeyDown={navigate}>
               <thead>
                 {showSites && <tr className="psk-sites"><th className="psk-op" rowSpan={2} scope="col">Операция</th>
                   {siteGroups.map((group) => <th key={group.site} colSpan={group.count} scope="colgroup">{group.site || "Без площадки"}</th>)}</tr>}
@@ -385,9 +429,9 @@ export function SkillsForm({ operators, close }: {
                   {people.map((operator) => <th key={operator.id} scope="col" title={`${operator.name}${operator.site ? ` · ${operator.site}` : ""}`}>{shortName(operator.name)}</th>)}</tr>
               </thead>
               <tbody>
-                {rows.map(({ code, label }) => <tr key={code}>
+                {rows.map(({ code, label }, row) => <tr key={code}>
                   <th className="psk-op" scope="row" title={code}>{label}</th>
-                  {people.map((operator) => cellView(operator, code, label))}
+                  {people.map((operator, col) => cellView(operator, code, label, row, col))}
                 </tr>)}
                 {!rows.length && <tr><td className="psk-none" colSpan={people.length + 1}>Ничего не найдено — измените поиск.</td></tr>}
               </tbody>
@@ -398,7 +442,8 @@ export function SkillsForm({ operators, close }: {
         ? <span className="psk-status error" role="alert">Не сохранено: исправьте {invalid.length} {plural(invalid.length, ["поле", "поля", "полей"])} коэффициента</span>
         : status ? <span className={`psk-status ${status.tone}`} role={status.tone === "error" ? "alert" : "status"}>{status.text}</span>
           : changed.length ? <span className="psk-status">Изменено: {touchedPeople.map((id) => shortName(nameOf(id))).join(", ")}</span> : null}
-      {status?.stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново</button>}
+      {status?.stale && <button type="button" className="secondary" disabled={busy} onClick={load}>{changed.length
+        ? `Загрузить заново, отменив ${changed.length} ${plural(changed.length, ["правку", "правки", "правок"])}` : "Загрузить заново"}</button>}
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
       <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0 || Boolean(status?.stale)} onClick={() => void save()}>{saveLabel}</button>
     </footer>
