@@ -39,7 +39,7 @@ def test_catalog_before_goods_and_clear_is_different_from_inherit(env):
                               assemblies=[{"index": "КБ1", "name": "Жгут"}], created_at=datetime.now(),
                               updated_at=datetime.now(), updated_by="Тест"))
         session.commit()
-    _card(client, shipping_point="Адрес проекта", phone="123")
+    _card(client, shipping_point="Адрес проекта", phone="+7 900 000-01-23")
     initial = view(client)["КБ1"]
     assert initial["version"] == 0 and initial["effective"]["receiver"] == "Заказчик"
     assert initial["provenance"]["receiver"] == "customer"
@@ -52,8 +52,8 @@ def test_catalog_before_goods_and_clear_is_different_from_inherit(env):
     assert save(client, version=1, inherit=ADDRESSEE_CARD_FIELDS).status_code == 200
     item = view(client)["КБ1"]
     assert item["version"] == 2 and item["overrides"] == {}
-    assert item["effective"]["phone"] == "123" and item["provenance"]["phone"] == "project"
-    assert save(client, version=1, fields={"phone": "stale"}).status_code == 409
+    assert item["effective"]["phone"] == "+7 900 000-01-23" and item["provenance"]["phone"] == "project"
+    assert save(client, version=1, fields={"phone": "+7 900 000-07-03"}).status_code == 409
 
 
 @pytest.mark.parametrize("bad", [{"item_index": "КБ2", "version": 8}, {"item_index": "КБ999", "version": 0}])
@@ -62,7 +62,7 @@ def test_bulk_rejects_whole_batch_and_does_not_write_audit(env, bad):
     _stock(client); _stock(client, "КБ2")
     before = _snapshot(sessions)
     result = client.put("/api/shipping/item-addressees/bulk", json={"project": PROJECT, "items": [
-        {"item_index": "КБ1", "version": 0, "fields": {"phone": "123"}}, {**bad, "fields": {"phone": "456"}},
+        {"item_index": "КБ1", "version": 0, "fields": {"phone": "+7 900 000-01-23"}}, {**bad, "fields": {"phone": "+7 900 000-04-56"}},
     ]})
     assert result.status_code in {409, 422}, result.text
     assert _snapshot(sessions) == before
@@ -99,7 +99,7 @@ def test_snapshot_freezes_and_never_remembers_own_address_in_project(env):
     assert shipment["delivery_snapshot_at"] and not shipment["inherited"]
     project = client.get("/api/shipping/project-addressee", params={"project": PROJECT}).json()["addressee"]
     assert project["shipping_point"] == "Проект" and project["version"] == card["version"]
-    client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": card["version"], "phone": "Новый"})
+    client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": card["version"], "phone": "+7 900 000-07-01"})
     stored = client.get("/api/shipping/shipments").json()["shipments"][0]
     assert stored["phone"] == card["phone"] and stored["version"] == shipment["version"]
     refresh = client.put(f"/api/shipping/shipments/{shipment['id']}/head", json={"version": shipment["version"], "refresh_delivery": True})
@@ -123,9 +123,9 @@ def test_legacy_follows_project_but_rejects_later_mixed_kb_mutations(env, action
         row.delivery_snapshot_at = None
         row.inherited_fields = ",".join(ADDRESSEE_CARD_FIELDS)
         session.commit()
-    client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": card["version"], "phone": "Изменён"})
+    client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": card["version"], "phone": "+7 900 000-07-02"})
     current = client.get("/api/shipping/shipments").json()["shipments"][0]
-    assert current["phone"] == "Изменён" and current["delivery_snapshot_at"] is None
+    assert current["phone"] == "+7 900 000-07-02" and current["delivery_snapshot_at"] is None
     if action == "ship":
         response = client.post(f"/api/shipping/shipments/{shipment['id']}/pack", json={"version": current["version"]})
         assert response.status_code == 200, response.text
@@ -183,12 +183,12 @@ def test_snapshot_dn_does_not_restore_cleared_contact(env):
 def test_alias_uses_one_row_and_rejects_duplicate_indices(env):
     client, sessions = env
     _stock(client)
-    body = {"project": "591k.3", "item_index": "КБ1", "version": 0, "fields": {"phone": "123"}}
+    body = {"project": "591k.3", "item_index": "КБ1", "version": 0, "fields": {"phone": "+7 900 000-01-23"}}
     assert client.put("/api/shipping/item-addressee", json=body).status_code == 200
-    assert save(client, fields={"phone": "456"}).status_code == 409
+    assert save(client, fields={"phone": "+7 900 000-04-56"}).status_code == 409
     with sessions() as session:
         assert len(list(session.scalars(select(ItemAddresseeRow)))) == 1
-    line = {"item_index": "КБ1", "version": 1, "fields": {"phone": "456"}}
+    line = {"item_index": "КБ1", "version": 1, "fields": {"phone": "+7 900 000-04-56"}}
     response = client.put("/api/shipping/item-addressees/bulk", json={"project": PROJECT, "items": [line, line]})
     assert response.status_code == 422
 
@@ -196,17 +196,17 @@ def test_alias_uses_one_row_and_rejects_duplicate_indices(env):
 def test_bulk_success_preserves_other_fields_and_cleared_receiver_is_not_fallback(env):
     client, _ = env
     first, second = _stock(client), _stock(client, "КБ2")
-    _card(client, receiver="Проект", phone="123", shipping_point="Москва")
+    _card(client, receiver="Проект", phone="+7 900 000-01-23", shipping_point="Москва")
     response = client.put("/api/shipping/item-addressees/bulk", json={"project": PROJECT, "items": [
-        {"item_index": index, "version": 0, "fields": {"phone": "456"}} for index in ("КБ1", "КБ2")
+        {"item_index": index, "version": 0, "fields": {"phone": "+7 900 000-04-56"}} for index in ("КБ1", "КБ2")
     ]})
     assert response.status_code == 200, response.text
-    assert all(item["version"] == 1 and item["overrides"] == {"phone": "456"} for item in view(client).values())
+    assert all(item["version"] == 1 and item["overrides"] == {"phone": "+7 900 000-04-56"} for item in view(client).values())
     response = client.post("/api/shipping/shipments", json={"shipping_point": "   ",
         "lines": [{"good_id": good["id"], "quantity": "1"} for good in (first, second)]})
     assert response.status_code == 200, response.text
     assert response.json()["shipment"]["shipping_point"] == "Москва"
-    assert response.json()["shipment"]["phone"] == "456"
+    assert response.json()["shipment"]["phone"] == "+7 900 000-04-56"
     assert save(client, version=1, fields={"receiver": ""}).status_code == 200
     assert view(client)["КБ1"]["effective"]["receiver"] == ""
     response = client.post("/api/shipping/shipments", json={"lines": [{"good_id": first["id"], "quantity": "1"}]})
@@ -218,7 +218,7 @@ def test_viewer_can_read_but_cannot_write_kb_destinations(env):
     _stock(client)
     _as(replace(STOREKEEPER, permissions={"shipping_goods": "view"}))
     assert view(client)["КБ1"]["version"] == 0
-    assert save(client, fields={"phone": "123"}).status_code == 403
+    assert save(client, fields={"phone": "+7 900 000-01-23"}).status_code == 403
 
 
 def test_different_project_document_defaults_are_not_silently_merged(env):

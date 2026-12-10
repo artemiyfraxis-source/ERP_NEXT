@@ -6,6 +6,7 @@ import { Banners, readyForTrack, ShipStatus, useMutate } from "./ShipmentCard";
 import { Readiness } from "./ShipmentData";
 import { compareShipments, shipmentDateKind, shipmentDay } from "./shipmentOrder";
 import { formatDay } from "./format";
+import { canonicalTrack, trackProblem, trackWarning } from "./phone";
 
 /* «Трек…» (владелец 29.10.2026): трек-номер ТК кладовщик вписывает, когда у упакованной отправки есть УПД и ТК —
    раньше сервер его не примет. Одна строка на отправку КБ. */
@@ -24,6 +25,8 @@ export function TrackWindow({ title, shipments, reload, close }: {
         const ready = readyForTrack(shipment) || Boolean(shipment.track_number);
         const gaps = shipment.missing_ship.filter((gap) => gap !== "трек-номер");
         const value = tracks[shipment.id] ?? "";
+        const problem = value.trim() && value.trim() !== shipment.track_number ? trackProblem(value) : "";
+        const clean = canonicalTrack(value) ?? value.trim();
         return <div key={shipment.id} className="intake-track-row" role="group" aria-label={`Трек ${shipmentTitle(shipment)}`}>
           <div className="intake-track-head"><strong>{shipmentTitle(shipment)}</strong><ShipStatus status={shipment.status} />
             <span>{formatDay(shipmentDay(shipment))} · {shipmentDateKind(shipment)}</span>
@@ -32,9 +35,12 @@ export function TrackWindow({ title, shipments, reload, close }: {
           <div className="intake-window-actions">
             {!ready && <span className="tone-warn">Трек вносится, когда есть УПД и ТК{gaps.length ? ` — не хватает: ${gaps.join(", ")}` : ""}</span>}
             <label className="ship-inline">Трек-номер<input aria-label={`Трек-номер ${shipmentTitle(shipment)}`} autoComplete="off" maxLength={255} disabled={!ready}
-              value={value} onChange={(event) => setTracks({ ...tracks, [shipment.id]: event.target.value })} /></label>
-            <button type="button" className="primary" disabled={!ready || Boolean(busy) || !value.trim() || value.trim() === shipment.track_number}
-              onClick={() => void mutate(`track:${shipment.id}`, () => intakeApi.saveTrack(shipment, value), `Трек сохранён: ${shipmentTitle(shipment)} · ${value.trim()}`)}>Сохранить трек</button>
+              value={value} aria-invalid={problem ? true : undefined} onChange={(event) => setTracks({ ...tracks, [shipment.id]: event.target.value })}
+              onBlur={() => setTracks({ ...tracks, [shipment.id]: clean })} /></label>
+            {problem && <span className="field-error tone-danger" role="alert">{problem}</span>}
+            {!problem && value.trim() !== shipment.track_number && trackWarning(value) && <span className="field-error tone-warn" role="status">{trackWarning(value)}</span>}
+            <button type="button" className="primary" disabled={!ready || Boolean(busy) || !value.trim() || clean === shipment.track_number || Boolean(problem)}
+              onClick={() => void mutate(`track:${shipment.id}`, () => intakeApi.saveTrack(shipment, clean), `Трек сохранён: ${shipmentTitle(shipment)} · ${clean}`)}>Сохранить трек</button>
           </div>
         </div>;
       })}

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryValues, type ItemAddressee, type Shipment } from "./api";
-import { CARRIERS, termsText } from "./carriers";
+import { termsText } from "./carriers";
+import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
 import { compareShipments } from "./shipmentOrder";
 import { deliveryGroups, intakeApi, type DispatchShipment, type IntakeRow } from "./productionIntakeApi";
 import { Banners, BoxesEditor, readyForTrack, readyToShip, useMutate, useShipmentPrint, type CardRights, type Mutate } from "./ShipmentCard";
-import { DASH, DashButton, UPD_TYPES, filledText, gapCodes } from "./ShipmentData";
+import { DASH, filledText, gapCodes } from "./ShipmentData";
 import { ShipmentDataWindow } from "./ShipmentData";
 import { GapCell } from "./ShipmentDataTable";
 import { saveShipment } from "./shipmentSaves";
@@ -157,7 +158,7 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     carrier: carrierTrip && !filledText(value("carrier")), upd_type: !value("upd_type"),
   };
   const noUpd = value("upd_type") === "БЕЗ УПД";
-  const names: Record<DataKey, string> = { receiver: "организация", contact: "получатель", phone: "телефон", shipping_point: "адрес", terms: "способ доставки", carrier: "ТК", upd_type: "тип УПД" };
+  const names: Record<DataKey, string> = { receiver: "организация", contact: "получатель", phone: "телефон", shipping_point: "адрес", terms: "способ доставки", carrier: "перевозчик", upd_type: "тип УПД" };
   const open = (Object.keys(need) as DataKey[]).filter((key) => need[key]).map((key) => names[key]);
 
   const useLast = () => {
@@ -213,6 +214,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
     if (over) { setProblem(`${over.item_index}: можно упаковать не больше ${permittedPack(over)}`); return; }
     if (!layoutOk) { setProblem("Разложите всё упакованное по коробам: у каждой КБ сумма по местам должна совпасть, пустых мест быть не должно."); return; }
     if (badWeight >= 0) { setProblem(`Место ${badWeight + 1}: вес — число в кг, например 12,5`); return; }
+    const summary = problemSummary(deliveryProblems({ phone: value("phone") }, { phone: String(base?.phone ?? "") }));
+    if (summary) { setProblem(summary); return; }
     const lines = chosen.map((row) => ({ good_id: String(row.good_id), version: row.good_version ?? 0, quantity: String(qty[kbKey(row)]).replace(",", ".") }));
     const boxBody = boxes.map((box) => ({ kind: box.kind, dims: box.dims.trim(), net: box.net.trim(), gross: box.gross.trim(), seal: box.seal.trim(),
       items: totals.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) }));
@@ -255,11 +258,6 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         + (reissued ? ". Состав PL/DN изменился — перепечатайте PL, DN и этикетки коробов" : "") + (warning ? `. ${warning}` : "");
     });
   };
-
-  const textCell = (key: DataKey, label: string, type: "text" | "tel" = "text") => <td className={need[key] ? "pw-need" : undefined}>
-    <span className="pw-cell"><input className="pw-t" aria-label={label} type={type} placeholder="вписать" value={value(key)} disabled={!canEdit}
-      onChange={(event) => set(key, event.target.value)} onBlur={type === "tel" ? (event) => set("phone", event.target.value.trim()) : undefined} />
-      {canEdit && <DashButton label={label.toLowerCase()} on={value(key) === DASH} onClick={() => set(key, DASH)} />}</span></td>;
 
   return <>
     {groups.length > 1 && <div className="item-delivery-groups" aria-label="Группы доставки">
@@ -335,30 +333,10 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
       </div>
 
       <Step no={3} title="Данные отправки"><span className="pw-hint">— заполните сейчас или поставьте «—», если их нет; менеджер может дописать позже</span></Step>
-      <div className="table-scroll"><table className="pw-table">
-        <thead><tr><th>Организация</th><th>Получатель</th><th>Телефон</th><th>Адрес доставки</th><th>Способ доставки</th><th>ТК</th><th>Тип УПД</th></tr></thead>
-        <tbody><tr>
-          {textCell("receiver", "Организация")}
-          {textCell("contact", "Получатель")}
-          {textCell("phone", "Телефон", "tel")}
-          {pickup ? <td><span className="muted">самовывоз — адрес не нужен</span></td> : textCell("shipping_point", "Адрес доставки")}
-          <td className={need.terms ? "pw-need" : undefined}><select className="pw-t" aria-label="Способ доставки" value={value("terms")} onChange={(event) => {
-            set("terms", event.target.value);
-            if (event.target.value === "САМОВЫВОЗ") set("carrier", "Самовывоз"); else if (value("carrier") === "Самовывоз") set("carrier", "");
-          }}>
-            <option value="">не выбран</option><option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select></td>
-          <td className={need.carrier ? "pw-need" : undefined}>{carrierTrip
-            ? <select className="pw-t" aria-label="ТК" value={value("carrier")} onChange={(event) => set("carrier", event.target.value)}>
-              <option value="">не выбран</option>{CARRIERS.filter((name) => name !== "Самовывоз").map((name) => <option key={name} value={name}>{name}</option>)}
-              {value("carrier") && !(CARRIERS as readonly string[]).includes(value("carrier")) && <option value={value("carrier")}>{value("carrier")}</option>}</select>
-            : <span className="muted">{pickup ? "Самовывоз" : "—"}</span>}</td>
-          <td className={need.upd_type ? "pw-need" : undefined}><span className="pw-cell">
-            <select className="pw-t" aria-label="Тип УПД" value={value("upd_type")} onChange={(event) => set("upd_type", event.target.value)}>
-              <option value="">не выбран</option>{UPD_TYPES.map(([key, text]) => <option key={key} value={key}>{text}</option>)}
-              {noUpd && <option value="БЕЗ УПД">— нет УПД —</option>}</select>
-            <DashButton label="тип УПД" on={noUpd} title="УПД нет — отправляем без него" onClick={() => set("upd_type", "БЕЗ УПД")} /></span></td>
-        </tr></tbody>
-      </table></div>
+      <DeliveryFields className="wide-grid" values={{ receiver: value("receiver"), contact: value("contact"), phone: value("phone"), shipping_point: value("shipping_point"),
+        terms: value("terms"), carrier: value("carrier"), upd_type: value("upd_type") }} stored={{ phone: String(base?.phone ?? "") }}
+        disabled={!canEdit} showDash={canEdit} noUpd={noUpd} required={need}
+        onChange={(patch) => { for (const [key, text] of Object.entries(patch)) set(key as DataKey, text); }} />
 
       <div className="pw-bar">
         <span className="pw-grow">{chosen.length

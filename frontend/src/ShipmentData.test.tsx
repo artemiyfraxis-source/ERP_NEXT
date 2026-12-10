@@ -80,7 +80,7 @@ describe("ShipmentDataWindow read-only mode", () => {
     for (const label of ["Организация", "Получатель", "Телефон", "Адрес доставки", "Комментарий для склада", "№ УПД"]) {
       expect(screen.getByLabelText(label)).toHaveAttribute("readonly");
     }
-    for (const label of ["Тип доставки", "Перевозчик", "Тип УПД", "Дата УПД"]) {
+    for (const label of ["Способ доставки", "Перевозчик", "Тип УПД", "Дата УПД"]) {
       expect(screen.getByLabelText(label)).toBeDisabled();
     }
     expect(screen.getByRole("link", { name: "Файл ЭДО · открыть" })).toHaveAttribute("href", shipment.upd_url);
@@ -130,7 +130,7 @@ describe("ShipmentDataWindow read-only mode", () => {
   it.each([undefined, false])("denies correction by default and keeps closed fields read-only: %s", (canCorrectHistory) => {
     render(<ShipmentDataWindow shipment={historical} canCorrectHistory={canCorrectHistory} close={vi.fn()} onSaved={vi.fn()} />);
     expect(screen.queryByRole("button", { name: "Исправить историю" })).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Тип доставки")).toBeDisabled();
+    expect(screen.getByLabelText("Способ доставки")).toBeDisabled();
     expect(screen.getByLabelText("Тип УПД")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Сохранить" })).not.toBeInTheDocument();
   });
@@ -175,7 +175,7 @@ describe("ShipmentDataWindow read-only mode", () => {
     const head = vi.spyOn(shippingApi, "head");
     const documents = vi.spyOn(shippingApi, "documents").mockResolvedValue({ shipment: { ...historical, status: "Отгружена", version: 5 } });
     render(<ShipmentDataWindow shipment={{ ...historical, status: "Отгружена" }} close={vi.fn()} onSaved={vi.fn()} />);
-    expect(screen.getByLabelText("Тип доставки")).toBeDisabled();
+    expect(screen.getByLabelText("Способ доставки")).toBeDisabled();
     fireEvent.change(screen.getByLabelText("№ УПД"), { target: { value: "УПД-42" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(documents).toHaveBeenCalled());

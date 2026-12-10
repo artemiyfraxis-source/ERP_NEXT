@@ -21,7 +21,7 @@ function Head({ value = shipment, reload = vi.fn() }: { value?: Shipment; reload
   return <><Banners error={error} notice={notice} /><ShipmentHead shipment={value} busy={busy} mutate={mutate} /></>;
 }
 
-it.each(["Адрес отгрузки", "Получатель", "Телефон"])("explains and saves an empty snapshot %s", async (label) => {
+it.each(["Адрес доставки", "Получатель", "Телефон"])("explains and saves an empty snapshot %s", async (label) => {
   const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ shipment })));
   vi.stubGlobal("fetch", fetcher);
   render(<Head />);
@@ -31,7 +31,7 @@ it.each(["Адрес отгрузки", "Получатель", "Телефон"
   fireEvent.change(input, { target: { value: "" } });
   fireEvent.blur(input);
   await screen.findByText("Отправка сохранена");
-  const fields: Record<string, string> = { "Адрес отгрузки": "shipping_point", "Получатель": "contact", "Телефон": "phone" };
+  const fields: Record<string, string> = { "Адрес доставки": "shipping_point", "Получатель": "contact", "Телефон": "phone" };
   expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ version: 3, [fields[label]]: "" });
 });
 
@@ -52,13 +52,13 @@ it("shows a failed refresh and keeps shipment fields available for correction", 
   render(<Head />);
   fireEvent.click(screen.getByRole("button", { name: "Взять данные КБ" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("разные данные доставки");
-  expect(screen.getByLabelText("Адрес отгрузки от 16.11 09:00")).toHaveValue("Москва");
+  expect(screen.getByLabelText("Адрес доставки от 16.11 09:00")).toHaveValue("Москва");
   await waitFor(() => expect(screen.getByRole("button", { name: "Взять данные КБ" })).toBeEnabled());
 });
 
 it("keeps the project inheritance hint for legacy shipments", () => {
   render(<Head value={{ ...shipment, delivery_snapshot_at: null }} />);
-  expect(screen.getByLabelText("Адрес отгрузки от 16.11 09:00")).toHaveAttribute("placeholder", "пусто — из карточки проекта");
+  expect(screen.getByLabelText("Адрес доставки от 16.11 09:00")).toHaveAttribute("placeholder", "пусто — из карточки проекта");
   expect(screen.queryByRole("button", { name: "Взять данные КБ" })).not.toBeInTheDocument();
 });
 

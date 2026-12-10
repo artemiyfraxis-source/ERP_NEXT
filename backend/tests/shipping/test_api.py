@@ -62,7 +62,7 @@ def test_bulk_project_card_readiness_includes_virtual_defaults_without_writes(sh
     client = shipping_api
     client.put("/api/shipping/project-addressee", json={"project": "PART", "receiver": "Получатель"})
     client.put("/api/shipping/project-addressee", json={
-        "project": "PICKUP", "receiver": "Получатель", "phone": "+7", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
+        "project": "PICKUP", "receiver": "Получатель", "phone": "+7 900 000-00-01", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
         "upd_number": "УПД-1",
     })
     params = [("project", project) for project in ["EMPTY", "PART", "PICKUP", "EMPTY"]]
@@ -85,7 +85,7 @@ def test_project_card_readiness_is_not_shipment_readiness_or_pack_permission(shi
     for carrier in ["Свой курьер", "Свой курьер до клиента", "Самовывоз"]:
         project = carrier
         card = client.put("/api/shipping/project-addressee", json={
-            "project": project, "receiver": "Получатель", "phone": "+7", "carrier": carrier, "upd_type": "БУМАГА",
+            "project": project, "receiver": "Получатель", "phone": "+7 900 000-00-01", "carrier": carrier, "upd_type": "БУМАГА",
         }).json()["addressee"]
         assert card["dispatch_gaps"] == (["условия доставки", "№ УПД", "файл УПД"] if carrier == "Самовывоз"
                                          else ["условия доставки", "адрес доставки", "№ УПД", "файл УПД"])
@@ -130,7 +130,7 @@ def test_project_warehouse_comment_notifies_storekeepers_once_per_change(shippin
     assert "портал" not in messages[0]["body"] and "591К.3" in messages[0]["body"]
     assert messages[0]["link"] == "section=intake&q=591%D0%9A.3"  # SHELL-10: leads to the project on the screen
     client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": card["version"], "note": "В понедельник сами приедут"})
-    other = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": card["version"], "phone": "+7"}).json()["addressee"]
+    other = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": card["version"], "phone": "+7 900 000-00-01"}).json()["addressee"]
     assert len(comment_notifications()) == 1
     cleared = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "version": other["version"], "note": ""})
     assert cleared.status_code == 200
@@ -187,7 +187,7 @@ def test_shipment_warehouse_comment_notifies_storekeepers_once_per_change(shippi
     assert messages[0]["link"].startswith("section=intake&tab=journal&q=") and "&shipment=" in messages[0]["link"]
     same = client.put(endpoint, json={"version": changed["version"], "note": " В понедельник сами приедут "}).json()["shipment"]
     assert same["version"] == changed["version"]
-    other = client.put(endpoint, json={"version": same["version"], "phone": "+7"}).json()["shipment"]
+    other = client.put(endpoint, json={"version": same["version"], "phone": "+7 900 000-00-01"}).json()["shipment"]
     assert len(comment_notifications()) == 1
     cleared = client.put(endpoint, json={"version": other["version"], "note": ""})
     assert cleared.status_code == 200 and cleared.json()["shipment"]["note"] == ""
@@ -229,7 +229,7 @@ def test_shipping_api_track_required_and_dispatch_without_track(shipping_api, ca
     good = client.post(f"/api/shipping/goods/{good['id']}/accept", json={"confirm_beyond_tasks": True, "version": good["version"], "quantity": "2"}).json()["good"]
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": terms, "carrier": carrier,
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": terms, "carrier": carrier,
         "upd_type": "ЭДО", "upd_number": "123", "upd_url": "https://files.example/upd.pdf", "lines": [{"good_id": good["id"], "quantity": "2"}],
     })
     assert made.status_code == 200, made.text
@@ -254,7 +254,7 @@ def test_finished_good_partial_shipment_and_close_gates(shipping_api):
     good = accepted.json()["good"]
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "ДОСТАВКА ТК", "carrier": "СДЭК",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "ДОСТАВКА ТК", "carrier": "СДЭК",
         "upd_type": "ЭДО", "lines": [{"good_id": good["id"], "quantity": "10"}],
     })
     shipment = made.json()["shipment"]
@@ -301,7 +301,7 @@ def _picked_shipment(client, lines: list[tuple[dict, str]]) -> dict:
     # SH-1: creation picks at once; no_docs stops at «Собрана», the state these tests start from.
     permit_fixture_goods(client)
     shipment = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
         "upd_number": "УПД-1", "no_docs": True, "lines": [{"good_id": good["id"], "quantity": quantity} for good, quantity in lines],
     }).json()["shipment"]
     assert shipment["status"] == "Собрана"
@@ -400,7 +400,7 @@ def _good_with_stock(client, *, project="591К.3", item_index="КБ1", accepted=
 def test_acceptance_notifies_about_missing_address_only_for_delivery(shipping_api, terms, carrier, address_required):
     client = shipping_api
     card = client.put("/api/shipping/project-addressee", json={
-        "project": "591К.3", "receiver": "Получатель", "phone": "1", "terms": terms,
+        "project": "591К.3", "receiver": "Получатель", "phone": "+7 900 000-00-02", "terms": terms,
         "carrier": carrier, "upd_type": "ЭДО", "upd_number": "УПД-1",
     })
     assert card.status_code == 200, card.text
@@ -422,7 +422,7 @@ def test_acceptance_notifies_about_missing_address_only_for_delivery(shipping_ap
 def _create(client, lines, **extra):
     permit_fixture_goods(client)
     return client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ",
         "upd_type": "ЭДО", "upd_number": "УПД-1", "lines": lines, **extra,
     })
 
@@ -584,12 +584,12 @@ def test_head_edit_sets_delivery_terms_and_carrier(shipping_api):
     shipment = client.post("/api/shipping/shipments", json={"lines": [{"good_id": good["id"], "quantity": "5"}]}).json()["shipment"]
 
     edited = client.put(f"/api/shipping/shipments/{shipment['id']}/head", json={
-        "version": shipment["version"], "terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "phone": " 8925 ",
+        "version": shipment["version"], "terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "phone": " 8 925 111 22 33 ",
     })
 
     assert edited.status_code == 200, edited.text
     body = edited.json()["shipment"]
-    assert (body["terms"], body["carrier"], body["phone"]) == ("ДОСТАВКА ТК", "СДЭК", "8925")
+    assert (body["terms"], body["carrier"], body["phone"]) == ("ДОСТАВКА ТК", "СДЭК", "+7 925 111-22-33")
     assert _shipment(client, shipment["id"])["terms"] == "ДОСТАВКА ТК"
 
 def test_tk_note_endpoint_saves_without_boxes_with_version_journal_and_notification(shipping_api):
@@ -684,7 +684,7 @@ def test_legacy_open_shipment_follows_project_card_until_closed_and_head_edit_ov
 def test_closed_shipment_keeps_its_address_when_project_card_changes(shipping_api):
     client = shipping_api
     good = _stocked_good(client, "КБ1", "5")
-    card = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "shipping_point": "Москва", "upd_type": "ЭДО", "phone": "+7 900", "terms": "САМОВЫВОЗ"}).json()["addressee"]
+    card = client.put("/api/shipping/project-addressee", json={"project": "591К.3", "shipping_point": "Москва", "upd_type": "ЭДО", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ"}).json()["addressee"]
     permit_fixture_goods(client)
     shipment = client.post("/api/shipping/shipments", json={"lines": [{"good_id": good["id"], "quantity": "5"}]}).json()["shipment"]
     shipment = client.put(f"/api/shipping/shipments/{shipment['id']}/documents", json={
@@ -713,7 +713,7 @@ def test_first_shipment_without_card_does_not_seed_project_defaults(shipping_api
     no_terms = client.post("/api/shipping/shipments", json={"shipping_point": "Москва", "upd_type": "ЭДО", "lines": lines})
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "lines": lines,
+        "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "lines": lines,
     })
     card = client.get("/api/shipping/project-addressee", params={"project": "591К.3"}).json()["addressee"]
 

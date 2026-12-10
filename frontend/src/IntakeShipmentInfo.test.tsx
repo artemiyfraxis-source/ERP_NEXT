@@ -133,7 +133,8 @@ describe("IntakeShipmentInfo", () => {
   it("empty values are a calm «—», pickup hides the carrier and the address", () => {
     show({ ...base, terms: "САМОВЫВОЗ", carrier: "Самовывоз", phone: "", contact: "", shipping_point: "Склад", track_number: "", track_required: false, missing_ship: [] });
     const recipient = screen.getByRole("region", { name: "Получатель" });
-    for (const label of ["Получатель", "Адрес"]) expect(recipient.querySelector(`[data-label="${label}"]`)).toHaveTextContent("—");
+    expect(recipient.querySelector('[data-label="Получатель"]')).toHaveTextContent("—");
+    expect(recipient.querySelector('[data-label="Адрес"]')).toHaveTextContent("самовывоз");
     // Телефон нужен и самовывозу: пустой — «внести», а не тихий прочерк.
     expect(recipient.querySelector('[data-label="Телефон"]')).toHaveTextContent("внести");
     expect(screen.getByRole("region", { name: "Доставка" }).querySelector('[data-label="ТК"]')).toHaveTextContent("—");

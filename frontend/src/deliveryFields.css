@@ -1,0 +1,32 @@
+/* Общие поля доставки (`deliveryFields.tsx`): сетка из колонок по ширине окна, ошибка — под полем. */
+.delivery-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 16px; }
+@media (min-width: 1100px) { .delivery-fields.wide-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .delivery-fields { grid-template-columns: minmax(0, 1fr); } }
+.delivery-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.delivery-field.wide { grid-column: 1 / -1; }
+.delivery-field > label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.delivery-label { color: var(--muted-foreground); font-size: 12px; }
+.delivery-input { display: flex; gap: 6px; align-items: center; }
+.delivery-input > input { flex: 1; min-width: 0; }
+.delivery-field input, .delivery-field select { min-height: 36px; box-sizing: border-box; }
+.delivery-field.need input, .delivery-field.need select { border-color: var(--warn-border); background: var(--warn-soft); }
+.delivery-field .field-error { font-size: 12px; color: var(--tone-danger); }
+.delivery-field input[aria-invalid="true"] { border-color: var(--tone-danger); }
+.ship-comment { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; font-size: 13px; }
+.delivery-fields.delivery-wide { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.win-x { min-width: 32px; height: 32px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 18px; line-height: 1; cursor: pointer; }
+.win-x:hover:not(:disabled) { background: var(--accent); }
+@media (pointer: coarse) { .win-x { min-height: 44px; min-width: 44px; } }
+/* Карточки доски без отправки: блоки доставки по группам КБ; в ряд — три блока группы, «Срок и комментарии» — полосой. */
+.intake-group { margin: 0 0 8px; }
+.intake-group-title { margin: 8px 0 4px; font-size: 13px; font-weight: 600; color: var(--muted-foreground); }
+@media (min-width: 1100px) { .board-window .intake-info .intake-panels.intake-panels-three { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+.board-window-foot { position: sticky; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-top: 12px; padding: 10px 0 0; border-top: 1px solid var(--border); background: var(--card); }
+/* Окно карточки доски 1280 px: на ноутбуке блоки 2 × 2, на широком мониторе (окно не больше экрана) — четыре в ряд. */
+.board-window .intake-info .intake-panels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.board-window .intake-info .intake-strip-section { grid-column: auto; }
+.board-window .intake-info .intake-strip-section .intake-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (min-width: 1700px) { .board-window .intake-info .intake-panels:not(.intake-panels-three) { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 899px) { .board-window .intake-info .intake-panels { grid-template-columns: 1fr; } }
+.board-window .intake-info .intake-panels-three + .intake-panels { grid-template-columns: 1fr; }
+@media (max-width: 899px) { .board-window .intake-info .intake-panels.intake-panels-three { grid-template-columns: 1fr; } }

@@ -1,6 +1,7 @@
 import { api, shippingApi, type Shipment } from "./api";
 import { PICKUP_CARRIER, termsFor } from "./carriers";
 import { filledText } from "./ShipmentData";
+import { canonicalPhone, canonicalTrack, PHONE_PROBLEM, TRACK_PROBLEM } from "./phone";
 import type { DispatchShipment } from "./productionIntakeApi";
 
 /* Сохранение полей отправки с экрана «Приёмка с производства» (владелец 26.11, v2): только существующие правки сервера.
@@ -48,7 +49,12 @@ const changed = (shipment: Shipment, draft: ShipmentDraft, key: DraftKey) =>
 export function headPatch(shipment: Shipment, draft: ShipmentDraft): Record<string, string | null> {
   const patch: Record<string, string | null> = {};
   for (const key of HEAD_KEYS) if (changed(shipment, draft, key)) {
-    const value = draft[key]!.trim();
+    let value = draft[key]!.trim();
+    if (key === "phone") {  // телефон — одна форма; отказ — словами под полем (то же правило, что у сервера)
+      const phone = canonicalPhone(value);
+      if (phone === null) throw new Error(PHONE_PROBLEM);
+      value = phone;
+    }
     patch[key] = value === "" && (key === "terms" || key === "deadline") ? null : value;
   }
   if ("carrier" in patch && !("terms" in patch)) {
@@ -58,6 +64,14 @@ export function headPatch(shipment: Shipment, draft: ShipmentDraft): Record<stri
   if (patch.terms === "САМОВЫВОЗ" && !("carrier" in patch) && shipment.carrier.trim() !== PICKUP_CARRIER) patch.carrier = PICKUP_CARRIER;
   if (patch.terms === "ДОСТАВКА ТК" && !("carrier" in patch) && shipment.carrier.trim() === PICKUP_CARRIER) patch.carrier = "";
   return patch;
+}
+
+/** Трек: приводится к одной форме, только когда его меняют (сохранённый не переписывается); мусор — отказ словами. */
+function trackValue(shipment: Shipment, draft: ShipmentDraft): string {
+  if (!changed(shipment, draft, "track_number")) return storedValue(shipment, "track_number").trim();
+  const track = canonicalTrack(draft.track_number!);
+  if (track === null) throw new Error(TRACK_PROBLEM);
+  return track;
 }
 
 /** Тело `PUT /documents`: все пять значений — изменённые из черновика, остальные как есть (трек никогда не теряется). */
@@ -72,7 +86,7 @@ export function documentsBody(shipment: Shipment, draft: ShipmentDraft): Record<
     upd_number: noUpd ? "" : value("upd_number"),
     upd_date: noUpd ? null : value("upd_date") || null,
     upd_url: value("upd_url"),
-    track_number: value("track_number"),
+    track_number: trackValue(shipment, draft),
   };
 }
 

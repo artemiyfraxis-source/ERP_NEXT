@@ -1,8 +1,10 @@
 import { shipmentTitle } from "./shipmentTitle";
+import { canonicalTrack, trackProblem, trackWarning } from "./phone";
 import { useEffect, useMemo, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { failureText, shippingApi, type Shipment } from "./api";
-import { CarrierSelect, isPickup, needsTrack, termsFor, termsText } from "./carriers";
+import { PICKUP_CARRIER, isPickup, needsTrack, termsFor, termsText } from "./carriers";
+import { DeliveryFields, deliveryProblems, type DeliveryKey } from "./deliveryFields";
 import { readFile } from "./DispatchCard";
 import { formatDate, formatDay } from "./format";
 import { shipmentDateKind, shipmentDay } from "./shipmentOrder";
@@ -229,6 +231,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
   const documentsActions = (canEdit && open) || (canWarehouse && onlyUpdBlocks(shipment));
   const extraActions = (canEdit && got && (active || Boolean(shipment.pl_number && shipment.status === "Отгружена"))) || (canEdit && open) || (canUnship && shipped) || (canManage && active);
   const trackOpen = readyForTrack(shipment) || Boolean(shipment.track_number);
+  const trackError = documents.track_number.trim() && documents.track_number.trim() !== shipment.track_number ? trackProblem(documents.track_number) : "";
   return <article className={`ship-card${shipment.status === "Отменена" ? " cancelled" : ""}`} aria-label={`Отправка ${shipmentTitle(shipment)}`}>
     <div className="ship-card-head">
       <strong>{shipmentTitle(shipment)}</strong><ShipStatus status={shipment.status} />
@@ -269,11 +272,14 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
           <label>Тип УПД<select aria-label={`Тип УПД ${shipmentTitle(shipment)}`} value={documents.upd_type} onChange={(event) => setDocuments({ ...documents, upd_type: event.target.value })}><option value="">{`из карточки проекта${shipment.inherited.includes("upd_type") && shipment.upd_type ? `: ${updLabel(shipment.upd_type)}` : ""}`}</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
           <label>№ УПД<input value={documents.upd_number} onChange={(event) => setDocuments({ ...documents, upd_number: event.target.value })} /></label>
           <label>Дата УПД<input type="date" value={documents.upd_date} onChange={(event) => setDocuments({ ...documents, upd_date: event.target.value })} /></label>
-          <label>Трек-номер<input aria-label={`Трек-номер ${shipmentTitle(shipment)}`} disabled={!trackOpen} title={trackOpen ? undefined : "Трек вносится, когда есть УПД и ТК"} value={documents.track_number} onChange={(event) => setDocuments({ ...documents, track_number: event.target.value })} /></label>
+          <label>Трек-номер<input aria-label={`Трек-номер ${shipmentTitle(shipment)}`} disabled={!trackOpen} title={trackOpen ? undefined : "Трек вносится, когда есть УПД и ТК"} value={documents.track_number} aria-invalid={trackError ? true : undefined}
+            onChange={(event) => setDocuments({ ...documents, track_number: event.target.value })} onBlur={() => setDocuments({ ...documents, track_number: canonicalTrack(documents.track_number) ?? documents.track_number.trim() })} />
+            {trackError && <span className="field-error tone-danger" role="alert">{trackError}</span>}
+            {!trackError && documents.track_number.trim() !== shipment.track_number && trackWarning(documents.track_number) && <span className="field-error tone-warn" role="status">{trackWarning(documents.track_number)}</span>}</label>
         </div>}
         <div className="ship-actions">
           {canEdit && open && !withoutUpd(shipment) && <label className="secondary file-button">Загрузить УПД<input type="file" accept=".pdf,image/*" aria-label={`Загрузить УПД ${shipmentTitle(shipment)}`} hidden onChange={(event) => { uploadUpd(event.target.files?.[0]); event.target.value = ""; }} /></label>}
-          {canEdit && open && <button type="button" className="secondary" disabled={disabled} onClick={() => void mutate(`docs:${shipment.id}`, () => shippingApi.documents(shipment.id, { version: shipment.version, ...documents, upd_url: shipment.upd_url, upd_type: documents.upd_type || null, upd_date: documents.upd_date || null }), "Данные УПД и доставки сохранены")}>Сохранить документы</button>}
+          {canEdit && open && <button type="button" className="secondary" disabled={disabled || Boolean(trackError)} onClick={() => void mutate(`docs:${shipment.id}`, () => shippingApi.documents(shipment.id, { version: shipment.version, ...documents, track_number: canonicalTrack(documents.track_number) ?? documents.track_number, upd_url: shipment.upd_url, upd_type: documents.upd_type || null, upd_date: documents.upd_date || null }), "Данные УПД и доставки сохранены")}>Сохранить документы</button>}
           {canWarehouse && onlyUpdBlocks(shipment) && <button type="button" className="secondary" disabled={disabled} onClick={() => setApproving(true)}>Разрешить без УПД</button>}
         </div>
       </div>}
@@ -391,8 +397,9 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
   </PageWindow>;
 }
 
+const HEAD_KEYS = ["receiver", "contact", "phone", "shipping_point", "carrier", "terms"] as const;
 const HEAD_FIELDS: Array<[keyof Shipment & string, string]> = [
-  ["receiver", "Организация"], ["contact", "Получатель"], ["phone", "Телефон"], ["shipping_point", "Адрес отгрузки"],
+  ["receiver", "Организация"], ["contact", "Получатель"], ["phone", "Телефон"], ["shipping_point", "Адрес доставки"],
 ];
 
 /** Fields save on blur. Only legacy shipments inherit cleared delivery fields from the project. */
@@ -420,16 +427,30 @@ export function ShipmentHead({ shipment, busy, mutate }: {
     const terms = termsFor(carrier);
     void mutate(`head:${shipment.id}:carrier`, () => shippingApi.head(shipment.id, { version: shipment.version, carrier, ...(terms && terms !== shipment.terms ? { terms } : {}) }), "Отправка сохранена");
   };
-  const pickup = isPickup(shipment.carrier);
   const snapshot = Boolean(shipment.delivery_snapshot_at);
   const mark = (key: string) => inherited(key) ? <small className="ship-inherited">из карточки проекта</small> : null;
   const hint = (key: string) => key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : snapshot
     ? "пусто — оставить пустым"
     : inherited(key) ? "" : "пусто — из карточки проекта";
+  const title = shipmentTitle(shipment);
+  const phoneProblem = deliveryProblems({ phone: draft.phone }, { phone: shipment.phone }).phone;
+  const saveText = (key: DeliveryKey) => {
+    if (key === "phone") { if (phoneProblem) return; }
+    save(key);
+  };
   return <div className="ship-form">
-    {HEAD_FIELDS.filter(([key]) => !(pickup && key === "shipping_point")).map(([key, label]) => <label key={key} className={key === "shipping_point" ? "ship-span2" : undefined}><span>{label}{mark(key)}</span><input aria-label={`${label} ${shipmentTitle(shipment)}`} disabled={Boolean(busy)} placeholder={hint(key)} value={draft[key]} onChange={(event) => setDraft({ ...draft, [key]: event.target.value })} onBlur={() => save(key)} /></label>)}
-    <label><span>ТК{mark("carrier")}</span><CarrierSelect label={`ТК ${shipmentTitle(shipment)}`} empty={inherited("carrier") ? "из карточки проекта" : "не выбрано"} disabled={Boolean(busy)} value={shipment.carrier} onChange={changeCarrier} /></label>
-    <label><span>Условия{mark("terms")}</span><span className="ship-terms" aria-label={`Условия доставки ${shipmentTitle(shipment)}`}>{termsText(shipment.terms) || "—"}</span></label>
+    <div className="ship-span2"><DeliveryFields className="wide-grid" suffix={` ${title}`} disabled={Boolean(busy)} hide={["upd_type"]}
+      values={{ receiver: draft.receiver, contact: draft.contact, phone: draft.phone, shipping_point: draft.shipping_point, terms: shipment.terms ?? "", carrier: isPickup(shipment.carrier) ? "" : shipment.carrier, upd_type: "" }}
+      stored={{ phone: shipment.phone }} placeholders={Object.fromEntries(HEAD_FIELDS.map(([key]) => [key, hint(key)]))} hints={Object.fromEntries(HEAD_KEYS.map((key) => [key, mark(key)]))}
+      onFieldBlur={(key) => { if (key === "receiver" || key === "contact" || key === "phone" || key === "shipping_point") saveText(key); }}
+      onChange={(patch) => {
+        const text = Object.fromEntries(Object.entries(patch).filter(([key]) => key === "receiver" || key === "contact" || key === "phone" || key === "shipping_point"));
+        if (Object.keys(text).length) setDraft({ ...draft, ...text });
+        if (patch.terms !== undefined) {
+          const carrier = patch.carrier === PICKUP_CARRIER ? PICKUP_CARRIER : patch.carrier ?? shipment.carrier;
+          if (patch.terms !== (shipment.terms ?? "")) void mutate(`head:${shipment.id}:terms`, () => shippingApi.head(shipment.id, { version: shipment.version, terms: patch.terms || null, ...(carrier !== shipment.carrier ? { carrier } : {}) }), "Отправка сохранена");
+        } else if (patch.carrier !== undefined) changeCarrier(patch.carrier);
+      }} /></div>
     <label>Срок отгрузки<input type="date" aria-label={`Дедлайн ${shipmentTitle(shipment)}`} disabled={Boolean(busy)} value={draft.deadline} onChange={(event) => setDraft({ ...draft, deadline: event.target.value })} onBlur={() => save("deadline")} /></label>
     <label className="ship-span2">Комментарий<AutoTextarea aria-label={`Комментарий ${shipmentTitle(shipment)}`} disabled={Boolean(busy)} value={draft.note} onChange={(note) => setDraft({ ...draft, note })} onBlur={() => save("note")} /></label>
     {snapshot && <div className="ship-span2">

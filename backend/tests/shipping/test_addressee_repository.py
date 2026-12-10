@@ -19,7 +19,7 @@ def test_addressee_list_loads_only_requested_rows_after_resolving_keys(projects,
     create_schema(engine)
     cards = {f"P{index:02}": ProjectAddressee(
         project=f"P{index:02}", version=index + 1, receiver=f"Получатель {index}", shipping_point="Москва",
-        contact="Иван", phone="+7", terms=DeliveryTerms.CARRIER, carrier="СДЭК", upd_type=UpdType.EDO,
+        contact="Иван", phone="+7 900 000-00-01", terms=DeliveryTerms.CARRIER, carrier="СДЭК", upd_type=UpdType.EDO,
         updated_by="Менеджер", updated_at=datetime(2026, 11, 2, 10), po="Заказ", plan_date=date(2026, 11, 5),
         note="Не кантовать", upd_number="УПД-1", upd_date=date(2026, 11, 2), upd_url="/external/upd.pdf",
         pack_decided_by="Менеджер", pack_decided_at=datetime(2026, 11, 2, 10),

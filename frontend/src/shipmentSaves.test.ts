@@ -53,6 +53,12 @@ describe("shipmentSaves", () => {
     expect(editableKeys(shipment({ status }), false).size).toBe(0);
   });
 
+  it("телефон и трек при записи приводятся к одной форме, мусор — отказ словами", () => {
+    expect(headPatch(shipment(), { phone: "8 (900) 555 01 91" })).toEqual({ phone: "+7 900 555-01-91" });
+    expect(() => headPatch(shipment(), { phone: "Самовывоз" })).toThrow("10 цифр после +7");
+    expect(documentsBody(shipment(), { track_number: " rb 123456789 ru " })).toMatchObject({ track_number: "RB123456789RU" });
+    expect(() => documentsBody(shipment(), { track_number: "AB#1" })).toThrow("не длиннее 40");
+  });
   it("a shipped track of «—» stays editable (empty for history correction), a real one does not", () => {
     expect(editableKeys(shipment({ status: "Отгружена", track_number: "—" }), true).has("track_number")).toBe(true);
     expect(editableKeys(shipment({ status: "Отгружена", track_number: "TRK-1" }), true).has("track_number")).toBe(false);
@@ -61,10 +67,10 @@ describe("shipmentSaves", () => {
   it("saves head → documents → carrier comment, each with the version from the previous answer", async () => {
     stub((url, body) => json({ shipment: shipment({ version: Number(body.version) + 1, ...(url.endsWith("/head") ? { phone: String(body.phone) } : {}),
       ...(url.endsWith("/documents") ? { upd_number: String(body.upd_number) } : {}), ...(url.endsWith("/tk-note") ? { tk_note: String(body.tk_note) } : {}) }) }));
-    const saved = await saveShipment(shipment(), { phone: "+7 111", upd_number: "У-9", tk_note: " Хрупкое ", contact: "Иванов" });
+    const saved = await saveShipment(shipment(), { phone: "+7 900 111-22-33", upd_number: "У-9", tk_note: " Хрупкое ", contact: "Иванов" });
     expect(calls.map((call) => [call.url.replace("/api/shipping/shipments/s1/", ""), call.method, call.body.version])).toEqual([
       ["head", "PUT", 3], ["documents", "PUT", 4], ["tk-note", "PUT", 5]]);
-    expect(calls[0].body).toEqual({ version: 3, phone: "+7 111" });
+    expect(calls[0].body).toEqual({ version: 3, phone: "+7 900 111-22-33" });
     expect(calls[1].body).toMatchObject({ track_number: "TRK-1", upd_url: "/api/shipping/files/f1" });
     expect(calls[2].body).toEqual({ version: 5, tk_note: "Хрупкое" });
     // Экран получает отправку из последнего ответа.
@@ -77,8 +83,8 @@ describe("shipmentSaves", () => {
     expect(calls).toEqual([]);
     stub((url, body) => url.endsWith("/head") ? json({ shipment: shipment({ version: 4, phone: String(body.phone) }) })
       : json({ detail: "Отгрузка изменилась после загрузки формы" }, 409));
-    const failure = await saveShipment(shipment(), { phone: "1", upd_number: "У-9" }).catch((reason) => reason);
+    const failure = await saveShipment(shipment(), { phone: "+7 900 222-33-44", upd_number: "У-9" }).catch((reason) => reason);
     expect(failure).toBeInstanceOf(PartialSaveError);
-    expect(failure).toMatchObject({ saved: true, shipment: { version: 4, phone: "1" } });
+    expect(failure).toMatchObject({ saved: true, shipment: { version: 4, phone: "+7 900 222-33-44" } });
   });
 });

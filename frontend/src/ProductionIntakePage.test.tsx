@@ -169,7 +169,7 @@ describe("доска по стадиям", () => {
     expect(within(cardsIn("На отгрузку")[0]).queryByRole("button", { name: "Отгрузить" })).toBeNull();
     fireEvent.click(within(cardsIn("На отгрузку")[0]).getByRole("button", { name: /^Открыть 711К\.3/ }));
     const shipWindow = await screen.findByRole("dialog", { name: /Карточка 711К\.3/ });
-    expect(within(shipWindow).getByRole("button", { name: "Отгрузить" })).toBeDisabled();
+    expect(within(shipWindow).getByRole("button", { name: /^Отгрузить/ })).toBeDisabled();
     expect(shipWindow.textContent).toContain("отгружает склад");
     cleanup();
     await load(viewer);
@@ -256,10 +256,10 @@ describe("доска по стадиям", () => {
     const dialog = await screen.findByRole("dialog", { name: /Карточка/ });
     fireEvent.click(within(dialog).getByRole("button", { name: "Редактировать: Документы" }));
     fireEvent.change(within(dialog).getByRole("textbox", { name: "№ УПД" }), { target: { value: "У-9" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
     fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
     expect(screen.getByRole("dialog", { name: /Карточка/ })).toBeInTheDocument();
-    fireEvent.click(within(screen.getByRole("dialog", { name: /Карточка/ })).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(within(screen.getByRole("dialog", { name: /Карточка/ })).getByRole("button", { name: "Закрыть окно" }));
     fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: /Карточка/ })).toBeNull());
   });
@@ -303,19 +303,19 @@ describe("доска по стадиям", () => {
     // Окно карточки: флажки у КБ, «Принять выбранные» — только отмеченные; несданная КБ без подставленного остатка.
     fireEvent.click(within(cardsIn("Производство")[0]).getByRole("button", { name: /^Открыть 800К\.1/ }));
     const card = await screen.findByRole("dialog", { name: /Карточка 800К\.1/ });
-    expect(within(card).getByRole("checkbox", { name: "Принять КБ3" })).toBeChecked();
-    expect(within(card).getByRole("checkbox", { name: "Принять КБ1" })).not.toBeChecked();
-    fireEvent.click(within(card).getByRole("checkbox", { name: "Принять КБ1" }));
-    fireEvent.click(within(card).getByRole("button", { name: "Принять выбранные (2 КБ)" }));
+    expect(within(card).getByRole("checkbox", { name: "Отметить КБ3" })).toBeChecked();
+    expect(within(card).getByRole("checkbox", { name: "Отметить КБ1" })).not.toBeChecked();
+    fireEvent.click(within(card).getByRole("checkbox", { name: "Отметить КБ1" }));
+    fireEvent.click(within(card).getByRole("button", { name: "Принять выбранные · 2 КБ" }));
     intake = screen.getAllByRole("dialog").at(-1)!;
     expect(intake.textContent).toMatch(/КБ1[\s\S]*КБ3/);
     expect(intake.textContent).not.toMatch(/КБ2|КБ4/);
     const quantities = [...intake.querySelectorAll("input")].filter((input) => input.type === "number" || input.inputMode === "decimal" || input.className.includes("ship-qty"));
     expect(quantities.map((input) => input.value)).toEqual(["", "4"]);
     fireEvent.click(within(intake).getByRole("button", { name: "Закрыть" }));
-    fireEvent.click(within(card).getByRole("checkbox", { name: "Принять КБ1" }));
-    fireEvent.click(within(card).getByRole("checkbox", { name: "Принять КБ3" }));
-    expect(within(card).getByRole("button", { name: "Принять выбранные (0 КБ)" })).toBeDisabled();
+    fireEvent.click(within(card).getByRole("checkbox", { name: "Отметить КБ1" }));
+    fireEvent.click(within(card).getByRole("checkbox", { name: "Отметить КБ3" }));
+    expect(within(card).queryByRole("button", { name: /Принять выбранные/ })).toBeNull();
   });
 
   it("«Сформировать DN» показывается, когда у отправки есть PL без DN (слова сервера)", async () => {

@@ -1,7 +1,12 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
 import { QualityChip } from "./GrnFields";
 import { GrnLink } from "./IntakeBoardView";
+import { IntakeProjectBlocks, type DeliveryGroup } from "./IntakeProjectBlocks";
 import { IntakeShipmentInfo } from "./IntakeShipmentInfo";
+import { updLabel } from "./ShipmentData";
+import "./deliveryFields.css";
+import type { ItemAddressee, ProjectAddressee } from "./api";
+import { ItemDeliveryWindow, ProjectDataWindow } from "./ProjectData";
 import { PageWindow } from "./PageWindow";
 import { StatusChip } from "./StatusChip";
 import { needsTrack } from "./carriers";
@@ -38,7 +43,7 @@ function Step({ index, title, done, value, button }: { index: number; title: str
   </li>;
 }
 
-export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onHistory, onConflict, onDelivery, onRollback, onPrintLabel, close }: {
+export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, piecesReady, onAccept, onAction, onShipment, onHistory, onConflict, onDelivery, groups = [], projectCard, deliveryItems = [], onReload, onRollback, onPrintLabel, close }: {
   card: BoardCard; rights: WindowRights; focus: FocusField | null; busy: boolean;
   docLink: (shipment: DispatchShipment, document: "pl" | "dn") => ReactNode;
   /** Сколько сдал цех по КБ и ещё не принято. */
@@ -51,13 +56,22 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   onShipment: (next: DispatchShipment) => void;
   onHistory: (shipment: DispatchShipment) => void;
   onConflict: () => Promise<void> | void;
-  onDelivery: (card: BoardCard) => void;
+  /** «Доставка КБ»: окно доставки; `only` — только КБ одной группы. */
+  onDelivery: (card: BoardCard, only?: string[]) => void;
+  /** Доставка КБ карточки без отправки: группы одинаковой доставки и карточка проекта. */
+  groups?: DeliveryGroup[];
+  projectCard?: ProjectAddressee | null;
+  /** Доставка КБ проекта: форма правки открывается на месте тела окна, а не поверх него. */
+  deliveryItems?: ItemAddressee[];
+  onReload?: () => Promise<void> | void;
   onRollback: (kb: IntakeRow, act: IntakeAct, onStock: number) => void;
   onPrintLabel: (grn: string) => void;
   close: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const shipment = card.shipment;
+  const [editing, setEditing] = useState<{ kind: "delivery"; items: string[] } | { kind: "plan" } | null>(null);
+  const startDelivery = (items: string[]) => setEditing(deliveryItems.some((item) => items.includes(item.item_index)) ? { kind: "delivery", items } : { kind: "plan" });
   const [positionsOpen, setPositionsOpen] = useState(true);
   const takeable = card.column === "production" && card.group !== "waiting" && rights.canWarehouse ? card.started.filter((kb) => piecesReady(kb) > 0 || num(kb.remaining) > 0) : [];
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(takeable.filter((kb) => piecesReady(kb) > 0).map((kb) => kb.item_index)));
@@ -72,16 +86,37 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const [leave, leaveWindow] = useLeaveAsk();
   const guardedClose = () => leave(close, shipment?.id);
 
+  const bulk = takeable.filter((kb) => chosen.has(kb.item_index));
+  // Главное действие — одно, внизу справа, глаголом с числом. «Принять» в окне производства — в строках КБ и одной
+  // кнопкой «Принять выбранные» (2+ КБ), поэтому шапочной кнопки там нет.
+  const rowAccept = card.action?.id === "accept" && takeable.length > 0;
+  const waitingKbs = card.kbs.filter((kb) => packable(kb) > 0 && permittedPack(kb) <= 0 && !(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed);
+  // «Разрешить…» — в строке КБ (ячейка «Разрешение»); общая кнопка внизу — только когда ждут две КБ и больше.
+  const rowPermit = card.action?.id === "permit" && waitingKbs.length > 0;
+  const primary = card.action && !rowAccept && !(rowPermit && waitingKbs.length < 2) ? card.action : null;
+  const primaryLabel = (action: CardAction): string => {
+    if (action.id === "ship" && shipment) {
+      const totals = new Map<string, number>();
+      for (const line of shipment.lines) if (num(line.picked) > 0) totals.set(line.unit, (totals.get(line.unit) ?? 0) + num(line.picked));
+      const text = [...totals].map(([unit, quantity]) => `${formatNumber(Math.round(quantity * 100) / 100)}${NBSP}${unit}`).join(" · ");
+      return text ? `Отгрузить ${text}` : action.label;
+    }
+    if (action.id === "permit") return waitingKbs.length > 1 ? `Разрешить упаковку · ${waitingKbs.length} КБ…` : action.label;
+    return action.label;
+  };
   const head = <header className="page-head board-window-head">
     <div><h2>{title}</h2></div>
     <div className="board-window-actions">
       {shipment && <StatusChip status={shipment.status} />}
-      {card.action && <button type="button" className={card.action.disabled ? "secondary small" : "primary small"} disabled={card.action.disabled || busy}
-        title={card.action.note} onClick={() => { const field = focusOf(card.action!, shipment); if (field && shipment) focusField(field); else onAction(card, card.action!); }}>{card.action.label}</button>}
-      {card.action?.note && <small className="muted">{card.action.note}</small>}
-      <button type="button" className="secondary small" onClick={guardedClose}>Закрыть</button>
+      <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={guardedClose}>×</button>
     </div>
   </header>;
+  const foot = (primary || (bulk.length > 1)) ? <footer className="board-window-foot">
+    {primary?.note && <small className="muted">{primary.note}</small>}
+    {primary && <button type="button" className={primary.disabled ? "secondary" : "primary"} disabled={primary.disabled || busy}
+      title={primary.note} onClick={() => { const field = focusOf(primary, shipment); if (field && shipment) focusField(field); else onAction(card, primary); }}>{primaryLabel(primary)}</button>}
+    {!primary && bulk.length > 1 && <button type="button" className="primary" disabled={busy} onClick={() => onAccept(bulk)}>Принять выбранные · {bulk.length} КБ</button>}
+  </footer> : null;
   const print = (grn: string) => <GrnLink grn={grn} canPrint={rights.canWarehouse} onPrint={onPrintLabel} />;
 
   if (!shipment) {
@@ -89,14 +124,20 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
       {head}
       {leaveWindow}
+      {editing ? (editing.kind === "delivery"
+        ? <ItemDeliveryWindow embedded project={card.project} items={deliveryItems.filter((item) => editing.items.includes(item.item_index))} close={() => setEditing(null)} onSaved={async () => { await onReload?.(); }} />
+        : <ProjectDataWindow embedded project={card.project} customer={card.customer ?? ""} stored={projectCard as ProjectAddressee | undefined} canManage={rights.canEdit} close={() => setEditing(null)} onSaved={async () => { await onReload?.(); }} />)
+      : <>
       <div className="board-table-wrap"><table className="board-table">
         <thead><tr>{takeable.length > 0 && <th aria-label="Принять"></th>}<th>КБ</th><th>Наименование</th>{production
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
           : <><th>ГРН</th><th>Качество</th><th>Принято</th><th className="num">На складе</th><th className="num">Можно упаковать</th><th>Разрешение</th></>}</tr></thead>
         <tbody>{card.kbs.map((kb) => production
-          ? <tr key={kb.item_index}>{takeable.length > 0 && <td>{takeable.includes(kb) ? <input type="checkbox" aria-label={`Принять ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td>{kb.item_index}</td><td>{kb.name}</td><td className="num">{formatNumber(num(kb.needed))}</td><td className="num">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}</td>
+          ? <tr key={kb.item_index}>{takeable.length > 0 && <td>{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td>{kb.item_index}</td><td>{kb.name}</td><td className="num">{formatNumber(num(kb.needed))}</td><td className="num">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}</td>
             <td className="num">{handedOf(kb) > 0 ? formatNumber(handedOf(kb)) : dash}</td><td className="num">{num(kb.accepted) > 0 ? formatNumber(num(kb.accepted)) : dash}</td>
-            <td className="num">{leftOf(kb) > 0 ? formatNumber(leftOf(kb)) : dash}</td>
+            <td className="num">{takeable.includes(kb) && rights.canWarehouse
+              ? <button type="button" className="secondary small" disabled={busy} aria-label={`Принять ${kb.item_index}`} onClick={() => onAccept([kb])}>{piecesReady(kb) > 0 ? `Принять ${formatNumber(piecesReady(kb))}${NBSP}${kb.unit}…` : "Принять…"}</button>
+              : leftOf(kb) > 0 ? formatNumber(leftOf(kb)) : dash}</td>
             <td className="muted" title={kb.tasks.map((task) => `${task.number} · сдано ${task.delivered} из ${task.quantity}`).join("\n")}>{kb.tasks.map((task) => task.number).join(", ") || "—"}</td></tr>
           : (shares(kb).length ? shares(kb) : [null]).map((share, index) => <tr key={`${kb.item_index}:${share?.grn ?? index}`}>
             <td>{kb.item_index}</td><td>{kb.name}</td>
@@ -108,11 +149,16 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
             <td className="num">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
             <td className="num">{index === 0 ? formatNumber(permittedPack(kb)) : ""}</td>
             <td>{index === 0 ? (permittedPack(kb) > 0 || (kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed
-              ? <span className="tone-ok">{(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed ? "не нужно: весь заказ принят" : "разрешено"}</span> : <span className="tone-warn">нужно разрешение</span>) : ""}</td></tr>))}</tbody>
+              ? <span className="tone-ok">{(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed ? "не нужно: весь заказ принят" : "разрешено"}</span> : (card.action?.id === "permit" && rights.canEdit
+                ? <button type="button" className="secondary small" disabled={busy} aria-label={`Разрешить упаковку ${kb.item_index}`} onClick={() => onAction(card, card.action!)}>Разрешить…</button>
+                : <span className="tone-warn">нужно разрешение</span>)) : ""}</td></tr>))}</tbody>
       </table></div>
-      {takeable.length > 0 && <p className="board-window-links"><button type="button" className="primary small" disabled={chosen.size === 0 || busy}
-        onClick={() => onAccept(takeable.filter((kb) => chosen.has(kb.item_index)))}>Принять выбранные ({chosen.size} КБ)</button></p>}
-      {rights.canEdit && <p className="board-window-links"><button type="button" className="link-button" onClick={() => onDelivery(card)}>Доставка КБ…</button></p>}
+      <IntakeProjectBlocks groups={groups.length ? groups : [{ items: card.kbs.map((kb) => kb.item_index), delivery: {
+          receiver: projectCard?.receiver ?? "", contact: projectCard?.contact ?? "", phone: projectCard?.phone ?? "", shipping_point: projectCard?.shipping_point ?? "",
+          terms: projectCard?.terms ?? null, carrier: projectCard?.carrier ?? "", upd_type: projectCard?.upd_type ?? null } }]} projectCard={projectCard} canEdit={rights.canEdit}
+        onEditDelivery={startDelivery} onEditPlan={() => setEditing({ kind: "plan" })} />
+      {foot}
+      </>}
     </section></div></PageWindow>;
   }
 
@@ -133,7 +179,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
       <Step index={2} title="DN" done={Boolean(shipment.dn_number)} value={docLink(shipment, "dn")}
         button={active && shipment.pl_number ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-dn", label: "Сформировать DN" })}>Сформировать DN</button>
           : <span className="muted">{shipment.pl_number ? "не сформирован" : "после PL"}</span>} />
-      <Step index={3} title="УПД" done={!updMissing} value={shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [shipment.upd_type, shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
+      <Step index={3} title="УПД" done={!updMissing} value={shipment.upd_type === "БЕЗ УПД" ? "без УПД, разрешено" : [updLabel(shipment.upd_type), shipment.upd_number && `№ ${shipment.upd_number}`].filter(Boolean).join(" ") || "внесён"}
         button={rights.canEdit ? <button type="button" className="secondary small" onClick={() => focusField(updAction?.id === "enter-upd-number" ? "№ УПД" : updAction?.id === "enter-upd-file" ? "file" : "УПД")}>{updAction?.label ?? "Внести УПД…"}</button> : undefined} />
       <Step index={4} title="Трек" done={!trackNeeded || Boolean(track)} value={trackNeeded ? track : "не нужен"}
         button={rights.canEdit && (shipment.ready_for_track || shipment.status === "Отгружена") ? <button type="button" className="secondary small" onClick={() => focusField("Трек")}>Вписать трек…</button>
@@ -151,5 +197,6 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}
       pl={docLink(shipment, "pl")} dn={docLink(shipment, "dn")} onShipment={onShipment} onHistory={() => onHistory(shipment)} onConflict={onConflict}
       deliveryButton={rights.canEdit && items.length ? <button type="button" className="link-button" aria-label={`Доставка КБ ${title}`} onClick={() => onDelivery(card)}>Доставка КБ…</button> : null} />
+    {foot}
   </section></div></PageWindow>;
 }

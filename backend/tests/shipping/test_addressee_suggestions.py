@@ -66,7 +66,7 @@ def test_directory_summary_takes_most_used_address_and_carrier(env):  # noqa: F8
 def test_customer_from_query_when_project_has_no_goods_yet(env):  # noqa: F811
     client, _ = env
     good(client, "533К.12", 'ООО "МЕГАТРОН"')
-    card(client, "533К.12", 3, receiver="Мегатрон", phone="+7 900")
+    card(client, "533К.12", 3, receiver="Мегатрон", phone="+7 900 000-00-00")
     assert suggest(client, "700К.1") == []
     assert projects(suggest(client, "700К.1", customer="ООО МЕГАТРОН")) == [("project", "533К.12")]
 
@@ -126,7 +126,7 @@ def test_directory_counts_each_save_and_listing_is_readable(env):  # noqa: F811
     client, sessions = env
     good(client, "533К.12", "ООО МЕГАТРОН")
     card(client, "533К.12", 3, shipping_point="г Москва ,ул Ленина д5", carrier="сдэк", contact="Иван", phone="8 903 111-22-33")
-    response = client.put("/api/shipping/project-addressee", json={"project": "533К.12", "version": 1, "phone": "+7 903 111-22-33"})
+    response = client.put("/api/shipping/project-addressee", json={"project": "533К.12", "version": 1, "phone": "+7 903 111-22-34"})
     assert response.status_code == 200
     with sessions() as session:
         uses = {(row.kind, row.value): row.uses for row in session.scalars(select(CustomerUseRow))}
@@ -171,7 +171,7 @@ def test_long_values_do_not_break_the_delivery_save_or_the_directory_keys(env): 
     assert len(long_address) > 1500
     app.dependency_overrides[moscow_now] = lambda: datetime(2026, 11, 3, 9, 0)
     response = client.put("/api/shipping/project-addressee", json={
-        "project": "533К.12", "version": 0, "shipping_point": long_address, "contact": "И" * 255, "phone": "9" * 128, "carrier": "К" * 255})
+        "project": "533К.12", "version": 0, "shipping_point": long_address, "contact": "И" * 255, "phone": "+7 903 111-22-35", "carrier": "К" * 255})
     assert response.status_code == 200, response.text
     with sessions() as session:
         rows = list(session.scalars(select(CustomerUseRow)))

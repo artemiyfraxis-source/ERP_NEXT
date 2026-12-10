@@ -197,10 +197,10 @@ def test_manager_without_the_warehouse_key_fills_the_data_but_cannot_ship(shippi
         email="ladutko@example.test", roles=frozenset({"pm"}), permissions={"shipping": "edit"},
     )
     url = f"/api/shipping/shipments/{made['id']}"
-    headed = client.put(url + "/head", json={"version": made["version"], "phone": "+7 900"})
+    headed = client.put(url + "/head", json={"version": made["version"], "phone": "+7 900 000-00-00"})
     documented = client.put(url + "/documents", json={"version": headed.json()["shipment"]["version"], "upd_type": "БУМАГА", "upd_number": "7"})
     shipped = client.post(url + "/ship", json={"version": documented.json()["shipment"]["version"]})
-    stale = client.put(url + "/head", json={"version": made["version"], "phone": "+7 111"})
+    stale = client.put(url + "/head", json={"version": made["version"], "phone": "+7 900 111-00-00"})
 
     assert headed.status_code == 200 and documented.status_code == 200
     assert documented.json()["shipment"]["missing_data"] == ["файл УПД"]

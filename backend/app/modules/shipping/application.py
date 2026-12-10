@@ -27,7 +27,7 @@ from app.shared.notifications import (
 
 from .domain import (
     ADDRESSEE_CARD_FIELDS, ItemAddressee, item_delivery,
-    HISTORY_CORRECTION_LIMITS, AcceptanceAct, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
+    HISTORY_CORRECTION_LIMITS, AcceptanceAct, normalize_phone_input, ActStock, DeliveryTerms, GoodLots, FinishedGood, GoodMove, GoodsState, MoveContext, MoveKind, PackPermission, ProjectAddressee, ProjectAssembly, Shipment, ShipmentLine,
     ShipmentStatus, ShippingValidationError, StockLot, LotOrigin, LotTransfer, kb_lot_article, StoredFile, UpdType, balance_moves, check_boxes, effective_address, packed_by_index,
     no_upd_offered, shipping_gaps, plan_project_queue, whole_order_accepted, boxes_with_added, upd_identity, upd_text,
 )
@@ -698,6 +698,8 @@ def create_shipment_fingerprint(command: CreateShipmentCommand) -> str:
 def create_shipment(command: CreateShipmentCommand, uow: UnitOfWork) -> Shipment:
     """«Заявка на отгрузку». С ключом повтора — заявка с id из ключа: повтор с тем же телом отдаёт её же (запас второй
     раз не передаётся), с другим — отказ. Заявка с запасом без заказа без ключа не заводится."""
+    if str(command.phone or "").strip():  # телефон из запроса — одна форма или отказ; телефон из карточки проекта не трогается
+        command = replace(command, phone=normalize_phone_input(command.phone))
     key = str(command.idempotency_key or "").strip()
     if command.stock_lots and not key:
         raise ShippingValidationError("Не передан ключ повтора (Idempotency-Key)")
