@@ -45,6 +45,7 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
       return json({ lot: { ...lot, storage_location: String(call.body?.storage_location) }, label_job_id: "j1", label_error: "" });
     }
     if (path.startsWith("/api/stock/places?")) return json({ warehouse: "ЦАР", shelf: "12C", occupied: ["12C1", "12C4"], next_number: 2 });
+    if (call.method === "GET" && path === "/api/stock/rack-layout") return json({ layout: { racks: 32, shelves: 26, perRack: {} } });
     throw new Error(`Unexpected request: ${path}`);
   });
   return calls;
@@ -272,6 +273,7 @@ it("accepts every ready row one by one: a refused row stays for correction, the 
 
   expect(await screen.findByText("Принято: 2 позиции · в очередь печати — 2 этикетки · не принято: 1 — причина в строке")).toBeInTheDocument();
   expect(screen.getByText("«ART-2»: место 9Z9 не найдено в раскладке склада")).toBeInTheDocument();
+  expect(cellOf("Место", 2)).toHaveAttribute("aria-invalid", "true");
   expect(screen.getByText("✓ PPM.26.000001")).toBeInTheDocument();
   expect(screen.getByText("✓ PPM.26.000002")).toBeInTheDocument();
   const bodies = calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!);
@@ -285,7 +287,7 @@ it("accepts every ready row one by one: a refused row stays for correction, the 
   expect(calls.filter((call) => call.path.endsWith("/accept")).at(-1)!.body).toMatchObject({ article: "ART-2", storage_location: "1F5", acceptance_id: bodies[1].acceptance_id });
 });
 
-it("a lost connection stops the run: the rest is not sent, a repeat keeps each row's operation id", async () => {
+it("a lost answer locks the row and the main button resends it unchanged; a row never sent stays editable", async () => {
   let attempt = 0;
   const calls = mockApi({
     "POST /api/stock/receipts/r1/accept": () => { attempt += 1; if (attempt === 1) throw new TypeError("Failed to fetch"); return undefined; },
@@ -294,15 +296,160 @@ it("a lost connection stops the run: the rest is not sent, a repeat keeps each r
   for (const row of [1, 2]) { type("Артикул", `ART-${row}`, row); type("Кол-во", "1", row); }
   chooseCategories();
   acceptAll();
-  expect(await screen.findByText(/^Нет связи с ERP — нажмите «Принять» ещё раз/)).toBeInTheDocument();
-  expect(screen.getByText("Не отправлено: нет связи с ERP — нажмите «Принять» ещё раз")).toBeInTheDocument();
+  expect(await screen.findByText(/^Ответ не дошёл — строка могла быть принята/)).toBeInTheDocument();
+  expect(screen.getByText("Не отправлено: нет связи с ERP — «Принять» отправит её снова")).toBeInTheDocument();
   expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(1);
-  const first = calls.find((call) => call.path.endsWith("/accept"))!.body!.acceptance_id;
-  type("Место", "1F5", 1); // any edit clears the row's error
-  type("Место", "1F5", 2);
+  // the first row may be on stock: locked as it went, no «Убрать»; the second was never sent and stays editable
+  expect(cellOf("Место", 1)).toBeDisabled();
+  expect(cellOf("Кол-во", 1)).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Убрать строку 1" })).toBeNull();
+  expect(cellOf("Место", 2)).toBeEnabled();
+  expect(acceptButton()).toHaveTextContent("Принять 2 позиции и напечатать 2 этикетки");
   acceptAll();
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(3));
-  expect(calls.filter((call) => call.path.endsWith("/accept"))[1].body!.acceptance_id).toBe(first);
+  const [lost, again] = calls.filter((call) => call.path.endsWith("/accept"));
+  expect(again.body).toEqual(lost.body); // the same id and the same data: the server answers with the same lot
+  expect(await screen.findAllByText("✓ FRX.26.0000009")).toHaveLength(2);
+});
+
+it("a lost answer that did land with other data: the row shows that lot, it is never offered as a new line", async () => {
+  let attempt = 0;
+  const calls = mockApi({
+    "POST /api/stock/receipts/r1/accept": () => {
+      attempt += 1;
+      if (attempt === 1) throw new TypeError("Failed to fetch");
+      return json({ detail: "Повтор приёмки с тем же номером содержит другие данные" }, 409);
+    },
+  });
+  await openSupply();
+  type("Артикул", "ART-1"); type("Кол-во", "1");
+  chooseCategories();
+  acceptAll();
+  await screen.findByText(/^Ответ не дошёл/);
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => (String(input).includes("/acceptances/")
+    ? json({ lot: { ...lot, grn: "PPM.26.000777", quantity: "1", storage_location: "1F4", inbound: "1" }, label_job_id: "j0", label_error: "" })
+    : original(input, init)));
+  acceptAll();
+  expect(await screen.findByText("✓ PPM.26.000777")).toBeInTheDocument();
+  expect(screen.getByText("Строка уже принята ранее с прежними данными: ГРН PPM.26.000777")).toBeInTheDocument();
+  expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(2);
+  expect(acceptButton()).toBeDisabled();
+});
+
+it("a lost answer and the acceptance not found after a 409: the row says to check the stock, nothing is resent blindly", async () => {
+  let attempt = 0;
+  mockApi({
+    "POST /api/stock/receipts/r1/accept": () => {
+      attempt += 1;
+      if (attempt === 1) throw new TypeError("Failed to fetch");
+      return json({ detail: "Повтор приёмки с тем же номером содержит другие данные" }, 409);
+    },
+  });
+  await openSupply();
+  type("Артикул", "ART-1"); type("Кол-во", "1");
+  chooseCategories();
+  acceptAll();
+  await screen.findByText(/^Ответ не дошёл/);
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => (String(input).includes("/acceptances/")
+    ? json({ detail: "Строка этой поставки с таким номером операции не принята" }, 404) : original(input, init)));
+  acceptAll();
+  expect(await screen.findByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toBeInTheDocument();
+  expect(cellOf("Кол-во")).toBeDisabled();
+  expect(acceptButton()).toBeDisabled();
+});
+
+it("while sending, «Принять в Приёмке» and a place pick wait; answers go to their rows by operation id", async () => {
+  let release: (value: Response) => void = () => undefined;
+  const calls = mockApi({
+    "POST /api/stock/receipts/scan": () => json({ id: "s", status: "done", error: "", recognising: false, scan_file: "s.pdf", result: {
+      scan_file: "s.pdf", note: "", recognised: { supplier: "ООО", inn: "", upd_number: "1", upd_date: "", invoice_number: "", invoice_date: "" },
+      lines: [{ article: "A-1", name: "Разъём", quantity: "1", unit: "шт" }],
+    } }),
+    "POST /api/receiving/upd/proposal": () => json({ supplier: "ООО", warehouse: "ЦАР", other_warehouses: [], invoice_numbers: [], matched: 1, orders: ["З-1"],
+      unmatched: [], lines: [{ line: { id: "l1" }, ticked: true, document_quantity: "1", confidence: "article", by_invoice: false, rows: [{ index: 0, quantity: "1" }], warnings: [] }],
+      rows: [{ index: 0, article: "A-1", name: "Разъём", upd_name: "Разъём", quantity: "1", unit: "шт", invoice_quantity: "", invoice_unit: "", lines: ["l1"], confidence: "article" }] }),
+    "GET /api/stock/article-info": () => json({ info: null, places: ["2A3"], expected: null }),
+    "POST /api/stock/receipts/r1/accept": () => undefined,
+  });
+  const fetchMock = vi.mocked(globalThis.fetch);
+  const original = fetchMock.getMockImplementation()!;
+  fetchMock.mockImplementation(async (input, init) => (String(input).endsWith("/accept")
+    ? (calls.push({ path: String(input), method: "POST", body: JSON.parse(String(init?.body)) }), new Promise<Response>((resolve) => { release = resolve; }))
+    : original(input, init)));
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  const inReceiving = await screen.findByRole("button", { name: "Принять в Приёмке" });
+  chooseCategories();
+  fireEvent.focus(cellOf("Место"));
+  const pickPlace = await screen.findByRole("button", { name: "2A3" });
+  acceptAll();
+  await waitFor(() => expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(true));
+  expect(inReceiving).toBeDisabled();
+  expect(pickPlace).toBeDisabled();
+  const sent = calls.find((call) => call.path.endsWith("/accept"))!.body!;
+  release(json({ lot: { ...lot, grn: "PPM.26.000101" }, label_job_id: "j", label_error: "" }));
+  expect(await screen.findByText("✓ PPM.26.000101")).toBeInTheDocument();
+  expect(sent.acceptance_id).toEqual(expect.stringMatching(/^[0-9a-f-]{36}$/));
+  expect(inReceiving).toBeEnabled();
+});
+
+it("a place outside the rack layout is said while typing; a server refusal about a place marks «Место»", async () => {
+  mockApi({ "GET /api/stock/rack-layout": () => json({ layout: { racks: 5, shelves: 6, perRack: { "2": 3 } } }) });
+  await openSupply();
+  type("Артикул", "A-1"); type("Кол-во", "1");
+  chooseCategories();
+  await waitFor(() => expect(acceptButton()).toBeEnabled());
+  type("Место", "99Z9");
+  expect(await screen.findByText("Места 99Z9 нет в раскладке склада")).toBeInTheDocument();
+  expect(cellOf("Место")).toHaveAttribute("aria-invalid", "true");
+  type("Место", "2D1"); // rack 2 has three shelves A..C
+  expect(screen.getByText("Места 2D1 нет в раскладке склада")).toBeInTheDocument();
+  type("Место", "на полу");
+  expect(screen.getByText("Место — вида 1F4, 17C120 или 12C7B")).toBeInTheDocument();
+  type("Место", "2с1"); // a Cyrillic «с» reads as the Latin C
+  expect(acceptButton()).toBeEnabled();
+});
+
+it("«Ед.» is a pick from the units table: a known spelling becomes its one form, an unknown one is a cell error", async () => {
+  const calls = mockApi();
+  await openSupply();
+  type("Артикул", "A-1"); type("Кол-во", "1");
+  chooseCategories();
+  type("Ед.", "штт");
+  expect(screen.getByText("Незнакомая единица «штт»: выберите из списка")).toBeInTheDocument();
+  expect(cellOf("Ед.")).toHaveAttribute("aria-invalid", "true");
+  type("Ед.", "Метров");
+  fireEvent.blur(cellOf("Ед."));
+  expect(cellOf("Ед.")).toHaveValue("м");
+  fireEvent.paste(cellOf("Артикул", 2), { clipboardData: { getData: () => "Артикул\tКол-во\tЕд.\nB-2\t3\tШт." } });
+  expect(cellOf("Ед.", 2)).toHaveValue("шт");
+  type("Ед.", "Упак.", 1);
+  chooseCategories();
+  acceptAll();
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(2));
+  expect(calls.filter((call) => call.path.endsWith("/accept")).map((call) => call.body!.unit)).toEqual(["уп", "шт"]);
+});
+
+it("«Проверить правило» with no rule found is a remark: the row stays ready", async () => {
+  mockApi({
+    "POST /api/stock/receipts/scan": () => json({ id: "scan", status: "done", result: {
+      scan_file: "/api/stock/receipts/files/file", note: "", recognised: { supplier: "Поставщик", inn: "7707083893" },
+      lines: [{ article: "RAW", name: "Контакт", quantity: "2", unit: "шт", file_id: "file", source_line_key: "line:1",
+        original: { article: "RAW", name: "Контакт", quantity: "2", unit: "шт", invoice_quantity: "2", invoice_unit: "шт" } }],
+    } }),
+    "POST /api/stock/receipts/learning-preview": () => json({ learning: null }),
+  });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Файл УПД"), { target: { files: [new File(["x"], "upd.pdf", { type: "application/pdf" })] } });
+  const check = await screen.findByRole("button", { name: "Проверить правило" });
+  chooseCategories(); // a header edit after the click would drop the late answer: complete the row first
+  fireEvent.click(check);
+  expect(await screen.findByText("Правило поставщика не найдено")).toBeInTheDocument();
+  expect(acceptButton()).toHaveTextContent("Принять 1 позицию и напечатать 1 этикетку");
 });
 
 it("a later header edit goes up with the version before the next acceptance", async () => {

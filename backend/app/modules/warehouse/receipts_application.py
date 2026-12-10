@@ -254,6 +254,22 @@ def accept_receipt_line(
     return AcceptedLine(receipt=receipt, lot=placed.lot, label_job_id=job_id, label_error=label_error)
 
 
+def acceptance_of(uow: UnitOfWork, receipt_id: UUID, acceptance_id: UUID) -> AcceptedLine | None:
+    """What one row's «Принять» (by its stable acceptance id) put on stock in this delivery, or None — nothing yet. The
+    window asks it after an answer that did not arrive or a 409 «другие данные»: the row is shown accepted with its
+    ГРН and never offered as a new line (a new id would make a second lot)."""
+    with uow:
+        replay = accepted_result(uow, acceptance_id)
+        if replay is None or replay.get("receipt_id") != str(receipt_id):
+            return None
+        lot = uow.warehouse.get(UUID(replay["lot_id"]))
+        if lot is None:
+            return None
+        return AcceptedLine(receipt=uow.receipts.get(receipt_id), lot=lot,
+                            label_job_id=UUID(replay["label_job_id"]) if replay.get("label_job_id") else None,
+                            label_error=replay.get("label_error", ""))
+
+
 def checked_scan(file_name: str, content: bytes) -> tuple[str, str]:
     """A scan ERP keeps: its file name (a default one when none came) and what the bytes are (PDF / JPG / PNG)."""
     if not content:

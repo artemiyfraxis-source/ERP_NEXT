@@ -310,6 +310,30 @@ def test_line_purpose_falls_back_to_the_delivery_then_to_sklad(stand):
     assert _accept(client, without["id"]).json()["lot"]["purpose"] == "Склад"
 
 
+def test_a_row_whose_answer_was_lost_is_found_by_its_acceptance_id_and_a_repeat_makes_no_second_lot(stand):
+    client, sessions = stand
+    receipt = _receipt(client)
+    acceptance = str(uuid4())
+    assert client.get(f"/api/stock/receipts/{receipt['id']}/acceptances/{acceptance}").status_code == 404
+    first = client.post(f"/api/stock/receipts/{receipt['id']}/accept", json={**LINE, "acceptance_id": acceptance})
+    assert first.status_code == 200, first.text
+    found = client.get(f"/api/stock/receipts/{receipt['id']}/acceptances/{acceptance}")
+    assert found.status_code == 200, found.text
+    assert found.json()["lot"]["grn"] == first.json()["lot"]["grn"]
+    assert found.json()["label_job_id"] == first.json()["label_job_id"]
+    # the same body again: the same lot, nothing new on stock
+    again = client.post(f"/api/stock/receipts/{receipt['id']}/accept", json={**LINE, "acceptance_id": acceptance})
+    assert again.status_code == 200 and again.json()["lot"]["id"] == first.json()["lot"]["id"]
+    # other data under the same id: refused, the lot is still found by the id
+    other = client.post(f"/api/stock/receipts/{receipt['id']}/accept", json={**LINE, "quantity": "11", "acceptance_id": acceptance})
+    assert other.status_code == 409 and "другие данные" in other.json()["detail"]
+    with sessions() as session:
+        assert len(session.scalars(select(StockLotRow)).all()) == 1
+    # another delivery does not see this row
+    second = _receipt(client)
+    assert client.get(f"/api/stock/receipts/{second['id']}/acceptances/{acceptance}").status_code == 404
+
+
 def test_accept_into_an_unknown_delivery_is_404(stand):
     client, _ = stand
     assert _accept(client, uuid4()).status_code == 404

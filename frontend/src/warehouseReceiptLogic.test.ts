@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, rowState, withGrn,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, placeCode, placeProblem, refusalCells, rowState, withGrn,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -382,4 +382,32 @@ it("warns when the article cell holds a name, not a code", () => {
   expect(articleLooksLikeName(filled({ article: "SMA-KY", name: "Разъём SMA" }))).toBe(false);
   expect(articleLooksLikeName(filled({ article: "МГТФ 0,12", name: "Провод МГТФ" }))).toBe(false);
   expect(articleLooksLikeName(filled({ article: "", name: "" }))).toBe(false);
+});
+
+it("a place is checked as the server does: the form, the rack, the shelf of that rack, № up to 999", () => {
+  const layout = { racks: 5, shelves: 6, perRack: { "2": 3 } };
+  expect(placeCode(" 02b05 ")).toBe("2B5");
+  expect(placeCode("2с1")).toBe("2C1"); // Cyrillic twin
+  expect(placeCode("на полу")).toBeNull();
+  expect(placeProblem("2B5", layout)).toBe("");
+  expect(placeProblem("6A1", layout)).toBe("Места 6A1 нет в раскладке склада");
+  expect(placeProblem("2D1", layout)).toBe("Места 2D1 нет в раскладке склада");
+  expect(placeProblem("1A1000", layout)).toBe("Места 1A1000 нет в раскладке склада");
+  expect(placeProblem("99Z9", null)).toBe(""); // no layout loaded: only the form
+  expect(placeProblem("x", null)).toBe("Место — вида 1F4, 17C120 или 12C7B");
+  expect(refusalCells("Места 99Z9 нет: проверь номер стеллажа и полку.")).toEqual(["place"]);
+  expect(refusalCells("Укажите тип и место")).toEqual(["place"]);
+  expect(refusalCells("«НВ4»: укажите единицу измерения (шт, м, упак…)")).toEqual(["unit"]);
+  expect(refusalCells("Правило поставщика изменено")).toEqual([]);
+});
+
+it("an unknown unit is a cell error; a row whose answer was lost stays ready with its sent request", () => {
+  const ok = filled({ article: "A", quantity: "1", unit: "Шт.", item_type: "Кабель", name: "Провод", place: "2B5" });
+  expect(lineProblem(ok, [])).toBeNull();
+  expect(lineProblem({ ...ok, unit: "штт" }, [])).toEqual({ text: "Незнакомая единица «штт»: выберите из списка", cells: ["unit"] });
+  expect(buildAccept(ok, emptyHeader(), "2B5", 1, false).unit).toBe("шт");
+  const ppm = { grn_category: "PPM" as const };
+  const sent = buildAccept(ok, emptyHeader(), "2B5", 1, false);
+  expect(rowState({ ...ok, unit: "", unknown: true, sent }, [], emptyHeader(), "", ppm)).toEqual({ kind: "ready", resend: true });
+  expect(rowState({ ...ok, stuck: true, error: "занято" }, [], emptyHeader(), "", ppm)).toMatchObject({ kind: "problem", server: true });
 });

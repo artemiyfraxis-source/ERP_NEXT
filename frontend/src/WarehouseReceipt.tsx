@@ -2,8 +2,8 @@ import "./warehouseReceipt.css";
 import { GrnFields } from "./GrnFields";
 import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from "./grn";
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
-import { plural } from "./format";
+import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
+import { knownUnit, plural, UNIT_CHOICES } from "./format";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -13,10 +13,10 @@ import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import {
-  GRID_COLUMNS, MAIN_KEYS, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem,
+  GRID_COLUMNS, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
-  lineTitle, mergeHeader, shortDate, splitArticleCell, withTrailingBlank,
+  lineFromLot as lotLine, lineTitle, mergeHeader, refusalCells, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
 
@@ -69,6 +69,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [placeRow, setPlaceRow] = useState<number | null>(null);
   const [accepting, setAccepting] = useState<{ done: number; total: number } | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
+  // the rack layout: a place that is not in it is said while typing, not after «Принять» (null — not loaded: form only)
+  const [layout, setLayout] = useState<WarehouseRackLayout | null>(null);
   const scanPagesRef = useRef<string[]>([]);
   // How many lines of the merged answer the form already has: «+ Страница» adds only the next sheet's lines, the
   // merged answer repeats the earlier ones (26.10: the second sheet came back as 7 doubles + 1 new line).
@@ -98,6 +100,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return () => { cancelled = true; };
   }, []);
   useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
+  useEffect(() => {
+    let cancelled = false;
+    void warehouseApi.rackLayout().then(({ layout: loaded }) => { if (!cancelled) setLayout(loaded); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
   const knownByArticle = useMemo(() => {
     const byKey = new Map<string, WarehouseLot>();
@@ -113,14 +120,16 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
   }, [recent, knownLots]);
 
-  const states: RowState[] = lines.map((line) => rowState(line, typeChoices, header, scanFile, grn));
+  const states: RowState[] = lines.map((line) => rowState(line, typeChoices, header, scanFile, grn, layout));
   const ready = lines.filter((_, row) => states[row].kind === "ready");
   const readyLabels = ready.reduce((sum, line) => sum + Number(line.labels), 0);
   const faulty = states.filter((state) => state.kind === "problem" && !state.header).length;
   const waiting = states.filter((state) => state.kind === "problem" && state.header).length;
   const acceptedCount = states.filter((state) => state.kind === "done").length;
   const filledCount = states.filter((state) => state.kind !== "blank").length;
-  const places = [...new Set(lines.filter((line, row) => states[row].kind !== "blank" && line.place.trim()).map((line) => line.place.trim().toUpperCase()))];
+  // the places the button sends to (ready rows) and the ones already taken (accepted rows); a refused place is not listed
+  const places = [...new Set(lines.flatMap((line, row) => (states[row].kind === "ready" && line.place.trim() ? [placeCode(line.place) ?? line.place.trim().toUpperCase()]
+    : line.accepted?.place ? [line.accepted.place] : [])))];
   const pendingRows = lines.filter((line) => !line.accepted && !isBlankLine(line)).length;
   // the delivery's № УПД / scan is asked for only when a bought material (PPM) row is there
   const wantsUpd = lines.some((line, row) => states[row].kind !== "blank" && !line.accepted && withGrn(line, grn).grn_category === "PPM");
@@ -157,6 +166,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   };
   const patchLine = (row: number, change: (line: ReceiptLine) => ReceiptLine) =>
     setLines((current) => withTrailingBlank(current.map((line, index) => (index === row ? change(line) : line))));
+  /** A server answer goes to the row of its acceptance id — never by index: rows may leave the table meanwhile
+   *  («Принять в Приёмке», «Убрать»). */
+  const patchById = (id: string, change: (line: ReceiptLine) => ReceiptLine) =>
+    setLines((current) => withTrailingBlank(current.map((line) => (line.acceptance_id === id ? change(line) : line))));
 
   async function checkRule(row: number) {
     const line = lines[row];
@@ -164,7 +177,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const id = line.acceptance_id;
     setCheckingRules((current) => new Set(current).add(id));
     const currentHeader = headerRef.current;
-    patchLine(row, (current) => ({ ...current, error: "" }));
+    patchLine(row, (current) => ({ ...current, notice: "" }));
     try {
       const result = await api<{ learning: WarehouseReceiptRule | null }>("/api/stock/receipts/learning-preview", {
         method: "POST", body: JSON.stringify({
@@ -179,11 +192,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         && current.article === line.article && current.quantity === line.quantity
         && current.unit === line.unit && current.manufacturer === line.manufacturer
         && current.learning === line.learning
-        ? { ...applyLearning(current, result.learning), error: result.learning ? "" : "Правило поставщика не найдено" }
+        // no rule is a remark, not a refusal: the row stays ready
+        ? { ...applyLearning(current, result.learning), notice: result.learning ? "" : "Правило поставщика не найдено" }
         : current);
     } catch (reason) {
       patchLine(row, (current) => current.acceptance_id === id
-        ? { ...current, error: reason instanceof Error ? reason.message : "Не удалось проверить правило" } : current);
+        ? { ...current, notice: reason instanceof Error ? reason.message : "Не удалось проверить правило" } : current);
     } finally {
       setCheckingRules((current) => { const next = new Set(current); next.delete(id); return next; });
     }
@@ -335,7 +349,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const taken = new Set(accepted);
     const names = new Set(delivery.proposal.rows.filter((row) => row.lines.some((id) => taken.has(id)))
       .map((row) => norm(row.upd_name || row.name)).filter(Boolean));
-    setLines((current) => withTrailingBlank(current.filter((line) => line.accepted || !names.has(norm(line.upd_name || line.name)))));
+    // a row whose answer did not arrive may be on stock here already: it stays to be resent
+    setLines((current) => withTrailingBlank(current.filter((line) => line.accepted || line.unknown || !names.has(norm(line.upd_name || line.name)))));
     setExpected(null);
     setNote(`Принято в Приёмке: ${pluralLines(accepted.length)} — их строки убраны из таблицы`);
   }
@@ -499,12 +514,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
 
   /** «Принять N позиций»: every ready row goes to the existing per-line acceptance (its own transaction under the
-   *  rack-layout lock, its own label job), one after another; each row keeps its own answer. A stable acceptance id
-   *  makes a repeat after a lost answer the same operation, never a second lot. */
+   *  rack-layout lock, its own label job), one after another; each answer goes to the row of its acceptance id.
+   *  A row whose answer did not arrive is sent again exactly as it went (`sent`): the server answers a repeat of the
+   *  same id and data with the same lot, never a second one. */
   async function acceptReady() {
     if (busy) return;
     const snapshot = linesRef.current;
-    const rows = snapshot.flatMap((line, row) => (rowState(line, typeChoices, headerRef.current, scanFile, grn).kind === "ready" ? [row] : []));
+    const rows = snapshot.flatMap((line, row) => (rowState(line, typeChoices, headerRef.current, scanFile, grn, layout).kind === "ready" ? [row] : []));
     if (!rows.length) return;
     const ids = new Map(rows.map((row) => [row, snapshot[row].acceptance_id ?? acceptanceId()]));
     setLines((current) => current.map((line, row) => (ids.has(row) && !line.acceptance_id ? { ...line, acceptance_id: ids.get(row) } : line)));
@@ -523,40 +539,62 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     let labels = 0;
     let refused = 0;
     let offline = false;
+    const accepted = (id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false) => {
+      patchById(id, (current) => ({
+        // a lot accepted earlier with other data: the row shows what is on stock, not what was typed after
+        ...(earlier ? { ...lotLine(result.lot), acceptance_id: id } : current),
+        error: "", problem: undefined, expected_conflict: false, unknown: false, sent: undefined,
+        notice: earlier ? `Строка уже принята ранее с прежними данными: ГРН ${result.lot.grn}` : "",
+        // what went to the server stays on the row
+        purpose: earlier ? result.lot.purpose : current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
+        accepted: {
+          lotId: result.lot.id,
+          grn: result.lot.grn,
+          place: result.lot.storage_location,
+          labels: !result.label_error && !earlier ? count : 0,
+          labelError: result.label_error,
+        },
+      }));
+      onAccepted(result.lot);
+    };
     for (const [index, row] of rows.entries()) {
-      const line = { ...snapshot[row], acceptance_id: ids.get(row) };
+      const id = ids.get(row)!;
+      const line = { ...snapshot[row], acceptance_id: id };
       if (offline) {
-        refused += 1;
-        patchLine(row, (current) => ({ ...current, error: "Не отправлено: нет связи с ERP — нажмите «Принять» ещё раз", problem: undefined }));
+        // never sent: nothing to lock, the row stays ready for the next «Принять»
+        patchById(id, (current) => ({ ...current, notice: "Не отправлено: нет связи с ERP — «Принять» отправит её снова" }));
         continue;
       }
-      const count = Number(line.labels);
+      const body: WarehouseReceiptAccept = line.unknown && line.sent ? line.sent
+        : buildAccept(withGrn(line, grn), headerRef.current, line.place, Number(line.labels), Boolean(line.confirm_expected));
+      const count = body.labels;
       try {
-        const result = await warehouseApi.acceptReceiptLot(saved.id, buildAccept(withGrn(line, grn), headerRef.current, line.place, count, Boolean(line.confirm_expected)));
+        const result = await warehouseApi.acceptReceiptLot(saved.id, body);
+        accepted(id, result, count);
         taken += 1;
         if (!result.label_error) labels += count;
-        patchLine(row, (current) => ({
-          ...current,
-          error: "",
-          expected_conflict: false,
-          // what went to the server stays on the row
-          purpose: current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
-          accepted: {
-            lotId: result.lot.id,
-            grn: result.lot.grn,
-            place: result.lot.storage_location || line.place.trim(),
-            labels: !result.label_error ? count : 0,
-            labelError: result.label_error,
-          },
-        }));
-        onAccepted(result.lot);
       } catch (reason) {
-        refused += 1;
-        // a lost answer: the line may be on stock already — the same id makes the repeat safe
-        if (!(reason instanceof ApiError)) offline = true;
-        const text = offline ? "Нет связи с ERP — нажмите «Принять» ещё раз: повтор не создаст вторую партию" : failureText(reason, "Не удалось принять строку");
-        const awaited = reason instanceof ApiError && reason.status === 409 && text.startsWith(EXPECTED_409);
-        patchLine(row, (current) => ({ ...current, error: text, problem: undefined, expected_conflict: awaited }));
+        if (!(reason instanceof ApiError)) {
+          // the request went, its answer did not come: the lot may be on stock — lock the row, resend it as it went
+          offline = true;
+          refused += 1;
+          patchById(id, (current) => ({ ...current, unknown: true, sent: body, error: "", problem: undefined, notice: "" }));
+        } else if (reason.status === 409 && reason.message.includes("другие данные")) {
+          // the first attempt did land (with the data of that time): show that lot, never offer the row as new
+          try {
+            accepted(id, await warehouseApi.receiptAcceptance(saved.id, id), count, true);
+            taken += 1;
+          } catch {
+            refused += 1;
+            patchById(id, (current) => ({ ...current, unknown: false, sent: undefined, stuck: true, problem: undefined,
+              error: `${reason.message}. Строка могла быть принята ранее — проверьте склад по артикулу, повторно не отправляется` }));
+          }
+        } else {
+          refused += 1;
+          const text = failureText(reason, "Не удалось принять строку");
+          const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
+          patchById(id, (current) => ({ ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited, unknown: false, sent: undefined }));
+        }
       }
       setAccepting({ done: index + 1, total: rows.length });
     }
@@ -587,9 +625,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const common = {
       "data-cell": `${row}:${key}`,
       "aria-label": `${label}, строка ${row + 1}`,
-      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only.
-      title: key === "name" && line.upd_name ? `По УПД: ${line.upd_name}` : undefined,
+      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only. A long
+      // name cut by a narrow screen is read in full from the title.
+      title: key === "name" ? [line.name.length > 24 ? line.name : "", line.upd_name ? `По УПД: ${line.upd_name}` : ""].filter(Boolean).join("\n") || undefined : undefined,
       "aria-invalid": bad ? true : undefined,
+      // the lot may already be on stock (the answer did not arrive): the row goes again exactly as it went
+      disabled: Boolean(line.unknown || line.stuck) || undefined,
       className: [bad ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
       onKeyDown: (event: KeyboardEvent) => onKeyDown(event, row, key),
       onPaste: (event: ClipboardEvent) => onPaste(event, row, key),
@@ -598,6 +639,11 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const set = (next: string) => setCell(row, key, next);
     if (key === "article") {
       return <SuggestInput {...common} options={[...knownArticles.keys()]} describe={(option) => knownArticles.get(option) ?? ""} minLength={2} value={value} onChange={set} onBlur={() => splitArticle(row)} />;
+    }
+    if (key === "unit") {
+      // a pick from the shared units table; typing filters it, a known spelling becomes its one form on leaving
+      return <SuggestInput {...common} options={[...UNIT_CHOICES]} value={value} onChange={set}
+        onBlur={() => { const unit = knownUnit(value); if (unit && unit !== value) set(unit); }} />;
     }
     if (key === "item_type") {
       return <SuggestInput {...common} options={typeChoices} value={value} onChange={set}
@@ -625,7 +671,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   function labelsCell(row: number, line: ReceiptLine, state: RowState) {
     const bad = cellBad(state, "labels");
     return <input data-cell={`${row}:labels`} aria-label={`Этикеток, строка ${row + 1}`} inputMode="numeric" autoComplete="off"
-      className={bad ? "rg-bad" : undefined} aria-invalid={bad ? true : undefined} value={line.labels}
+      disabled={Boolean(line.unknown || line.stuck) || undefined} className={bad ? "rg-bad" : undefined} aria-invalid={bad ? true : undefined} value={line.labels}
       onKeyDown={(event) => onKeyDown(event, row, "labels")}
       onChange={(event) => patchLine(row, (current) => ({ ...current, labels: event.target.value, error: "" }))} />;
   }
@@ -637,11 +683,13 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       return <span className="wr-status">
         <span className="wr-accepted">✓ {done.grn}</span>
         <button type="button" className="rg-link" onClick={() => void reprint(row)}>Этикетка ещё раз</button>
+        {line.notice && <span className="wr-status-warn">{line.notice}</span>}
         {done.labelError && <span className="wr-status-bad" role="alert">{done.labelError}</span>}
       </span>;
     }
-    // the delivery's № УПД / scan is said once, under its header field, not on every row
-    if (state.kind === "problem" && state.header) return null;
+    if (state.kind === "problem" && state.header) {
+      return <span className="wr-status"><span className="wr-status-wait">{state.problem.text.startsWith("Приложите") ? "ждёт скан УПД" : "ждёт № УПД"}</span></span>;
+    }
     if (state.kind === "problem") {
       return <span className="wr-status">
         <span className="wr-status-bad">{state.problem.text}</span>
@@ -649,7 +697,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>Принять здесь</button>}
       </span>;
     }
-    const warning = articleLooksLikeName(line) ? "артикул похож на наименование" : line.expected && !line.confirm_expected ? `ожидается в Приёмке: ${line.expected}` : "";
+    if (line.unknown) {
+      return <span className="wr-status">
+        <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>
+      </span>;
+    }
+    const warning = line.notice || (articleLooksLikeName(line) ? "артикул похож на наименование" : line.expected && !line.confirm_expected ? `ожидается в Приёмке: ${line.expected}` : "");
     return <span className="wr-status">
       <span className="wr-status-ok" aria-label="готова">✓</span>
       {warning && <span className="wr-status-warn">{warning}</span>}
@@ -765,7 +818,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
           {expected && (
             <p className="warning-inline wr-expected" role="status">
               {expected.text}{" "}
-              <button type="button" className="primary small" onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
+              <button type="button" className="primary small" disabled={busy} onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
             </p>
           )}
           <div className="wr-table-tools">
@@ -775,8 +828,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
               {moreColumns ? "Меньше колонок" : `Ещё колонки: производитель, партия, назначение, паспорт, ГРН${ownGrnRows ? ` (своя ГРН у ${ownGrnRows})` : ""}`}
             </button>
           </div>
-          <fieldset className="wr-fields" disabled={busy}>
-            <div className="rg-scroll wr-scroll">
+          <div className="rg-scroll wr-scroll">
+            <fieldset className="wr-fields" disabled={busy}>
               <table className={`rg-table wr-table${moreColumns ? " is-wide" : ""}`} aria-label="Позиции поставки">
                 <thead>
                   <tr>
@@ -802,7 +855,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                         </td>)}
                         {moreColumns && <td className="wr-col-grn">
                           {done ? <span className="wr-ro">{line.grn_category ?? grn.grn_category}</span>
-                            : !isBlankLine(line) && <select aria-label={`Категория ГРН, строка ${row + 1}`} value={line.grn_category ?? ""}
+                            : !isBlankLine(line) && <select aria-label={`Категория ГРН, строка ${row + 1}`} disabled={Boolean(line.unknown || line.stuck)} value={line.grn_category ?? ""}
                               onChange={(event) => patchLine(row, (current) => ({ ...current, grn_category: (event.target.value || null) as GrnCategory | null, grn_context: {}, error: "" }))}>
                               <option value="">как для всех · {grn.grn_category}</option>
                               {GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
@@ -812,7 +865,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                         <td className="wr-col-expiry_date">{done ? <span className="wr-ro">{shortDate(line.expiry_date) || "—"}</span> : control(row, "expiry_date", line, state)}</td>
                         <td className="wr-col-status wr-stick wr-stick-status">{status(row, line, state)}</td>
                         <td className="wr-col-del wr-stick wr-stick-del">
-                          {!done && !isBlankLine(line) && <button type="button" className="rg-link wr-del" aria-label={`Убрать строку ${row + 1}`} title="Убрать строку"
+                          {!done && !isBlankLine(line) && !line.unknown && <button type="button" className="rg-link wr-del" aria-label={`Убрать строку ${row + 1}`} title="Убрать строку"
                             onClick={() => setLines((current) => withTrailingBlank(current.filter((_, index) => index !== row)))}>×</button>}
                         </td>
                       </tr>
@@ -868,14 +921,14 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                   })}
                 </tbody>
               </table>
-            </div>
-          </fieldset>
-          {placeRow !== null && activeLine && !activeLine.accepted && (activeLine.places.length > 0 || hint.hint) && <div className="wr-place-hint">
+            </fieldset>
+          </div>
+          {placeRow !== null && activeLine && !activeLine.accepted && (activeLine.places.length > 0 || hint.hint || hint.missing) && <div className="wr-place-hint">
             <span className="wr-field-label">Строка {placeRow + 1}, {activeLine.article.trim() || "без артикула"}:</span>
             {activeLine.places.length > 0 && <span>уже лежит:{" "}
-              {activeLine.places.map((code) => <button key={code} type="button" className="rg-link" onMouseDown={(event) => event.preventDefault()} onClick={() => pick(code)}>{code}</button>)}
+              {activeLine.places.map((code) => <button key={code} type="button" className="rg-link" disabled={busy} onMouseDown={(event) => event.preventDefault()} onClick={() => pick(code)}>{code}</button>)}
             </span>}
-            <PlaceHint {...hint} place={activeLine.place} onPick={pick} />
+            <PlaceHint {...hint} place={activeLine.place} onPick={(code) => { if (!busy) pick(code); }} />
           </div>}
           {error && <p className="error-banner" role="alert">{error}</p>}
           {note && <p className="page-sub wr-note" role="status">{note}</p>}

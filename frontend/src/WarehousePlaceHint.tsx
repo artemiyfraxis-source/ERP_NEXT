@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { warehouseApi, type WarehouseShelfPlaces } from "./api";
+import { ApiError, warehouseApi, type WarehouseShelfPlaces } from "./api";
 
 // SK-15 (SUPPLYMAP placeNextNum_ / wh05PlaceTaken_): «rack + shelf + №», cell optional. Advice only, never a block.
 const CODE = /^0*(\d{1,2})([A-Z])0*(\d{1,4})([A-Z])?$/;
@@ -19,28 +19,33 @@ function parse(value: string) {
 export interface PlaceHintState {
   hint: { shelf: string; next: number | null } | null;
   busy: boolean;
+  /** the server's refusal of the shelf («Полки 99Z нет: …»), said instead of no hint at all */
+  missing?: string;
 }
 
 /** What the shelf named in `place` already holds (server) plus `pending` places not yet entered (same warehouse). */
 export function usePlaceHint(warehouse: string, place: string, pending: string[] = []): PlaceHintState {
   const [shelfPlaces, setShelfPlaces] = useState<WarehouseShelfPlaces | null>(null);
+  const [missing, setMissing] = useState("");
   const prefix = SHELF_PREFIX.exec(place);
   const shelfQuery = prefix ? `${Number(prefix[1])}${prefix[2].toUpperCase()}` : "";
 
   useEffect(() => {
     setShelfPlaces(null);
+    setMissing("");
     if (!shelfQuery) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void warehouseApi.shelfPlaces(warehouse, shelfQuery).then(
         (result) => { if (!cancelled) setShelfPlaces(result); },
-        () => undefined, // an unknown shelf or a failed hint is simply no hint
+        // an unknown shelf is said (422); a failed request is simply no hint
+        (reason) => { if (!cancelled && reason instanceof ApiError && reason.status === 422) setMissing(reason.message); },
       );
     }, 250);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [warehouse, shelfQuery]);
 
-  if (!shelfPlaces) return { hint: null, busy: false };
+  if (!shelfPlaces) return { hint: null, busy: false, missing: missing || undefined };
   const taken = new Set(shelfPlaces.occupied);
   const numbers = new Set(shelfPlaces.occupied.map((code) => parse(code)?.number));
   for (const other of pending) {
@@ -58,8 +63,8 @@ export function usePlaceHint(warehouse: string, place: string, pending: string[]
 
 export const BUSY_TITLE = "Здесь уже лежит другая позиция. Так можно — просто проверь, что это не ошибка.";
 
-export function PlaceHint({ hint, busy, place, onPick }: PlaceHintState & { place: string; onPick: (code: string) => void }) {
-  if (!hint) return null;
+export function PlaceHint({ hint, busy, missing, place, onPick }: PlaceHintState & { place: string; onPick: (code: string) => void }) {
+  if (!hint) return missing ? <p className="warning-inline" role="status">{missing}</p> : null;
   const suggestion = hint.next === null ? "" : `${hint.shelf}${hint.next}`;
   return <p className={busy ? "warning-inline" : "page-sub"} role="status">
     {busy && <>{BUSY_TITLE} </>}

@@ -4359,6 +4359,9 @@ export const warehouseApi = {
     api<WarehouseReceipt>(`/api/stock/receipts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(fields) }),
   acceptReceiptLot: (id: string, item: WarehouseReceiptAccept) =>
     api<{ lot: WarehouseLot; label_job_id: string | null; label_error: string }>(`/api/stock/receipts/${encodeURIComponent(id)}/accept`, { method: "POST", body: JSON.stringify(item) }),
+  /** The lot a row's «Принять» (its stable acceptance id) put on stock; 404 — not accepted. Asked when the answer was lost. */
+  receiptAcceptance: (id: string, acceptanceId: string) =>
+    api<{ lot: WarehouseLot; label_job_id: string | null; label_error: string }>(`/api/stock/receipts/${encodeURIComponent(id)}/acceptances/${encodeURIComponent(acceptanceId)}`),
   scanReceipt: (file: File) => {
     const form = new FormData();
     form.append("file", file);

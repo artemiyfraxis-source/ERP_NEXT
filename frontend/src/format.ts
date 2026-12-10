@@ -135,6 +135,15 @@ const UNIT_NAMES: Record<string, string> = {
   "упак": "уп", "упаковка": "уп", "упаковки": "уп", "упаковок": "уп",
 };
 
+/** Единицы, из которых выбирают («Поставка», ячейка «Ед.»): каждая — одним написанием. */
+export const UNIT_CHOICES: readonly string[] = [...new Set(Object.values(UNIT_NAMES))];
+
+/** Знакомая единица одним написанием («Шт.» → «шт», «метров» → «м»), незнакомая — null. */
+export function knownUnit(unit: string | null | undefined): string | null {
+  const key = String(unit ?? "").trim().toLowerCase().replace(/\.$/, "");
+  return key ? UNIT_NAMES[key] ?? null : null;
+}
+
 /** Единица по-русски строчными и без точки: «М.» → «м», «Шт.» → «шт»; незнакомая — как есть. */
 export function unitLabel(unit: string | null | undefined): string {
   const text = String(unit ?? "").trim();
