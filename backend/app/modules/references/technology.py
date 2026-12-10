@@ -429,17 +429,12 @@ def scaled_crimp_height(value: str, factor: Decimal = CALCULATED_HEIGHT_FACTOR) 
 def _thickest_table_height(candidates: Sequence[TerminalRecord], awg: int) -> tuple[int, str] | None:
     """(AWG, height) of the thickest section of the terminal's own table when `awg` is THICKER than every section in
     it; a section inside the table's span or thinner than it — None (no rule from the owner: «не задано» as before).
-    The table: the per-AWG profiles of the crimp height; a row without profiles — its plain height for its AWG range."""
-    entries: list[tuple[int, str]] = []
-    for record in candidates:
-        profiles = parse_crimp_profiles(record.crimp_height)
-        if profiles:
-            entries.extend((item.awg_low, item.height.strip()) for item in profiles)
-        else:
-            awg_from, awg_to = _decimal(record.awg_from), _decimal(record.awg_to)
-            if awg_from and awg_to and record.crimp_height.strip():
-                entries.extend((int(value), record.crimp_height.strip()) for value in (awg_from, awg_to)
-                               if value == value.to_integral_value())
+    The table: the per-AWG profiles of the crimp height («28 AWG: …; 22 AWG: …»). A terminal whose rows give one plain
+    height (no AWG profiles) keeps the old fallback — the first row's plain height (`resolve_terminal`, review #1382:
+    `test_auto_build_uses_workshop_gost_awg_map_from_references`) — and is never calculated."""
+    if any(record.crimp_height.strip() and not parse_crimp_profiles(record.crimp_height) for record in candidates):
+        return None
+    entries = [(item.awg_low, item.height.strip()) for record in candidates for item in parse_crimp_profiles(record.crimp_height)]
     if not awg or not entries:
         return None
     # A row whose AWG range covers the section lists it (review #1382): an empty height there is the maker's «no

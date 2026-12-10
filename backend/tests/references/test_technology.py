@@ -138,7 +138,7 @@ def test_section_the_maker_lists_without_a_height_is_not_calculated():
     item = resolve_terminal((empty_profile,), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
     assert (item.crimp_height, item.calculated) == ("", False)
     plain_empty = TerminalRecord(article="T-9", awg_from="22", awg_to="18", crimp_height="")
-    item = resolve_terminal((plain_empty, TerminalRecord(article="T-9", awg_from="26", awg_to="24", crimp_height="0,8")),
+    item = resolve_terminal((plain_empty, TerminalRecord(article="T-9", awg_from="26", awg_to="24", crimp_height="26 AWG: 0,75 - 0,80; 24 AWG: 0,80 - 0,85")),
                             "T-9", (WireSection(18, Decimal("0.82")),)).by_section[0]
     assert (item.crimp_height, item.calculated) == ("", False)
 
@@ -149,10 +149,22 @@ def test_calculated_height_rounding_and_forms():
     assert scaled_crimp_height("1,15 ± 0,05") == "1,27 ± 0,05"
     assert scaled_crimp_height("0,85") == "0,94"
     assert scaled_crimp_height("по аппликатору") == ""
-    # A plain row (no AWG profiles) is the norm of its AWG range: its thick end is the nearest section.
+    # A terminal with one plain height (no AWG profiles) keeps the old first-row fallback and is never calculated
+    # (review #1382, `test_auto_build_uses_workshop_gost_awg_map_from_references`).
     plain = TerminalRecord(article="T-1", awg_from="26", awg_to="22", crimp_height="0,85", pull_force_min="50")
-    item = resolve_terminal((plain,), "T-1", (WireSection(18, Decimal("0.75")),)).by_section[0]
-    assert (item.crimp_height, item.height_from, item.pull_force) == ("0,94", "22 AWG", "")
+    result = resolve_terminal((plain,), "T-1", (WireSection(18, Decimal("0.75")),))
+    assert (result.crimp_height, result.by_section[0].crimp_height, result.by_section[0].calculated) == ("0,85", "", False)
+
+
+def test_the_section_is_resolved_once_and_a_maker_value_for_it_is_never_calculated():
+    """Review #1382: the calculation starts only after the normal lookup with the SAME section found nothing — the
+    workshop ГОСТ → AWG map puts 0,5 мм² on the table's 22 AWG row: the maker's value, no note; the same wire without
+    the map is 20 AWG, thicker than the table: calculated."""
+    mapped = resolve_terminal((SYM,), "SYM-001T-P0.6", (wire_section("ПВАМ 0,5", {"0,5": 22}),)).by_section[0]
+    assert (mapped.section, mapped.crimp_height, mapped.found, mapped.calculated, mapped.height_note) == (
+        "0,5 мм² (22 AWG)", "0,90 - 1,00", True, False, "")
+    plain = resolve_terminal((SYM,), "SYM-001T-P0.6", (wire_section("ПВАМ 0,5"),)).by_section[0]
+    assert (plain.section, plain.crimp_height, plain.found, plain.calculated) == ("0,5 мм² (20 AWG)", "0,99–1,10", False, True)
 
 
 def test_section_inside_the_table_span_or_without_table_is_not_calculated():

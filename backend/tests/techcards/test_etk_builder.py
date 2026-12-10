@@ -428,6 +428,20 @@ def test_calculated_height_is_named_in_a_height_step_with_its_own_tolerance():
     assert plain["operations"][0]["card"]["steps"][0]["text"] == "Высота обжима жилы — по ДИ контакта."
 
 
+def test_a_workshop_map_that_puts_the_wire_on_a_table_row_gives_the_makers_norm_not_a_calculated_one():
+    """Review #1382: the section is resolved once (workshop ГОСТ → AWG map first); 0,5 мм² mapped to 22 AWG is on the
+    table — the maker's 0,90 - 1,00, no note, no «расчётная» warning. Without the map it is 20 AWG — calculated."""
+    config = _one_side_cut("SYM-001T-P0.6", "НВ4 0,5")
+    mapped = build_etk(enrich_terminal_norms(config, SYM_RECORDS, {"0.5": 22}), CARDS, operation_library_commit="x")
+    [entry] = mapped["operations"][0]["fields"]["crimpEnds"]
+    assert (entry["section"], entry["crimpHeight"], entry["pullForce"]) == ("0,5 мм² (22 AWG)", "0,90 - 1,00", "34,3")
+    assert not {"crimpHeightNote", "pullForceNote"} & set(entry)
+    assert not any("расчётная" in text or "нет нормы терминала" in text for text in mapped["warnings"])
+    plain = build_etk(enrich_terminal_norms(config, SYM_RECORDS), CARDS, operation_library_commit="x")
+    [entry] = plain["operations"][0]["fields"]["crimpEnds"]
+    assert (entry["section"], entry["crimpHeight"], entry["crimpHeightNote"]) == ("0,5 мм² (20 AWG)", "0,99–1,10", CALCULATED_HEIGHT)
+
+
 def test_wire_thinner_than_the_maker_table_keeps_the_missing_norm_warning():
     """No owner rule for a thinner wire: «нет нормы терминала …» and an empty height, as before; no calculated keys."""
     etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,05"), SYM_RECORDS), CARDS,
