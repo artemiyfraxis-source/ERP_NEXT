@@ -241,7 +241,7 @@ describe("Данные отправки", () => {
     fireEvent.change(await permissions.findByLabelText("Разрешить ещё КБ1"), { target: { value: "6" } });
     fireEvent.click(permissions.getByRole("button", { name: "Сохранить разрешения · 1 КБ" }));
     await permissions.findByText(/Разрешения изменились/);
-    expect(permissions.getByLabelText("Разрешить ещё КБ1")).toHaveValue(6);
+    expect(permissions.getByLabelText("Разрешить ещё КБ1")).toHaveValue("6");
     expect(onSaved).not.toHaveBeenCalled();
     fireEvent.click(permissions.getByRole("button", { name: "Закрыть" }));
     expect(screen.getByLabelText("Телефон")).toHaveValue("+7 набрано");
