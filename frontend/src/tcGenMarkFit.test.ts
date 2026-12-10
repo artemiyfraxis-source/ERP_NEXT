@@ -1,0 +1,163 @@
+// @vitest-environment node
+import { expect, it } from "vitest";
+import { markPlan } from "./GenMarkTable";
+import { genSnapshot, snapshotFromConfig } from "./genBuildState";
+import { initState, makeGen, type GenData, type GenState } from "./tcGenLogic";
+import {
+  kitMarkParse, markMaterialOptions, markMatsFromRecords, markPlaceText, markPrinterFromConfig, markPrinterOfCalc, markRowsByConnectors, markRowsFromConfig,
+  markRowsFromKit, markSpecs, markTargetIs, markTargets, markTubeOfSize, mergeMarkRows, newMarkRow,
+} from "./tcGenMarks";
+import { DSA, harness, R } from "./tcGenRealHarness.fixture";
+
+/*
+ * Маркировка ветвей и изделия (10.12, проход 713К.4.1, G09–G15): позиции состава «Маркировка "X" d/dмм» сразу дают строки меток
+ * (надпись X, трубка d/d справочника, позиция привязана), цель — ветвь разъёма, метки надевает своя операция с таблицей мест,
+ * «Чем печатаем» — один выбор на таблицу, по умолчанию из расчёта.
+ */
+const MATS = markMatsFromRecords([
+  { "Наименование": "ТУТнг 4/2 черная", "Группа": "ТУТ", "Ед. изм.": "м" },
+  { "Наименование": "ТУТ(HF) 4/2 белая", "Группа": "ТУТ", "Ед. изм.": "м" },
+  { "Наименование": "ТУТ(HF) 4/2 прозрачная", "Группа": "ТУТ", "Ед. изм.": "м" },
+  { "Наименование": "ТУТ 8/4 белая", "Группа": "ТУТ", "Ед. изм.": "м" },
+  { "Наименование": "ТТК 3/1 черная", "Группа": "ТТК", "Ед. изм.": "м" },
+  { "Наименование": "Бирка маркировочная TMS-SCE-1/4-2.0-4 жёлтая", "Группа": "бирка", "Ед. изм.": "шт" },
+]);
+const DM: GenData = { ...DSA, markMats: MATS };
+const KIT_MARKS = ["5", "I3", "C", "A6"].map((text) => ({ art: `Маркировка "${text}" 4/2мм`, name: `Маркировка "${text}" 4/2мм`, qty: 1 }));
+
+it("a kit position «Маркировка ‹X› d/dмм» is text X + tube d/d; the tube comes from the reference base, white first", () => {
+  expect(kitMarkParse({ name: 'Маркировка "A6" 4/2мм' })).toEqual({ text: "A6", size: { before: 4, after: 2 } });
+  expect(kitMarkParse({ name: "Бирка маркировочная" })).toBeNull();
+  expect(markTubeOfSize(MATS, { before: 4, after: 2 })).toBe("ТУТ(HF) 4/2 белая");
+  expect(markTubeOfSize([], { before: 4, after: 2 })).toBe("Трубка термоусаживаемая 4/2 мм");
+  const rows = markRowsFromKit([...KIT_MARKS, { art: "Бирка ТМ", name: "Бирка ТМ", qty: 2 }], MATS, [{ name: "A6", art: "SMR-04V-B" }]);
+  expect(rows.map((row) => [row.target, row.text, row.material, row.kit, row.qty, row.place, row.len])).toEqual([
+    ["", "5", "ТУТ(HF) 4/2 белая", 'Маркировка "5" 4/2мм', "1", "body", "15"],
+    ["", "I3", "ТУТ(HF) 4/2 белая", 'Маркировка "I3" 4/2мм', "1", "body", "15"],
+    ["", "C", "ТУТ(HF) 4/2 белая", 'Маркировка "C" 4/2мм', "1", "body", "15"],
+    ["Ветвь A6 (SMR-04V-B)", "A6", "ТУТ(HF) 4/2 белая", 'Маркировка "A6" 4/2мм', "1", "body", "15"],
+  ]);
+  expect(markPlaceText(newMarkRow({ place: "body", mm: "20" }))).toBe("20 мм от корпуса разъёма");
+  expect(markPlaceText(newMarkRow({ place: "body" }))).toBe("от корпуса разъёма, мм по КД");
+});
+
+it("«Вид / материал» lists real materials only: no text-bearing kit positions, tubes of the row's own size", () => {
+  const row = markRowsFromKit(KIT_MARKS.slice(0, 1), MATS)[0];
+  const options = markMaterialOptions(row, [...KIT_MARKS, { art: "Бирка ТМ" }], MATS, true);
+  expect(options).toEqual(["Термотрубка", "Хлястик", "Термотрубка TP80E (авто Ø)", "Бирка ТМ", "Бирка маркировочная TMS-SCE-1/4-2.0-4 жёлтая",
+    "ТУТнг 4/2 черная", "ТУТ(HF) 4/2 белая", "ТУТ(HF) 4/2 прозрачная"]);
+  expect(options.some((name) => /"/.test(name))).toBe(false);
+  // Строка без размера — все трубки справочника.
+  expect(markMaterialOptions(newMarkRow({ material: "Термотрубка" }), [], MATS, false)).toContain("ТУТ 8/4 белая");
+});
+
+it("the composition position stays linked: the ETK consumes it, the table shows the reference tube; saved configs round-trip", () => {
+  const [row] = markRowsFromKit(KIT_MARKS.slice(3), MATS, [{ name: "A6", art: "SMR-04V-B" }]);
+  const [spec] = markSpecs([row], KIT_MARKS);
+  expect(spec).toMatchObject({ art: 'Маркировка "A6" 4/2мм', name: 'Маркировка "A6" 4/2мм', kit: true, material: "ТУТ(HF) 4/2 белая",
+    target: "Ветвь A6 (SMR-04V-B)", place: "от корпуса разъёма, мм по КД", placeKind: "body", lengthMm: 15 });
+  expect(markRowsFromConfig({ ops: [{ type: "insMark", marks: [spec] }] })).toEqual([row]);
+});
+
+it("an old config (material = the kit position, «Разъём X (…)») opens unchanged and builds the same marks", () => {
+  const old = { type: "insMark", marks: [{ art: 'Маркировка "5" 4/2мм', name: 'Маркировка "5" 4/2мм', qty: 1, target: "Разъём 5 (SMR-02V-B)", text: "5",
+    place: "у разъёма", placeKind: "conn", placeMm: "", lengthMm: 15 }] };
+  const rows = markRowsFromConfig({ ops: [old] });
+  expect(rows).toEqual([newMarkRow({ target: "Разъём 5 (SMR-02V-B)", text: "5", material: 'Маркировка "5" 4/2мм', place: "conn", qty: "1", len: "15" })]);
+  expect(rows[0].kit).toBeUndefined();
+  expect(markSpecs(rows, KIT_MARKS)).toEqual(old.marks);
+  // «Разъём X (…)» и «Ветвь X (…)» указывают на один разъём.
+  expect([markTargetIs("Разъём 5 (SMR-02V-B)", "5"), markTargetIs("Ветвь 5 (SMR-02V-B)", "5"), markTargetIs("Ветвь 55", "5")]).toEqual([true, true, false]);
+  expect(markTargets([{ name: "5", art: "SMR-02V-B" }], [])).toEqual(["Жгут целиком", "Ветвь 5 (SMR-02V-B)", "Разъём 5 (SMR-02V-B)"]);
+});
+
+it("a new КБ opens with the marks table pre-filled from the composition; «По разъёмам» adds no rows for connectors without marks", () => {
+  const S = initState(DM);
+  expect(S.mark).toBe(true);
+  expect(S.markRows.map((row) => [row.text, row.material, row.kit])).toEqual(KIT_MARKS.map((m) => [m.art.match(/"(.+)"/)![1], "ТУТ(HF) 4/2 белая", m.art]));
+  const gen = makeGen(DM, harness(DM));
+  const byConn = markRowsByConnectors(gen.markConnectors_(), "", gen.markComps_(), MATS);
+  expect(byConn.map((row) => [row.target, row.text])).toEqual([
+    ["Ветвь 5 (SMR-02V-B)", "5"], ["Ветвь I3 (SMR-02V-B)", "I3"], ["Ветвь C (SMP-02V-BC)", "C"], ["Ветвь A6 (SMR-04V-B)", "A6"]]);
+  // Повторное «По разъёмам» после смены цели не дублирует позицию состава.
+  const moved = byConn.map((row, i) => (i === 0 ? { ...row, target: "Жгут целиком" } : row));
+  expect(mergeMarkRows(moved, byConn)).toHaveLength(4);
+});
+
+const withMarks = (S0: GenState, rows = markRowsFromKit(KIT_MARKS, MATS)): GenState => ({ ...S0, mark: true, markRows: rows });
+
+it("G09: marks without a branch are put on by «Надеть метки» with their places table — after the tubes, before the side-B connectors; shrink after", () => {
+  const gen = makeGen(DM, withMarks(harness(DM)));
+  const ops = gen.getActiveOps();
+  const final = ops.filter((o) => o.pf === "pf-final").map((o) => o.opKey);
+  expect(final.indexOf("onMark")).toBeGreaterThanOrEqual(0);
+  expect(final.indexOf("onMark")).toBeLessThan(final.indexOf("insTermB1"));
+  expect(final.indexOf("heatMark")).toBeGreaterThan(final.indexOf("insTermB2"));
+  const fit = ops.find((o) => o.opKey === "onMark")!;
+  expect(fit.label).toBe("Надеть метки — «5», «I3», «C», «A6»");
+  expect(fit.tmplHint).toBe("INS_TUT");
+  expect((fit.marks as Array<{ text: string; art: string; material?: string }>).map((m) => [m.text, m.art, m.material])).toEqual(
+    KIT_MARKS.map((m) => [m.art.match(/"(.+)"/)![1], m.art, "ТУТ(HF) 4/2 белая"]));
+  // Позиции состава печатаются и режутся (их и списывает печать); «Надеть трубки» меток больше не перечисляет.
+  expect(ops.find((o) => o.opKey === "cutMark")!.tutParts!.map((p) => p.art)).toEqual(KIT_MARKS.map((m) => m.art));
+  expect(ops.some((o) => o.opKey.startsWith("insSleeves") && /маркировка/.test(o.label))).toBe(false);
+});
+
+it("G12: a mark on «Ветвь X» goes to that branch: put on and shrunk there, with its table (owner order 16.10: contacts, tubes, marks, shrink)", () => {
+  const S0 = harness(DM);
+  const gen0 = makeGen(DM, S0);
+  const rows = markRowsByConnectors(gen0.markConnectors_(), "", gen0.markComps_(), MATS).map((row) => ({ ...row, mm: "20" }));
+  const ops = makeGen(DM, withMarks(S0, rows)).getActiveOps();
+  const a4 = ops.filter((o) => o.pf === "pf-A4").map((o) => o.opKey);
+  expect(a4).toEqual(["insTermA4", "onMarkA4", "heatMarkA4"]);
+  const fit = ops.find((o) => o.opKey === "onMarkA4")!;
+  expect(fit.label).toBe("Надеть метки X4 «A6» — «A6»");
+  expect((fit.marks as Array<{ target: string; place: string }>)[0]).toMatchObject({ target: "Ветвь A6 (SMR-04V-B)", place: "20 мм от корпуса разъёма" });
+});
+
+it("G13: «Чем печатаем» — the calc's PRINT_MARK picks the portable TP80E, the form's choice wins, the plan line says all three steps", () => {
+  const templates = [...DSA.templates, { id: "print-mark", title: "PRINT_MARK | Печать маркировки на трубке и ленте", category: "Монтаж маркировки" }];
+  const calc: GenData = { ...DM, templates, calcOps: [{ code: "PRINT_MARK", comp: "", n: "4", l: "", req: "" }] };
+  const S = withMarks(harness(calc));
+  const portable = makeGen(calc, S);
+  expect(portable.markPrinter_()).toBe("portable");
+  const cut = portable.getActiveOps().find((o) => o.opKey === "cutMark")!;
+  expect([cut.tmplHint, cut.label]).toEqual(["PRINT_MARK", "Печать маркировки на Портативный принтер TP80E — «5» 15 мм, «I3» 15 мм, «C» 15 мм, «A6» 15 мм"]);
+  expect(markPlan(portable.getActiveOps(), S.markRows)).toEqual({
+    line: "4 метки · печать: Портативный принтер TP80E · надеть до монтажа разъёмов · усадка",
+    where: "задание «Печать маркировки» появится в очереди принтера (Портативный принтер TP80E) после запуска КБ в производство" });
+  const tube = makeGen(calc, { ...S, markPrint: "tube" });
+  expect(tube.getActiveOps().find((o) => o.opKey === "cutMark")!.tmplHint).toBe("PRINT_MARK_TUBE");
+  // Расчёт не называет принтер — маркиратор с резкой, как до 10.12.
+  expect(makeGen({ ...DM, templates }, S).markPrinter_()).toBe("tube");
+  expect([markPrinterOfCalc(["PRINT_MARK_TUBE"]), markPrinterOfCalc(["CUT_WIRE"])]).toEqual(["tube", null]);
+});
+
+it("an old card keeps its printer on rebuild: taken from its own print card, not from today's calc", () => {
+  const config = { ops: [{ opKey: "cutMark", opNum: "PRINT_MARK_TUBE" }], gen_state: genSnapshot(DM.components, harness(DM), {}, {}) };
+  expect(markPrinterFromConfig(config)).toBe("tube");
+  expect(snapshotFromConfig(config)!.S.markPrint).toBe("tube");
+  expect(markPrinterFromConfig({ ops: [{ opKey: "cutMark", opNum: "CUT_TUT_short" }] })).toBeNull();
+});
+
+it("G14: a wire end in a splice names the connectors behind it, never the internal splice name «С1»", () => {
+  const S = { ...harness(DM), wireMarks: { enabled: true, mat: "", len: "", dist: "" } };
+  const rows = makeGen(DM, S).wireMarkList_().rows;
+  const texts = rows.flatMap((row) => [row.textA, row.textB]);
+  expect(texts.some((text) => /(^|\s)С\d/.test(text))).toBe(false);
+  // Красный 0,2 от сростка к X5: на конце А — разъёмы за сростком («5» и второй красный на X5).
+  const red = rows.find((row) => row.idx === R.r2 && row.unit === 0)!;
+  expect(red.textA).toBe("5/X5 to X5.1");
+});
+
+it("G15: the tube list for wire marks holds only tubes that go on the wire and shrink tight", () => {
+  const S = { ...harness(DM), wireMarks: { enabled: true, kind: "tube" as const, mat: "", len: "", dist: "" } };
+  const gen = makeGen(DM, S);
+  const rows = gen.wireMarkList_().rows;
+  const dia = gen.wireMarkDia_(rows);
+  expect(dia).toBeGreaterThan(0);
+  const choices = gen.wireMarkTubeChoices_(rows);
+  expect(choices.length).toBeGreaterThan(0);
+  expect(choices.length).toBeLessThan(gen.wireMarkTubeOptions_().length);
+  expect(choices).not.toContain("ТУТ 8/4 белая");
+});

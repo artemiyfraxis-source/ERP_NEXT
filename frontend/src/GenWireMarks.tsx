@@ -53,8 +53,8 @@ export function WireMarks({ cfg, onChange, rows, skipped, tubes, autoTube, note,
       <span className="gunit" data-unit="мм"><input aria-label={label} inputMode="decimal" value={value ?? ""} placeholder={String(placeholder)} onChange={(event) => set(event.target.value)} /></span></label>;
   return <div className="gen-marks gen-wmarks" aria-label="Маркировка проводов">
     <div className="gen-marks-bar">
-      <div className="gfield"><span className="gfield-label">Метка на проводе <small>{hint}</small></span>
-        <Seg label="Метка на проводе" value={kind} options={WIRE_MARK_KINDS} onChange={setKind} /></div>
+      <div className="gfield"><span className="gfield-label">Маркировка проводов <small>{hint}</small></span>
+        <Seg label="Маркировка проводов" value={kind} options={WIRE_MARK_KINDS} onChange={setKind} /></div>
       {kind === "tube" && <label className="gfield"><span className="gfield-label">Ø трубки</span>
         <select aria-label="Диаметр трубки маркировки" value={own.tubeMm || ""} onChange={(event) => onChange(withTubeMm(own, event.target.value, wireDia))}>
           <option value="">по Ø провода — Ø {mmRu(!own.tubeMm && printedTubeMm ? printedTubeMm : markTubeMmOf({ ...own, tubeMm: "" }, wireDia))} мм</option>

@@ -1,5 +1,6 @@
 import type { Comp, Endpoint, GenState, WireEntry } from "./tcGenLogic";
 import { COAX_MACHINES, restoreCoaxState, type CoaxMachineKey } from "./tcGenLogic";
+import { markPrinterFromConfig } from "./tcGenMarks";
 
 /*
  * Снимок формы генератора в собранной карте (владелец 14.10: «когда пересобираю, прошлые настройки должны сохраняться,
@@ -35,10 +36,17 @@ export function snapshotFromConfig(config: unknown): GenSnapshot | null {
   if (!isPlain(raw) || raw.v !== FORMAT || !Array.isArray(raw.kit) || !isPlain(raw.S) || !Array.isArray(raw.S.wires) || !Array.isArray(raw.S.endpoints)) return null;
   return {
     v: FORMAT, kit: (raw.kit as GenSnapshot["kit"]).filter((item) => isPlain(item) && typeof item.id === "string"),
-    S: raw.S as unknown as GenState,
+    S: withMarkPrinter(raw.S as unknown as GenState, config),
     terEdits: isPlain(raw.terEdits) ? (raw.terEdits as GenSnapshot["terEdits"]) : {},
     coaxAdd: isPlain(raw.coaxAdd) ? (raw.coaxAdd as GenSnapshot["coaxAdd"]) : {},
   };
+}
+
+/** «Чем печатаем» (10.12): снимок до поля — принтер по карте печати меток той сборки, чтобы пересборка не сменила его по расчёту. */
+function withMarkPrinter(S: GenState, config: unknown): GenState {
+  if (S.markPrint) return S;
+  const printer = markPrinterFromConfig(config);
+  return printer ? { ...S, markPrint: printer } : S;
 }
 
 /** Cards predating form snapshots retain the saved cut length and recipe, not today's seed defaults. */

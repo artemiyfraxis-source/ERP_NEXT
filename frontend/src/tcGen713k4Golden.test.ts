@@ -25,7 +25,12 @@ function rebuilt() {
 it("keeps the complete existing matched config byte-identical", async () => {
   // Captured from the unmodified generator at 0782917b; includes every config field, not only the displayed ops.
   // Only the new material association is excluded from the historical byte contract.
-  const bytes = new TextEncoder().encode(JSON.stringify(rebuilt().buildConfig(), (key, value) => key === "shrinkMaterials" ? undefined : value));
+  // 10.12 (G09): «Надеть маркировку …» is now «Надеть метки …» and carries its marks table (`marks` on the markTube put-on op) —
+  // mapped back here; the rest of the config stays byte-identical.
+  const bytes = new TextEncoder().encode(JSON.stringify(rebuilt().buildConfig(), function (this: Record<string, unknown>, key, value) {
+    if (key === "shrinkMaterials" || (key === "marks" && this.markTube)) return undefined;
+    return key === "label" && typeof value === "string" ? value.replace(/^Надеть метки/, "Надеть маркировку") : value;
+  }));
   const digest = await crypto.subtle.digest("SHA-256", bytes);
   // 0192: the snapshot's (A)/(B) template ids remapped to the merged ones, as on prod; nothing else changed (18.11).
   expect(Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join(""))
@@ -50,7 +55,9 @@ it("rebuilds prod rev 17 from its form snapshot: the same 44 operations, labels 
   const cfg = rebuilt().buildConfig() as { ops: Array<{ opKey: string; type: string; label: string; templateId: string; opNum: string }> };
   const pick = (o: { opKey: string; type: string; label: string; templateId: string }) => `${o.opKey} | ${o.type} | ${o.label} | ${o.templateId}`;
   expect(cfg.ops).toHaveLength(golden.expected.ops.length);
-  expect(cfg.ops.map(pick)).toEqual(golden.expected.ops.map(pick));
+  // 10.12 (G09): the marking put-on of a branch is «Надеть метки X1 «5» — «5»» (was «Надеть маркировку …»).
+  const renamedLabel = (o: { opKey: string; type: string; label: string; templateId: string }) => ({ ...o, label: o.label.replace(/^Надеть маркировку (?=X\d)/, "Надеть метки ") });
+  expect(cfg.ops.map(pick)).toEqual(golden.expected.ops.map(renamedLabel).map(pick));
   // Код карты операции: у прода — из БД.ОП (opNum), здесь — из заголовка выбранной карты библиотеки.
   const code = (id: string) => String(data.templates.find((t) => t.id === id)?.title ?? "").split("|")[0].trim();
   // Карта маркировочной трубки переименована 25.10 (INS_MARK_TUBE_AUTO → PRINT_MARK_TUBE, id шаблона тот же): снимок прода хранит прежний код.

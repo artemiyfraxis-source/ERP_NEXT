@@ -42,7 +42,7 @@ function mount(buildConfig: Record<string, unknown> | null) {
   render(<TcGenerator card={card} kit={kit} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} onConfig={onConfig} userId="marks-user" />);
   return { config: () => onConfig.mock.calls.at(-1)?.[0] as Record<string, unknown> | undefined };
 }
-const kindGroup = () => within(screen.getByRole("radiogroup", { name: "Метка на проводе" }));
+const kindGroup = () => within(screen.getByRole("radiogroup", { name: "Маркировка проводов" }));
 
 it("новая КБ: лента 9 мм из прошлой КБ проекта, покрытие прозрачной трубкой включено", async () => {
   defaults = { kind: "tape", tapeMm: 9, tubeByDia: {} };
@@ -71,7 +71,7 @@ it("новая КБ: трубка без запомненного Ø — «по 
 it("собранная карта открывается со своей маркировкой: выбор проекта не спрашивается", async () => {
   defaults = { kind: "tape", tapeMm: 12, tubeByDia: {} };
   mount({ tab: "complex", gen_state: genSnapshot(COMPONENTS_663, harness663(), {}, {}) });
-  await screen.findByRole("radiogroup", { name: "Метка на проводе" });
+  await screen.findByRole("radiogroup", { name: "Маркировка проводов" });
   expect(asked).toEqual([]);
   expect(kindGroup().getByRole("radio", { name: "нет" })).toHaveAttribute("aria-checked", "true");
 });
@@ -83,7 +83,7 @@ it("ответ с выбором проекта пришёл раньше спр
   mount(null);
   await waitFor(() => expect(asked).toHaveLength(1));
   await new Promise((resolve) => setTimeout(resolve, 50));  // ответ разобран, справочники ещё ждут
-  expect(screen.queryByRole("radiogroup", { name: "Метка на проводе" })).toBeNull();
+  expect(screen.queryByRole("radiogroup", { name: "Маркировка проводов" })).toBeNull();
   release();
   await waitFor(() => expect(screen.getByLabelText("Ширина ленты маркировки")).toHaveValue("12"));
   expect(kindGroup().getByRole("radio", { name: "лента" })).toHaveAttribute("aria-checked", "true");

@@ -2083,6 +2083,17 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
   .tcgen .proc-groups .pg-harness { grid-column: 2; grid-row: 1 / span 2; }
 }
 .tcgen .proc-group { display: grid; min-width: 0; }
+/* «Маркировка» (10.12): общий заголовок над двумя блоками — ветви и изделие, провода; блоки разделены линией. */
+.tcgen .gen-marking { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--border); }
+.tcgen .gen-marking > h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.tcgen .gen-marking > .gen-marks:first-of-type { border-top: 0; padding-top: 0; }
+/* «Чем печатаем» в шапке блока и строка «что будет» под ней. */
+.tcgen .gen-marks-printer { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.tcgen .gen-marks-printer select { height: 28px; min-width: 240px; color: var(--foreground); }
+.tcgen .gen-marks-plan { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 6px 10px; border-radius: 6px; background: var(--accent);
+  font-size: 13px; }
+.tcgen .gen-marks-plan b { font-weight: 600; }
+.tcgen .gen-marks-plan span { color: var(--muted-foreground); font-size: 12px; }
 /* «Маркировка по КД»: таблица меток во всю ширину «Обработки», поля прямо в ячейках. */
 .tcgen .gen-marks { display: grid; gap: 6px; padding-top: 8px; border-top: 1px solid var(--border); container-type: inline-size; }
 .tcgen .gen-marks-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
@@ -2092,7 +2103,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-marks-head .muted { font-size: 12px; }
 .tcgen .gen-marks-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .tcgen .gen-marks .gtable-wrap { max-height: none; overflow-x: auto; }
-.tcgen .gen-marks .gtable { table-layout: fixed; min-width: 700px; }
+.tcgen .gen-marks .gtable { table-layout: fixed; min-width: 760px; }
 .tcgen .gen-marks .gtable td { padding: 3px 4px; vertical-align: top; }
 .tcgen .gen-marks .gtable td:first-child { padding: 9px 6px 0 10px; color: var(--muted-foreground); }
 .tcgen .gen-marks .gtable input, .tcgen .gen-marks .gtable select { width: 100%; height: 28px; }
@@ -2106,9 +2117,9 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-marks .gtable input:not(.num) { padding-left: 6px; padding-right: 6px; }
 .tcgen .gen-marks .gtable select { padding-left: 6px; padding-right: 22px; background-position: right 7px center; }
 .tcgen .gen-marks col.c-n { width: 30px; }
-.tcgen .gen-marks col.c-target { width: 120px; }
+.tcgen .gen-marks col.c-target { width: 200px; }
 .tcgen .gen-marks col.c-text { width: auto; }
-.tcgen .gen-marks col.c-mat { width: 184px; }
+.tcgen .gen-marks col.c-mat { width: 164px; }
 .tcgen .gen-marks col.c-place { width: 120px; }
 .tcgen .gen-marks col.c-qty { width: 50px; }
 .tcgen .gen-marks col.c-len { width: 58px; }
@@ -2124,8 +2135,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-marks .gtable td:last-child { padding-left: 2px; padding-right: 2px; }
 @container (min-width: 900px) {
   .tcgen .gen-marks .gtable th { padding: 6px 8px; }
-  .tcgen .gen-marks col.c-target { width: 14%; }
-  .tcgen .gen-marks col.c-mat { width: 21%; }
+  .tcgen .gen-marks col.c-target { width: 24%; }
+  .tcgen .gen-marks col.c-mat { width: 19%; }
   .tcgen .gen-marks col.c-place { width: 16%; }
   .tcgen .gen-marks col.c-qty { width: 64px; }
   .tcgen .gen-marks col.c-len { width: 84px; }

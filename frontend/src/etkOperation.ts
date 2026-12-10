@@ -32,8 +32,15 @@ export function etkTimeRows(operation: Row): Array<{ name: string; norm: string 
 /** Фаза таблицы меток операции по смыслу, а не по префиксу кода: на производстве есть монтаж с «печатным» кодом
  *  (Orange Pi, операция 22). `print` — таблица выхода («Результат»), `install` — места установки (спецификация на входе),
  *  `null` — меток нет или фаза не определена (остаётся в «Результате», как в выданных ЭТК). */
+/** Строки таблицы меток операции: напечатанные или монтируемые (`fields.marks`) либо места установки меток, напечатанных другой
+ *  операцией (`fields.markPlaces`, «Надеть метки», 10.12) — их печать и номера по заданию берутся только из `marks`. */
+export function etkMarkRows(operation: Row): Row[] {
+  const fields = obj(operation.fields);
+  return list(fields.marks).length ? list(fields.marks) : list(fields.markPlaces);
+}
+
 export function etkMarkPhase(operation: Row): "print" | "install" | null {
-  if (!list(obj(operation.fields).marks).length) return null;
+  if (!list(obj(operation.fields).marks).length) return list(obj(operation.fields).markPlaces).length ? "install" : null;
   const explicit = str(obj(operation.fields).markPhase);
   if (explicit === "print" || explicit === "install") return explicit;
   const name = `${str(obj(operation.card).name)} ${str(operation.title)}`.trim();

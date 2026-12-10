@@ -48,7 +48,8 @@ describe("physical pinout editing", () => {
     S = { ...S, wireMarks: { enabled: true, mat: "ТУТ 3/1мм белая", len: "12", dist: "25" } };
     const gen = makeGen(D663, S);
     const rows = gen.wireMarkList_().rows.filter((r) => r.idx === W.xs1r || r.idx === W.xs1b);
-    const texts = ["XS1.2 to С1", "С1 to XS1.2", "XS1.1 to С2", "С2 to XS1.1"];
+    // 10.12 (G14): an internal splice name («С1») is not printed — the end in a splice names the connectors behind it.
+    const texts = ["XS1.2 to XP1/XS2/XS3", "XP1/XS2/XS3 to XS1.2", "XS1.1 to XP1/XS2/XS3", "XP1/XS2/XS3 to XS1.1"];
     expect(rows.flatMap((r) => [r.textA, r.textB])).toEqual(texts);
     const ops = gen.buildConfig().ops as Array<{ opKey: string; markTexts?: string[] }>;
     expect(ops.find((o) => o.opKey === "cutWireMark")?.markTexts).toEqual(expect.arrayContaining(texts));

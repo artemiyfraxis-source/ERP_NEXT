@@ -11,7 +11,7 @@ import {
   ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, etkDocumentConnectionRows, etkPhysicalConfig, etkTubePlacementRows, etkContactSpecs, etkDrawHarness, etkFigure, etkParams, type EtkParam,
   type EtkTopologyData,
 } from "./etkDraw";
-import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkTimeRows, etkToleranceLines, parseDefects, solderMode, shrinkRequirementLines, toolingSections } from "./etkOperation";
+import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, parseDefects, solderMode, shrinkRequirementLines, toolingSections } from "./etkOperation";
 import { figuresForDefect, stdFiguresPrintHtml, type StdFigureIndex } from "./stdFigures";
 import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
@@ -235,7 +235,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     // «Что взять»: полуфабрикат — то же название, что в «Результате» прошлой операции, и откуда его брать.
     const semiFrom = etkSemiSource(route, Number(operation.position) || index + 1);
     const semis = numbered(rows(operation.semis), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit)), semiFrom]);
-    const markRows = rows(object(operation.fields).marks);
+    const markRows = etkMarkRows(operation) as Row[];
     const withLength = markRows.some((mark) => text(mark.length));
     const labels = serial ? markLabelsTable(markRows, serial) : null;
     const markColumns = ["№", "Что маркируем", "Надпись", "Материал", "Где", ...(withLength ? ["Длина, мм"] : []), "На изделие", "На партию"];
