@@ -154,7 +154,7 @@ function BatchTable({ kb, board, canQuality, onOpenTask, onOpenBatch }: {
 
 /** Карточка проекта в ОТК (владелец 07.12.2026): шапка и сводка, затем блок на каждую КБ проекта — изделия таблицей, без
  *  сворачивания принятых. Действия строки открывают карточку задания на этом изделии. */
-export function QcProjectWindow({ project, board, canQuality, highlight = "", refreshed = null, close, onOpenTask, onOpenBatch, onChanged }: {
+export function QcProjectWindow({ project, board, canQuality, highlight = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
@@ -167,6 +167,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", re
   onOpenBatch: (group: QcBoardGroup) => void;
   /** Партия принята: доску стоит перечитать (счётчики КБ). */
   onChanged?: () => void;
+  /** Итог последнего действия («Коробка … принята: 50 шт») — зелёной строкой под шапкой. */
+  notice?: string;
 }) {
   const counts = project.counts;
   const [acceptTask, setAcceptTask] = useState("");
@@ -190,6 +192,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", re
         <span className="tone-danger">Брак <b className="tabular">{counts.rejected}</b></span>
         <span className="tone-ok">Годны <b className="tabular">{counts.accepted}</b></span>
       </div>
+      {notice && <div className="success-banner qcp-notice" role="status">{notice}</div>}
       <div className="qcp-body">
         {project.kbs.map((kb) => <section key={kb.task_id} className="qcp-kb" aria-label={`${kb.kb} ${kb.name}`}>
           <KbHead kb={kb} suffix={(perKb.get(kb.kb) ?? 0) > 1}
