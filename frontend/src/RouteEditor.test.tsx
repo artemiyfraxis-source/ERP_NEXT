@@ -46,7 +46,7 @@ it("draws the semi-finished cards of the scheme: cut wires and tubes go into the
   const final = cards()[2];
   expect(final.querySelector(".rc-sub")).toHaveTextContent("Жгут XH");
   expect(final.querySelector(".rc-meta")).toHaveTextContent("3 оп. · 1,6 мин/шт");
-  expect(within(final).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["3Надеть ТУТ0,6 мин", "4Пайка разъёма0,8 мин", "5Усадка ТУТ0,2 мин"]);
+  expect(within(final).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["3Надеть ТУТ36 с", "4Пайка разъёма48 с", "5Усадка ТУТ12 с"]);
   // «берёт 1 шт» на связи не пишется — число только когда не одна штука.
   expect(canvas().querySelectorAll(".rc-link")).toHaveLength(2);
   expect(canvas().querySelector(".rc-qty")).toBeNull();

@@ -237,7 +237,7 @@ it("shows the tolerances of the steps in a column of their own, a line per value
   expect(rows(0)).toEqual([["Сторона В", "2–3 мм", ["2–3 мм"]], ["Зазор", "0,5–1,5 мм", ["0,5–1,5 мм"]]]);
   expect(rows(1)).toEqual([["Допуск", "± 10 °C", ["± 10 °C"]], ["Время", "≤ 2,0 сек", ["≤ 2,0 сек"]]]);
   // Ссылка на стандарт — обычным текстом, без выделенных цифр; «-» — допуска нет.
-  expect(rows(2)).toEqual([["Допуск", "IPC/WHMA-A-620F (Раздел 3)", []]]);
+  expect(rows(2)).toEqual([["Основание", "IPC/WHMA-A-620F (Раздел 3)", []]]);
   expect(steps[3].querySelector(".etk-step-tol")).toBeNull();
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));

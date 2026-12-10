@@ -153,11 +153,11 @@ describe("GenPfScheme", () => {
     expect(within(window).getByText(/2 ПФ · 3 операции/)).toBeInTheDocument();
     expect(within(window).getAllByRole("region").some((item) => /Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))).toBe(true);
     render(<p data-testid="sum">{previewSummary(built())}</p>);
-    expect(screen.getByTestId("sum")).toHaveTextContent("2 ПФ · 3 операции · на изделие 4,5 мин");
+    expect(screen.getByTestId("sum")).toHaveTextContent("2 ПФ · 3 операции · на изделие 4 мин 30 с");
     const tiny = built();
     (tiny.document!.route as { blocks: Array<{ rolled_minutes: number }> }).blocks[1].rolled_minutes = 0.001;
     render(<p data-testid="tiny">{previewSummary(tiny)}</p>);
-    expect(screen.getByTestId("tiny")).toHaveTextContent("2 ПФ · 3 операции · на изделие 0,001 мин");
+    expect(screen.getByTestId("tiny")).toHaveTextContent("2 ПФ · 3 операции · на изделие < 1 с");
   });
 });
 

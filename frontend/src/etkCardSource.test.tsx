@@ -35,8 +35,9 @@ function mockFetch() {
 afterEach(() => vi.restoreAllMocks());
 
 it("names where the card comes from: the template with its date, a hand edit in this ETK, the copy of the build", () => {
-  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+03:00" })).toBe("по шаблону от 17.10");
-  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "" })).toBe("по шаблону");
+  // «По шаблону» — состояние по умолчанию: служебной строки нет (ЭТК-VIS-1, 11.12).
+  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "2026-10-17T12:00:00+03:00" })).toBe("");
+  expect(etkCardSourceNote({ card_source: "template", card_changed_at: "" })).toBe("");
   expect(etkCardSourceNote({ card_source: "edited", card_changed_at: "2026-10-17T09:30:00" })).toBe("правлена в ТК 17.10");
   expect(etkCardSourceNote({ card_source: "snapshot" })).toBe("копия на момент сборки");
   expect(etkCardSourceNote({})).toBe("");
@@ -46,7 +47,8 @@ it("shows the note under the operation title and prints the same line", () => {
   mockFetch();
   render(<EtkSheet card={card("template", "2026-10-17T12:00:00+03:00")} principal={principal({ techcards: "view" })} onChange={() => undefined} />);
 
-  expect(screen.getByText("по шаблону от 17.10")).toBeInTheDocument();
+  expect(screen.queryByText(/по шаблону/)).not.toBeInTheDocument();  // состояние по умолчанию — без служебной строки
+  expect(screen.getByText("операция 1 из 1")).toHaveAttribute("title", "CUT_WIRE");
   const page = etkPrintPages(card("edited", "2026-10-16T08:00:00"), [], {}).find((item) => item.title.startsWith("Операция 1."));
   expect(page?.subtitle).toBe("правлена в ТК 16.10");
 });

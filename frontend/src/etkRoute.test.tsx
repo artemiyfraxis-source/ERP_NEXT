@@ -106,7 +106,7 @@ describe("etkRouteChips", () => {
 
 describe("etkRouteSummary", () => {
   it("counts blocks and gives the final block's time and operations per piece", () => {
-    expect(etkRouteSummary(etkRouteChips(branched))).toBe("4 блока · на изделие 4,1 мин · 5 оп.");
+    expect(etkRouteSummary(etkRouteChips(branched))).toBe("4 блока · на изделие 4 мин 6 с · 5 оп.");
     expect([1, 2, 5, 11, 21, 24].map(pluralBlocks)).toEqual(["1 блок", "2 блока", "5 блоков", "11 блоков", "21 блок", "24 блока"]);
   });
 });
@@ -273,7 +273,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     const { container } = await renderSheet(branched);
     const diagram = diagramOf();
     expect(diagram).toHaveTextContent("Схема ПФ");
-    expect(diagram).toHaveTextContent("4 блока · на изделие 4,1 мин · 5 оп.");
+    expect(diagram).toHaveTextContent("4 блока · на изделие 4 мин 6 с · 5 оп.");
     const boxes = within(diagram).getAllByRole("region");
     expect(boxes.map((box) => box.querySelector(".etk-dag-top b")?.textContent)).toEqual(["ПФ 1.1", "ПФ 1.2", "ПФ 2", "ПФ 3"]);
     expect(boxes[2].querySelector(".etk-dag-name")).toHaveTextContent("Опрессовка");
@@ -492,22 +492,28 @@ describe("level labels (ПФ 1.1, ПФ 3)", () => {
     expect(diagram.edges.map((edge) => `${edge.from}>${edge.to}:${edge.text}`)).toEqual(["b1>b3:", "b3>b5:", "b2>b5:×2 на изделие"]);
   });
 
-  it("order the boxes of a column by their neighbours, not by label, so that arrows cross less", () => {
-    // Метки по первой операции: a1 (в x2), a2 (в x1) — по метке порядок пересекается, по барицентру — нет.
+  it("keep the boxes of a column in ПФ number order, whatever the arrows do", () => {
+    // Метки по первой операции: a1 (в x2), a2 (в x1) — пересечение стрелок не повод менять порядок номеров.
     const crossed: EtkRoute = { source: "generated", final: "z", blocks: [
-      block("a1", "Резка 1", [1]), block("a2", "Резка 2", [2]), block("a3", "Резка 3", [3]),
-      block("x1", "Сборка 1", [4]), block("x2", "Сборка 2", [5]), block("z", "Изделие", [6], { final: true }),
+      block("a3", "Резка 3", [3]), block("a2", "Резка 2", [2]), block("a1", "Резка 1", [1]),
+      block("x2", "Сборка 2", [5]), block("x1", "Сборка 1", [4]), block("z", "Изделие", [6], { final: true }),
     ], edges: [
       { from: "a1", to: "x2", per_unit: 1 }, { from: "a2", to: "x1", per_unit: 1 }, { from: "a3", to: "x2", per_unit: 1 },
       { from: "x1", to: "z", per_unit: 1 }, { from: "x2", to: "z", per_unit: 1 },
     ] };
     const diagram = etkRouteDiagram(crossed);
-    expect(etkDiagramCrossings(diagram)).toBe(0);
-    expect(diagram.columns[0].boxes.map((box) => box.key)).toEqual(["a2", "a1", "a3"]);
-    // Уровень и метки остаются прежними: порядок колонки меняется, названия «ПФ 1.1…» — нет.
-    expect(diagram.columns[0].boxes.map((box) => box.label)).toEqual(["1.2", "1.1", "1.3"]);
-    const same = etkRouteDiagram(branched);
-    expect(etkDiagramCrossings(same)).toBe(0);
+    expect(diagram.columns[0].boxes.map((box) => box.label)).toEqual(["1.1", "1.2", "1.3"]);
+    expect(diagram.columns[0].boxes.map((box) => box.key)).toEqual(["a1", "a2", "a3"]);
+    expect(diagram.columns[1].boxes.map((box) => box.label)).toEqual(["2.1", "2.2"]);
+    expect(etkDiagramCrossings(diagram)).toBeGreaterThan(0);
+  });
+
+  it("sort ten and more boxes of a column numerically (1.2 before 1.10)", () => {
+    const ids = Array.from({ length: 11 }, (_, index) => `s${index + 1}`);
+    const wide: EtkRoute = { source: "generated", final: "z", blocks: [
+      ...[...ids].reverse().map((id, at) => block(id, `Блок ${id}`, [ids.length - at])), block("z", "Изделие", [12], { final: true }),
+    ], edges: ids.map((id) => ({ from: id, to: "z", per_unit: 1 })) };
+    expect(etkRouteDiagram(wide).columns[0].boxes.map((box) => box.label)).toEqual(ids.map((_, index) => `1.${index + 1}`));
   });
 
   it("give a box its inputs: source label, the item text without «×1», the count when there is no item", () => {
