@@ -121,4 +121,42 @@ describe("PageWindow", () => {
     fireEvent.keyDown(document.body, { key: "Escape" });
     expect(upper).toHaveBeenCalledTimes(1);
   });
+
+  // Стандарт окон 09.12.2026 §3: окно действия встаёт на место окна, из которого его открыли, и возвращает в него;
+  // поверх окна — только подтверждение.
+  it("окно действия прячет окно, из которого открыто, и возвращает его с фокусом на кнопке; подтверждение — поверх", async () => {
+    function Tree({ action, confirm }: { action: boolean; confirm: boolean }) {
+      return <PageWindow label="Рабочее место" close={() => {}}>
+        <button>Брак…</button>
+        {action && <PageWindow label="Брак" close={() => {}} replace><button>Записать</button></PageWindow>}
+        {confirm && <PageWindow label="Точно?" close={() => {}}>да</PageWindow>}
+      </PageWindow>;
+    }
+    const view = render(<Tree action={false} confirm={false} />);
+    const opener = screen.getByRole("button", { name: "Брак…" });
+    opener.focus();
+    view.rerender(<Tree action confirm={false} />);
+    expect(screen.queryByRole("dialog", { name: "Рабочее место" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Брак" })).toBeInTheDocument();
+    view.rerender(<Tree action={false} confirm={false} />);
+    expect(screen.getByRole("dialog", { name: "Рабочее место" })).toBeInTheDocument();
+    expect(document.activeElement).toBe(opener);
+    view.rerender(<Tree action={false} confirm />);
+    expect(screen.getByRole("dialog", { name: "Рабочее место" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Точно?" })).toBeInTheDocument();
+  });
+
+  it("`hidden` прячет окно, пока на его месте окно соседа, и возвращает фокус на кнопку, с которой ушли", async () => {
+    const tree = (hidden: boolean) => <><PageWindow label="Проект" close={() => {}} hidden={hidden}><button>Карточка задания</button></PageWindow>
+      {hidden && <PageWindow label="Задание" close={() => {}}>карточка</PageWindow>}</>;
+    const view = render(tree(false));
+    const opener = screen.getByRole("button", { name: "Карточка задания" });
+    opener.focus();
+    view.rerender(tree(true));
+    expect(screen.queryByRole("dialog", { name: "Проект" })).not.toBeInTheDocument();
+    view.rerender(tree(false));
+    expect(screen.getByRole("dialog", { name: "Проект" })).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(opener);
+  });
 });

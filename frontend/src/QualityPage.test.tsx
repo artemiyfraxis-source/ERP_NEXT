@@ -193,7 +193,7 @@ it("gives the QC actions only with edit on «ОТК»: a view grant on it shows 
   render(<QualityPage principal={as("foreman", { quality: "view", production: "view" })} />);
 
   expect(await screen.findByText("ОТК открыт вам только на просмотр.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Принять" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Принять/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Ждут ОТК" })).not.toBeInTheDocument();
   expect(requested).not.toContain("/api/production/qc/board");
   expect(requested).not.toContain("/api/production/instruments");
@@ -203,7 +203,7 @@ it("gives the QC actions by edit on «ОТК» whatever the level is called", as
   qualityFetch({ boxes: [box("000003-4", 3, assembly)] });
   render(<QualityPage principal={as("operator", { quality: "edit", production: "view" })} />);
   await openBox("000003-4");
-  expect(screen.getByRole("button", { name: "Принять" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять … шт" })).toBeInTheDocument();
 });
 
 // «Методики» внутри ОТК (владелец 02.12.2026): СТО ФРАК-002 и ФРАК-001 рядом с доской; `&tab=methods` — сразу там.
@@ -277,7 +277,7 @@ it("shows what to check from the ETK with the methodology, the VSWR status and p
   expect(within(dialog).getByText(/Нет действующего СИ в реестре: тестер цепей \(прозвонка\)/)).toBeInTheDocument();
   // Годные не подставлены: контролёр вводит оба числа.
   expect(within(dialog).getByLabelText("Годные ОТК 000003-4")).toHaveValue(null);
-  expect(within(dialog).getByRole("button", { name: "Принять" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Принять … шт" })).toBeDisabled();
 });
 
 it("accepts a box at QC against the registered instruments that are still valid", async () => {
@@ -382,7 +382,7 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   const dialog = await openBox("000003-4");
   await within(dialog).findByRole("table", { name: "Проверки ОТК по ЭТК: Размеры" });
   decide(dialog, "", "1");
-  expect(within(dialog).getByRole("button", { name: "Принять" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Принять … шт" })).toBeDisabled();
   expect(within(dialog).getByText(/Введите число годных/)).toBeInTheDocument();
   decide(dialog, "3", "1");
   expect(within(dialog).getByText(/Годные и брак вместе — 5 шт, сейчас 4/)).toBeInTheDocument();
@@ -391,9 +391,11 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   const reason = within(dialog).getByLabelText(/Причина брака \(СТО ФРАК-001-2026, СТО ФРАК-003-2026\)/);
   expect(within(reason).getByRole("group", { name: "СТО ФРАК-003-2026, раздел 5.8" })).toBeInTheDocument();
   fireEvent.change(reason, { target: { value: "5.8.1" } });
+  // Выбранная причина видна целиком над списком (на планшете название в самом списке обрезалось).
+  expect(dialog.querySelector(".qc-reason-shown")).toHaveTextContent(/^5\.8\.1 КСВН вне нормы · /);
   expect(within(dialog).getByLabelText("Описание брака")).toHaveValue("КСВН сборки больше нормы КД");
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
   expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
@@ -407,7 +409,7 @@ it("takes another reject reason by hand when the STO list has none", async () =>
   fireEvent.change(within(dialog).getByLabelText(/Причина брака/), { target: { value: "other" } });
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Обрыв" } });
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Нет контакта" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "Обрыв", defect_description: "Нет контакта" }));
 });
 
@@ -450,7 +452,7 @@ it("keeps a failed rejection in the open OTK window", async () => {
   fireEvent.change(within(dialog).getByLabelText(/Причина брака/), { target: { value: "other" } });
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Обрыв" } });
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Нет контакта" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт · брак 1" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Коробка изменена");
   expect(dialog).toBeInTheDocument();
 });

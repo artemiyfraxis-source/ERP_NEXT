@@ -110,6 +110,9 @@ function ResultText({ check, pressed = false }: { check: QcItemCheck; pressed?: 
   </span>;
 }
 
+/** Ключ длины «Размеров» в рамках КБ: строка чек-листа ЭТК (номер и название проверки одинаковы у изделий одной КБ). */
+const lengthKey = (check: Pick<QcItemCheck, "position" | "title">) => `${check.position}:${check.title}`;
+
 /** Подпись изделия на экранах ОТК: заводской номер, без него — «№ 3» (номер задания ПЗ на экран не выводится). */
 export const itemNumber = (item: { factory_number: string | null; position: number }) => item.factory_number || `№ ${item.position}`;
 
@@ -131,7 +134,7 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, lengths, onLengthTyped, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
   /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
   regRow?: { status: string; date: string; grn: string };
   serialId: string;
@@ -152,6 +155,10 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
    *  у следующего, пока не сменят КБ (обход 09.12.2026: не выбирать одно и то же 8 раз). Выбор — `onToolPicked`. */
   tools?: Partial<Record<string, string>>;
   onToolPicked?: (kind: string, instrumentId: string) => void;
+  /** Рабочее место: длина, набранная в «Размерах» у прошлого изделия КБ, — подставлена у следующего (правится), пока не сменят
+   *  КБ (повторный обход 10.12.2026: не набирать 500 у каждого). «Годно» / «Не годно» — всё равно нажатие у каждого изделия. */
+  lengths?: Partial<Record<string, string>>;
+  onLengthTyped?: (key: string, value: string) => void;
   /** Рабочее место: брак или доработка записаны — строка итога («КБ1.5 — брак записан»), т. к. выбор уходит дальше. */
   onDecided?: (text: string) => void;
   /** Карточка задания: «Замерить на ВАЦ» — её панель ВАЦ на это изделие. */
@@ -237,11 +244,16 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     const visible = showAll[check.position] || !fitting.length ? base : fitting;
     return { options: visible.map((tool) => tool.entry), hidden: base.length - visible.length };
   };
+  /** Длина «Размеров», перенесённая с прошлого изделия КБ: только пока у этого изделия своей записи нет. */
+  const carried = (check: QcItemCheck) => (check.kind === "dimensions" && !check.value && !check.result ? lengths?.[lengthKey(check)] ?? "" : "");
+  const shownValue = (check: QcItemCheck) => values[check.position] ?? (check.value || carried(check));
   const record = (check: QcItemCheck, result: "ok" | "fail" | null, value?: string) => {
     if (!card) return;
     const instrument = NEEDS_INSTRUMENT.has(check.kind) ? instrumentOf(check) || null : null;
+    const sent = value ?? shownValue(check);
+    if (check.kind === "dimensions" && sent.trim()) onLengthTyped?.(lengthKey(check), sent.trim());
     void write(() => qualityApi.check(serialId, check.position, {
-      version: card.item.version, result, value: value ?? values[check.position] ?? check.value, instrument_id: instrument,
+      version: card.item.version, result, value: sent, instrument_id: instrument,
     }));
   };
   const problems = card ? acceptProblems(card) : [];
@@ -384,7 +396,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
                   value={values[check.position] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))}
                   onKeyDown={(event) => { if (event.key === "Enter" && (values[check.position] ?? "").trim()) { event.preventDefault(); record(check, null, values[check.position]); } }} />}
                 {check.kind === "dimensions" && <input aria-label={`Замер «${check.title}»`} placeholder="мм" inputMode="decimal" className="qc-value" disabled={busy}
-                  value={values[check.position] ?? check.value} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))} />}
+                  value={shownValue(check)} onChange={(event) => setValues((current) => ({ ...current, [check.position]: event.target.value }))} />}
+                {check.kind === "dimensions" && values[check.position] === undefined && carried(check) !== "" && <small className="muted qci-carried">как у прошлого изделия</small>}
                 <span className="qci-seg" role="group" aria-label={`Результат: ${check.title}`}>
                   <button type="button" className={check.result === "ok" ? "on-ok" : undefined} aria-pressed={check.result === "ok"} disabled={busy}
                     aria-label={`Годно: ${check.title}`} onClick={() => record(check, "ok")}>Годно</button>

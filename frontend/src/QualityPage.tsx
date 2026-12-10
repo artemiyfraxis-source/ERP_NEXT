@@ -184,7 +184,10 @@ export function QualityPage({ principal }: { principal: Principal }) {
       onOpenTask={openSerialOrTask}
       onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
+    {/* Карточка задания, коробка, изделие или решение по браку, открытые из окна проекта, встают НА ЕГО МЕСТО (стандарт окон
+        09.12.2026 §3): окно проекта спрятано, не закрыто — после них оно снова здесь, с тем же выбором и свежими данными. */}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
+      hidden={Boolean(openTask || openItem || batch || deciding)}
       highlightTask={openProject?.task ?? ""} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
       close={() => setOpenProject(null)} onOpenTask={openSerialOrTask} onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={reload}
       onPick={() => { setNotice(""); setError(""); }}
@@ -308,6 +311,8 @@ export function operationName(operation: string): string {
   return `${number ? `${number} ` : ""}${rest.join(" | ")}`;
 }
 const qty = (text: string) => (text.trim() === "" ? NaN : Number(text));
+/** Строка типового дефекта в выборе причины брака: «4.1.1 Длина провода / коаксиала вне допуска · критический». */
+const reasonLabel = (row: { code: string; defect: string; class: string }) => `${row.code} ${row.defect} · ${row.class.toLocaleLowerCase("ru")}`;
 
 /** Строка «КСВН» окна ОТК: «померено 12 из 20 · брак 1 · макс. КСВН 1,18 при норме ≤ 1,35». */
 export function qcVswrText(vswr: NonNullable<QcPlan["vswr"]>): string {
@@ -444,6 +449,8 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   const sections = [...new Set((plan?.defects ?? []).map((row) => row.section))];
   const passed = plan?.vswr?.units.filter((unit) => unit.verdict === "pass") ?? [];
   const touched = draft.accepted !== "" || draft.rejected !== "0";
+  const reasonRow = plan?.defects.find((row) => row.code === draft.reason);
+  const reasonText = reasonRow ? reasonLabel(reasonRow) : draft.reason === OTHER_REASON ? "Другая причина…" : "";
   const unassigned = Number.isInteger(accepted + rejected) && accepted + rejected !== available ? available - accepted - rejected : 0;
 
   // Макет 02 обхода 09.12.2026: решение сверху, СИ под ним, текст ЭТК ниже и свёрнут по видам проверки; нижняя строка
@@ -467,13 +474,17 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         </div>
         {rejected > 0 && <div className="qc-decision qcw-reject">
           <label className="qc-reason">Причина брака ({defectStandards(plan?.defects ?? [], plan?.sto.designation ?? "СТО ФРАК-001-2026")})
-            <select name="reason" disabled={busy} value={draft.reason} onChange={(event) => pickReason(event.target.value)}>
-              <option value="">— выберите типовой дефект —</option>
-              {sections.map((section) => <optgroup key={section} label={sectionLabel(plan!.defects, section, plan?.sto.designation ?? "СТО ФРАК-001-2026")}>
-                {plan!.defects.filter((row) => row.section === section).map((row) => <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
-              </optgroup>)}
-              <option value={OTHER_REASON}>Другая причина…</option>
-            </select>
+            {/* Выбранная причина видна целиком (до двух строк) — список тот же, нативный, поверх подписи (обход 10.12.2026). */}
+            <span className="qc-reason-pick">
+              <span className={`qc-reason-shown${reasonText ? "" : " empty-choice"}`} aria-hidden="true">{reasonText || "— выберите типовой дефект —"}</span>
+              <select name="reason" disabled={busy} value={draft.reason} onChange={(event) => pickReason(event.target.value)}>
+                <option value="">— выберите типовой дефект —</option>
+                {sections.map((section) => <optgroup key={section} label={sectionLabel(plan!.defects, section, plan?.sto.designation ?? "СТО ФРАК-001-2026")}>
+                  {plan!.defects.filter((row) => row.section === section).map((row) => <option key={row.code} value={row.code}>{reasonLabel(row)}</option>)}
+                </optgroup>)}
+                <option value={OTHER_REASON}>Другая причина…</option>
+              </select>
+            </span>
           </label>
           {draft.reason === OTHER_REASON && <label className="qc-reason">Характер брака<input name="character" autoComplete="off" disabled={busy} value={draft.character} onChange={(event) => setDraft({ character: event.target.value })} /></label>}
           <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} onChange={(event) => setDraft({ description: event.target.value })} /></label>
@@ -526,7 +537,7 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
         {returning
           ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
           : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
-            {busy ? "Сохраняю…" : problems.length ? "Принять" : `Принять ${accepted} шт${rejected ? `, брак ${rejected}` : ""}`}</button>}
+            {busy ? "Сохраняю…" : problems.length ? "Принять … шт" : `Принять ${accepted} шт${rejected ? ` · брак ${rejected}` : ""}`}</button>}
       </footer>
     </form>;
   return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} width={960} close={close}>{form}</PageWindow>;

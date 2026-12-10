@@ -117,7 +117,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
       setPrinting(false);
     }
   }
-  /** «Принять по выборке (N шт.)» / «Принять партию без проверки (N шт.)»: одно действие на задание, версия — с экрана. */
+  /** «Принять по выборке · N шт» / «Принять партию без проверки · N шт»: одно действие на задание, версия — с экрана. */
   async function acceptBatch() {
     if (!card || accepting) return;
     setAccepting(true); setError(""); setIssued("");
@@ -223,7 +223,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
               {printing ? "Отправляю…" : `Печать паспортов задания · ${accepted} шт`}</button>
             <small className="muted">двусторонняя печать</small>
           </span>}
-          <button type="button" className="secondary small" aria-label="Закрыть" onClick={close}>×</button>
+          <button type="button" className="secondary small qcw-x" aria-label="Закрыть" onClick={close}>×</button>
         </div>
         <p className="qc-task-sub">{[otkMode && !otkMode.escalated ? `ОТК: ${otkMode.text}` : "", normText(card.norm), card.vswr ? vswrProgressText({ ...card.vswr, norm_vswr_max: null }).replace(/^КСВН · /, "") : "", card.control,
           card.etk.revision != null ? `ЭТК ред. ${card.etk.revision}` : "", card.handed_at ? `сдано ${formatMoment(card.handed_at)}` : ""]
@@ -232,7 +232,7 @@ export function QcTaskWindow({ taskId, initialSerial = "", canQuality, canDecide
           Выборка не прошла — сплошной контроль{otkMode.escalation_reason ? `: ${otkMode.escalation_reason}` : ""}</div>}
         {(card.can_accept_batch || batchPassport?.available) && <div className="qc-task-batches qc-otk-actions">
           {card.can_accept_batch && canQuality && <button type="button" className="primary small" disabled={accepting} onClick={() => void acceptBatch()}>
-            {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки (${acceptCount} шт.)` : `Принять по выборке (${acceptCount} шт.)`}</button>}
+            {accepting ? "Принимаю…" : otkMode?.mode === "none" ? `Принять партию без проверки · ${acceptCount} шт` : `Принять по выборке · ${acceptCount} шт`}</button>}
           {batchPassport?.available && <span className="qc-print-all">
             <b className="tabular">Паспорт на партию {batchPassport.number}</b>
             <span className="muted">{batchPassport.quantity} шт</span>

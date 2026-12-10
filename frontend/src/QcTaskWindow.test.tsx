@@ -239,7 +239,7 @@ it("sample mode: marks the sample tile, shows «по образцу», accepts t
   fireEvent.click(within(dialog).getByRole("button", { name: "Печать на принтер ОТК" }));
   expect(await within(dialog).findByText("Паспорт ПС.831К.КБ1.П1 отправлен на принтер «Canon ОТК»")).toBeInTheDocument();
   expect(printBatch).toHaveBeenCalledWith("t1", expect.any(String));
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять по выборке (2 шт.)" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять по выборке · 2 шт" }));
   expect(await within(dialog).findByText("Принято по выборке: 2 шт")).toBeInTheDocument();
   expect(accept).toHaveBeenCalledWith("t1", undefined);
 });
@@ -249,7 +249,7 @@ it("«без проверки» words the accept button, the escalation shows it
   vi.spyOn(qualityApi, "task").mockResolvedValue(sampleCard({ otk_control: { mode: "none", every: null, text: "без проверки", escalated: false, escalation_reason: "" } }));
   setRightsPrincipal({ user: { id: "u", email: "", name: "", department: "" }, roles: ["admin"], access_level: "admin", permissions: {} });
   const view = render(<QcTaskWindow taskId="t1" canQuality canDecide instruments={[]} close={() => {}} onChanged={() => {}} onOpenBatch={() => {}} />);
-  expect(await screen.findByRole("button", { name: "Принять партию без проверки (2 шт.)" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Принять партию без проверки · 2 шт" })).toBeInTheDocument();
   view.unmount();
 
   vi.spyOn(qualityApi, "task").mockResolvedValue(sampleCard({ can_accept_batch: false, accept_batch_count: 0, batch_passport: null,

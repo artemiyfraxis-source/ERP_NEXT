@@ -266,7 +266,7 @@ export function VswrUploadWindow({ task, norm, row, instruments, standInstrument
   useEffect(() => { if (result) nextButton.current?.focus(); }, [result]);
 
   const tone = result ? VSWR_TONES[vswrTone(result)] : null;
-  return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} width={860} close={close}><div className="panel vswr-upload">
+  return <PageWindow label={`Замер КСВН ${label ?? unitNumber(row)}`} width={860} close={close} replace><div className="panel vswr-upload">
     <div className="manual-stock-head"><h2>Замер КСВН · {label ?? unitNumber(row)}</h2>{!label && <span className="page-count">{task.number}</span>}</div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {registryNote && !result && <p className="warning-inline" role="status">{registryNote}</p>}
