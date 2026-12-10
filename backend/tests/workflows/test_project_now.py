@@ -132,3 +132,16 @@ def test_kb_rows_take_the_kit_word_from_the_ladder():
     ])
     rows = project_now.kb_rows(kitset, rights=project_now.NowRights(kitting=True), kit_picked={item_index_key("КБ1"): True})
     assert [row.kit for row in rows] == ["набрана", "не отправлена"]
+
+
+def test_a_manual_kit_mark_wins_in_the_row_too_and_the_closed_remainder_stays_in_the_tooltip():
+    """Ревью #1343: ручная «КБ набрана» и заявка с закрытым остатком — чип шапки «КБ набрана», строка — «набрана ·
+    отмечено вручную» (не «остаток закрыт»); закрытый остаток остаётся подсказкой."""
+    closed = SimpleNamespace(kb_quantity=20, by="Кладовщик", at=None, reason="нет на складе")
+    kitset = SimpleNamespace(project="614К.1", assemblies=[SimpleNamespace(index="КБ1", name="Жгут", run=Decimal("20"))])
+    row = project_now.kb_rows(kitset, rights=project_now.NowRights(kitting=True), kit_manual=True,
+                              kit_requests={item_index_key("КБ1"): _request("КБ Выдана", closed)})[0]
+    assert (row.kit, row.kit_note) == ("набрана · отмечено вручную", "Комплект выдан не полностью — остаток закрыт")
+    auto = project_now.kb_rows(kitset, rights=project_now.NowRights(kitting=True),
+                               kit_requests={item_index_key("КБ1"): _request("КБ Выдана", closed)})[0]
+    assert (auto.kit, auto.payload()["kit_note"]) == ("остаток закрыт", "Комплект выдан не полностью — остаток закрыт")

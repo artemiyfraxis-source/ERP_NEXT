@@ -392,7 +392,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
         "journal": [{
             "id": str(event.id), "occurred_at": event.occurred_at.isoformat(), "who": event.who, "kind": event.kind,
             "blocker": event.blocker, "text": event.text, "item_index": event.item_index, "value": event.value,
-            "from_value": event.from_value, "reason": event.reason,
+            "from_value": event.from_value, "reason": event.reason, "field": event.field,
         } for event in (journal.events[:30] if journal is not None else ())],
         "stages": list(KIT_STAGES), "review_values": list(TC_REVIEW_VALUES),
         "terminals": list(PROJECT_TERMINALS), "blockers": list(PLAN_BLOCKERS),
@@ -486,6 +486,94 @@ class RunPayload(BaseModel):
     index: str = Field(min_length=1, max_length=64)
     run: StrictInt | Annotated[str, Field(min_length=1, max_length=32)]
     version: StrictInt
+    # Почему меняют тираж (окно «Изменить тираж»): обязательна для смены — сервер пишет «было → стало · причина» в
+    # журнал проекта в одной транзакции с тиражом (ревью #1343, B2). Повтор того же тиража (пересчёт следом) — без неё.
+    reason: str = Field(default="", max_length=500)
+    # Коды предупреждений предпросмотра, которые человек видел и подтвердил («work», «kit»): сохранение сверяет их с
+    # предупреждениями на момент записи и отказывает (409 `changed`), если появилось новое.
+    confirmed: list[Annotated[str, Field(max_length=16)]] = Field(default_factory=list, max_length=8)
+
+
+def _run_command(project: str, payload: RunPayload, principal: Principal, now: datetime, *, dry_run: bool):
+    return flow.ChangeRunCommand(
+        project=project, index=payload.index, run=payload.run, expected_version=payload.version,
+        actor=principal.actor, now=now, reason=payload.reason, confirmed=tuple(payload.confirmed), dry_run=dry_run,
+    )
+
+
+def _change_run(request: Request, command):
+    return flow.change_kitset_run(
+        command, techcards_factory(request), shipping_factory(request), fulfillment_factory(request),
+        references_uow=references_factory(request), production_uow=production_factory(request),
+    )
+
+
+def _already_changed(error: flow.RunAlreadyChanged) -> HTTPException:
+    """Повтор после потерянного ответа: тираж уже тот — окно объясняет это и предлагает пересчёт следом."""
+    return HTTPException(status_code=409, detail={
+        "message": str(error), "already": True, "index": error.index, "run": _number(error.run), "version": error.version,
+    })
+
+
+@router.post("/{project}/run/preview")
+def preview_run(
+    project: str,
+    payload: RunPayload,
+    request: Request,
+    principal: Annotated[Principal, Depends(projects_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+) -> dict:
+    """Предпросмотр окна «Изменить тираж» (ревью #1343, B1): тот же `change_kitset_run` с теми же блокировками, но
+    каждая его транзакция откатывается — в базе не остаётся ничего. Отдаёт то, что сделает сохранение: строки
+    спецификации было → станет и хватит ли склада, задания цеха, «Заказано», заявку на комплектацию, запись «Истории»,
+    отказы и предупреждения (их сохранение требует `confirm`)."""
+    kitset = _kitset(request, project)
+    current = kitset.assembly(payload.index)
+    if current is None:
+        raise HTTPException(status_code=422, detail=f"В проекте «{kitset.project}» нет сборки «{payload.index}».")
+    base = {"project": kitset.project, "index": current.index, "run_from": _number(current.run), "version": kitset.version}
+    try:
+        result = flow.change_kitset_run(
+            # Причина в предпросмотр не входит (ревью: не гонять пробный прогон на каждую паузу набора): запись «Истории»
+            # приходит шаблоном с «…» на месте причины, окно подставляет набранную.
+            _run_command(project, payload.model_copy(update={"reason": ""}), principal, now, dry_run=True),
+            techcards_factory(request),
+            shipping_factory(request), fulfillment_factory(request),
+            references_uow=references_factory(request), production_uow=production_factory(request),
+        )
+    except flow.RunAlreadyChanged as error:
+        raise _already_changed(error) from error
+    except KitsetValidationError as error:  # отказ — часть предпросмотра: окно показывает его и не даёт сохранить
+        return {**base, "run_to": str(payload.run), "refusals": [str(error)], "warnings": [], "lines": []}
+    except (StaleDataError, IntegrityError, reserve_flow.ConcurrentKitsetUpdate) as error:
+        raise HTTPException(status_code=409, detail="Карточка проекта изменена конкурентно — обновите") from error
+    assembly = result.kitset.assembly(payload.index)
+    units = flow.material_units(flow.reference_records(references_factory(request)))
+    try:
+        supply, _requests = flow.project_supply(
+            result.kitset, requests_factory(request), procurement_factory(request), fulfillment_factory(request),
+            references_factory(request),
+        )
+        short = {(line.article, line.unit): line.short for line in supply}
+    except Exception:  # noqa: BLE001 — без склада предпросмотр всё равно показывает пересчёт
+        logging.exception("kitset run preview %s: supply", project)
+        short = None
+    lines = []
+    for component in assembly.components:
+        unit = component_unit(component, units)
+        missing = None if short is None else short.get((component.article, unit), short.get((component.article, "")))
+        lines.append({
+            "art": component.article, "name": component.name, "unit": unit,
+            "before": _number(component.batch(current.run, unit=unit)), "after": _number(component.batch(assembly.run, unit=unit)),
+            "short": None if missing is None else _number(missing),
+        })
+    return {
+        **base, "run_to": _number(assembly.run), "refusals": [],
+        "warnings": [{"code": code, "text": text} for code, text in result.warnings],
+        "lines": lines, "tasks": result.tasks, "ordered": result.ordered, "ship_error": result.ship_error,
+        "kit": result.kit, "kit_error": result.kit_error, "journal": result.journal, "reason_placeholder": "…",
+        "reserve": any(component.lot is not None for component in assembly.components),
+    }
 
 
 @router.put("/{project}/run")
@@ -496,14 +584,27 @@ def change_run(
     principal: Annotated[Principal, Depends(projects_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
 ) -> dict:
-    """Тираж КБ, введённый вручную (владелец 02.12.2026): «Заказано» готовой продукции, живая заявка на комплектацию
-    этой КБ и резервы ГРН идут следом; их сбои не откатывают тираж и приходят текстом (`*_error`).
-    `version` — версия карточки, с которой открыт экран: изменённая с тех пор карточка — 409."""
+    """Тираж КБ, введённый вручную (владелец 02.12.2026): тираж и его запись в журнале проекта — одна транзакция;
+    «Заказано» готовой продукции, живая заявка на комплектацию этой КБ и резервы ГРН идут следом; их сбои не откатывают
+    тираж и приходят текстом (`*_error`) — тот же тираж ещё раз пересчитывает только их.
+    `version` — версия карточки, с которой открыт экран: изменённая с тех пор карточка — 409 (если тираж уже тот —
+    `already`: ответ на прошлое сохранение потерялся)."""
     references = references_factory(request)
-    result = _run(lambda: flow.change_kitset_run(flow.ChangeRunCommand(
-        project=project, index=payload.index, run=payload.run, expected_version=payload.version,
-        actor=principal.actor, now=now,
-    ), techcards_factory(request), shipping_factory(request), fulfillment_factory(request), references_uow=references))
+
+    def attempt():
+        try:
+            return _change_run(request, _run_command(project, payload, principal, now, dry_run=False))
+        except flow.RunAlreadyChanged as error:
+            raise _already_changed(error) from error
+        except flow.RunReasonRequired as error:  # под полем «Причина», не баннером
+            raise HTTPException(status_code=422, detail={"message": str(error), "field": "reason"}) from error
+        except flow.RunChangeNeedsConfirm as error:  # окно перечитывает предпросмотр и показывает новые предупреждения
+            raise HTTPException(status_code=409, detail={
+                "message": str(error), "warnings": [{"code": code, "text": text} for code, text in error.warnings],
+                "confirm": True, "changed": True,
+            }) from error
+
+    result = _run(attempt)
     try:  # the run is saved: a failure from here on is reported, never a 500
         reserve_error = reserve_flow.resync_project(
             result.kitset.project, principal.actor, now, techcards_factory(request), fulfillment_factory(request),
@@ -518,6 +619,7 @@ def change_run(
         "run_from": _number(result.run_from), "version": result.kitset.version,
         "ship": result.ship, "ship_error": result.ship_error,
         "kit": result.kit, "kit_error": result.kit_error, "reserve_error": reserve_error,
+        "journal": result.journal,
     }}
 
 
@@ -566,6 +668,8 @@ def project_now(
             item_index_key(item.item_index): item.kit if markers.kit_manual is None else markers.kit_picked
             for item in stage.kits
         },
+        # Ручная отметка «КБ набрана» побеждает и в строке (как в чипе шапки), закрытый остаток — в подсказке.
+        kit_manual=markers.kit_manual == "да",
     )
     return {
         "project": kitset.project, "customer": kitset.customer, **header.payload(),

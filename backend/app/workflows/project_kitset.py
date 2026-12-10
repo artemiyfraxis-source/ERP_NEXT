@@ -36,6 +36,7 @@ from app.modules.fulfillment.application import (
     project_reserve_by_lot,
     ConcurrentFulfillmentUpdate,
     ResizeToRunCommand,
+    need_changes,
     resize_to_run,
 )
 from app.modules.fulfillment.domain import (
@@ -51,7 +52,7 @@ from app.modules.procurement.application import (
 )
 from app.modules.procurement.domain import ProcurementLine
 from app.workflows.item_names import ReferenceNames, StockNames, reference_records, resolve_name
-from app.modules.production.domain import ProductionTask
+from app.modules.production.domain import ProductionStatus, ProductionTask
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.production.traceability import ProductionBox
@@ -133,6 +134,7 @@ from app.modules.shipping.application import (
     set_project_addressee,
 )
 from app.modules.shipping.domain import FinishedGood, ProjectAssembly
+from app.modules.shipping.infrastructure import SqlAlchemyFinishedGoodsRepository
 from app.modules.techcards.application import UnitOfWork as TechcardsUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.kitset_infrastructure import SqlAlchemyKitsetRepository
@@ -168,6 +170,7 @@ from app.shared.advisory_lock import lock_project_run
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
 from app.workflows.production_plan import issued_runs, kit_stage_facts, project_kits
+from app.workflows.run_journal import record_run_changes
 
 
 # Терминальные статусы реестра перекрывают вычисленный этап — решение человека (ERP_PROJ_TERMINALS_).
@@ -448,6 +451,8 @@ def load_kitset(
             data = replace(data, project=current.project)
         kitset = write_from_calc(data, current, who=command.actor.name, now=command.now)
         uow.kitsets.save(kitset)
+        # Тираж из расчёта — тоже запись «было → стало» в журнале, в этой же транзакции (ревью #1343, B2).
+        record_run_changes(uow, current, kitset, reason="из расчёта", who=command.actor.name, now=command.now)
         _audit(uow, kitset.project, "techcards.kitset_loaded", command.actor, command.now, {
             "assemblies": str(len(kitset.assemblies)), "lines": str(kitset.lines),
         })
@@ -524,6 +529,13 @@ class ChangeRunCommand:
     expected_version: int
     actor: Actor
     now: datetime
+    # Почему меняют тираж (окно «Изменить тираж», ревью #1343 B2): обязательна для смены, уходит записью в журнал.
+    reason: str = ""
+    # Коды предупреждений, которые человек видел в предпросмотре и подтвердил (N1): «work» — работа по КБ начата,
+    # «kit» — комплект выдан. Сохранение сверяет их с предупреждениями на момент записи: появилось новое — отказ.
+    confirmed: tuple[str, ...] = ()
+    # Предпросмотр: тот же путь, те же блокировки, но каждая транзакция откатывается — в базе не остаётся ничего.
+    dry_run: bool = False
 
 
 @dataclass
@@ -532,9 +544,128 @@ class ChangeRunResult:
     run_from: Decimal
     ship: dict[str, Any] | None = None
     ship_error: str = ""
-    # The КБ's live kit request: {"id", "no", "status", "changed"}; None — the КБ was not sent to kitting.
+    # The КБ's live kit request: {"id", "no", "status", "changed", "note", "items"}; None — the КБ was not sent to kitting.
     kit: dict[str, Any] | None = None
     kit_error: str = ""
+    # «Заказано» готовой продукции КБ: {"from", "to"}; None — строки ГП нет.
+    ordered: dict[str, str] | None = None
+    # Предупреждения смены: (код, текст) — работа начата («work»), комплект выдан («kit»); сохранение — только когда
+    # все их коды подтверждены (`confirmed`).
+    warnings: tuple[tuple[str, str], ...] = ()
+    # Живые задания цеха по КБ: их количество тираж сам не меняет.
+    tasks: int = 0
+    # Запись журнала проекта, которую смена кладёт (или положила бы) в «Историю»; пусто — тираж тот же (повтор).
+    journal: str = ""
+
+
+class RunReasonRequired(KitsetValidationError):
+    """Смена тиража без причины (422, текст — под полем «Причина»)."""
+
+
+class RunChangeNeedsConfirm(Exception):
+    """Смена тиража с предупреждением, которого человек не подтверждал (409). Окно не даёт сохранить, не подтвердив
+    показанные, — значит, с предпросмотра появилось новое (например, комплект выдали): «посмотрите ещё раз»."""
+
+    def __init__(self, warnings: tuple[tuple[str, str], ...]):
+        super().__init__("Предупреждения изменились — посмотрите ещё раз: " + " ".join(text for _code, text in warnings))
+        self.warnings = warnings
+
+
+class RunAlreadyChanged(ConcurrentKitsetUpdate):
+    """Карточка изменилась с открытия окна, а тираж КБ уже тот, что просят (повтор после потерянного ответа)."""
+
+    def __init__(self, index: str, run: Decimal, version: int):
+        super().__init__(
+            f"Тираж {index} уже изменён на {kit_number_payload(run)} — вероятно, ответ на прошлое сохранение потерялся. "
+            "Если «Заказано» или заявка на комплектацию не пересчитались, повторите пересчёт."
+        )
+        self.index, self.run, self.version = index, run, version
+
+
+class _RolledBack:
+    """Unit of work предпросмотра: `commit` только сбрасывает записи в сессию (те же проверки, блокировки строк и
+    ограничения базы), выход откатывает всё — в базе не остаётся ни строки, ни аудита, ни исходящего события."""
+
+    def __init__(self, inner):
+        self._inner = inner
+
+    def __enter__(self):
+        self._inner.__enter__()
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        self._inner.committed = False  # откат при любом исходе
+        return self._inner.__exit__(exc_type, exc, traceback)
+
+    def commit(self) -> None:
+        self._inner.session.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
+def _rolled_back(factory):
+    return None if factory is None else (lambda: _RolledBack(factory()))
+
+
+# Статусы заявки на комплектацию, при которых комплект (часть) уже ушёл в цех: смена тиража — с подтверждением.
+_ISSUED_KITS = frozenset({
+    FulfillmentStatus.PARTLY_ISSUED, FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE,
+})
+
+
+@dataclass(frozen=True)
+class _RunFacts:
+    """Что читается до записи тиража: нижняя граница (принято на склад ГП / отгружено), живые и начатые задания цеха
+    КБ, её заявка на комплектацию."""
+
+    floor: Decimal = Decimal("0")
+    floor_why: str = ""
+    # Строка ГП КБ: граница перепроверяется по ней под блокировкой приёмки в транзакции записи тиража.
+    good_id: UUID | None = None
+    tasks: int = 0
+    started: tuple[str, ...] = ()
+    kit: FulfillmentRequest | None = None
+
+
+def _run_facts(project: str, index: str, shipping_uow, production_uow, fulfillment_uow) -> _RunFacts:
+    key = item_index_key(index)
+    floor, why, good = Decimal("0"), "", None
+    if shipping_uow is not None:
+        with shipping_uow() as uow:
+            good = next((item for item in uow.goods.for_project(project) if item_index_key(item.item_index) == key), None)
+        floor, why = _run_floor(good)
+    tasks: list[ProductionTask] = []
+    worked: set = set()
+    if production_uow is not None:
+        with production_uow() as uow:
+            tasks = [task for task in uow.production.for_project(project)
+                     if item_index_key(task.item) == key and task.status is not ProductionStatus.CANCELLED]
+            worked = set(uow.production.worked([task.id for task in tasks])) if tasks else set()
+    started = tuple(task.number for task in tasks if task.id in worked
+                    or any(share.started_at is not None for op in task.operations for share in op.shares))
+    kit = None
+    if fulfillment_uow is not None:
+        with fulfillment_uow() as uow:
+            kit = kit_requests_by_kb(uow, project).get(key)
+    return _RunFacts(floor=floor, floor_why=why, good_id=good.id if good is not None else None, tasks=len(tasks),
+                     started=started, kit=kit)
+
+
+def _run_floor(good: FinishedGood | None) -> tuple[Decimal, str]:
+    """Тираж КБ не меньше принятого на склад ГП и отгруженного (владелец: тираж КБ — жёсткий предел)."""
+    if good is None:
+        return Decimal("0"), ""
+    accepted, sent = Decimal(good.accepted or 0), Decimal(good.sent or 0)
+    floor = max(accepted, sent)
+    why = (f"столько уже принято на склад ГП ({kit_number_payload(accepted)} шт"
+           + (f", отгружено {kit_number_payload(sent)} шт)" if sent > 0 else ")")) if floor > 0 else ""
+    return floor, why
+
+
+def _refuse_below_floor(index: str, run: Decimal, floor: Decimal, why: str) -> None:
+    if run < floor:
+        raise KitsetValidationError(f"Тираж {index} не может быть меньше {kit_number_payload(floor)}: {why}.")
 
 
 def change_kitset_run(
@@ -542,39 +673,88 @@ def change_kitset_run(
     techcards_uow: Callable[[], TechcardsUnitOfWork],
     shipping_uow: Callable[[], ShippingUnitOfWork] | None,
     fulfillment_uow: Callable[[], FulfillmentUnitOfWork] | None,
-    *, references_uow: Callable[[], Any] | None = None,
+    *, references_uow: Callable[[], Any] | None = None, production_uow: Callable[[], Any] | None = None,
 ) -> ChangeRunResult:
     """Тираж КБ, введённый человеком (владелец 02.12.2026, 115К.5: расчёт говорит 10, заказано 90). The kitset is
-    saved under its version first; then finished goods «Заказано» and the КБ's live kit request follow the new run.
-    Those steps never undo the saved run — each failure comes back as text (`ship_error`, `kit_error`)."""
-    with techcards_uow() as uow:
+    saved under its version together with its journal record «Тираж КБ1: 20 → 25 · причина: …» (one transaction; the
+    reason is mandatory for a change); then finished goods «Заказано» and the КБ's live kit request follow the new run.
+    Those steps never undo the saved run — each failure comes back as text (`ship_error`, `kit_error`). The same run
+    again re-sends only the follow-ups (a retry after `*_error`), with no journal record and no reason needed.
+
+    Hard limit (owner: the КБ run is the hard limit, stage quantities only warn): never below what finished goods
+    accepted or shipped — checked before and again inside the write transaction under the finished-goods row lock the
+    acceptance takes. Warnings — work on the КБ started, its kit issued — need their codes in ``confirmed``.
+    ``dry_run`` — the preview: the very same path and row locks, every unit of work rolled back on exit."""
+    if command.dry_run:
+        techcards_uow, shipping_uow, fulfillment_uow = (
+            _rolled_back(techcards_uow), _rolled_back(shipping_uow), _rolled_back(fulfillment_uow),
+        )
+    reason = " ".join(str(command.reason or "").split())
+    with techcards_uow() as uow:  # read only: the checks below read other modules outside the write transaction
         current = uow.kitsets.get(command.project)
-        if current is None:
+    if current is None:
+        raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
+    before = current.assembly(command.index)
+    kitset = current.with_run(command.index, command.run, who=command.actor.name, now=command.now)
+    assembly = kitset.assembly(command.index)
+    if current.version != command.expected_version:
+        if before is not None and before.run == assembly.run:
+            raise RunAlreadyChanged(assembly.index, assembly.run, current.version)
+        raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
+    changed = assembly.run != before.run
+    facts = _run_facts(kitset.project, assembly.index, shipping_uow, production_uow, fulfillment_uow)
+    warnings: list[tuple[str, str]] = []
+    if changed:
+        _refuse_below_floor(assembly.index, assembly.run, facts.floor, facts.floor_why)
+        if facts.started:
+            warnings.append(("work", f"Работа по {assembly.index} начата ({', '.join(facts.started)}): количество в "
+                                     "заданиях цеха само не меняется."))
+        if facts.kit is not None and facts.kit.status in _ISSUED_KITS:
+            warnings.append(("kit", f"Комплект {assembly.index} уже выдан ({facts.kit.number} — "
+                                    f"{facts.kit.status.value}): выданное новый тираж не возвращает и не довыдаёт."))
+        if not reason and not command.dry_run:
+            raise RunReasonRequired("Напишите причину изменения тиража — она попадёт в «Историю» проекта.")
+        unconfirmed = [code for code, _text in warnings if code not in command.confirmed]
+        if unconfirmed and not command.dry_run:
+            raise RunChangeNeedsConfirm(tuple(warnings))
+    with techcards_uow() as uow:
+        fresh = uow.kitsets.get(command.project)
+        if fresh is None:
             raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
-        if current.version != command.expected_version:
+        if fresh.version != current.version:
             raise ConcurrentKitsetUpdate("Карточка проекта изменена — обновите и введите тираж снова")
-        before = current.assembly(command.index)
-        kitset = current.with_run(command.index, command.run, who=command.actor.name, now=command.now)
-        assembly = kitset.assembly(command.index)
+        if changed and facts.good_id is not None:
+            # Граница — ещё раз, в транзакции записи, под той же блокировкой строки ГП, что берёт приёмка
+            # (`accept_into_stock` → `goods.lock`): принятое в эту секунду не оставит тираж ниже принятого.
+            goods = SqlAlchemyFinishedGoodsRepository(uow.session)
+            goods.lock(facts.good_id)
+            _refuse_below_floor(assembly.index, assembly.run, *_run_floor(goods.get(facts.good_id)))
         uow.kitsets.save(kitset)
+        events = record_run_changes(uow, current, kitset, reason=reason or "…", who=command.actor.name, now=command.now)
         _audit(uow, kitset.project, "techcards.kitset_run_changed", command.actor, command.now, {
             "index": assembly.index, "from": kit_number_payload(before.run), "to": kit_number_payload(assembly.run),
+            **({"reason": reason} if reason else {}),
         })
         uow.commit()
-    result = ChangeRunResult(kitset=kitset, run_from=before.run)
+    result = ChangeRunResult(kitset=kitset, run_from=before.run, warnings=tuple(warnings), tasks=facts.tasks,
+                             journal=events[0].text if events else "")
     if shipping_uow is not None:
         try:
+            with shipping_uow() as reader:
+                good = next((item for item in reader.goods.for_project(kitset.project)
+                             if item_index_key(item.item_index) == item_index_key(assembly.index)), None)
             result.ship = queue_kitset_shipping(kitset, command.actor, command.now, shipping_uow)
-            with shipping_uow() as uow:
-                good = next((
-                    item for item in uow.goods.by_project(kitset.project)
-                    if item_index_key(item.item_index) == item_index_key(assembly.index)
-                ), None)
+            # A КБ that already shipped keeps its row (`queue_project`): its «Заказано» stays as it was.
             if good is not None and good.shipped > 0 and good.ordered != assembly.run:
                 result.ship_error = (
                     f"{assembly.index} уже отгружалась — «Заказано» в готовой продукции осталось "
                     f"{kit_number_payload(good.ordered)}."
                 )
+            if good is not None:
+                result.ordered = {
+                    "from": kit_number_payload(good.ordered),
+                    "to": kit_number_payload(good.ordered if result.ship_error else assembly.run),
+                }
         except Exception as error:  # noqa: BLE001 — the run is saved; the person sees what did not follow
             result.ship_error = str(error)
     if fulfillment_uow is not None:
@@ -624,9 +804,11 @@ def _resize_kit_request(
         updated = resize(request)
     # A position whose unit was corrected by hand keeps its quantity: the answer says so (review of #1297).
     notes = [part for part in updated.shortfall.split("; ") if MANUAL_UNIT_NOTE in part]
+    items = need_changes(request, updated)
     return {
         "id": str(updated.id), "no": updated.number, "status": updated.status.value,
-        "changed": updated.version != request.version, "note": "; ".join(notes),
+        "changed": updated is not request or updated.version != request.version, "note": "; ".join(notes),
+        "items": items,
     }
 
 
