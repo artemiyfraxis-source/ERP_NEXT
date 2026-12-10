@@ -487,6 +487,8 @@ _SHAPED_VALUES: dict[tuple[str, str], Any] = {
     ("warehouse_grn_registry", "source_kind"): lambda i: "legacy",
     ("warehouse_grn_counters", "full_year"): lambda i: 2000 + i,  # 0218: CHECK full_year BETWEEN 2000 AND 9999.
     ("receiving_lines", "revision_root_id"): lambda i: None,  # No fabricated UUID lineage without a revision.
+    ("techcard_kit_exclusions", "item_index"): lambda i: f"КБ{i + 1}",  # 0265: CHECK upper-cased, non-empty.
+    ("techcard_kit_exclusions", "restored_by"): lambda i: None,  # 0265: live exclusions, restored_at is NULL too.
     # 0218 rejects the same raw GRN on unrelated receipts. Generic "grn-0" in each
     # table used to fabricate exactly that conflict; give independent fixtures distinct identities.
     **{(table, "grn"): (lambda prefix: lambda i: f"{prefix}-{i}")(prefix) for table, prefix in (

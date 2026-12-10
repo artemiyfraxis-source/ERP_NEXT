@@ -8,12 +8,12 @@ name, the link and the chosen warehouse lot survive «Обновить из ра
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal, InvalidOperation
 import re
 from typing import Any, Iterable, Mapping
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from app.modules.requests.domain import normalize_unit, unit_for_type
 
@@ -227,6 +227,29 @@ def document_json(document: KitDocument) -> dict[str, Any]:
     }
 
 
+@dataclass(frozen=True)
+class KitExclusion:
+    """«КБ снята с заказа» (владелец 10.12.2026, 663К.3 КБ4 — «совсем»): одна строка `techcard_kit_exclusions`.
+
+    Строка не часть JSON сборок: «Обновить из расчёта» пересобирает сборки, а снятие остаётся (ключ — проект + индекс
+    КБ). «Вернуть в заказ» закрывает строку (`restored_*`); повторное снятие — новая строка, история остаётся строками."""
+
+    id: UUID
+    item_index: str
+    reason: str
+    excluded_by: str
+    excluded_at: datetime
+    restored_by: str | None = None
+    restored_at: datetime | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.restored_at is None
+
+
+EXCLUSION_REASON_MAX = 1000
+
+
 FOLDER_URL_MAX = 1024
 
 
@@ -254,11 +277,63 @@ class Kitset:
     created_at: datetime
     version: int = 1
     folder_url: str = ""
+    # Every exclusion row of the project, restored ones included (history), oldest first; hydrated by the repository.
+    exclusions: tuple[KitExclusion, ...] = ()
 
     @property
     def lines(self) -> int:
-        """Rows of «Наборы»: an assembly without composition still takes one row."""
-        return sum(max(1, len(assembly.components)) for assembly in self.assemblies)
+        """Rows of «Наборы»: an assembly without composition still takes one row; an excluded КБ takes none."""
+        return sum(max(1, len(assembly.components)) for assembly in self.live_assemblies)
+
+    @property
+    def live_assemblies(self) -> tuple[KitAssembly, ...]:
+        """The assemblies still in the order: all of them less the ones «сняты с заказа»."""
+        excluded = {item.item_index for item in self.exclusions if item.active}
+        if not excluded:
+            return self.assemblies
+        return tuple(item for item in self.assemblies if item.index.strip().upper() not in excluded)
+
+    def exclusion(self, index: str) -> KitExclusion | None:
+        """The active exclusion of the КБ, None when the КБ is in the order."""
+        wanted = str(index or "").strip().upper()
+        return next((item for item in self.exclusions if item.active and item.item_index == wanted), None)
+
+    def excluded(self, index: str, *, reason: str, who: str, now: datetime) -> Kitset:
+        """«Снять с заказа»: the КБ leaves the order with a reason, who and when. Refused for an unknown КБ, an empty
+        reason and a КБ already excluded. Readers and the command (refusals by kits, tasks, goods) come later."""
+        assembly = self._assembly_or_fail(index)
+        text = re.sub(r"\s+", " ", str(reason or "")).strip()
+        if not text:
+            raise KitsetValidationError("Укажите причину, по которой КБ снимается с заказа.")
+        if len(text) > EXCLUSION_REASON_MAX:
+            raise KitsetValidationError(f"Причина длиннее {EXCLUSION_REASON_MAX} символов.")
+        who = str(who or "").strip()
+        if not who:
+            raise KitsetValidationError("Не указано, кто снимает КБ с заказа.")
+        key = assembly.index.strip().upper()
+        if self.exclusion(key) is not None:
+            raise KitsetValidationError(f"{assembly.index} уже снята с заказа.")
+        row = KitExclusion(id=uuid4(), item_index=key, reason=text, excluded_by=who, excluded_at=now)
+        return replace(
+            self, exclusions=(*self.exclusions, row), updated_at=now, updated_by=who, version=self.version + 1,
+        )
+
+    def restored(self, index: str, *, who: str, now: datetime) -> Kitset:
+        """«Вернуть в заказ»: the active exclusion row is closed (who, when); the row itself stays as history."""
+        wanted = str(index or "").strip().upper()
+        current = self.exclusion(wanted)
+        if current is None:
+            raise KitsetValidationError(f"{wanted or index} не снята с заказа.")
+        who = str(who or "").strip()
+        if not who:
+            raise KitsetValidationError("Не указано, кто возвращает КБ в заказ.")
+        if _before(now, current.excluded_at):
+            raise KitsetValidationError("Время возврата раньше времени снятия.")
+        closed = replace(current, restored_by=who, restored_at=now)
+        return replace(
+            self, exclusions=tuple(closed if item is current else item for item in self.exclusions),
+            updated_at=now, updated_by=who, version=self.version + 1,
+        )
 
     def assembly(self, index: str) -> KitAssembly | None:
         wanted = str(index or "").strip().upper()
@@ -352,6 +427,13 @@ class Kitset:
         return replace(self, assemblies=assemblies, updated_at=now, updated_by=who, version=self.version + 1)
 
 
+def _before(left: datetime, right: datetime) -> bool:
+    """`left < right`; SQLite hands timestamps back without the zone, so a naive one is read as UTC."""
+    if (left.tzinfo is None) != (right.tzinfo is None):
+        left, right = (value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc) for value in (left, right))
+    return left < right
+
+
 def _lot(value: Any) -> KitLot | None:
     if not value:
         return None
@@ -422,6 +504,8 @@ def write_from_calc(
         created_at=current.created_at if current is not None else now,
         version=current.version + 1 if current is not None else 1,
         folder_url=current.folder_url if current is not None else "",
+        # Снятие КБ с заказа живёт своими строками, не в JSON сборок: обновление из расчёта его не снимает.
+        exclusions=current.exclusions if current is not None else (),
     )
 
 
@@ -676,7 +760,7 @@ def supply_lines(
     no rows → «со склада» if the spec has a ГРН or the line is already kitted (reserved/issued/off-book), else «не заведено».
     """
     lines: dict[str, dict[str, Any]] = {}
-    for assembly in kitset.assemblies:
+    for assembly in kitset.live_assemblies:
         for component in assembly.components:
             key = _article_key(component.article)
             if not key or component.tolling or is_printer_label_tape(component):
@@ -790,7 +874,7 @@ def issue_tasks(
     or with a lot no longer on the shelf, still goes and waits for delivery — a missing balance is «ждём
     поставки», not a refusal. `available_lots` = {(grn, package)} of lots with a balance."""
     tasks = []
-    for assembly in kitset.assemblies:
+    for assembly in kitset.live_assemblies:
         if not assembly.components:
             continue
         items, waiting = [], []
