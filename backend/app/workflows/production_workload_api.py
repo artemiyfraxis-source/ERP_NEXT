@@ -108,11 +108,11 @@ def workload(
     for card in cards:
         cards_by_project.setdefault(normalize_project_number(card.project), []).append(card)
 
-    # Проекты — те же, что в листе «Загрузка цеха» (`plan_projects`, F17): закрытый проект нагрузкой не считается,
-    # проект вне реестра в часы не входит, но назван отдельно (`outside`), чтобы его работа не пропала молча.
+    # Проекты сверены с листом «Загрузка цеха» (`plan_projects`, F17): закрытый проект нагрузкой не считается. Выданная
+    # ЭТК проекта вне реестра — работа цеха: её часы в расчёте и в прогнозе («Сегодня», прогноз отгрузок), строка
+    # помечена `outside_registry`, а сам проект назван отдельно (`outside`) — в листе его нет (решение координатора 10.12).
     in_plan = plan_projects(registry, kitsets, all_cards, journal)
     active = {project for project, snapshot in in_plan.items() if not plan_project_closed(snapshot, journal.get(project))}
-    outside: dict[str, Decimal] = {}
 
     grouped: dict[str, list[KbLoad]] = {}
     customers: dict[str, str] = {}
@@ -134,9 +134,6 @@ def workload(
         if unknown:
             note = "; ".join(filter(None, (note, f"Норма времени не задана: {unknown} оп.")))
         kb = KbLoad(project, card.index, card.name, card.quantity, done, site, unit_hours(card.route.steps), note, unknown)
-        if project not in in_plan:
-            outside[project] = outside.get(project, ZERO) + kb.hours
-            continue
         if card.quantity is None:
             no_run.append(f"{project} {card.index}")
         elif kb.hours <= 0 and not (unknown and kb.remaining > 0):
@@ -173,6 +170,7 @@ def workload(
                 by_kind[kind] = by_kind.get(kind, ZERO) + hours
         rows.append({
             "project": item.project, "customer": item.customer, "deadline": _iso(item.deadline),
+            **({"outside_registry": True} if item.project not in in_plan else {}),
             "hours": _hours(item.hours),
             **({"unknown_operations": unknown} if unknown else {}),
             "by_site": {site: _hours(hours) for site, hours in item.by_site.items()},
@@ -194,6 +192,13 @@ def workload(
     # Открытый проект листа без единой выданной ЭТК: часов у него нет — назван, а не пропал (621К.2 на обходе 08.12).
     issued = {normalize_project_number(card.project) for card in cards}
     no_etk = sorted(project for project in active if project not in grouped and project not in issued)
+    # Вне реестра — только проекты с работой: часы или операции без нормы (не голые нули без тиража).
+    outside = [
+        {"project": item.project, "hours": _hours(item.hours),
+         **({"unknown_operations": unknown} if (unknown := sum(kb.unknown_operations for kb in item.kbs)) else {})}
+        for item in sorted(projects, key=lambda load: load.project)
+        if item.project not in in_plan and (item.hours > 0 or any(kb.unknown_operations for kb in item.kbs))
+    ]
     return {
         "today": today.isoformat(),
         "horizon_to": days[-1].day.isoformat() if days else today.isoformat(),
@@ -215,7 +220,7 @@ def workload(
             "capacity": _hours(item.capacity), "kinds": [[kind, _hours(hours)] for kind, hours in item.kinds],
         } for item in bottlenecks(week_rows)],
         "no_run": no_run,
-        # Проекты листа без выданной ЭТК — часов нет; проекты с ЭТК вне реестра «Проекты» — их часы не в расчёте.
+        # Проекты листа без выданной ЭТК — часов нет; проекты с ЭТК вне реестра «Проекты» — в часах, но не в листе.
         "no_etk": no_etk,
-        "outside": [{"project": project, "hours": _hours(hours)} for project, hours in sorted(outside.items())],
+        "outside": outside,
     }

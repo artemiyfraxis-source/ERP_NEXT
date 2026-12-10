@@ -676,8 +676,9 @@ function suppliedTone(value: string) {
   return value === "Ч/Т" ? "part" : value === "ДА" ? "yes" : "no";
 }
 
-/** «Приход» набранного комплекта: комплектующие уже в КБ, своей даты нет. */
+/** «Приход» набранного комплекта: комплектующие уже в КБ, своей даты нет; «Набран частично · ждём N» — часть в пути. */
 const KIT_PICKED_WORD = "Набран";
+const KIT_PARTIAL_PREFIX = "Набран частично";
 
 function arrivalTone(value: string, late: boolean) {
   if (late) return "zg-late-text";
@@ -685,6 +686,7 @@ function arrivalTone(value: string, late: boolean) {
   if (value === "???") return "zg-arrival-unknown";
   if (value === "Склад") return "zg-arrival-stock";
   if (value === KIT_PICKED_WORD) return "zg-arrival-picked";
+  if (value.startsWith(KIT_PARTIAL_PREFIX)) return "zg-arrival-wait";
   return "";
 }
 
@@ -696,7 +698,10 @@ export function kitSupplyNote(row: Pick<ProductionPlanRow, "kit_supply" | "suppl
     ? `набрано КБ: ${kit.picked_kbs} из ${kit.kbs}` : "";
   const open = kit.open > 0
     ? `по заявкам ещё ждём ${kit.open} поз.${kit.eta ? ` — приход ${formatDate(kit.eta)}${kit.overdue ? ", срок прошёл" : ""}` : ""}` : "";
-  if (kit.state === "picked") return ["Комплект КБ набран — комплектующие уже в наборе", kbs, open].filter(Boolean).join("; ");
+  if (kit.state === "picked") {
+    return [kit.open > 0 ? "Комплект КБ набран частично — часть позиций ещё в пути" : "Комплект КБ набран — комплектующие уже в наборе", kbs, open]
+      .filter(Boolean).join("; ");
+  }
   if (kit.state === "stock") return ["Все комплектующие на складе, КБ ещё не набраны", kbs].filter(Boolean).join("; ");
   if (kit.state === "waiting") {
     const stock = row.supply ? `На складе ${row.supply.stock} из ${row.supply.total} поз.` : "";
@@ -820,10 +825,11 @@ function SheetCellView({ column, index, layout, row, today, canEdit, canClose, b
     const reason = overdue ? `Приход ожидался ${formatDate(value)} — комплекта на складе нет` : late ? `Приход ${formatDate(value)} — позже дедлайна` : "";
     const manualNote = manualTitle(cell, (auto) => /^\d{4}-\d{2}-\d{2}$/.test(auto) ? formatDate(auto) : auto);
     // Набранный комплект с открытыми заявками: число позиций рядом со словом, дата и срок — в подсказке (F7).
-    const open = value === KIT_PICKED_WORD ? row.kit_supply?.open ?? 0 : 0;
+    // Набран частично, а ожидаемый приход докупки прошёл — тон просрочки на самой ячейке, не только в подсказке.
+    const partlyLate = !cell?.manual && value.startsWith(KIT_PARTIAL_PREFIX) && Boolean(row.kit_supply?.overdue);
     const supplyNote = cell?.manual ? "" : kitSupplyNote(row);
-    return td(date ? formatDayMonth(value) : value ? <>{value}{open > 0 && <span className="zg-open-count" aria-label={`ещё ждём ${open} поз.`}>+{open}</span>}</> : dash,
-      `zg-center ${arrivalTone(value, late || overdue)} ${editable}`, {
+    return td(date ? formatDayMonth(value) : value || dash,
+      `zg-center ${arrivalTone(value, late || overdue || partlyLate)} ${value.startsWith(KIT_PARTIAL_PREFIX) ? "zg-arrival-partial" : ""} ${editable}`, {
       title: [reason, supplyNote, manualNote].filter(Boolean).join(". ") || (date ? `Приход комплектующих ${formatDate(value)}` : columnTitle(column)), ...click,
     });
   }

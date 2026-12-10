@@ -74,14 +74,19 @@ it("keeps the picked site in the address and reopens it after F5 (SHELL-21)", as
   window.history.replaceState({}, "", "/");
 });
 
-it("names the sheet's projects without hours and the ETK projects outside the registry (F17)", async () => {
+it("names the sheet's projects without hours and counts the ETK projects outside the registry, marked (F17)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
-    ...DATA, no_etk: ["621К.2"], outside: [{ project: "716К.1", hours: 0 }, { project: "717К.1", hours: 12.5 }],
+    ...DATA, projects: [...DATA.projects, project({ project: "716К.1", outside_registry: true, hours: 12.5, order: 3 })],
+    no_etk: ["621К.2"], outside: [{ project: "716К.1", hours: 12.5 }, { project: "717К.1", hours: 0, unknown_operations: 2 }],
   }));
   render(<ShopWorkloadView />);
   await screen.findByText("713К.4");
   expect(screen.getByText(/Без выданной ЭТК — часов нет/)).toHaveTextContent("621К.2");
-  expect(screen.getByText(/Нет в реестре «Проекты»/)).toHaveTextContent("часы не в расчёте: 716К.1, 717К.1 (12,5 ч)");
+  expect(screen.getByText(/Нет в реестре «Проекты»/)).toHaveTextContent("часы по выданной ЭТК в расчёте: 716К.1 (12,5 ч), 717К.1 (норма не задана)");
+  // Строка проекта вне реестра — в таблице и в сводке, с пометкой.
+  const stray = screen.getAllByRole("row").find((row) => row.textContent?.includes("716К.1"))!;
+  expect(stray).toHaveTextContent("нет в реестре");
+  expect(document.querySelector(".wl-summary")).toHaveTextContent("в 3 проектах");
 });
 
 it("says what went wrong when the server fails", async () => {

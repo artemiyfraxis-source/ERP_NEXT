@@ -44,8 +44,7 @@ def _seed(client):
         uow.commit()
     with app.state.production_uow_factory() as uow:
         uow.plan_projects.replace((PlanProjectSnapshot(
-            "801К.1", customer="Заказчик А", deadline=date(2026, 9, 23), imported_at=NOW),
-            PlanProjectSnapshot("802К.1", imported_at=NOW)))
+            "801К.1", customer="Заказчик А", deadline=date(2026, 9, 23), imported_at=NOW),))
         operator = next(item for item in uow.operators.list() if item.shop_worker)
         # Пятница 25.09 — праздник, в понедельник 28.09 монтажник в отпуске.
         uow.calendar.replace(frozenset({date(2026, 9, 25)}), (
@@ -85,6 +84,9 @@ def test_workload_counts_hours_done_sources_sites_capacity_and_forecast(producti
     assert first["ready"] is None and first["status"] == "не успевает"
     # 802К.1: 10 × 40 с — после 7 ч «не распределено» 801К, во вторник ЦАР свободен ещё на 0 ч → среда.
     assert rows["802К.1"]["hours"] == 0.1 and rows["802К.1"]["status"] == "без срока" and rows["802К.1"]["ready"] == "2026-09-23"
+    # 802К.1 нет в реестре «Проекты» (и в листе): часы в расчёте и в прогнозе, строка помечена.
+    assert rows["802К.1"]["outside_registry"] is True and "outside_registry" not in first
+    assert body["outside"] == [{"project": "802К.1", "hours": 0.1}]
     # Неделя 21–27.09: вт, ср, чт по 7 ч (пт — праздник); следующая — без понедельника (отпуск).
     week = body["weeks"][0]
     assert (week["start"], week["end"]) == ("2026-09-21", "2026-09-27")
@@ -110,12 +112,15 @@ def _registry(*projects, closed=()):
 
 
 def test_workload_counts_the_projects_of_the_plan_sheet(production_api):  # noqa: F811
-    """F17 (обход 08.12): лист «Загрузка цеха» и «Загрузка в нормочасах» берут проекты из одного набора."""
+    """F17 (обход 08.12): лист «Загрузка цеха» и «Загрузка в нормочасах» сверены по одному набору проектов; выданная ЭТК
+    вне реестра — работа цеха: в часах, помечена и названа отдельно (решение координатора 10.12)."""
     client, _operator = production_api
     issue_card("806К.1", "КБ1", OPS)  # в реестре, ЭТК выдана — и в листе, и в часах
-    issue_card("807К.1", "КБ1", OPS)  # ЭТК выдана, проекта в реестре нет — ни в листе, ни в часах; назван отдельно
+    issue_card("807К.1", "КБ1", OPS)  # ЭТК выдана, проекта в реестре нет — в часах с пометкой, в листе нет
     issue_card("809К.1", "КБ1", OPS)  # отменён — закрытый проект нагрузкой не считается
+    bare = issue_card("811К.1", "КБ1", OPS)  # вне реестра и без тиража — работы нет, в «вне реестра» не назван
     with app.state.techcards_uow_factory() as uow:
+        uow.techcards.save(replace(bare, document={**bare.document, "kit": {}}))
         uow.kitsets.save(Kitset(  # в реестре, состав есть, ЭТК не выдана — в листе есть, часов нет
             project="808К.1", customer="Заказчик Б", calc_source="", updated_at=NOW, updated_by="Технолог", created_at=NOW,
             assemblies=(KitAssembly("КБ1", "Жгут", run=Decimal(10)),),
@@ -126,14 +131,18 @@ def test_workload_counts_the_projects_of_the_plan_sheet(production_api):  # noqa
     body = client.get("/api/production/workload").json()
     plan = client.get("/api/production/plan").json()
 
-    assert [row["project"] for row in body["projects"]] == ["806К.1"]
+    rows = {row["project"]: row for row in body["projects"]}
+    assert set(rows) == {"806К.1", "807К.1", "811К.1"}
+    assert rows["807К.1"]["outside_registry"] is True and rows["807К.1"]["hours"] == 0.1
+    assert "outside_registry" not in rows["806К.1"]
     assert body["no_etk"] == ["808К.1"]
     assert body["outside"] == [{"project": "807К.1", "hours": 0.1}]
+    assert body["no_run"] == ["811К.1 КБ1"]
     sheet = {row["project"]: row["terminal"] for row in plan["rows"]}
     assert sheet == {"806К.1": False, "808К.1": False, "809К.1": True}
-    # Каждый открытый проект листа — или строкой часов, или в «нет ЭТК»; ничего лишнего.
+    # Каждый открытый проект листа — строкой часов или в «нет ЭТК»; строки часов вне листа — только помеченные.
     assert {project for project, closed in sheet.items() if not closed} == {
-        *(row["project"] for row in body["projects"]), *body["no_etk"]}
+        *(project for project, row in rows.items() if not row.get("outside_registry")), *body["no_etk"]}
 
 
 def test_workload_without_issued_techcards_is_empty(production_api):  # noqa: F811
@@ -227,6 +236,7 @@ def test_shipping_forecast_gives_only_ready_status_slack_to_the_shipping_manager
 
     assert response.status_code == 200, response.text
     # 801К.1 не помещается в горизонт (ready пусто) — её нет; 802К.1 готова 23.09. Только три поля.
+    # 802К.1 нет в реестре «Проекты» — прогноз отгрузок её всё равно видит (решение координатора 10.12).
     assert response.json() == {"projects": {"802К.1": {"ready": "2026-09-23", "status": "без срока", "slack_days": None}}}
 
 

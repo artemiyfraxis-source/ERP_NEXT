@@ -1173,6 +1173,8 @@ export interface WorkloadProject {
   project: string;
   customer: string;
   deadline: string | null;
+  /** Выданная ЭТК проекта, которого нет в реестре «Проекты» (и в листе): часы в расчёте, строка помечена. */
+  outside_registry?: boolean;
   hours: number;
   unknown_operations?: number;
   by_site: Record<string, number>;
@@ -1207,8 +1209,8 @@ export interface ShopWorkload {
   no_run: string[];
   /** Открытые проекты листа «Загрузка цеха» без выданной ЭТК — часов у них нет. */
   no_etk?: string[];
-  /** Выданные ЭТК проектов, которых нет в реестре «Проекты» (и в листе): их часы не в расчёте. */
-  outside?: Array<{ project: string; hours: number }>;
+  /** Проекты с выданной ЭТК, которых нет в реестре «Проекты» (и в листе): их часы в расчёте, сами они названы отдельно. */
+  outside?: Array<{ project: string; hours: number; unknown_operations?: number }>;
 }
 
 export interface ProductionLaunchable {

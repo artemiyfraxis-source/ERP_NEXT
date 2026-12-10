@@ -3817,9 +3817,10 @@ select.zg-overlay { position: absolute; inset: 0; width: 100%; height: 100%; min
 .zg-arrival-stock { color: var(--muted-foreground); }
 .zg-arrival-wait { color: var(--zg-soon); font-weight: 600; }
 .zg-arrival-unknown { color: var(--zg-late); font-weight: 600; }
-/* Комплект КБ набран: комплектующие уже в наборе; «+3» — позиции заявок, которые ещё в пути (дата — в подсказке). */
+/* Комплект КБ набран: комплектующие уже в наборе. «Набран частично · ждём N» — часть в пути: мельче и с переносом,
+   чтобы уместиться в колонку; тон — «ждём» или просрочка (дата — в подсказке). */
 .zg-arrival-picked { color: var(--zg-ok); font-weight: 600; }
-.zg-open-count { margin-left: 4px; color: var(--zg-soon); font-size: var(--zg-font-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.zg-table td.zg-arrival-partial { font-size: var(--zg-font-sm); line-height: 1.15; white-space: normal; }
 .zg-days { text-align: center; font-weight: 700; font-variant-numeric: tabular-nums; }
 .zg-table td.zg-days.late { background: var(--zg-late-bg); color: var(--zg-late); }
 .zg-table td.zg-days.soon { background: var(--zg-soon-bg); color: var(--zg-soon); }

@@ -500,6 +500,9 @@ def build_production_plan(
         project_marks = plan_marks.get(project, {})
         project_plan = task_plan.get(project)
         is_terminal = plan_project_closed(snapshot, project_journal)
+        markers = project_markers(stage, project_marks)
+        # Один расчёт комплектующих на строку: им живут и ячейки листа, и поле `kit_supply` строки.
+        kit = kit_supply(picked=markers.kit_picked, stage=stage, supply=supply.get(project), today=today)
         cells = _safe("sheet", lambda: sheet_cells(
             stage=stage,
             blocker=project_journal.blocker.type if project_journal.blocker else "",
@@ -507,9 +510,8 @@ def build_production_plan(
             assigned=project_plan.assigned if project_plan else 0,
             ready=ready_percent(stage.status, project_tasks, processed),
             marks=project_marks,
-            today=today,
+            kit=kit,
         ))
-        markers = project_markers(stage, project_marks)
         rows.append(ProductionPlanRow(
             project=project, customer=customer, opened_on=opened_on,
             deadline=deadline, days_left=days_left(deadline, today), deadline_from=deadline_from,
@@ -525,7 +527,7 @@ def build_production_plan(
                 SheetCalendar(),
             ),
             markers=markers,
-            kit=kit_supply(picked=markers.kit_picked, stage=stage, supply=supply.get(project), today=today),
+            kit=kit,
         ))
     return tuple(sorted(rows, key=lambda row: (
         row.journal.blocker is None,

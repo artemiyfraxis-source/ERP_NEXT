@@ -69,7 +69,8 @@ export function ShopWorkloadView() {
 
   const unassigned = data.unassigned;
   const columns: DataColumn<WorkloadProject>[] = [
-    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <b>{row.project}</b> },
+    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <><b>{row.project}</b>
+      {row.outside_registry && <small className="wl-off" title="Проекта нет в реестре «Проекты» и в листе «Загрузка цеха»; часы по выданной ЭТК в расчёте"> нет в реестре</small>}</> },
     { key: "customer", title: "Заказчик", value: (row) => row.customer, render: (row) => row.customer || <span className="muted">—</span>, filter: true },
     { key: "deadline", title: "Срок", value: (row) => row.deadline ?? "", render: (row) => row.deadline ? <span className="num">{formatDay(row.deadline)}</span> : <span className="muted">—</span> },
     { key: "hours", title: "Осталось, ч", numeric: true, value: (row) => row.hours, render: (row) => <b className="num">{hours(row.hours, row.unknown_operations)}</b>,
@@ -116,7 +117,7 @@ export function ShopWorkloadView() {
     {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}
     {(data.no_etk?.length ?? 0) > 0 && <div className="warning-inline wl-note">Без выданной ЭТК — часов нет: {data.no_etk!.join(", ")}.</div>}
     {(data.outside?.length ?? 0) > 0 && <div className="warning-inline wl-note">
-      Нет в реестре «Проекты» и в листе «Загрузка цеха» — часы не в расчёте: {data.outside!.map((item) => item.hours > 0 ? `${item.project} (${hours(item.hours)} ч)` : item.project).join(", ")}. Заведите проект в «Проектах».
+      Нет в реестре «Проекты» — в листе «Загрузка цеха» их нет, часы по выданной ЭТК в расчёте: {data.outside!.map((item) => `${item.project} (${item.hours > 0 ? `${hours(item.hours, item.unknown_operations)} ч` : "норма не задана"})`).join(", ")}.
     </div>}
 
     <DataTable
