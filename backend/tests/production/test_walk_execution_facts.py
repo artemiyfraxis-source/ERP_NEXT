@@ -233,3 +233,30 @@ def test_cancel_inside_another_transaction_refuses_a_task_with_started_work(prod
             cancel_task_in(uow.production.get(UUID(task["id"])), master, datetime(2026, 9, 22, 9, 0), uow)
     _as_master()
     assert _tasks(client)[task["id"]]["status"] == "Запущено"
+
+
+def test_a_scoped_start_ends_only_the_downtime_on_its_own_operations(production_api):  # noqa: F811
+    """`within` (прогон станка): кончается простой исполнителя на этих операциях; его простой на другом задании —
+    остаётся."""
+    from app.modules.production.execution import end_own_downtime
+    from tests.factories import Actor
+
+    client, operator_id = production_api
+    mine = _chain(client, operator_id, "scope-a", stages=("Резка",))
+    other = _chain(client, operator_id, "scope-b", stages=("Монтаж",))
+    _as_operator(operator_id)
+    here = client.post("/api/production/downtime", json={
+        "task_id": mine["id"], "operation_id": mine["operations"][0]["id"], "reason": "equipment"})
+    there = client.post("/api/production/downtime", json={
+        "task_id": other["id"], "operation_id": other["operations"][0]["id"], "reason": "no_material"})
+    assert here.status_code == 200 and there.status_code == 200, (here.text, there.text)
+    fitter = Actor(id=operator_id, name="Оператор", department="Производство")
+
+    with app.state.production_uow_factory() as uow:
+        notes = end_own_downtime(uow, fitter, fitter, datetime(2026, 9, 22, 10, 0), started="прогон станка ОБ.019",
+                                 within=(frozenset({UUID(mine["id"])}), frozenset({UUID(mine["operations"][0]["id"])})))
+        uow.commit()
+
+    assert notes == ["Простой «Оборудование» (591K.3 · scope-a · Резка) закончен: начата работа."]
+    still_open = {item["id"] for item in client.get("/api/production/downtime/open").json()["downtimes"]}
+    assert still_open == {there.json()["downtime"]["id"]}

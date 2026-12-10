@@ -401,11 +401,14 @@ def _input_boxes(numbers: Sequence[str], item: str, previous_position: int | tup
 
 
 def end_own_downtime(uow, worker: Actor, actor: Actor, now: datetime, *, task_id: UUID | None = None,
-                     task_number: str = "", started: str = "") -> list[str]:
+                     task_number: str = "", started: str = "",
+                     within: tuple[frozenset[UUID], frozenset[UUID]] | None = None) -> list[str]:
     """Простой и работа не идут одновременно (walk 08.12, myops F4): начало работы — «Начать» операции, группы резки
     или прогона станка — заканчивает открытый простой самого исполнителя (любого его задания) в этот момент, иначе
     одни минуты считались бы и простоем, и работой. Простой задания целиком (отметил мастер) не трогается — о нём
-    только предупреждение. started — какая работа начата (для журнала). Возвращает предупреждения для экрана."""
+    только предупреждение. started — какая работа начата (для журнала). within — (задания, операции): кончается только
+    простой, отмеченный на этих операциях (или на этих заданиях без операции); прогон станка не закрывает простой
+    другого задания (решение координатора, ревью #1325). Возвращает предупреждения для экрана."""
     repository = getattr(uow, "downtimes", None)
     if repository is None:
         return []
@@ -415,6 +418,9 @@ def end_own_downtime(uow, worker: Actor, actor: Actor, now: datetime, *, task_id
         if item.equipment_id is not None:
             continue
         if item.operator_id == worker.id:
+            if within is not None and not (item.operation_id in within[1] if item.operation_id is not None
+                                           else item.task_id in within[0]):
+                continue
             try:
                 closed = item.close(now, actor.id, actor.name)
                 repository.close(closed)

@@ -603,8 +603,10 @@ def test_forward_to_qc_cancels_idle_running_tasks_and_keeps_the_one_being_worked
     preview = flow.preview_project_stage(_state(factory, sessions, "КБ1", "ОТК"), "ОТК", "КБ1")
     [kb1] = [kb for kb in preview["kbs"] if kb["kb"] == "КБ1"]
     assert [(item["kind"], item["label"], item["qty"]) for item in kb1["close"]] == [("task", "Задание П-1 · Жгут", "10")]
+    # Кто работает и на каком этапе — мастер видит до подтверждения (ревью #1325); исполнитель без карточки — «монтажник».
     assert kb1["keep"] == [{"kind": "task", "label": "Задание П-2 · Жгут",
-                            "reason": "По заданию идёт работа (смена открыта) — остаётся, не мешает переносу."}]
+                            "reason": "Идёт работа: монтажник — этап 1 — задание остаётся, не мешает переносу; "
+                                      "закрыть его можно после сдачи или отмены работы."}]
 
     _move(factory, sessions, "ОТК", kb="КБ1", token=preview["preview_token"], reason="собрали на ЖУК",
           confirm_not_ready=True)
@@ -683,6 +685,30 @@ def test_a_failure_mid_cascade_writes_nothing(production, monkeypatch):
         _move(factory, sessions, "Принято складом")
 
     # Заявка уже была отменена и резервы сняты в этой транзакции — откатилось всё, вместе со строками журнала.
+    assert _world(sessions) == before and _rows(sessions) == [] and _audit(sessions) == []
+    with sessions() as session:
+        written = set(session.scalars(select(AuditEventRow.event_type)))
+    assert not written & {"fulfillment.cancelled", "fulfillment.kit_reserve_released", "production.cancelled"}
+
+
+def test_work_started_after_the_facts_were_read_refuses_the_cascade_and_rolls_everything_back(production, monkeypatch):
+    """Задание с открытой работой каскад не закрывает (оно в «остаётся»). Если работа всё же видна только при закрытии
+    (`cancel_task_in` проверяет её сам, ревью #1325), — 422 «Не удалось закрыть пропущенное: …», и откатывается всё:
+    строки этапа, отмена заявки, снятые резервы."""
+    factory, sessions = production
+    lot, other = _lot(sessions, "G-1", "A-1"), _lot(sessions, "G-2", "B-2")
+    _request(sessions, "КБ1", lot, "5")
+    _reserve(sessions, "КБ1", other, "3")
+    _task(factory, "КБ1", "П-1", working=True)
+    before = _world(sessions)
+    # Чтение фактов «не увидело» работу — как если бы её начали между чтением и закрытием.
+    monkeypatch.setattr(stage_cascade.SqlAlchemyStageCascadeUnitOfWork, "busy_tasks", lambda self, ids: frozenset())
+
+    with pytest.raises(stage_cascade.StageCascadeError,
+                       match="^Не удалось закрыть пропущенное: Сначала завершите или отмените начатую работу: "
+                             "монтажник — этап 1$"):
+        _move(factory, sessions, "Принято складом")
+
     assert _world(sessions) == before and _rows(sessions) == [] and _audit(sessions) == []
     with sessions() as session:
         written = set(session.scalars(select(AuditEventRow.event_type)))
