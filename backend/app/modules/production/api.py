@@ -2119,6 +2119,15 @@ def _kb_run(techcards_factory: Callable[[], TechcardsUnitOfWork], project: str, 
     return kb_runs(cards, kitsets).get(kit_stage_key(project, index))
 
 
+def _all_kb_runs(techcards_factory: Callable[[], TechcardsUnitOfWork]) -> dict[str, int]:
+    """Тиражи всех КБ (`launchable.kb_runs`) для «Вернуть в работу»: без фильтра «закрыто» и без маршрута — КБ после
+    склада или закрытого проекта тоже сверяется с тиражом (ревью #1359 п. 7)."""
+    with techcards_factory() as techcards:
+        cards = [card for card in techcards.techcards.list() if card.status is TechcardStatus.ISSUED]
+        kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
+    return kb_runs(cards, kitsets)
+
+
 def _ready(techcards_factory: Callable[[], TechcardsUnitOfWork], closed: frozenset[str] = frozenset()):
     """КБ с выданной техкартой, тиражом из набора и маршрутом (ready_cards); closed — КБ после склада, не к запуску."""
     with techcards_factory() as techcards:
@@ -2297,7 +2306,7 @@ def cancel(
     # «Вернуть в работу» — снова запуск по КБ: не больше её тиража вместе с другими заданиями (тиражи — из наборов).
     runs = None
     if not payload.cancelled and techcards_factory is not None:
-        runs = {card.key: card.quantity for card in _ready(techcards_factory) if card.quantity is not None}
+        runs = _all_kb_runs(techcards_factory)
     return _run(lambda: set_production_cancelled(SetProductionCancelledCommand(
         task_id=task_id, expected_version=payload.version, cancelled=payload.cancelled,
         actor=principal.actor, now=now, kb_runs=runs,
@@ -2705,7 +2714,7 @@ def set_task_status(
     # «Вернуть в работу» задания с недостачей — снова запуск недостачи по КБ: не больше её тиража (как у отмены).
     runs = None
     if not payload.done and techcards_factory is not None:
-        runs = {card.key: card.quantity for card in _ready(techcards_factory) if card.quantity is not None}
+        runs = _all_kb_runs(techcards_factory)
     return _run(lambda: set_task_done(SetTaskDoneCommand(
         task_id=task_id, expected_version=payload.version, done=payload.done,
         actor=principal.actor, now=now, confirm_short=payload.confirm_short, kb_runs=runs,

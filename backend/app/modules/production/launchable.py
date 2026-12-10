@@ -670,23 +670,27 @@ def kb_runs(issued_cards: Iterable[Any], kitsets: Iterable[Any]) -> dict[str, in
 def ready_cards(cards: Iterable[Any], kitsets: Iterable[Any], closed: Collection[str] = ()) -> list[ReadyCard]:
     """Выданные техкарты с маршрутом, по (проект, индекс). Тираж и заказчик — из карточки набора (prodLaunchable_ читает
     «Наборы»); нет набора — партия ЭТК. Один список и для «Создать задание» на доске мастера, и для автоплана. `closed` — ключи kit_stage_key КБ, которые уже приняты складом /
-    упакованы / отгружены или из закрытого проекта: к запуску не предлагаются."""
-    kit_rows = {
-        kit_stage_key(kitset.project, assembly.index): (kitset.customer, assembly.run)
-        for kitset in kitsets for assembly in kitset.assemblies
-    }
+    упакованы / отгружены или из закрытого проекта: к запуску не предлагаются.
+
+    Тираж — один на КБ из `kb_runs` (ревью #1359 п. 6): у двух выданных ЭТК с разными партиями без тиража в наборе
+    доска, «Создать задание», «Запустить готовые» и автоплан сверяются с одним числом (партия последней выданной)."""
+    kitsets = tuple(kitsets)
+    cards = tuple(cards)
+    customers = {kit_stage_key(kitset.project, assembly.index): kitset.customer
+                 for kitset in kitsets for assembly in kitset.assemblies}
+    runs = kb_runs(cards, kitsets)
     result: list[ReadyCard] = []
     for card in cards:
-        if kit_stage_key(card.project, card.item_index) in closed:
+        key = kit_stage_key(card.project, card.item_index)
+        if key in closed:
             continue
         route = launch_route(card.document)
         if not route.steps:
             continue
-        customer, run = kit_rows.get(kit_stage_key(card.project, card.item_index), ("", None))
         result.append(ReadyCard(
             techcard_id=card.id, version=card.version, revision=card.revision, project=card.project,
-            index=card.item_index, name=card.product_name, customer=customer, run=_run_text(run, card.document),
-            deadline=card.deadline, route=route, document=card.document,
+            index=card.item_index, name=card.product_name, customer=customers.get(key, ""),
+            run=str(runs[key]) if key in runs else "", deadline=card.deadline, route=route, document=card.document,
         ))
     result.sort(key=lambda item: (item.project, item.index))
     return result

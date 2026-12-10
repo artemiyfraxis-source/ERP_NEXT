@@ -13,8 +13,12 @@ import pytest
 
 from app.main import app
 from app.modules.production import autoplan_application, board as board_module, launch_ready
+from app.modules.production.api import closed_kbs
 from app.modules.production.application import KbRunExceeded, LaunchProductionCommand, launch_production
 from app.modules.production.domain import FinishBasis, ProductionOperation
+from app.modules.production.launchable import kb_runs, ready_cards
+from app.modules.production.plan import kit_stage_key
+from app.modules.techcards.project_cards import ProjectTechcard
 from tests.factories import Actor
 from tests.production.test_api import issue_card, production_api  # noqa: F401 — фикстура
 from tests.production.test_autoplan_api import ANNA, apply, client, preview, tasks_of  # noqa: F401 — фикстура client
@@ -197,3 +201,54 @@ def test_autoplan_launches_new_tasks_with_the_run_checked(library, monkeypatch):
 
     assert applied.status_code == 200, applied.text
     assert seen == [10]
+
+
+# --- один источник тиража (`kb_runs`) на всех путях запуска и при «Вернуть в работу» (ревью #1359 пп. 6, 7) -------------
+
+
+def _card(index: str, run: str, at: datetime, ops=OPS) -> ProjectTechcard:
+    """Выданная ЭТК КБ (без сохранения): партия run, выдана в at."""
+    config = {"ops": [{"type": "assembly", "stage": stage, "opNumber": code, "tOp": t_op, "tPrep": t_prep}
+                      for code, stage, t_op, t_prep in ops]}
+    return ProjectTechcard.create(
+        project="591K.3", item_index=index, product_name="Жгут", source_calculation="", deadline=None, now=at,
+    ).rebuild({
+        "operations": [{"code": code, "connector": str(i), "side": ""} for i, (code, *_rest) in enumerate(ops, 1)],
+        "build_config": config, "kit": {"part_quantity": run},
+    }, at).issue(at)
+
+
+def test_two_issued_etk_with_different_batches_give_every_launch_path_one_run():
+    """Две выданные ЭТК одной КБ с партиями 100 и 120, тиража в наборе нет: доска («Создать задание», «Запустить
+    готовые», автоплан — `ready_cards`) и POST /tasks (`kb_runs`) сверяются с одним тиражом — партией последней выданной."""
+    older = _card("КБ-ДВЕ", "100", datetime(2026, 9, 20, 9, 0))
+    newer = _card("КБ-ДВЕ", "120", datetime(2026, 9, 21, 9, 0))
+    for cards in ((older, newer), (newer, older)):
+        ready = ready_cards(cards, ())
+        assert len(ready) == 2
+        assert {card.quantity for card in ready} == {120} == {kb_runs(cards, ())[kit_stage_key("591K.3", "КБ-ДВЕ")]}
+
+
+def test_restoring_a_cancelled_task_of_a_closed_kb_checks_the_run(production_api):  # noqa: F811
+    """«Вернуть в работу» сверяется с тиражом и у закрытой КБ (после склада / закрытый проект — к запуску не
+    предлагается): тираж — из `kb_runs`, как у запуска, без фильтра «закрыто»."""
+    client, _ = production_api
+    issue_card("591K.3", "КБ-ЗАКР", OPS, run="10")
+    factory = app.state.production_uow_factory
+    cancelled = launch_production(_command(10, 10, item="КБ-ЗАКР"), factory())
+    _as_master()
+    gone = client.post(f"/api/production/tasks/{cancelled.id}/cancel", json={"version": cancelled.version, "cancelled": True})
+    assert gone.status_code == 200, gone.text
+    launch_production(_command(10, 10, item="КБ-ЗАКР"), factory())
+    app.dependency_overrides[closed_kbs] = lambda: frozenset({kit_stage_key("591K.3", "КБ-ЗАКР")})
+    try:
+        assert "КБ-ЗАКР" not in {item["index"] for item in client.get("/api/production/launchable").json()["items"]}
+        restored = client.post(f"/api/production/tasks/{cancelled.id}/cancel",
+                               json={"version": gone.json()["task"]["version"], "cancelled": False})
+    finally:
+        app.dependency_overrides.pop(closed_kbs, None)
+
+    assert restored.status_code == 422, restored.text
+    assert restored.json()["detail"] == (
+        f"Задание {cancelled.number} не вернуть в работу: по 591K.3 КБ-ЗАКР уже запущено 10 из тиража 10 шт, "
+        "а в задании 10 шт")
