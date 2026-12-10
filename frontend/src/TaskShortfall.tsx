@@ -116,7 +116,7 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
           <button type="button" className="secondary mw-step" aria-label="Доработано: меньше на 1"
             disabled={busy || value === null || value <= 1} onClick={() => step(-1)}>−</button>
           <input className="mw-num" name="rework-quantity" type="text" inputMode="numeric" autoComplete="off"
-            aria-labelledby="rework-label" value={quantity} aria-invalid={Boolean(problem)} aria-describedby="rework-problem"
+            aria-labelledby="rework-label" value={quantity} aria-invalid={Boolean(problem)} aria-describedby={problem ? "rework-problem" : undefined}
             onChange={(event) => { setQuantity(event.target.value); setError(""); }} />
           <button type="button" className="secondary mw-step" aria-label="Доработано: больше на 1"
             disabled={busy || (value !== null && value >= left)} onClick={() => step(1)}>+</button>
