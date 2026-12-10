@@ -48,4 +48,7 @@ def read_packing_order(uow, project: str) -> dict[str, Decimal]:
         if model is ProductionTaskRow:
             query = query.where(model.status.in_((ProductionStatus.RUNNING.value, ProductionStatus.DONE.value)))
         indexes.extend(index for name, index in uow.session.execute(query) if normalize_project_number(name) == key)
-    return order_quantities(uow.goods.for_project(project), kitset.assemblies if kitset else (), indexes)
+    # A КБ снятая с заказа is not part of the order even when a card or a task of it is left.
+    skipped = {item.item_index.strip().upper() for item in kitset.exclusions if item.active} if kitset else set()
+    indexes = [index for index in indexes if str(index).strip().upper() not in skipped]
+    return order_quantities(uow.goods.for_project(project), kitset.live_assemblies if kitset else (), indexes)
