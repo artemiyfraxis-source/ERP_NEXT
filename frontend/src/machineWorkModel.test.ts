@@ -9,7 +9,7 @@ const step = (key: string, planned_start: string | null = null, crimp: MachineQu
 const cut = (key: string, wire: string): CuttingQueueRow => ({ key, task_id: "t", operation_id: key, task_number: "", project: "716К.1", item: "КБ1",
   group_number: null, wire: null, wire_name: wire, length_mm: "4855", planned: "12", done: "0", left: "12", strip_a: null, strip_a_mode: null,
   strip_b: null, strip_b_mode: null, laser_mark: null, marking_mode: null, operator_names: [], warnings: [], blocked: null, setup_change: false, setup_text: "" });
-const held = (wire: string, contact = "", applicator = "") => ({ values: applicator ? { applicator } : {}, wire, contact, set_by: "", set_at: null, version: 1 });
+const held = (wire: string, contact = "", applicator = "") => ({ values: (applicator ? { applicator } : {}) as Record<string, string>, wire, contact, set_by: "", set_at: null, version: 1 });
 const crimp = (terminal: string, wire: string, applicator: string) => ({ terminal, wire, section: null, applicator, crimp_height: null, pull_force: null });
 
 it("steps go by planned start (undated last, server order kept), cutting rows after them in server order", () => {
