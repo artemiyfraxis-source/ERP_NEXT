@@ -9,6 +9,7 @@ import { readFile } from "./DispatchCard";
 import { formatDate, formatDay } from "./format";
 import { shipmentDateKind, shipmentDay } from "./shipmentOrder";
 import { isoDay } from "./Gantt";
+import { serverDay } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { daysUntil } from "./productionGraph";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
@@ -34,7 +35,7 @@ const num = (value: string | number | null | undefined) => {
   return Number.isFinite(parsed) ? parsed : 0;
 };
 const round2 = (value: number) => Math.round(value * 100) / 100;
-const today = () => isoDay(new Date());
+const today = () => serverDay(new Date());
 export const withoutUpd = (shipment: Shipment) => shipment.upd_type === "БЕЗ УПД";
 
 /** Ошибки, сообщение и «занято» одного окна: окно поверх страницы, её баннеров не видно. */
@@ -316,7 +317,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
  *  пробелы остаются «не заполнено» и вносятся позже; закроется сама, когда всё внесено. Только полный доступ. */
 export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipment: DispatchShipment; gaps: string[]; close: () => void; mutate: Mutate }) {
   const [reason, setReason] = useState("");
-  const [day, setDay] = useState(isoDay(new Date()));
+  const [day, setDay] = useState(serverDay(new Date()));
   const [busy, setBusy] = useState(false);
   const noUpd = Boolean(shipment.no_upd_offered);
   const ready = Boolean(reason.trim() && day) && !busy;
@@ -340,7 +341,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipm
       {noUpd && <p className="tone-warn">Без УПД — разрешение запишется на ваше имя</p>}
       <div className="form-grid intake-pin-grid">
         <label className="ship-span2">Почему без данных<input aria-label="Почему без данных" placeholder="например: данные внесём после отпуска менеджера" value={reason} onChange={(event) => setReason(event.target.value)} /></label>
-        <label>Дата отгрузки<input aria-label="Дата отгрузки" type="date" max={isoDay(new Date())} value={day} onChange={(event) => setDay(event.target.value)} /></label>
+        <label>Дата отгрузки<input aria-label="Дата отгрузки" type="date" max={serverDay(new Date())} value={day} onChange={(event) => setDay(event.target.value)} /></label>
       </div>
       <div className="intake-window-actions">
         <button type="submit" className="primary" disabled={!ready}>{busy ? "Отгружаем…" : "Отгрузить"}</button>

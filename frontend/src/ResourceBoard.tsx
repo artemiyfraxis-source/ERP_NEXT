@@ -22,7 +22,7 @@ import { ResourceProjects } from "./ResourceProjects";
 import { ResourceScheme } from "./ResourceScheme";
 import { DRAG_PF, type AutoplanScope, type KbRef, type PfCandidate, type PfKey, type PlanContext, type UndoStep } from "./resourceBoardTypes";
 import { useBoardAutoplan } from "./useBoardAutoplan";
-import { formatServerClock } from "./serverTime";
+import { formatServerClock, serverDay } from "./serverTime";
 import "./resourceBoard.css";
 
 /* «Ресурсное планирование» мастера (владелец 07.12.2026, прототип): Гант по людям слева, проекты справа, схема ПФ выбранной КБ
@@ -66,7 +66,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const workShift = shift ?? DEFAULT_SHIFT;
   const [now, setNow] = useState(() => Date.now());
   const [scale, setScale] = useState<GanttScale>("week");
-  const [anchor, setAnchor] = useState(() => isoDay(new Date()));
+  const [anchor, setAnchor] = useState(() => serverDay(new Date()));
   const [siteChoice, setSiteChoice] = useState("");
   const [today, setToday] = useState<ShopToday | null>(null);
   const [ready, setReady] = useState<ProductionLaunchable[]>([]);
@@ -99,7 +99,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
   const planVersion = tasks.map((item) => `${item.id}:${item.version}`).join(",");
   const effectiveSite = viewerSite || siteChoice || today?.site || "";
   const people = useMemo(() => installers(operators).filter((person) => !effectiveSite || person.site === effectiveSite), [operators, effectiveSite]);
-  const todayIso = isoDay(new Date(now));
+  const todayIso = serverDay(now);
   const days = useMemo(() => rangeDays(scale, anchor), [scale, anchor]);
 
   // «Сегодня» участка: состояние людей и «стоит и почему»; раз в минуту и после каждого изменения заданий.

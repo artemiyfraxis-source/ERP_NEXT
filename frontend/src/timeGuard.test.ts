@@ -12,11 +12,21 @@ const FORBIDDEN: Array<[RegExp, string]> = [
   [/\.toLocaleTimeString\(/, "toLocaleTimeString"],
   [/\.toLocaleDateString\((?![^)]*\bweekday\b)/, "toLocaleDateString"],
   [/\.toLocaleString\([^)]*\b(?:hour|minute|day|month|year)\b/, "toLocaleString с датой или временем"],
+  [/\.toLocaleString\(\s*$/, "toLocaleString с параметрами на следующих строках"],
+  [/\.toLocaleString\(\)/, "toLocaleString без параметров"],
+  [/new Date\([^)]*\)\.(?:getDate|getMonth|getFullYear|getMinutes)\(\)/, "поля Date, собранного из строки, в одной строке"],
+  [/Date\.parse\([^)]*\)[^;]*\.(?:getDate|getHours|getMinutes)\(/, "Date.parse и getDate/getHours/getMinutes"],
+  [/toISOString\(\)\.slice\(0, ?10\)/, "toISOString().slice(0, 10) как день"],
   [/\bnew Intl\.DateTimeFormat\(/, "Intl.DateTimeFormat"],
   [/\.getHours\(\)/, "getHours()"],
   [/\.toTimeString\(/, "toTimeString"],
   [/\btimeZone:/, "timeZone:"],
 ];
+
+/* Чего охрана НЕ ловит: `new Date(строка)` с полями Date в другой строке (`const d = new Date(x); … d.getDate()`),
+   `toLocaleString` на значении, не заданном литералом параметров (`toLocaleString(locale, opts)` с переменной opts),
+   и день, собранный руками из `getFullYear/getMonth/getDate` у `new Date()` («сегодня» браузера) — их ищет ревью:
+   «сегодня» берите через `serverDay`. Строка-комментарий пропускается целиком. */
 
 /** Файлы, где такое вызывается намеренно. Новый файл сюда — только с причиной и только для календарной даты. */
 const ALLOWED: Record<string, string> = {
@@ -24,8 +34,12 @@ const ALLOWED: Record<string, string> = {
   "./ErrorBoundary.tsx": "часы «сейчас» с секундами на экране ошибки — собственный момент браузера, не момент сервера",
   "./Gantt.tsx": "сетка Ганта считает минуты дня по местным полям Date, который уже получен через parseServerTime",
   "./harness/export/sheet-html.ts": "печатный лист (бумага): своя дата печати",
-  "./FulfillmentPage.tsx": "ждёт PR 1372 (владелец файла): stamp() читает наивную строку в поясе браузера",
-  "./WarehouseLotWindow.tsx": "ждёт PR 1373 (владелец файла): журнал движений партии",
+  "./FulfillmentPage.tsx": "follow-up after #1372 (PR 1372 правит файл): stamp() читает наивную строку в поясе браузера",
+  // Арифметика над строкой-днём «ГГГГ-ММ-ДД» в UTC (полночь Z): день не берётся из момента, пояс ни при чём.
+  "./LeaveRequests.tsx": "сдвиг дня-строки через UTC-полночь",
+  "./RfqLetters.tsx": "сдвиг дня-строки через UTC-полночь",
+  "./HomeToday.tsx": "следующий день от дня-строки через UTC-полночь; конец дня цеха считается дальше в parseServerTime",
+  "./masterBoardModel.ts": "день цеха считается явным смещением +03:00 от момента",
 };
 
 it("момент сервера на экране показывает только serverTime.ts", () => {

@@ -3,7 +3,7 @@ import { ProductionMachinePicker, type MachineSelection } from "./ProductionMach
 import { productionApi, type ProductionAssignPlan, type ProductionOperation, type ProductionOperator, type ProductionScheduleVariant, type ProductionSkill, type ProductionTask } from "./api";
 import { Gantt, type GanttBar, type GanttRow } from "./Gantt";
 import { formatDay, formatMoment } from "./format";
-import { localInputMoment, parseServerTime, toLocalInput } from "./serverTime";
+import { parseServerTime, toLocalInput, toServerWall } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { DowntimeControl } from "./DowntimeControl";
 import { JobPanel } from "./JobPlan";
@@ -144,7 +144,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     setPlanError("");
     if (!selected.length || !machinesReady) { setPreview(null); return; }
     const timer = window.setTimeout(() => {
-      productionApi.assign(task.id, operation.id, task.version, selected, start ? localInputMoment(start) : null, true, machines?.bindings)
+      productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, true, machines?.bindings)
         .then((result) => { if (current === sequence.current) setPreview(result.plan); })
         .catch((reason) => { if (current === sequence.current) { setPreview(null); setPlanError(reason instanceof Error ? reason.message : "План не рассчитан"); } });
     }, 350);
@@ -189,7 +189,7 @@ function AssignCard({ task, operation, tasks, operators, skills, holidays, week,
     </div>
     <div className="form-actions"><button className="primary" disabled={busy || !machinesReady} onClick={() => void mutate(operation.id, async () => {
       if (!machinesReady) return;
-      const result = await productionApi.assign(task.id, operation.id, task.version, selected, start ? localInputMoment(start) : null, false, selected.length ? machines?.bindings : undefined);
+      const result = await productionApi.assign(task.id, operation.id, task.version, selected, start ? toServerWall(new Date(start)) : null, false, selected.length ? machines?.bindings : undefined);
       close();
       return result;
     })}>Назначить</button></div>

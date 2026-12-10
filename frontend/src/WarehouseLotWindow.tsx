@@ -10,7 +10,7 @@ import { MisreceiptToFinishedWindow } from "./MisreceiptToFinished";
 import { PageWindow } from "./PageWindow";
 import { purposeCode, purposeLabel, PURPOSE_LABELS, usePurposeLabel } from "./purposeLabels";
 import { VIA_LABELS, purchasingItemsApi, type ItemBrief, type ItemRow } from "./purchasingItemsApi";
-import { parseServerTime } from "./serverTime";
+import { formatServerDateTime, parseServerTime, serverDay } from "./serverTime";
 import { StockLinkDialog } from "./StockLinkDialog";
 import { SuggestInput } from "./SuggestInput";
 import { stockQuantity, UndoLast } from "./WarehouseScan";
@@ -209,10 +209,8 @@ function dialogError(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
 }
 
-/** «2026-12-09» of a moment, by the viewer's calendar (the value of a date input). */
-function localDay(moment: Date) {
-  return moment.toLocaleDateString("sv-SE");
-}
+/** «2026-12-09» of a moment by the shop's calendar (Moscow): a business day, never shifted by the viewer's zone. */
+const localDay = (moment: Date) => serverDay(moment);
 
 /** «2026-12-09» → «09.12.2026». */
 function formatDayText(day: string) {
@@ -388,7 +386,7 @@ function LotHistory({ lot }: { lot: WarehouseLot }) {
       : <div className="table-wrap"><table className="grid compact">
         <thead><tr><th>Когда</th><th>Что</th><th>Подробно</th><th>Склад</th><th>Кто</th></tr></thead>
         <tbody>{rows.map((row, index) => <tr key={index}>
-          <td className="lot-window-when">{parseServerTime(row.occurred_at)?.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "") ?? row.occurred_at}</td>
+          <td className="lot-window-when">{formatServerDateTime(row.occurred_at)}</td>
           <td>{row.kind}</td><td className="text">{row.event}</td><td>{row.warehouse}</td><td>{row.who}</td>
         </tr>)}</tbody>
       </table></div>}

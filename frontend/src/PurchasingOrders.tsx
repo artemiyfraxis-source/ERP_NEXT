@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { ApiError, failureText, procurementApi, type ApplyOrderDocumentInput, type ProcurementLine } from "./api";
 import { DataTable, readSaved, writeSaved, type DataColumn, type DataPreset } from "./DataTable";
 import { formatDay, formatDayMonth } from "./format";
+import { serverDay } from "./serverTime";
 import { projectLabel, useInternalProjects } from "./internalProjects";
 import { openSection, urlParam } from "./navigation";
 import { OrderBoard, dropResult, orderSumText } from "./PurchasingOrderBoard";
@@ -241,7 +242,7 @@ export function PurchasingOrders({ readOnly = false, onOpenUpd, onOpenRfq }: {
 
   const say = (text: string, tone: Toast["tone"] = "ok", extra: Partial<Toast> = {}) => setToast({ text, tone, ...extra });
   const hideToast = useCallback(() => setToast(null), []);
-  const today = list?.today ?? new Date().toISOString().slice(0, 10);
+  const today = list?.today ?? serverDay(new Date());
   const orders = useMemo(() => list?.orders ?? [], [list]);
   const projects = useMemo(() => [...new Set(orders.flatMap((order) => order.projects))].sort(), [orders]);
   const shown = project ? orders.filter((order) => order.projects.includes(project)) : orders;

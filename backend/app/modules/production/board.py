@@ -58,7 +58,7 @@ from .application import (
     place_share,
 )
 from .autoplan import NEW_TASK_PREFIX
-from .dispatch import DispatchCalendar, LoadClock, Progress, _whole_minute, local, localize, nodes_of, share_seconds
+from .dispatch import DispatchCalendar, LoadClock, Progress, _whole_minute, local, localize, nodes_of, share_seconds, shop_time
 from .execution import ManualOutputCommand, enter_manual_output
 from .domain import (
     EtkOperation,
@@ -468,7 +468,7 @@ def assign_board(
         for task in (*loaded.values(), *created.values()):
             tasks.setdefault(task.id, localize(task, now))
         windows = _windows(tasks)
-        cursor = local(command.requested_start, now) if command.requested_start is not None else now
+        cursor = local(shop_time(command.requested_start), now) if command.requested_start is not None else now
         cursor = max(cursor, now)
         calendar = _dispatch_calendar(uow, now)
         skills = _skills(uow)

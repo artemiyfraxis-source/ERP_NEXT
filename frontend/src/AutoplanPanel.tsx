@@ -6,7 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
-import { formatServerClock, viewerDay } from "./serverTime";
+import { formatServerClock, serverDay, viewerDay } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
@@ -213,8 +213,8 @@ export function AutoplanPanel({ close, onApplied, projectDeadlines = {}, preset 
     ...(result?.preview.new_tasks ?? []).map((task) => [task.task_id, { project: task.project, item: task.index }] as const),
   ]), [context, result]);
   const leftoversFor = (item: AutoplanProposal) => leftoverMatches(semi.rows ?? [], { ...item, ...(kbOf.get(item.task_id) ?? { project: "", item: "" }) });
-  const today = isoDay(new Date());
-  const maxDay = isoDay(new Date(Date.now() + ((context?.max_days ?? 56) - 1) * 86_400_000));
+  const today = serverDay(new Date());
+  const maxDay = serverDay(Date.now() + ((context?.max_days ?? 56) - 1) * 86_400_000);
 
   function request(): AutoplanRequest {
     const date = dateTo ? { date_to: dateTo } : {};

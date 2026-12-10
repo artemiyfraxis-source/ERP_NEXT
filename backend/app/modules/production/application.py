@@ -33,6 +33,7 @@ from .dispatch import (
     remaining_seconds,
     share_group,
     share_seconds,
+    shop_time,
     split_shares,
 )
 from .launchable import launched_quantity, stage_name
@@ -614,7 +615,7 @@ def assign_task(command: AssignProductionCommand, uow: UnitOfWork) -> tuple[Prod
         operation=operation,
         quantity=task.operation_units(operation.id),
         operator_ids=command.operator_ids,
-        requested_start=_same_timezone(command.requested_start, command.now) if command.requested_start else None,
+        requested_start=_same_timezone(shop_time(command.requested_start), command.now) if command.requested_start else None,
         earliest_start=earliest,
         busy=busy,
         holidays=uow.calendar.holidays(),
@@ -832,7 +833,7 @@ def place_share(
         item.with_shares(tuple(others.values()), item.assigned_by) if item.id == operation.id else item
         for item in task.operations
     ))
-    requested = local(requested_start, now) if requested_start is not None else now
+    requested = local(shop_time(requested_start), now) if requested_start is not None else now
     start, finish = place(
         tasks=[interim if item.id == task.id else item for item in tasks.values()],
         task=interim, operation=interim.operation(operation.id), operator_id=operator_id,

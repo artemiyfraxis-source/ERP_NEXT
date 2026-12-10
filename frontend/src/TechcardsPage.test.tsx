@@ -668,7 +668,7 @@ it("TCT-1: ✏️ on a sheet with an open draft shows «Открыт ваш че
   fireEvent.click(await screen.findByRole("button", { name: "Редактировать SDR_tin | Лужение" }));
 
   const line = await screen.findByRole("status");
-  expect(line).toHaveTextContent(/^Открыт ваш черновик от 08\.12\.2026, \d{2}:05 \(Орлова\) — правки в нём сохранены\.$/);
+  expect(line).toHaveTextContent(/^Открыт ваш черновик от 08\.12\.2026 14:05 \(Орлова\) — правки в нём сохранены\.$/);
   expect(screen.getByLabelText("Ячейка 2:3")).toHaveValue("ЧЕРНОВАЯ ПРАВКА");
   expect(screen.getByLabelText("Ячейка 2:3")).not.toHaveAttribute("readonly");
   expect(screen.getByRole("button", { name: "Сохранить шаблон" })).toBeInTheDocument();
