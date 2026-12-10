@@ -1,43 +1,26 @@
-"""Прогон станка — начало работы (обход 08.12, myops F4): «Передать на станок» заканчивает открытый простой того, кто
-начал прогон; отказ передачи не трогает простой."""
+"""Прогон станка и простой (обход 08.12, myops F4; решение координатора по ревью #1325): «Передать на станок»
+заканчивает только простой исполнителя, отмеченный на операциях этого прогона (резка — операции группы), и никогда —
+простой на другом задании. Ручная работа и партия провода с заданиями не связаны: их прогон простой не закрывает."""
 
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
 
 from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.production import manual_jobs as manual
+from app.shared.http_auth import Principal
+from app.shared.identity import Actor
+from app.workflows.machine_runs_api import RunPayload, _run_worker
 from tests.identity.test_api_tokens import _csrf, tokens_api  # noqa: F401
 from tests.production.test_walk_execution_facts import ended, own_downtime
 from tests.workflows.test_machine_runs_api import RUN, Machine, _post
 from tests.workflows.test_machines_api import machines_api  # noqa: F401
 
 
-def test_a_machine_run_started_ends_the_operators_own_downtime(machines_api):  # noqa: F811
-    sessions, clock, admin, ob019, _ = machines_api
-    Machine(admin, clock)
-    with sessions() as session:
-        admin_id = session.scalar(select(IdentityUserRow.id).where(IdentityUserRow.login == "admin"))
-    downtime_id = own_downtime(sessions, admin_id)
-    job = _post(admin, "/api/production/manual-jobs", {"equipment_id": str(ob019), "purpose": "Проба для ОТК",
-                                                       "wire": "ПВАМ 0,35", "length_mm": "100", "quantity_planned": 5})
-    assert job.status_code == 200, job.text
-
-    refused = _post(admin, RUN, {"kind": "manual", "job_id": "00000000-0000-0000-0000-000000000000",
-                                 "confirm_state": 102})
-    assert refused.status_code == 404 and refused.json()["detail"] == "Работа этого станка не найдена"
-    assert ended(sessions, downtime_id)[0] is None  # отказ откатил и окончание простоя
-
-    sent = _post(admin, RUN, {"kind": "manual", "job_id": job.json()["id"], "confirm_state": 102})
-
-    assert sent.status_code == 200, sent.text
-    assert sent.json()["warnings"] == ["Простой «Оборудование» (591K.3 · КБ9 · Монтаж) закончен: начата работа."]
-    assert ended(sessions, downtime_id)[0] is not None
-
-
-def test_a_run_started_for_an_operator_ends_his_downtime_not_the_one_who_pressed(machines_api):  # noqa: F811
-    """Мастер (здесь — тот, кто нажал) передаёт на станок работу монтажника: кончается простой монтажника, свой простой
-    мастера остаётся."""
+def test_a_manual_run_ends_nobodys_downtime(machines_api):  # noqa: F811
+    """Мастер передаёт на станок ручную работу монтажника: простой монтажника отмечен на задании, а не на этой работе, —
+    остаётся; свой простой мастера — тоже."""
     sessions, clock, admin, ob019, _ = machines_api
     Machine(admin, clock)
     operator_id = uuid4()
@@ -56,5 +39,42 @@ def test_a_run_started_for_an_operator_ends_his_downtime_not_the_one_who_pressed
     sent = _post(admin, RUN, {"kind": "manual", "job_id": job.json()["id"], "confirm_state": 102})
 
     assert sent.status_code == 200, sent.text
-    assert sent.json()["warnings"] == ["Простой «Оборудование» (614К.1 · КБ9 · Монтаж) закончен: начата работа."]
-    assert ended(sessions, operators)[0] is not None and ended(sessions, masters)[0] is None
+    assert "warnings" not in sent.json()
+    assert ended(sessions, operators)[0] is None and ended(sessions, masters)[0] is None
+
+
+def _cutting_uow(assigned: dict[UUID, tuple[UUID, ...]]):
+    """Группа резки: операция → назначенные на неё (по заданию на операцию)."""
+    tasks = {}
+    members = []
+    for operation_id, people in assigned.items():
+        task_id = uuid4()
+        tasks[task_id] = SimpleNamespace(id=task_id, operations=(SimpleNamespace(id=operation_id, operator_ids=people),))
+        members.append(SimpleNamespace(task_id=task_id, operation_id=operation_id))
+    return SimpleNamespace(
+        cutting=SimpleNamespace(members=lambda _group: members),
+        production=SimpleNamespace(get=tasks.get),
+        operators=SimpleNamespace(get=lambda value: SimpleNamespace(name="Волков")),
+    ), frozenset(tasks)
+
+
+def _principal(user_id):
+    return Principal(actor=Actor(id=user_id, name="Мастер", department="Производство"), email="m@example.test",
+                     roles=frozenset({"foreman"}), permissions={"production": "edit"})
+
+
+def test_a_cutting_run_ends_only_the_assigned_operators_downtime_on_the_groups_operations():
+    master, volkov, smirnova, first, second = (uuid4() for _ in range(5))
+    payload = lambda: RunPayload(kind="cutting", group_id=uuid4(), length_mm="325")  # noqa: E731
+
+    uow, tasks = _cutting_uow({first: (volkov,), second: (volkov,)})
+    worker, within = _run_worker(uow, payload(), _principal(master))
+    # Нажал мастер, назначен один Волков: его простой — и только на операциях этой группы.
+    assert (worker.id, worker.name) == (volkov, "Волков")
+    assert within == (tasks, frozenset({first, second}))
+
+    uow, _ = _cutting_uow({first: (volkov,), second: (smirnova,)})
+    assert _run_worker(uow, payload(), _principal(master)) == (None, None)  # двое, нажал не из них — никто
+    assert _run_worker(uow, payload(), _principal(smirnova))[0].id == smirnova  # нажала назначенная — она
+    for kind in ("manual", "wire"):
+        assert _run_worker(uow, RunPayload(kind=kind), _principal(volkov)) == (None, None)

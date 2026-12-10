@@ -52,7 +52,7 @@ from app.modules.fulfillment.domain import (
     kb_of,
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository, SqlAlchemyKitReserveRepository
-from app.modules.production.application import cancel_task_in
+from app.modules.production.application import cancel_task_in, open_work, open_work_text
 from app.modules.production.resource_claims import ResourceConflict
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.infrastructure import (
@@ -64,7 +64,9 @@ from app.modules.production.infrastructure import (
     ProductionWorkSessionRow,
     SqlAlchemyBoxRepository,
     SqlAlchemyDeliveryRepository,
+    SqlAlchemyOperatorRepository,
     SqlAlchemyOutputRepository,
+    SqlAlchemyWorkRepository,
     SqlAlchemyPlanEventRepository,
     SqlAlchemyPlanProjectRepository,
     ReadOnlyProductionUnitOfWork,
@@ -193,6 +195,8 @@ class CascadeFacts:
     tasks: tuple[ProductionTask, ...] = ()
     # Tasks with a work session in progress (active or paused).
     busy: frozenset[UUID] = frozenset()
+    # Who works on a busy task and at which stage («Волков — этап 2»): the preview names them.
+    busy_text: Mapping[UUID, str] = field(default_factory=dict)
     requests: tuple[FulfillmentRequest, ...] = ()
     reserves: tuple[KitReserve, ...] = ()
     goods: tuple[FinishedGood, ...] = ()
@@ -403,7 +407,11 @@ def plan_cascade(
             if not at_made:
                 keep.append(KeepItem(CLOSE_TASK, label, f"Этап ниже «{MADE_STAGE}» — задание остаётся."))
             elif task.id in facts.busy:
-                keep.append(KeepItem(CLOSE_TASK, label, "По заданию идёт работа (смена открыта) — остаётся, не мешает переносу."))
+                who = facts.busy_text.get(task.id)
+                keep.append(KeepItem(CLOSE_TASK, label, (
+                    f"Идёт работа: {who} — задание остаётся, не мешает переносу; закрыть его можно после сдачи или "
+                    "отмены работы." if who else "По заданию идёт работа (смена открыта) — остаётся, не мешает переносу."
+                )))
             elif done and change.to_stage == QC_STAGE:
                 keep.append(KeepItem(CLOSE_TASK, label, f"{TASK_TO_QC} (сделано: {done})."))
             else:
@@ -574,6 +582,9 @@ class SqlAlchemyStageCascadeUnitOfWork:
         self.outputs = SqlAlchemyOutputRepository(self.session)
         self.deliveries = SqlAlchemyDeliveryRepository(self.session)
         self.boxes = SqlAlchemyBoxRepository(self.session)
+        # Начатая работа по заданиям: каскад её не закрывает, а `cancel_task_in` отказывает (application.open_work).
+        self.work = SqlAlchemyWorkRepository(self.session, self.resources)
+        self.operators = SqlAlchemyOperatorRepository(self.session)
 
     def __exit__(self, exc_type, exc, traceback) -> None:
         if self.session is None:
@@ -723,9 +734,12 @@ def read_cascade_facts(uow, project: str, *, names: Iterable[str] = (), with_rea
         for reserve in uow.kit_reserves.for_project(name):
             if reserve.active and normalize_project_number(reserve.project) == canon:
                 reserves.setdefault(reserve.id, reserve)
+    busy = uow.busy_tasks(task.id for task in tasks)
     return CascadeFacts(
         tasks=tasks,
-        busy=uow.busy_tasks(task.id for task in tasks),
+        busy=busy,
+        busy_text={task_id: open_work_text(items) for task_id, items in open_work(
+            tuple(task for task in tasks if task.id in busy), uow).items()},
         work=uow.task_work(tasks),
         requests=tuple(uow.fulfillment.for_project(canon)),
         reserves=tuple(reserves.values()),

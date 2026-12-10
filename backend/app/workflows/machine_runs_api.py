@@ -219,34 +219,32 @@ def _over_remaining(plan: dict, payload: RunPayload) -> str:
     return f"; сверх задания +{excess} шт"
 
 
-def _run_worker(uow, payload: RunPayload, principal: Principal) -> Actor | None:
-    """Чей простой кончается с прогоном: исполнитель работы, а не тот, кто нажал за него (мастер запускает прогон
-    монтажнику — кончается простой монтажника). Ручная работа — её исполнитель; резка — назначенный на операции группы
-    (нажал один из них — он; назначен один — он; несколько и нажал не из них — неизвестно, простой не трогается);
-    отдельная партия провода исполнителя не имеет — тот, кто нажал."""
+def _run_worker(uow, payload: RunPayload, principal: Principal) -> tuple[Actor | None, tuple | None]:
+    """Чей простой кончается с прогоном и где он должен быть отмечен (решение координатора, ревью #1325): только простой
+    исполнителя на операциях этого прогона, никогда — на другом задании. Резка — операции группы; исполнитель — нажавший,
+    если он назначен на них, иначе единственный назначенный, иначе никто. Ручная работа и партия провода с заданиями и
+    операциями не связаны (у простоя есть только задание, операция или станок) — их прогон простой не закрывает."""
     actor = principal.actor
-    if payload.kind == "manual":
-        job = uow.session.get(manual.ManualJobRow, payload.job_id) if payload.job_id else None
-        if job is None:
-            return None
-        return actor if job.operator_id == actor.id else Actor(id=job.operator_id, name=job.operator_name, department="")
-    if payload.kind == "cutting":
-        if payload.group_id is None:
-            return None
-        people: list = []
-        for member in uow.cutting.members(payload.group_id):
-            task = uow.production.get(member.task_id)
-            operation = next((item for item in task.operations if item.id == member.operation_id), None) if task else None
-            if operation is not None:
-                people.extend(operation.operator_ids)
-        people = list(dict.fromkeys(people))
-        if actor.id in people:
-            return actor
-        if len(people) != 1:
-            return None
-        operator = uow.operators.get(people[0])
-        return Actor(id=people[0], name=operator.name if operator else "", department="")
-    return actor
+    if payload.kind != "cutting" or payload.group_id is None:
+        return None, None
+    tasks: set = set()
+    operations: set = set()
+    people: list = []
+    for member in uow.cutting.members(payload.group_id):
+        task = uow.production.get(member.task_id)
+        operation = next((item for item in task.operations if item.id == member.operation_id), None) if task else None
+        if operation is not None:
+            tasks.add(task.id)
+            operations.add(operation.id)
+            people.extend(operation.operator_ids)
+    people = list(dict.fromkeys(people))
+    within = (frozenset(tasks), frozenset(operations))
+    if actor.id in people:
+        return actor, within
+    if len(people) != 1:
+        return None, None
+    operator = uow.operators.get(people[0])
+    return Actor(id=people[0], name=operator.name if operator else "", department=""), within
 
 
 def _noted(result: dict, notes: list[str]) -> dict:
@@ -267,8 +265,8 @@ def start_run(inventory: str, payload: RunPayload, principal: Writer, factory: F
         refuse_unknown_run(session, link.equipment_id, now)
         # Прогон станка — начало работы: открытый простой его исполнителя кончается (walk 08.12, myops F4); отказ ниже
         # откатывает и это.
-        worker = _run_worker(uow, payload, principal)
-        notes = (end_own_downtime(uow, worker, principal.actor, now, started=f"прогон станка {inventory}")
+        worker, within = _run_worker(uow, payload, principal)
+        notes = (end_own_downtime(uow, worker, principal.actor, now, started=f"прогон станка {inventory}", within=within)
                  if worker is not None else [])
         if payload.kind == "wire":
             return _noted(_wire_run(uow, link, payload, principal, now), notes)
