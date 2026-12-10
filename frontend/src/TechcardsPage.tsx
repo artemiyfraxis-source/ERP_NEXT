@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
@@ -21,7 +21,7 @@ import {
 } from "./api";
 import { PageWindow } from "./PageWindow";
 import { hasUnsaved } from "./EditSection";
-import { techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
+import { deadlineText, techcardOrder, techcardsListApi, type TechcardRow } from "./techcardsListApi";
 import "./techcards.css";
 import { TcTemplateSheets } from "./TcTemplateSheets";
 import { AddColumnButton, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
@@ -222,22 +222,38 @@ export function rowOf(card: ProjectTechcard): TechcardRow {
   };
 }
 
-/** Закрытие окна с открытой правкой (строка «Сохранить» `.tc-bar` в окне или блок с несохранённым) спрашивает окном ERP. */
-function useGuardedClose(box: RefObject<HTMLElement | null>, close: () => void): [() => void, ReactNode] {
-  const [asking, setAsking] = useState(false);
-  const attempt = () => {
-    if (box.current?.querySelector(".tc-bar") || hasUnsaved()) setAsking(true);
-    else close();
+const EDITABLE = "input, textarea, select";
+const editable = (target: EventTarget | null) => target instanceof HTMLElement && (target.matches(EDITABLE) || target.isContentEditable);
+
+/** Защита окна от потери набранного (пока формы ЭТК не сообщают «есть несохранённое» сами):
+    - Esc в поле ввода окна окно не закрывает — только снимает фокус с поля; закрывает Esc на самом окне;
+    - любой ввод в окне (`input` / `change`) с открытия или с последнего сохранения, открытая строка «Сохранить»
+      (`.tc-bar`) или блок с несохранённым — и ×, Esc, «Карточка проекта» сначала спрашивают окном ERP. */
+function useWindowGuard(box: RefObject<HTMLElement | null>) {
+  const touched = useRef(false);
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  const guard = (proceed: () => void) => {
+    if (touched.current || box.current?.querySelector(".tc-bar") || hasUnsaved()) setPending(() => proceed);
+    else proceed();
   };
-  const dialog = asking && <PageWindow label="Несохранённые правки" width={560} close={() => setAsking(false)}><div className="panel">
+  const dialog = pending && <PageWindow label="Несохранённые правки" width={560} close={() => setPending(null)}><div className="panel">
     <h2>Закрыть без сохранения?</h2>
-    <p>Правка не сохранена: если закрыть окно сейчас, она пропадёт.</p>
+    <p>В окне есть несохранённый ввод: если закрыть окно сейчас, он пропадёт.</p>
     <div className="form-actions">
-      <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
-      <button type="button" className="primary" onClick={() => setAsking(false)}>Вернуться к правке</button>
+      <button type="button" className="secondary danger-text" onClick={() => { const run = pending; setPending(null); touched.current = false; run(); }}>Закрыть без сохранения</button>
+      <button type="button" className="primary" onClick={() => setPending(null)}>Вернуться к правке</button>
     </div>
   </div></PageWindow>;
-  return [attempt, dialog];
+  const fieldProps = {
+    onInput: () => { touched.current = true; },
+    onChange: () => { touched.current = true; },
+    onKeyDown: (event: ReactKeyboardEvent) => {
+      if (event.key !== "Escape" || !editable(event.target)) return;
+      event.stopPropagation();
+      (event.target as HTMLElement).blur();
+    },
+  };
+  return { guard, dialog, fieldProps, saved: () => { touched.current = false; } };
 }
 
 /** Шапка окна: название, факты справа и ×; остаётся видна при прокрутке ЭТК. */
@@ -257,7 +273,10 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   onChange: (card: ProjectTechcard) => void; close: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const [guardedClose, ask] = useGuardedClose(box, close);
+  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box);
+  const guardedClose = () => guard(close);
+  // Сохранение в окне вернуло карточку — набранное записано, флаг ввода сбрасывается.
+  const changed = (updated: ProjectTechcard) => { saved(); onChange(updated); };
   const card = opened.card;
   const issued = card?.status === "Выдана";
   // ЭТК-3: под выданной ЭТК генератор свёрнут, пока не нажали «Пересобрать».
@@ -267,19 +286,19 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   const head = card ?? row;
   const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
   return <PageWindow label={label} width={1280} close={guardedClose}>
-    <div ref={box} className="panel tc-window">
+    <div ref={box} className="panel tc-window" {...fieldProps}>
       <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
         {head && <StatusChip status={head.status} />}
-        {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => backToProject(head.project)}>Карточка проекта {head.project}</button>}
+        {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(head.project))}>Карточка проекта {head.project}</button>}
       </WindowHead>
       {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
       {!card && !opened.error && <p className="empty">Загрузка…</p>}
       {notice && <div className="success-banner">{notice}</div>}
       {card && <article className="project-etk tc-etk">
-        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={onChange} onRebuild={issued ? () => setRebuilding(true) : undefined} />
+        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued ? () => setRebuilding(true) : undefined} />
         {canGenerate && (!issued || rebuilding) && <>
           {issued && <div className="tc-gen-head"><strong>Пересборка ЭТК</strong><button className="secondary small" onClick={() => setRebuilding(false)}>Свернуть генератор</button></div>}
-          <GeneratorPane key={card.id} card={card} principal={principal} onChange={onChange} onDone={(updated) => {
+          <GeneratorPane key={card.id} card={card} principal={principal} onChange={changed} onDone={(updated) => {
             // Выданная ЭТК снова сворачивает генератор; итог сборки остаётся строкой наверху окна.
             setRebuilding(false);
             setNotice(updated.status !== "Выдана" ? "Черновик ЭТК собран — выдаёт технолог" : updated.revision > 1 ? `Техкарта пересобрана · ревизия ${updated.revision}` : "Техкарта создана");
@@ -295,9 +314,10 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
 /** Карточка операции окном поверх таблицы (таблица с поиском остаётся под ним, `?op=` помнит код). */
 function OperationWindow({ code, close, children }: { code: string; close: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
-  const [guardedClose, ask] = useGuardedClose(box, close);
+  const { guard, dialog: ask, fieldProps } = useWindowGuard(box);
+  const guardedClose = () => guard(close);
   return <PageWindow label={`Операция ${code}`} width={1280} close={guardedClose}>
-    <div ref={box} className="tc-op-window">
+    <div ref={box} className="tc-op-window" {...fieldProps}>
       {/* Название и код — в листе карточки ниже; шапка окна — что это за окно и × */}
       <WindowHead close={guardedClose} title="Карточка операции" />
       {children}
@@ -358,7 +378,7 @@ export function TechcardsPage({ principal, view, embedded = false }: { principal
       render: (card) => (card.pf_pending ? <StatusChip status="ПФ не настроены" tone="warning" /> : card.has_document ? <span className="muted">настроены</span> : <span className="cell-empty">—</span>) },
     // «Срок» карточки; на проде у карточек его нет — пустой столбец не показываем (правило: колонки с данными).
     ...(anyDeadline ? [{ key: "deadline", title: "Срок", value: (card: TechcardRow) => card.deadline ?? "",
-      render: (card: TechcardRow) => (card.deadline ? formatDayMonth(card.deadline) : <span className="cell-empty">—</span>) }] : []),
+      render: (card: TechcardRow) => (card.deadline ? deadlineText(card.deadline) : <span className="cell-empty">—</span>) }] : []),
   ];
   // Одна запись на код операции — один шаблон (миграция 0192).
   const records = templates;

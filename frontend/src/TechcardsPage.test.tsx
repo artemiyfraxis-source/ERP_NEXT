@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { TechcardsPage } from "./TechcardsPage";
 import type { Principal, ProjectTechcard } from "./api";
-import type { TechcardRow } from "./techcardsListApi";
+import { deadlineText, type TechcardRow } from "./techcardsListApi";
 import { capturePrintFrames } from "./testPrintFrames";
 
 const engineer: Principal = {
@@ -1040,4 +1040,54 @@ it("TC-PAGE: ?op=<код> opens that operation card over the table", async () =>
   const dialog = await screen.findByRole("dialog", { name: "Операция LASER_MARK" });
   expect(within(dialog).getByText(/Шаблона листа \(БД\.ТК\) у этой операции нет/)).toBeInTheDocument();
   expect(screen.getByRole("table")).toBeInTheDocument();
+});
+
+it("TC-PAGE: Esc in a field of the ETK window does not close it; typed input makes × ask, an untouched window closes at once", async () => {
+  const sized = { ...issuedEtk, id: "40000000-0000-0000-0000-000000000009", document: {
+    kit: { part_quantity: "10" },
+    operations: [{
+      position: 1, code: "CUT_WIRE", connector: "1", side: "", type: "cutWireStrip", title: "Резка с разделкой",
+      fields: { strip: { a: true, b: false, lenA: "5", lenB: "", modeA: "full", modeB: "" } },
+      card: { name: "Резка", safety: "", defects: "", steps: [{ number: "1", kind: "Операция", text: "Отрезать провод", tolerance: "" }], tooling: [] },
+      components: [], semis: [], result: [], time: [],
+    }],
+  } } as unknown as ProjectTechcard;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [summary(sized)] });
+    if (path === `/api/techcards/projects/${sized.id}`) return json(sized);
+    return json({ items: [] });
+  });
+  const setter: Principal = { ...engineer, permissions: { techcards: "view", etksizes: "edit" } };
+  window.history.replaceState({}, "", "/?section=techcards");
+  render(<TechcardsPage principal={setter} view="projects" />);
+
+  // ничего не набрано — × закрывает сразу
+  fireEvent.click(await screen.findByText("P-100"));
+  let dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  await within(dialog).findByLabelText("Зачистка начала (сторона А), мм");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+  // набрал размер: Esc в поле окно не закрывает, × спрашивает
+  fireEvent.click(screen.getByText("P-100"));
+  dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  const field = await within(dialog).findByLabelText("Зачистка начала (сторона А), мм");
+  field.focus();
+  fireEvent.change(field, { target: { value: "5,5" } });
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "ЭТК P-100 · 01" })).toBeInTheDocument();
+  expect(field).toHaveValue("5,5");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  expect(await screen.findByRole("dialog", { name: "Несохранённые правки" })).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: "ЭТК P-100 · 01" })).toBeInTheDocument();
+  expect(field).toHaveValue("5,5");
+});
+
+it("«Срок»: day.month in the server's year, with the year otherwise", () => {
+  const now = new Date("2026-12-10T09:00:00+03:00");
+  expect(deadlineText("2026-12-24", now)).toBe("24.12");
+  expect(deadlineText("2027-01-04", now)).toBe("04.01.27");
+  expect(deadlineText("2027-01-04", new Date("2026-12-31T22:30:00Z"))).toBe("04.01"); // в Москве уже 2027-й
+  expect(deadlineText(null, now)).toBe("");
 });

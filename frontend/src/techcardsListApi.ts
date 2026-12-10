@@ -31,3 +31,11 @@ const natural = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
 export function techcardOrder(a: Pick<TechcardRow, "project" | "item_index">, b: Pick<TechcardRow, "project" | "item_index">): number {
   return natural.compare(a.project, b.project) || natural.compare(a.item_index, b.item_index);
 }
+
+/** «Срок» строки: «04.01», а срок не этого года (по часам сервера, Москва) — с годом: «04.01.27». */
+export function deadlineText(value: string | null, now = new Date()): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? "");
+  if (!match) return value ?? "";
+  const serverYear = new Intl.DateTimeFormat("en", { timeZone: "Europe/Moscow", year: "numeric" }).format(now);
+  return match[1] === serverYear ? `${match[3]}.${match[2]}` : `${match[3]}.${match[2]}.${match[1].slice(2)}`;
+}
