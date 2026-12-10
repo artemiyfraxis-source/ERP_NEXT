@@ -33,7 +33,7 @@ import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentRet
 import { CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, extraPositions, kbName, kbRow, openExtraFor, portionMax, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
 import { useFound, useRequestFound } from "./FulfillmentPick";
-import { KB_STATE_WORDS, KbLegend, kbChipState, KitTable, kitRows } from "./FulfillmentKitTable";
+import { KB_STATE_WORDS, KbLegend, kbColumnLabel, kbGrid, KitTable, kitRows } from "./FulfillmentKitTable";
 import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
@@ -583,7 +583,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   const found = useFound(project, versionKey, canBulk);
   const foundByLine = useMemo(() => found ? new Map(found.positions.map((item) => [item.line_id, item])) : undefined, [found]);
   // Цвет чипа КБ — по худшей позиции этой КБ (те же правила, что у ячеек КБ в таблице набора).
-  const kitByPosition = useMemo(() => found ? kitRows(found, requests) : [], [found, requests]);
+  const chipStates = useMemo(() => kbGrid(found ? kitRows(found, requests) : [], requests).chips, [found, versionKey]);  // eslint-disable-line react-hooks/exhaustive-deps
   // «Выдать…» (owner 06.10.2026): the whole order or the КБ ticked, in one call; the chooser closes once it went through.
   const [choosing, setChoosing] = useState(openIssue);
   const canGive = cardProps.canHandout;
@@ -594,10 +594,12 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
     // Перечень КБ, а не «2 КБ» — «Выдать 2 КБ» читалось как «выдать КБ2» (владелец 12.10.2026).
     ? `Выдать: ${issuableRequests.length <= 4 ? issuableRequests.map(kbOf).join(", ") : `${issuableRequests.length} готовых КБ`} · ${issuableLines} поз.`
     : "Выдать комплекты";
-  // Disabled, not hidden, when nothing is ready: the title says why (the first КБ that is not).
+  // Disabled, not hidden, when nothing is ready: the title says why — the first КБ that is not closed (issued КБ stay in
+  // the window, sorted by number: «КБ1 — выдана» would not be the reason).
+  const blocking = requests.find((request) => !CLOSED_STATUSES.includes(request.status)) ?? requests[0];
   const issueWhy = issuableRequests.length ? undefined
     : requests.length && requests.every((request) => CLOSED_STATUSES.includes(request.status)) ? "Все КБ проекта уже выданы"
-    : `нечего выдавать${requests[0] ? `: ${requests.length > 1 ? `${kbOf(requests[0])} — ` : ""}${notIssuable(requests[0])}` : ""}`;
+    : `нечего выдавать${blocking ? `: ${requests.length > 1 ? `${kbOf(blocking)} — ` : ""}${notIssuable(blocking)}` : ""}`;
   // A КБ sent again after its cancel shows only its live request; one cancelled request per КБ is enough of a trace.
   const liveKbs = new Set(requests.map((request) => kbOf(request)));
   const gone = [...new Map(cancelled.filter((request) => !liveKbs.has(kbOf(request))).map((request) => [kbOf(request), request])).values()]
@@ -627,10 +629,12 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
       {requests.map((request) => {
         const { waiting: waitingPositions, absent } = positionStats(request.lines ?? []);
         const waiting = waitingPositions + absent;
-        const state = kbChipState(request, kitByPosition);
+        const state = chipStates.get(request.id) ?? "none";
+        const text = `${kbColumnLabel(request)}${CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}${absent ? ` (нет ${absent})` : ""}`;
+        // Имя КБ — как в шапке её столбца; слово состояния — в имени вкладки для чтения с экрана (цвет — не единственный сигнал).
         return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip kb-chip${tab === request.id ? " active" : ""}`}
-          data-kb={state} title={`${kbOf(request)}: ${KB_STATE_WORDS[state]}`} onClick={() => setTab(request.id)}>
-          <i className="kb-dot" data-kb={state} aria-hidden="true" />{kbOf(request)}{CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}{absent ? ` (нет ${absent})` : ""}
+          data-kb={state} title={`${kbOf(request)}: ${KB_STATE_WORDS[state]}`} aria-label={`${text} — ${KB_STATE_WORDS[state]}`} onClick={() => setTab(request.id)}>
+          <i className="kb-dot" data-kb={state} aria-hidden="true" />{text}
         </button>;
       })}
       {gone.map((request) => <span key={request.id} className="calendar-chip chip-cancelled" title={`Заявка ${request.number} отменена — КБ можно отправить на комплектацию заново из карточки проекта`}>

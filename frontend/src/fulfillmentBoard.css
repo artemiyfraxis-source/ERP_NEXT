@@ -246,7 +246,7 @@
   .kit-grid thead { display: none; }
   .kit-grid tr.kit-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) auto; gap: 4px 8px; padding: 10px 12px;
     border-bottom: 1px solid var(--border);
-    grid-template-areas: "chk name name name act" ". loc loc loc loc" ". need got left left" ". grn grn free free" ". note note note note" "take take take take take"; }
+    grid-template-areas: "chk name name name act" ". loc loc loc loc" ". marks marks marks marks" ". need got left left" ". grn grn free free" ". note note note note" "take take take take take"; }
   .kit-table .kit-grid tr.kit-row td { padding: 0; border: 0; background: transparent !important; box-shadow: none; min-width: 0; max-width: none; white-space: normal; }
   .kit-grid tr.kit-row.is-on { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
   /* Артикул КД на телефоне не показывается: карточку узнают по позиции, скан ищет и по артикулу. */
@@ -262,8 +262,10 @@
   .kit-grid tr.kit-row td.kit-free { grid-area: free; text-align: left; }
   .kit-grid tr.kit-row td.kit-note { grid-area: note; }
   .kit-grid tr.kit-row td.kit-note:empty { display: none; }
-  /* КБ на телефоне — цвет у чипов КБ над таблицей; в карточке позиции их нет (узко). */
+  /* КБ на телефоне — не столбцами (узко), а строкой цветных меток «КБ1 4» в карточке позиции (ревью #1379). */
   .kit-table .kit-grid tr.kit-row td.kit-kb { display: none; }
+  .kit-table .kit-grid tr.kit-row td.kit-kb-marks { grid-area: marks; display: flex; flex-wrap: wrap; gap: 4px; }
+  .kit-table .kit-grid tr.kit-row td.kit-kb-marks::before { flex-basis: 100%; }
   .kit-scan-row { flex-wrap: wrap; }
   .kit-table > .table-wrap { max-height: none; }
   .kit-grid tr.kit-row td.kit-take { grid-area: take; display: block; text-align: left; }
@@ -313,3 +315,11 @@
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .kit-table .table-wrap .kit-grid td.kit-note { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chip-warning-fg); font-size: 12px; }
 @media (pointer: coarse) { .kit-table { --kit-chk: 52px; } .kit-kb-head { min-height: 40px; } }
+/* Метки КБ строки — только на телефоне (≤ 640 px), где столбцов КБ нет. */
+.kit-grid td.kit-kb-marks { display: none; }
+.kit-kb-mark { display: inline-flex; gap: 4px; align-items: baseline; padding: 2px 6px; border-radius: 4px; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.kit-kb-mark b { font-weight: 600; }
+.kit-kb-mark[data-kb="none"] { color: var(--chip-danger-fg); background: var(--kb-none-bg); }
+.kit-kb-mark[data-kb="part"] { color: var(--chip-warning-fg); background: var(--kb-part-bg); }
+.kit-kb-mark[data-kb="ready"] { color: var(--chip-info-fg); background: var(--kb-ready-bg); }
+.kit-kb-mark[data-kb="issued"] { color: var(--chip-success-fg); background: var(--kb-issued-bg); }

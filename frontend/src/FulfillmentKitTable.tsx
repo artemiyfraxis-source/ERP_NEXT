@@ -76,11 +76,15 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
     else if (/^не хватает/.test(item.note)) { state = item.note; tone = "warning"; }
     const bound = picked.find(({ line }) => line.lot)?.line.lot;
     // Примечание строки — только то, что кладовщику надо сделать или знать сверх цвета КБ.
+    // Не хватает (часть найдена или взята, партий на всё нет) — сколько, коротко; по КБ — в подсказках жёлтых ячеек.
+    const missing = item.kbs.reduce((sum, kb) => sum + Math.max(num(kb.waiting) - num(kb.take), 0), 0);
+    const short = item.group !== "similar" && missing > 0 && (item.group === "short" || num(item.taken) > 0) ? `не хватает ${qty(missing)} ${item.unit}` : "";
     let note = "";
     if (item.group === "similar") note = state === "похоже — проверьте" ? `${why || "похоже"} — проверьте` : state;
     else if (item.group === "found" || item.group === "short") note = why && why !== "тот же артикул" ? `найдено ${why} — проверьте` : "";
     else if (picked.some(({ line }) => isOffBook(line))) note = "есть, не заведено";
-    else if (waiting.some(({ line }) => absentMark(line))) note = "отмечено «нет на складе»";
+    if (waiting.some(({ line }) => absentMark(line)) && item.group !== "picked") note = [note, "отмечено «нет на складе»"].filter(Boolean).join(" · ");
+    note = [short, note].filter(Boolean).join(" · ");
     rows.push({
       item, waiting, picked, state, why, tone, order, note,
       place: lot?.place ?? bound?.storage_location ?? "",
@@ -94,9 +98,10 @@ export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[])
 /* КБ столбцами с цветом состояния (владелец 10.12.2026: «все КБ видеть … вместо текстового — цветное»). Ячейка позиции
    в КБ — сколько этой КБ нужно, фон — состояние позиции ДЛЯ ЭТОЙ КБ:
    нет — ждёт, и ни взятого, ни партий на складе (в т.ч. отмечено «нет на складе»);
-   не полностью — ждёт, взято или найдено меньше нужного, или на складе только похожая партия (проверить);
+   не полностью — ждёт, взято или найдено меньше нужного (подсказка: «не хватает N»), на складе только похожая партия
+     (проверить), или выдана часть («выдано N из M»: выдача частями, остаток ещё не выдан);
    можно выдать — всё взято (партия или «есть, не заведено») или на складе точно хватает («Взять» возьмёт всё), не выдано;
-   выдано — все строки позиции в КБ выданы.
+   выдано — заявка закрыта (или закрыт её остаток), или каждая строка позиции в КБ выдана целиком.
    Открытые КБ — по ответу «найдено» (`items[].kbs`: нужно / взято / ждёт / возьмёт «Взять»); КБ, которых сервер набора
    уже не читает («Готов к выдаче», выданные), — по строкам их заявки с тем же ключом позиции. */
 export type KbState = "none" | "part" | "ready" | "issued";
@@ -112,8 +117,13 @@ export interface KbCell {
   text: string;
 }
 
-/** Подпись столбца КБ: «КБ7»; довыдача той же КБ — «КБ7 д». */
-export const kbColumnLabel = (request: FulfillmentRequest) => `${kbName(request)}${request.kind === "extra" ? " д" : ""}`;
+/** Имя КБ в шапке столбца и на чипе — одно: «КБ7»; довыдача той же КБ — «КБ7 довыд.». */
+export const kbColumnLabel = (request: FulfillmentRequest) => `${kbName(request)}${request.kind === "extra" ? " довыд." : ""}`;
+
+/** Заявка выдана вся: закрыта или закрыт её остаток («Закрыть остаток»). */
+const requestDone = (request: FulfillmentRequest) => CLOSED_STATUSES.includes(request.status) || Boolean(request.remainder_closed);
+const lineIssued = (line: FulfillmentLine) => num(line.issued) >= num(line.requirement) && num(line.requirement) > 0;
+const issuedOf = (lines: FulfillmentLine[]) => lines.reduce((sum, line) => sum + Math.min(num(line.issued), num(line.requirement)), 0);
 
 /** Состояние позиции строки в одной КБ; null — позиции в этой КБ нет. */
 export function kbCell(row: KitRow, request: FulfillmentRequest): KbCell | null {
@@ -122,25 +132,29 @@ export function kbCell(row: KitRow, request: FulfillmentRequest): KbCell | null 
   const say = (state: KbState, need: number, detail = "") =>
     ({ state, need, text: `${label}: нужно ${qty(need)} ${unit} — ${KB_STATE_TITLES[state]}${detail ? ` (${detail})` : ""}` });
   const kb = row.item.kbs.find((entry) => entry.request_id === request.id);
-  if (kb) {
-    const need = num(kb.need); const waiting = num(kb.waiting); const taken = num(kb.taken); const take = num(kb.take);
-    const own = (pairs: Pair[]) => pairs.filter((pair) => pair.request.id === request.id);
-    if (waiting <= 0) {
-      const lines = own(row.picked);
-      if (lines.length && lines.every(({ line }) => num(line.issued) > 0)) return say("issued", need);
-      return say("ready", need, lines.some(({ line }) => isOffBook(line)) ? "есть, не заведено" : `взято ${qty(taken)}`);
-    }
-    if (take >= waiting) return say("ready", need, `на складе есть, «Взять» возьмёт ${qty(take)}`);
-    if (taken + take > 0) return say("part", need, [taken > 0 ? `взято ${qty(taken)}` : "", take > 0 ? `на складе ещё ${qty(take)}` : ""].filter(Boolean).join(", "));
-    if (row.item.group === "similar") return say("part", need, "на складе похожая партия — проверьте");
-    return say("none", need, own(row.waiting).some(({ line }) => absentMark(line)) ? "отмечено" : "");
-  }
+  const own = (pairs: Pair[]) => pairs.filter((pair) => pair.request.id === request.id).map(({ line }) => line);
   const key = positionKey(row.item);
-  const lines = (request.lines ?? []).filter((line) => positionKey(line) === key);
-  if (!lines.length) return null;
-  const need = lines.reduce((sum, line) => sum + num(line.requirement), 0);
-  if (lines.every((line) => num(line.issued) > 0)) return say("issued", need);
-  const done = lines.filter((line) => num(line.issued) > 0 || closedLine(line));
+  const lines = kb ? [...own(row.waiting), ...own(row.picked)] : (request.lines ?? []).filter((line) => positionKey(line) === key);
+  if (!kb && !lines.length) return null;
+  const need = kb ? num(kb.need) : lines.reduce((sum, line) => sum + num(line.requirement), 0);
+  // Выдано — только целиком: выдача частями («Выдана частично») — жёлтый «выдано N из M», пока остаток не выдан.
+  if (requestDone(request) || (lines.length > 0 && lines.every(lineIssued))) return say("issued", need);
+  const issued = issuedOf(lines);
+  const given = issued > 0 ? `выдано ${qty(issued)} из ${qty(need)}` : "";
+  if (kb) {
+    const waiting = num(kb.waiting); const taken = num(kb.taken); const take = num(kb.take);
+    if (waiting <= 0) {
+      if (given) return say("part", need, given);
+      return say("ready", need, lines.some(isOffBook) ? "есть, не заведено" : `взято ${qty(taken)}`);
+    }
+    if (take >= waiting) return say(given ? "part" : "ready", need, [given, `на складе есть, «Взять» возьмёт ${qty(take)}`].filter(Boolean).join(", "));
+    const short = `не хватает ${qty(waiting - take)} ${unit}`;
+    if (taken + take > 0) return say("part", need, [given || (taken > 0 ? `взято ${qty(taken)}` : ""), take > 0 ? `на складе ещё ${qty(take)}` : "", short].filter(Boolean).join(", "));
+    if (row.item.group === "similar") return say("part", need, ["на складе похожая партия — проверьте", lines.some((line) => absentMark(line)) ? "отмечено «нет на складе»" : ""].filter(Boolean).join(", "));
+    return say("none", need, lines.some((line) => absentMark(line)) ? "отмечено" : "");
+  }
+  if (given) return say("part", need, given);
+  const done = lines.filter((line) => closedLine(line));
   if (done.length === lines.length) return say("ready", need);
   return say(done.length ? "part" : "none", need);
 }
@@ -148,16 +162,29 @@ export function kbCell(row: KitRow, request: FulfillmentRequest): KbCell | null 
 /** Цвет чипа КБ — по худшей позиции: есть «нет» — красный; иначе есть «не полностью» — жёлтый; всё можно выдать —
     синий; всё выдано (или заявка закрыта) — зелёный. Без ответа «найдено» — по строкам заявки. */
 export function kbChipState(request: FulfillmentRequest, rows: KitRow[]): KbState {
+  return chipOf(request, rows.flatMap((row) => { const cell = kbCell(row, request); return cell ? [cell.state] : []; }));
+}
+
+function chipOf(request: FulfillmentRequest, states: KbState[]): KbState {
   const lines = request.lines ?? [];
-  if (CLOSED_STATUSES.includes(request.status) || (lines.length > 0 && lines.every((line) => num(line.issued) > 0))) return "issued";
-  const states = rows.flatMap((row) => { const cell = kbCell(row, request); return cell ? [cell.state] : []; });
+  if (requestDone(request) || (lines.length > 0 && lines.every(lineIssued))) return "issued";
   if (!states.length) {
-    const open = lines.filter((line) => !closedLine(line) && !(num(line.issued) > 0));
+    if (issuedOf(lines) > 0) return "part";
+    const open = lines.filter((line) => !closedLine(line));
     return !open.length ? "ready" : open.length < lines.length ? "part" : "none";
   }
   if (states.includes("none")) return "none";
   if (states.includes("part")) return "part";
   return states.every((state) => state === "issued") ? "issued" : "ready";
+}
+
+/** Ячейки КБ каждой строки и чипы КБ одним проходом: скан и поиск в поле перерисовывают таблицу на каждую букву, а
+    КБ × строк (30 × 200) пересчитывается только с новыми данными. */
+export function kbGrid(rows: KitRow[], requests: FulfillmentRequest[]) {
+  const cells = new Map(rows.map((row) => [row.item.key, requests.map((request) => kbCell(row, request))]));
+  const chips = new Map(requests.map((request, index) => [request.id,
+    chipOf(request, [...cells.values()].flatMap((row) => { const cell = row[index]; return cell ? [cell.state] : []; }))]));
+  return { cells, chips };
 }
 
 /** Строка легенды цветов — рядом с таблицей и чипами. */
@@ -214,6 +241,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
   const stamp = requests.map((request) => `${request.id}:${request.version}`).join(",");
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const rows = useMemo(() => kitRows(found, requests), [found, stamp]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const grid = useMemo(() => kbGrid(rows, requests), [rows, stamp]);
   const many = requests.length > 1;
   // Найденное целиком отмечено сразу; «не хватает» — нет: взять часть человек решает сам.
   const defaults = useMemo(() => new Set(rows.filter((row) => row.takeable && row.item.group === "found").map((row) => row.item.key)), [rows]);
@@ -374,7 +403,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     return items;
   }
 
-  const cols = 12 + requests.length;
+  const cols = 13 + requests.length;
   const edge = (index: number) => `${index === 0 ? " is-first" : ""}${index === requests.length - 1 ? " is-last" : ""}`;
   return <div className="kit-table">
     <div className="kit-scan-row"><form className="kit-scan" onSubmit={(event) => void submit(event)}>
@@ -390,7 +419,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
         <th className="chk">{canEdit && <label className="kit-hit"><input type="checkbox" aria-label="Отметить все найденные" checked={allOn} disabled={!takeable.length}
           onChange={(event) => setChecked(event.target.checked ? new Set(takeable.map((row) => row.item.key)) : new Set())} /></label>}</th>
         <th className="kit-place">Место</th><th className="kit-name">Позиция</th><th className="kit-art">Артикул КД</th>
-        {requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[kbChipState(request, rows)]}`}>
+        {requests.map((request, index) => <th key={request.id} className={`kit-kb${edge(index)}`} title={`${kbColumnLabel(request)}: ${KB_STATE_WORDS[grid.chips.get(request.id) ?? "none"]}`}>
           {onKb ? <button type="button" className="kit-kb-head" onClick={() => onKb(request.id)} aria-label={`Открыть ${kbColumnLabel(request)}`}>{kbColumnLabel(request)}</button>
             : kbColumnLabel(request)}</th>)}
         <th className="num">Нужно</th><th className="num">Взято</th><th className="num">Осталось</th><th className="kit-unit">Ед.</th>
@@ -415,7 +444,7 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               <td className="kit-name" title={row.item.name}>{row.item.name}</td>
               <td className="mono kit-art" data-label="Артикул КД">{row.item.article || "—"}</td>
               {requests.map((request, index) => {
-                const cell = kbCell(row, request);
+                const cell = grid.cells.get(key)?.[index] ?? null;
                 return cell ? <td key={request.id} className={`num kit-kb${edge(index)}`} data-kb={cell.state} title={cell.text} aria-label={cell.text}>{qty(cell.need)}</td>
                   : <td key={request.id} className={`kit-kb is-out${edge(index)}`} title={`${kbColumnLabel(request)}: позиции нет`} aria-label={`${kbColumnLabel(request)}: позиции нет`} />;
               })}
@@ -426,6 +455,12 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
               <td className="mono kit-grn" data-label="ГРН">{pin ? <span title="Партия со скана — её возьмут первой">{pin.grn} · скан</span>
                 : lot ? `${lot.grn}${lot.package ? ` · ${lot.package}` : ""}${row.item.lots.length > 1 ? ` +${row.item.lots.length - 1}` : ""}` : "—"}</td>
               <td className="num kit-free" data-label="На месте">{lot && row.item.group !== "picked" ? qty(lot.free) : "—"}</td>
+              {/* Телефон: столбцов КБ нет — раскладка по КБ строкой цветных меток в карточке позиции. */}
+              <td className="kit-kb-marks" data-label="По КБ">{requests.map((request, index) => {
+                const cell = grid.cells.get(key)?.[index];
+                return cell ? <span key={request.id} className="kit-kb-mark" data-kb={cell.state} title={cell.text} aria-label={cell.text}>
+                  {kbColumnLabel(request)} <b>{qty(cell.need)}</b></span> : null;
+              })}</td>
               <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.note}</td>
               <td className={`num kit-take${(canEdit && (row.takeable || (row.item.group === "similar" && anchor))) ? "" : " is-empty"}`}>{canEdit && row.takeable
                 ? <button type="button" className="secondary small kit-take-one" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
