@@ -411,6 +411,23 @@ def test_wire_thicker_than_the_maker_table_gets_a_calculated_norm_said_in_the_ca
     assert not any("не задано" in text or "нет нормы терминала" in text for text in etk["warnings"])
 
 
+def test_calculated_height_is_named_in_a_height_step_with_its_own_tolerance():
+    """A production card (713К.4, rehearsal #1382) says «Высота обжима жилы — по ДИ контакта» with a fixed tolerance:
+    the calculated height goes into that step's text once; a card without a calculated section keeps its text."""
+    step = OperationCardStep("14", "Контроль", "Высота обжима жилы — по ДИ контакта.", "по ДИ")
+    cards = [replace(card, steps=(step, replace(step, number="15"))) if card.source_id == "cut-wire-1crimp-автомат-резка-опрессовка"
+             else card for card in CARDS]
+    etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,5"), SYM_RECORDS), cards,
+                    operation_library_commit="x")
+    steps = etk["operations"][0]["card"]["steps"]
+    assert [(item["text"], item["tolerance"]) for item in steps] == [
+        (f"Высота обжима жилы — по ДИ контакта. 0,5 мм² (20 AWG): 0,99–1,10 мм — {CALCULATED_HEIGHT}.", "по ДИ"),
+        ("Высота обжима жилы — по ДИ контакта.", "по ДИ")]
+    plain = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,05"), SYM_RECORDS), cards,
+                      operation_library_commit="x")
+    assert plain["operations"][0]["card"]["steps"][0]["text"] == "Высота обжима жилы — по ДИ контакта."
+
+
 def test_wire_thinner_than_the_maker_table_keeps_the_missing_norm_warning():
     """No owner rule for a thinner wire: «нет нормы терминала …» and an empty height, as before; no calculated keys."""
     etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,05"), SYM_RECORDS), CARDS,

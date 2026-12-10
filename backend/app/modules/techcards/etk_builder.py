@@ -2916,6 +2916,11 @@ def _resolve_card(
 
     steps = []
     depth_checked = vswr_checked = False
+    # A calculated crimp height (owner 10.12.2026) is named once in the card's own height step — a production card says
+    # «Высота обжима жилы — по ДИ контакта» with a fixed tolerance, and the maker's ДИ has no value for that section.
+    calculated_heights = [item for item in fields.get("crimpEnds") or []
+                          if isinstance(item, Mapping) and item.get("crimpHeightNote") and item.get("crimpHeight")]
+    height_named = not calculated_heights
     filled: set[str] = set()
     parts_fields = fields.get("coaxParts") if isinstance(fields.get("coaxParts"), Mapping) else {}
     for step in card.steps:
@@ -2965,10 +2970,16 @@ def _resolve_card(
                 tolerance = f"{fields.get('crimpHeight')} мм".strip()
                 if note := _calculated_notes(fields, "crimpHeightNote"):
                     tolerance = f"{tolerance} ({note})"
+                    height_named = True
             elif fields.get("pullForce") is not None and re.search(r"pull[\s-]?test|разрыв|усилие обрыва", lowered):
                 tolerance = f"{fields.get('pullForce')} Н".strip()
                 if note := _calculated_notes(fields, "pullForceNote"):
                     tolerance = f"{tolerance} ({note})"
+        if not height_named and step.kind == "Контроль" and re.search(r"высота обжима", text.casefold()):
+            text = f"{text.rstrip()} " + " ".join(
+                f"{item.get('section') or item.get('art')}: {item['crimpHeight']} мм — {item['crimpHeightNote']}."
+                for item in calculated_heights)
+            height_named = True
         if re.search(r"тестовый\s*рез", text.casefold()) and tolerance.strip() in {"", "-", "—"}:
             tolerance = str(fields.get("cutTolerance") or "")
         if tolerance.strip() == "мм":
