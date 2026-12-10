@@ -296,6 +296,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const [step, setStep] = useState<GenStep>("input");
   const [accepted, setAccepted] = useState<Accepted>({});
   const [stamps, setStamps] = useState<Record<string, AcceptedStamp>>({});
+  // Кто и когда принял — из записанной ЭТК; после сохранения или выпуска карта приходит новая — подпись с ней.
+  useEffect(() => { setStamps(acceptedFromDocument(card.document).stamps); }, [card.document]);
   // «Выпустить…» при непринятых предупреждениях — окно с ними и одной причиной.
   const [issueAsk, setIssueAsk] = useState<CheckItem[] | null>(null);
   // Отказ сервера при сохранении/выпуске — блокирующая строка «Проверки» (конфликт версий — с «Открыть свежую ЭТК»).

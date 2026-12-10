@@ -76,7 +76,7 @@
 .gen-issue-list li + li { margin-top: 4px; }
 .gen-issue-reason { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
 .gen-issue-reason input { font-weight: 400; }
-.gen-issue-acts { display: flex; justify-content: space-between; gap: 8px; margin-top: 14px; }
+.gen-issue-acts { margin-top: 14px; }
 @media (pointer: coarse) { .gen-win-x { min-width: 44px; min-height: 44px; } }
 .tcgen .gen-input-part { display: contents; }
 .tcgen .gen-input-part[hidden] { display: none; }
