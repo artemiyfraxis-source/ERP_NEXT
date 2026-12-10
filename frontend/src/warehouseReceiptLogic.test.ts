@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, placeCode, placeProblem, refusalCells, rowState, withGrn,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, placeCode, placesSummary, placeProblem, refusalCells, rowState, withGrn,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -410,4 +410,9 @@ it("an unknown unit is a cell error; a row whose answer was lost stays ready wit
   const sent = buildAccept(ok, emptyHeader(), "2B5", 1, false);
   expect(rowState({ ...ok, unit: "", unknown: true, sent }, [], emptyHeader(), "", ppm)).toEqual({ kind: "ready", resend: true });
   expect(rowState({ ...ok, stuck: true, error: "занято" }, [], emptyHeader(), "", ppm)).toMatchObject({ kind: "problem", server: true });
+});
+
+it("the result names the places of the accepted lots, the busiest first", () => {
+  const lot = (place: string) => ({ lotId: place, article: "A", grn: "G", place, labels: 1, labelError: "" });
+  expect(placesSummary([lot("1f6"), lot("2B5"), lot("2B5"), lot(" ")])).toBe("2B5 — 2, 1F6 — 1, без места — 1");
 });

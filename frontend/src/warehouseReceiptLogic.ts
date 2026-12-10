@@ -343,6 +343,22 @@ export function unresolvedReceipts(): string[] {
   }
 }
 
+/** What the «Принять» runs of this window put on stock (every accepted lot). What was refused is not kept here: it is
+ *  read from the rows that carry a server refusal now. */
+export type AcceptOutcome = {
+  taken: Array<{ acceptanceId?: string; lotId: string; article: string; grn: string; place: string; labels: number; labelError: string }>;
+};
+
+/** «2B5 — 9, 1F6 — 1»: the places of the accepted lots, the busiest first. */
+export function placesSummary(taken: AcceptOutcome["taken"]): string {
+  const counts = new Map<string, number>();
+  for (const lot of taken) {
+    const place = lot.place.trim().toUpperCase() || "без места";
+    counts.set(place, (counts.get(place) ?? 0) + 1);
+  }
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([place, count]) => `${place} — ${count}`).join(", ");
+}
+
 /** A cell is marked red by the row's problem. */
 export function cellBad(state: RowState, key: ProblemCell): boolean {
   return state.kind === "problem" && state.problem.cells.includes(key);
