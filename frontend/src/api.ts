@@ -413,6 +413,11 @@ export interface WarehouseDestination {
 export interface WarehouseLot extends GrnPassport {
   id: string;
   version: number;
+  /** The day the lot was accepted (Moscow, «2026-12-10»), as the label's «поступило»; null — the data has none. The stock
+   *  list reads it for every lot; an answer of a single operation does not carry it. */
+  received_on?: string | null;
+  /** The lot came from the old system: it was accepted before the transfer, the day is not known. */
+  received_legacy?: boolean;
   warehouse: string;
   grn: string;
   package: string;
