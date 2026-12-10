@@ -48,25 +48,26 @@ it("reads the diff as a list, groups it by operation and shows empty values as a
   expect(changeValue(["a", "b"])).toBe("a; b");
 });
 
-it("the journal names the author («автоматически» for an auto revision) and opens «Что изменилось» in a window", async () => {
+it("the journal names the author («автоматически» for an auto revision) and opens «Что изменилось» in place, in its row", async () => {
   mockFetch();
   render(<EtkSheet card={card(null)} principal={principal} onChange={() => undefined} />);
 
   fireEvent.click(await screen.findByText(/Журнал ревизий · 2/));
-  const auto = (await screen.findByText(/Изменён справочник обжимов/)).closest("div") as HTMLElement;
+  const auto = (await screen.findByText(/Изменён справочник обжимов/)).closest(".etk-rev") as HTMLElement;
   expect(within(auto).getByText(/автоматически/)).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Что изменилось" })).toHaveLength(1); // the manual revision has no diff
 
   fireEvent.click(within(auto).getByRole("button", { name: "Что изменилось" }));
-  const window = await screen.findByRole("dialog", { name: "Что изменилось в ревизии 2" });
+  expect(screen.queryByRole("dialog")).toBeNull();  // a read-only detail of the row, not a window over the ETK window
+  const window = within(auto).getByRole("region", { name: "Что изменилось в ревизии 2" });
   expect(within(window).getByText("Резка с разделкой")).toBeInTheDocument();
   expect(within(window).getByText("Опрессовка терминалов")).toBeInTheDocument();
   expect(within(window).getByText("Длина зачистки")).toBeInTheDocument();
   expect(within(window).getByText("±1 мм")).toBeInTheDocument();
   expect(within(window).getByText("1,2")).toBeInTheDocument();
 
-  fireEvent.click(within(window).getByRole("button", { name: "Закрыть" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(within(auto).getByRole("button", { name: "Свернуть" }));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Что изменилось в ревизии 2" })).toBeNull());
 });
 
 it("a card with a review note shows the banner; without it there is none", async () => {

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
@@ -27,7 +27,7 @@ function card(source: string, changedAt = ""): ProjectTechcard {
 
 function mockFetch() {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const body = String(input).includes("/operations/") && init?.method === "PUT" ? card("template", "2026-10-17T12:00:00+03:00") : { items: [] };
+    const body = String(input).includes("/operations/") && init?.method === "PUT" ? { ...card("template", "2026-10-17T12:00:00+03:00"), version: 4, revision: 2 } : { items: [] };
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
 }
@@ -58,11 +58,16 @@ it("«Сохранить также в шаблон» asks first and sends the e
   render(<EtkSheet card={card("template")} principal={principal({ techcards: "edit", erptctpl: "edit" })} onChange={changed} />);
 
   fireEvent.click(screen.getByRole("button", { name: "Править операцию" }));
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Сохранить также в шаблон" }));
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить ревизию \d+ и шаблон$/ }));
+  // the question is an ERP window, not the browser's confirm
+  const ask = screen.getByRole("dialog", { name: "Подтверждение сохранения" });
+  expect(within(ask).getByText(/все ЭТК с этой операцией/)).toBeInTheDocument();
+  fireEvent.click(within(ask).getByRole("button", { name: /^Сохранить ревизию \d+ и шаблон$/ }));
 
   await waitFor(() => expect(changed).toHaveBeenCalled());
-  expect(confirm.mock.calls[0][0]).toMatch(/все ЭТК с этой операцией/);
+  expect(confirm).not.toHaveBeenCalled();
   const put = fetch.mock.calls.find(([, init]) => init?.method === "PUT");
   expect(JSON.parse(String(put?.[1]?.body))).toMatchObject({ version: 3, to_template: true });
 });
@@ -75,7 +80,8 @@ it("without the right to edit templates the checkbox is not offered; a plain edi
 
   fireEvent.click(screen.getByRole("button", { name: "Править операцию" }));
   expect(screen.queryByRole("checkbox", { name: "Сохранить также в шаблон" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить ревизию \d+$/ }));
 
   await waitFor(() => expect(changed).toHaveBeenCalled());
   expect(confirm).not.toHaveBeenCalled();

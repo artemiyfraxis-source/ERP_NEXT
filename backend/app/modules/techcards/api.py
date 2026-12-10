@@ -40,6 +40,7 @@ from app.workflows.item_names import ReferenceNames, reference_records
 from app.workflows.warehouse_article import infer_article_identity
 
 from .application import (
+    SketchChange,
     recheck_sketch_sizes,
     ChangeProjectTechcardCommand,
     AutoBuildProjectTechcardCommand,
@@ -1148,9 +1149,10 @@ def operation_sketch(
     return file_response(content, sketch.file_name)
 
 
-def _commit_sketch_check(uow, card: ProjectTechcard, now: datetime) -> int:
-    """Commit the sketch change with the card's size flags rechecked; the card's version after it."""
-    version = recheck_sketch_sizes(uow, card, now).version
+def _commit_sketch_check(uow, card: ProjectTechcard, now: datetime, change: SketchChange | None = None) -> int:
+    """Commit the sketch change with the card's size flags rechecked; the card's version after it. `change` — the
+    picture really changed (an issued ETK gets one revision with a journal line), None — it did not."""
+    version = recheck_sketch_sizes(uow, card, now, change).version
     uow.commit()
     return version
 
@@ -1186,9 +1188,13 @@ def put_operation_sketch(
             file_name=payload.file_name.strip() or f"эскиз{SKETCH_TYPES[content_type]}",
             content_type=content_type, size=len(content), uploaded_by=principal.actor.name, uploaded_at=now,
         )
+        before = uow.techcards.sketch_content(card_id, operation_key)
+        # The same picture again (same bytes) is no change of the ETK: no revision.
+        change = None if before is not None and before[1] == content else SketchChange(
+            operation_key, before[0].file_name if before is not None else "", sketch.file_name, principal.actor)
         uow.techcards.put_sketch(card_id, sketch, content)
         # A sketch uploaded again for a changed length leaves the review note at once (card version moves only then).
-        version = _run(lambda: _commit_sketch_check(uow, card, now))
+        version = _run(lambda: _commit_sketch_check(uow, card, now, change))
     return {**_sketch_result(sketch), "card_version": version}
 
 
@@ -1196,14 +1202,17 @@ def put_operation_sketch(
 def delete_operation_sketch(
     card_id: UUID,
     operation_key: str,
-    _principal: Annotated[Principal, Depends(techcards_edit_principal)],
+    principal: Annotated[Principal, Depends(techcards_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
 ) -> dict:
     with uow_factory() as uow:
         card = _card_or_404(uow, card_id)
+        before = uow.techcards.sketch_content(card_id, operation_key)
         deleted = uow.techcards.delete_sketch(card_id, operation_key)
-        version = _run(lambda: _commit_sketch_check(uow, card, now))
+        # Removing a picture that was there changes the ETK (one revision); nothing to remove — nothing changes.
+        change = SketchChange(operation_key, before[0].file_name, "", principal.actor) if deleted and before is not None else None
+        version = _run(lambda: _commit_sketch_check(uow, card, now, change))
     return {"deleted": deleted, "card_version": version}
 
 

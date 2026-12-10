@@ -341,6 +341,24 @@ class SqlAlchemyTechcardRepository:
             for row in rows
         ]
 
+    def last_revision(self, card_id: UUID) -> TechcardRevision | None:
+        """The latest revision's header — number, reason, who, when, source, diff — without its document (a refusal or
+        a retry check reads only this; a document is the whole ETK)."""
+        row = self.session.execute(
+            select(TechcardRevisionRow.id, TechcardRevisionRow.revision, TechcardRevisionRow.reason,
+                   TechcardRevisionRow.actor_name, TechcardRevisionRow.occurred_at, TechcardRevisionRow.source,
+                   TechcardRevisionRow.diff)
+            .where(TechcardRevisionRow.project_card_id == card_id)
+            .order_by(TechcardRevisionRow.revision.desc())
+            .limit(1)
+        ).first()
+        if row is None:
+            return None
+        return TechcardRevision(
+            id=row.id, project_card_id=card_id, revision=row.revision, reason=row.reason, actor_name=row.actor_name,
+            occurred_at=row.occurred_at, document={}, source=row.source, diff=row.diff,
+        )
+
     def sketches(self, card_id: UUID) -> list[OperationSketch]:
         rows = self.session.scalars(
             select(OperationSketchRow).where(OperationSketchRow.project_card_id == card_id)

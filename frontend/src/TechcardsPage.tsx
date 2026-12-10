@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
@@ -225,15 +225,21 @@ export function rowOf(card: ProjectTechcard): TechcardRow {
 const EDITABLE = "input, textarea, select";
 const editable = (target: EventTarget | null) => target instanceof HTMLElement && (target.matches(EDITABLE) || target.isContentEditable);
 
-/** Защита окна от потери набранного (пока формы ЭТК не сообщают «есть несохранённое» сами):
+/** Формы, которые сами сообщают «есть несохранённое» (лист ЭТК: правка операции, размеры зачистки — `onDirtyChange`),
+    несут `data-reports-dirty`: их ввод окно не считает своим — после «Отмена» или «Изменений нет» окно не спрашивает. */
+const REPORTS_DIRTY = "[data-reports-dirty]";
+const reportsDirty = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest(REPORTS_DIRTY));
+
+/** Защита окна от потери набранного:
     - Esc в поле ввода окна окно не закрывает — только снимает фокус с поля; закрывает Esc на самом окне;
-    - любой ввод в окне (`input` / `change`) с открытия или с последнего сохранения, открытая строка «Сохранить»
-      (`.tc-bar`) или блок с несохранённым — и ×, Esc, «Карточка проекта» сначала спрашивают окном ERP. */
-function useWindowGuard(box: RefObject<HTMLElement | null>) {
+    - `dirty()` — что сообщили формы окна сами (источник правды для них); ввод в окне (`input` / `change`) с открытия или
+      с последнего сохранения — только в формах, которые не сообщают; открытая строка «Сохранить» (`.tc-bar`) или блок
+      с несохранённым — и ×, Esc, «Карточка проекта» сначала спрашивают окном ERP. */
+function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean = () => false) {
   const touched = useRef(false);
   const [pending, setPending] = useState<(() => void) | null>(null);
   const guard = (proceed: () => void) => {
-    if (touched.current || box.current?.querySelector(".tc-bar") || hasUnsaved()) setPending(() => proceed);
+    if (touched.current || dirty() || box.current?.querySelector(".tc-bar") || hasUnsaved()) setPending(() => proceed);
     else proceed();
   };
   const dialog = pending && <PageWindow label="Несохранённые правки" width={560} close={() => setPending(null)}><div className="panel">
@@ -245,8 +251,8 @@ function useWindowGuard(box: RefObject<HTMLElement | null>) {
     </div>
   </div></PageWindow>;
   const fieldProps = {
-    onInput: () => { touched.current = true; },
-    onChange: () => { touched.current = true; },
+    onInput: (event: SyntheticEvent) => { if (!reportsDirty(event.target)) touched.current = true; },
+    onChange: (event: SyntheticEvent) => { if (!reportsDirty(event.target)) touched.current = true; },
     onKeyDown: (event: ReactKeyboardEvent) => {
       if (event.key !== "Escape" || !editable(event.target)) return;
       event.stopPropagation();
@@ -273,7 +279,11 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   onChange: (card: ProjectTechcard) => void; close: () => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
-  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box);
+  // Лист ЭТК сообщает о несохранённом сам (onDirtyChange); правка операции открыта на его месте — шапка окна и
+  // генератор скрыты, × и Esc у правки свои (назад к листу).
+  const etkDirty = useRef(false);
+  const [editing, setEditing] = useState(false);
+  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box, () => etkDirty.current);
   const guardedClose = () => guard(close);
   // Сохранение в окне вернуло карточку — набранное записано, флаг ввода сбрасывается.
   const changed = (updated: ProjectTechcard) => { saved(); onChange(updated); };
@@ -287,16 +297,18 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
   return <PageWindow label={label} width={1280} close={guardedClose}>
     <div ref={box} className="panel tc-window" {...fieldProps}>
-      <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
+      {!editing && <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
         {head && <StatusChip status={head.status} />}
         {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(head.project))}>Карточка проекта {head.project}</button>}
-      </WindowHead>
+      </WindowHead>}
       {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
       {!card && !opened.error && <p className="empty">Загрузка…</p>}
-      {notice && <div className="success-banner">{notice}</div>}
+      {notice && !editing && <div className="success-banner">{notice}</div>}
       {card && <article className="project-etk tc-etk">
-        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued ? () => setRebuilding(true) : undefined} />
-        {canGenerate && (!issued || rebuilding) && <>
+        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued ? () => setRebuilding(true) : undefined}
+          onDirtyChange={(dirty) => { etkDirty.current = dirty; }}
+          onEditingChange={(value) => { setEditing(value); if (value) box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); }} />
+        {canGenerate && (!issued || rebuilding) && <div className="etk-part" hidden={editing}>
           {issued && <div className="tc-gen-head"><strong>Пересборка ЭТК</strong><button className="secondary small" onClick={() => setRebuilding(false)}>Свернуть генератор</button></div>}
           <GeneratorPane key={card.id} card={card} principal={principal} onChange={changed} onDone={(updated) => {
             // Выданная ЭТК снова сворачивает генератор; итог сборки остаётся строкой наверху окна.
@@ -304,7 +316,7 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
             setNotice(updated.status !== "Выдана" ? "Черновик ЭТК собран — выдаёт технолог" : updated.revision > 1 ? `Техкарта пересобрана · ревизия ${updated.revision}` : "Техкарта создана");
             box.current?.closest(".page-window")?.scrollTo({ top: 0 });
           }} />
-        </>}
+        </div>}
       </article>}
     </div>
     {ask}
