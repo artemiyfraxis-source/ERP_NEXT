@@ -20,6 +20,17 @@ it("matches a file to an item only by a whole number in its name", () => {
   expect(numberKey("FRX.830K.1.KB1.6")).toBe(numberKey("FRX.830К.1.КБ1.6"));
 });
 
+// Ревью #1326: годный файл чужого изделия принял бы это изделие и напечатал паспорт без замера — номер проекта в имени
+// обязывает к полному номеру, хвост «КБ1.5» — только в имени без номера проекта.
+it("never takes the tail of a number of another project or another КБ", () => {
+  expect(matchFile("FRX.831К.1.КБ1.5.s2p", rows)).toBeNull();      // другой проект, тот же хвост
+  expect(matchFile("FRX.830К.2.КБ1.5.s2p", rows)).toBeNull();      // другой номер проекта
+  expect(matchFile("FRX.830К.1.КБ2.5.s2p", rows)).toBeNull();      // тот же проект, другая КБ
+  expect(matchFile("830К.1 КБ1.5.s2p", rows)).toBeNull();          // номер проекта без FRX — тоже только полный номер
+  expect(matchFile("КБ1.50.s2p", rows)).toBeNull();                // «КБ1.5» не внутри «КБ1.50»
+  expect(matchFile("FRX.830К.1.КБ1.5 повтор.s2p", rows)).toBe(5);  // полный номер — да
+});
+
 const vna = { id: "vna", inventory_number: "СИ.002", name: "Planar S50180 — анализатор цепей векторный", kind: "Средство измерений", status: "Действует",
   verification_due: "2027-11-03T00:00:00", instrument_type: "ВАЦ", vna_app: "S2VNA", is_vna: true } as unknown as ProductionInstrument;
 const caliper = { ...vna, id: "cal", inventory_number: "ИНВ-0143", name: "Штангенциркуль ШЦ-150", instrument_type: "Штангенциркуль", vna_app: "", is_vna: false } as unknown as ProductionInstrument;
@@ -54,7 +65,7 @@ it("checks every matched file on the server before writing, lists the unmatched 
   const instrument = within(dialog).getByRole("combobox", { name: "Прибор" });
   expect(within(instrument).getAllByRole("option").map((option) => option.textContent)).toEqual(["— выберите ВАЦ —", "СИ.002 · Planar S50180"]);
   expect(instrument).toHaveValue("");
-  await addFiles(["FRX.830К.1.КБ1.5.s2p", "FRX.830К.1.КБ1.6.s2p", "Изделие 8 (2).s2p"]);
+  await addFiles(["FRX.830К.1.КБ1.5.s2p", "FRX.830К.1.КБ1.6.s2p", "Изделие 8 (2).s2p", "FRX.831К.1.КБ1.5.s2p"]);
   expect(await within(dialog).findAllByText("выберите прибор")).toHaveLength(2);
   expect(previewed).not.toHaveBeenCalled();
   fireEvent.change(instrument, { target: { value: "vna" } });
@@ -67,7 +78,8 @@ it("checks every matched file on the server before writing, lists the unmatched 
   expect(bad).toHaveTextContent("1,48");
   expect(bad).toHaveTextContent("решение «Брак…» — в карточке изделия");
   expect(within(table).getByRole("row", { name: /Изделие 8/ })).toHaveTextContent("номера изделия в имени файла нет — выберите изделие");
-  expect(within(dialog).getByRole("status")).toHaveTextContent("3 файла · сопоставлено 2 · годных 1 · не годных 1 · не запишется 1");
+  expect(within(table).getByRole("row", { name: /831К/ })).toHaveTextContent("в имени номер изделия не из этой КБ");
+  expect(within(dialog).getByRole("status")).toHaveTextContent("4 файла · сопоставлено 2 · годных 1 · не годных 1 · не запишется 2");
   fireEvent.click(within(dialog).getByRole("button", { name: "Записать 2 замера" }));
   await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(2));
   expect(uploaded.mock.calls.map(([payload]) => payload.position).sort()).toEqual([5, 6]);
@@ -108,4 +120,42 @@ it("asks before closing with files that are not written", async () => {
   expect(close).not.toHaveBeenCalled();
   fireEvent.click(within(confirm).getByRole("button", { name: "Закрыть без записи" }));
   expect(close).toHaveBeenCalled();
+});
+
+it("previews a row again only when its own inputs change, the reason only for items measured before, two at a time", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "vswrTask").mockResolvedValue({ ...overview, serials: [serial(1, { attempts: 1 }), ...rows.slice(1, 8)] } as unknown as VswrTaskOverview);
+  let open = 0, most = 0;
+  const previewed = vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => {
+    open += 1; most = Math.max(most, open);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    open -= 1;
+    return preview(payload.position, 1.2, "pass");
+  });
+  show();
+  await addFiles(["КБ1.1.csv", "КБ1.2.csv", "КБ1.3.csv", "КБ1.4.csv", "КБ1.5.csv"]);
+  await waitFor(() => expect(previewed).toHaveBeenCalledTimes(5));
+  expect(most).toBeLessThanOrEqual(2);
+  // Набор причины по буквам не гоняет проверки; по уходу из поля — одна, и только у изделия с прежним замером.
+  const field = screen.getByLabelText(/Причина повторного измерения/);
+  for (const text of ["п", "пе", "пер", "перемер"]) fireEvent.change(field, { target: { value: text } });
+  expect(previewed).toHaveBeenCalledTimes(5);
+  fireEvent.blur(field);
+  await waitFor(() => expect(previewed).toHaveBeenCalledTimes(6));
+  expect(previewed.mock.calls[5][0]).toMatchObject({ position: 1, remeasure_reason: "перемер" });
+});
+
+it("writes only the ticked rows", async () => {
+  localStorage.setItem("erp-quality-batch-vna", "vna");
+  vi.spyOn(productionApi, "previewVswr").mockImplementation(async (payload) => preview(payload.position, 1.2, "pass"));
+  const uploaded = vi.spyOn(productionApi, "uploadVswr").mockResolvedValue({ measurement: {} as never, position: 0 });
+  show();
+  await addFiles(["КБ1.4.csv", "КБ1.5.csv"]);
+  const tick = await screen.findByRole("checkbox", { name: "Записать КБ1.5.csv" });
+  await waitFor(() => expect(tick).toBeChecked());
+  expect(screen.getByText(/Годных замеров к записи: 2/)).toBeInTheDocument();
+  fireEvent.click(tick);
+  fireEvent.click(screen.getByRole("button", { name: "Записать 1 замер" }));
+  await waitFor(() => expect(uploaded).toHaveBeenCalledTimes(1));
+  expect(uploaded.mock.calls[0][0]).toMatchObject({ position: 4 });
 });

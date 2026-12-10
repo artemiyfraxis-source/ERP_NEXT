@@ -1063,6 +1063,21 @@ def test_a_stand_limited_upload_without_a_loss_norm_at_the_stand_top_is_refused(
     assert refused.status_code == 422 and "Норма затухания" in refused.json()["detail"], refused.text
 
 
+def _written() -> tuple[int, int, int]:
+    """Строки замеров, события журнала «замер записан» и сообщения очереди «годный замер» в базе."""
+    from sqlalchemy import func, select
+
+    from app.modules.production.infrastructure import ProductionVswrMeasurementRow
+    from app.modules.production.vswr import VSWR_PASSED_TOPIC
+    from app.shared.persistence import AuditEventRow, OutboxMessageRow
+
+    with app.state.production_uow_factory() as uow:
+        count = lambda query: uow.session.execute(query).scalar_one()
+        return (count(select(func.count()).select_from(ProductionVswrMeasurementRow)),
+                count(select(func.count()).select_from(AuditEventRow).where(AuditEventRow.event_type == "production.vswr_recorded")),
+                count(select(func.count()).select_from(OutboxMessageRow).where(OutboxMessageRow.topic == VSWR_PASSED_TOPIC)))
+
+
 def test_preview_judges_a_file_like_the_upload_and_writes_nothing(production_api):
     """«Замеры КСВН партии» (обход ОТК 09.12.2026): проверка до записи идёт тем же путём, что запись, и ничего не пишет."""
     client, _ = production_api
@@ -1075,11 +1090,15 @@ def test_preview_judges_a_file_like_the_upload_and_writes_nothing(production_api
     assert bad.json()["measurement"]["max_vswr"] == pytest.approx(1.42, abs=0.005)
     overview = client.get(f"/api/production/vswr/tasks/{task['id']}").json()
     assert all(row["latest"] is None and row["attempts"] == 0 for row in overview["serials"])
+    # Откат проверки закреплён: ни строки замера, ни события журнала, ни сообщения «годный замер» в очереди.
+    assert _written() == (0, 0, 0)
     # Запись после проверки даёт тот же вердикт; та же проверка теперь говорит «уже записан».
-    written = client.post("/api/production/vswr", json=_body(task, instrument, BAD, position=2, name="sn2.csv"))
-    assert written.json()["measurement"]["verdict"] == bad.json()["measurement"]["verdict"]
-    again = client.post("/api/production/vswr/preview", json=_body(task, instrument, BAD, position=2, name="sn2.csv"))
+    written = client.post("/api/production/vswr", json=_body(task, instrument, GOOD))
+    assert written.json()["measurement"]["verdict"] == good.json()["measurement"]["verdict"]
+    assert _written() == (1, 1, 1)   # запись — та же команда: строка, событие и «годный замер» есть
+    again = client.post("/api/production/vswr/preview", json=_body(task, instrument, GOOD))
     assert again.json()["recorded"] is True
+    assert _written() == (1, 1, 1)
 
 
 def test_preview_refuses_with_the_upload_refusal(production_api):

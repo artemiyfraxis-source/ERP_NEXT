@@ -307,6 +307,8 @@ it("says the reject was recorded after the selection moved on, until the next pi
   fireEvent.click(rowOf(1));
   expect(screen.queryByText("КБ4.3 — брак записан")).not.toBeInTheDocument();
   expect(onPick).toHaveBeenCalledTimes(1);
+});
+
 it("opens the batch measurement files of a VSWR КБ and the task card of the chosen КБ", async () => {
   const task = vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
   const { onOpenTask } = show();

@@ -22,35 +22,41 @@ export function numberKey(text: string): string {
     .replace(/КВ(?=\d)/g, "КБ");
 }
 
-/** Номера изделия, по которым его узнают в имени файла: заводской «FRX.830К.1.КБ1.5», его хвост «КБ1.5», номер ERP. */
-function needles(row: Pick<VswrSerialRow, "factory_number" | "serial_number">): string[] {
-  const list = [row.factory_number ?? "", row.serial_number];
-  const tail = /(?:^|\.)(КБ\d+\.\d+)$/i.exec(row.factory_number ?? "")?.[1];
-  if (tail) list.push(tail);
-  return list.filter(Boolean).map(numberKey);
+/** Номер стоит в имени целиком: перед ним не буква и не цифра, после — не цифра («КБ1.5» не находится в «КБ1.50»). */
+function contains(stem: string, needle: string): boolean {
+  for (let at = stem.indexOf(needle); at >= 0; at = stem.indexOf(needle, at + 1)) {
+    const before = stem[at - 1] ?? "", after = stem[at + needle.length] ?? "";
+    if (!/[0-9A-ZА-Я]/.test(before) && !/[0-9]/.test(after)) return true;
+  }
+  return false;
 }
 
-/** Изделие по имени файла: позиция, если номер одного изделия стоит в имени целиком (после него — не цифра, перед — не
- *  буква/цифра); `null` — номера нет; `"ambiguous"` — подходит к нескольким. */
+/** В имени есть номер проекта («FRX.…», «830К.…»): тогда изделие узнаётся только по полному номеру. */
+const PROJECT_PREFIX = /FRХ|\d+К(?:[^А-Я]|$)/;
+
+/** Изделие по имени файла (ревью #1326: годный файл чужого изделия принял бы его и напечатал паспорт без замера):
+ *  - в имени есть номер проекта — только полный заводской номер изделия ТОЧНО («FRX.831К.1.КБ1.5» в окне 830К.1 — нет);
+ *  - номер ERP «ПЗ-0004-0003» — тоже полный;
+ *  - хвост «КБ1.5» — только если в имени нет номера проекта вовсе.
+ *  `null` — не сопоставлено (строка ждёт явного выбора изделия), `"ambiguous"` — подходит к нескольким. */
 export function matchFile(fileName: string, rows: Array<Pick<VswrSerialRow, "position" | "factory_number" | "serial_number">>): number | null | "ambiguous" {
   const stem = numberKey(fileName.replace(/\.[^.]+$/, ""));
+  const prefixed = PROJECT_PREFIX.test(stem);
   const found = new Set<number>();
   for (const row of rows) {
-    for (const needle of needles(row)) {
-      let at = stem.indexOf(needle);
-      while (at >= 0) {
-        const before = stem[at - 1] ?? "", after = stem[at + needle.length] ?? "";
-        if (!/[0-9A-ZА-Я]/.test(before) && !/[0-9]/.test(after)) { found.add(row.position); break; }
-        at = stem.indexOf(needle, at + 1);
-      }
-    }
+    const full = [row.factory_number ?? "", row.serial_number].filter(Boolean).map(numberKey);
+    const tail = /(?:^|\.)(КБ\d+\.\d+)$/i.exec(row.factory_number ?? "")?.[1];
+    if (full.some((needle) => contains(stem, needle)) || (!prefixed && tail && contains(stem, numberKey(tail)))) found.add(row.position);
   }
   if (found.size > 1) return "ambiguous";
   return found.size ? [...found][0] : null;
 }
 
 type Check = { state: "idle" } | { state: "checking" } | { state: "ok" | "recorded"; preview: VswrPreview } | { state: "refused"; error: string };
-type Row = { key: string; file: File; position: number | null; matched: "file" | "none" | "ambiguous" | "picked"; check: Check; written?: string; failed?: string };
+/** `ticked` — галочка «записать»: по умолчанию стоит у проверенной строки; изделие без номера в имени — только явным выбором. */
+type Row = { key: string; file: File; position: number | null; matched: "file" | "none" | "foreign" | "ambiguous" | "picked"; check: Check; ticked?: boolean; written?: string; failed?: string };
+/** Не больше двух проверок разом: файл до 6 МБ разбирается на сервере. */
+const IN_FLIGHT = 2;
 
 const vswr2 = (value: number) => formatNumber(value, { digits: 2, minDigits: 2 });
 const mhz = (value: number | null | undefined) => (value == null ? "" : formatNumber(value, { digits: 0 }));
@@ -72,12 +78,19 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   const [instrumentId, setInstrumentId] = useState(() => { const id = savedVna(); return analysers.some((item) => item.id === id) ? id : ""; });
   const [rows, setRows] = useState<Row[]>([]);
   const [reason, setReason] = useState("");
+  // Причина уходит на проверку по уходу из поля или после паузы в наборе — не на каждую букву.
+  const [reasonCommitted, setReasonCommitted] = useState("");
+  useEffect(() => { const timer = setTimeout(() => setReasonCommitted(reason.trim()), 700); return () => clearTimeout(timer); }, [reason]);
   const [writing, setWriting] = useState(false);
   const [confirmClose, setConfirmClose] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const seq = useRef(0);
   const checkSeq = useRef<Record<string, number>>({});
+  const checkedWith = useRef<Record<string, string>>({});
+  const queue = useRef<string[]>([]);
+  const inFlight = useRef(0);
+  const live = useRef({ rows: [] as Row[], instrumentId: "", reason: "" });
 
   useEffect(() => {
     let live = true;
@@ -93,18 +106,21 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   const duplicate = (row: Row) => row.position != null && (taken.get(row.position) ?? 0) > 1;
   const needsReason = (row: Row) => (serialAt(row.position)?.attempts ?? 0) > 0;
   const reasonNeeded = rows.some((row) => row.position != null && !row.written && needsReason(row));
+  live.current = { rows, instrumentId, reason: reasonCommitted };
+  /** Что проверка строки учитывает: изделие, прибор и — только у изделий с прежним замером — причину. */
+  const inputsOf = (row: Row) => `${row.position}|${instrumentId}|${needsReason(row) ? reasonCommitted : ""}`;
 
   const patch = (key: string, change: Partial<Row>) => setRows((current) => current.map((row) => (row.key === key ? { ...row, ...change } : row)));
 
-  async function check(row: Row) {
-    const serial = serialAt(row.position);
-    if (row.written) return;
-    if (!overview || !serial || !instrumentId || duplicate(row)) { patch(row.key, { check: { state: "idle" } }); return; }
+  async function check(key: string) {
+    const row = live.current.rows.find((entry) => entry.key === key);
+    const serial = row ? serialAt(row.position) : undefined;
+    if (!row || !serial || row.written) return;
     const mine = (checkSeq.current[row.key] ?? 0) + 1;
     checkSeq.current[row.key] = mine;
     patch(row.key, { check: { state: "checking" }, failed: undefined });
     try {
-      const answer = await productionApi.previewVswr(await payloadOf(row, serial));
+      const answer = await productionApi.previewVswr(await payloadOf(row, serial, live.current.instrumentId, live.current.reason));
       if (checkSeq.current[row.key] !== mine) return;
       patch(row.key, { check: { state: answer.recorded ? "recorded" : "ok", preview: answer.measurement } });
     } catch (reasonError) {
@@ -112,29 +128,51 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
       patch(row.key, { check: { state: "refused", error: reasonError instanceof Error ? reasonError.message : "Файл не проверен" } });
     }
   }
-  async function payloadOf(row: Row, serial: VswrSerialRow) {
+  async function payloadOf(row: Row, serial: VswrSerialRow, instrument: string, remeasure: string) {
     const band = overview?.norm.band_mhz;
     return {
-      task_id: taskId, position: serial.position, instrument_id: instrumentId, file_name: row.file.name, file_base64: await readBase64(row.file),
+      task_id: taskId, position: serial.position, instrument_id: instrument, file_name: row.file.name, file_base64: await readBase64(row.file),
       band_from_mhz: band?.[0] ?? null, band_to_mhz: band?.[1] ?? null,
-      ...(serial.attempts > 0 && reason.trim() ? { remeasure_reason: reason.trim() } : {}),
+      ...(serial.attempts > 0 && remeasure ? { remeasure_reason: remeasure } : {}),
     };
   }
+  function pump() {
+    while (inFlight.current < IN_FLIGHT && queue.current.length) {
+      const key = queue.current.shift()!;
+      inFlight.current += 1;
+      void check(key).finally(() => { inFlight.current -= 1; pump(); });
+    }
+  }
 
-  // Проверка заново, когда сменился прибор, причина повторного измерения или изделие строки (и набор строк).
-  // Во время записи не перепроверяем: записанная строка сохраняет свой вердикт, у следующих запись идёт по проверенному.
-  const signature = rows.map((row) => `${row.key}:${row.position}`).join("|");
+  // Проверяется только строка, у которой изменилось то, от чего зависит её вердикт (изделие, прибор, причина — у изделий с
+  // прежним замером); очередь — не больше двух запросов разом. Во время записи не перепроверяем.
+  const signature = rows.map((row) => `${row.key}:${row.written ? "w" : inputsOf(row)}:${duplicate(row) ? "d" : ""}`).join("|");
   useEffect(() => {
     if (!overview || writing) return;
-    for (const row of rows) if (!row.written) void check(row);
-  }, [overview, instrumentId, reasonNeeded ? reason.trim() : "", signature, writing]);
+    for (const row of rows) {
+      if (row.written) continue;
+      if (!serialAt(row.position) || !instrumentId || duplicate(row)) {
+        delete checkedWith.current[row.key];
+        if (row.check.state !== "idle") patch(row.key, { check: { state: "idle" } });
+        continue;
+      }
+      const inputs = inputsOf(row);
+      if (checkedWith.current[row.key] === inputs) continue;
+      checkedWith.current[row.key] = inputs;
+      checkSeq.current[row.key] = (checkSeq.current[row.key] ?? 0) + 1;   // ответ прежней проверки больше не нужен
+      if (!queue.current.includes(row.key)) queue.current.push(row.key);
+      if (row.check.state !== "checking") patch(row.key, { check: { state: "checking" } });
+    }
+    pump();
+  }, [overview, signature, writing]);
 
   function addFiles(list: FileList | File[] | null) {
     if (!list) return;
     const added: Row[] = Array.from(list).map((file) => {
       const found = matchFile(file.name, serials);
       return { key: `f${++seq.current}`, file, position: typeof found === "number" ? found : null,
-        matched: found === "ambiguous" ? "ambiguous" : found == null ? "none" : "file", check: { state: "idle" } };
+        matched: found === "ambiguous" ? "ambiguous" : found != null ? "file"
+          : PROJECT_PREFIX.test(numberKey(file.name.replace(/\.[^.]+$/, ""))) ? "foreign" : "none", check: { state: "idle" } };
     });
     setRows((current) => [...current, ...added]);
   }
@@ -147,7 +185,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
     if (id) { try { localStorage.setItem(VNA_KEY, id); } catch { /* the choice still works without storage */ } }
   }
 
-  const ready = rows.filter((row) => !row.written && row.check.state === "ok" && !duplicate(row));
+  const ready = rows.filter((row) => !row.written && row.check.state === "ok" && !duplicate(row) && row.ticked !== false);
   const checking = rows.some((row) => row.check.state === "checking");
   const pending = rows.filter((row) => !row.written);
   const matchedCount = pending.filter((row) => row.position != null && !duplicate(row)).length;
@@ -163,7 +201,7 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
       const serial = serialAt(row.position);
       if (!serial) continue;
       try {
-        await productionApi.uploadVswr(await payloadOf(row, serial));
+        await productionApi.uploadVswr(await payloadOf(row, serial, instrumentId, reasonCommitted));
         written += 1;
         patch(row.key, { written: "записан" });
       } catch (reasonError) {
@@ -209,13 +247,14 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
         </div>
         {reasonNeeded && <div className="qcbf-reason">
           <label>Причина повторного измерения (изделия, у которых замер уже есть)
-            <input value={reason} maxLength={500} autoComplete="off" disabled={writing} onChange={(event) => setReason(event.target.value)} /></label>
-          <RemeasurePresets reason={reason} onPick={setReason} />
+            <input value={reason} maxLength={500} autoComplete="off" disabled={writing} onChange={(event) => setReason(event.target.value)}
+              onBlur={() => setReasonCommitted(reason.trim())} /></label>
+          <RemeasurePresets reason={reason} onPick={(text) => { setReason(text); setReasonCommitted(text.trim()); }} />
         </div>}
         {!rows.length ? <p className="empty qcbf-empty">Файлы ещё не выбраны. Изделие берётся из имени файла: «FRX.830К.1.КБ1.5.s1p» или «КБ1.5.csv».</p>
           : <div className="qcp-table qcbf-table"><table aria-label="Файлы замеров партии">
-            <colgroup><col className="c-file" /><col className="c-item" /><col className="c-num" /><col className="c-num" /><col className="c-verdict" /><col /><col className="c-x" /></colgroup>
-            <thead><tr><th scope="col">Файл</th><th scope="col">Изделие</th><th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">на частоте, МГц</th>
+            <colgroup><col className="c-cb" /><col className="c-file" /><col className="c-item" /><col className="c-num" /><col className="c-num" /><col className="c-verdict" /><col /><col className="c-x" /></colgroup>
+            <thead><tr><th scope="col" aria-label="Записать" /><th scope="col">Файл</th><th scope="col">Изделие</th><th scope="col" className="num">Макс. КСВН</th><th scope="col" className="num">на частоте, МГц</th>
               <th scope="col">Вердикт</th><th scope="col">Что будет записано</th><th scope="col" aria-label="Убрать" /></tr></thead>
             <tbody>{rows.map((row) => {
               const preview = row.check.state === "ok" || row.check.state === "recorded" ? row.check.preview : null;
@@ -224,7 +263,9 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               let tone = "";
               if (row.written) { what = "записан"; tone = "tone-ok"; }
               else if (row.failed) { what = `не записан: ${row.failed}`; tone = "tone-danger"; }
-              else if (row.position == null) { what = row.matched === "ambiguous" ? "номер подходит к нескольким изделиям — выберите изделие" : "номера изделия в имени файла нет — выберите изделие"; tone = "tone-warn"; }
+              else if (row.position == null) { what = row.matched === "ambiguous" ? "номер подходит к нескольким изделиям — выберите изделие"
+                : row.matched === "foreign" ? "в имени номер изделия не из этой КБ — не записывается, пока не выбрано изделие"
+                : "номера изделия в имени файла нет — выберите изделие"; tone = "tone-warn"; }
               else if (twice) { what = "второй файл на это изделие — выберите другое или уберите строку"; tone = "tone-warn"; }
               else if (!instrumentId) { what = "выберите прибор"; tone = "tone-warn"; }
               else if (row.check.state === "checking" || row.check.state === "idle") what = "проверяю…";
@@ -233,6 +274,8 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               else what = `замер, попытка ${preview!.attempt}${preview!.verdict === "fail" ? " · решение «Брак…» — в карточке изделия" : ""}`;
               const verdictTone = preview?.verdict === "pass" ? "ok" : preview?.verdict === "fail" ? "bad" : "wait";
               return <tr key={row.key} className={row.written ? "qcbf-done" : undefined}>
+                <td className="cb">{!row.written && <input type="checkbox" aria-label={`Записать ${row.file.name}`} disabled={writing || row.check.state !== "ok" || twice}
+                  checked={row.check.state === "ok" && !twice && row.ticked !== false} onChange={(event) => patch(row.key, { ticked: event.target.checked })} />}</td>
                 <td className="file" title={row.file.name}>{row.file.name}</td>
                 <td>{row.written ? <b>{serialAt(row.position)?.factory_number ?? serialAt(row.position)?.serial_number}</b>
                   : <select aria-label={`Изделие для файла ${row.file.name}`} value={row.position ?? ""} disabled={writing}
@@ -250,6 +293,8 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               </tr>;
             })}</tbody>
           </table></div>}
+        {good > 0 && <p className="muted qcbf-after">Годных замеров к записи: {good}. По годному замеру ERP сама примет изделие в ОТК и отправит паспорт на принтер ОТК,
+          если чек-лист изделия больше ничего не ждёт; иначе изделие ждёт «Годно» в карточке.</p>}
       </div>
       <footer className="qcw-foot">
         <span className="muted qcbf-sum" role="status">{rows.length ? [`${pending.length} ${plural(pending.length, ["файл", "файла", "файлов"])}`, `сопоставлено ${matchedCount}`,

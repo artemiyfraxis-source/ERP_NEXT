@@ -38,6 +38,7 @@ from app.modules.production.vswr import (
     VSWR_FILE_LIMIT,
     LossVerdict,
     RecordVswrCommand,
+    preview_vswr,
     VswrMeasurement,
     VswrFileInput,
     VswrVerdict,
@@ -626,13 +627,9 @@ def preview_measurement(
     измерения; транзакция не фиксируется (выход из единицы работы без commit — откат), поэтому вердикт до записи — ровно
     тот, что запишет POST, а отказ — тот же 422/404 с текстом."""
     command = _record_command(payload, principal, now, uow_factory, techcards_factory, refs_factory)
-    with uow_factory() as uow:
-        serial = uow.serials.by_position(command.task_id, command.position)
-        before = {item.id for item in uow.vswr.list_for_serial(serial.id)} if serial is not None else set()
-        measurement = _guard(lambda: record_vswr(command, uow, manage_transaction=False))
-        result = _measurement_result(measurement)
-        # Тот же файл уже записан этому изделию (`record_vswr` возвращает прежний замер): запись его не повторит.
-        recorded = measurement.id in before
+    # Файл разбирается и судится ДО входа в единицу работы (как у записи); под замком — та же короткая часть, без commit.
+    measurement, recorded = _guard(lambda: preview_vswr(command, uow_factory()))
+    result = _measurement_result(measurement)
     keep = ("serial_id", "attempt", "band_mhz", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "verdict", "verdict_name",
             "awaits_confirmation", "vswr_verdict", "loss", "verdict_reason", "file_name")
     return {"measurement": {key: result[key] for key in keep}, "position": payload.position, "recorded": recorded}
