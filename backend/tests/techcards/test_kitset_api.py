@@ -92,23 +92,52 @@ def test_the_kit_goes_out_exactly_to_the_need_without_the_scrap_allowance(kitset
     wire = client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["components"][0]
     assert (wire["unit"], wire["scrap"], wire["batch"]) == ("м", "5", "15")
 
-    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"})
+    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]})
     assert issued.status_code == 200, issued.text
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
     assert sum(line.requirement for line in kb1.lines if line.name == "UL1007 22AWG") == Decimal("15")
 
 
+def test_only_the_ticked_kb_gets_a_request_and_a_bad_pick_is_refused_by_name(kitset_api):
+    """663К.3 (09.12.2026): the send added a КБ nobody chose. Now only the chosen index is sent; no list = 422."""
+    client, _lot = kitset_api
+    _load(client)
+    url = "/api/techcards/kitsets/708К.4/issue"
+    deadline = {"deadline": "2026-10-10"}
+
+    assert client.post(url, json=deadline).status_code == 422  # indexes omitted
+    assert client.post(url, json={**deadline, "indexes": []}).status_code == 422  # empty list
+    unknown = client.post(url, json={**deadline, "indexes": ["КБ9"]})
+    assert unknown.status_code == 422 and "КБ9" in unknown.json()["detail"]
+
+    first = client.post(url, json={**deadline, "indexes": ["КБ1"]})
+    assert first.status_code == 200, first.text
+    assert [item["index"] for item in first.json()["created"]] == ["КБ1"]
+    with app.state.fulfillment_uow_factory() as uow:
+        assert [request.purpose for request in uow.fulfillment.list(limit=10)] == ["708К.4 · КБ1 · Жгут питания"]
+
+    again = client.post(url, json={**deadline, "indexes": ["КБ1", "КБ2"]})
+    assert again.status_code == 422 and "КБ1: уже отправлена" in again.json()["detail"]
+    with app.state.fulfillment_uow_factory() as uow:
+        assert len(uow.fulfillment.list(limit=10)) == 1  # the refusal is all-or-nothing
+
+    second = client.post(url, json={**deadline, "indexes": ["КБ2"]})
+    assert second.status_code == 200, second.text
+    assert [item["index"] for item in second.json()["created"]] == ["КБ2"]
+
+
 def test_a_second_send_creates_nothing_and_the_state_lists_the_sent_kb(kitset_api):
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
 
-    again = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"})
+    again = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]})
 
-    assert again.status_code == 409
+    assert again.status_code == 422
     assert again.json()["detail"] == (
-        "Все КБ проекта 708К.4 уже отправлены: КБ1 (REQ.26.0000001), КБ2 (REQ.26.0000002)."
+        "Не отправлено — КБ1: уже отправлена, заявка REQ.26.0000001 (Новая); "
+        "КБ2: уже отправлена, заявка REQ.26.0000002 (Новая)."
     )
     state = client.get("/api/techcards/kitsets/708К.4/issue").json()
     assert [(row["index"], row["request"]["no"], row["request"]["status"]) for row in state["assemblies"]] == [
@@ -284,7 +313,7 @@ def test_spec_edits_survive_refresh_and_issue_reserves_picked_lot(kitset_api):
 
     missing = client.post("/api/techcards/kitsets/708К.4/issue", json={})
     assert missing.status_code == 422
-    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"})
+    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]})
     assert issued.status_code == 200, issued.text
     body = issued.json()
     assert body["message"].startswith("Заявок создано: 2, из них ждут поставки: 2")
@@ -314,7 +343,7 @@ def test_piece_lines_default_to_no_scrap_and_batch_in_whole_pieces_up_to_the_iss
     housing = client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["components"][1]
     assert housing["batch"] == "16"  # 1,5 × 10 × 1,05 = 15,75 → 16 шт
 
-    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"})
+    issued = client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]})
     assert issued.status_code == 200, issued.text
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
@@ -695,7 +724,7 @@ def _side_effects(lot):
 def test_manual_stage_change_previews_skips_needs_a_reason_back_and_closes_the_skipped_kits(kitset_api):
     client, lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     before = _side_effects(lot)
 
     preview = client.get("/api/techcards/kitsets/708К.4/status/preview", params={"value": "Отгружено"})
@@ -748,7 +777,7 @@ def test_manual_stage_change_previews_skips_needs_a_reason_back_and_closes_the_s
 def test_stage_apply_with_a_stale_preview_token_is_409_and_writes_nothing(kitset_api):
     client, lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     preview = client.get("/api/techcards/kitsets/708К.4/status/preview", params={"value": "В работе"}).json()
     before = _side_effects(lot)
 
@@ -1216,7 +1245,7 @@ def test_a_kit_line_marked_absent_makes_the_position_short_and_is_ordered_once(k
     client.put("/api/techcards/kitsets/708К.4/lines", json={"edits": [
         {"index": "КБ1", "art": "43025-0400", "per": "1", "scrap": "0"},
     ]})
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
     line = next(item for item in kb1.lines if item.article == "43025-0400")
@@ -1256,7 +1285,7 @@ def test_technologist_adds_a_component_that_goes_into_the_kit_and_survives_refre
     card = client.get("/api/techcards/kitsets/708К.4").json()
     assert "ТТК 4,8/1,6мм" in [item["art"] for item in card["assemblies"][0]["components"]]
 
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
     assert "Трубка ТТК 4,8/1,6" in [line.name for line in kb1.lines]
@@ -1337,7 +1366,7 @@ def test_a_run_typed_in_erp_reaches_finished_goods_the_kit_request_and_survives_
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     card = client.get("/api/techcards/kitsets/708К.4").json()
     assert (card["assemblies"][0]["run"], card["assemblies"][0]["run_manual"]) == ("10", False)
 
@@ -1391,7 +1420,7 @@ def test_a_kit_already_issued_keeps_the_new_run_and_says_why_its_request_did_not
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     with app.state.fulfillment_uow_factory() as uow:
         kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
         uow.fulfillment.add(replace(kb1, status=FulfillmentStatus.ISSUED))
@@ -1419,7 +1448,7 @@ def test_a_kit_request_changed_meanwhile_is_read_again_once(kitset_api, monkeypa
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     real, calls = flow.resize_to_run, []
 
     def racing(command, uow):
@@ -1438,7 +1467,7 @@ def test_a_kit_request_changed_meanwhile_is_read_again_once(kitset_api, monkeypa
 def test_a_references_failure_after_the_save_is_reported_not_a_500(kitset_api, monkeypatch):
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
 
     version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
 
@@ -1537,7 +1566,7 @@ def test_a_kit_with_a_closed_remainder_reads_without_a_crash_and_is_not_picked(k
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     with app.state.fulfillment_uow_factory() as uow:
         request = next(item for item in uow.fulfillment.list(limit=10) if "КБ1" in item.purpose)
         uow.fulfillment.add(replace(
@@ -1590,7 +1619,7 @@ def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api
     app.dependency_overrides[authenticated_principal] = _principal({
         "projects": "view", "production": "view", "quality": "view", "shipping": "view", "fulfillment": "view",
     })
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 403
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 403
     full = client.get("/api/techcards/kitsets/708К.4/now").json()
     assert full["rights"] == {"work": True, "quality": True, "shipping": True, "kitting": True}
     kb = full["kbs"][0]
@@ -1598,7 +1627,7 @@ def test_where_now_shows_only_numbers_of_sections_the_reader_can_open(kitset_api
         "0", 0, "0", "0", "0", "0", "не отправлена",
     )
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "edit"})
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     app.dependency_overrides[authenticated_principal] = _principal({"projects": "view", "fulfillment": "view"})
     sent = client.get("/api/techcards/kitsets/708К.4/now").json()["kbs"][0]
     assert (sent["kit"], sent["kit_request"]) == ("отправлена", "REQ.26.0000001")
@@ -1617,7 +1646,7 @@ def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statemen
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     app.dependency_overrides[authenticated_principal] = _principal({
         "projects": "edit", "production": "view", "quality": "view", "shipping": "view", "fulfillment": "view",
     })
@@ -1652,7 +1681,7 @@ def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statemen
         assert now_reads <= 14, statements
         assert card_reads <= 12, statements
         _load(client, number="709К.1")
-        assert client.post("/api/techcards/kitsets/709К.1/issue", json={"deadline": "2026-10-10"}).status_code == 200
+        assert client.post("/api/techcards/kitsets/709К.1/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
         assert measure()[:2] == (now_reads, card_reads)
     finally:
         event.remove(Engine, "before_cursor_execute", count)
@@ -1717,7 +1746,7 @@ def test_the_run_preview_shows_what_the_save_will_do_and_leaves_nothing_behind(k
     «Истории» — и после него в базе ни одной изменённой строки, ни записи журнала, аудита или исходящего события."""
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
     before = _rows()
 
@@ -1767,7 +1796,7 @@ def test_a_lost_answer_is_explained_and_the_follow_ups_can_be_sent_again(kitset_
     (а не голый 409); тот же тираж с новой версией пересчитывает «Заказано» и заявку снова, без второй записи журнала."""
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
     real, calls = flow.resize_to_run, []
 
@@ -1815,7 +1844,7 @@ def test_a_warning_that_appeared_after_the_preview_refuses_the_save_until_seen(k
 
     client, _lot = kitset_api
     _load(client)
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
     payload = {"index": "КБ1", "run": 90, "version": version}
     assert client.post("/api/techcards/kitsets/708К.4/run/preview", json=payload).json()["warnings"] == []

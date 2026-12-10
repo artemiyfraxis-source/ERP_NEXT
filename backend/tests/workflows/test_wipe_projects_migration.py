@@ -193,7 +193,7 @@ def database(tmp_path, monkeypatch):
         "index": "КБ1", "art": "43025-0400", "per": "2", "scrap": "0", "name": "Корпус Molex",
         "lot": {"lot_id": lots[0]["lot_id"], "warehouse": "ЦАР", "grn": "FRX.26.0000001", "package": ""},
     }]})
-    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10", "indexes": ["КБ1", "КБ2"]}).status_code == 200
     create_project_techcard(CreateProjectTechcardCommand(
         project="708К.4", item_index="КБ1", product_name="Жгут питания", source_calculation="",
         deadline=None, actor=ACTOR, now=NOW,

@@ -311,7 +311,7 @@ def test_issue_takes_the_reserve_over_without_counting_twice(env):
     save(client, item)
     assert stored(item).reserved == Decimal("15")
 
-    issued = client.post(f"/api/techcards/kitsets/{PROJECT}/issue", json={"deadline": "2026-10-20"})
+    issued = client.post(f"/api/techcards/kitsets/{PROJECT}/issue", json={"deadline": "2026-10-20", "indexes": ["КБ1", "КБ2"]})
 
     assert issued.status_code == 200, issued.text
     assert issued.json()["reserve_error"] == ""

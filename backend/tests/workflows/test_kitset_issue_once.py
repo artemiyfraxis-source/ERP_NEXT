@@ -133,3 +133,54 @@ def test_a_partly_issued_kit_is_not_resized(factory):
         _resize(factory, card, "КБ1", "2", "5")
 
     assert requests(factory)[0].kb_quantity == 2
+
+
+def _four_kb_kitset():
+    from dataclasses import replace
+    card = kitset("663К.3", 4)
+    empty = replace(card.assemblies[3], components=())
+    return card, replace(card, assemblies=card.assemblies[:3] + (empty,))
+
+
+def test_663k3_kb1_to_kb3_sent_kb4_not_ticked_creates_nothing_for_kb4(factory):
+    """Prod 09.12.2026: КБ1–КБ3 had requests, the press added КБ4 too. Now КБ4 goes only when it is chosen."""
+    card, _ = _four_kb_kitset()
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory, indexes=["КБ1", "КБ2", "КБ3"])
+    assert sorted(request.purpose.split(" · ")[1] for request in requests(factory)) == ["КБ1", "КБ2", "КБ3"]
+
+    result = issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory, indexes=["КБ4"])
+
+    assert [item["index"] for item in result.created] == ["КБ4"]
+    assert len(requests(factory)) == 4
+    assert sum("· КБ4 ·" in request.purpose for request in requests(factory)) == 1
+
+
+def test_only_the_chosen_kb_is_sent_the_others_stay_untouched(factory):
+    card = kitset("663К.3", 3)
+
+    result = issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory, indexes=["КБ2"])
+
+    assert [item["index"] for item in result.created] == ["КБ2"]
+    assert result.already == [] and result.skipped == []
+    assert [request.purpose.split(" · ")[1] for request in requests(factory)] == ["КБ2"]
+
+
+def test_a_bad_pick_is_refused_by_kb_name_and_nothing_is_created(factory):
+    from app.workflows.project_kitset import KitsetValidationError
+    card, with_empty = _four_kb_kitset()
+    issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory, indexes=["КБ1"])
+
+    with pytest.raises(KitsetValidationError) as refused:
+        issue_from_kitset(with_empty, DEADLINE, ACTOR, NOW, factory, indexes=["КБ1", "КБ2", "КБ4", "КБ9"])
+
+    text = str(refused.value)
+    assert "КБ1: уже отправлена, заявка REQ.26.0000001" in text
+    assert "КБ4: нет состава" in text and "КБ9: такой КБ нет" in text and "КБ2:" not in text
+    assert len(requests(factory)) == 1
+    with pytest.raises(KitsetValidationError, match="Отметьте КБ"):
+        issue_from_kitset(card, DEADLINE, ACTOR, NOW, factory, indexes=[])
+
+
+def test_the_issue_state_carries_the_run_for_the_window(factory):
+    (row, *_rest) = kitset_issue_state(kitset("663К.3", 1), factory)
+    assert row["run"] == "2"

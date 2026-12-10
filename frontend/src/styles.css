@@ -1707,7 +1707,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .kit-modal h3 { margin: 0; font-size: 16px; font-weight: 600; }
 /* «Отправить на комплектацию»: КБ проекта — уйдёт / уже отправлена (номер заявки) / нет состава. */
 .issue-kbs { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
-.issue-kbs li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 10px; }
+.issue-kbs li { display: grid; grid-template-columns: 20px 64px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 10px; }
 .issue-kbs li + li { border-top: 1px solid var(--border); }
 .issue-kbs li.muted { color: var(--muted-foreground); background: var(--accent); }
 .issue-kb-state { white-space: nowrap; }
