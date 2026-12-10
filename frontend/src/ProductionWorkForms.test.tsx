@@ -282,18 +282,18 @@ it("скрытые поля брака не отправляются, когда
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
   fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
-  // 5 из 40: «Продолжаю эту работу» включено само — сдача части не заканчивает работу.
-  expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "", continue_work: true });
+  // 5 из 40: «Продолжаю эту работу» само не включается — сдача без галочки заканчивает работу.
+  expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "" });
 });
 
-it("«Продолжаю эту работу»: включено, пока в коробке остаются штуки; снятая галочка заканчивает работу", async () => {
+it("«Продолжаю эту работу»: галочка есть, пока в коробке остаются штуки, и сама не включена; отмеченная — работа продолжается", async () => {
   const { calls } = shop({ limit: "37" });
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
   const keep = within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу — в коробке останется 17 шт/ });
-  expect(keep).toBeChecked();
+  expect(keep).not.toBeChecked();
   // Всё из коробки — продолжать нечего, галочки нет.
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "37" } });
   expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
@@ -301,7 +301,7 @@ it("«Продолжаю эту работу»: включено, пока в к
   fireEvent.click(within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу/ }));
   fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
-  expect(posted(calls, "/submit")[0].body).not.toHaveProperty("continue_work");
+  expect(posted(calls, "/submit")[0].body).toMatchObject({ good_quantity: "20", continue_work: true });
 });
 
 it("после последнего этапа этикетка говорит, что коробку несут в ОТК", async () => {
