@@ -6,6 +6,7 @@ import { equipmentSetupApi, type SetupViewer } from "./equipmentSetupApi";
 import { EquipmentSetupPage } from "./EquipmentSetupPage";
 import { machinesApi, usePolled, type MachineRow, type MachineTaskContext, type Tone } from "./machinesApi";
 import { MachineSetupPart } from "./MachineSetup";
+import { MachineSetupWindow } from "./MachineSetupWindow";
 import { MachineWorkCard } from "./MachineWorkCard";
 import { WorkJournal } from "./ManualJobsPage";
 import { MarkingMachineCard } from "./MarkingMachineCard";
@@ -377,7 +378,10 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
             // Карточка «счёт вручную» уступает место «Наладке» и «Журналу», а не лежит под ними (окно на окне — только подтверждение).
             ? !setupOf && !journalOf && <MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} />
             : opened && <MachineInfo row={opened} close={closeMachine} canWrite={canWrite} saved={() => undefined} journal={opened.equipment_id ? () => setJournalOf(opened) : undefined} />}
-    {setupOf && <SetupWindow row={setupOf} canWrite={canWrite} setupViewer={setupViewer} close={() => setSetupOf(null)} saved={() => undefined} />}
+    {setupOf && (hasWorkCard(setupOf)
+      // Станок без связи: наладка одним окном — нужно по ЭТК с допуском, стоит сейчас, настроено, итог (RD7).
+      ? <MachineSetupWindow row={setupOf} canWrite={canWrite} close={() => setSetupOf(null)} />
+      : <SetupWindow row={setupOf} canWrite={canWrite} setupViewer={setupViewer} close={() => setSetupOf(null)} saved={() => undefined} />)}
     {journalOf?.equipment_id && <PageWindow label={`Журнал · ${titleOf(journalOf)}`} close={() => setJournalOf(null)} width={1400} dismissable>
       <section className="panel machine-card">
       <header className="machine-card-head"><strong>Журнал · {titleOf(journalOf)}</strong>
