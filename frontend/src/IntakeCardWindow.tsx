@@ -133,22 +133,22 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
           : <><th>ГРН</th><th>Качество</th><th>Принято</th><th className="num">На складе</th><th className="num">Можно упаковать</th><th>Разрешение</th></>}</tr></thead>
         <tbody>{card.kbs.map((kb) => production
-          ? <tr key={kb.item_index}>{takeable.length > 0 && <td>{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td>{kb.item_index}</td><td>{kb.name}</td><td className="num">{formatNumber(num(kb.needed))}</td><td className="num">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}</td>
-            <td className="num">{handedOf(kb) > 0 ? formatNumber(handedOf(kb)) : dash}</td><td className="num">{num(kb.accepted) > 0 ? formatNumber(num(kb.accepted)) : dash}</td>
-            <td className="num">{takeable.includes(kb) && rights.canWarehouse
+          ? <tr key={kb.item_index}>{takeable.length > 0 && <td className="bt-check">{takeable.includes(kb) ? <input type="checkbox" aria-label={`Отметить ${kb.item_index}`} checked={chosen.has(kb.item_index)} onChange={() => toggle(kb.item_index)} /> : null}</td>}<td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td><td className="num" data-label="Заказано">{formatNumber(num(kb.needed))}</td><td className="num" data-label="Запущено">{num(kb.launched) > 0 ? formatNumber(num(kb.launched)) : dash}</td>
+            <td className="num" data-label="Сдано цехом">{handedOf(kb) > 0 ? formatNumber(handedOf(kb)) : dash}</td><td className="num" data-label="Принято">{num(kb.accepted) > 0 ? formatNumber(num(kb.accepted)) : dash}</td>
+            <td className={`num${takeable.includes(kb) && rights.canWarehouse ? " bt-act" : ""}`} data-label="Остаток">{takeable.includes(kb) && rights.canWarehouse
               ? <button type="button" className="secondary small" disabled={busy} aria-label={`Принять ${kb.item_index}`} onClick={() => onAccept([kb])}>{piecesReady(kb) > 0 ? `Принять ${formatNumber(piecesReady(kb))}${NBSP}${kb.unit}…` : "Принять…"}</button>
               : leftOf(kb) > 0 ? formatNumber(leftOf(kb)) : dash}</td>
-            <td className="muted" title={kb.tasks.map((task) => `${task.number} · сдано ${task.delivered} из ${task.quantity}`).join("\n")}>{kb.tasks.map((task) => task.number).join(", ") || "—"}</td></tr>
+            <td className="muted" data-label="Задания" title={kb.tasks.map((task) => `${task.number} · сдано ${task.delivered} из ${task.quantity}`).join("\n")}>{kb.tasks.map((task) => task.number).join(", ") || "—"}</td></tr>
           : (shares(kb).length ? shares(kb) : [null]).map((share, index) => <tr key={`${kb.item_index}:${share?.grn ?? index}`}>
-            <td>{kb.item_index}</td><td>{kb.name}</td>
-            <td>{share?.grn ? print(share.grn) : dash}
+            <td className="bt-kb">{kb.item_index}</td><td className="bt-name">{kb.name}</td>
+            <td data-label="ГРН">{share?.grn ? print(share.grn) : dash}
               {share?.act && rights.canRollback && <> <button type="button" className="link-button" title="Карточка акта приёмки: откат" aria-label={`Откатить акт приёмки ${share.act.grn}`}
                 onClick={() => onRollback(kb, share.act!, share.quantity)}>Откатить…</button></>}</td>
-            <td>{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <QualityChip passport={share.act} /> : dash}</td>
-            <td>{share?.act ? formatDay(share.act.received_at) : dash}</td>
-            <td className="num">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
-            <td className="num">{index === 0 ? formatNumber(permittedPack(kb)) : ""}</td>
-            <td>{index === 0 ? (permittedPack(kb) > 0 || (kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed
+            <td data-label="Качество">{share?.act?.grn_contract_version === 1 || share?.act?.quality_state ? <QualityChip passport={share.act} /> : dash}</td>
+            <td data-label="Принято">{share?.act ? formatDay(share.act.received_at) : dash}</td>
+            <td className="num" data-label="На складе">{share ? `${formatNumber(share.quantity)}${NBSP}${kb.unit}` : `${formatNumber(packable(kb))}${NBSP}${kb.unit}`}</td>
+            <td className="num" data-label="Можно упаковать">{index === 0 ? formatNumber(permittedPack(kb)) : ""}</td>
+            <td className={index === 0 && permittedPack(kb) <= 0 && !(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed && card.action?.id === "permit" && rights.canEdit ? "bt-act" : undefined} data-label="Разрешение">{index === 0 ? (permittedPack(kb) > 0 || (kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed
               ? <span className="tone-ok">{(kb as IntakeRow & { pack_auto_allowed?: boolean }).pack_auto_allowed ? "не нужно: весь заказ принят" : "разрешено"}</span> : (card.action?.id === "permit" && rights.canEdit
                 ? <button type="button" className="secondary small" disabled={busy} aria-label={`Разрешить упаковку ${kb.item_index}`} onClick={() => onAction(card, card.action!)}>Разрешить…</button>
                 : <span className="tone-warn">нужно разрешение</span>)) : ""}</td></tr>))}</tbody>
@@ -190,8 +190,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
         <span aria-hidden="true">{positionsOpen ? "▾" : "▸"}</span> Позиции ({picked.length})</button>
       {positionsOpen && <div className="board-table-wrap"><table className="board-table">
         <thead><tr><th>КБ</th><th>Наименование</th><th>ГРН</th><th className="num">Количество</th></tr></thead>
-        <tbody>{picked.map((line) => <tr key={line.id}><td>{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td>{line.name}</td>
-          <td>{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td><td className="num">{formatNumber(num(line.picked))}{NBSP}{line.unit}</td></tr>)}</tbody>
+        <tbody>{picked.map((line) => <tr key={line.id}><td className="bt-kb">{card.project.includes("+") ? `${line.project} ` : ""}{line.item_index}</td><td className="bt-name">{line.name}</td>
+          <td data-label="ГРН">{lineGrns(line).length ? lineGrns(line).map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}{print(grn)}</Fragment>) : dash}</td><td className="num" data-label="Количество">{formatNumber(num(line.picked))}{NBSP}{line.unit}</td></tr>)}</tbody>
       </table></div>}
     </div>
     <IntakeShipmentInfo shipment={shipment} gaps={gaps} rights={{ canEdit: rights.canEdit, canHistory: rights.canHistory }}

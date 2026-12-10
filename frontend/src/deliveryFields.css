@@ -30,3 +30,30 @@
 @media (max-width: 899px) { .board-window .intake-info .intake-panels { grid-template-columns: 1fr; } }
 .board-window .intake-info .intake-panels-three + .intake-panels { grid-template-columns: 1fr; }
 @media (max-width: 899px) { .board-window .intake-info .intake-panels.intake-panels-three { grid-template-columns: 1fr; } }
+/* Четыре блока в ряд (≥1700 px): «Телефон» занимает строку блока целиком, чтобы значок копирования шёл в строке номера. */
+@media (min-width: 1700px) { .board-window .intake-info .intake-panels:not(.intake-panels-three) .intake-field:has(> .intake-field-value[data-label="Телефон"]) { grid-column: 1 / -1; } }
+/* Телефон: строки таблиц окна карточки — маленькими карточками, без прокрутки вбок. */
+@media (max-width: 640px) {
+  .board-window .board-window-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 12px; }
+  .board-window .board-window-actions { display: contents; }
+  .board-window .board-window-actions > .win-x { grid-column: 2; grid-row: 1; }
+  .board-window .board-window-actions > :not(.win-x) { grid-column: 1; grid-row: 2; justify-self: start; }
+  .board-window .intake-info { padding: 0 0 12px; }
+  .board-window .board-table-wrap { overflow-x: visible; }
+  .board-window .board-table, .board-window .board-table tbody, .board-window .board-table tr, .board-window .board-table td { display: block; }
+  .board-window .board-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .board-window .board-table tr { position: relative; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 8px; margin: 0 0 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
+  .board-window .board-table td { grid-column: 1 / -1; position: relative; min-width: 0; padding: 2px 0 2px 7.2rem; border: 0; overflow-wrap: anywhere; text-align: left; }
+  .board-window .board-table td[data-label]::before { content: attr(data-label); position: absolute; left: 0; top: 2px; width: 7rem; color: var(--muted-foreground); font-size: 12px; line-height: 1.5; }
+  .board-window .board-table td.bt-kb, .board-window .board-table td.bt-name { grid-column: auto; padding: 0; font-weight: 600; }
+  .board-window .board-table td.bt-name { grid-column: 2; }
+  .board-window .board-table td.bt-check { position: absolute; top: 8px; right: 10px; padding: 0; width: auto; }
+  .board-window .board-table td.bt-check ~ .bt-name { padding-right: 32px; }
+  .board-window .board-table td.bt-act { padding: 6px 0 0; }
+  .board-window .board-table td.bt-act::before { display: none; }
+  .board-window .board-table td.bt-act button { width: 100%; min-height: 44px; }
+  .board-window .board-table td:empty { display: none; }
+  .board-window .board-positions .board-table tr { margin: 0 8px 8px; }
+  .board-window .board-positions .board-table tr:first-child { margin-top: 8px; }
+  .board-window .board-table .num { white-space: normal; }
+}
