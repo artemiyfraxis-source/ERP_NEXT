@@ -67,6 +67,8 @@ function personSince(person: ShopNowPerson): string {
 
 /** Планшет мастера (1024): «Следующая» прячется в «Колонки», чтобы действие строки было видно без прокрутки вбок. */
 const narrowScreen = () => typeof window !== "undefined" && window.innerWidth < 1200;
+/** Ноутбук (до 1500): текст «Ждёт и стоит» переносится раньше, чтобы действие строки стояло в кадре. */
+const midScreen = () => typeof window !== "undefined" && window.innerWidth < 1500;
 
 export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowProps) {
   const [data, setData] = useState<ShopNowData | null>(null);
@@ -82,6 +84,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
   busyRef.current = busy;
   const open = new Set(visibleNav(principal).map((item) => item.id));
   const [narrow] = useState(narrowScreen);
+  const [mid] = useState(midScreen);
 
   const load = useCallback(async (wanted: string) => {
     const mine = ++seq.current;
@@ -170,7 +173,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
           onClick={() => openPlace("myops", { operator: row.id })}>{row.name}</button>
         : <strong>{row.name}</strong> },
     { key: "state", title: "Состояние", value: (row) => row.state, render: (row) => <StateWord word={row.state} /> },
-    { key: "now", title: "Сейчас", value: personNow, wrap: true, maxWidth: 220 },
+    { key: "now", title: "Сейчас", value: personNow, wrap: true, grow: true, minWidth: 160 },
     { key: "kb", title: "КБ", value: (row) => personKb(row)?.label ?? null,
       render: (row) => {
         const kb = personKb(row);
@@ -185,7 +188,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
       hint: "Сдано по текущей работе из доли монтажника в этой операции" },
     { key: "day", title: "План дня, операций", numeric: true, value: (row) => (row.planned ? `${row.done} из ${row.planned}` : null),
       hint: "Операций монтажника на сегодня: сделано из запланированных" },
-    { key: "next", title: "Следующая", value: (row) => row.next?.stage ?? null, wrap: true, maxWidth: 180, hidden: narrow,
+    { key: "next", title: "Следующая", value: (row) => row.next?.stage ?? null, wrap: true, grow: true, minWidth: 160, hidden: narrow,
       render: (row) => row.next
         ? <span title={[kbLabel(row.next.project, row.next.item), row.next.planned_start ? `начало ${formatWallMoment(row.next.planned_start)}` : ""].filter(Boolean).join(" · ")}>{row.next.stage}</span>
         : <span className="muted">{EMPTY}</span> },
@@ -226,13 +229,14 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
       render: (row) => row.task_id
         ? <button type="button" className="link-button" title="Карточка задания" onClick={() => openTask(row.task_id!, row.operation_id ?? undefined)}>{kbLabel(row.project, row.item)}</button>
         : kbLabel(row.project, row.item) },
-    { key: "stage", title: "Этап", value: (row) => (row.stage ? `${row.position ?? ""}. ${row.stage}`.replace(/^\. /, "") : null), wrap: true, maxWidth: narrow ? 150 : 220 },
-    { key: "who", title: "Кто", value: (row) => row.operator_name || null, wrap: true, maxWidth: 140 },
+    { key: "stage", title: "Этап", value: (row) => (row.stage ? `${row.position ?? ""}. ${row.stage}`.replace(/^\. /, "") : null), wrap: true,
+      ...(mid ? { maxWidth: narrow ? 150 : 170 } : { grow: true, minWidth: 200 }) },
+    { key: "who", title: "Кто", value: (row) => row.operator_name || null, wrap: true, maxWidth: mid ? 120 : 200 },
     { key: "since", title: "С", value: (row) => (row.since ? formatWallMoment(row.since) : null),
       hint: "С какого времени стоит (по Москве): простой, блокер" },
     { key: "due", title: "Срок", value: (row) => (row.due ? (row.due.length > 10 ? formatWallMoment(row.due) : formatDayMonth(row.due)) : null),
       hint: "Какой срок прошёл: плановый конец операции или срок задания" },
-    { key: "reason", title: "Причина", value: (row) => row.reason, wrap: true, maxWidth: narrow ? 220 : 360 },
+    { key: "reason", title: "Причина", value: (row) => row.reason, wrap: true, ...(mid ? { maxWidth: narrow ? 200 : 260 } : { grow: true, minWidth: 320 }) },
     { key: "action", title: "Действие", value: () => null, export: false, render: (row) => waitingAction(row) },
   ];
   const waitingPresets: DataPreset<ShopWaiting>[] = [
@@ -243,12 +247,12 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
 
   const machineColumns: DataColumn<ShopMachine>[] = [
     { key: "inventory", title: "Станок", value: (row) => row.inventory },
-    { key: "name", title: "Название", value: (row) => row.name, wrap: true, maxWidth: 280 },
+    { key: "name", title: "Название", value: (row) => row.name, wrap: true, grow: true, minWidth: 200 },
     { key: "state", title: "Состояние", value: (row) => row.state,
       render: (row) => <span title={`Станок сообщает: ${row.reported}`}><StateWord word={row.state} /></span> },
     { key: "reported", title: "Станок сообщает", value: (row) => (row.downtime ? `Простой: ${row.downtime.reason}` : row.reported), wrap: true,
       render: (row) => (row.downtime ? `Простой: ${row.downtime.reason}` : row.alarm ? <span className="tone-danger">{row.reported}</span> : row.reported) },
-    { key: "job", title: "Задание станка", value: (row) => row.job || null, wrap: true },
+    { key: "job", title: "Задание станка", value: (row) => row.job || null, wrap: true, grow: true, minWidth: 160 },
     { key: "done", title: "Сделано, шт", numeric: true, value: (row) => row.done,
       hint: "Маркиратор — этикеток за сегодня; станок — счётчик текущего задания" },
     { key: "of", title: "Из, шт", numeric: true, value: (row) => row.of },
