@@ -46,6 +46,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
+import { leaveUnsaved } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { BlockIcon } from "./BlockIcon";
 import { countLabel } from "./format";
@@ -307,6 +308,8 @@ export function App() {
   }, [navOpen]);
 
   function go(next: Place) {
+    // A screen with unsaved edits (the access matrix, an «EditSection» block) asks before it is left.
+    if (!leaveUnsaved()) return;
     // The address carries only the new place (SHELL-16): every parameter of the screen we leave (`rfq`, `filter`, `upd`,
     // `printer`…) stays behind, so a bookmark or a copied link opens exactly this screen.
     const url = new URL(window.location.href);

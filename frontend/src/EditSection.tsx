@@ -18,6 +18,19 @@ export const hasUnsaved = (scope?: string) => [...unsaved.values()].some((value)
 /** true — можно уходить: несохранённого нет или человек согласился его потерять. */
 export const leaveUnsaved = (scope?: string) => !hasUnsaved(scope) || window.confirm("Есть несохранённые правки — закрыть без сохранения?");
 
+/** Экран с несохранённой правкой сообщает об этом оболочке: смена раздела (`go` в App) и закрытие вкладки спрашивают
+    «закрыть без сохранения?». `scope` — область, как у `EditSection`. */
+export function useUnsavedGuard(dirty: boolean, title: string, scope = "") {
+  useEffect(() => {
+    if (!dirty) return;
+    const key = Symbol(title);
+    unsaved.set(key, scope);
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => { unsaved.delete(key); window.removeEventListener("beforeunload", guard); };
+  }, [dirty, scope, title]);
+}
+
 /** Изменённые поля черновика относительно сохранённых значений (пробелы по краям не считаются правкой). */
 export function changedValues(draft: Record<string, string>, values: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(draft).filter(([name, value]) => value.trim() !== (values[name] ?? "").trim()));
@@ -45,14 +58,7 @@ export function EditSection({ title, editable, values, onSave, children, extra, 
   const changed = changedValues(draft, values);
   const dirty = editing && Object.keys(changed).length > 0;
 
-  useEffect(() => {
-    if (!dirty) return;
-    const key = Symbol(title);
-    unsaved.set(key, scope);
-    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", guard);
-    return () => { unsaved.delete(key); window.removeEventListener("beforeunload", guard); };
-  }, [dirty, scope, title]);
+  useUnsavedGuard(dirty, title, scope);
 
   const start = () => { setDraft({}); setError(""); setEditing(true); };
   const cancel = () => { setDraft({}); setError(""); setEditing(false); };

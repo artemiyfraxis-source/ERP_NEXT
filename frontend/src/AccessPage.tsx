@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { DataTable, type DataColumn } from "./DataTable";
 import { ApiTokens } from "./ApiTokens";
 import { accessApi, type AccessLevel, type AccessMode, type AccessOverview, type AccessRow, type AccessSetting } from "./api";
+import { leaveUnsaved, useUnsavedGuard } from "./EditSection";
 import { BLOCKS, NAV } from "./navigation";
 import { useCollapsedGroups } from "./useCollapsedGroups";
 
@@ -18,7 +19,7 @@ const FIXED_FULL_HINT = "Всегда полный доступ";
 const errorText = (reason: unknown, fallback: string) => reason instanceof Error ? reason.message : fallback;
 
 type Tab = "levels" | "people" | "tokens";
-type Section = AccessOverview["sections"][number] & { group: string };
+type Section = AccessOverview["sections"][number] & { group: string; apiLabel: string };
 type Option = [value: AccessSetting | "", label: string];
 
 /** Rights that narrow another section (the setter's, owner 20.11.2026): shown in that section's block, right after it
@@ -30,11 +31,17 @@ const ACCESS_TAB_LABELS: Record<string, string> = {
   erptctpl: "База данных — шаблоны техкарт",
   tcgen: "Генератор техкарт в проектах",
   shipping_goods: "Приёмка с производства — складские действия",
+  // Два права на одном экране «Комплектация и выдача» и два экрана «Оборудование» — по названию экрана их не отличить
+  // (проход по администрированию 08.12, ADMIN-09): имя права, а не экрана.
+  fulfillment: "Комплектация — набор (резерв)",
+  handout: "Выдача и возвраты со списанием",
+  myops: "Задания (мои операции)",
+  production: "Планирование и производственный план",
 };
 
 /** Presentation only: keys and complete stored rows remain untouched when permissions are saved. */
 function sectionsForDisplay(sections: AccessOverview["sections"]): Section[] {
-  return sections.filter(({ key }) => key !== "print" && key !== "scan").map((section) => {
+  return uniqueLabels(sections.filter(({ key }) => key !== "print" && key !== "scan").map((section) => {
     const parent = PARENT_SECTIONS[section.key];
     const owner = parent ?? section.key;
     const screens = NAV.filter((item) => !item.fullAccessOnly
@@ -44,11 +51,19 @@ function sectionsForDisplay(sections: AccessOverview["sections"]): Section[] {
       ...section,
       label: ACCESS_TAB_LABELS[section.key] ?? (parent || !screens.length ? section.label : screens.map((item) => item.label).join(" · ")),
       group: block?.title ?? "Другие разделы",
+      apiLabel: section.label,
     };
-  }).sort((left, right) => {
+  })).sort((left, right) => {
     const order = (group: string) => { const index = BLOCKS.findIndex(({ title }) => title === group); return index < 0 ? BLOCKS.length : index; };
     return order(left.group) - order(right.group);
   });
+}
+
+/** Two rows never read the same: a repeated name falls back to the server's own label of the right, then to its key. */
+function uniqueLabels(rows: Section[]): Section[] {
+  const count = (label: string, list: Section[]) => list.filter((row) => row.label === label).length;
+  const named = rows.map((row) => count(row.label, rows) > 1 ? { ...row, label: row.apiLabel } : row);
+  return named.map((row) => count(row.label, named) > 1 ? { ...row, label: `${row.label} (${row.key})` } : row);
 }
 
 /** The level matrix has three states of a cell: an empty cell and a stored `none` both read «закрыт». */
@@ -132,6 +147,12 @@ function withCell(row: AccessRow, section: string, value: string): AccessRow {
   return next;
 }
 
+const ACCESS_SCOPE = "access";
+const sameAccess = (left: AccessRow, right: AccessRow) => {
+  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
+  return [...keys].every((key) => (left[key] ?? "") === (right[key] ?? ""));
+};
+
 /** The request body: the rows that still open something (a level left out is closed). */
 function filledRows(matrix: Record<string, AccessRow>): Record<string, AccessRow> {
   return Object.fromEntries(Object.entries(matrix).filter(([, row]) => Object.values(row).some(Boolean)));
@@ -180,6 +201,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
   });
 
   function choosePerson(id: string) {
+    if (personalDirty && !leaveUnsaved(ACCESS_SCOPE)) return;
     setPersonId(id);
     setPersonal(data?.users.find((user) => user.id === id)?.access ?? {});
   }
@@ -202,6 +224,9 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
     matrixCell(matrix[level], section) !== matrixCell(data?.matrix[level], section);
   const matrixDirty = data !== null && editable.some((level) => data.sections.some((section) => cellChanged(level.key, section.key)));
   const sections = sectionsForDisplay(data?.sections ?? []);
+  const personalDirty = !!person && !sameAccess(personal, person.access);
+  // Leaving with unsaved cells (another section of the menu, closing the tab) or switching person asks first.
+  useUnsavedGuard(matrixDirty || personalDirty, "Доступы", ACCESS_SCOPE);
 
   const matrixColumns: DataColumn<Section>[] = data ? [
     { key: "section", title: "Раздел", value: (section) => section.label, wrap: true },
@@ -227,9 +252,9 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
   ] : [];
 
   const personColumns = (level: AccessLevel): DataColumn<Section>[] => data ? [
-    { key: "section", title: "Раздел", value: (section) => section.label, wrap: true },
+    { key: "section", title: "Раздел", value: (section) => section.label, wrap: true, grow: true },
     {
-      key: "level", title: `У уровня «${level.label}»`,
+      key: "level", title: `У уровня «${level.label}»`, width: 240,
       value: (section) => shown(levelModes(data, level.key)[section.key]),
       render: (section) => {
         const mode = levelModes(data, level.key)[section.key] ?? "none";
@@ -237,7 +262,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
       },
     },
     {
-      key: "personal", title: "Исключение",
+      key: "personal", title: "Исключение", width: 240,
       value: (section) => personal[section.key] ? MODE_LABEL[personal[section.key]!] : "",
       render: (section) => {
         if (level.full) return <FixedFullCell />;
@@ -294,12 +319,14 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
             </option>;
           })}
         </select>
+        {/* The save button sits with the person, not floating over the table rows (ADMIN-15). */}
+        {person && personLevel && !personLevel.full && <>
+          <button className="primary small" disabled={busy || !personalDirty} onClick={() => void savePerson()}>Сохранить исключения</button>
+          {personalDirty && <span className="access-dirty-note">Есть несохранённые правки</span>}
+        </>}
       </div>
       {person && personLevel ? <>
         <DataTable label={`Исключения: ${person.name}`} rows={sections} rowKey={(section) => section.key} columns={personColumns(personLevel)} groupBy={(section) => section.group} />
-        {!personLevel.full && <div className="form-actions access-savebar">
-          <button className="primary small" disabled={busy} onClick={() => void savePerson()}>Сохранить исключения</button>
-        </div>}
       </> : <p className="page-sub">Исключения нужны, чтобы дать человеку раздел, закрытый его уровню, или отнять открытый.</p>}
     </article>}
   </section>;

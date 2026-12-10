@@ -1685,9 +1685,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .access-page .data-table tbody td { height: 28px; padding: 2px 3px; text-align: center; }
 .access-page .data-table tbody td.key { min-width: 190px; padding-left: 12px; font-weight: 400; text-align: left; }
 .access-page .data-table .cell-wrap { max-width: 215px; line-height: 1.25; }
-.access-people { max-width: 760px; }
+.access-people .filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .access-people .filters select { max-width: 460px; }
-.access-people .data-table thead th:not(:first-child) { min-width: 150px; max-width: 200px; }
 .access-people .access-cell.access-default { color: var(--muted-foreground); }
 .access-savebar { position: sticky; bottom: 0; z-index: 5; flex-wrap: nowrap; justify-content: flex-start; align-items: center; gap: 8px; margin: 8px 0 0; padding: 8px 0; border-top: 1px solid var(--border); background: var(--background); }
 .access-savebar button { padding: 5px 14px; font-size: 12.5px; }
