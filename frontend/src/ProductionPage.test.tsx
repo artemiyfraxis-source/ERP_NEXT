@@ -562,7 +562,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   fireEvent.click(screen.getByRole("button", { name: "Начать работу" }));
   fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
   fireEvent.change(await screen.findByLabelText("Годные изделия"), { target: { value: "5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сдать" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
 
   const dialog = await screen.findByRole("dialog", { name: "Подпишите коробку" });
   expect(within(dialog).getByLabelText("Код коробки")).toHaveTextContent("180К.11·КБ1·22.09·ОП01·3");
@@ -1344,13 +1344,13 @@ it.each([null, "cutting-group"])("shows orphan session controls only for standal
   if (cuttingGroupId) {
     await screen.findByText(/Операции вам пока не назначены/);
     expect(container.querySelector(".execution-current")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Отменить начало" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отменить начало…" })).not.toBeInTheDocument();
   } else {
     // Идёт работа вне очереди — панель вверху; «операции не назначены» под ней была бы неправдой.
     expect(await screen.findByRole("heading", { name: "Идёт работа" })).toBeInTheDocument();
     expect(screen.queryByText(/Операции вам пока не назначены/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Пауза" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Отменить начало" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Отменить начало…" })).toBeInTheDocument();
   }
 });
 

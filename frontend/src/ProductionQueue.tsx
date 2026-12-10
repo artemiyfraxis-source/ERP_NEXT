@@ -104,6 +104,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const [etkOpen, setEtkOpen] = useState("");
   const [groupOpen, setGroupOpen] = useState("");
   const [startError, setStartError] = useState("");
+  // Esc / «×» окна «Сдать работу»: форма сама решает — закрыть или спросить «Закрыть без сдачи?».
+  const [closeAsk, setCloseAsk] = useState(0);
   const now = useNow(30_000);
   const today = shopDay(now) ?? "";
   const isDone = isDoneCard;
@@ -371,10 +373,11 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       </OperationEtk>
     </PageWindow>}
     {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting("")}>
+    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setCloseAsk((count) => count + 1)}>
       <div className="panel mo-submit-window">
-        <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div></div>
-        <SubmitWorkForm session={submitJob.running} operation={submitJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")}
+        <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div>
+          <button type="button" className="win-x" aria-label="Закрыть" onClick={() => setCloseAsk((count) => count + 1)}>×</button></div>
+        <SubmitWorkForm session={submitJob.running} operation={submitJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")} closeAsk={closeAsk}
           onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
       </div>
     </PageWindow>}

@@ -102,3 +102,30 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 @media (pointer: coarse) {
   .mo-table button, .win-foot button, .dwn-window button { min-height: 44px; }
 }
+/* «Сдать работу» (макет 03): крупные числа с «−» / «+» 48 px, строка сверки, брак плитками из ЭТК, строка действий. */
+.mo-submit.mw-form, .mo-submit-window .mo-submit.mw-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: stretch; }
+.mo-submit-window .mo-submit.mw-form { margin-top: 16px; }
+.mw-form .mw-count-row .mw-num { width: 100%; min-width: 0; }
+.mw-form .mw-keep { display: flex; font-size: 14px; }
+.mw-form .mw-keep input { width: 22px; min-height: 0; }
+.mw-form .defect-text { grid-column: auto; }
+.mw-form .defect-text textarea, .mw-form .defect-text input { width: 100%; }
+.mw-counts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.mw-count { display: grid; gap: 4px; }
+.mw-count-label { font-size: 13px; color: var(--muted-foreground); }
+.mw-count-row { display: grid; grid-template-columns: 48px minmax(0, 1fr) 48px; gap: 8px; }
+.mw-count-row .mw-step { min-height: 48px; padding: 0; font-size: 22px; line-height: 1; }
+.mw-count-row .mw-num { width: 100%; min-height: 48px; font-size: 20px; font-variant-numeric: tabular-nums; }
+.mw-limits { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; color: var(--muted-foreground); }
+.mw-limits.over { color: var(--tone-warn); }
+.mw-facts { display: inline-flex; flex-wrap: wrap; gap: 0 4px; font-variant-numeric: tabular-nums; }
+.mw-facts > span + span::before { content: "· "; }
+.mw-facts b { color: var(--foreground); }
+.mw-defect { display: grid; gap: 8px; }
+.mw-defect-title { font-size: 13px; color: var(--muted-foreground); }
+.mw-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+.mw-tile { min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font: inherit; text-align: left; cursor: pointer; }
+.mw-tile.on { border-color: var(--primary); background: var(--sheet-selected); font-weight: 600; }
+.mw-foot .mw-cancel-start { margin-right: auto; color: var(--tone-danger); }
+.mw-foot .win-why { margin-right: 0; }
+.mw-foot .mw-go { min-width: 140px; }
