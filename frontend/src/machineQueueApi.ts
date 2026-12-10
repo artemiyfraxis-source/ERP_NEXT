@@ -19,6 +19,9 @@ export interface MachineQueueCrimp {
   applicator: string | null;
   crimp_height: string | null;
   pull_force: string | null;
+  /** Норма вне таблицы производителя (владелец 10.12.2026): «расчётная: … — подтвердить на пробных образцах»; норма производителя — `null`. */
+  crimp_height_note?: string | null;
+  pull_force_note?: string | null;
 }
 
 export interface MachineQueueJob { id: string; number: string; progress_quantity: number | null }

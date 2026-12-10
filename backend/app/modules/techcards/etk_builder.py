@@ -2593,6 +2593,11 @@ _NO_DATA = "⚠ НЕТ ДАННЫХ"
 # A section outside the maker's table (owner 10.12.2026): the norm is calculated — `bySection` rows and `crimpEnds`
 # entries carry what was calculated and how (`techcard_build._enrich_side`); none of the keys on a maker's norm.
 CALCULATED_NOTE_KEYS = ("crimpHeightNote", "pullForceNote")
+# The words of the terminal-norm warnings the generator's «Проверка» recognises (`tcGenCheck.ts`); one copy shared with
+# the frontend in `frontend/src/terminalNormWarnings.json` (contract test `test_terminal_norm_warning_contract.py`).
+MISSING_TERMINAL_NORM = "нет нормы терминала"
+CALCULATED_TERMINAL_NORM = "норма терминала"
+CALCULATED_TERMINAL_MARK = "расчётная"
 
 
 def _calculated_notes(fields: Mapping[str, Any], key: str) -> str:
@@ -3099,8 +3104,8 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
         calculated = [item for item in rows if item.get("crimpHeightFrom")]
         terminal = _terminal(side_op)
         if missing_sections and not any(terminal in message for message in messages):
-            messages.append(f"Операция {position} ({code}): нет нормы терминала {terminal} для {', '.join(missing_sections)}")
-        if calculated and not any(f"терминала {terminal} для" in message for message in calculated_messages):
+            messages.append(f"Операция {position} ({code}): {MISSING_TERMINAL_NORM} {terminal} для {', '.join(missing_sections)}")
+        if calculated and not any(f"{CALCULATED_TERMINAL_NORM} {terminal} для" in message for message in calculated_messages):
             calculated_messages.append(_calculated_norm_warning(position, code, terminal, calculated))
     return ([("; ".join(messages))] if messages else []) + calculated_messages
 
@@ -3113,7 +3118,7 @@ def _calculated_norm_warning(position: int, code: str, terminal: str, rows: Sequ
     pulls = list(dict.fromkeys(str(item.get("pullForceNote") or "") for item in rows if item.get("pullForceNote")))
     pull = (f"отрыв {pulls[0]}" if len(pulls) == 1 else f"отрыв {'; '.join(pulls)}") if pulls \
         else "отрыв из таблицы производителя" if all(item.get("pullForce") for item in rows) else "отрыв не задан"
-    return (f"Операция {position} ({code}): норма терминала {terminal} для {sections} расчётная, вне диапазона "
+    return (f"Операция {position} ({code}): {CALCULATED_TERMINAL_NORM} {terminal} для {sections} {CALCULATED_TERMINAL_MARK}, вне диапазона "
             f"производителя — высота обжима от {basis} +10 %, {pull}; подтвердить на пробных образцах")
 
 

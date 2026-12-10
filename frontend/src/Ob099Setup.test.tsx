@@ -68,6 +68,16 @@ it("reads what the ETK operation requires: terminal, wire, applicator and crimp 
     { ends: ["A"], art: "T1", wire: "W", section: "0,35", applicator: "A-1", crimpHeight: "0,80" },
     { ends: ["B"], art: "T1", wire: "W", section: "0,5", applicator: "A-1", crimpHeight: "0,90" }] } }] }, 1))
     .toMatchObject({ applicator: "A-1", crimpHeight: "0,35: 0,80; 0,5: 0,90" });
+  // A height calculated outside the maker's table carries its mark (#1382); per section — with the section.
+  const note = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+  expect(etkPressRequired({ operations: [{ position: 1, fields: { crimpEnds: [
+    { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,5", section: "0,5 мм² (20 AWG)", applicator: "A7", crimpHeight: "0,99–1,10", crimpHeightNote: note }] } }] }, 1))
+    .toMatchObject({ crimpHeight: "0,99–1,10", crimpNote: note });
+  expect(etkPressRequired({ operations: [{ position: 1, fields: { crimpEnds: [
+    { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,12", section: "0,12", applicator: "A7", crimpHeight: "0,80–0,90" },
+    { ends: ["A"], art: "SYM-001T-P0.6", wire: "НВ4 0,5", section: "0,5", applicator: "A7", crimpHeight: "0,99–1,10", crimpHeightNote: note }] } }] }, 1))
+    .toMatchObject({ crimpHeight: "0,12: 0,80–0,90; 0,5: 0,99–1,10", crimpNote: `0,5 — ${note}` });
+  expect(etkPressRequired(ETK.card.document, 3)).not.toHaveProperty("crimpNote");
   expect(heightFits("1,10–1,20", 1.15)).toBe(true);
   expect(heightFits("1,10–1,20", 1.25)).toBe(false);
   expect(heightFits("1,15 ± 0,05", 1.2)).toBe(true);
@@ -273,6 +283,15 @@ it("the confirmation closes by itself once nothing differs any more (the press w
   // A new difference later does not bring the old «yes» back.
   rerender(<Ob099Setup {...props} live={LIVE} />);
   expect(screen.queryByRole("alertdialog")).toBeNull();
+});
+
+it("names a crimp height calculated outside the maker's table under «Требуется» (#1382)", async () => {
+  const note = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+  serve({ etk: () => json({ ...ETK, card: { document: { operations: [{ position: 3, fields: { crimpEnds: [
+    { ends: ["A"], art: "61117-4", wire: "МГТФ 0,35", section: "0,35", applicator: "A-12", crimpHeight: "0,99–1,10", crimpHeightNote: note }] } }] } } }) });
+  mount({ live: { ...LIVE, crimp: { ...LIVE.crimp, height_mm: 1.12 } } });
+  await waitFor(() => expect(within(row("Высота обжима жилы")).getByText("0,99–1,10")).toBeTruthy());
+  expect(within(row("Высота обжима жилы")).getByText(`из ЭТК · ${note}`)).toBeTruthy();
 });
 
 it("says in words what the press holds: ✓ on a match, how far outside the tolerance, a stub wire and values it cannot report", async () => {

@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 
 from app.modules.references.technology import (
@@ -105,6 +106,41 @@ def test_calculated_pull_force_falls_back_to_all_makers_and_takes_the_smaller_on
 
     item = resolve_terminal((SYM,), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
     assert (item.crimp_height, item.pull_force, item.pull_calculated, item.pull_note) == ("0,99–1,10", "", False, "")
+
+
+def test_calculated_pull_force_is_borrowed_only_from_parts_of_the_same_kind():
+    """Review #1382: a lug or ferrule of the same AWG (and maker) is not a crimp contact — its pull-off is not taken,
+    neither for the maker nor across makers."""
+    lugs = (replace(_contact("L-1", "JST", "90"), kind="обжимная клемма"), replace(_contact("L-2", "JST", "90"), kind="обжимная клемма"),
+            replace(_contact("L-3", "КВТ", "100"), kind="обжимная клемма"))
+    item = resolve_terminal((SYM, *lugs, _contact("J-1", "JST", "63,7")), "SYM-001T-P0.6",
+                            (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.pull_force, item.pull_maker) == ("63,7", "JST")
+    item = resolve_terminal((SYM, *lugs, _contact("M-1", "Molex", "58,7")), "SYM-001T-P0.6",
+                            (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.pull_force, item.pull_maker) == ("58,7", "")
+    item = resolve_terminal((SYM, *lugs), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.pull_force, item.pull_calculated) == ("0,99–1,10", "", False)
+    # the kind is «Тип разъема» (not the series `terComponent`), without it — the lug rule
+    assert TerminalRecord.from_fields({"Тип разъема": "Обжимная клемма", "terComponent": "FLVDDF", "terArticle": "FLVDDF2-250"}).kind == "обжимная клемма"
+    assert TerminalRecord.from_fields({"terArticle": "НШВИ 0.5-8", "terComponent": "НШВИ"}).kind == "обжимная клемма"  # no «Тип разъема»: the lug rule
+    assert TerminalRecord.from_fields({"connType": "Обжимной контакт", "terArticle": "SYM-001T-P0.6", "terComponent": "SM, RCY"}).kind == "обжимной контакт"
+
+
+def test_section_the_maker_lists_without_a_height_is_not_calculated():
+    """Review #1382: the row's AWG range covers 20 AWG but the table gives no height for it (empty profile or no
+    profile) — the maker lists the section, «не задано» stays; no value from 22 AWG."""
+    no_profile = replace(SYM, awg_to="20")
+    item = resolve_terminal((no_profile, _contact("J-1", "JST", "63,7")), "SYM-001T-P0.6",
+                            (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.pull_force, item.found, item.calculated) == ("", "", False, False)
+    empty_profile = replace(SYM, crimp_height=SYM.crimp_height + "\n20 AWG: —")
+    item = resolve_terminal((empty_profile,), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.calculated) == ("", False)
+    plain_empty = TerminalRecord(article="T-9", awg_from="22", awg_to="18", crimp_height="")
+    item = resolve_terminal((plain_empty, TerminalRecord(article="T-9", awg_from="26", awg_to="24", crimp_height="0,8")),
+                            "T-9", (WireSection(18, Decimal("0.82")),)).by_section[0]
+    assert (item.crimp_height, item.calculated) == ("", False)
 
 
 def test_calculated_height_rounding_and_forms():

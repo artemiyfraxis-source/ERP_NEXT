@@ -1,0 +1,47 @@
+"""Review #1382: the terminal-norm warnings of the ETK builder and the generator's «Проверка» (`tcGenCheck.ts`) share
+their words through ONE file, `frontend/src/terminalNormWarnings.json`; the screen builds its patterns from it. This
+test fails when the builder's texts drift from that file, and pins the order and texts when one terminal has both a
+calculated section and a section with no norm."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import re
+
+from app.modules.techcards import etk_builder
+
+WORDS = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "terminalNormWarnings.json")
+                   .read_text(encoding="utf-8"))
+CALCULATED = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"
+
+
+def _op() -> dict:
+    """One crimp of SYM-001T-P0.6: 0,5 мм² is thicker than the table (calculated), 30 AWG thinner (no norm)."""
+    return {"type": "cutWireCrimp", "ep": {"termArt": "SYM-001T-P0.6"}, "terminalNorm": {"bySection": [
+        {"section": "30 AWG", "found": False},
+        {"section": "0,5 мм² (20 AWG)", "found": False, "crimpHeight": "0,99–1,10", "pullForce": "63,7",
+         "crimpHeightFrom": "22 AWG", "crimpHeightNote": CALCULATED, "pullForceNote": "по сечению, как у других контактов JST"},
+        {"section": "26 AWG", "found": True, "crimpHeight": "0,80–0,90"}]}}
+
+
+def test_builder_words_are_the_shared_ones():
+    assert (etk_builder.MISSING_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_NORM, etk_builder.CALCULATED_TERMINAL_MARK) \
+        == (WORDS["missing"], WORDS["calculated"], WORDS["calculatedMark"])
+
+
+def test_both_warnings_of_one_terminal_in_order_and_each_recognised_by_its_own_screen_pattern():
+    warnings = etk_builder._terminal_warnings(_op(), 2, "CUT_WIRE+1crimp")
+    assert warnings == [
+        "Операция 2 (CUT_WIRE+1crimp): нет нормы терминала SYM-001T-P0.6 для 30 AWG",
+        "Операция 2 (CUT_WIRE+1crimp): норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона "
+        "производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; "
+        "подтвердить на пробных образцах"]
+    # The screen's patterns (`tcGenCheck.ts`), built from the same words, on the text after «Операция N (…): ».
+    missing = re.compile(WORDS["missing"])
+    calculated = re.compile(rf"^{WORDS['calculated']}\s+.+\s{WORDS['calculatedMark']}")
+    art = re.compile(rf"{WORDS['calculated']}\s+(.+?)\s+для\s")
+    tails = [text.split("): ", 1)[1] for text in warnings]
+    assert [bool(missing.search(tail)) for tail in tails] == [True, False]
+    assert [bool(calculated.search(tail)) for tail in tails] == [False, True]
+    assert art.search(warnings[1])[1] == "SYM-001T-P0.6"

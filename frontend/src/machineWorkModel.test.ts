@@ -51,6 +51,15 @@ it("a step fits when wire, terminal, one of the ETK applicators and the crimp he
   expect(verdictText(high)).toBe("провод тот же — проверьте высоту обжима: 2,50 ± 0,05 мм");
 });
 
+it("a crimp height calculated outside the maker's table is checked as before and named as calculated (#1382)", () => {
+  const note = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах";
+  const needs = lineNeeds(asStep(step("s", null, [{ ...crimp("SYM-001T-P0.6", "НВ4 0,5", "A7", "0,99–1,10"), crimp_height_note: note }])),
+    new Set(["applicator", "crimp_height_mm"]));
+  const high = setupVerdict(needs, held("НВ4 0,5", "SYM-001T-P0.6", { applicator: "A7", crimp_height_mm: "1.12" }), record());
+  expect(verdictText(high)).toBe(`провод тот же — проверьте высоту обжима: 0,99–1,10 мм (${note})`);
+  expect(setupVerdict(needs, held("НВ4 0,5", "SYM-001T-P0.6", { applicator: "A7", crimp_height_mm: "1.05" }), record())).toEqual({ kind: "fits" });
+});
+
 it("nothing recorded on the machine — everything the row needs is a difference; a row that needs nothing is not judged", () => {
   expect(verdictText(setupVerdict(lineNeeds(asCut(cut("c", "RTK 031"))), null))).toBe("нужна наладка: Провод RTK 031");
   expect(setupVerdict(lineNeeds(asStep(step("s"))), held("ПВАМ 0,5"))).toEqual({ kind: "none" });

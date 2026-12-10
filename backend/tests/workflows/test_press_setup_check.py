@@ -40,6 +40,28 @@ def test_the_etk_says_what_is_required_and_its_own_tolerance_decides():
     assert press.required(doc, 3).crimp_height == ""
 
 
+CALCULATED = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"
+
+
+def test_a_calculated_height_is_still_checked_and_named_as_calculated():
+    """Review #1382: a height calculated outside the maker's table (713К.4: SYM-001T-P0.6 at 20 AWG) is compared as
+    before — a deviation still needs «как есть» — but the requirement says it is calculated, to be confirmed on trial
+    samples, and the refusal does not call it the maker's tolerance."""
+    doc = etk("0,99–1,10")
+    doc["operations"][0]["fields"]["crimpEnds"][0]["crimpHeightNote"] = CALCULATED
+    need = press.required(doc, 3)
+    assert need.crimp_height_note == CALCULATED
+    assert press.check(need, {"crimp_height_mm": "1,05", "applicator": "A-0039"}, "39-00-0039").needs_as_is == []
+    outside = press.check(need, {"crimp_height_mm": "1,12", "applicator": "A-0039"}, "39-00-0039")
+    assert outside.needs_as_is == [{"parameter": "Высота обжима жилы", "on_machine": "", "recorded": "1,12",
+                                    "required": f"0,99–1,10 мм (из ЭТК · {CALCULATED})"}]
+    assert press.refusal(outside.needs_as_is).startswith(
+        f"Вне расчётной нормы ЭТК: Высота обжима жилы 1,12 — нужно 0,99–1,10 мм (из ЭТК · {CALCULATED})")
+    # a maker's norm keeps its words
+    plain = press.check(press.required(etk("0,99–1,10"), 3), {"crimp_height_mm": "1,12", "applicator": "A-0039"}, "39-00-0039")
+    assert press.refusal(plain.needs_as_is).startswith("Вне допуска ЭТК: Высота обжима жилы 1,12 — нужно 0,99–1,10 мм (из ЭТК)")
+
+
 @pytest.fixture
 def press_task(setup_world, monkeypatch):
     """The setup world's ОБ.019 task, its model given the press parameters and its ETK operation (position 3)."""
