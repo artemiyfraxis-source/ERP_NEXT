@@ -774,6 +774,20 @@ def record_vswr(
     command: RecordVswrCommand, uow: QualityUnitOfWork, *, manage_transaction: bool = True,
 ) -> VswrMeasurement:
     """Record an attempt; workflows may supply an entered UOW and own the single commit."""
+    return _record_attempt(command, uow, manage_transaction=manage_transaction, dry_run=False)[0]
+
+
+def preview_vswr(command: RecordVswrCommand, uow: QualityUnitOfWork) -> tuple[VswrMeasurement, bool]:
+    """The same attempt as `record_vswr`, never committed («Замеры КСВН партии», 10.12.2026): files are parsed and judged
+    BEFORE the unit of work is entered, the locked part is exactly the real write's, and leaving it without commit rolls
+    back the row, the audit event and the outbox message. Returns the measurement and whether that file is already stored
+    (`record_vswr` would return the stored one instead of writing)."""
+    return _record_attempt(command, uow, manage_transaction=True, dry_run=True)
+
+
+def _record_attempt(
+    command: RecordVswrCommand, uow: QualityUnitOfWork, *, manage_transaction: bool, dry_run: bool,
+) -> tuple[VswrMeasurement, bool]:
     mapping = _port_mapping(command.port_mapping)
     parsed, files, signature, end_traces = _prepare_files(command, mapping)
     # Order and filenames do not change evidence identity; assignment to ends/ports does.
@@ -797,7 +811,7 @@ def record_vswr(
                 raise ProductionValidationError("Этот файл уже сохранён с другой привязкой портов или СИ")
             if existing.file_meta.get("evidence_signature") != signature:
                 raise ProductionValidationError("Сохранённое измерение этого источника содержит другие данные")
-            return existing
+            return existing, True
         late = _measurable(uow, serial, command)
         if awaiting_controller(uow.vswr.latest_for_serial(serial.id)):
             raise ProductionValidationError(AWAITING_CONTROLLER)
@@ -908,9 +922,9 @@ def record_vswr(
             },
         ))
         publish_passed(uow, measurement, task.id, command.position, command.actor, command.now)
-        if manage_transaction:
+        if manage_transaction and not dry_run:
             uow.commit()
-        return measurement
+        return measurement, False
 
 
 # Годный окончательный замер (КСВН и затухание годны — затухание с нормой, решение не ждёт контролёра) → после коммита воркер очереди

@@ -38,6 +38,7 @@ from app.modules.production.vswr import (
     VSWR_FILE_LIMIT,
     LossVerdict,
     RecordVswrCommand,
+    preview_vswr,
     VswrMeasurement,
     VswrFileInput,
     VswrVerdict,
@@ -568,17 +569,10 @@ def stand_top_of(uow_factory, instrument_id: UUID, norm: Mapping[str, Any]) -> D
     return Decimal(str(top))
 
 
-@router.post("")
-def upload_measurement(
-    payload: RecordVswrPayload,
-    principal: Annotated[Principal, Depends(production_quality_principal)],
-    now: Annotated[datetime, Depends(moscow_now)],
-    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
-    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
-    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
-) -> dict:
-    """Замер из файла ВАЦ. Норма — из закреплённой ревизии ЭТК задания (старая ЭТК — расчёт по справочникам; норма
-    заказчика текущей ревизии перекрывает — `task_norm`); вердикт по ней сам, а без нормы — вручную."""
+def _record_command(payload: RecordVswrPayload, principal: Principal, now: datetime, uow_factory, techcards_factory,
+                    refs_factory) -> RecordVswrCommand:
+    """Команда записи замера из файла: норма — из закреплённой ревизии ЭТК задания (старая ЭТК — расчёт по справочникам;
+    норма заказчика текущей ревизии перекрывает — `task_norm`), предел стенда, поздний замер. Одна на запись и проверку."""
     task = _task(uow_factory, payload.task_id)
     document, etk, current = _task_etk(techcards_factory, task)
     norm = (task_norm(document, current, etk["current_revision"], CoaxRefs(refs_factory), now,
@@ -588,7 +582,7 @@ def upload_measurement(
     legacy = None if files else _file_input(payload, payload.instrument_id, principal.actor.id, uow_factory)
     top = stand_top_of(uow_factory, payload.instrument_id, norm)
     from .otk_sample import late_vswr_gap
-    measurement = _guard(lambda: record_vswr(RecordVswrCommand(
+    return RecordVswrCommand(
         task_id=task.id, position=payload.position, instrument_id=payload.instrument_id,
         file_name=legacy.file_name if legacy else "", content=legacy.content if legacy else b"",
         norm=norm, actor=principal.actor, now=now,
@@ -601,8 +595,44 @@ def upload_measurement(
         capture_settings=legacy.capture_settings if legacy else None,
         capture_verified=legacy.capture_verified if legacy else False, port_mapping=payload.port_mapping,
         evidence_id=legacy.evidence_id if legacy else None, files=files,
-    ), uow_factory()))
+    )
+
+
+@router.post("")
+def upload_measurement(
+    payload: RecordVswrPayload,
+    principal: Annotated[Principal, Depends(production_quality_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+) -> dict:
+    """Замер из файла ВАЦ. Норма — из закреплённой ревизии ЭТК задания; вердикт по ней сам, а без нормы — вручную."""
+    command = _record_command(payload, principal, now, uow_factory, techcards_factory, refs_factory)
+    measurement = _guard(lambda: record_vswr(command, uow_factory()))
     return {"measurement": _measurement_result(measurement, trace=True), "position": payload.position}
+
+
+@router.post("/preview")
+def preview_measurement(
+    payload: RecordVswrPayload,
+    principal: Annotated[Principal, Depends(production_quality_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], Any], Depends(production_uow_factory)],
+    techcards_factory: Annotated[Callable[[], Any] | None, Depends(techcards_uow_factory)],
+    refs_factory: Annotated[Callable[[], Any] | None, Depends(references_uow_factory)],
+) -> dict:
+    """Проверка замера из файла БЕЗ записи («Замеры КСВН партии», обход ОТК 09.12.2026): та же команда и тот же
+    `record_vswr`, что у записи, — норма, полоса, предел стенда, ВАЦ, поверка, поздний замер, причина повторного
+    измерения; транзакция не фиксируется (выход из единицы работы без commit — откат), поэтому вердикт до записи — ровно
+    тот, что запишет POST, а отказ — тот же 422/404 с текстом."""
+    command = _record_command(payload, principal, now, uow_factory, techcards_factory, refs_factory)
+    # Файл разбирается и судится ДО входа в единицу работы (как у записи); под замком — та же короткая часть, без commit.
+    measurement, recorded = _guard(lambda: preview_vswr(command, uow_factory()))
+    result = _measurement_result(measurement)
+    keep = ("serial_id", "attempt", "band_mhz", "max_vswr", "max_vswr_mhz", "norm_vswr_max", "verdict", "verdict_name",
+            "awaits_confirmation", "vswr_verdict", "loss", "verdict_reason", "file_name")
+    return {"measurement": {key: result[key] for key in keep}, "position": payload.position, "recorded": recorded}
 
 
 @router.get("/tasks")

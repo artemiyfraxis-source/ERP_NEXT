@@ -319,3 +319,217 @@
 .qci:not(.qc-item-embedded) .qci-foot { position: sticky; bottom: 0; z-index: 2; margin: 0 -18px -18px; padding: 12px 18px; background: var(--card);
   border-top: 1px solid var(--border); border-radius: 0 0 12px 12px; align-items: center; }
 @media (max-width: 1100px) { .qci-strip { grid-template-columns: 1fr 1fr; } .qci-vna { grid-column: 1 / -1; } }
+
+/* Окно коробки (макет 02 обхода 09.12.2026): шапка, решение сверху, ЭТК свёрнута по видам проверки, нижняя строка
+   действий закреплена — тело окна прокручивается само, кнопка «Принять N шт» видна на 1024 без прокрутки. */
+.page-window > .qcw { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.qcw .tabular { font-variant-numeric: tabular-nums slashed-zero; }
+.qcw .sp { flex: 1; }
+.qcw-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.qcw-head h2 { margin: 0; font-size: 18px; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.qcw-sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; color: var(--muted-foreground); }
+.qcw-x { min-width: 36px; padding: 4px 8px; font-size: 18px; line-height: 1; }
+.qcw-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 12px; padding: 16px; }
+/* Тело прокручивается само: блоки не сжимаются по высоте (иначе заголовок ЭТК уходит под закреплённую строку). */
+.qcw-body > * { flex-shrink: 0; }
+.qcw-decide { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 24px; }
+.qcw-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted-foreground); }
+.qcw-field input { width: 140px; height: 44px; padding: 0 12px; font-size: 22px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
+.qcw-total { height: 44px; line-height: 44px; font-size: 22px; font-weight: 600; color: var(--foreground); }
+.qcw-left { flex: 1 1 220px; padding-bottom: 12px; font-size: 13px; }
+.qcw-reject { padding: 12px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); }
+.qcw-reject textarea { min-height: 56px; }
+.qcw-tools { display: flex; flex-direction: column; gap: 4px; }
+.qcw-label { font-size: 12px; color: var(--muted-foreground); }
+.qcw .qc-selected { flex: 0 1 auto; flex-wrap: wrap; }
+.qcw .qc-instrument.secondary { flex: 0 1 auto; max-width: 300px; }
+.qcw-missing { margin: 0; font-size: 13px; }
+.qcw .qc-vswr-status { margin: 0; }
+.qcw-etk { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
+.qcw-etk .muted { font-weight: 400; }
+.qcw-sec { border: 1px solid var(--border); border-radius: 8px; }
+.qcw-sec > summary { display: flex; align-items: baseline; gap: 4px; min-height: 40px; padding: 10px 12px; font-size: 14px; font-weight: 400; color: var(--foreground); cursor: pointer; list-style: none; }
+.qcw-sec > summary::-webkit-details-marker { display: none; }
+.qcw-sec > summary::before { content: "▸"; width: 16px; flex: none; color: var(--muted-foreground); }
+.qcw-sec[open] > summary::before { content: "▾"; }
+.qcw-sec > summary b { font-weight: 600; }
+.qcw-sec > summary .muted { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.qcw-sec > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: 8px; }
+.qcw-method { margin: 0; padding: 0 12px 8px 32px; font-size: 12px; }
+.qcw-points { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: fixed; }
+.qcw-points th { padding: 4px 8px; background: var(--table-head); color: var(--table-head-fg); font-size: 12px; font-weight: 500; text-align: left; }
+.qcw-points th:first-child, .qcw-points td:first-child { width: 220px; padding-left: 32px; }
+.qcw-points th:last-child, .qcw-points td:last-child { width: 180px; }
+.qcw-points td { padding: 6px 8px; border-top: 1px solid var(--sheet-line); vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.qcw-points td:first-child { color: var(--muted-foreground); }
+.qcw-points td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.qcw-return { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.qcw-return textarea { min-height: 96px; }
+.qcw-error { margin: 0 16px 8px; }
+.qcw-foot { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-top: 1px solid var(--border); background: var(--card); border-radius: 0 0 12px 12px; }
+.qcw-foot button { min-height: 36px; }
+.qcw-why { max-width: 360px; font-size: 13px; text-align: right; }
+.qcp-notice { margin: 12px 20px 0; }
+@media (pointer: coarse) {
+  .qcw-foot button, .qcw-x { min-height: 44px; min-width: 44px; }
+}
+
+/* Планшет 1024: окно проекта не шире экрана — колонки таблиц КБ уже, кнопки строки целиком (обход 09.12.2026, дефект 1). */
+@media (max-width: 1180px) {
+  .qcp-table col.c-serial { width: 176px; }
+  .qcp-table col.c-state { width: 124px; }
+  .qcp-table col.c-vswr { width: 64px; }
+  .qcp-table col.c-qty { width: 56px; }
+  .qcp-table col.c-time { width: 96px; }
+  .qcp-table col.c-who { width: 116px; }
+  .qcp-table col.c-act { width: 156px; }
+  .qcp-body { padding: 12px 16px 16px; }
+  .qcp-kb-head .nm { flex: 1 1 200px; }
+}
+
+/* Окно проекта — рабочее место ОТК (макет 01 обхода 09.12.2026): высота окна постоянная, три части прокручиваются сами —
+   КБ слева, таблица изделий в середине, выбранное изделие справа с закреплённой строкой решений. */
+.page-window > .qcwp { height: calc(100vh - 32px); max-height: calc(100vh - 32px); overflow: hidden; }
+.qcwp .qcp-head { padding: 12px 16px; }
+.qcwp .qcp-facts { padding: 8px 16px; }
+.qcwp .qcp-notice { margin: 8px 16px 0; }
+.qcwp-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: 216px minmax(0, 1fr) 448px; }
+.qcwp-kbs { display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow: auto; padding: 8px; border-right: 1px solid var(--border); background: var(--panel-soft); }
+.qcwp-kb { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+  color: var(--foreground); font: inherit; font-size: 13px; font-weight: 400; text-align: left; cursor: pointer; }
+.qcwp-kb:hover { border-color: var(--primary); }
+.qcwp-kb[aria-pressed="true"] { border-color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); background: var(--sheet-selected); }
+.qcwp-kb:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.qcwp-kb .t { font-size: 14px; }
+.qcwp-kb .n, .qcwp-kb .c { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; color: var(--muted-foreground); }
+.qcwp-kb .c { font-size: 12px; }
+.qcwp-kb .q { margin-top: 2px; }
+.qcwp-kb .q b.tone-ok { color: var(--tone-ok); }
+.qcwp-kb .q b.tone-warn { color: var(--tone-warn); }
+.qcwp-kb .q b.tone-danger { color: var(--tone-danger); }
+.qcwp-list { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.qcwp-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.qcwp-bar .kb { font-size: 15px; }
+.qcwp-bar .ctl { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted-foreground); }
+.qcwp-bar .sp { flex: 1; }
+.qcwp-bar .link-button { padding: 0 4px; font-size: 13px; }
+.qcwp-scan input { width: 160px; height: 32px; }
+.qcwp-task { align-self: flex-start; padding: 4px 2px; font-size: 13px; }
+.qcwp-scan-note { margin: 0; padding: 6px 12px; font-size: 13px; }
+.qcwp-table { flex: 1; min-height: 0; overflow: auto; border: 0; border-radius: 0; }
+.qcwp-table table { width: 100%; }
+.qcwp-table tr[aria-selected="true"] > td { background: var(--sheet-selected) !important; }
+.qcwp-table tr[aria-selected="true"] > td:first-child { box-shadow: inset 3px 0 var(--primary); }
+.qcwp .qcp-table col.c-serial { width: 172px; }
+.qcwp .qcp-table col.c-state { width: 120px; }
+.qcwp .qcp-table col.c-vswr { width: 60px; }
+.qcwp .qcp-table col.c-who { width: 104px; }
+.qcwp .qcp-table col.c-time { width: 92px; }
+.qcwp .qcp-table col.c-qty { width: 48px; }
+.qcwp .qcp-idle, .qcwp .qcp-load { padding: 12px !important; }
+.qcwp-mark { margin-left: 6px; padding: 0 4px; border: 1px dashed var(--border); border-radius: 4px; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
+.qcwp-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; border-left: 1px solid var(--border); }
+.qcwp-hint { margin: auto; padding: 24px; text-align: center; }
+.qcwp-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 14px; }
+.qcwp-summary h3 { margin: 0; font-size: 16px; }
+.qcwp-summary p { margin: 0; font-size: 13px; }
+.qcwp-facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; margin: 0; font-size: 13px; }
+.qcwp-facts dt { color: var(--muted-foreground); }
+.qcwp-facts dd { margin: 0; }
+
+/* Изделие справа: плитки замера друг под другом, чек-лист строками-блоками, решения — в закреплённой нижней строке. */
+.qcwp-pane > .qci.qci-pane { flex: 1; margin: 0; padding: 12px 14px 0; border: 0; border-radius: 0; gap: 10px; }
+.qci-pane .qci-head { flex-wrap: wrap; gap: 8px; }
+.qci-pane .qci-head h3 { font-size: 16px; }
+.qci-pane .qci-index { flex: 1; text-align: right; font-size: 13px; }
+.qci-pane .qci-strip { grid-template-columns: 1fr; gap: 8px; }
+.qci-pane .qci-vna { min-width: 0; grid-column: auto; }
+.qci-pane .qci-value { font-size: 20px; }
+.qci-pane .table-wrap { overflow: visible; border: 0; }
+.qci-pane .qci-checks, .qci-pane .qci-checks tbody { display: block; width: 100%; }
+.qci-pane .qci-checks thead, .qci-pane .qci-checks td.num { display: none; }
+.qci-pane .qci-checks tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 8px; }
+.qci-pane .qci-checks tr > * { height: auto; padding: 0; border: 0; background: none !important; white-space: normal; }
+.qci-pane .qci-checks select { height: 32px; }
+.qci-pane .qci-checks th[scope="row"] { font-size: 13px; }
+.qci-pane .qci-points { font-size: 12px; color: var(--muted-foreground); }
+.qci-pane .qc-item-checks select { min-width: 0; }
+.qci-pane .qc-result { min-width: 0; }
+.qci-pane .qci-exec-cols { columns: 1; }
+.qcwp-pane .qci-pane .qci-foot.qci-pane-foot { position: sticky; bottom: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: auto -14px 0;
+  padding: 12px 14px; background: var(--card); border-top: 1px solid var(--border); }
+.qci-pane-foot button { min-height: 36px; }
+.qci-pane-foot .qci-reject { color: var(--tone-danger); border-color: color-mix(in srgb, var(--tone-danger) 40%, var(--border)); }
+.qci-pane-foot .qci-hint { flex-basis: 100%; order: -1; text-align: right; }
+/* Коробка справа: то же окно коробки без своей рамки. */
+.qcwp-pane > .qcw-embedded { flex: 1; min-height: 0; margin: 0; padding: 0; display: flex; flex-direction: column; border: 0; border-radius: 0; box-shadow: none; }
+.qcw-embedded .qcw-head h3 { margin: 0; font-size: 16px; white-space: nowrap; }
+.qcw-embedded .qcw-head { flex-wrap: wrap; }
+.qcw-embedded .qcw-sub { flex-basis: 100%; white-space: normal; }
+.qcw-embedded .qcw-foot { border-radius: 0; }
+.qcw-embedded .qcw-field input { width: 112px; }
+.qcw-embedded .qcw-points th:first-child, .qcw-embedded .qcw-points td:first-child { width: 132px; padding-left: 12px; }
+.qcw-embedded .qcw-points th:last-child, .qcw-embedded .qcw-points td:last-child { width: 96px; }
+
+@media (max-width: 1180px) {
+  .qcwp-grid { grid-template-columns: minmax(0, 1fr) 420px; grid-template-rows: auto minmax(0, 1fr); }
+  .qcwp-kbs { grid-column: 1 / -1; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+  .qcwp-kb { flex: 0 0 auto; width: 240px; }
+  .qcwp .c-opt { display: none; }
+  .qcwp-scan input { width: 160px; }
+}
+@media (pointer: coarse) {
+  .qcwp-kb, .qcwp-scan input, .qci-pane-foot button, .qcwp-bar button { min-height: 44px; }
+  .qci-pane .qci-seg button { min-height: 44px; }
+}
+.qcw-foot button, .qci-pane-foot button { white-space: nowrap; }
+.qcw-sec > summary b { white-space: nowrap; }
+.qcw-embedded .qcw-foot { flex-wrap: wrap; }
+.qcw-embedded .qcw-why { flex: 1 1 120px; max-width: none; }
+.qcw-embedded .qcw-foot .sp { display: none; }
+.qcw-embedded .qcw-foot .qcw-why { flex-basis: 100%; order: -1; text-align: right; }
+.qcw-embedded .qcw-foot .sp { display: block; }
+.qcw-embedded .qc-instrument.secondary { max-width: 100%; }
+
+/* «Замеры КСВН партии» (макет 03): прибор один раз, файлы перетаскиванием, вердикт каждой строки до записи. */
+.page-window > .qcbf { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.qcbf .sp { flex: 1; }
+.qcbf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.qcbf-instrument { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.qcbf-instrument select { min-width: 280px; height: 36px; color: var(--foreground); }
+.qcbf-due { font-size: 13px; }
+.qcbf-drop { padding: 8px 16px; border: 2px dashed var(--border); border-radius: 8px; font-size: 13px; color: var(--muted-foreground); }
+.qcbf-drop.on, .qcbf-drop:hover { border-color: var(--primary); color: var(--foreground); }
+.qcbf-drop .link-button { padding: 0; font-weight: 600; }
+.qcbf-reason { display: flex; flex-direction: column; gap: 6px; padding: 8px 12px; border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); font-size: 13px; }
+.qcbf-reason label { display: flex; flex-direction: column; gap: 4px; }
+.qcbf-empty { padding: 24px !important; }
+.qcbf-table table { table-layout: fixed; }
+.qcbf-table tbody tr { cursor: default; }
+.qcbf-table th { white-space: normal; line-height: 1.2; }
+.qcbf-table col.c-file { width: 240px; }
+.qcbf-table col.c-item { width: 210px; }
+.qcbf-table col.c-num { width: 104px; }
+.qcbf-table col.c-verdict { width: 120px; }
+.qcbf-table col.c-x { width: 52px; }
+.qcbf-table col.c-cb { width: 40px; }
+.qcbf-table td.cb input { width: 18px; height: 18px; margin: 0; }
+.qcbf-after { margin: 0; font-size: 13px; }
+.qcbf-table td.file { overflow: hidden; text-overflow: ellipsis; }
+.qcbf-table td.note { white-space: normal; line-height: 1.3; }
+.qcbf-table select { width: 100%; height: 28px; font-size: 13px; }
+.qcbf-table select.bad { border-color: var(--warn-border); background: var(--warn-soft); }
+.qcbf-table tr.qcbf-done > td { color: var(--muted-foreground); }
+.qcbf-sum { font-size: 13px; }
+.qcbf-confirm h2 { margin: 0 0 8px; font-size: 18px; }
+.qcbf-confirm p { margin: 0 0 12px; }
+.qcbf-confirm .qcw-foot { padding: 12px 0 0; }
+@media (max-width: 1180px) {
+  .qcbf-table col.c-file { width: 180px; }
+  .qcbf-table col.c-item { width: 180px; }
+  .qcbf-table col.c-num { width: 72px; }
+  .qcbf-instrument select { min-width: 220px; }
+}
+@media (pointer: coarse) {
+  .qcbf-table select, .qcbf-instrument select, .qcbf-table .act button { min-height: 44px; }
+}

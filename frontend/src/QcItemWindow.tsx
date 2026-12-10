@@ -131,7 +131,7 @@ const shortName = (link: { short: string }) => link.short.replace(/^\./, "");
 
 /** Изделие ОТК (план ОТК v2 §2.2): чек-лист из ЭТК, замер КСВН, решение «Годно» / доработка / брак. `embedded` — внутри
  *  карточки задания: замер на ВАЦ ведёт панель ВАЦ задания (`onMeasure`), окно не закрывается само. */
-export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
+export function QcItemPanel({ serialId, canQuality, instruments, instrumentsError = false, flow = false, close, onChanged, onLabel, embedded = false, workplace = false, tools: rememberedTools, onToolPicked, onDecided, onMeasure, refreshKey = 0, sampleOf = "", onNavigate, regRow }: {
   /** Реестр изделий: статус строки (из склада ГП) — ОТК-состояние «ждёт» у отгруженного изделия не показываем. */
   regRow?: { status: string; date: string; grn: string };
   serialId: string;
@@ -145,6 +145,15 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   onChanged: () => Promise<void> | void;
   onLabel?: (label: string) => void;
   embedded?: boolean;
+  /** Правая часть рабочего места ОТК (окно проекта, макет 01 обхода 09.12.2026): номер и «N из M» в шапке, решения —
+   *  в закреплённой нижней строке («Брак…», «На доработку…» слева, «Годно → КБ1.6» справа). */
+  workplace?: boolean;
+  /** Рабочее место: прибор, выбранный для вида проверки у прошлого изделия КБ («Размеры» — штангенциркуль), — подставляется
+   *  у следующего, пока не сменят КБ (обход 09.12.2026: не выбирать одно и то же 8 раз). Выбор — `onToolPicked`. */
+  tools?: Partial<Record<string, string>>;
+  onToolPicked?: (kind: string, instrumentId: string) => void;
+  /** Рабочее место: брак или доработка записаны — строка итога («КБ1.5 — брак записан»), т. к. выбор уходит дальше. */
+  onDecided?: (text: string) => void;
   /** Карточка задания: «Замерить на ВАЦ» — её панель ВАЦ на это изделие. */
   onMeasure?: () => void;
   /** Обновить замер (панель ВАЦ записала новый): меняется — карточка перечитывается. */
@@ -210,7 +219,11 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   const shippedRow = Boolean(item && item.state === "waiting" && regRow && SENT_STATUSES.includes(regRow.status));
   useEffect(() => { if (number) onLabel?.(`ОТК · ${number}`); }, [number]);
   const editable = Boolean(canQuality && item?.can_check);
-  const instrumentOf = (check: QcItemCheck) => picked[check.position] ?? check.instrument_id ?? check.suggested_instrument_id ?? "";
+  const remembered = (check: QcItemCheck) => {
+    const id = rememberedTools?.[check.kind];
+    return id && card?.instruments.some((entry) => entry.id === id) ? id : null;
+  };
+  const instrumentOf = (check: QcItemCheck) => picked[check.position] ?? check.instrument_id ?? remembered(check) ?? check.suggested_instrument_id ?? "";
   /** «Чем» по виду проверки (QUALITY-14): размеры — штангенциркуль и подобные, КСВН — только ВАЦ, прозвонка — электрические приборы;
    *  остальное — за «Показать все СИ» (ВАЦ в чужие проверки не попадает никогда). Выбранный прибор виден всегда. */
   const toolsFor = (check: QcItemCheck) => {
@@ -284,7 +297,17 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
     await write(async () => { await qualityApi.decide(serialId, { version, decision: "accept" }); }, () => { done = true; });
     if (!done) return;
     if (next && onNavigate) onNavigate(next);
-    else if (!embedded) close?.();
+    else if (!embedded && !workplace) close?.();
+  }
+  /** «Брак…» и «На доработку…» ведут дальше так же, как «Годно» (обход 09.12.2026, дефект 8): к ближайшему ждущему ОТК
+   *  изделию задания; нет такого — остаёмся на решённом изделии. */
+  async function decideAndMove(body: Parameters<typeof qualityApi.decide>[1], closeForm: () => void) {
+    const next = card?.nav?.next_waiting?.serial_id;
+    let done = false;
+    const label = card ? shortName(card.item) || itemNumber(card.item) : "";
+    await write(() => qualityApi.decide(serialId, body), () => { closeForm(); done = true; });
+    if (done) onDecided?.(`${label} — ${body.decision === "reject" ? "брак записан" : "отправлено на доработку"}`);
+    if (done && next && next !== serialId) onNavigate?.(next);
   }
 
   const vswrPrefill = card?.vswr && card.vswr.verdict === "fail" ? {
@@ -299,20 +322,22 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
   }) as unknown as ProductionInstrument);
   const uploadRow = upload?.overview.serials.find((row) => row.serial_id === serialId);
   const nav = card?.nav;
+  const nextShort = nav?.next_waiting && nav.next_waiting.serial_id !== serialId ? shortName(nav.next_waiting) : "";
 
   return <>
-    <div className={`panel qc-item qci${embedded ? " qc-item-embedded" : ""}`}>
+    <div className={`panel qc-item qci${embedded ? " qc-item-embedded" : ""}${workplace ? " qci-pane" : ""}`}>
       {!card && !loadError && <div className="empty">Загрузка карточки изделия…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
       {card && item && <>
         <div className="manual-stock-head qc-item-head qci-head">
-          {embedded ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
+          {embedded || workplace ? <h3 className="tabular">{number}</h3> : <h2 className="tabular">{number}</h2>}
           {shippedRow
             ? <span className="qci-tag state-accepted" title="Статус из реестра изделий (склад ГП)">{[regRow!.status, regRow!.date ? formatDay(regRow!.date) : "", regRow!.grn ? `ГРН ${regRow!.grn}` : ""].filter(Boolean).join(" · ")}</span>
             : <span className={`qci-tag state-${item.state}`}>{item.state_name}{item.attempt > 1 ? ` · попытка ${item.attempt}` : ""}</span>}
-          {!embedded && <span className="qci-sub" title={`Задание ${item.task.number}`}>{[item.task.project, item.task.item.split(".").pop(), item.task.name,
+          {workplace && nav && nav.total > 1 && <span className="qci-sub qci-index tabular">{nav.index} из {nav.total}</span>}
+          {!embedded && !workplace && <span className="qci-sub" title={`Задание ${item.task.number}`}>{[item.task.project, item.task.item.split(".").pop(), item.task.name,
             card.item.etk.revision != null ? `ЭТК ред. ${card.item.etk.revision}` : ""].filter(Boolean).join(" · ")}</span>}
-          {!embedded && nav && nav.total > 1 && <span className="qci-nav" role="group" aria-label="Изделия задания">
+          {!embedded && !workplace && nav && nav.total > 1 && <span className="qci-nav" role="group" aria-label="Изделия задания">
             <button type="button" className="secondary small" disabled={!nav.prev || busy} aria-label="Предыдущее изделие" onClick={() => nav.prev && onNavigate?.(nav.prev.serial_id)}>
               ‹{nav.prev ? ` ${shortName(nav.prev)}` : ""}</button>
             <span className="tabular">{nav.index} из {nav.total}</span>
@@ -344,7 +369,8 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
               {check.source && <div className="qci-basis">Основание: {check.source}</div>}</td>
             <td>{NEEDS_INSTRUMENT.has(check.kind) ? <>
               <select aria-label={`СИ для «${check.title}»`} value={instrumentOf(check)} disabled={!editable || busy}
-                onChange={(event) => setPicked((current) => ({ ...current, [check.position]: event.target.value }))}>
+                title={(() => { const chosen = card.instruments.find((entry) => entry.id === instrumentOf(check)); return chosen ? `${chosen.inventory_number} ${chosen.name}` : undefined; })()}
+                onChange={(event) => { const id = event.target.value; setPicked((current) => ({ ...current, [check.position]: id })); if (id) onToolPicked?.(check.kind, id); }}>
                 <option value="">{card.instruments.length ? "— выберите СИ —" : "нет действующих СИ"}</option>
                 {tools.options.map((entry) => <option key={entry.id} value={entry.id}>{entry.inventory_number} {entry.name} · {entry.without_verification ? "средство контроля, поверка не требуется" : `до ${formatDay(entry.verification_due)}`}</option>)}
               </select>
@@ -390,7 +416,17 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
             {entry.decided_at ? ` · ${formatMoment(entry.decided_at)} · ${entry.inspector}` : ""}{entry.reason ? ` · ${entry.reason}` : ""}
             {entry.defect_number ? ` · ${entry.defect_number} ${entry.defect_character}` : ""}{entry.disposition ? ` · решение: ${entry.disposition}` : ""}</li>)}</ul>
         </details>}
-        <div className="form-actions qci-foot">
+        {workplace ? <div className="qci-foot qci-pane-foot">
+          {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
+            {editable && <button type="button" className="secondary qci-reject" disabled={busy} onClick={() => setRejecting(true)}>Брак…</button>}
+            {editable && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>На доработку…</button>}
+          </>}
+          <span className="qci-spacer" />
+          {!accepted && editable && !outside && problems.length > 0 && <small className="muted qci-hint" role="status">{remainingText(card)}</small>}
+          {!accepted && editable && !outside && <button type="button" className="primary" disabled={busy || problems.length > 0} onClick={() => void accept()}>
+            {nextShort ? `Годно → ${nextShort}` : "Годно"}</button>}
+          {passportShown && !(vswrCheck && !outside) && passportActions}
+        </div> : <div className="form-actions qci-foot">
           {accepted ? <span className="qci-hint">Изделие принято {formatMoment(item.decided_at)}{item.inspector ? ` · ${item.inspector}` : ""}</span> : <>
             {/* Вне выборки «Годно» нет (примет образец); «На доработку» и «Брак» остаются — они переводят партию на сплошной контроль. */}
             {editable && !outside && <button type="button" className="primary small" disabled={busy || problems.length > 0} onClick={() => void accept()}>Годно — следующее изделие</button>}
@@ -401,19 +437,15 @@ export function QcItemPanel({ serialId, canQuality, instruments, instrumentsErro
           <span className="qci-spacer" />
           {passportShown && !(vswrCheck && !outside) && passportActions}
           {accepted && close && <button type="button" className="secondary small" disabled={busy} onClick={close}>Закрыть</button>}
-        </div>
+        </div>}
       </>}
     </div>
     {returning && card && <QcRejectWindow mode="rework" serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
       close={() => { if (!busy) setReturning(false); }}
-      submit={(found) => void write(() => qualityApi.decide(serialId, {
-        version: card.item.version, decision: "rework", defects: found,
-      }), () => setReturning(false))} />}
+      submit={(found) => void decideAndMove({ version: card.item.version, decision: "rework", defects: found }, () => setReturning(false))} />}
     {rejecting && card && <QcRejectWindow serialId={serialId} number={number} defects={card.defects} sto={card.sto} prefill={vswrPrefill} busy={busy} error={error}
       close={() => { if (!busy) setRejecting(false); }}
-      submit={(rejected) => void write(() => qualityApi.decide(serialId, {
-        version: card.item.version, decision: "reject", defects: rejected,
-      }), () => setRejecting(false))} />}
+      submit={(rejected) => void decideAndMove({ version: card.item.version, decision: "reject", defects: rejected }, () => setRejecting(false))} />}
     {upload && uploadRow && <VswrUploadWindow task={upload.overview.task} norm={upload.overview.norm} row={uploadRow} instruments={registry} standInstrumentId={card?.machine.analyser_id}
       registryNote={instrumentsError ? "Список приборов не загрузился — показаны приборы задания" : undefined}
       capture={upload.capture} flow={flow} close={() => setUpload(null)} onSaved={async () => { await load(); await onChanged(); }}

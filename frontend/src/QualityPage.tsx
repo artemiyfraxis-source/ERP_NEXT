@@ -10,10 +10,10 @@ import {
   type QcCheck,
   type QcPlan,
 } from "./api";
-import { formatDay, formatNumber } from "./format";
+import { formatDay, formatNumber, plural } from "./format";
 import { canAct } from "./navigation";
 import { normalizeProjectNumber } from "./projectNumber";
-import { BoxName } from "./BoxLabel";
+import { boxTitle } from "./BoxLabel";
 import { PageWindow } from "./PageWindow";
 import { printCoaxPassport } from "./coaxPassportPrint";
 import { useCanPrint } from "./rights";
@@ -70,6 +70,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   });
   /** Изделие (владелец 08.12, макет окна проверки) — окно изделия с переходом по изделиям задания; без изделия — карточка задания. */
   function openSerialOrTask(taskId: string, serialId?: string) {
+    setNotice("");   // итог прошлой коробки относится к ней, не к следующему делу
     if (serialId) { setItemTask(taskId); setOpenItem(serialId); } else setOpenTask({ taskId, serialId: "" });
   }
   // Задание открытого изделия: после решения в окне изделия таблица изделий карточки проекта перезапрашивается.
@@ -79,7 +80,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   const [initialShowVswr] = useState(urlShowVswr);
   // Карточка проекта (владелец 07.12.2026): `?project=<код>` открывает её сразу; скан — с выделенным изделием.
   // `snapshot` — проект вне списка доски (задание КСВН, ещё не сданное в ОТК): карточка собрана на экране доски.
-  const [openProject, setOpenProject] = useState<{ code: string; serial: string; snapshot?: QcProject } | null>(() => {
+  const [openProject, setOpenProject] = useState<{ code: string; serial: string; task?: string; snapshot?: QcProject } | null>(() => {
     const code = new URLSearchParams(window.location.search).get("project");
     return code === null ? null : { code: normalizeProjectNumber(code), serial: "" };
   });
@@ -151,6 +152,14 @@ export function QualityPage({ principal }: { principal: Principal }) {
   }
 
   const batchBox = batch?.box;
+  const boxDraft = (boxId: string) => drafts[boxId] ?? emptyDraft();
+  const patchDraft = (boxId: string) => (patch: Partial<QcDraft>) =>
+    setDrafts((current) => ({ ...current, [boxId]: { ...(current[boxId] ?? emptyDraft()), ...patch } }));
+  /** Коробка решена: черновик больше не нужен, итог — зелёной строкой (с предупреждениями сервера, если были). */
+  const boxDone = (boxId: string) => (message: string) => {
+    setDrafts((current) => { const rest = { ...current }; delete rest[boxId]; return rest; });
+    setNotice((warnings) => [message, warnings].filter(Boolean).join(". "));
+  };
   const projectData = openProject ? board?.projects?.find((entry) => entry.key === openProject.code) ?? openProject.snapshot ?? null : null;
   const windowOpen = Boolean(openItem || openTask || batch || deciding || projectData);
   return <section className="page quality-page">
@@ -173,11 +182,14 @@ export function QualityPage({ principal }: { principal: Principal }) {
     {loaded && board && <QcBoardView board={board} canQuality={canQuality} canDecide={canEdit} initialShowVswr={initialShowVswr}
       flow={flow} onFlow={canQuality ? setFlow : undefined} itemOpen={Boolean(openItem || openTask)}
       onOpenTask={openSerialOrTask}
-      onOpenProject={(project, serial) => setOpenProject({ code: project.key, serial: serial ?? "", snapshot: project })}
+      onOpenProject={(project, serial, task) => setOpenProject({ code: project.key, serial: serial ?? "", task, snapshot: project })}
       onDecide={(group, item) => setDeciding({ group, item })} />}
-    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
-      close={() => setOpenProject(null)} onOpenTask={openSerialOrTask}
-      onOpenBatch={(group) => setBatch(group)} onChanged={() => void reload()} />}
+    {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""}
+      highlightTask={openProject?.task ?? ""} refreshed={touched} notice={notice} instruments={instruments} instrumentsError={instrumentsError}
+      close={() => setOpenProject(null)} onOpenTask={openSerialOrTask} onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={reload}
+      onPick={() => { setNotice(""); setError(""); }}
+      boxPane={(group) => group.box && <QcWindow key={group.box.id} embedded box={group.box} task={group.task} instruments={instruments} busy={Boolean(busy)}
+        error={error} mutate={mutate} draft={boxDraft(group.box.id)} setDraft={patchDraft(group.box.id)} close={() => undefined} done={boxDone(group.box.id)} />} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments} instrumentsError={instrumentsError}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
@@ -187,10 +199,9 @@ export function QualityPage({ principal }: { principal: Principal }) {
       close={() => setOpenItem("")}
       onChanged={() => { if (itemTask) setTouched((last) => ({ taskId: itemTask, n: (last?.n ?? 0) + 1 })); return reload(); }} />}
     {batchBox && canQuality && <QcWindow box={batchBox} task={batch.task} instruments={instruments} busy={Boolean(busy)} error={error} mutate={mutate}
-      draft={drafts[batchBox.id] ?? emptyDraft()}
-      setDraft={(patch) => setDrafts((current) => ({ ...current, [batchBox.id]: { ...(current[batchBox.id] ?? emptyDraft()), ...patch } }))}
+      draft={boxDraft(batchBox.id)} setDraft={patchDraft(batchBox.id)}
       close={() => { if (!busy) setBatch(null); }}
-      done={() => { setBatch(null); setDrafts((current) => { const rest = { ...current }; delete rest[batchBox.id]; return rest; }); }} />}
+      done={(message) => { setBatch(null); boxDone(batchBox.id)(message); }} />}
     {deciding && <QcDecisionWindow group={deciding.group} item={deciding.item} busy={Boolean(busy)} error={error}
       close={() => { if (!busy) setDeciding(null); }} submit={decide} />}
     </>}
@@ -287,6 +298,15 @@ const CHECK_FALLBACK: Record<QcCheck["kind"], string> = {
   continuity: "Цепи и подключение экрана",
 };
 const OTHER_REASON = "other";
+
+/** Операция ЭТК в строке проверки: «1. CUT_WIRE+1crimp | Автомат резка + опрессовка» → «1. Автомат резка + опрессовка»
+ *  (код операции — в подсказке строки, правило экранов: русское название вместо кода). */
+export function operationName(operation: string): string {
+  const [head, ...rest] = operation.split(" | ");
+  if (!rest.length) return operation;
+  const number = /^\s*(\d+\.)/.exec(head)?.[1];
+  return `${number ? `${number} ` : ""}${rest.join(" | ")}`;
+}
 const qty = (text: string) => (text.trim() === "" ? NaN : Number(text));
 
 /** Строка «КСВН» окна ОТК: «померено 12 из 20 · брак 1 · макс. КСВН 1,18 при норме ≤ 1,35». */
@@ -297,10 +317,12 @@ export function qcVswrText(vswr: NonNullable<QcPlan["vswr"]>): string {
   return `померено ${vswr.measured} из ${vswr.total}${vswr.failed ? ` · брак ${vswr.failed}` : ""}${peak}${peak ? norm : ""}`;
 }
 
-/** Ошибки решения ОТК; пусто — можно «Принять». Годные не подставляются (владелец 19.11): контролёр вводит оба числа. */
+/** Ошибки решения ОТК; пусто — можно «Принять». Годные не подставляются (владелец 19.11): контролёр сам вводит число
+ *  годных; «Брак» стоит нулём (макет 02 обхода 09.12.2026) — ноль вводить не нужно. */
 export function qcProblems(available: number, draft: { accepted: string; rejected: string; character: string; description: string }): string[] {
   const accepted = qty(draft.accepted), rejected = qty(draft.rejected);
-  if (!Number.isInteger(accepted) || !Number.isInteger(rejected) || accepted < 0 || rejected < 0) return ["Введите годные и брак — целые числа"];
+  if (draft.accepted.trim() === "") return ["Введите число годных"];
+  if (!Number.isInteger(accepted) || !Number.isInteger(rejected) || accepted < 0 || rejected < 0) return ["Годные и брак — целые числа"];
   const problems: string[] = [];
   if (accepted + rejected !== available) problems.push(`Годные и брак вместе — ${available} шт, сейчас ${accepted + rejected}`);
   if (rejected > 0 && !draft.character.trim()) problems.push("Выберите причину брака");
@@ -310,9 +332,14 @@ export function qcProblems(available: number, draft: { accepted: string; rejecte
 
 type QcDraft = { accepted: string; rejected: string; reason: string; character: string; description: string; instrumentIds: string[] | null };
 
-const emptyDraft = (): QcDraft => ({ accepted: "", rejected: "", reason: "", character: "", description: "", instrumentIds: null });
+const emptyDraft = (): QcDraft => ({ accepted: "", rejected: "0", reason: "", character: "", description: "", instrumentIds: null });
 
-export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done }: {
+/** Строка итога после приёмки коробки — в окне проекта и на доске: «Коробка … принята: 50 шт». */
+export function boxAcceptedText(box: Pick<ProductionBox, "code" | "number">, accepted: number, rejected: number): string {
+  return `Коробка ${boxTitle(box)} принята: ${accepted} шт${rejected > 0 ? `, брак ${rejected} шт` : ""}`;
+}
+
+export function QcWindow({ box, task, instruments, busy, error, mutate, draft, setDraft, close, done, embedded = false }: {
   box: ProductionBox;
   task: Pick<ProductionTask, "project" | "name"> | null | undefined;
   instruments: ProductionInstrument[];
@@ -322,9 +349,18 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
   draft: QcDraft;
   setDraft: (patch: Partial<QcDraft>) => void;
   close: () => void;
-  done: () => void;
+  /** Принято или возвращено: строка итога для окна проекта и доски. */
+  done: (message: string) => void;
+  /** Правая часть рабочего места ОТК (окно проекта): без своего окна, «×» и «Отмена» — выбор другой строки и есть отмена. */
+  embedded?: boolean;
 }) {
   const canPrint = useCanPrint();
+  const acceptedInput = useRef<HTMLInputElement>(null);
+  // Курсор — в «Годных»: окно открыли ради этого числа. На планшете не ставим, чтобы клавиатура не закрыла окно.
+  useEffect(() => {
+    if (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) return;
+    acceptedInput.current?.focus();
+  }, []);
   const [plan, setPlan] = useState<QcPlan | null>(null);
   const [planError, setPlanError] = useState("");
   const [returning, setReturning] = useState(false);
@@ -387,13 +423,13 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
     }));
     if (success) {
       try { localStorage.setItem(lastInstrumentsKey, JSON.stringify(ids)); } catch { /* Selection remains usable without storage. */ }
-      done();
+      done(boxAcceptedText(box, accepted, rejected));
     }
   }
   async function sendBack() {
     const reason = returnReason.trim();
     if (!reason) return;
-    if (await mutate(`qc-return:${box.id}`, () => productionApi.returnBox(box.id, box.version, reason))) done();
+    if (await mutate(`qc-return:${box.id}`, () => productionApi.returnBox(box.id, box.version, reason))) done(`Коробка ${boxTitle(box)} возвращена монтажнику`);
   }
   async function passport(position: number) {
     setPrintError("");
@@ -401,42 +437,52 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
     catch (reason) { setPrintError(reason instanceof Error ? reason.message : "Паспорт не получен"); }
   }
 
-  const head = [task?.project, box.item, task?.name].filter(Boolean).join(" · ");
-  const rows = (plan?.checks ?? []).flatMap((check) => (check.items.length ? check.items : [{ operation: "", text: CHECK_FALLBACK[check.kind], tolerance: "" }])
-    .map((item, index) => ({ check, item, first: index === 0, span: Math.max(check.items.length, 1) })));
+  const sub = [`№ ${box.number}`, task?.project, box.item, task?.name,
+    plan?.etk.revision != null ? `ЭТК ${plan.etk.item_index}, ред. ${plan.etk.revision}` : ""].filter(Boolean).join(" · ");
+  const checks = plan?.checks ?? [];
+  const points = checks.reduce((sum, check) => sum + Math.max(check.items.length, 1), 0);
   const sections = [...new Set((plan?.defects ?? []).map((row) => row.section))];
   const passed = plan?.vswr?.units.filter((unit) => unit.verdict === "pass") ?? [];
+  const touched = draft.accepted !== "" || draft.rejected !== "0";
+  const unassigned = Number.isInteger(accepted + rejected) && accepted + rejected !== available ? available - accepted - rejected : 0;
 
-  return <PageWindow label={`ОТК · ${box.code ?? box.number}`} width={1120} close={close}>
-    <form className="panel qc-window" onSubmit={(event) => { event.preventDefault(); void (returning ? sendBack() : accept()); }}>
-      <div className="manual-stock-head"><h2>ОТК · <BoxName box={box} /></h2>
-        <span className="qc-window-head">{head}</span>
-        <span className="page-count">{available} шт</span>
-        {plan?.etk.revision != null && <span className="muted">ЭТК {plan.etk.item_index}, ред. {plan.etk.revision}</span>}
-      </div>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      {returning ? <>
-        <label>Причина возврата монтажнику<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
-        <div className="form-actions">
-          <button type="button" className="secondary small" disabled={busy} onClick={() => setReturning(false)}>Назад к проверке</button>
-          <button type="submit" className="primary small" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
+  // Макет 02 обхода 09.12.2026: решение сверху, СИ под ним, текст ЭТК ниже и свёрнут по видам проверки; нижняя строка
+  // действий закреплена — на 1024 кнопку видно без прокрутки. Отказ сервера — красной строкой над нижней строкой.
+  const form = <form className={`panel qcw${embedded ? " qcw-embedded" : ""}`} aria-label={embedded ? `Коробка ${boxTitle(box)}` : undefined} onSubmit={(event) => { event.preventDefault(); void (returning ? sendBack() : accept()); }}>
+      <header className="qcw-head">
+        {embedded ? <h3>Коробка {boxTitle(box)}</h3> : <h2>Коробка {boxTitle(box)}</h2>}
+        <span className="qcw-sub" title={sub}>{sub}</span>
+        {!embedded && <button type="button" className="secondary qcw-x" aria-label="Закрыть" disabled={busy} onClick={close}>×</button>}
+      </header>
+      {returning ? <div className="qcw-body">
+        <label className="qcw-return">Причина возврата монтажнику<textarea name="reason" aria-label={`Причина возврата ${box.number}`} disabled={busy} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} /></label>
+      </div> : <div className="qcw-body">
+        <div className="qcw-decide" role="group" aria-label="Решение ОТК">
+          <div className="qcw-field"><span>В коробке, шт</span><b className="qcw-total tabular">{available}</b></div>
+          <label className="qcw-field">Годных, шт<input ref={acceptedInput} name="accepted" type="number" min="0" max={available} step="1" inputMode="numeric" aria-label={`Годные ОТК ${box.number}`}
+            disabled={busy} value={draft.accepted} onChange={(event) => setDraft({ accepted: event.target.value })} /></label>
+          <label className="qcw-field">Брак, шт<input name="rejected" type="number" min="0" max={available} step="1" inputMode="numeric" aria-label={`Брак ОТК ${box.number}`}
+            disabled={busy} value={draft.rejected} onChange={(event) => setDraft({ rejected: event.target.value })} /></label>
+          <span className="qcw-left muted" role="status">{unassigned ? `не распределено ${unassigned} шт` : ""}</span>
         </div>
-      </> : <>
-        <h3>Что проверить</h3>
-        {planError && <p className="warning-inline" role="status">{planError} — проверьте по ЭТК задания.</p>}
-        {!plan && !planError && <div className="empty">Загрузка проверок по ЭТК…</div>}
-        {plan && !rows.length && <div className="empty">В ЭТК задания нет операций с контролем — проверьте по КД.</div>}
-        {rows.length > 0 && <div className="table-wrap"><table className="grid qc-checks" aria-label="Проверки ОТК по ЭТК">
-          <thead><tr><th scope="col">Проверка</th><th scope="col">Операция ЭТК</th><th scope="col">Что проверить</th><th scope="col">Допуск</th><th scope="col">Методика</th><th scope="col">Чем</th></tr></thead>
-          <tbody>{rows.map(({ check, item, first, span }, index) => <tr key={`${check.kind}:${index}`}>
-            {first && <th scope="row" rowSpan={span}>{check.title}{check.required === false && <small className="muted"> · не требуется</small>}</th>}
-            <td>{item.operation || <span className="muted">—</span>}</td>
-            <td>{item.text}</td>
-            <td className="num">{item.tolerance || <span className="muted">—</span>}</td>
-            {first && <td rowSpan={span}>{check.method}</td>}
-            {first && <td rowSpan={span}>{check.tools.join(", ") || <span className="muted">—</span>}</td>}
-          </tr>)}</tbody>
-        </table></div>}
+        {rejected > 0 && <div className="qc-decision qcw-reject">
+          <label className="qc-reason">Причина брака ({defectStandards(plan?.defects ?? [], plan?.sto.designation ?? "СТО ФРАК-001-2026")})
+            <select name="reason" disabled={busy} value={draft.reason} onChange={(event) => pickReason(event.target.value)}>
+              <option value="">— выберите типовой дефект —</option>
+              {sections.map((section) => <optgroup key={section} label={sectionLabel(plan!.defects, section, plan?.sto.designation ?? "СТО ФРАК-001-2026")}>
+                {plan!.defects.filter((row) => row.section === section).map((row) => <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
+              </optgroup>)}
+              <option value={OTHER_REASON}>Другая причина…</option>
+            </select>
+          </label>
+          {draft.reason === OTHER_REASON && <label className="qc-reason">Характер брака<input name="character" autoComplete="off" disabled={busy} value={draft.character} onChange={(event) => setDraft({ character: event.target.value })} /></label>}
+          <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} onChange={(event) => setDraft({ description: event.target.value })} /></label>
+        </div>}
+        <div className="qcw-tools">
+          <span className="qcw-label">Чем проверяли</span>
+          <QcInstrumentPicker instruments={active} selected={selected} disabled={busy} boxNumber={box.number} onChange={(instrumentIds) => setDraft({ instrumentIds })} />
+        </div>
+        {plan?.missing_instruments.length ? <p className="warning-inline qcw-missing">Нет действующего СИ в реестре: {plan.missing_instruments.map((item) => `${item.tool.toLocaleLowerCase("ru")} (${item.purpose.toLocaleLowerCase("ru")})`).join(", ")}.</p> : null}
         {plan?.vswr && <div className="qc-vswr-status">
           <span><b>Замеры КСВН:</b> <span className={plan.vswr.failed ? "tone-danger" : plan.vswr.measured >= plan.vswr.total ? "tone-ok" : "tone-warn"}>{qcVswrText(plan.vswr)}</span></span>
           {canPrint && passed.length > 0 && <span className="qc-passports" aria-label="Паспорта годных изделий">Паспорта:
@@ -448,39 +494,40 @@ export function QcWindow({ box, task, instruments, busy, error, mutate, draft, s
             {queue.online ? `Паспорта в очереди печати: ${queue.waiting}` : `Паспорт в очереди печати — принтер не на связи (${queue.waiting})`}</small>}
           {printError && <small className="danger-text" role="alert">{printError}</small>}
         </div>}
-        <h3>Средства измерения</h3>
-        <QcInstrumentPicker instruments={active} selected={selected} disabled={busy} boxNumber={box.number} onChange={(instrumentIds) => setDraft({ instrumentIds })} />
-        {plan?.missing_instruments.length ? <p className="warning-inline">Нет действующего СИ в реестре: {plan.missing_instruments.map((item) => `${item.tool.toLocaleLowerCase("ru")} (${item.purpose.toLocaleLowerCase("ru")})`).join(", ")}.</p> : null}
-        <h3>Решение ОТК</h3>
-        <div className="qc-decision">
-          <label>Годные, шт<input name="accepted" type="number" min="0" max={available} step="1" inputMode="numeric" aria-label={`Годные ОТК ${box.number}`}
-            disabled={busy} value={draft.accepted} onChange={(event) => setDraft({ accepted: event.target.value })} /></label>
-          <label>Брак, шт<input name="rejected" type="number" min="0" max={available} step="1" inputMode="numeric" aria-label={`Брак ОТК ${box.number}`}
-            disabled={busy} value={draft.rejected} onChange={(event) => setDraft({ rejected: event.target.value })} /></label>
-          <span className="qc-left" role="status">В коробке {available} шт{Number.isInteger(accepted + rejected) && accepted + rejected !== available ? ` · не распределено ${available - accepted - rejected}` : ""}</span>
-          {rejected > 0 && <>
-            <label className="qc-reason">Причина брака ({defectStandards(plan?.defects ?? [], plan?.sto.designation ?? "СТО ФРАК-001-2026")})
-              <select name="reason" disabled={busy} value={draft.reason} onChange={(event) => pickReason(event.target.value)}>
-                <option value="">— выберите типовой дефект —</option>
-                {sections.map((section) => <optgroup key={section} label={sectionLabel(plan!.defects, section, plan?.sto.designation ?? "СТО ФРАК-001-2026")}>
-                  {plan!.defects.filter((row) => row.section === section).map((row) => <option key={row.code} value={row.code}>{row.code} {row.defect} · {row.class.toLocaleLowerCase("ru")}</option>)}
-                </optgroup>)}
-                <option value={OTHER_REASON}>Другая причина…</option>
-              </select>
-            </label>
-            {draft.reason === OTHER_REASON && <label className="qc-reason">Характер брака<input name="character" autoComplete="off" disabled={busy} value={draft.character} onChange={(event) => setDraft({ character: event.target.value })} /></label>}
-            <label className="qc-description">Описание брака<textarea name="description" disabled={busy} value={draft.description} onChange={(event) => setDraft({ description: event.target.value })} /></label>
-          </>}
-        </div>
-        {problems.length > 0 && (draft.accepted !== "" || draft.rejected !== "") && <small className="danger-text" role="status">{problems.join(". ")}.</small>}
-        <div className="form-actions">
-          {box.status === "Закрыта оператором" && <button type="button" className="link-button qc-return" disabled={busy} onClick={() => setReturning(true)}>Вернуть монтажнику…</button>}
-          <button type="button" className="secondary small" disabled={busy} onClick={close}>Отмена</button>
-          <button type="submit" className="primary small" disabled={busy || problems.length > 0}>
-            {busy ? "Сохраняю…" : problems.length ? "Принять ОТК" : `Принять ОТК: годных ${accepted}${rejected ? `, брак ${rejected}` : ""}`}
-          </button>
-        </div>
-      </>}
-    </form>
-  </PageWindow>;
+        <h3 className="qcw-etk">Что проверить по ЭТК{checks.length > 0 && <span className="muted"> · {checks.length} {plural(checks.length, ["вид", "вида", "видов"])} · {points} {plural(points, ["пункт", "пункта", "пунктов"])}</span>}</h3>
+        {planError && <p className="warning-inline" role="status">{planError} — проверьте по ЭТК задания.</p>}
+        {!plan && !planError && <div className="empty">Загрузка проверок по ЭТК…</div>}
+        {plan && !checks.length && <div className="empty">В ЭТК задания нет операций с контролем — проверьте по КД.</div>}
+        {checks.map((check) => {
+          const items = check.items.length ? check.items : [{ operation: "", text: CHECK_FALLBACK[check.kind], tolerance: "" }];
+          return <details key={check.kind} className="qcw-sec">
+            <summary><b>{check.title}</b>
+              <span className="muted"> · {items.length} {plural(items.length, ["пункт", "пункта", "пунктов"])}{check.tools.length ? ` · ${check.tools.join(", ")}` : ""}{check.required === false ? " · не требуется" : ""}</span></summary>
+            <p className="qcw-method muted">Методика: {check.method || "—"}</p>
+            <table className="qcw-points" aria-label={`Проверки ОТК по ЭТК: ${check.title}`}>
+              <thead><tr><th scope="col">Операция ЭТК</th><th scope="col">Что проверить</th><th scope="col">Допуск</th></tr></thead>
+              <tbody>{items.map((item, index) => <tr key={index}>
+                <td title={item.operation || undefined}>{operationName(item.operation) || <span className="muted">—</span>}</td>
+                <td>{item.text}</td>
+                <td className="num">{item.tolerance || <span className="muted">—</span>}</td>
+              </tr>)}</tbody>
+            </table>
+          </details>;
+        })}
+      </div>}
+      {error && <div className="error-banner qcw-error" role="alert">{error}</div>}
+      <footer className="qcw-foot">
+        {returning
+          ? <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(false)}>Назад к проверке</button>
+          : box.status === "Закрыта оператором" && <button type="button" className="secondary" disabled={busy} onClick={() => setReturning(true)}>Вернуть монтажнику…</button>}
+        <span className="sp" />
+        {!returning && problems.length > 0 && <small className={touched ? "danger-text qcw-why" : "muted qcw-why"} role="status">{problems.join(". ")}</small>}
+        {!returning && !embedded && <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>}
+        {returning
+          ? <button type="submit" className="primary" disabled={busy || !returnReason.trim()}>{busy ? "Сохраняю…" : "Вернуть монтажнику"}</button>
+          : <button type="submit" className="primary" disabled={busy || problems.length > 0}>
+            {busy ? "Сохраняю…" : problems.length ? "Принять" : `Принять ${accepted} шт${rejected ? `, брак ${rejected}` : ""}`}</button>}
+      </footer>
+    </form>;
+  return embedded ? form : <PageWindow label={`Коробка ${boxTitle(box)}`} width={960} close={close}>{form}</PageWindow>;
 }

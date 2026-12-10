@@ -1698,6 +1698,11 @@ export interface VswrTaskOverview {
   required: { total: number; measured: number };
   serials: VswrSerialRow[];
 }
+/** Проверка замера до записи: ровно то, что запишет «Загрузить замер» (готовность — худшее из КСВН и затухания). */
+export interface VswrPreview {
+  serial_id: string; attempt: number; band_mhz: [number | null, number | null]; max_vswr: number; max_vswr_mhz: number; norm_vswr_max: number | null;
+  verdict: "pass" | "fail" | "border" | "held"; verdict_name: string; awaits_confirmation: boolean; verdict_reason: string; file_name: string;
+}
 export interface VswrUploadPayload {
   task_id: string;
   position: number;
@@ -5033,6 +5038,9 @@ export const productionApi = {
   vswrTask: (taskId: string) => api<VswrTaskOverview>(`/api/production/vswr/tasks/${taskId}`),
   uploadVswr: (payload: VswrUploadPayload) =>
     api<{ measurement: VswrMeasurement; position: number }>("/api/production/vswr", { method: "POST", body: JSON.stringify(payload) }),
+  /** Тот же замер без записи (сервер проверяет файл тем же путём и откатывает): вердикт до записи; `recorded` — файл уже записан. */
+  previewVswr: (payload: VswrUploadPayload) =>
+    api<{ measurement: VswrPreview; position: number; recorded: boolean }>("/api/production/vswr/preview", { method: "POST", body: JSON.stringify(payload) }),
   vswrPassport: (taskId: string, position: number) =>
     api<CableAssemblyPassport>(`/api/production/vswr/tasks/${taskId}/serials/${position}/passport`),
   /** PDF паспорта качества (архив 0226 после «Годно»). */

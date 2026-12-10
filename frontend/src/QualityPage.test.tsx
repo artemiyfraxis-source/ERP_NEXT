@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { QualityPage } from "./QualityPage";
+import { QualityPage, operationName } from "./QualityPage";
 import { type Principal, type ProductionInstrument, type ProductionOperation, type ProductionTask, type QcPlan } from "./api";
 import type { QcBoardGroup } from "./qualityApi";
 import { normalizeProjectNumber } from "./projectNumber";
@@ -174,13 +174,13 @@ function qualityFetch(data: Data = {}, post: (path: string, body: unknown) => Re
 beforeEach(() => { window.history.replaceState({}, "", "/?section=quality"); localStorage.clear(); });
 afterEach(() => { vi.restoreAllMocks(); });
 
-/** Окно ОТК коробки партией: строка проекта на доске → карточка проекта → «Принять партию» у коробки. */
+/** Решение по коробке партией: строка проекта на доске → рабочее место проекта → строка коробки → решение справа. */
 async function openBox(number: string) {
   fireEvent.click(await screen.findByRole("row", { name: "591K.3" }));
   const project = await screen.findByRole("dialog", { name: "ОТК · проект 591K.3" });
   const row = (await within(project).findByText(number)).closest("tr") as HTMLElement;
-  fireEvent.click(within(row).getByRole("button", { name: "Принять партию" }));
-  return screen.findByRole("dialog", { name: `ОТК · ${number}` });
+  fireEvent.click(row);
+  return within(project).findByRole("form", { name: `Коробка ${number}` });
 }
 function decide(dialog: HTMLElement, accepted: string, rejected: string) {
   const number = within(dialog).getByLabelText(/^Годные ОТК/).getAttribute("aria-label")!.replace("Годные ОТК ", "");
@@ -193,7 +193,7 @@ it("gives the QC actions only with edit on «ОТК»: a view grant on it shows 
   render(<QualityPage principal={as("foreman", { quality: "view", production: "view" })} />);
 
   expect(await screen.findByText("ОТК открыт вам только на просмотр.")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Принять ОТК" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Принять" })).not.toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Ждут ОТК" })).not.toBeInTheDocument();
   expect(requested).not.toContain("/api/production/qc/board");
   expect(requested).not.toContain("/api/production/instruments");
@@ -203,7 +203,7 @@ it("gives the QC actions by edit on «ОТК» whatever the level is called", as
   qualityFetch({ boxes: [box("000003-4", 3, assembly)] });
   render(<QualityPage principal={as("operator", { quality: "edit", production: "view" })} />);
   await openBox("000003-4");
-  expect(screen.getByRole("button", { name: "Принять ОТК" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Принять" })).toBeInTheDocument();
 });
 
 // «Методики» внутри ОТК (владелец 02.12.2026): СТО ФРАК-002 и ФРАК-001 рядом с доской; `&tab=methods` — сразу там.
@@ -250,7 +250,7 @@ it("returns a handed box to its fitter from the OTK window with a reason", async
   await waitFor(() => expect(returned).toEqual({
     path: "/api/production/boxes/74000000-0000-0000-0000-000000000103/return", body: { version: 1, reason: "Пересчитать" },
   }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("shows what to check from the ETK with the methodology, the VSWR status and passports, and fills the planned instruments", async () => {
@@ -258,19 +258,26 @@ it("shows what to check from the ETK with the methodology, the VSWR status and p
   render(<QualityPage principal={admin} />);
   const dialog = await openBox("000003-4");
 
-  const checks = await within(dialog).findByRole("table", { name: "Проверки ОТК по ЭТК" });
-  const dims = within(checks).getByRole("row", { name: /Размеры/ });
+  // Текст ЭТК — ниже решения, свёрнут по видам проверки (макет 02): «Размеры · 1 пункт · Штангенциркуль».
+  const dims = await within(dialog).findByRole("table", { name: "Проверки ОТК по ЭТК: Размеры" });
+  const section = dims.closest("details")!;
+  expect(section).not.toHaveAttribute("open");
+  expect(within(section).getByText(/1 пункт · Штангенциркуль/)).toBeInTheDocument();
+  expect(within(section).getByText("Методика: СТО ФРАК-001-2026, разд. 4.1")).toBeInTheDocument();
   expect(within(dims).getByText("1. Резка кабеля")).toBeInTheDocument();
   expect(within(dims).getByText("500 ± 5 мм")).toBeInTheDocument();
-  expect(within(dims).getByText("СТО ФРАК-001-2026, разд. 4.1")).toBeInTheDocument();
-  expect(within(checks).getByRole("row", { name: /Прозвонка.*Цепи и подключение экрана/ })).toBeInTheDocument();
+  expect(within(within(dialog).getByRole("table", { name: "Проверки ОТК по ЭТК: Прозвонка" })).getByText("Цепи и подключение экрана")).toBeInTheDocument();
+  expect(within(dialog).getByText(/4 вида · 4 пункта/)).toBeInTheDocument();
+  // Решение — над текстом ЭТК, «Брак» уже ноль.
+  expect(within(dialog).getByLabelText("Брак ОТК 000003-4")).toHaveValue(0);
+  expect(within(dialog).getByRole("group", { name: "Решение ОТК" }).compareDocumentPosition(dims) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(within(dialog).getByText("померено 12 из 20 · брак 1 · макс. КСВН 1,42 при норме ≤ 1,35")).toHaveClass("tone-danger");
   expect(within(dialog).getByRole("button", { name: "№ 1" })).toHaveAttribute("title", "Паспорт изделия № 1");
   expect(within(dialog).getByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toBeInTheDocument();
   expect(within(dialog).getByText(/Нет действующего СИ в реестре: тестер цепей \(прозвонка\)/)).toBeInTheDocument();
   // Годные не подставлены: контролёр вводит оба числа.
   expect(within(dialog).getByLabelText("Годные ОТК 000003-4")).toHaveValue(null);
-  expect(within(dialog).getByRole("button", { name: "Принять ОТК" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Принять" })).toBeDisabled();
 });
 
 it("accepts a box at QC against the registered instruments that are still valid", async () => {
@@ -293,10 +300,10 @@ it("accepts a box at QC against the registered instruments that are still valid"
   expect(within(picker).getByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toHaveAttribute("title", expect.stringContaining("поверка до 01.09.2027"));
   fireEvent.keyDown(toggle, { key: "Escape" });
   decide(dialog, "5", "0");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
 
   await waitFor(() => expect(payload).toMatchObject({ version: 1, accepted: 5, rejected: 0, defect_character: "", instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("removes a selected chip and restores the empty selection with focus on the add button", async () => {
@@ -373,22 +380,22 @@ it("validates quantities, takes the reject reason from the STO list and sends it
   });
   render(<QualityPage principal={qc} />);
   const dialog = await openBox("000003-4");
-  await within(dialog).findByRole("table", { name: "Проверки ОТК по ЭТК" });
+  await within(dialog).findByRole("table", { name: "Проверки ОТК по ЭТК: Размеры" });
   decide(dialog, "", "1");
-  expect(within(dialog).getByRole("button", { name: "Принять ОТК" })).toBeDisabled();
-  expect(within(dialog).getByText(/Введите годные и брак/)).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: "Принять" })).toBeDisabled();
+  expect(within(dialog).getByText(/Введите число годных/)).toBeInTheDocument();
   decide(dialog, "3", "1");
   expect(within(dialog).getByText(/Годные и брак вместе — 5 шт, сейчас 4/)).toBeInTheDocument();
-  expect(within(dialog).getByText("В коробке 5 шт · не распределено 1")).toBeInTheDocument();
+  expect(within(dialog).getByText("не распределено 1 шт")).toBeInTheDocument();
   decide(dialog, "4", "1");
   const reason = within(dialog).getByLabelText(/Причина брака \(СТО ФРАК-001-2026, СТО ФРАК-003-2026\)/);
   expect(within(reason).getByRole("group", { name: "СТО ФРАК-003-2026, раздел 5.8" })).toBeInTheDocument();
   fireEvent.change(reason, { target: { value: "5.8.1" } });
   expect(within(dialog).getByLabelText("Описание брака")).toHaveValue("КСВН сборки больше нормы КД");
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Изделие 0005: КСВН 1,42" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 4, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "5.8.1 КСВН вне нормы", defect_description: "Изделие 0005: КСВН 1,42" }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
 });
 
 it("takes another reject reason by hand when the STO list has none", async () => {
@@ -400,7 +407,7 @@ it("takes another reject reason by hand when the STO list has none", async () =>
   fireEvent.change(within(dialog).getByLabelText(/Причина брака/), { target: { value: "other" } });
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Обрыв" } });
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Нет контакта" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 4, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 4, rejected: 1, defect_character: "Обрыв", defect_description: "Нет контакта" }));
 });
 
@@ -411,7 +418,7 @@ it("remembers successfully accepted instruments and ignores inactive saved IDs",
   const dialog = await openBox("000003-4");
   expect(await within(dialog).findByRole("button", { name: "Убрать СИ-014 Микрометр МК-25" })).toBeInTheDocument();
   decide(dialog, "5", "0");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
   await waitFor(() => expect(JSON.parse(localStorage.getItem("erp-quality-last-instruments")!)).toEqual([micrometer.id]));
 });
 
@@ -429,9 +436,9 @@ it("accepts a box when browser storage is unavailable", async () => {
   fireEvent.click(screen.getByRole("checkbox", { name: "СИ-014 Микрометр МК-25" }));
   fireEvent.keyDown(document, { key: "Escape" });
   decide(dialog, "5", "0");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
   await waitFor(() => expect(payload).toMatchObject({ accepted: 5, rejected: 0, instrument_ids: [micrometer.id] }));
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: /^ОТК · 000003-4/ })).not.toBeInTheDocument());
+  expect(await screen.findAllByText(/^Коробка 000003-4 (принята|возвращена)/)).not.toHaveLength(0);
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
 });
 
@@ -443,7 +450,7 @@ it("keeps a failed rejection in the open OTK window", async () => {
   fireEvent.change(within(dialog).getByLabelText(/Причина брака/), { target: { value: "other" } });
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Обрыв" } });
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Нет контакта" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Принять ОТК: годных 4, брак 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 4 шт, брак 1" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Коробка изменена");
   expect(dialog).toBeInTheDocument();
 });
@@ -454,7 +461,69 @@ it("says so when the checks cannot be loaded, and still lets the inspector decid
   const dialog = await openBox("000003-4");
   expect(await within(dialog).findByText(/ЭТК недоступна — проверьте по ЭТК задания/)).toBeInTheDocument();
   decide(dialog, "5", "0");
-  expect(within(dialog).getByRole("button", { name: "Принять ОТК: годных 5" })).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: "Принять 5 шт" })).toBeEnabled();
+});
+
+// Макет 02 (обход 09.12.2026): «Брак» стоит нулём, годные вводит контролёр (владелец 19.11), кнопка «Принять 5 шт»;
+// после приёмки окно проекта пишет итог зелёной строкой.
+it("accepts a box with only the good count typed and reports the result in the project window", async () => {
+  let payload: unknown;
+  qualityFetch({ boxes: [box("000003-4", 3, assembly)] }, (path, body) => (path.endsWith("/qc") ? (payload = body, json({})) : null));
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  expect(within(dialog).getByLabelText("Годные ОТК 000003-4")).toHaveFocus();
+  expect(within(dialog).getByText("Введите число годных")).toHaveClass("muted");
+  fireEvent.change(within(dialog).getByLabelText("Годные ОТК 000003-4"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  await waitFor(() => expect(payload).toMatchObject({ accepted: 5, rejected: 0 }));
+  const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
+  expect((await within(project).findAllByText("Коробка 000003-4 принята: 5 шт"))[0]).toHaveClass("success-banner");
+});
+
+it("drops the result line of the accepted box when the next box is opened", async () => {
+  qualityFetch({ boxes: [box("000003-4", 3, assembly), box("000004-2", 4, assembly)] }, (path) => (path.endsWith("/qc") ? json({ warnings: ["Паспорт в очереди печати"] }) : null));
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  fireEvent.change(within(dialog).getByLabelText("Годные ОТК 000003-4"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
+  expect((await within(project).findAllByText(/^Коробка 000003-4 принята: 5 шт/))[0]).toHaveTextContent("Паспорт в очереди печати");
+  fireEvent.click((await within(project).findByText("000004-2")).closest("tr") as HTMLElement);
+  await within(project).findByRole("form", { name: "Коробка 000004-2" });
+  expect(screen.queryByText(/^Коробка 000003-4 принята/)).not.toBeInTheDocument();
+});
+
+// Ревью #1324: отказ сервера по коробке А не стоит над кнопками коробки Б.
+it("drops the refusal of one box when the inspector picks another", async () => {
+  qualityFetch({ boxes: [box("000003-4", 3, assembly), box("000004-2", 4, assembly)] },
+    (path) => (path.endsWith("/qc") ? new Response(JSON.stringify({ detail: "Коробка 000003-4: КСВН не измерен" }), { status: 409 }) : null));
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  decide(dialog, "5", "0");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("КСВН не измерен");
+  const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
+  fireEvent.click((await within(project).findByText("000004-2")).closest("tr") as HTMLElement);
+  const other = await within(project).findByRole("form", { name: "Коробка 000004-2" });
+  expect(within(other).queryByRole("alert")).not.toBeInTheDocument();
+});
+
+it("keeps a server refusal of the box acceptance in words above the action row", async () => {
+  qualityFetch({ boxes: [box("000003-4", 3, assembly)] }, (path) => path.endsWith("/qc")
+    ? new Response(JSON.stringify({ detail: "Изделие FRX.591К.3.КБ1.2: КСВН не измерен — коробку принять нельзя" }), { status: 409 }) : null);
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  decide(dialog, "5", "0");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  const alert = await within(dialog).findByRole("alert");
+  expect(alert).toHaveTextContent("КСВН не измерен — коробку принять нельзя");
+  expect(alert.nextElementSibling).toHaveClass("qcw-foot");
+});
+
+it("names an ETK operation in Russian without its operation code", () => {
+  expect(operationName("1. CUT_WIRE+1crimp | Автомат резка + опрессовка")).toBe("1. Автомат резка + опрессовка");
+  expect(operationName("2. Пайка центрального контакта")).toBe("2. Пайка центрального контакта");
+  expect(operationName("")).toBe("");
 });
 
 

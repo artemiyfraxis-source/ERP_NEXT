@@ -142,13 +142,13 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   }
 
   const title = card ? `Принять партию · ${card.task.project} · ${card.task.kb}` : "Принять партию";
-  return <PageWindow label={title} close={close} width="min(1460px, 100%)">
+  return <PageWindow label={title} close={close} width={1280}>
     <div className="panel qca">
       <header className="qca-head">
         <h2>{title}</h2>
         {card && <span className="qca-name" title={card.task.name}>{card.task.name}</span>}
         <span className="sp" />
-        <button type="button" className="secondary" onClick={close}>Закрыть</button>
+        <button type="button" className="secondary qcw-x" aria-label="Закрыть" onClick={close}>×</button>
       </header>
       {loadError && <p className="error-banner qca-msg" role="alert">{loadError} <button type="button" className="secondary small" onClick={() => load()}>Обновить</button></p>}
       {!card && !loadError && <p className="empty qcp-load">Загрузка…</p>}
@@ -228,13 +228,14 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
           </table></div>
         </div>
         {error && <div className="error-banner qca-msg" role="alert">{error}{stale && <> <button type="button" className="secondary small" onClick={() => load()}>Обновить окно</button></>}</div>}
+        {/* Одна строка действий, как во всех окнах ОТК (обход 09.12.2026): причина слева, «Отмена» и главная «Принять N шт» справа. */}
         <footer className="qca-foot">
-          <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>
-            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять всю партию (${items.length} шт.)` : `Принять ${accept} шт. · доработка ${rework} · брак ${reject}`}</button>
           <span className={hint ? "tone-danger qca-note" : "muted qca-note"}>{hint || (siftedItems.length
             ? "доработка — монтажнику в «Мои задания», после неё изделие снова в ОТК · брак — номер Б-N, решение по нему в «Ресурсном планировании»" : "")}</span>
           <span className="sp" />
           <button type="button" className="secondary" onClick={close}>Отмена</button>
+          <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>
+            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять ${items.length} шт` : `Принять ${accept} шт, доработка ${rework}, брак ${reject}`}</button>
         </footer>
       </>}
     </div>
