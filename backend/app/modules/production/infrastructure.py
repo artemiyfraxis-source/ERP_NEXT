@@ -18,7 +18,7 @@ from app.modules.identity.infrastructure import IdentityUserRow
 from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyFinishedGoodsRepository
-from app.shared.advisory_lock import lock_project_run
+from app.shared.advisory_lock import lock_key, lock_project_run
 from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
@@ -1563,8 +1563,17 @@ class SqlAlchemyOperatorRepository:
         return [self._domain(row) for row in rows]
 
 
+def _xact_lock(session: Session, name: str) -> None:
+    """PostgreSQL: one writer of this table set at a time until commit; SQLite writers are already serialized."""
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": lock_key(name, "all")})
+
+
 class SqlAlchemyCalendarRepository:
     def __init__(self, session: Session): self.session = session
+
+    def lock(self) -> None:
+        _xact_lock(self.session, "production-calendar")
 
     def holidays(self) -> frozenset[date]:
         return frozenset(self.session.scalars(select(ProductionHolidayRow.day)))
@@ -1659,6 +1668,9 @@ class SqlAlchemyCalendarRepository:
 
 class SqlAlchemySkillRepository:
     def __init__(self, session: Session): self.session = session
+
+    def lock(self) -> None:
+        _xact_lock(self.session, "production-skills")
 
     def list(self) -> list[OperatorSkill]:
         rows = self.session.scalars(select(ProductionOperatorSkillRow).order_by(

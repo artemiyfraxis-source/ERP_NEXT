@@ -4876,9 +4876,6 @@ export const productionApi = {
   launchable: () => api<{ items: ProductionLaunchable[] }>("/api/production/launchable"),
   /** «Загрузка»: часы по выданным ЭТК, мощность площадок по календарю цеха и прогноз готовности — только чтение. */
   workload: () => api<ShopWorkload>("/api/production/workload"),
-  saveSkills: (operatorId: string, skills: Omit<ProductionSkill, "operator_id">[]) => api<void>(`/api/production/skills/${operatorId}`, {
-    method: "PUT", body: JSON.stringify({ skills }),
-  }),
   launch: (idempotencyKey: string, payload: {
     techcard_id: string;
     quantity: number;

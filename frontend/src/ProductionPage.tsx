@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from "react";
 import { refreshOpenDowntimes } from "./downtimeApi";
 import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
 import { canAct, canSee, hasFullAccess, openPlace, urlParam } from "./navigation";
-import { PageWindow } from "./PageWindow";
 import { ResourceBoard } from "./ResourceBoard";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { CalendarForm, SkillsForm } from "./ProductionCalendarSkills";
@@ -218,7 +217,7 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
       </span></div>}
     {/* Сохранённый календарь сразу на доске: отгул и свободные часы — без F5 (walk 08.12). */}
     {showCalendar && canEdit && <CalendarForm operators={operators} close={() => { setShowCalendar(false); void reload(); }} />}
-    {showSkills && canEdit && <PageWindow label="Компетенции" width={1280} close={() => { setShowSkills(false); void reload(); }}><SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} /></PageWindow>}
+    {showSkills && canEdit && <SkillsForm operators={operators} close={() => { setShowSkills(false); void reload(); }} />}
     {!mine && canOverview && SHOW_TRACEABILITY && <TraceabilitySearch />}
     {/* «Коробки на подтверждение» убраны (владелец, 13.10.2026: «ОТК подтверждает и все»): сданная коробка сразу идёт
         на вход следующей операции, коробку последней операции принимает или возвращает «Очередь ОТК». */}

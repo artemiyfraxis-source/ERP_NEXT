@@ -47,6 +47,7 @@ from .modules.production import baseline_api as production_baseline_api
 from .modules.production import machine_load_api as production_machine_load_api
 from .modules.production import board_api as production_board_api
 from .modules.production import norm_fact_api as production_norm_fact_api
+from .modules.production import skills_api as production_skills_api
 from .workflows import production_workload_api
 from .workflows import shipping_forecast_api
 from .workflows import production_launch_ready_api
@@ -209,6 +210,7 @@ app.include_router(production_baseline_api.router)
 app.include_router(production_machine_load_api.router)
 app.include_router(production_board_api.router)
 app.include_router(production_norm_fact_api.router)
+app.include_router(production_skills_api.router)
 app.include_router(production_workload_api.router)
 app.include_router(shipping_forecast_api.router)
 app.include_router(production_launch_ready_api.router)
