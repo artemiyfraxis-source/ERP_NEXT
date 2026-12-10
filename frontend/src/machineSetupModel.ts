@@ -82,11 +82,15 @@ export function needShown(need: Need): string {
 }
 
 /** Порядок строк таблицы (ревью 10.12): сначала то, что нужно выбранной работе, потом то, что стоит на станке; без
- *  нормы и без значения — свёрнуто внизу («Ещё параметры · N»). Внутри групп — порядок модели наладки. */
+ *  нормы и без значения — свёрнуто внизу («Ещё параметры · N»), если сверху есть что-то кроме одной строки. Внутри групп —
+ *  порядок модели наладки. */
 export function orderRows<T extends { key: string }>(rows: T[], hasNeed: (row: T) => boolean, hasValue: (row: T) => boolean): { shown: T[]; more: T[] } {
   const needed = rows.filter(hasNeed);
   const valued = rows.filter((row) => !hasNeed(row) && hasValue(row));
-  return { shown: [...needed, ...valued], more: rows.filter((row) => !hasNeed(row) && !hasValue(row)) };
+  const rest = rows.filter((row) => !hasNeed(row) && !hasValue(row));
+  // Ни нормы, ни значения ни у одного параметра (новый станок, наладка без задания) — сворачивать нечего: форма целиком.
+  if (needed.length + valued.length <= 1) return { shown: rows, more: [] };
+  return { shown: [...needed, ...valued], more: rest };
 }
 
 /** Почему «Записать» недоступна при отличиях: «1 вне допуска: длина реза — поправьте и сделайте пробную». */

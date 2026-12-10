@@ -45,6 +45,8 @@ it("the chosen row's values win over the ETK's own: length from the row with the
 it("rows: needed first, then those with a value, the rest folded; the disabled reason names each difference", () => {
   const rows = [{ key: "a" }, { key: "b" }, { key: "c" }, { key: "d" }];
   expect(orderRows(rows, (row) => row.key === "c", (row) => row.key === "a")).toEqual({ shown: [{ key: "c" }, { key: "a" }], more: [{ key: "b" }, { key: "d" }] });
+  // Nothing has a norm or a value but the wire: the whole form stays open (nothing to fold away from).
+  expect(orderRows(rows, () => false, (row) => row.key === "a")).toEqual({ shown: rows, more: [] });
   expect(badText([{ label: "Длина реза", verdict: "вне допуска" }])).toBe("1 вне допуска: длина реза — поправьте и сделайте пробную");
   expect(badText([{ label: "Длина реза", verdict: "вне допуска" }, { label: "Ножи", verdict: "не записано" }]))
     .toBe("2 не по ЭТК: длина реза (вне допуска), ножи (не записано) — поправьте и сделайте пробную");

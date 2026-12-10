@@ -14,6 +14,7 @@
 .ms-for > span, .ms-reason > span { color: var(--muted-foreground); }
 .ms-for select, .ms-reason input { min-height: 40px; max-width: 760px; }
 .ms-reason small { grid-column: 2; }
+.ms-note { margin: 0; font-size: 14px; }
 .ms-error { display: block; color: var(--tone-danger); font-size: 12px; }
 .ms-table { font-size: 14px; }
 .ms-table th, .ms-table td { padding: 6px 10px; vertical-align: middle; }
@@ -31,6 +32,7 @@
 .ms-verdict { font-weight: 600; white-space: nowrap; }
 .ms-table td.ms-verdict.tone-danger { color: var(--tone-danger); }
 .ms-table td.ms-verdict.tone-ok { color: var(--tone-ok); }
+.ms-table td.ms-verdict.tone-warn { color: var(--tone-warn); }
 .ms-history > summary { cursor: pointer; font-size: 13px; color: var(--muted-foreground); }
 .ms-history ul { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; font-size: 13px; }
 .ms-asis { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid var(--tone-warn); border-radius: 6px;
@@ -49,7 +51,7 @@
 /* «Подтвердить, как есть» — принятие отличия, не рекомендуемое действие: обводка в тоне предупреждения, не заливка. */
 .ms-foot button.ms-asis-act { border-color: var(--tone-warn); color: var(--foreground); background: color-mix(in srgb, var(--tone-warn) 8%, var(--card)); }
 .ms-foot button.ms-asis-act:hover:not(:disabled) { background: color-mix(in srgb, var(--tone-warn) 18%, var(--card)); }
-.ms-more > summary { cursor: pointer; font-size: 13px; color: var(--muted-foreground); min-height: 32px; display: flex; align-items: center; gap: 4px; }
+.ms-more > summary { cursor: pointer; font-size: 13px; line-height: 32px; color: var(--muted-foreground); }
 .ms-more .table-wrap { margin-top: 6px; }
 .ms-result { font-weight: 600; }
-@media (pointer: coarse) { .ms-window button, .ms-window input, .ms-window select, .ms-more > summary, .ms-history > summary { min-height: 44px; } }
+@media (pointer: coarse) { .ms-window button, .ms-window input, .ms-window select { min-height: 44px; } .ms-more > summary, .ms-history > summary { line-height: 44px; } }

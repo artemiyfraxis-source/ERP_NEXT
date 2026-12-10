@@ -5,7 +5,7 @@ import { EMPTY, formatNumber } from "./format";
 import { machineQueueApi, type MachineQueueRow } from "./machineQueueApi";
 import { badText, boundsText, isBad, judge, needShown, needText, orderRows, sourceNeeds, type Deviation, type Need, type Verdict } from "./machineSetupModel";
 import { machinesApi, type MachineRow, type UnitSetup } from "./machinesApi";
-import { nextLine, NOT_CHECKED_MARK, queueLines, takeable, type LineEtk, type QueueLine } from "./machineWorkModel";
+import { lineNeeds, nextLine, NOT_CHECKED_MARK, queueLines, takeable, type LineEtk, type QueueLine } from "./machineWorkModel";
 import { PageWindow } from "./PageWindow";
 import { formatServerMoment } from "./serverTime";
 import "./machineSetup.css";
@@ -109,6 +109,8 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const keys = useMemo(() => new Set(params.map((item) => item.key)), [params]);
   const needs: Record<string, Need> = useMemo(() => (etkLoading ? {} : sourceNeeds(chosen?.line ?? null, keys, etkNow?.etk ?? null)),
     [etkLoading, chosen, keys, etkNow]);
+  // Разделка строки, которую модель наладки не запишет одним набором слоёв (нет программы по слоям в ЭТК, концы разные).
+  const looseStrip = !etkLoading && chosen?.line ? (() => { const own = lineNeeds(chosen.line, keys, etkNow?.etk ?? null); return own.loose.includes("strip") ? own.shown.strip ?? "" : ""; })() : "";
   const configuration = setup?.configuration ?? null;
   // Когда записано — по журналу наладки (время верно и на SQLite стенда), иначе по самой записи.
   const setAt = [...(setup?.history ?? [])].map((item) => item.at).sort().pop() ?? configuration?.set_at ?? null;
@@ -132,6 +134,8 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     return now;
   };
   const typedOf = (item: Row) => values[item.key] ?? initialOf(item);
+  /** «Стоит сейчас» для глаз: числа с разделителем тысяч и запятой («4 855»), имена как есть. */
+  const nowShown = (item: Row) => { const now = nowOf(item); return item.unit && /^-?\d+(\.\d+)?$/.test(now) ? formatNumber(now, { digits: 3 }) : shown(now); };
   const verdicts: Record<string, Verdict> = Object.fromEntries(rows.map((item) => [item.key, judge(needs[item.key] ?? null, typedOf(item))]));
   const wrongNumber = (item: Row) => Boolean(item.unit) && Boolean(typedOf(item).trim()) && !/^-?\d+([.,]\d+)?$/.test(typedOf(item).trim().replace(/\s/g, ""));
   const bad = rows.filter((item) => isBad(verdicts[item.key]));
@@ -153,6 +157,8 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
   const primary = task ? "Настроено по заданию" : "Записать наладку";
   const badWords = badText(bad.map((item) => ({ label: item.label, verdict: verdicts[item.key] })));
   const primaryWhy = why || badWords;
+  // Отличие от ЭТК (вне допуска / не совпадает) — жёлтая строка состояния; только пустые обязательные — спокойное «впишите».
+  const deviating = bad.some((item) => verdicts[item.key] !== "не записано");
 
   const deviations = (): Deviation[] => bad.map((item) => ({ parameter: item.label, required: needText(needs[item.key]!),
     on_machine: shown(nowOf(item)) || EMPTY, recorded: typedOf(item).trim() }));
@@ -179,18 +185,18 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     const verdict = verdicts[item.key];
     const wrong = wrongNumber(item);
     const fromReference = !need && latest?.values?.[item.key];
-    return <tr key={item.key} className={isBad(verdict) ? "is-bad" : ""}>
+    return <tr key={item.key} className={isBad(verdict) && verdict !== "не записано" ? "is-bad" : ""}>
       <th scope="row">{item.label}{item.unit && <span className="ms-unit">, {item.unit}</span>}</th>
       <td className="ms-num">{need ? needShown(need)
         : fromReference ? <span title="из последнего эталона станка">{shown(fromReference)} · эталон</span> : EMPTY}</td>
       <td className="ms-num">{need?.kind === "number" ? boundsText(need.norm) || "не задан" : need ? "то же" : EMPTY}</td>
-      <td className="ms-num">{shown(nowOf(item)) || EMPTY}</td>
+      <td className="ms-num">{nowShown(item) || EMPTY}</td>
       <td><input name={`setup_${item.key}`} autoComplete="off" spellCheck={false} aria-label={`${item.label}, настроено`} inputMode={item.unit ? "decimal" : "text"}
         value={typedOf(item)} disabled={!canWrite || busy} aria-invalid={wrong || isBad(verdict) || undefined}
         placeholder={need?.kind === "number" ? "с линейки" : ""}
         onChange={(event) => { setValues({ ...values, [item.key]: event.target.value }); setAsIsOpen(false); setResult(null); }} />
         {wrong && <small className="ms-error">нужно число{item.unit ? `, ${item.unit}` : ""}</small>}</td>
-      <td className={`ms-verdict${isBad(verdict) ? " tone-danger" : verdict ? " tone-ok" : ""}`}>{verdict || EMPTY}</td>
+      <td className={`ms-verdict${verdict === "не записано" ? " tone-warn" : isBad(verdict) ? " tone-danger" : verdict ? " tone-ok" : ""}`}>{verdict || EMPTY}</td>
     </tr>;
   };
   const head = <thead><tr><th scope="col">Параметр</th><th scope="col">Нужно по ЭТК</th><th scope="col">Допуск</th><th scope="col">Стоит сейчас</th>
@@ -206,7 +212,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
       </header>
       {loadError && <p className="error-banner" role="alert">{loadError}</p>}
       {!setup && !loadError ? <p className="empty">Загрузка наладки…</p> : setup && <>
-        <div className={`ms-status${bad.length ? " is-bad" : ""}`} role="status" aria-label="Состояние наладки">
+        <div className={`ms-status${deviating ? " is-bad" : ""}`} role="status" aria-label="Состояние наладки">
           <strong>{bad.length ? badWords.split(":")[0] : setup.requires_setup.code ? `Наладка: ${setup.requires_setup.label}` : "Модель наладки не задана"}</strong>
           <span>{configuration ? `сейчас на станке — записал ${configuration.set_by || EMPTY}${setAt ? `, ${formatServerMoment(setAt)}` : ""}` : "на станке ещё ничего не записано"}</span>
         </div>
@@ -220,6 +226,7 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
           {!reason.trim() && <small className="ms-error">без причины наладка без задания не записывается</small>}</label>}
         {etkLoading && <p className="ms-sub" role="status">Читаю ЭТК работы…</p>}
         {etkError && <p className="warning-inline" role="alert">ЭТК работы не прочитана ({etkError}) — допуск не показан, наладка запишется с пометкой «не сверено с ЭТК».</p>}
+        {looseStrip && <p className="ms-note">Разделка работы: <b className="ms-num">{looseStrip}</b> — по слоям в ЭТК не задана, сверьте пробу с чертежом.</p>}
         {rows.length > 0 ? <div className="table-wrap"><table className="grid ms-table">{head}<tbody>{mainRows.map(tableRow)}</tbody></table></div>
           : <p className="ms-sub">Параметры наладки для этого станка не заданы в БД.ОБ — запишите провод или клемму.</p>}
         {more.length > 0 && <details className="ms-more">
