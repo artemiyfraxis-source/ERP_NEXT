@@ -156,18 +156,33 @@ def _first(items: list[str]) -> str:
     return f"{shown} и ещё {len(items) - DIGEST_SHOWN}" if len(items) > DIGEST_SHOWN else shown
 
 
-def overdue_digest_text(session: Session, today: date) -> str:
-    """overdueDigestText_ as three short lines — how many and the first few; the lists themselves are on the screens
-    (SHELL-19: 88 overdue items in one cut line). '' when nothing is burning."""
-    parts: list[str] = []
+@dataclass(frozen=True)
+class DigestPart:
+    """One part of the daily digest — its own notification, so each leads to the screen that lists its items (review
+    of #1316: overdue purchases, nonconformities and quarantine went to one place)."""
+
+    key: str
+    title: str
+    body: str
+    link: dict[str, str]
+
+
+def digest_parts(session: Session, today: date) -> list[DigestPart]:
+    """overdueDigestText_ as up to three short notifications — how many and the first few; the lists themselves are on
+    the screens (SHELL-19: 88 overdue items in one cut line). [] when nothing is burning."""
+    parts: list[DigestPart] = []
     overdue = overdue_requests(session, today)
     if overdue:
         items = [
             f"{item.legacy_id} {item.name or '—'} (срок {_dmy(item.deadline)}, {item.days} дн., {item.status or '—'})"
             for item in overdue
         ]
-        parts.append(f"Просрочен срок закупки: {_many(len(overdue), ('заявка', 'заявки', 'заявок'))}. "
-                     f"Дольше всех: {_first(items)}.")
+        # «Заявки» has no overdue filter (and «Снабжение» is not this module's): the text says how to see them.
+        parts.append(DigestPart(
+            "overdue", f"Сводка: просрочен срок закупки — {_many(len(overdue), ('заявка', 'заявки', 'заявок'))}",
+            f"Дольше всех: {_first(items)}.\nВесь список — «Заявки», сортировка по столбцу «Дедлайн».",
+            place("requests"),
+        ))
     quarantine: list[tuple[bool, str]] = []
     waiting: list[str] = []
     for line in _stuck_receiving(session):
@@ -181,14 +196,20 @@ def overdue_digest_text(session: Session, today: date) -> str:
         quarantine.append((days is not None and days >= QUARANTINE_DAYS_DISPOSAL,
                            f"{line.legacy_id} {line.name} ({line.warehouse}{stay})"))
     if waiting:
-        parts.append(f"Ждут решения по несоответствию: {len(waiting)}. {_first(waiting)}.")
+        parts.append(DigestPart(
+            "waiting", f"Сводка: ждут решения по несоответствию — {len(waiting)}",
+            f"{_first(waiting)}.\nСписок — «Приёмка», статус «Ожидание».", place("receiving"),
+        ))
     if quarantine:
         old = sum(1 for due, _ in quarantine if due)
-        due = f", из них дольше {disposal_label()} — {old}, нужно решение об утилизации" if old else ""
+        due = f"Дольше {disposal_label()} — {old}, нужно решение об утилизации.\n" if old else ""
         # The ones that need the decision first.
         ordered = [text for _, text in sorted(quarantine, key=lambda pair: not pair[0])]
-        parts.append(f"В карантине: {len(quarantine)}{due}. {_first(ordered)}.")
-    return "\n".join(parts)
+        parts.append(DigestPart(
+            "quarantine", f"Сводка: в карантине — {len(quarantine)}",
+            f"{due}{_first(ordered)}.\nСписок — «Приёмка», статус «Карантин».", place("receiving"),
+        ))
+    return parts
 
 
 def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool:
@@ -200,20 +221,21 @@ def daily_overdue_digest(now: datetime, sessions: sessionmaker[Session]) -> bool
             return False
         marks.put(_DIGEST_GATE, today.isoformat(), now)
         session.commit()
-        text = overdue_digest_text(session, today)
-        if not text:
+        parts = digest_parts(session, today)
+        if not parts:
             return False
-        published = publish_notification(SqlAlchemyOutboxRepository(session), notification_requested(
-            key=f"digest:{today.isoformat()}",
+        outbox = SqlAlchemyOutboxRepository(session)
+        published = [publish_notification(outbox, notification_requested(
+            key=f"digest:{today.isoformat()}:{part.key}",
             now=now,
-            title="Сводка: просрочки и карантин",
-            body=text,
+            title=part.title,
+            body=part.body,
             kind="digest",
             audiences=OWNER_AUDIENCES,
-            link=place("requests"),
-        ))
+            link=part.link,
+        )) for part in parts]
         session.commit()
-        return published
+        return any(published)
 
 
 def _load_json(marks: SqlAlchemyJobMarks, key: str) -> dict | None:

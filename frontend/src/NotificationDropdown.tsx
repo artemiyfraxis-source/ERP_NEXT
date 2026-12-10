@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { operationsApi } from "./api";
 import { formatMoment } from "./format";
-import { openNotificationPlace, type LinkedNotification } from "./notificationLinks";
+import { notificationsApi, openNotificationPlace, type LinkedNotification } from "./notificationLinks";
+import { FOREIGN_LAYER } from "./PageWindow";
 import "./notifications.css";
 
 const SHOWN = 6;
@@ -21,7 +22,7 @@ export function NotificationDropdown({ anchor, close, openAll, onUnread }: {
 
   useEffect(() => {
     let alive = true;
-    operationsApi.notifications()
+    notificationsApi.inbox()
       .then((result) => { if (alive) { setItems(result.notifications.slice(0, SHOWN)); setUnread(result.unread); } })
       .catch((reason) => { if (alive) { setItems([]); setError(reason instanceof Error ? reason.message : "Не удалось загрузить уведомления"); } });
     return () => { alive = false; };
@@ -34,17 +35,36 @@ export function NotificationDropdown({ anchor, close, openAll, onUnread }: {
     setSpot({ top: rect.bottom + 6, left: Math.max(8, Math.min(rect.left, window.innerWidth - WIDTH - 8)) });
   }, [anchor]);
 
+  /** Закрыть и вернуть фокус колокольчику (Esc, строка, «Все уведомления»); щелчок мимо фокус не трогает. */
+  function dismiss(refocus: boolean) {
+    close();
+    if (refocus) anchor?.focus({ preventScroll: true });
+  }
+
   useEffect(() => {
-    panel.current?.focus();
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") { event.preventDefault(); close(); } };
+    panel.current?.focus({ preventScroll: true });
+    // Правило Esc (PageWindow.tsx): занятый Esc (`defaultPrevented` — палитра Ctrl+K), идущий ввод и Esc, который
+    // принадлежит другому слою (фокус в нём или он открыт поверх), окно не закрывают — закрывается только верхний слой.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      const own = panel.current;
+      if (!own) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target && !own.contains(target) && target.closest(FOREIGN_LAYER)) return;
+      const over = Array.from(document.querySelectorAll(FOREIGN_LAYER)).some((layer) => layer !== own && !own.contains(layer)
+        && Boolean(own.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING));
+      if (over) return;
+      event.preventDefault();
+      dismiss(true);
+    };
     const onDown = (event: MouseEvent) => {
       const target = event.target as Node;
-      if (!panel.current?.contains(target) && !anchor?.contains(target)) close();
+      if (!panel.current?.contains(target) && !anchor?.contains(target)) dismiss(false);
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
     return () => { document.removeEventListener("keydown", onKey); document.removeEventListener("mousedown", onDown); };
-  }, [anchor, close]);
+  }, [anchor, close]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function publish(count: number) {
     setUnread(count);
@@ -59,12 +79,12 @@ export function NotificationDropdown({ anchor, close, openAll, onUnread }: {
 
   function follow(item: LinkedNotification) {
     if (!item.read) operationsApi.markRead([item.id]).then((result) => publish(result.unread)).catch(() => undefined);
-    close();
+    dismiss(true);
     if (item.link) openNotificationPlace(item.link); else openAll();
   }
 
   return createPortal(
-    <div ref={panel} className="notif-dropdown" role="dialog" aria-label="Уведомления" tabIndex={-1}
+    <div ref={panel} className="notif-dropdown" role="dialog" aria-label="Уведомления" tabIndex={-1} data-esc-layer=""
       style={{ top: spot.top, left: spot.left, width: `min(${WIDTH}px, calc(100vw - 16px))` }}>
       <div className="notif-dropdown-head">
         <strong>Уведомления</strong>
@@ -86,7 +106,7 @@ export function NotificationDropdown({ anchor, close, openAll, onUnread }: {
       </ul>}
       <div className="notif-dropdown-foot">
         <span className="muted">Esc — закрыть</span>
-        <button type="button" className="link-button" onClick={() => { close(); openAll(); }}>Все уведомления →</button>
+        <button type="button" className="link-button" onClick={() => { dismiss(true); openAll(); }}>Все уведомления →</button>
       </div>
     </div>,
     document.body,

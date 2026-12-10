@@ -44,6 +44,7 @@ it("opens over the screen: the latest with their links, a row opens its task, «
   fireEvent.click(within(panel).getByText("Разрешения упаковки: проект 591К.3"));
   expect(window.location.search).toBe("?section=intake&q=591%D0%9A.3");
   expect(screen.queryByRole("dialog", { name: "Уведомления" })).toBeNull();
+  expect(screen.getByRole("button", { name: /Уведомления/ })).toHaveFocus(); // not <body>
   expect(calls).toContain("POST /api/notifications/read");
 
   fireEvent.click(screen.getByRole("button", { name: /Уведомления/ }));
@@ -51,6 +52,19 @@ it("opens over the screen: the latest with their links, a row opens its task, «
   expect(all).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: /Уведомления/ }));
   await screen.findByRole("dialog", { name: "Уведомления" });
+  // An Esc another layer already took (the Ctrl+K palette over the dropdown) does not close it too.
+  const taken = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+  taken.preventDefault();
+  act(() => { document.dispatchEvent(taken); });
+  expect(screen.getByRole("dialog", { name: "Уведомления" })).toBeInTheDocument();
+  // A layer opened over it owns the next Esc as well.
+  const over = document.createElement("div");
+  over.setAttribute("data-esc-layer", "");
+  document.body.appendChild(over);
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.getByRole("dialog", { name: "Уведомления" })).toBeInTheDocument();
+  over.remove();
   fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.queryByRole("dialog", { name: "Уведомления" })).toBeNull();
+  expect(screen.getByRole("button", { name: /Уведомления/ })).toHaveFocus();
 });

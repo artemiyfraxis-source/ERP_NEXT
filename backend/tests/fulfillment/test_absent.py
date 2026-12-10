@@ -183,6 +183,7 @@ def test_mark_twice_is_one_mark_one_event_one_notice_then_unmark(api):
     assert notices[0]["recipient_audiences"] == "supply"
     assert notices[0]["title"] == "Нет на складе: КД-1"
     assert "Деталь 1 — 100 шт. 719К.2 · КБ12 · Жгут, заявка REQ.26." in notices[0]["body"]
+    assert notices[0]["link"] == "section=projects&project=719%D0%9A.2"  # «Заказать недостающее» is on its card
 
     cleared = client.request("DELETE", url, json={"version": body["version"]})
     assert cleared.status_code == 200, cleared.text

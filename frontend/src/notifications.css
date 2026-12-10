@@ -10,6 +10,12 @@
 }
 .notifications-page tr.notif-linked { cursor: pointer; }
 .notifications-page .notifications-actions { display: flex; align-items: center; gap: 16px; }
+.notifications-page td .notification-body.open { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.notifications-page td .notif-more { display: block; margin-top: 4px; font-size: 12px; }
+/* The window's panel: title, text and buttons on one left edge (`.panel > h2:first-child` pads the title alone). */
+.panel.notifications-confirm { padding: 20px 24px; }
+.panel.notifications-confirm > h2:first-child { padding: 0; margin: 0 0 8px; }
+.notifications-confirm p { margin: 0 0 16px; }
 .notifications-confirm .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 .notif-dropdown {

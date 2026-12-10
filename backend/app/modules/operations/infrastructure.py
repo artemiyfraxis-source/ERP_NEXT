@@ -281,6 +281,23 @@ class SqlAlchemyNotificationRepository:
             )
         ) or 0)
 
+    def read_count(self, email: str) -> int:
+        return int(self.session.scalar(
+            select(func.count()).select_from(NotificationRow).where(
+                NotificationRow.recipient_email == email.casefold(),
+                NotificationRow.read_at.is_not(None),
+            )
+        ) or 0)
+
+    def unread_among(self, email: str, ids: tuple[UUID, ...]) -> int:
+        return int(self.session.scalar(
+            select(func.count()).select_from(NotificationRow).where(
+                NotificationRow.recipient_email == email.casefold(),
+                NotificationRow.id.in_(ids),
+                NotificationRow.read_at.is_(None),
+            )
+        ) or 0)
+
     def mark_read(self, email: str, ids: tuple[UUID, ...], now: datetime) -> int:
         statement = select(NotificationRow).where(
             NotificationRow.recipient_email == email.casefold(),

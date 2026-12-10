@@ -38,6 +38,8 @@ class NotificationRepository(Protocol):
     def add(self, notification: Notification) -> Notification: ...
     def list_for(self, email: str, limit: int) -> Sequence[Notification]: ...
     def unread_count(self, email: str) -> int: ...
+    def read_count(self, email: str) -> int: ...
+    def unread_among(self, email: str, ids: tuple[UUID, ...]) -> int: ...
     def mark_read(self, email: str, ids: tuple[UUID, ...], now: datetime) -> int: ...
     def delete(self, email: str, notification_id: UUID) -> bool: ...
     def delete_many(self, email: str, *, ids: tuple[UUID, ...] = (), only_read: bool = False) -> int: ...
@@ -220,9 +222,21 @@ def mark_notifications_read(command: MarkReadCommand, uow: UnitOfWork) -> int:
     return unread
 
 
-def delete_notification(recipient_email: str, notification_id: UUID, uow: UnitOfWork) -> int:
-    """Delete one item of the recipient's own inbox; the unread count after it. KeyError: not his or not there."""
+class UnreadDeletion(ValueError):
+    """Unread notifications are deleted only with the confirmation of the ERP window (SHELL-11, review of #1316)."""
+
+
+def _guard_unread(recipient_email: str, ids: tuple[UUID, ...], confirmed: bool, uow: UnitOfWork) -> None:
+    unread = uow.notifications.unread_among(recipient_email, ids) if ids else 0
+    if unread and not confirmed:
+        raise UnreadDeletion(f"Среди удаляемых непрочитанных: {unread} — подтвердите удаление")
+
+
+def delete_notification(recipient_email: str, notification_id: UUID, uow: UnitOfWork, *, confirmed: bool = False) -> int:
+    """Delete one item of the recipient's own inbox; the unread count after it. KeyError: not his or not there;
+    UnreadDeletion: it is unread and the deletion was not confirmed."""
     with uow:
+        _guard_unread(recipient_email, (notification_id,), confirmed, uow)
         if not uow.notifications.delete(recipient_email, notification_id):
             raise KeyError(f"Notification not found: {notification_id}")
         uow.commit()
@@ -231,12 +245,18 @@ def delete_notification(recipient_email: str, notification_id: UUID, uow: UnitOf
 
 def delete_notifications(
     recipient_email: str, *, ids: tuple[UUID, ...] = (), only_read: bool = False, uow: UnitOfWork,
+    confirmed: bool = False,
 ) -> tuple[int, int]:
-    """Clear the recipient's own inbox: the chosen ids, only what he has read, or everything.
+    """Clear the recipient's own inbox: the chosen ids (unread among them only when confirmed) or what he has read. The
+    whole inbox at once is no longer an operation (SHELL-11: «Удалить все» silently took the unread too).
 
     Returns (deleted, unread left). Ids that are not his are skipped, never touched.
     """
+    if not ids and not only_read:
+        raise ValueError("Удалить можно выбранные или прочитанные уведомления")
     with uow:
+        if not only_read:
+            _guard_unread(recipient_email, ids, confirmed, uow)
         deleted = uow.notifications.delete_many(recipient_email, ids=ids, only_read=only_read)
         uow.commit()
         return deleted, uow.notifications.unread_count(recipient_email)

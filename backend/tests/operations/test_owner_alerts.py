@@ -18,7 +18,7 @@ from app.shared.persistence import OutboxMessageRow, create_schema
 from app.workflows.owner_alerts import (
     alert_on_dead_letters,
     daily_overdue_digest,
-    overdue_digest_text,
+    digest_parts,
     quarantine_escalations,
 )
 
@@ -107,24 +107,28 @@ def test_digest_lists_overdue_requests_and_stuck_receiving(sessions):
     # A purchase line «Готово» closes its request (PURCHASE_TO_REQUEST_STATUS).
     _add(sessions, _row(ProcurementLineRow, source_request_id=done.id, status="Готово"))
     with sessions() as session:
-        text = overdue_digest_text(session, TODAY)
-    # SHELL-19: a count and the first few per line, no bullets, no capitals.
-    assert text.splitlines() == [
-        "Просрочен срок закупки: 2 заявки. Дольше всех: SM-2 DES-SM-2 (срок 19.09.2026, 10 дн., Новый), "
-        "SM-1 Резистор (срок 26.09.2026, 3 дн., Новый).",
-        "Ждут решения по несоответствию: 1. SM-7 Разъём (ЦАР, 1 из 2 р.д.).",
-        "В карантине: 2, из них дольше 3 мес — 1, нужно решение об утилизации. SM-8 Разъём (ЦАР, 90 дн.), "
-        "SM-9 Разъём (ЖУК, 4 дн.).",
+        parts = digest_parts(session, TODAY)
+    # SHELL-19 + review of #1316: one short notification per part, each with the screen that lists its items.
+    assert [(part.title, part.body, part.link) for part in parts] == [
+        ("Сводка: просрочен срок закупки — 2 заявки",
+         "Дольше всех: SM-2 DES-SM-2 (срок 19.09.2026, 10 дн., Новый), SM-1 Резистор (срок 26.09.2026, 3 дн., Новый).\n"
+         "Весь список — «Заявки», сортировка по столбцу «Дедлайн».", {"section": "requests"}),
+        ("Сводка: ждут решения по несоответствию — 1",
+         "SM-7 Разъём (ЦАР, 1 из 2 р.д.).\nСписок — «Приёмка», статус «Ожидание».", {"section": "receiving"}),
+        ("Сводка: в карантине — 2",
+         "Дольше 3 мес — 1, нужно решение об утилизации.\nSM-8 Разъём (ЦАР, 90 дн.), SM-9 Разъём (ЖУК, 4 дн.).\n"
+         "Список — «Приёмка», статус «Карантин».", {"section": "receiving"}),
     ]
 
 
 def test_digest_names_the_first_three_and_counts_the_rest(sessions):
     _add(sessions, *[_request(f"SM-{n}", TODAY - timedelta(days=n)) for n in range(1, 89)])
     with sessions() as session:
-        [line] = overdue_digest_text(session, TODAY).splitlines()
-    assert line.startswith("Просрочен срок закупки: 88 заявок. Дольше всех: SM-88 Резистор")
-    assert line.endswith("и ещё 85.")
-    assert "•" not in line and "ПРОСРОЧ" not in line
+        [part] = digest_parts(session, TODAY)
+    assert part.title == "Сводка: просрочен срок закупки — 88 заявок"
+    assert part.body.startswith("Дольше всех: SM-88 Резистор")
+    assert "и ещё 85." in part.body
+    assert "•" not in part.body and "ПРОСРОЧ" not in part.body
 
 
 def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
@@ -137,8 +141,8 @@ def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
     [message] = _outbox(sessions)
     assert message.payload["recipient_audiences"] == "technologist"
     assert message.payload["type"] == "digest"
-    assert message.payload["title"] == "Сводка: просрочки и карантин"
-    assert message.payload["link"] == "section=requests"  # SHELL-10: the digest leads to the requests list
+    assert message.payload["title"] == "Сводка: просрочен срок закупки — 1 заявка"
+    assert message.payload["link"] == "section=requests"  # SHELL-10: the overdue part leads to the requests list
     assert dispatch_next_notification(NOW, SqlAlchemyOperationsUnitOfWork(sessions)) == 1
     with SqlAlchemyOperationsUnitOfWork(sessions) as uow:
         assert uow.notifications.unread_count("owner@example.test") == 1
