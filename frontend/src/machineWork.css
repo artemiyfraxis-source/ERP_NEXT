@@ -18,8 +18,10 @@
 .mw-dot.tone-warn { background: var(--tone-warn); }
 .mw-state { font-size: 16px; }
 .mw-state-text { min-width: 0; overflow-wrap: anywhere; }
-.mw-setup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 6px 12px; border: 1px solid var(--border);
-  border-radius: 6px; font-size: 14px; }
+/* Строка наладки: подпись · что стоит и подходит ли (переносится) · кнопка справа — кнопка не уходит на вторую строку. */
+.mw-setup { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; font-size: 14px; }
+.mw-setup-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
 .mw-setup.is-needed { border-color: var(--tone-warn); }
 .mw-setup-label { font-weight: 600; }
 .mw-setup-verdict { font-weight: 600; }
@@ -39,14 +41,15 @@
 .mw-table-wrap { max-width: 100%; }
 .mw-what { min-width: 120px; }
 .mw-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.mw-next { margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
+.mw-next { white-space: nowrap; margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
 .mw-why { display: block; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
 .mw-done { display: flex; align-items: center; gap: 6px; }
-.mw-done input { width: 64px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-done input { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
 .mw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .mw-table { font-size: 13px; }
 .mw-table th, .mw-table td { padding: 4px 8px; vertical-align: middle; }
-.mw-table thead th { white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+/* Заголовки переносятся по словам («Зачистка / А, мм»): на планшете 1024 колонка «Готово» остаётся в окне. */
+.mw-table thead th { font-size: 12px; font-weight: 500; line-height: 1.25; color: var(--muted-foreground); vertical-align: bottom; }
 .mw-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .mw-table tbody tr { cursor: pointer; }
 .mw-table tbody tr:hover > td { background: var(--accent); }

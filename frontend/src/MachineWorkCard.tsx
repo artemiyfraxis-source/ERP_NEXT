@@ -210,14 +210,13 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
         submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Не удалось начать простой")) setStopForm(false); }} />}
       <div className={`mw-setup${nextVerdict && nextVerdict.kind !== "fits" && nextVerdict.kind !== "none" ? " is-needed" : ""}`} role="group" aria-label="Наладка станка">
         <span className="mw-setup-label">Наладка</span>
-        <span className="mw-setup-text">{configuration
+        <span className="mw-setup-body"><span className="mw-setup-text">{configuration
           ? <>{setupLast} · {configuration.set_by || EMPTY}{setupAt ? `, ${formatServerMoment(setupAt)}` : ""}</>
           : "на станке ещё не записана"}</span>
         {nextPending && <span className="mw-setup-verdict mw-sub">для следующей: сверяю с ЭТК…</span>}
         {nextVerdict && nextVerdict.kind !== "none" && <span className={`mw-setup-verdict${nextVerdict.kind === "fits" ? "" : " tone-warn"}`}>
           для следующей: {verdictText(nextVerdict)}</span>}
-        {pendingSetup > 0 && <span className="mw-setup-verdict tone-warn">ждёт наладки{pendingSetup > 1 ? ` · ${pendingSetup}` : ""}</span>}
-        <span className="mw-spacer" />
+        {pendingSetup > 0 && <span className="mw-setup-verdict tone-warn">ждёт наладки{pendingSetup > 1 ? ` · ${pendingSetup}` : ""}</span>}</span>
         <button type="button" className="secondary" onClick={openSetup}>Наладка…</button>
       </div>
       {error && <p className="error-banner" role="alert">{error}</p>}
