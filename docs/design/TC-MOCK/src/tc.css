@@ -1,0 +1,103 @@
+/* Макеты TC-MOCK. Значения токенов скопированы из frontend/src/styles.css (:root), приложение не подключается. */
+:root {
+  --background: #f7fafa;
+  --foreground: #001a18;
+  --card: #fff;
+  --primary: #00b09b;
+  --primary-foreground: #fff;
+  --accent: #f0f1f5;
+  --muted-foreground: #5f6b85;
+  --border: #e2e4ea;
+  --sheet-line: #e7ebee;
+  --sheet-selected: #eef8f6;
+  --tone-ok: #15803d;
+  --tone-warn: #a16207;
+  --tone-danger: #b91c1c;
+  --warn-soft: #fff7e6;
+  --warn-border: #f0b44c;
+  --seg-bg: #e9eeee;
+  --seg-fg: #4b5a58;
+  --table-head: #f3f6f6;
+  --table-head-fg: #3d4a5c;
+  --table-zebra: #f3f6f7;
+  --panel-soft: #f4f7f7;
+  --bg-teal-5: #f0fbf9;
+  --bg-teal-9: #e6f7f5;
+  --bg-teal-14: #d1f2ec;
+  --bg-teal-17: #0e6f68;
+  --bg-red-5: #fdecea;
+  --bg-amber-2: #fff8e1;
+  --chip-success-bg: #e6f4ea; --chip-success-fg: #1e6b3c;
+  --chip-info-bg: #e5eefb; --chip-info-fg: #1d4f91;
+  --chip-warning-bg: #fdf3d8; --chip-warning-fg: #7f5300;
+  --chip-danger-bg: #fdecea; --chip-danger-fg: #a8231a;
+  --chip-neutral-bg: #eef1f2; --chip-neutral-fg: #4b5563;
+  --control-radius: 8px;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, monospace;
+  /* цвета жил на рисунках */
+  --w-red: #d32f2f; --w-black: #222; --w-yellow: #f2c200; --w-green: #2e9d48; --w-blue: #1e6fd0; --w-white: #f4f4f4;
+  color: var(--foreground);
+  background: var(--background);
+  font-family: "Open Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  font-size: 14px;
+  line-height: 1.4;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { overflow: hidden; }
+.num, td.n, .tab-num { font-variant-numeric: tabular-nums; }
+.muted { color: var(--muted-foreground); }
+
+/* Приложение за окном */
+.app-bg { position: fixed; inset: 0; display: flex; }
+.app-side { width: 240px; padding: 22px 20px; border-right: 1px solid var(--border); background: var(--card); font-size: 14px; }
+.app-side b { font-size: 18px; letter-spacing: .08em; }
+.app-side div { margin: 14px 0; color: #333; }
+.app-main { flex: 1; padding: 30px; }
+.app-main h1 { font-size: 22px; font-weight: 500; margin: 0 0 16px; }
+.app-main .ghost { height: 30px; margin: 8px 0; border-radius: 6px; background: #eef1f2; }
+.dialog-overlay { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 16px; background: rgba(0, 26, 24, .35); }
+
+/* Окно */
+.page-window { display: flex; flex-direction: column; max-height: calc(100vh - 32px); height: calc(100vh - 32px); background: var(--card); border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.25); overflow: hidden; }
+.pw-head { display: flex; align-items: center; gap: 12px; padding: 12px 18px; border-bottom: 1px solid var(--border); }
+.pw-head h2 { margin: 0; font-size: 16px; font-weight: 600; white-space: nowrap; }
+.pw-head .facts { display: flex; gap: 14px; align-items: center; color: var(--muted-foreground); font-size: 13px; white-space: nowrap; overflow: hidden; }
+.pw-head .facts b { color: var(--foreground); font-weight: 600; }
+.pw-head .sp { flex: 1; }
+.x-btn { width: 36px; height: 36px; border: 1px solid var(--border); border-radius: 8px; background: #fff; font-size: 18px; line-height: 1; }
+.pw-tabs { display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--border); }
+.pw-body { flex: 1; min-height: 0; overflow: hidden; position: relative; }
+.pw-foot { display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); background: var(--card); }
+.pw-foot .sp { flex: 1; }
+
+button { font: inherit; cursor: pointer; }
+.primary, .secondary { border: 1px solid transparent; border-radius: var(--control-radius); padding: 5px 14px; font-weight: 600; line-height: 20px; font-size: 14px; }
+.primary { color: #fff; background: var(--primary); }
+.secondary { border-color: var(--border); color: var(--foreground); background: var(--card); }
+.small { padding: 4px 10px; font-size: 12.5px; line-height: 18px; }
+.danger-text { color: var(--tone-danger); background: #fff; border: 1px solid #f1c6c2; }
+.seg-tabs { display: inline-flex; gap: 2px; padding: 4px; border-radius: 12px; background: var(--seg-bg); }
+.seg-tabs button { border: 0; border-radius: 9px; padding: 6px 14px; background: transparent; color: var(--seg-fg); font-size: 13px; font-weight: 600; }
+.seg-tabs button.on { background: #fff; color: var(--primary); box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.seg-tabs .cnt { margin-left: 4px; font-weight: 400; opacity: .75; }
+.status-chip { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; color: var(--chip-neutral-fg); background: var(--chip-neutral-bg); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.status-chip[data-tone="success"] { color: var(--chip-success-fg); background: var(--chip-success-bg); }
+.status-chip[data-tone="info"] { color: var(--chip-info-fg); background: var(--chip-info-bg); }
+.status-chip[data-tone="warning"] { color: var(--chip-warning-fg); background: var(--chip-warning-bg); }
+.status-chip[data-tone="danger"] { color: var(--chip-danger-fg); background: var(--chip-danger-bg); }
+.status-chip[data-tone="teal"] { color: var(--bg-teal-17); background: var(--bg-teal-14); }
+
+/* Таблицы */
+table.dt { width: 100%; border-collapse: collapse; font-size: 13px; }
+table.dt th { position: sticky; top: 0; padding: 5px 10px; text-align: left; font-size: 12px; font-weight: 600; color: var(--table-head-fg); background: var(--table-head); border-bottom: 1px solid var(--border); white-space: nowrap; }
+table.dt td { padding: 5px 10px; border-bottom: 1px solid var(--sheet-line); vertical-align: top; }
+table.dt tr:nth-child(even) td { background: var(--table-zebra); }
+table.dt td.n, table.dt th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.dt td.key { font-weight: 600; }
+.panel { border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.sec-title { margin: 0 0 8px; font-size: 14px; font-weight: 600; display: flex; align-items: baseline; gap: 8px; }
+.sec-title .muted { font-weight: 400; font-size: 12.5px; }
+.wire-dot { display: inline-block; width: 12px; height: 12px; border-radius: 3px; border: 1px solid rgba(0,0,0,.25); vertical-align: -2px; margin-right: 6px; }
+.tone-danger { color: var(--tone-danger); }
+.tone-ok { color: var(--tone-ok); }

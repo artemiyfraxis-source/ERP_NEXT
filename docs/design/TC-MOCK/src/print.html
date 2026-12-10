@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Печать — макет</title>
+<link rel="stylesheet" href="tc.css">
+<style>
+body { overflow: visible; background: #fff; font-size: 11.5px; color: #000; }
+.page { position: relative; width: 794px; height: 1123px; padding: 34px 38px 40px 56px; background: #fff; display: flex; flex-direction: column; }
+.page.land { width: 1123px; height: 794px; padding: 30px 36px 36px 50px; }
+.top { display: flex; gap: 10px; justify-content: space-between; align-items: baseline; padding-bottom: 6px; border-bottom: 1.5px solid #000; font-size: 11px; }
+.top b { font-size: 12px; }
+h1 { font-size: 18px; margin: 10px 0 8px; font-weight: 700; }
+h1 .n { display: inline-block; min-width: 28px; }
+.pic { border: 1px solid #999; border-radius: 4px; padding: 6px; }
+.pic svg { width: 100%; height: auto; display: block; }
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+table.p { width: 100%; border-collapse: collapse; font-size: 11px; }
+table.p th, table.p td { border: 1px solid #888; padding: 3px 5px; text-align: left; vertical-align: top; }
+table.p th { background: #eee; font-weight: 600; font-size: 10.5px; }
+table.p td.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.p td.b { font-weight: 700; }
+h3 { font-size: 12.5px; margin: 12px 0 4px; }
+ol { margin: 0; padding-left: 20px; font-size: 12px; line-height: 1.45; }
+.hand { margin-top: 10px; padding: 6px 8px; border: 1.5px solid #000; font-size: 12px; }
+.foot { margin-top: auto; display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid #000; font-size: 10px; }
+.stamp { position: absolute; right: 38px; bottom: 40px; }
+.form { border: 1.5px solid #000; display: grid; grid-template-columns: 90px 1fr 90px 1fr 70px 60px; font-size: 10px; }
+.form div { border: 1px solid #000; padding: 2px 4px; min-height: 18px; }
+.form .h { background: #eee; font-weight: 600; }
+.tag-c { font-weight: 700; }
+.small-note { font-size: 10px; color: #333; }
+.page.dense table.p { font-size: 10.5px; }
+.page.dense table.p th, .page.dense table.p td { padding: 2px 5px; }
+.page.dense h3 { margin: 8px 0 3px; }
+</style></head>
+<body>
+<div id="root"></div>
+<script src="demo.js"></script>
+<script>
+const kind = new URLSearchParams(location.search).get("kind") || "op";
+const P = HARNESS, op = OP8;
+const topLine = (left, right) => `<div class="top"><span>${left}</span><span>${right}</span></div>`;
+let html = "";
+if (kind === "op") {
+  html = `<div class="page">
+  ${topLine(`<b>Лист операции</b> · ЭТК ${P.project} ${P.kb} «${P.name}» · ред. ${P.rev}`, `ПФ 4 «Ветвь A6» · тираж ${P.run} шт`)}
+  <h1><span class="n">${op.n}.</span>${op.title}</h1>
+  <div class="pic">${picOp8()}</div>
+  <div class="two">
+    <div><h3 style="margin-top:0">Числа этого изделия</h3><table class="p"><tbody>${op.numbers.map(([k, v]) => `<tr><td>${k}</td><td class="b">${v}</td></tr>`).join("")}</tbody></table></div>
+    <div><h3 style="margin-top:0">Присоединения X1 · контакт T-DS1071-SC600</h3><table class="p"><thead><tr><th>Гн.</th><th>Цвет</th><th>Провод</th><th>Сеч., мм²</th><th>Откуда → куда</th></tr></thead><tbody>${op.pins.map(p => `<tr><td class="n b">${p[0]}</td><td><span class="wire-dot" style="background:${WC[p[2]]}"></span>${WN[p[2]]}</td><td>${p[1]}</td><td class="n">${p[3]}</td><td>${p[4]}</td></tr>`).join("")}</tbody></table></div>
+  </div>
+  <h3>Как делать</h3><ol>${op.steps.map(s => `<li>${s}</li>`).join("")}</ol>
+  <h3>Проверить</h3><table class="p"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${op.checks.map(c => `<tr><td>${c[0]}</td><td>${c[1]}</td><td class="b">${c[2]}</td></tr>`).join("")}</tbody></table>
+  <div class="hand"><b>Сдать:</b> ${op.handover[0]} — <b>${op.handover[1]}</b> → ${op.handover[2]}, ${op.handover[3]}</div>
+  <div class="foot"><span>ФРАК.00000.0001 (демо) · полный текст по СТО, дефекты и ссылки на нормы — в комплекте ТД, лист 10</span><span>напечатано 10.12.2026 · 1 лист</span></div>
+</div>`;
+} else if (kind === "full") {
+  html = `<div class="page dense">
+  ${topLine(`<b>Операционная карта</b> · ЭТК ${P.project} ${P.kb} «${P.name}» · ред. ${P.rev}`, `ФРАК.00000.0001 (демо) · лист 10 из 16`)}
+  <h1><span class="n">${op.n}.</span>${op.title} <span style="font-weight:400;font-size:12px">· ПФ 4 «Ветвь A6» · 2,1 мин на изделие</span></h1>
+  <div class="small-note">Карта операции «Монтаж терминалов» · СТО ФРАК-001 · инструкция колодки DS1071</div>
+  <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:10px;margin-top:6px;align-items:start"><div class="pic">${picOp8()}</div>
+  <div><table class="p"><thead><tr><th>Гн.</th><th>Цвет</th><th>Провод</th><th>Сеч., мм²</th><th>Куда</th></tr></thead><tbody>${op.pins.map(p => `<tr><td class="n b">${p[0]}</td><td><span class="wire-dot" style="background:${WC[p[2]]}"></span>${WN[p[2]]}</td><td>${p[1]}</td><td class="n">${p[3]}</td><td>${p[4].split("→ ")[1]}</td></tr>`).join("")}</tbody></table><div class="small-note" style="margin-top:4px">Контакт во всех гнёздах — T-DS1071-SC600</div></div></div>
+  <table class="p" style="margin-top:8px"><tbody>${[0, 2, 4].map(i => `<tr><td>${op.numbers[i][0]}</td><td class="b">${op.numbers[i][1]}</td><td>${op.numbers[i + 1][0]}</td><td class="b">${op.numbers[i + 1][1]}</td></tr>`).join("")}</tbody></table>
+  <h3>Вход · оснастка · результат</h3><table class="p"><tbody><tr><td>Вход</td><td>пучок из ПФ 3 «Сросток С1» — 1 шт; метка A6 из ПФ 2 — 1 шт; колодка DS1071-04F — 1 шт</td></tr><tr><td>Оснастка</td><td>экстрактор контактов DS1071; лупа 4× (ГОСТ 25706-83); линейка 300 мм (ГОСТ 427-75)</td></tr><tr><td>Результат</td><td>Ветвь A6 — 1 шт на изделие, в ПФ 6 «Жгут ЖД-1»</td></tr></tbody></table>
+  <h3>Ход операции</h3><table class="p"><thead><tr><th>№</th><th>Тип</th><th>Описание</th><th>Допуск (число)</th><th>Норма (ссылка)</th></tr></thead><tbody>${op.full.map((f, i) => `<tr><td class="n">${i + 1}</td><td class="${f[0] === "Контроль" ? "tag-c" : ""}">${f[0]}</td><td>${f[1]}</td><td class="b" style="white-space:nowrap">${f[2]}</td><td style="white-space:nowrap">${f[3]}</td></tr>`).join("")}</tbody></table>
+  <h3>Типовые дефекты</h3><table class="p"><thead><tr><th>Норма</th><th>Брак</th><th>Дефект</th><th>Признак</th><th>Причина</th><th>Класс</th></tr></thead><tbody>${op.defects.map(d => `<tr><td style="padding:1px 4px">${defectArt(false).replace('width="80" height="40"', 'width="56" height="28"')}</td><td style="padding:1px 4px">${defectArt(true).replace('width="80" height="40"', 'width="56" height="28"')}</td><td class="b">${d[0]}</td><td>${d[1]}</td><td>${d[2]}</td><td>${d[3]}</td></tr>`).join("")}</tbody></table>
+  <h3>Безопасность</h3><div style="font-size:11.5px">${op.safety}</div>
+  <div class="foot"><span>Подписи «Разработал / Проверил / Н. контр.» — один раз, на титульном листе (лист 2)</span><span>лист 10 из 16</span></div>
+</div>`;
+} else {
+  html = `<div class="page land">
+  ${topLine(`<b>Схема ПФ</b> · ЭТК ${P.project} ${P.kb} «${P.name}» · ред. ${P.rev} · тираж ${P.run} шт`, `ФРАК.00000.0001 (демо) · лист 1 из 16`)}
+  <iframe src="route.html?case=6&mode=print" style="border:0;width:100%;flex:1;margin-top:8px"></iframe>
+  <table class="p" style="margin-top:6px"><thead><tr><th>ПФ</th><th>Название</th><th>Операции</th><th>Мин на изделие</th><th>Листы комплекта</th></tr></thead><tbody>${P.blocks.map(b => `<tr><td class="n b">${b.no}</td><td>${b.name}${b.kit ? " (комплект)" : ""}</td><td>${b.ops.map(o => o[0]).join(", ")}</td><td class="n">${b.time}</td><td>${b.ops.map(o => o[0] + 2).join(", ")}</td></tr>`).join("")}</tbody></table>
+  <div class="foot"><span>Лист 2 — титул с подписями; листы 3–16 — операции 1–14 по порядку</span><span>лист 1 из 16</span></div>
+</div>`;
+}
+document.getElementById("root").innerHTML = html;
+</script>
+</body></html>

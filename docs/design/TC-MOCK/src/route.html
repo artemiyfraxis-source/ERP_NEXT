@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Схема ПФ — макет</title>
+<link rel="stylesheet" href="tc.css">
+<style>
+.tools { display: flex; align-items: center; gap: 12px; padding: 8px 18px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.tools .sum { color: var(--muted-foreground); white-space: nowrap; }
+.tools .sum b { color: var(--foreground); font-weight: 600; }
+.tools .sp { flex: 1; }
+.tools button, .tools .zoom span { white-space: nowrap; }
+.tools .sum { overflow: hidden; text-overflow: ellipsis; }
+.zoom { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: #fff; }
+.zoom button { border: 0; background: #fff; padding: 4px 10px; font-size: 13px; }
+.zoom span { padding: 4px 8px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); font-variant-numeric: tabular-nums; min-width: 52px; text-align: center; }
+.zoom .fit { color: var(--primary); font-weight: 600; border-left: 1px solid var(--border); }
+.canvas { position: absolute; inset: 0; overflow: hidden; background: #fbfcfc; background-image: radial-gradient(#e3e8ea 1px, transparent 1px); background-size: 16px 16px; }
+.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.world svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.blk { position: absolute; width: 236px; background: #fff; border: 1px solid #cfd6d5; border-radius: 10px; box-shadow: 0 1px 2px rgba(0,0,0,.05); font-size: 13px; }
+.blk.kit { border-style: dashed; border-color: #9fb0ad; background: #fcfdfd; }
+.blk.final { border: 2px solid var(--foreground); }
+.bh { display: flex; align-items: baseline; gap: 6px; padding: 7px 10px 4px; }
+.bno { color: var(--bg-teal-17); font-weight: 700; font-size: 12px; white-space: nowrap; }
+.bname { font-weight: 600; font-size: 14px; flex: 1; min-width: 0; }
+.bper { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--foreground); }
+.btime { color: var(--muted-foreground); font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.bsub { padding: 0 10px 3px; margin-top: -2px; font-size: 12px; color: var(--muted-foreground); }
+.bops { padding-bottom: 7px !important; }
+.btag { font-size: 11px; color: var(--muted-foreground); }
+.bops { list-style: none; margin: 0; padding: 0 10px 4px; }
+.bops li { display: flex; gap: 6px; padding: 2px 0; line-height: 1.3; }
+.bops li .on { width: 18px; text-align: right; flex: none; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.bf { display: flex; gap: 8px; justify-content: space-between; padding: 5px 10px 6px; border-top: 1px solid var(--sheet-line); color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.blk.compact .bh { padding: 6px 10px; }
+.blk.compact .bname { font-size: 14px; }
+.lbl { position: absolute; padding: 0 4px; border-radius: 4px; background: rgba(255,255,255,.92); font-size: 11.5px; color: var(--table-head-fg); white-space: nowrap; font-variant-numeric: tabular-nums; line-height: 15px; transform: translate(-100%, -100%); }
+.legend { position: absolute; left: 12px; bottom: 10px; display: flex; gap: 16px; align-items: center; padding: 4px 10px; background: rgba(255,255,255,.92); border: 1px solid var(--border); border-radius: 8px; font-size: 12px; color: var(--muted-foreground); }
+.legend i { display: inline-block; width: 22px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 4px; border: 1px solid #9fb0ad; }
+.minimap-hint { position: absolute; right: 12px; bottom: 10px; font-size: 12px; color: var(--muted-foreground); background: rgba(255,255,255,.92); border: 1px solid var(--border); border-radius: 8px; padding: 4px 10px; }
+/* производство */
+.st-bar { height: 4px; margin: 0 10px 6px; border-radius: 2px; background: #e9eeee; overflow: hidden; }
+.st-bar i { display: block; height: 100%; }
+.blk.st-done { border-color: #9fd3b0; }
+.blk.st-work { border-color: #e0b85c; box-shadow: 0 0 0 2px #fdf3d8; }
+.who { display: flex; justify-content: space-between; gap: 6px; padding: 0 10px 6px; font-size: 12px; }
+.who b { font-weight: 600; }
+/* монтажник */
+.blk.mine { border: 2px solid var(--primary); box-shadow: 0 0 0 4px var(--bg-teal-14); }
+.blk.far { opacity: .38; }
+.mine-tag { position: absolute; top: -11px; left: 10px; background: var(--primary); color: #fff; font-size: 11px; font-weight: 700; padding: 1px 8px; border-radius: 999px; }
+/* правка */
+.bops.edit li { border: 1px solid transparent; border-radius: 6px; padding: 2px 4px; margin: 1px -4px; }
+.bops.edit li .h { color: #9aa5b1; cursor: grab; letter-spacing: -2px; }
+.bops.edit li.dragging { opacity: .35; border: 1px dashed #9aa5b1; }
+.edit-ico { color: var(--muted-foreground); font-size: 12px; }
+.per-in { width: 44px; padding: 1px 4px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; background: #fff; }
+.blk.drop-bad { border: 2px solid var(--tone-danger); box-shadow: 0 0 0 4px var(--bg-red-5); }
+.ghost-op { position: absolute; z-index: 5; padding: 4px 10px 4px 8px; border-radius: 8px; background: #fff; border: 1px solid var(--tone-danger); box-shadow: 0 6px 18px rgba(0,0,0,.18); font-size: 13px; white-space: nowrap; }
+.rule { position: absolute; z-index: 6; width: 300px; padding: 8px 10px; border-radius: 8px; background: var(--bg-red-5); border: 1px solid #f1b8b2; color: var(--chip-danger-fg); font-size: 12.5px; line-height: 1.35; box-shadow: 0 6px 18px rgba(0,0,0,.12); }
+.rule b { display: block; margin-bottom: 2px; }
+.menu { position: absolute; z-index: 6; width: 236px; padding: 4px; border-radius: 10px; background: #fff; border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.16); font-size: 13px; }
+.menu div { padding: 6px 10px; border-radius: 6px; display: flex; justify-content: space-between; gap: 8px; }
+.menu div:first-child { background: var(--accent); }
+.menu .k { color: var(--muted-foreground); }
+.drop-new { position: absolute; border: 2px dashed #9fb0ad; border-radius: 10px; color: var(--muted-foreground); font-size: 12.5px; display: grid; place-items: center; text-align: center; background: rgba(255,255,255,.7); }
+.popover { position: absolute; z-index: 6; width: 300px; padding: 10px 12px; border-radius: 10px; background: #fff; border: 1px solid var(--border); box-shadow: 0 8px 24px rgba(0,0,0,.16); font-size: 13px; }
+.popover h4 { margin: 0 0 6px; font-size: 14px; }
+.blk.sel { border: 2px solid var(--primary); }
+.strip { display: flex; gap: 16px; align-items: center; padding: 8px 18px; border-top: 1px solid var(--border); font-size: 13px; background: var(--panel-soft); flex-wrap: wrap; }
+.strip b { font-weight: 600; }
+.phone .pw-head h2 { font-size: 15px; }
+.print .app-bg { display: none; }
+.print .dialog-overlay { background: #fff; padding: 0; }
+.print .page-window { width: 100vw !important; height: 100vh; max-height: 100vh; box-shadow: none; border-radius: 0; }
+.print .canvas { background: #fff; }
+.phone .tools { padding: 6px 12px; gap: 8px; }
+.phone .strip { padding: 6px 12px; gap: 4px 12px; font-size: 12.5px; }
+</style></head>
+<body>
+<div class="app-bg"><div class="app-side"><b>FRAXIS</b> <span class="muted">ERP</span><div>Главная</div><div>Проекты</div><div>Техкарты</div><div>Задания</div></div><div class="app-main"><h1>Техкарты</h1><div class="ghost"></div><div class="ghost"></div></div></div>
+<div class="dialog-overlay"><div class="page-window" id="win"></div></div>
+<script src="demo.js"></script>
+<script>
+const q = new URLSearchParams(location.search);
+const cs = q.get("case") || "6", mode = q.get("mode") || "read";
+const W = innerWidth, H = innerHeight, phone = W <= 640;
+if (phone) document.body.classList.add("phone");
+
+// ---- данные схем: блоки (col,row — место в дереве) и связи ----
+const R3 = { prod: SIMPLE, pos: { 1: [0, 0], 2: [1, 0], 3: [2, 0] }, edges: [[1, 2, "3 провода"], [2, 3, ""]] };
+const R6 = { prod: HARNESS, pos: { 1: [0, 0], 2: [0, 1.15], 3: [1, 0.3], 4: [2, 0], 5: [2, 1.1], 6: [3, 0.55] },
+  edges: [[1, 3, "6 проводов"], [2, 3, "трубки ТУТ"], [3, 4, ""], [3, 5, ""], [2, 4, "метка A6"], [2, 5, "метка B3"], [2, 6, "оплётка"], [4, 6, ""], [5, 6, ""]] };
+const B17 = [
+  { no: 1, name: "Провода, трубки, метки", kit: true, per: "×1", time: "4,8", ops: [[1, "Резка и обжим 22 проводов"], [2, "Резка трубок и оплётки"], [3, "Печать меток A1–B4"]] },
+  ...["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4"].map((b, i) => ({ no: 2 + i, name: `Ветвь ${b}`, per: "×1", time: "1,9", ops: [[4 + i * 2, `Монтаж в X${i + 1}`], [5 + i * 2, `Метка ${b}`]] })),
+  ...[["С1", "A1+A2"], ["С2", "A3+A4"], ["С3", "B1+B2"], ["С4", "B3+B4"]].map((c, i) => ({ no: 10 + i, name: `Сросток ${c[0]}`, per: "×1", time: "2,4", ops: [[20 + i * 2, `Опрессовка гильзы ${c[0]}`], [21 + i * 2, `Усадка ТУТ на ${c[0]}`]] })),
+  { no: 14, name: "Ствол A", per: "×1", time: "3,1", ops: [[28, "Оплётка ствола A"], [29, "Усадка ТУТ на развилке"]] },
+  { no: 15, name: "Ствол B", per: "×1", time: "3,1", ops: [[30, "Оплётка ствола B"], [31, "Усадка ТУТ на развилке"]] },
+  { no: 16, name: "Жгут собран", per: "×1", time: "2,2", ops: [[32, "Соединение стволов"], [33, "Обмотка лентой"]] },
+  { no: 17, name: "Жгут ЖД-8", final: true, per: "", time: "4,0", ops: [[34, "Проверка цепей"], [35, "Маркировка изделия"], [36, "Упаковка"]] },
+];
+const R17 = { prod: { project: "999К.3", kb: "КБ1", name: "Жгут ЖД-8 (демо)", rev: 2, status: "Выдана", run: 24, blocks: B17 },
+  pos: { 1: [0, 3.5], 2: [1, 0], 3: [1, 1], 4: [1, 2], 5: [1, 3], 6: [1, 4], 7: [1, 5], 8: [1, 6], 9: [1, 7], 10: [2, 0.5], 11: [2, 2.5], 12: [2, 4.5], 13: [2, 6.5], 14: [3, 1.5], 15: [3, 5.5], 16: [4, 3.5], 17: [5, 3.5] },
+  edges: [[1, 2], [1, 3], [1, 4], [1, 5], [1, 6], [1, 7], [1, 8], [1, 9], [2, 10], [3, 10], [4, 11], [5, 11], [6, 12], [7, 12], [8, 13], [9, 13], [10, 14], [11, 14], [12, 15], [13, 15], [14, 16], [15, 16], [16, 17]].map(e => [e[0], e[1], ""]) };
+const R = cs === "3" ? R3 : cs === "17" ? R17 : R6;
+const prod = R.prod, blocks = prod.blocks, byNo = Object.fromEntries(blocks.map(b => [b.no, b]));
+const kitNo = new Set(blocks.filter(b => b.kit).map(b => b.no));
+
+// производство и монтажник
+const PROD = { 1: ["done", 40, "Волков Д."], 2: ["done", 40, "Волков Д."], 3: ["work", 18, "Смирнова Е."], 4: ["wait", 0, "Смирнова Е. · с 11.12"], 5: ["wait", 0, "не назначен"], 6: ["wait", 0, "Волков Д. · 12.12"] };
+const MINE = 4, NEAR = new Set([4, 3, 2, 6]);
+
+// ---- окно ----
+const win = document.getElementById("win");
+win.style.width = phone ? "100vw" : Math.round(W * 0.96) + "px";
+if (phone) { win.style.height = "100vh"; win.style.maxHeight = "100vh"; win.style.borderRadius = "0"; win.parentElement.style.padding = "0"; }
+const nOps = blocks.reduce((a, b) => a + b.ops.length, 0);
+const tmin = blocks.reduce((a, b) => a + parseFloat(b.time.replace(",", ".")), 0);
+const fmt = x => x.toFixed(1).replace(".", ",");
+const hm = m => `${Math.floor(m / 60)} ч ${String(Math.round(m % 60)).padStart(2, "0")} мин`;
+const facts = `<span><b>${prod.project} · ${prod.kb}</b></span><span>${prod.name}</span><span>ред. ${prod.rev}</span><span class="status-chip" data-tone="success">${prod.status}</span><span>тираж <b class="num">${prod.run} шт</b></span>`;
+const tabs = `<div class="seg-tabs"><button>Операции<span class="cnt">${nOps}</span></button><button class="on">Схема ПФ<span class="cnt">${blocks.length}</span></button><button>Комплект ТД (ЕСТД)</button><button>Журнал</button></div>`;
+const zoom = pct => `<div class="zoom"><button>−</button><span>${pct} %</span><button>+</button><button class="fit">Вписать</button></div>`;
+const sum = `<span class="sum"><b>${blocks.length} ПФ</b> · ${nOps} операций · <b>${fmt(tmin)} мин</b> на изделие · ${hm(tmin * prod.run)} на тираж</span>`;
+
+let head, tools, foot, strip = "";
+if (mode === "read") {
+  head = `<div class="pw-head"><h2>Лист ТК</h2><div class="facts">${facts}</div><span class="sp"></span><button class="x-btn">×</button></div><div class="pw-tabs">${tabs}</div>`;
+  tools = `<div class="tools">${sum}<span class="sp"></span>%ZOOM%<button class="secondary small">Править схему</button></div>`;
+  foot = `<div class="pw-foot"><span class="muted" style="font-size:13px">Ред. ${prod.rev} от 09.12.2026 · схема — первый лист комплекта</span><span class="sp"></span><button class="secondary">Печать схемы</button><button class="primary">Печать комплекта · ${cs === "3" ? 7 : cs === "17" ? 38 : 16} л.</button></div>`;
+} else if (mode === "edit") {
+  head = `<div class="pw-head"><h2>Лист ТК</h2><div class="facts">${facts}</div><span class="sp"></span><button class="x-btn">×</button></div><div class="pw-tabs">${tabs}</div>`;
+  tools = `<div class="tools"><span class="status-chip" data-tone="warning">Правка схемы</span><span class="sum">Перетащите операцию в другой блок или на пустое место — новый ПФ</span><span class="sp"></span><span class="sum">изменений: <b>2</b></span><button class="secondary small">↶ Вернуть</button><button class="secondary small">Разложить заново</button>%ZOOM%</div>`;
+  foot = `<div class="pw-foot"><span class="muted" style="font-size:13px">Сохранение даст ред. 4; задания, уже запущенные по ред. 3, останутся на ней</span><span class="sp"></span><button class="secondary">Отмена</button><button class="primary">Сохранить схему</button></div>`;
+} else if (mode === "prod") {
+  head = `<div class="pw-head"><h2>Задание ПЗ-0012</h2><div class="facts"><span><b>${prod.project} · ${prod.kb}</b></span><span>${prod.name}</span><span>тираж <b class="num">40 шт</b></span><span>срок <b>12.12</b></span><span class="status-chip" data-tone="info">В работе</span></div><span class="sp"></span><button class="x-btn">×</button></div>
+  <div class="pw-tabs"><div class="seg-tabs"><button class="on">Схема ПФ<span class="cnt">6</span></button><button>Операции<span class="cnt">14</span></button><button>История</button></div><span class="sp" style="flex:1"></span><span class="sum muted" style="font-size:13px">сделано <b style="color:var(--foreground)">2 из 6 ПФ</b> · в работе 1 · ждут 3</span></div>`;
+  tools = `<div class="tools"><span class="sum">Та же схема, что в листе ТК (ред. 3). На блоке — сколько сделано и кто делает.</span><span class="sp"></span>%ZOOM%</div>`;
+  foot = `<div class="pw-foot"><span class="muted" style="font-size:13px">ПФ 5 «Ветвь B3» не назначен</span><span class="sp"></span><button class="secondary">Открыть в плане по людям</button><button class="primary">Назначить ПФ 5</button></div>`;
+} else if (mode === "print") {
+  head = ""; tools = ""; foot = "";
+  document.body.classList.add("print");
+} else {
+  head = `<div class="pw-head"><h2>Ветвь A6</h2><div class="facts"><span>ПФ 4</span><span><b>${prod.project} · ${prod.kb}</b></span>${phone ? "" : `<span>${prod.name}</span>`}<span><b class="num">40 шт</b></span></div><span class="sp"></span><button class="x-btn">×</button></div>
+  <div class="pw-tabs"><div class="seg-tabs"><button>${phone ? "8 · X1" : "8 · Монтаж в X1"}</button><button>${phone ? "9 · A6" : "9 · Метка A6"}</button><button class="on">Схема ПФ</button></div></div>`;
+  tools = phone ? "" : `<div class="tools"><span class="sum">Ваш блок выделен; рядом — откуда приходит и куда сдавать.</span><span class="sp"></span>%ZOOM%<button class="secondary small">Вся схема</button></div>`;
+  strip = `<div class="strip"><span>Получить: <b>пучок из ПФ 3</b> — Смирнова Е., в работе 18 / 40</span><span><b>метки A6 из ПФ 2</b> — готово</span><span>Сдать: <b>ПФ 6 «Жгут ЖД-1»</b> — Волков Д.</span></div>`;
+  foot = `<div class="pw-foot"><span class="muted" style="font-size:13px">${phone ? "на входе 18 шт" : "На входе сейчас 18 из 40 шт — можно начинать"}</span><span class="sp"></span><button class="primary" style="padding:9px 22px">Начать операцию 8</button></div>`;
+}
+win.innerHTML = `${head}${tools}<div class="pw-body"><div class="canvas" id="cv"><div class="world" id="world"></div></div></div>${strip}${foot}`;
+
+// ---- блоки ----
+const cv = document.getElementById("cv"), world = document.getElementById("world");
+const orient = phone ? "TB" : "LR";
+const cvW = cv.clientWidth, cvH = cv.clientHeight;
+// компактный вид, если схема большая для окна (семантический масштаб)
+const compact = cs === "17" && cvW < 1800;
+const BW = phone ? 168 : compact ? 172 : W <= 1100 && mode !== "print" ? 204 : 252;
+function blockHtml(b) {
+  const cls = ["blk", b.kit ? "kit" : "", b.final ? "final" : "", compact ? "compact" : ""];
+  const n1 = b.per && b.per !== "×1";
+  let sub = [b.kit ? "комплект" : "", b.final ? "изделие" : "", n1 ? `<b class="bper">${b.per}</b> на изделие` : ""].filter(Boolean).join(" · ");
+  let right = `<span class="btime">${b.time} мин</span>`;
+  let ops = `<ol class="bops">${b.ops.map(([n, t]) => `<li><span class="on">${n}</span><span>${t}</span></li>`).join("")}</ol>`;
+  let extra = "", mineTag = "";
+  if (mode === "edit") {
+    right = `<span class="edit-ico" title="переименовать, ×N, комплект">✎ ⋯</span>`;
+    sub = (b.kit ? "комплект · " : b.final ? "изделие · " : "") + (b.final ? "" : `на изделие × <input class="per-in" value="${(b.per || "×1").replace("×", "").replace(" набор", "")}">`);
+    ops = `<ol class="bops edit">${b.ops.map(([n, t]) => `<li class="${n === 7 ? "dragging" : ""}"><span class="h">⋮⋮</span><span class="on">${n}</span><span>${t}</span></li>`).join("")}</ol>`;
+    if (b.no === 1) cls.push("drop-bad");
+  }
+  if (mode === "prod" && PROD[b.no]) {
+    const [st, done, who] = PROD[b.no];
+    cls.push("st-" + st);
+    const chip = st === "done" ? '<span class="status-chip" data-tone="success">сделано</span>' : st === "work" ? '<span class="status-chip" data-tone="warning">в работе</span>' : '<span class="status-chip">ждёт</span>';
+    const color = st === "done" ? "var(--tone-ok)" : "#d4a12a";
+    extra = `<div class="who">${chip}<span class="num"><b>${done}</b> / 40 шт</span></div><div class="st-bar"><i style="width:${done / 40 * 100}%;background:${color}"></i></div><div class="who"><span class="${who.startsWith("не") ? "tone-danger" : ""}">${who}</span></div>`;
+  }
+  if (mode === "worker") {
+    if (b.no === MINE) { cls.push("mine"); mineTag = '<span class="mine-tag">ваше задание</span>'; } else if (!NEAR.has(b.no)) cls.push("far");
+  }
+  if (compact) return `<div class="${cls.join(" ")}" data-no="${b.no}"><div class="bh"><span class="bno">ПФ ${b.no}</span><span class="bname">${b.name}</span>${n1 ? `<span class="bper">${b.per}</span>` : ""}</div></div>`;
+  if (phone && b.no !== MINE) { ops = ""; right = ""; }
+  if (phone) right = "";
+  return `<div class="${cls.join(" ")}" data-no="${b.no}">${mineTag}<div class="bh"><span class="bno">ПФ ${b.no}</span><span class="bname">${b.name}</span>${right}</div>${sub ? `<div class="bsub">${sub}</div>` : ""}${extra}${ops}</div>`;
+}
+world.innerHTML = blocks.map(blockHtml).join("");
+const els = Object.fromEntries([...world.querySelectorAll(".blk")].map(e => [+e.dataset.no, e]));
+for (const e of Object.values(els)) e.style.width = BW + "px";
+
+// ---- раскладка: главная ось = колонки дерева, поперечная = ряды ----
+const size = n => { const e = els[n]; return orient === "LR" ? [e.offsetWidth, e.offsetHeight] : [e.offsetHeight, e.offsetWidth]; }; // [main, cross]
+const cols = Math.max(...Object.values(R.pos).map(p => p[0])) + 1;
+const GAP_M = phone ? 34 : compact ? 52 : W <= 1100 && mode !== "print" ? 52 : 84, GAP_C = phone ? 14 : compact ? 12 : 20;
+const colMain = Array(cols).fill(0); let maxCross = 0;
+const colCount = {}; for (const b of blocks) colCount[R.pos[b.no][0]] = (colCount[R.pos[b.no][0]] || 0) + 1;
+for (const b of blocks) { const [m, c] = size(b.no); const k = R.pos[b.no][0]; colMain[k] = Math.max(colMain[k], m); if (colCount[k] > 1 || cs !== "17") maxCross = Math.max(maxCross, c); }
+const slot = maxCross + GAP_C;
+const colStart = []; let acc = 0; for (let k = 0; k < cols; k++) { colStart[k] = acc; acc += colMain[k] + GAP_M; }
+const rect = {}; // в осях (m, c)
+for (const b of blocks) {
+  const [k, r] = R.pos[b.no]; const [m, c] = size(b.no);
+  const m0 = colStart[k] + (orient === "LR" ? 0 : (colMain[k] - m) / 2);
+  rect[b.no] = { m: m0, c: r * slot + (orient === "LR" ? 0 : 0), M: m, C: c };
+}
+// выравниваем: сдвиг поперёк, чтобы центр блока был в центре слота ряда
+for (const b of blocks) { const rr = rect[b.no]; rr.c += (maxCross - rr.C) / 2; }
+const totalM = acc - GAP_M, totalC = Math.max(...Object.values(rect).map(r => r.c + r.C));
+const toXY = (m, c) => orient === "LR" ? [m, c] : [c, m];
+for (const b of blocks) { const rr = rect[b.no]; const [x, y] = toXY(rr.m, rr.c); els[b.no].style.left = x + "px"; els[b.no].style.top = y + "px"; }
+
+// ---- связи: ортогональные, через промежутки между колонками; длинные — по свободному «коридору» ----
+const ins = {}, outs = {};
+for (const e of R.edges) { (ins[e[1]] ||= []).push(e); (outs[e[0]] ||= []).push(e); }
+const centerC = n => rect[n].c + rect[n].C / 2;
+function slotC(n, list, e, side) { // точка входа/выхода по поперечной оси
+  const arr = list.slice().sort((a, b) => centerC(side === "in" ? a[0] : a[1]) - centerC(side === "in" ? b[0] : b[1]));
+  if (side === "out" && kitNo.has(n)) return centerC(n); // комплект: одна шина
+  const i = arr.indexOf(e), r = rect[n], k = arr.length;
+  const span = Math.min(r.C - 16, 18 * (k - 1));
+  return centerC(n) - span / 2 + (k > 1 ? span * i / (k - 1) : 0);
+}
+function blockedAt(c, m1, m2, skip) {
+  return Object.entries(rect).some(([n, r]) => !skip.includes(+n) && r.m < Math.max(m1, m2) && r.m + r.M > Math.min(m1, m2) && c > r.c - 8 && c < r.c + r.C + 8);
+}
+const routes = [];
+for (const e of R.edges) {
+  const [s, t] = e; const rs = rect[s], rt = rect[t];
+  const sm = rs.m + rs.M, sc = slotC(s, outs[s], e, "out"), tm = rt.m, tc = slotC(t, ins[t], e, "in");
+  const ks = R.pos[s][0], kt = R.pos[t][0];
+  const ch1 = [colStart[ks] + colMain[ks], colStart[ks + 1]], ch2 = [colStart[kt - 1] + colMain[kt - 1], colStart[kt]];
+  let corridor = null;
+  if (kt - ks > 1) {
+    const m1 = ch1[1], m2 = ch2[0];
+    for (let d = 0; d < 2000; d += 4) { for (const c of [tc + d, tc - d]) { if (!blockedAt(c, m1, m2, [s, t])) { corridor = c; break; } } if (corridor !== null) break; }
+  }
+  routes.push({ e, s, t, sm, sc, tm, tc, ch1, ch2, corridor, kit: kitNo.has(s) });
+}
+// дорожки в каждом промежутке: интервалы не пересекаются — одна дорожка
+const lanes = {};
+function useLane(chKey, key, lo, hi) { (lanes[chKey] ||= []).push({ key, lo: Math.min(lo, hi), hi: Math.max(lo, hi) }); }
+for (const r of routes) {
+  const k1 = r.ch1.join(), k2 = r.ch2.join();
+  if (r.corridor === null) useLane(k1, r.kit ? "kit" + r.s : "e" + routes.indexOf(r), r.sc, r.tc);
+  else { useLane(k1, r.kit ? "kit" + r.s : "a" + routes.indexOf(r), r.sc, r.corridor); useLane(k2, "b" + routes.indexOf(r), r.corridor, r.tc); }
+}
+const laneOf = {};
+for (const [ch, list] of Object.entries(lanes)) {
+  const groups = {}; for (const it of list) { const g = groups[it.key] ||= { key: it.key, lo: it.lo, hi: it.hi }; g.lo = Math.min(g.lo, it.lo); g.hi = Math.max(g.hi, it.hi); }
+  const gs = Object.values(groups).sort((a, b) => a.lo - b.lo); const ends = [];
+  for (const g of gs) { let i = ends.findIndex(x => x < g.lo - 10); if (i < 0) { i = ends.length; ends.push(0); } ends[i] = g.hi; g.lane = i; }
+  const [a, b] = ch.split(",").map(Number); const n = ends.length, mid = (a + b) / 2, step = Math.min(12, (b - a - 16) / Math.max(1, n));
+  for (const g of gs) laneOf[ch + "|" + g.key] = mid + (g.lane - (n - 1) / 2) * step;
+}
+function pathOf(pts) { // скруглённые углы
+  let d = `M${pts[0][0]},${pts[0][1]}`;
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
+    const r = Math.min(7, Math.hypot(x1 - x0, y1 - y0) / 2, Math.hypot(x2 - x1, y2 - y1) / 2);
+    const ax = x1 - Math.sign(x1 - x0) * r, ay = y1 - Math.sign(y1 - y0) * r, bx = x1 + Math.sign(x2 - x1) * r, by = y1 + Math.sign(y2 - y1) * r;
+    d += ` L${ax},${ay} Q${x1},${y1} ${bx},${by}`;
+  }
+  const l = pts[pts.length - 1]; return d + ` L${l[0]},${l[1]}`;
+}
+let svg = `<svg width="${orient === "LR" ? totalM : totalC}" height="${orient === "LR" ? totalC : totalM}"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#7d8b99"/></marker><marker id="ahk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,1 L10,5 L0,9 z" fill="#8c9b99"/></marker></defs>`;
+const labels = [];
+routes.forEach((r, i) => {
+  const k1 = r.ch1.join(), k2 = r.ch2.join();
+  let pts;
+  if (r.corridor === null) { const L = laneOf[k1 + "|" + (r.kit ? "kit" + r.s : "e" + i)]; pts = [[r.sm, r.sc], [L, r.sc], [L, r.tc], [r.tm, r.tc]]; }
+  else { const L1 = laneOf[k1 + "|" + (r.kit ? "kit" + r.s : "a" + i)], L2 = laneOf[k2 + "|b" + i]; pts = [[r.sm, r.sc], [L1, r.sc], [L1, r.corridor], [L2, r.corridor], [L2, r.tc], [r.tm, r.tc]]; }
+  let dim = false;
+  if (mode === "worker") dim = !(NEAR.has(r.s) && NEAR.has(r.t) && (r.s === MINE || r.t === MINE));
+  const xy = pts.map(p => toXY(p[0], p[1]));
+  svg += `<path d="${pathOf(xy)}" fill="none" stroke="${r.kit ? "#8c9b99" : "#6f7d8b"}" stroke-width="${r.kit ? 1.4 : 1.8}" ${r.kit ? 'stroke-dasharray="5 4"' : ""} marker-end="url(#${r.kit ? "ahk" : "ah"})" opacity="${dim ? 0.3 : 1}"/>`;
+  if (r.e[2] && !(phone && r.kit)) { const p2 = xy[xy.length - 1]; labels.push(orient === "LR" ? `<span class="lbl" style="left:${p2[0] - 6}px;top:${p2[1] - 2}px;opacity:${dim ? 0.35 : 1}">${r.e[2]}</span>` : `<span class="lbl" style="left:${p2[0] + 4}px;top:${p2[1] - 4}px;transform:translate(0,-100%);opacity:${dim ? 0.35 : 1}">${r.e[2]}</span>`); }
+});
+svg += "</svg>";
+world.insertAdjacentHTML("afterbegin", svg);
+world.insertAdjacentHTML("beforeend", labels.join(""));
+
+// ---- вписать целиком ----
+const PADX = phone ? 12 : 32, PADT = phone ? 14 : 24, PADB = phone ? 14 : 48;
+const wW = orient === "LR" ? totalM : totalC, wH = orient === "LR" ? totalC : totalM;
+let scale = Math.min((cvW - 2 * PADX) / wW, (cvH - PADT - PADB) / wH, W >= 1800 ? 1.4 : 1.15);
+const ox = (cvW - wW * scale) / 2, oy = PADT + (cvH - PADT - PADB - wH * scale) / 2;
+world.style.transform = `translate(${ox}px, ${oy}px) scale(${scale})`;
+document.querySelectorAll(".tools").forEach(t => t.innerHTML = t.innerHTML.replace("%ZOOM%", zoom(Math.round(scale * 100))));
+if (!phone) cv.insertAdjacentHTML("beforeend", `<div class="legend"><span><i style="border-style:dashed"></i>комплект — набор деталей на всё изделие</span><span><i style="border:2px solid #001a18"></i>изделие</span><span><b style="color:#001a18">×N</b> — штук в одно изделие</span><span>подпись у стрелки — что передаётся</span>${mode === "prod" ? '<span><i style="background:#e6f4ea;border-color:#9fd3b0"></i>сделано</span><span><i style="background:#fdf3d8;border-color:#e0b85c"></i>в работе</span><span><i></i>ждёт</span>' : ""}</div>`);
+if (W > 1100 && mode !== "edit" && mode !== "print") cv.insertAdjacentHTML("beforeend", `<div class="minimap-hint">тяните фон — двигать · колесо — масштаб · щелчок по блоку — его операции</div>`);
+
+// ---- состояние правки: тащим «7 Усадка ТУТ на С1» в комплект ПФ 1 ----
+const abs = n => { const r = els[n].getBoundingClientRect(), c = cv.getBoundingClientRect(); return { x: r.left - c.left, y: r.top - c.top, w: r.width, h: r.height }; };
+if (mode === "edit") {
+  const t = abs(1), s = abs(3);
+  cv.insertAdjacentHTML("beforeend", `<div class="ghost-op" style="left:${t.x + t.w * 0.35}px;top:${t.y + t.h * 0.55}px"><span style="color:#9aa5b1">⋮⋮</span> 7 Усадка ТУТ на С1 <span style="color:var(--tone-danger);font-weight:700">⦸</span></div>`);
+  cv.insertAdjacentHTML("beforeend", `<div class="rule" style="left:${t.x + 8}px;top:${t.y - 92}px"><b>Сюда нельзя</b>Усадка ТУТ на С1 идёт после опрессовки гильзы С1 (операция 6, ПФ 3). Отпустите в ПФ 3 или после него.</div>`);
+  const m = abs(4);
+  cv.insertAdjacentHTML("beforeend", `<div class="menu" style="left:${m.x + m.w - 30}px;top:${m.y + 34}px"><div>Переименовать<span class="k">Ветвь A6</span></div><div>На изделие<span class="k">×1</span></div><div>Комплект<span class="k">нет</span></div><div>Разделить после операции 8</div><div>Объединить с ПФ 5</div></div>`);
+  const f = abs(6);
+  cv.insertAdjacentHTML("beforeend", `<div class="drop-new" style="left:${f.x}px;top:${f.y + f.h + 24}px;width:${f.w}px;height:64px">сюда — новый ПФ<br>после «${byNo[6].name}»</div>`);
+}
+if (cs === "17" && compact) {
+  const s = abs(11);
+  els[11].classList.add("sel");
+  cv.insertAdjacentHTML("beforeend", `<div class="popover" style="width:236px;left:${s.x + s.w + 10}px;top:${s.y - 24}px"><h4>ПФ 11 · Сросток С2</h4><div class="muted" style="font-size:12px;margin:-4px 0 6px">ветви A3 + A4</div><ol class="bops" style="padding:0"><li><span class="on">22</span><span>Опрессовка гильзы С2</span></li><li><span class="on">23</span><span>Усадка ТУТ на С2</span></li></ol><div class="bf" style="padding:6px 0 0"><span>2,4 мин на изделие</span><span>→ ПФ 14 «Ствол A»</span></div><div style="margin-top:8px;display:flex;gap:8px"><button class="secondary small">Открыть операции</button></div></div>`);
+}
+</script>
+</body></html>

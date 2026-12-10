@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Лист ТК — макет</title>
+<link rel="stylesheet" href="tc.css">
+<style>
+.sheet { display: grid; grid-template-columns: 248px 1fr; height: 100%; }
+.toc { border-right: 1px solid var(--border); overflow: hidden; padding: 10px 8px; background: var(--panel-soft); font-size: 13px; }
+.toc .pf { margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--table-head-fg); }
+.toc .pf .k { color: var(--muted-foreground); font-weight: 400; }
+.toc .op { display: flex; gap: 8px; padding: 5px 8px; border-radius: 8px; color: var(--foreground); }
+.toc .op .n { width: 20px; text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.toc .op.on { background: var(--bg-teal-9); color: var(--bg-teal-17); font-weight: 600; }
+.toc .op.on .n { color: var(--bg-teal-17); }
+.main { overflow: hidden; padding: 16px 20px; }
+.op-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.op-head .num { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-teal-9); color: var(--bg-teal-17); font-weight: 700; font-size: 16px; }
+.op-head h3 { margin: 0; font-size: 18px; font-weight: 600; }
+.op-head .sub { color: var(--muted-foreground); font-size: 13px; display: flex; gap: 12px; }
+.op-head .sub b { color: var(--foreground); font-weight: 600; }
+.op-head .sp { flex: 1; }
+.row1 { display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: 16px; margin-top: 16px; }
+.pic-solo svg { max-height: 330px; }
+.wide .grid3 { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.wide .grid3 .col, .gridw .col { display: grid; gap: 16px; align-content: start; }
+.gridw { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 0.95fr); gap: 16px; align-items: start; }
+.gridw .pw2 { grid-column: 1 / 3; grid-row: 1; }
+.gridw .c3 { grid-column: 3; grid-row: 1 / 3; }
+.gridw .c1 { grid-column: 1; grid-row: 2; }
+.gridw .c2 { grid-column: 2; grid-row: 2; }
+.gridw .pic svg { max-height: 560px; }
+.wide .row2 { margin-top: 0; grid-template-columns: 1fr; }
+.pic { padding: 8px 12px 4px; }
+.pic svg { width: 100%; height: auto; display: block; }
+.kv td:first-child { color: var(--muted-foreground); width: 44%; }
+.kv td:last-child { font-weight: 600; font-variant-numeric: tabular-nums; }
+.box { padding: 12px 14px; }
+.row2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; }
+ol.steps { margin: 0; padding-left: 22px; font-size: 14px; line-height: 1.45; }
+ol.steps li { padding: 3px 0; }
+ol.steps li::marker { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.hand { margin-top: 16px; display: flex; gap: 16px; align-items: center; padding: 10px 14px; border-radius: 12px; background: var(--bg-teal-5); border: 1px solid var(--bg-teal-14); font-size: 14px; }
+.hand .lbl { color: var(--bg-teal-17); font-weight: 600; }
+.hand b { font-weight: 600; }
+.tag-c { color: var(--chip-danger-fg); background: var(--chip-danger-bg); font-weight: 700; font-size: 11px; padding: 1px 6px; border-radius: 4px; }
+.full-wrap { margin-top: 16px; display: grid; gap: 16px; }
+.safety { padding: 10px 14px; border-radius: 12px; background: var(--warn-soft); border: 1px solid var(--warn-border); font-size: 13px; }
+.meta { color: var(--muted-foreground); font-size: 12.5px; margin-top: 2px; }
+/* узкие */
+.phone .row1, .phone .row2 { grid-template-columns: 1fr; }
+.narrow .row1 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.narrow .row2 { grid-template-columns: 1fr; }
+.sec-title { flex-wrap: wrap; }
+.zoom-hint { position: absolute; right: 10px; bottom: 8px; font-size: 12px; color: var(--muted-foreground); background: #fff; border: 1px solid var(--border); border-radius: 999px; padding: 2px 8px; }
+.phone .pw-head .facts .opt { display: none; }
+.phone .main { padding: 12px; }
+.phone .kv td { display: block; width: auto !important; border: 0; padding: 2px 10px; }
+.phone .kv tr td:last-child { padding-bottom: 6px; border-bottom: 1px solid var(--sheet-line); }
+.narrow .main { overflow: hidden; }
+.phone .seg-tabs button { padding: 6px 10px; }
+.phone .op-head h3 { font-size: 16px; }
+.phone .op-head .sub { flex-wrap: wrap; gap: 4px 10px; }
+</style></head>
+<body>
+<div class="app-bg"><div class="app-side"><b>FRAXIS</b> <span class="muted">ERP</span><div>Главная</div><div>Проекты</div><div>Техкарты</div><div>Задания</div></div><div class="app-main"><h1>Техкарты</h1><div class="ghost"></div><div class="ghost"></div><div class="ghost"></div></div></div>
+<div class="dialog-overlay"><div class="page-window" id="win"></div></div>
+<script src="demo.js"></script>
+<script>
+const q = new URLSearchParams(location.search);
+const view = q.get("view") || "bench";
+const prod = q.get("p") === "simple" ? SIMPLE : HARNESS;
+const op = q.get("p") === "simple" ? OP1S : OP8;
+const W = innerWidth;
+const narrow = W <= 1100, phone = W <= 640;
+if (narrow) document.body.classList.add("narrow");
+if (phone) document.body.classList.add("phone");
+const win = document.getElementById("win");
+win.style.width = phone ? "100vw" : Math.round(W * 0.96) + "px";
+if (phone) { win.style.height = "100vh"; win.style.maxHeight = "100vh"; win.style.borderRadius = "0"; win.parentElement.style.padding = "0"; }
+const worker = narrow; // 1024 и 390 — так открывает лист монтажник из «Моих заданий»
+
+const toc = prod.blocks.map(b => `<div class="pf">ПФ ${b.no} · ${b.name}${b.kit ? ' <span class="k">комплект</span>' : ""}${b.final ? ' <span class="k">изделие</span>' : ""}</div>` +
+  b.ops.map(([n, t]) => `<div class="op${n === op.n ? " on" : ""}"><span class="n">${n}</span><span>${t}</span></div>`).join("")).join("");
+
+const numbers = `<div class="panel box"><div class="sec-title">Числа этого изделия</div><table class="dt kv"><tbody>${op.numbers.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</tbody></table></div>`;
+const pinHead = phone ? `<th class="n">Гн.</th><th>Цвет</th><th>Провод</th><th>Куда</th>` : `<th class="n">Гнездо</th><th>Цвет</th><th>Провод</th><th class="n">Сечение, мм²</th><th>Откуда → куда</th>`;
+const pinRow = p => phone ? `<td class="n key">${p[0]}</td><td><span class="wire-dot" style="background:${WC[p[2]]}"></span>${WN[p[2]]}</td><td>${p[1]} ${p[3]}</td><td>${p[4].split("→ ")[1]}</td>`
+  : `<td class="n key">${p[0]}</td><td><span class="wire-dot" style="background:${WC[p[2]]}"></span>${WN[p[2]]}</td><td>${p[1]}</td><td class="n">${p[3]}</td><td>${p[4]}</td>`;
+const pins = op.pins ? `<div class="panel box"><div class="sec-title">Присоединения X1 <span class="muted">контакт T-DS1071-SC600 во всех гнёздах</span></div><table class="dt"><thead><tr>${pinHead}</tr></thead><tbody>${op.pins.map(p => `<tr>${pinRow(p)}</tr>`).join("")}</tbody></table></div>` : "";
+let picSvg = op === OP8 ? picOp8() : picOp1S();
+if (phone) picSvg = picSvg.replace('viewBox="0 0 960 330"', 'viewBox="40 20 620 300"');
+const pic = `<div class="panel pic" style="position:relative">${picSvg}${phone ? '<span class="zoom-hint">⤢ весь рисунок</span>' : ""}</div>`;
+const steps = `<div class="panel box"><div class="sec-title">Как делать <span class="muted">${op.steps.length} шагов</span></div><ol class="steps">${op.steps.map(s => `<li>${s}</li>`).join("")}</ol></div>`;
+const checks = `<div class="panel box"><div class="sec-title">Проверить</div><table class="dt"><thead><tr><th>Что проверить</th><th>Чем</th><th>Норма</th></tr></thead><tbody>${op.checks.map(c => `<tr><td>${c[0]}</td><td>${c[1]}</td><td class="key num">${c[2]}</td></tr>`).join("")}</tbody></table></div>`;
+const hand = `<div class="hand"><span class="lbl">Сдать</span><span><b>${op.handover[0]}</b></span><span class="num"><b>${op.handover[1]}</b></span><span>→ ${op.handover[2]}</span><span class="muted">${op.handover[3]}</span></div>`;
+
+let lower;
+if (view === "full" && op.full) {
+  lower = `<div class="full-wrap">
+  <div class="panel box"><div class="sec-title">Ход операции — полный текст по СТО <span class="muted">${op.full.length} шагов, из них контроль ${op.full.filter(f => f[0] === "Контроль").length}</span></div>
+  <table class="dt"><thead><tr><th class="n">№</th><th>Тип</th><th>Описание</th><th>Допуск (число)</th><th>Норма (ссылка)</th></tr></thead><tbody>${op.full.map((f, i) => `<tr><td class="n">${i + 1}</td><td>${f[0] === "Контроль" ? '<span class="tag-c">КОНТРОЛЬ</span>' : "операция"}</td><td>${f[1]}</td><td class="key num" style="white-space:nowrap">${f[2]}</td><td class="muted" style="white-space:nowrap">${f[3]}</td></tr>`).join("")}</tbody></table></div>
+  <div class="panel box"><div class="sec-title">Типовые дефекты <span class="muted">${op.defects.length}</span></div><table class="dt"><thead><tr><th>Норма</th><th>Брак</th><th>Дефект</th><th>Признак</th><th>Причина</th><th>Класс</th></tr></thead><tbody>${op.defects.map(d => `<tr><td>${defectArt(false)}</td><td>${defectArt(true)}</td><td class="key">${d[0]}</td><td>${d[1]}</td><td>${d[2]}</td><td>${d[3]}</td></tr>`).join("")}</tbody></table></div>
+  <div class="safety"><b>Безопасность.</b> ${op.safety}</div>
+  </div>`;
+} else {
+  lower = `<div class="row2">${steps}${checks}</div>${hand}`;
+}
+
+const wide = W >= 1800;
+if (wide) document.body.classList.add("wide");
+let body;
+if (wide && view !== "full") body = `<div class="gridw"><div class="pw2">${pic}</div><div class="col c3">${steps}${checks}${hand.replace('class="hand"', 'class="hand" style="margin-top:0"')}</div><div class="c1">${numbers}</div><div class="c2">${pins}</div></div>`;
+else if (wide) body = `<div class="grid3">${pic}<div class="col">${numbers}</div><div class="col">${pins}</div></div>${lower}`;
+else if (!op.pins) body = `${pic.replace('class="panel pic"', 'class="panel pic pic-solo"')}<div class="row1">${numbers}${steps}</div><div style="margin-top:16px">${checks}</div>${hand}`;
+else body = `${pic.replace('class="panel pic"', 'class="panel pic pic-solo"')}<div class="row1">${numbers}${pins}</div>${lower}`;
+const nOps = prod.blocks.reduce((a, b) => a + b.ops.length, 0);
+const opHead = `<div class="op-head"><span class="num">${op.n}</span><div><h3>${op.title}</h3><div class="sub"><span>${op.pf}</span><span><b>${op.min}</b></span><span>тираж <b>${op.run}</b></span></div>${view === "full" ? '<div class="meta">Карта операции «Монтаж терминалов» · СТО ФРАК-001 · инструкция колодки DS1071</div>' : ""}</div><span class="sp"></span>${worker ? "" : '<button class="secondary small">Править операцию</button>'}</div>`;
+
+if (worker) {
+  win.innerHTML = `
+<div class="pw-head"><h2>Ветвь A6</h2><div class="facts"><span>ПФ 4</span><span><b>${prod.project} · ${prod.kb}</b></span><span class="opt">${prod.name}</span><span><b class="num">40 шт</b></span></div><span class="sp"></span><button class="x-btn">×</button></div>
+<div class="pw-tabs"><div class="seg-tabs"><button class="on">8 · Монтаж в X1</button><button>9 · Метка A6</button><button>Схема ПФ</button></div><span style="flex:1"></span>${phone ? "" : '<button class="secondary small">Полный текст по СТО</button>'}</div>
+<div class="pw-body"><div class="main" style="height:100%">${opHead}${body}</div></div>
+<div class="pw-foot"><span class="muted" style="font-size:13px">${phone ? "на входе 40 шт" : "На входе: пучок из ПФ 3 — 40 шт, метки A6 из ПФ 2 — 40 шт"}</span><span class="sp"></span><button class="primary" style="padding:9px 22px">Начать операцию 8</button></div>`;
+} else {
+  const facts = `<span><b>${prod.project} · ${prod.kb}</b></span><span>${prod.name}</span><span class="opt">ред. ${prod.rev}</span><span class="status-chip" data-tone="success">${prod.status}</span><span class="opt">тираж <b class="num">${prod.run} шт</b></span>`;
+  win.innerHTML = `
+<div class="pw-head"><h2>Лист ТК</h2><div class="facts">${facts}</div><span class="sp"></span><button class="x-btn">×</button></div>
+<div class="pw-tabs"><div class="seg-tabs"><button class="on">Операции<span class="cnt">${nOps}</span></button><button>Схема ПФ<span class="cnt">${prod.blocks.length}</span></button><button>Комплект ТД (ЕСТД)</button><button>Журнал</button></div>
+<span style="flex:1"></span><span class="muted" style="font-size:13px">Текст во всём документе</span><div class="seg-tabs"><button class="${view === "full" ? "" : "on"}">У станка</button><button class="${view === "full" ? "on" : ""}">Полный по СТО</button></div></div>
+<div class="pw-body"><div class="sheet"><nav class="toc">${toc}</nav><div class="main">${opHead}${body}</div></div></div>
+<div class="pw-foot"><span class="muted" style="font-size:13px">Ред. ${prod.rev} от 09.12.2026 · ${prod === HARNESS ? "изменена операция 8" : "выпуск"}</span><span class="sp"></span><button class="secondary">Печать листа операции</button><button class="primary">Печать комплекта · ${prod === HARNESS ? 16 : 7} л.</button></div>`;
+}
+if (view === "full") { const m = document.querySelector(".main"), f = document.querySelector(".full-wrap"); const r = f.getBoundingClientRect(), mr = m.getBoundingClientRect(); m.scrollTop = Math.max(0, Math.min(r.top - mr.top - 70, r.bottom - mr.bottom + 16)); }
+</script>
+</body></html>

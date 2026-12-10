@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Было — эскизы по находкам</title>
+<link rel="stylesheet" href="tc.css">
+<style>
+body { overflow: visible; padding: 20px; background: #fff; font-size: 12px; }
+.b { display: inline-block; width: 600px; margin: 0 16px 16px 0; vertical-align: top; background: #fff; padding: 10px; border: 1px solid var(--border); border-radius: 12px; }
+.th { position: relative; height: 320px; overflow: hidden; border-radius: 8px; background: #8d9897; }
+.cap { margin-top: 8px; font-size: 13px; line-height: 1.4; }
+.cap b { color: var(--tone-danger); }
+.w { position: absolute; background: #fff; border-radius: 8px; overflow: hidden; }
+.wh { padding: 6px 10px; border-bottom: 1px solid var(--border); font-size: 11px; display: flex; gap: 8px; align-items: center; }
+.card { margin: 6px 8px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 10.5px; }
+.mini th, .mini td { border-bottom: 1px solid var(--sheet-line); padding: 2px 4px; text-align: left; font-size: 10px; }
+.mini th { background: var(--table-head); color: var(--table-head-fg); }
+.bad { outline: 2px solid var(--tone-danger); outline-offset: 1px; border-radius: 3px; }
+.btnr { border: 1px solid #f1c6c2; color: var(--tone-danger); border-radius: 5px; padding: 1px 6px; font-size: 10px; display: inline-block; }
+.btn { border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; font-size: 10px; display: inline-block; background: #fff; }
+.code { font-family: var(--font-mono); font-size: 10px; color: var(--muted-foreground); }
+.k { color: var(--tone-danger); font-weight: 700; font-size: 9.5px; }
+.blkb { position: absolute; background: #fff; border: 1px solid #cfd6d5; border-radius: 8px; padding: 5px 7px; font-size: 10px; }
+.blkb .n { color: var(--bg-teal-17); font-weight: 700; }
+.fade { position: absolute; top: 0; bottom: 0; width: 40px; background: linear-gradient(90deg, rgba(255,255,255,0), #fff); }
+.stp { font-size: 10.5px; padding: 2px 0; }
+.det { font-size: 11px; font-weight: 600; color: var(--table-head-fg); padding: 3px 0; }
+</style></head>
+<body>
+
+<div class="b" id="b-sheet"><div class="th">
+  <div class="w" style="left:110px;top:12px;width:380px;height:300px">
+    <div class="wh"><b>999К.1 · КБ1</b><span class="muted">Жгут датчиков ЖД-1</span><span style="flex:1"></span><span class="status-chip" data-tone="success" style="font-size:9px;height:16px">Выдана</span></div>
+    <div style="padding:4px 10px;font-size:10px"><b>ЭТК</b> <span class="muted">14 операций · ревизия 3</span></div>
+    <div class="card bad"><b>Комплект ТД (ЕСТД)</b><table class="mini" style="width:100%;margin-top:4px;border-collapse:collapse"><tr><th>Обозначение</th><th>Изм.</th><th>Литера</th><th>Статус</th></tr><tr><td>ФРАК.00000.0001</td><td>0</td><td>—</td><td class="tone-ok">действует</td></tr></table>
+      <div style="margin-top:4px">▸ Нормоконтроль: предупреждений 2</div><div style="margin-top:4px;display:flex;gap:6px"><span class="btnr">Аннулировать</span><span style="flex:1"></span><span class="btn">Печать комплекта ТД</span><span class="btn">Сопроводительный лист</span></div></div>
+    <div class="card">▸ Схема жгута</div>
+    <div class="card"><b>Схема ПФ</b> <span class="muted">листайте схему вбок ‹ ›</span><div style="height:60px;margin-top:4px;background:repeating-linear-gradient(90deg,#f3f6f6 0 120px,#fff 120px 160px)"></div></div>
+  </div>
+</div><div class="cap"><b>Было:</b> окно ЭТК 1280 px посреди 27" экрана; первый экран — комплект ТД с красной «Аннулировать», операции — через 2–3 экрана ниже (C10).</div></div>
+
+<div class="b" id="b-op"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:8px 10px"><b style="font-size:13px">1 Автомат резка + опрессовка + лужение <span class="muted">— обжим + лужение</span></b><div class="code bad" style="display:inline-block">CUT_WIRE+1crimp+tin</div></div>
+  <div style="display:flex;gap:16px;padding:0 10px;font-size:10.5px"><span>Длина по КД <b class="bad">167.05 мм</b></span><span>Температура <b>240 °C (±10 °C) <span class="bad">(по умолчанию)</span></b></span></div>
+  <div style="padding:6px 10px">
+    <div class="stp">5. Задать длину отрезка L, зачистку А и Б <b class="bad">по КД</b> … <span class="muted">Допуск</span> по КД</div>
+    <div class="stp"><span class="k">КОНТРОЛЬ</span> Проверить соответствие аппликатора <b class="bad">по ДИ контакта</b> <span class="muted">Допуск</span> <span class="bad">ГОСТ Р 72182.2-2025, п. 5.5.1</span></div>
+    <div class="stp">7. Настроить высоту обжима по ДИ контакта <span class="muted">Допуск</span> по ДИ</div>
+    <div class="stp">15. Проверить длину: до 1000 мм — линейкой, свыше — <b class="bad">рулеткой</b></div>
+    <div class="stp muted">… ещё 23 шага</div>
+    <div class="det">4 Типовые дефекты · 36 ▸</div><div class="det bad" style="display:inline-block">5 Эскиз ▸</div><div class="det">6 Результат ▸</div>
+  </div>
+</div><div class="cap"><b>Было:</b> код вместо названия, 27 шагов «по КД / по ДИ» при известных 160 мм и 0,68–0,73; ссылки ГОСТ в «Допуске»; «по умолчанию, уточнить»; рисунок свёрнут пятым разделом (C01–C07).</div></div>
+
+<div class="b" id="b-bench"><div class="th">
+  <div class="w" style="left:70px;top:12px;width:460px;height:300px">
+    <div class="wh"><b>Монтаж терминалов (А)</b><span class="muted">ПЗ-0012 · этап 2 · 999К.1 · КБ1</span></div>
+    <div style="display:flex"><div style="width:110px;padding:6px;font-size:10.5px;border-right:1px solid var(--border)"><div>1 Вход</div><div>2 Оснастка</div><div style="background:var(--bg-teal-9);border-radius:5px;padding:2px 4px">3 Ход операции</div><div>4 Дефекты · 7</div><div>5 Эскиз</div><div>6 Результат</div></div>
+    <div style="padding:6px 8px;flex:1">
+      <div class="stp bad">1. Подготовить сборочный чертёж (схему распиновки). Осмотреть колодку…</div>
+      <div class="stp">2. Взять опрессованный провод за изоляцию…</div>
+      <div class="stp">3. Ввести терминал по оси канала до щелчка…</div>
+      <div class="stp"><span class="k">КОНТРОЛЬ</span> Потянуть провод… <span class="muted">IPC/WHMA-A-620F</span></div>
+      <div class="stp bad">5. Повторить пункты 2–4 для всех контактов согласно схеме соединений.</div>
+      <div class="det">4 Типовые дефекты · 7 ▸</div><div class="det">5 Эскиз ▸</div>
+      <div class="det muted">▸ Где эта операция в изделии — схема ПФ</div>
+    </div></div>
+  </div>
+</div><div class="cap"><b>Было:</b> у монтажника нет таблицы «гнездо → провод → цвет»: первый шаг «подготовить чертёж», рисунок и схема свёрнуты внизу; на 6 разъёмах собрать по странице нельзя (D03, C05).</div></div>
+
+<div class="b" id="b-print"><div class="th" style="background:#e9ecec">
+  <div class="w" style="left:150px;top:10px;width:300px;height:310px;border-radius:0;padding:10px;font-size:9.5px">
+    <div><b>ОБОЗНАЧЕНИЕ ДОКУМЕНТА:</b> <span class="bad">ТК..CUT_WIRE+1crimp+tin</span></div>
+    <div><b>НОМЕР ПРОЕКТА:</b> <span class="bad">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span></div>
+    <table class="mini" style="width:100%;border-collapse:collapse;margin:6px 0"><tr><th>Разработал</th><th>Проверил</th><th>Н. контр.</th></tr><tr><td>&nbsp;</td><td></td><td></td></tr></table>
+    <div><b>3. Ход операции</b></div>
+    <table class="mini" style="width:100%;border-collapse:collapse"><tr><th>№</th><th>Описание</th><th>Допуск</th></tr>
+    <tr><td>5</td><td>Задать длину отрезка L … по КД</td><td class="bad">по КД</td></tr><tr><td>7</td><td>Настроить высоту обжима</td><td>по ДИ</td></tr><tr><td>11</td><td>Глубина погружения конца Б</td><td>ГОСТ 23592-96, п. 4.5.3; ГОСТ 23587-96, п. 5.11</td></tr></table>
+    <table class="mini bad" style="width:100%;border-collapse:collapse;margin-top:8px"><tr><th>Разработал</th><th>Проверил</th><th>Н. контр.</th></tr></table>
+    <div style="margin-top:4px"><b>Операция 2 …</b></div>
+    <div style="position:absolute;right:8px;bottom:6px;font-weight:700;color:var(--tone-danger)">лист 1 из 68</div>
+  </div>
+</div><div class="cap"><b>Было:</b> печать — 68 листов на 31 операцию, подписи над каждой операцией, обозначение «ТК..CUT_WIRE…» и пустой номер проекта; схемы ПФ в печати нет (D01, D02).</div></div>
+
+<div class="b" id="b-r3"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:6px 10px;font-size:11px"><b>Схема ПФ</b> <span class="muted">3 блока · 100 %</span> <span class="bad" style="float:right">листайте схему вбок ‹ ›</span></div>
+  <div class="blkb" style="left:20px;top:60px;width:230px;height:220px"><span class="n">ПФ 1</span> Нарезанные провода<div style="margin-top:8px;height:120px;background:repeating-linear-gradient(180deg,#d32f2f 0 8px,#fff 8px 26px)"></div><div style="margin-top:6px">01 Резка, обжим и лужение</div></div>
+  <div class="blkb" style="left:410px;top:110px;width:230px;height:130px"><span class="n">ПФ 2</span> Колодка X1 собрана<div style="margin-top:6px">02 Монтаж терминалов</div></div>
+  <svg style="position:absolute;left:0;top:0" width="600" height="320"><path d="M250,170 C330,170 330,175 410,175" stroke="#9aa5b1" stroke-dasharray="4 3" fill="none"/></svg>
+  <div class="fade" style="right:0"></div>
+</div><div class="cap"><b>Было:</b> 3 блока — 1720 px при рамке 1216: уже листается вбок, и на 27" тоже (окно всегда 1280); третий блок «Кабель К3» за краем.</div></div>
+
+<div class="b" id="b-r6"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:6px 10px;font-size:11px"><b>Схема ПФ</b> <span class="muted">6 блоков · 100 %</span><span class="bad" style="float:right">листайте схему вбок ‹ ›</span></div>
+  <div class="blkb" style="left:16px;top:40px;width:280px;height:300px;border:1.5px dashed var(--primary)"><span class="n">ПФ 1.1</span> комплект<br><b>Провода нарезаны</b>
+    <div style="margin-top:6px">ПВАМ 0,5 черный × 1 · 1000 мм</div><div style="height:9px;background:#222;border-radius:3px;margin:3px 0 6px"></div>
+    <div>ПВАМ 0,5 красный × 1 · 980 мм</div><div style="height:9px;background:#d32f2f;border-radius:3px;margin:3px 0 6px"></div>
+    <div>ПВАМ 0,5 красный × 1 · 440 мм</div><div style="height:9px;width:50%;background:#d32f2f;border-radius:3px;margin:3px 0 6px"></div>
+    <div>ПВАМ 0,5 черный × 1 · 300 мм</div><div style="height:9px;width:40%;background:#222;border-radius:3px;margin:3px 0 6px"></div><div class="muted">и ещё 8</div></div>
+  <div class="blkb" style="left:440px;top:130px;width:200px;height:200px"><span class="n">ПФ 2</span> <b>Сросток С1</b><div class="muted">1.1 Провода нарезаны<br>1.2 Трубки нарезаны</div></div>
+  <svg style="position:absolute;left:0;top:0" width="600" height="320"><path d="M296,200 C370,200 370,230 440,230" stroke="#9aa5b1" stroke-dasharray="4 3" fill="none"/></svg>
+  <div class="fade" style="right:0"></div>
+</div><div class="cap"><b>Было:</b> 6 блоков — 2288 × 1010 px; видна полторы колонки, ветви X1 и X2 — только после прокрутки; номера «ПФ 1.1, 1.2, 2, 3.1…»; эскиз проводов занимает весь первый экран.</div></div>
+
+<div class="b" id="b-r17"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:6px 10px;font-size:11px"><b>Схема ПФ</b> <span class="muted">17 блоков · 50 %</span><span class="bad" style="float:right">листайте схему вбок ‹ ›</span></div>
+  <div id="r17"></div>
+</div><div class="cap"><b>Было:</b> 17 блоков цепочкой — 9104 px, на минимальных 50 % всё ещё 4,5 ширины окна; деревом — 3424 × 2849 px; «вписать» нет, длинные стрелки прячутся за блоками и выныривают у приёмника.</div></div>
+
+<div class="b" id="b-edit"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:6px 10px;font-size:11px"><span class="btn">Предложить разбивку на ПФ</span> <span class="btn" style="float:right">Сохранить ПФ</span></div>
+  <div style="display:flex;gap:8px;padding:0 10px" id="cols"></div>
+  <div style="position:absolute;left:10px;right:10px;bottom:10px;padding:6px 8px;border-radius:6px;background:var(--bg-red-5);color:var(--chip-danger-fg);font-size:10.5px;border:1px solid #f1b8b2">422 · Схема полуфабрикатов: Наклейка этикеток должна быть в итоговом ПФ непосредственно перед усадкой прозрачной ТУТ</div>
+</div><div class="cap"><b>Было:</b> «Править ПФ» подменяет схему списком колонок без стрелок; имя, ×N, «комплект» не задать; нарушение правила видно только после «Сохранить ПФ» — ответом 422.</div></div>
+
+<div class="b" id="b-prod"><div class="th" style="background:#fff;border:1px solid var(--border)">
+  <div style="padding:6px 10px;font-size:11px"><b>В листе ТК</b> <span class="muted">— мин на партию</span></div>
+  <div id="pr1" style="position:relative;height:120px"></div>
+  <div style="padding:6px 10px;font-size:11px;border-top:1px solid var(--border)"><b>В «Ресурсном планировании»</b> <span class="muted">— часы на задание</span></div>
+  <div id="pr2" style="position:relative;height:120px"></div>
+</div><div class="cap"><b>Было:</b> один и тот же ПФ — «ПФ 3.1» в листе ТК и «ПФ 4» в задании; время в минутах на партию против часов на задание; схема задания — вторая копия, правка ЭТК до неё не доходит.</div></div>
+
+<div class="b" id="b-worker"><div class="th">
+  <div class="w" style="left:110px;top:12px;width:380px;height:300px">
+    <div class="wh"><b>Ветвь A6</b><span class="muted">ПЗ-0012 · этап 4</span></div>
+    <div style="padding:6px 10px">
+      <div class="det">1 Вход ▸</div><div class="det">2 Оснастка ▸</div><div class="det">3 Ход операции ▾</div>
+      <div class="stp">1. Подготовить сборочный чертёж…</div><div class="stp">2. Взять опрессованный провод…</div><div class="stp muted">… 7 шагов</div>
+      <div class="det">4 Типовые дефекты · 7 ▸</div><div class="det">5 Эскиз ▸</div><div class="det">6 Результат ▸</div>
+      <div class="det bad" style="margin-top:8px;display:inline-block">▸ Где эта операция в изделии — схема ПФ</div>
+      <div class="muted" style="font-size:10px;margin-top:4px">(внизу, свёрнута; номера ПФ — как в ЭТК, а в задании — свои)</div>
+    </div>
+  </div>
+</div><div class="cap"><b>Было:</b> монтажник видит схему только свёрнутой в самом низу окна операции; откуда брать и кому сдавать — текстом «Получить от предыдущей задачи: коробка — N шт».</div></div>
+
+<script>
+// 17 блоков цепочкой на 50 %
+const r17 = document.getElementById("r17");
+let h = "";
+for (let i = 0; i < 9; i++) h += `<div class="blkb" style="left:${10 + i * 100}px;top:${40 + (i % 3) * 70}px;width:80px;height:58px;font-size:7px"><span class="n">ПФ ${i + 1}.${i % 3 + 1}</span><br>Блок t${i + 1}<div style="height:14px;background:#eef1f2;margin-top:3px"></div></div>`;
+h += `<svg style="position:absolute;left:0;top:0" width="600" height="320"><path d="M90,60 C300,60 300,250 600,250" stroke="#9aa5b1" fill="none"/><path d="M90,130 C250,130 400,40 600,40" stroke="#9aa5b1" fill="none"/></svg><div class="fade" style="right:0"></div>`;
+r17.innerHTML = h;
+// правка ПФ — колонки
+document.getElementById("cols").innerHTML = ["ПФ 1 Провода нарезаны", "ПФ 2 Сросток С1", "ПФ 3 Ветвь X1 «I3»", "ПФ 4 Ветвь X2"].map((t, i) => `<div style="flex:1;border:1px solid var(--border);border-radius:6px;padding:5px;font-size:10px;height:200px"><b>${t}</b><div class="muted">Вход: ${i ? i : "—"}</div>${[1, 2].map(k => `<div style="margin-top:4px;border:1px solid var(--sheet-line);border-radius:4px;padding:2px 4px">0${i * 2 + k} операция <span class="muted">↑ ↓ в ПФ…</span></div>`).join("")}<div style="margin-top:6px"><span class="btn">Объединить с ПФ ${i + 2}</span></div></div>`).join("");
+// производство — две нумерации
+const mk = (id, names) => { document.getElementById(id).innerHTML = names.map((n, i) => `<div class="blkb" style="left:${10 + [0, 0, 1, 2, 2, 3][i] * 145}px;top:${[8, 62, 35, 8, 62, 35][i]}px;width:130px"><span class="n bad">${n[0]}</span> ${n[1]}<div class="muted">${n[2]}</div></div>`).join(""); };
+mk("pr1", [["ПФ 1.1", "Провода нарезаны", "1,52 мин на партию"], ["ПФ 1.2", "Трубки нарезаны", "0,5 мин на партию"], ["ПФ 2", "Сросток С1", "21,5 мин на партию"], ["ПФ 3.1", "Ветвь X1", "…"], ["ПФ 3.2", "Ветвь X2", "…"], ["ПФ 4", "Изделие", "…"]]);
+mk("pr2", [["ПФ 1", "Провода нарезаны", "0 ч"], ["ПФ 2", "Трубки нарезаны", "0 ч"], ["ПФ 3", "Сросток С1", "0,7 ч"], ["ПФ 4", "Ветвь X1", "0,8 ч"], ["ПФ 5", "Ветвь X2", "0,4 ч"], ["ПФ 6", "Изделие", "0,1 ч"]]);
+</script>
+</body></html>
