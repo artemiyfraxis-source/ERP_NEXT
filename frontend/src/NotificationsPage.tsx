@@ -142,7 +142,7 @@ export function NotificationsPage() {
   const columns = useMemo<DataColumn<NotificationItem>[]>(() => [
     { key: "at", title: "Получено", width: 140, value: (item) => item.created_at, render: (item) => formatDate(item.created_at) },
     {
-      key: "kind", title: "Тип", width: 150, value: (item) => notificationKind(item.type).label, filter: true,
+      key: "kind", title: "Тип", width: 130, value: (item) => notificationKind(item.type).label, filter: true,
       render: (item) => {
         const kind = notificationKind(item.type);
         return <StatusChip tone={CHIP_TONE[kind.tone]}>{kind.label}</StatusChip>;
@@ -161,13 +161,20 @@ export function NotificationsPage() {
       },
     },
     {
-      key: "link", title: "Куда", wrap: true, width: 240, maxWidth: 240, value: (item) => item.link?.label ?? "",
-      render: (item) => item.link
-        ? <button type="button" className="link-button notif-place" onClick={(event) => { event.stopPropagation(); follow(item); }}>{item.link.label} →</button>
-        : <span className="muted">—</span>,
+      key: "link", title: "Куда", wrap: true, width: 200, maxWidth: 200, value: (item) => item.link?.label ?? "",
+      // Two short lines («Открыть PL614К.1-1» / «в «Приёмке с производства»»): the column stays narrow and the row's
+      // actions stay on screen on a 1024 px tablet (review of #1316).
+      render: (item) => {
+        if (!item.link) return <span className="muted">—</span>;
+        const [what, where = ""] = item.link.label.split(/ (?=в «)/);
+        return <button type="button" className="link-button notif-place" aria-label={item.link.label}
+          onClick={(event) => { event.stopPropagation(); follow(item); }}>
+          <span>{what}</span>{where && <span>{where}</span>}
+        </button>;
+      },
     },
     {
-      key: "actions", title: "Действия", width: 150, value: () => "",
+      key: "actions", title: "Действия", width: 110, value: () => "",
       render: (item) => <span className="row-actions" onClick={(event) => event.stopPropagation()}>
         {!item.read && <button type="button" className="link-button" disabled={busy} onClick={() => quietly(markRead([item.id]))}>Прочитано</button>}
         <button type="button" className="link-button danger-link" disabled={busy} onClick={() => askDelete([item], { one: item.id })}>Удалить</button>

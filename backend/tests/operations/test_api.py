@@ -185,6 +185,7 @@ def test_delete_selected_skips_foreign_ids(operations_api):
 def test_delete_many_needs_exactly_one_selector(operations_api):
     client, _actor = operations_api
     own = _inbox("staff@example.test")[0]
+    assert client.delete("/api/notifications", params={"scope": "read", "id": str(own.id)}).status_code == 422
     assert client.delete("/api/notifications").status_code == 422
     assert client.delete("/api/notifications", params={"scope": "everything"}).status_code == 422
     assert client.delete("/api/notifications", params={"scope": "all", "id": str(own.id)}).status_code == 422
@@ -377,3 +378,12 @@ def test_every_notification_leads_where_its_reader_may_go(operations_api):
     links = {title: item["link"] for title, item in listed().items()}
     assert links["ready"] == {"section": "myrequests", "params": {}, "label": "Открыть в «Моих заявках»"}
     assert links["ship-link"] is None and links["ship-old"] is None
+
+
+def test_a_section_the_link_table_does_not_know_is_not_offered():
+    """A stored link to a screen outside `SECTION_NEEDS` leads nowhere — not «open to everyone» (review of #1316)."""
+    from app.modules.operations.links import notification_place
+    from app.shared.notifications import encode_place, place
+    assert notification_place("info", "", encode_place(place("nosuchscreen", q="1"))) is None
+    # …and the kind's own place still applies when there is one.
+    assert notification_place("leave", "", encode_place(place("nosuchscreen")))["section"] == "card"

@@ -160,7 +160,7 @@ it("a notification leads to its task: the row opens the screen and is marked rea
   window.history.replaceState({}, "", "/?section=notifications");
 
   render(<NotificationsPage />);
-  expect(await screen.findByRole("button", { name: "Открыть 591К.3 в «Приёмке с производства» →" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Открыть 591К.3 в «Приёмке с производства»" })).toBeInTheDocument();
   expect(within(screen.getByText("Новый вид события").closest("tr")!).getByText("—")).toBeInTheDocument();
   fireEvent.click(screen.getByText("Разрешения упаковки: проект 591К.3").closest("tr")!);
 

@@ -124,7 +124,8 @@ def notification_place(kind: str, reference: str, link: str | None, allowed: All
     """{"section", "params", "label"} — the first place the reader may open; None — the notification only informs."""
     for pairs in [*filter(None, [decode(link)]), *by_kind(kind, reference)]:
         section = pairs.get("section", "")
-        if not allowed(SECTION_NEEDS.get(section, ())):
+        # A section this table does not know is not offered: nobody can say who may open it (review of #1316).
+        if section not in SECTION_NEEDS or not allowed(SECTION_NEEDS[section]):
             continue
         params = {key: value for key, value in pairs.items() if key != "section"}
         target = params.get("q") or params.get("project") or ""

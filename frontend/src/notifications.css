@@ -82,4 +82,5 @@
   .notif-dropdown-item { min-height: 44px; }
   .notif-dropdown-foot .link-button, .notif-dropdown-head .link-button { min-height: 44px; }
 }
-.notifications-page td .link-button.notif-place { white-space: normal; text-align: left; }
+.notifications-page td .link-button.notif-place { white-space: normal; text-align: left; max-width: 200px; }
+.notifications-page td .link-button.notif-place > span { display: block; }
