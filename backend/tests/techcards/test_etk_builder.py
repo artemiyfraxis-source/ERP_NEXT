@@ -1314,3 +1314,29 @@ def test_flag_printing_aside_keeps_the_wire_set_quantity_of_the_following_marker
     assert plain(mark_on["semis"]) == [(wire_set, "14"), *plain(tubes["result"]), *plain(mark_print["result"])]
     assert [norm for _, norm in plain(mark_on["semis"])] == ["14", "28", "560"]
     assert plain(mark_heat["semis"]) == [("Провода нарезаны: ПВАМ 0,35 красный — 1 шт по 230 мм; ПВАМ 0,35 черный — 1 шт по 90 мм; маркировка надета", "14")]
+
+
+def test_two_tubes_put_on_one_cable_hand_on_the_cables_not_the_tubes():
+    """Обход 08.12 (techcards1:TC-05, 621К.2): две ТУТ на один кабель, партия 25 — «Монтаж» трубок отдавал «50 шт»
+    (трубок × партия), а пайка брала 25 того же полуфабриката. Дальше идут кабели с трубками — сколько кабелей пришло."""
+    built = build_etk({"partQty": 25, "assemblyName": "Кабель", "wires": [{"name": "Кабель", "qty": 1, "length": 1250}], "ops": [
+        {"type": "cutWireStrip", "opKey": "cutWire", "tOp": "4"},
+        {"type": "cutTut", "opKey": "cutTut", "tutArt": "ТУТ 10/5мм, черная", "tutCount": 2, "tutSegs": [{"len": "30", "count": 2}], "tOp": "2"},
+        {"type": "insTut", "opKey": "insTut", "tutCount": 2, "tOp": "3"},
+        {"type": "heatTut", "opKey": "heatTut", "tutCount": 2, "tOp": "5"},
+    ]}, CARDS)
+    tubes, put_on, heat = built["operations"][1:]
+    assert [row["norm"] for row in tubes["result"]] == ["50"]  # the tube pieces themselves: 2 per cable
+    assert put_on["semis"][0]["norm"] == "25" and put_on["semis"][1]["norm"] == "50"
+    assert [row["norm"] for row in put_on["result"]] == ["25"]  # was 50: tubes × batch
+    assert [row["norm"] for row in heat["result"]] == ["25"]
+
+
+def test_kit_left_out_of_the_operations_is_a_document_warning():
+    """«Создать без них» (#1278) кладёт пропущенные позиции состава в build_config — ЭТК показывает их предупреждением."""
+    config = {"partQty": 5, "assemblyName": "Кабель", "wires": [{"name": "Провод", "qty": 1, "length": 100}],
+              "ops": [{"type": "cutWire", "opKey": "cutWire", "tOp": "4"}],
+              "kitNotInOperations": ["SXH-001T-P0.6 × 8 — контакт", " "]}
+    assert "Состав КБ не вошёл ни в одну операцию: SXH-001T-P0.6 × 8 — контакт" in build_etk(config, CARDS)["warnings"]
+    clean = build_etk({**config, "kitNotInOperations": []}, CARDS)
+    assert not [text for text in clean["warnings"] if text.startswith("Состав КБ не вошёл")]

@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import type { EtkRoute } from "./api";
 import type { PfArt } from "./etkPfArt";
-import { etkOpRuns, etkPfComponentInputs, etkPfGroups, etkPfNeed, etkRoutePathDiagram, etkPfOutName, etkRouteChips, etkRouteDiagram, etkRouteSummary, formatTimeTotal, opNumber, type EtkPfGroup, type EtkPfOperation, type EtkPfRow } from "./etkRoute";
-import { formatQty } from "./format";
+import { etkOpRuns, etkPfComponentInputs, etkPfGroups, etkPfNeed, etkRoutePathDiagram, etkPfOutput, etkRouteChips, etkRouteDiagram, etkRouteSummary, formatTimeTotal, opNumber, type EtkPfGroup, type EtkPfOperation } from "./etkRoute";
 import { CableArt } from "./RouteCanvas";
 import "./EtkRouteDiagram.css";
 
@@ -68,11 +67,27 @@ function writeZoom(key: string, value: number | null) {
   } catch { /* приватное окно: масштаб просто не запомнится */ }
 }
 
+/** Забыть выбранный масштаб схемы (обе схемы): после падения схемы масштаб, при котором она упала, не возвращается. */
+export function clearEtkDiagramZoom() {
+  writeZoom("etk-dag-zoom:card", null);
+  writeZoom("etk-dag-zoom:task", null);
+}
+
 type Box = { x: number; y: number; w: number; h: number };
 type Geo = { boxes: Record<string, Box>; w: number; h: number };
 
-function rowQty(row: EtkPfRow): string {
-  return row.norm ? formatQty(row.norm, row.unit) || row.norm : "";
+/** Размер блока до полупикселя: дробные доли от масштаба не дают схеме перемериваться без конца. */
+const half = (value: number) => Math.round(value * 2) / 2;
+
+/** Геометрия та же, если ни одно число не сдвинулось больше чем на 1 px. */
+export function etkGeoSame(a: Geo, b: Geo): boolean {
+  const near = (x: number, y: number) => Math.abs(x - y) <= 1;
+  const keys = Object.keys(b.boxes);
+  if (!near(a.w, b.w) || !near(a.h, b.h) || keys.length !== Object.keys(a.boxes).length) return false;
+  return keys.every((key) => {
+    const p = a.boxes[key], q = b.boxes[key];
+    return Boolean(p) && near(p.x, q.x) && near(p.y, q.y) && near(p.w, q.w) && near(p.h, q.h);
+  });
 }
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
@@ -92,7 +107,7 @@ export function etkDiagramWidths(open: boolean[], room: number, gap = GAP, pad =
   return open.map((on) => (on ? Math.floor(wide) : narrow));
 }
 
-export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true }: {
+type DiagramProps<T> = {
   route: EtkRoute;
   list: T[];
   batch: number;
@@ -117,7 +132,36 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   actions?: ReactNode;
   /** «Схема ПФ» и итог в шапке; нет — их пишет тот, кто встроил схему (генератор: «Схема полуфабрикатов»). */
   heading?: boolean;
-}) {
+};
+
+/** Схема упала (обход 08.12, techcards1:TC-01: «+» в шапке — пустая страница, и масштаб держал её упавшей после F5):
+ *  ЭТК остаётся открытой, сохранённый масштаб забывается, «Показать схему снова» рисует её заново. */
+class DiagramBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    clearEtkDiagramZoom();
+    console.error("ERP: схема ПФ не нарисовалась", error, info.componentStack);
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <section className="etk-route" aria-label="Схема полуфабрикатов">
+      <p className="error-banner" role="alert">Схема ПФ не нарисовалась из-за ошибки — операции ЭТК открываются как обычно. Сообщите в техотдел.</p>
+      <button type="button" className="secondary small" onClick={() => this.setState({ failed: false })}>Показать схему снова</button>
+    </section>;
+  }
+}
+
+export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }>(props: DiagramProps<T>) {
+  return <DiagramBoundary><RouteDiagram {...props} /></DiagramBoundary>;
+}
+
+function RouteDiagram<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true }: DiagramProps<T>) {
   const active = route.blocks.find((block) => block.ops.includes(current))?.key;
   // Задание: только путь монтажника, пока не попросили «Вся схема».
   const [whole, setWhole] = useState(false);
@@ -158,10 +202,10 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
     const boxes: Record<string, Box> = {};
     node.querySelectorAll<HTMLElement>("[data-pf]").forEach((element) => {
       const rect = element.getBoundingClientRect();
-      boxes[element.dataset.pf || ""] = { x: (rect.left - base.left) / k, y: (rect.top - base.top) / k, w: rect.width / k, h: rect.height / k };
+      boxes[element.dataset.pf || ""] = { x: half((rect.left - base.left) / k), y: half((rect.top - base.top) / k), w: half(rect.width / k), h: half(rect.height / k) };
     });
     const next = { boxes, w: node.scrollWidth, h: node.scrollHeight };
-    setGeo((previous) => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next));
+    setGeo((previous) => (etkGeoSame(previous, next) ? previous : next));
   }, []);
   const sides = useCallback(() => {
     const node = scroller.current;
@@ -234,6 +278,7 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   return <section className="etk-route" aria-label="Схема полуфабрикатов">
     <div className="etk-route-head">
       {heading && <><strong>Схема ПФ</strong><small>{etkRouteSummary(etkRouteChips(route))}</small></>}
+      {batch > 0 && <small className="etk-dag-basis">в блоках — на партию {batch} шт</small>}
       {!onPick && (hidden > 0 || whole) && <button type="button" className="secondary small" aria-pressed={whole} onClick={() => setWhole(!whole)}>
         {whole ? "Только мой путь" : `Вся схема · ещё ${hidden}`}</button>}
       <span className="etk-dag-zoomer" role="group" aria-label="Масштаб схемы">
@@ -254,7 +299,9 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
         aria-label={wide ? "Схема ПФ, листается вбок" : undefined}>
         <div className="etk-dag-fit" style={scale !== 1 && geo.w ? { width: geo.w * scale, height: geo.h * scale, overflow: "hidden" } : undefined}>
         <div className={`etk-dag${hot ? " hot" : ""}`} ref={frame}
-          style={{ padding: PAD, columnGap: GAP, ...(scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: "0 0" } : {}) }}
+          // В масштабе рамка не шире видимой ширины в его единицах: «min-width: 100%» от обёртки (ширина = схема × масштаб)
+          // при масштабе больше 100 % растила схему с каждым замером — React #185, пустая страница (techcards1:TC-01).
+          style={{ padding: PAD, columnGap: GAP, ...(scale !== 1 ? { transform: `scale(${scale})`, transformOrigin: "0 0", minWidth: room > 0 ? Math.floor(room / scale) : 0 } : {}) }}
           onClick={(event) => { if (!(event.target as HTMLElement).closest?.("[data-pf]")) setPicked(null); }}>
           <svg className="etk-dag-svg" width={geo.w} height={geo.h} aria-hidden="true">
             <defs><marker id="etk-dag-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
@@ -277,13 +324,12 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
               // Задание: чужой ПФ — только название, номера операций и выход (схема входит в планшет).
               const brief = !onPick && !open;
               const sketch = group && !brief ? art(group, box.inputs.map((input) => input.text)) : null;
-              const output = group?.output[0];
-              const parts = group && !brief && ownParts ? etkPfComponentInputs(group, batch) : [];
+              const output = group && group.output.length ? etkPfOutput(group, need.get(box.key) ?? 0) : null;
+              const parts = group && !brief && ownParts ? etkPfComponentInputs(group) : [];
               const room = open ? Number.MAX_SAFE_INTEGER : SHOWN_INPUTS;
               const shownParts = parts.slice(0, room);
               const inputs = brief ? [] : box.inputs.slice(0, Math.max(0, room - shownParts.length));
               const hiddenInputs = parts.length - shownParts.length + box.inputs.length - inputs.length;
-              const made = output ? rowQty(output) || (need.get(box.key) ? formatQty(need.get(box.key), output.unit || "шт") : "") : "";
               const state = hot ? (linked(box.key) ? " near" : " dim") : "";
               const label = `ПФ ${box.label}`;
               // Внутрь — только у выбранного или открытого ПФ; у прочих щелчок сначала выбирает блок.
@@ -304,7 +350,8 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
                   onClick={(event) => { event.stopPropagation(); enter(() => group?.ops.length && onPick?.(group.ops[0])); }}>
                   <span className="etk-dag-top"><b>{label}</b>{box.kit && <small>комплект</small>}{box.final && <em className="etk-route-final">изделие</em>}
                     {!onPick && open && <em className="etk-route-final etk-dag-here">ваше задание</em>}
-                    {group && <span className="etk-dag-time" title="Норма ПФ на партию">{formatTimeTotal(group.minutes, group.unknownOperations)}</span>}</span>
+                    {group && <span className="etk-dag-time" title={`Норма ПФ на партию ${batch} шт`}>{formatTimeTotal(group.minutes, group.unknownOperations)}
+                      {group.minutes > 0 && !group.unknownOperations && <small> на партию</small>}</span>}</span>
                   <span className="etk-dag-name">{box.name}</span>
                   {brief && group && group.ops.length > 0 && <small className="etk-dag-brief">оп. {etkOpRuns(group.ops.map((position) => list[position - 1]?.position || position), opNumber)}</small>}
                 </button>
@@ -350,8 +397,8 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
                     onClick={(event) => { event.stopPropagation(); enter(() => onPick(position)); }}>{line}</button></li>;
                 })}</ol>}
                 {output && <div className="etk-dag-out" aria-label={`Выход ${label}`}>
-                  <span title={group.output.map((row) => row.name).filter(Boolean).join("; ") || undefined}>→ {etkPfOutName(group) || "—"}{group.output.length > 1 ? ` и ещё ${group.output.length - 1}` : ""}</span>
-                  <span className="num">{made}</span>
+                  <span title={output.title || undefined}>→ {output.name || "—"}</span>
+                  <span className="num">{output.qty}</span>
                 </div>}
               </section>;
             })}

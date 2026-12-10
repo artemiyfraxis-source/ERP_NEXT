@@ -2,7 +2,7 @@
 // линейной схемы) — и таблица «Полуфабрикаты» в печати. Чистая логика без React: экран и etkPrint.ts берут одни и те же
 // блоки, номера и подписи.
 import type { EtkRoute, EtkRouteBlock } from "./api";
-import { formatQty } from "./format";
+import { formatQty, unitLabel } from "./format";
 import { etkTimeRows } from "./etkOperation";
 
 export interface EtkRouteFeed {
@@ -145,8 +145,10 @@ export function formatMinutes(value: number): string {
 /** A numeric subtotal is a lower bound whenever at least one operation has no time norm. */
 export function formatTimeTotal(minutes: number, unknown = 0, unit = "мин"): string {
   const value = minutes > 0 && minutes < .01 ? String(Number(minutes.toPrecision(2))).replace(".", ",") : formatMinutes(minutes);
-  const total = `${unknown ? "≥ " : ""}${value} ${unit}`;
   const noun = unknown % 10 === 1 && unknown % 100 !== 11 ? "операции" : "операций";
+  // Ни одной известной нормы: «≥ 0 мин» ничего не говорит (обход 08.12, techcards2:TC-15).
+  if (unknown && !(minutes > 0)) return `норма не задана у ${unknown} ${noun}`;
+  const total = `${unknown ? "≥ " : ""}${value} ${unit}`;
   return unknown ? `${total}, не задано у ${unknown} ${noun}` : total;
 }
 
@@ -485,10 +487,12 @@ export function etkPfNeed(route: Pick<EtkRoute, "blocks" | "edges">, batch: numb
 }
 
 /** Комплектующие ПФ строками входа (схема без блоков комплекта — типовая сборка; у «Сложной» они приходят своими
- *  блоками): название и сколько на одно изделие («Колодка XH 4 — 1 шт», «НВ4 0,5 красный — 0,6 м»). */
-export function etkPfComponentInputs(group: Pick<EtkPfGroup, "components">, batch: number): Array<{ text: string; qty: string; title: string }> {
+ *  блоками): название и сколько на партию, как выход, время ПФ и печать ЭТК («Колодка XH 4 — 100 шт», «НВ4 0,5
+ *  красный — 60 м»). Обход 08.12 (techcards1:TC-06): вход был на изделие, выход и время — на партию, печать — на
+ *  партию; теперь в блоке одна основа. */
+export function etkPfComponentInputs(group: Pick<EtkPfGroup, "components">): Array<{ text: string; qty: string; title: string }> {
   return group.components.filter((row) => (row.name || row.art || "").trim()).map((row) => {
-    const value = num(row.norm) / (batch > 0 ? batch : 1);
+    const value = num(row.norm);
     const name = (row.name || row.art || "").trim();
     return {
       text: name,
@@ -499,12 +503,35 @@ export function etkPfComponentInputs(group: Pick<EtkPfGroup, "components">, batc
 }
 
 /** Что ПФ отдаёт дальше — коротким названием: результат его последней операции, но не накопленная строка
- *  («Провода нарезаны: …», длиннее 48 знаков) — тогда имя ПФ. Нет результата — пусто. */
+ *  («Провода нарезаны: …», длиннее 48 знаков) и не одна из нескольких строк — тогда имя ПФ. Нет результата — пусто. */
 export function etkPfOutName(group: Pick<EtkPfGroup, "name" | "output">): string {
   const output = group.output[0];
   if (!output) return "";
   const name = (output.name ?? "").trim();
+  if (group.output.length > 1) return group.name || name;
   return name && name.length <= 48 && !name.includes(": ") ? name : group.name || name;
+}
+
+/** Выход ПФ на партию одной строкой: несколько строк результата одной единицы складываются (614К.1 ПФ 1: 700 белых +
+ *  700 чёрных = 1400 шт — раньше «и ещё 1 · 700 шт»), разных единиц — перечисляются через « + ». `fallback` — штук на
+ *  партию по схеме (etkPfNeed), когда у результата нет нормы. `title` — строки результата полностью, с количествами. */
+export function etkPfOutput(group: Pick<EtkPfGroup, "name" | "output">, fallback = 0): { name: string; qty: string; title: string } {
+  const list = group.output.filter((row) => (row.name ?? "").trim() || (row.norm ?? "").trim());
+  const qtyOf = (row: EtkPfRow) => (row.norm ? formatQty(row.norm, row.unit || "шт") || row.norm : "");
+  const title = list.map((row) => [(row.name ?? "").trim(), qtyOf(row)].filter(Boolean).join(" — ")).join("\n");
+  const counted = list.filter((row) => /^\d+(?:[.,]\d+)?$/.test(String(row.norm ?? "").trim()));
+  let qty = "";
+  if (counted.length) {
+    const units = new Map<string, number>();
+    counted.forEach((row) => {
+      const unit = unitLabel(row.unit || "шт");
+      units.set(unit, (units.get(unit) ?? 0) + num(row.norm));
+    });
+    qty = [...units].map(([unit, value]) => formatQty(Math.round(value * 1000) / 1000, unit)).join(" + ");
+  } else if (fallback > 0) {
+    qty = formatQty(fallback, unitLabel(list[0]?.unit || "шт"));
+  }
+  return { name: etkPfOutName(group), qty, title };
 }
 
 /** Номер операции ЭТК в списке: «01», «05». */

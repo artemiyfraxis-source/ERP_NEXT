@@ -47,7 +47,8 @@ describe("unknown time norms", () => {
     expect(operationTimeSummary(operations[2], 10)).toEqual({ minutes: 0, unknown: false });
     expect(operationTimeSummary({ times: { operation_seconds: 12 } }, 10)).toEqual({ minutes: 2, unknown: false });
     expect(formatTimeTotal(0)).toBe("0 мин");
-    expect(formatTimeTotal(0, 1)).toBe("≥ 0 мин, не задано у 1 операции");
+    expect(formatTimeTotal(0, 1)).toBe("норма не задана у 1 операции");
+    expect(formatTimeTotal(0, 3, "мин/шт")).toBe("норма не задана у 3 операций");
   });
 
   it("keeps unknown counts in PFs, the whole route and generator preview", () => {

@@ -515,7 +515,14 @@ const COMPACT = 320;
 const compactSvg = (height: number, body: string) =>
   `<svg class="etk-svg etk-pf-svg etk-pf-compact" viewBox="0 0 ${COMPACT} ${height.toFixed(1)}" width="100%" preserveAspectRatio="xMinYMin meet" xmlns="http://www.w3.org/2000/svg">${body}</svg>`;
 
-/** Нарезанные провода: на провод строка «марка × шт · длина» и планка его цвета (длина планки — по длине провода), концы —
+/** Подпись строки эскиза «название × шт · длина»: штуки и длина — целиком (длину монтажник и ищет — обход 08.12,
+ *  techcards1:TC-14: «Кабель высоковольтный 150kV 0,75мм2 8мм × 1 · 1…»), до `size` знаков режется только название;
+ *  полный текст — подсказкой. `tail` — « × 4 · 300 мм». */
+export function etkArtLine(name: string, tail: string, size = 48): { text: string; title: string } {
+  return { text: cut(name, Math.max(12, size - tail.length)) + tail, title: name + tail };
+}
+
+/** Нарезанные провода: на провод строка «марка × шт · длина» (шт — на изделие) и планка его цвета (длина планки — по длине провода), концы —
  *  медью (зачищен), серым (облужен) или колодкой (терминал). До 6 строк, остальное — «и ещё N». */
 export function compactCutWires(operation: Row): string {
   const wires = rows(obj(operation.fields).wires);
@@ -529,7 +536,8 @@ export function compactCutWires(operation: Row): string {
     const name = str(wire.art || wire.name), len = num(wire.length), w = len > 0 ? 150 + 120 * len / longest : 270;
     const x1 = 22, x2 = x1 + w - 28, cy = y + 22;
     const qty = str(wire.qty).trim();
-    body += `<text x="8" y="${y + 12}" font-size="11" font-weight="600" fill="${INK}">${esc(cut(`${name || "провод"}${qty ? ` × ${qty}` : ""}${len > 0 ? ` · ${formatMinutes(len)} мм` : ""}`, 48))}</text>` +
+    const line = etkArtLine(name || "провод", `${qty ? ` × ${qty}` : ""}${len > 0 ? ` · ${formatMinutes(len)} мм` : ""}`);
+    body += `<text x="8" y="${y + 12}" font-size="11" font-weight="600" fill="${INK}"><title>${esc(line.title)}</title>${esc(line.text)}</text>` +
       `<rect x="${x1}" y="${cy - 4}" width="${(x2 - x1).toFixed(1)}" height="8" rx="2" fill="${etkWireColor(name)}" stroke="${INK}" stroke-width=".7"/>` +
       tip(ends.a.kind, x1, cy, -1) + tip(ends.b.kind, x2, cy, 1);
     y += 34;
@@ -538,9 +546,12 @@ export function compactCutWires(operation: Row): string {
   return compactSvg(y + 2, body);
 }
 
-/** Нарезанные трубки: на вид строка «трубка ×шт · длина» и отрезок; маркировочная трубка — светлым отрезком с надписью. */
-export function compactTubeCut(operation: Row): string {
-  const pieces = etkTubePieces(operation);
+/** Нарезанные трубки: на вид строка «трубка ×шт · длина» и отрезок; маркировочная трубка — светлым отрезком с надписью.
+ *  Штуки — на изделие, как у проводов: отрезки из результата операции (норма на партию) делятся на партию `batch`
+ *  (обход 08.12, techcards1:TC-06: «ТУТ ×10» на партию 5 рядом с кабелем «× 1» на изделие). */
+export function compactTubeCut(operation: Row, batch = 1): string {
+  const perBatch = !rows(obj(operation.fields).tutParts).length;
+  const pieces = etkTubePieces(operation).map((piece) => (perBatch && batch > 0 ? { ...piece, count: Math.round((piece.count / batch) * 100) / 100 } : piece));
   if (!pieces.length) return "";
   const printed = /^(PRINT_MARK_TUBE|INS_MARK_TUBE_AUTO)/i.test(str(operation.code) || str(operation.tmplHint));
   const shown = pieces.slice(0, 6), longest = Math.max(1, ...shown.map((piece) => num(piece.len)));
@@ -548,7 +559,8 @@ export function compactTubeCut(operation: Row): string {
   shown.forEach((piece) => {
     const w = num(piece.len) > 0 ? 40 + 100 * num(piece.len) / longest : 90, text = etkMarkText(piece.label);
     const count = Number.isInteger(piece.count) ? String(piece.count) : String(piece.count).replace(".", ",");
-    body += `<text x="8" y="${y + 12}" font-size="11" font-weight="600" fill="${INK}">${esc(cut(`${piece.label} ×${count}${piece.len ? ` · ${piece.len} мм` : ""}`, 48))}</text>` +
+    const line = etkArtLine(piece.label, ` ×${count}${piece.len ? ` · ${piece.len} мм` : ""}`);
+    body += `<text x="8" y="${y + 12}" font-size="11" font-weight="600" fill="${INK}"><title>${esc(line.title)}</title>${esc(line.text)}</text>` +
       `<rect x="8" y="${y + 17}" width="${w.toFixed(1)}" height="14" rx="4" fill="${printed ? "#fbfaf5" : "#3b4147"}" stroke="${printed ? "#8a8f94" : INK}" stroke-width=".8"/>` +
       (printed && text ? `<text x="${(8 + w / 2).toFixed(1)}" y="${y + 28}" text-anchor="middle" font-size="11" font-weight="700" fill="${INK}">${esc(cut(text, 14))}</text>` : "");
     y += 38;
@@ -602,7 +614,7 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
   // Иначе — рисунок последней операции, у которой он есть: состояние ПФ на выходе.
   for (let index = operations.length - 1; !main && index >= 0; index -= 1) {
     const cable = etkCutCable(operations[index], config);
-    const compact = figures[index] ? compactCutWires(operations[index]) || compactTubeCut(operations[index]) : "";
+    const compact = figures[index] ? compactCutWires(operations[index]) || compactTubeCut(operations[index], batch) : "";
     if (cable) main = { cable };
     else if (compact) main = { svg: compact };
     else if (figures[index]) main = { svg: figures[index] };

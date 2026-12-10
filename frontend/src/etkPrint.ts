@@ -16,7 +16,7 @@ import { figuresForDefect, stdFiguresPrintHtml, type StdFigureIndex } from "./st
 import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
 import { etkTitle } from "./etkDocOps";
-import { etkPartSource, etkPfGroups, etkPfOutName, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeTotal, opNumber, type EtkPfRow } from "./etkRoute";
+import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeTotal, opNumber, type EtkPfRow } from "./etkRoute";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import type { PrintBlock, PrintPage } from "./print";
 
@@ -137,14 +137,16 @@ function pfTable(route: EtkRoute | null, operations: Row[], batch: number): Prin
   if (!route || route.blocks.length < 2) return [];
   const groups = etkPfGroups(route, operations, batch);
   const inputs = new Map(etkRouteDiagram(route).columns.flatMap((column) => column.boxes).map((box) => [box.key, box.inputs]));
-  return [{ heading: "Полуфабрикаты" }, { table: {
+  const need = etkPfNeed(route, batch);
+  return [{ heading: `Полуфабрикаты — количества и время на партию ${batch} шт` }, { table: {
     columns: ["ПФ", "Операции", "Вход", "Выход"],
     rows: groups.map((group) => [
       [`ПФ ${group.label}${group.final ? " · изделие" : ""}`, group.name, `${formatTimeTotal(group.minutes, group.unknownOperations)} на партию`].filter(Boolean).join("\n"),
       group.ops.map((position) => `${opNumber(Number(operations[position - 1]?.position) || position)} ${operations[position - 1] ? etkOperationTitle(operations[position - 1]) : ""}`.trim()).join("\n"),
       [...(inputs.get(group.key) ?? []).map((input) => `ПФ ${input.label}: ${input.text}${input.times ? ` ${input.times}` : ""}`),
         ...group.components.map((row) => [row.art || row.name || "", pfQty(row)].filter(Boolean).join(" — "))].join("\n"),
-      [etkPfOutName(group), group.output[0] ? pfQty(group.output[0]) : ""].filter(Boolean).join(" — "),
+      // Выход — все строки результата одной суммой (как на схеме), не первая строка с чужим количеством (techcards2:TC-08).
+      (({ name, qty }) => [name, qty].filter(Boolean).join(" — "))(etkPfOutput(group, need.get(group.key) ?? 0)),
     ]),
   } }];
 }

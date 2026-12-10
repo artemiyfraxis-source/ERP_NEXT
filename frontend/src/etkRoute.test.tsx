@@ -121,9 +121,9 @@ function techcard(route?: EtkRoute): ProjectTechcard {
 describe("etkPrintPages with the ПФ scheme", () => {
   it("prints the ПФ as a compact table «ПФ · операции · вход · выход» under the header of the cover", () => {
     const html = buildPrintDocumentHtml("ТК", etkPrintPages(techcard(branched), []));
-    expect(html).toContain("<h2>Полуфабрикаты</h2>");
-    expect(html.indexOf("<h2>Полуфабрикаты</h2>")).toBeGreaterThan(html.indexOf("НОМЕР ПРОЕКТА"));
-    expect(html.indexOf("<h2>Полуфабрикаты</h2>")).toBeLessThan(html.indexOf("<h2>Маршрут</h2>"));
+    expect(html).toContain("<h2>Полуфабрикаты — количества и время на партию ");
+    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ")).toBeGreaterThan(html.indexOf("НОМЕР ПРОЕКТА"));
+    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ")).toBeLessThan(html.indexOf("<h2>Маршрут</h2>"));
     const pages = etkPrintPages(techcard(branched), []);
     const table = pages[0].blocks.find((block) => "table" in block && block.table.columns[0] === "ПФ") as { table: { columns: string[]; rows: string[][] } };
     expect(table.table.columns).toEqual(["ПФ", "Операции", "Вход", "Выход"]);
@@ -137,7 +137,7 @@ describe("etkPrintPages with the ПФ scheme", () => {
     const single: EtkRoute = { ...linear, final: "b1", blocks: [block("b1", "Изделие", [1, 2, 3], { final: true })], edges: [] };
     expect(etkPrintPages(techcard(single), [])).toEqual(etkPrintPages(techcard(), []));
     expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(), []))).not.toContain("Полуфабрикаты");
-    expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(linear), []))).toContain("<h2>Полуфабрикаты</h2>");
+    expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(linear), []))).toContain("<h2>Полуфабрикаты — количества и время на партию ");
   });
 });
 

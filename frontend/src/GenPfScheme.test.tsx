@@ -115,15 +115,16 @@ describe("GenPfScheme", () => {
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
 
-  it("lists each ПФ's own parts per piece and the pieces it hands on for the batch, like the 713К view", () => {
+  // Обход 08.12 (techcards1:TC-06): комплектующие — на партию, как выход, время ПФ и печать; основа подписана в шапке.
+  it("lists each ПФ's own parts and the pieces it hands on for the batch", () => {
     render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
     const regions = screen.getAllByRole("region");
     const cut = regions.find((item) => /^ПФ .*Провода нарезаны$/.test(item.getAttribute("aria-label") ?? ""))!;
     const final = regions.find((item) => /^ПФ .*Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))!;
-    expect(within(cut).getByLabelText("Вход")).toHaveTextContent("НВ4 0,5 красный — 0,6 мНВ4 0,5 черный — 0,6 м");
+    expect(within(cut).getByLabelText("Вход")).toHaveTextContent("НВ4 0,5 красный — 6 мНВ4 0,5 черный — 6 м");
     // The cut wires have no norm in their result: 10 pieces × 2 per harness.
     expect(within(cut).getByLabelText(/^Выход/)).toHaveTextContent(/Провода нарезаны\s*20\sшт/);
-    expect(within(final).getByLabelText("Вход")).toHaveTextContent(/Контакт XH — 2 шт.*Колодка XH 4 — 1 шт.*Провода нарезаны/);
+    expect(within(final).getByLabelText("Вход")).toHaveTextContent(/Контакт XH — 20 шт.*Колодка XH 4 — 10 шт.*Провода нарезаны/);
     expect(within(final).getByLabelText(/^Выход/)).toHaveTextContent(/Жгут готов\s*10\sшт/);
   });
 
