@@ -8,6 +8,7 @@
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
 import { matchCableRec } from "./cableMatch";
+import { hasMarkSerial } from "./markSerial";
 import { coaxCardChoice } from "./coaxCableCard";
 import type { CoaxCardChoice } from "./api";
 import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_MARK_TUBE_SIZES_MM, KD_PRINT_KEY, kdMarkTubeMm, markIsTp80e, markIsTube, markLabel, markRowActive, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS,
@@ -3708,7 +3709,7 @@ export function makeGen(D: GenData, S: GenState) {
     const { parts, segs, one, count } = markTubeParts_(tubes);
     const sizes = tubes.map((t) => `«${t.spec.text || t.spec.target}» ${t.spec.qty > 1 ? `${t.spec.qty}×` : ""}${t.len ? t.len.replace(".", ",") : "?"} мм`).join(", ");
     // Надписи печати (ревью 10.12): по одной на метку изделия, в порядке таблицы — их печатает очередь маркиратора.
-    const texts = tubes.flatMap((t) => { const text = (t.spec.text || t.spec.target).trim(); return text ? Array<string>(Math.max(1, t.spec.qty)).fill(text) : []; });
+    const texts = tubes.flatMap((t) => { const text = (t.spec.text || t.spec.target).trim(); return text ? Array<string>(Math.max(1, Math.ceil(t.spec.qty) || 1)).fill(text) : []; });
     // «Чем печатаем» (10.12): портативный TP80E — карта PRINT_MARK (печать на трубке); маркиратор ZCUT-RT660 — печать и резка
     // (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше. TP80E несёт метки (`marks`): ЭТК даёт печати
     // `fields.marks` — окно печати этикеток; надевание показывает те же метки только таблицей мест (`markPlaces`), второй раз
@@ -3718,9 +3719,12 @@ export function makeGen(D: GenData, S: GenState) {
         label: `Печать маркировки на TP80E — ${sizes}`, marks: tubes.map((t) => t.spec), markTexts: texts,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
     }
+    // Маркиратор номер изделия не подставляет: надпись с «{№}» в его очередь не идёт (шаблон напечатался бы как есть) — см.
+    // markSerialPrinterWarnings_.
+    const queueTexts = texts.filter((text) => !hasMarkSerial(text));
     const markCode = [MARK_CUT_CODE_, MARK_CUT_CODE_OLD_].find(hasTemplateCode_), printed = !!markCode;
     return { type: "cutTut", opKey: "cutMark", tmplHint: markCode || "CUT_TUT_short", tmplWant: markCode || MARK_CUT_CODE_, cat: "Резка", markTube: true,
-      label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`, ...(printed && texts.length ? { markTexts: texts } : {}),
+      label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`, ...(printed && queueTexts.length ? { markTexts: queueTexts } : {}),
       tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
   }
   /** Печать меток по КД на трубке TP80E (владелец 07.12): Supvan TP80E ОБ.057, карта PRINT_MARK — всегда она (нет карты в
@@ -3774,6 +3778,12 @@ export function makeGen(D: GenData, S: GenState) {
   function rotaryMachineWarnings_(): string[] {
     return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_COAX\+/.test(op.tmplHint || "") && !op.machine)
       .map((op) => `${op.label}: Ø кабеля неизвестен — станок резки выберет мастер`);
+  }
+  /** Метка-трубка из состава с номером изделия при маркираторе с резкой (ревью 10.12): его очередь номер не подставляет. */
+  function markSerialPrinterWarnings_(): string[] {
+    if (!S.mark || markPrinter_() === "portable") return [];
+    return (S.markRows || []).filter((row) => markRowActive(row) && !markIsTp80e(row.material) && hasMarkSerial(row.text))
+      .map((row) => `Метка «${row.text.trim()}» с номером изделия: маркиратор с резкой номер не подставляет — выберите в «Чем печатаем» портативный принтер TP80E`);
   }
   /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
   function kdMarkDiaWarnings_(): string[] {
@@ -5218,7 +5228,7 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_()) };
   }
 
   return {

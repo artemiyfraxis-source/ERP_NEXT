@@ -154,6 +154,16 @@ it("review 10.12: the print operation carries the texts — TP80E as marks (the 
   // Two marks of one text per item — printed twice.
   const two = withMarks(harness(calc), markRowsFromKit(KIT_MARKS, MATS).map((row, i) => (i === 0 ? { ...row, qty: "2" } : row)));
   expect(saved(two).find((o) => o.opKey === "cutMark")!.markTexts).toEqual(["5", "5", "I3", "C", "A6"]);
+  // A fractional quantity («1,5» typed or from the composition) must not break the form: rounded up.
+  const frac = withMarks(harness(calc), markRowsFromKit(KIT_MARKS, MATS).map((row, i) => (i === 0 ? { ...row, qty: "1,5" } : row)));
+  expect(saved(frac).find((o) => o.opKey === "cutMark")!.markTexts).toEqual(["5", "5", "I3", "C", "A6"]);
+  // The cutter-printer does not substitute the item number: a serial text never enters its queue, and the form says so.
+  const serial = withMarks(harness(calc), markRowsFromKit(KIT_MARKS, MATS).map((row, i) => (i === 0 ? { ...row, text: "FRX.{№:3}" } : row)));
+  const cutterGen = makeGen(calc, { ...serial, markPrint: "tube" });
+  const cutter = cutterGen.buildConfig();
+  expect(((cutter.ops as Saved[]).find((o) => o.opKey === "cutMark")!.markTexts || []).some((text) => text.includes("{№"))).toBe(false);
+  expect(cutterGen.validate().warnings.some((text) => text.includes("номер не подставляет"))).toBe(true);
+  expect(makeGen(calc, serial).validate().warnings.some((text) => text.includes("номер не подставляет"))).toBe(false);
 });
 
 it("ПФ split (review 10.12): a mark without a branch keeps the connectors in the product; a tag mark does not change the split", () => {
