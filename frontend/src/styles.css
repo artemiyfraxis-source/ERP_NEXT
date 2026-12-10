@@ -2088,7 +2088,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-marking > h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .tcgen .gen-marking > .gen-marks:first-of-type { border-top: 0; padding-top: 0; }
 /* «Чем печатаем» в шапке блока и строка «что будет» под ней. */
-.tcgen .gen-marks-printer { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }
+.tcgen .gen-marks-printer { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
 .tcgen .gen-marks-printer select { height: 28px; min-width: 240px; color: var(--foreground); }
 .tcgen .gen-marks-plan { display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; padding: 6px 10px; border-radius: 6px; background: var(--accent);
   font-size: 13px; }
