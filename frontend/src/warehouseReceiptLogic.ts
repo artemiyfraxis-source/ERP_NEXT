@@ -308,6 +308,41 @@ export function copyPlaceDown(lines: ReceiptLine[], row: number): ReceiptLine[] 
   return changed ? next : lines;
 }
 
+/** Rows whose «Принять» outcome is unknown (the answer did not arrive) or whose lot could not be read after a 409: the
+ *  lot may be on stock. They survive closing the window and F5 in sessionStorage, per delivery, until resolved. */
+export function unresolvedRows(lines: ReceiptLine[]): ReceiptLine[] {
+  return lines.filter((line) => !line.accepted && (line.unknown || line.stuck) && Boolean(line.acceptance_id));
+}
+
+const UNRESOLVED_KEY = "erp.receipt.unresolved.";
+
+export function saveUnresolved(receiptId: string, lines: ReceiptLine[]): void {
+  const rows = unresolvedRows(lines);
+  try {
+    if (rows.length) window.sessionStorage.setItem(UNRESOLVED_KEY + receiptId, JSON.stringify(rows));
+    else window.sessionStorage.removeItem(UNRESOLVED_KEY + receiptId);
+  } catch { /* private mode / full storage: the window still guards closing */ }
+}
+
+export function loadUnresolved(receiptId: string): ReceiptLine[] {
+  try {
+    const rows = JSON.parse(window.sessionStorage.getItem(UNRESOLVED_KEY + receiptId) ?? "[]") as ReceiptLine[];
+    return Array.isArray(rows) ? rows.map((row) => ({ ...emptyLine(), ...row, accepted: null })) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The deliveries that still hold such rows in this browser tab. */
+export function unresolvedReceipts(): string[] {
+  try {
+    return Array.from({ length: window.sessionStorage.length }, (_, index) => window.sessionStorage.key(index) ?? "")
+      .filter((key) => key.startsWith(UNRESOLVED_KEY)).map((key) => key.slice(UNRESOLVED_KEY.length));
+  } catch {
+    return [];
+  }
+}
+
 /** A cell is marked red by the row's problem. */
 export function cellBad(state: RowState, key: ProblemCell): boolean {
   return state.kind === "problem" && state.problem.cells.includes(key);

@@ -16,7 +16,7 @@ import {
   GRID_COLUMNS, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
-  lineFromLot as lotLine, lineTitle, mergeHeader, refusalCells, shortDate, splitArticleCell, withTrailingBlank,
+  lineFromLot as lotLine, lineTitle, loadUnresolved, mergeHeader, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
   type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
 
@@ -71,6 +71,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [ask, setAsk] = useState<Ask | null>(null);
   // the rack layout: a place that is not in it is said while typing, not after «Принять» (null — not loaded: form only)
   const [layout, setLayout] = useState<WarehouseRackLayout | null>(null);
+  // asking the server about rows with an unknown outcome (before closing / switching the delivery)
+  const [checking, setChecking] = useState(false);
   const scanPagesRef = useRef<string[]>([]);
   // How many lines of the merged answer the form already has: «+ Страница» adds only the next sheet's lines, the
   // merged answer repeats the earlier ones (26.10: the second sheet came back as 7 doubles + 1 new line).
@@ -100,6 +102,21 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return () => { cancelled = true; };
   }, []);
   useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
+  // rows whose lot may be on stock outlive the window (close, F5) until the server says what happened to them
+  useEffect(() => { if (receipt) saveUnresolved(receipt.id, lines); }, [receipt, lines]);
+  const unresolvedCount = unresolvedRows(lines).length;
+  useEffect(() => {
+    if (!unresolvedCount) return undefined;
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [unresolvedCount]);
+  // the window opens on a delivery that still has such rows: it is continued and the rows are asked about first
+  useEffect(() => {
+    const [left] = unresolvedReceipts();
+    if (left) void resume(left);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     let cancelled = false;
     void warehouseApi.rackLayout().then(({ layout: loaded }) => { if (!cancelled) setLayout(loaded); }).catch(() => undefined);
@@ -466,37 +483,135 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setError("");
     try {
       const { receipt: saved, lots } = await warehouseApi.receipt(id);
+      // rows of this delivery whose lot may be on stock come back locked, as they went, and are asked about at once
+      const restored = loadUnresolved(id);
       setReceipt(saved);
       setHeader(headerFromReceipt(saved));
       setScanFile(saved.scan_file ?? "");
       setScanPages([]);
       setScanEdo(false);
-      setLines(withTrailingBlank(lots.map(lineFromLot).slice(0, RECEIPT_LIMIT)));
-      setNote(`Поставка продолжена: принято позиций — ${lots.length}`);
+      const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
+      linesRef.current = next;
+      setLines(next);
+      setNote(`Поставка продолжена: принято позиций — ${lots.length}`
+        + (restored.length ? `; строк с неизвестным исходом: ${restored.length} — проверяем` : ""));
+      if (restored.length) await recheck(id, restored);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось открыть поставку");
     }
   }
 
-  function askResume(id: string) {
-    if (!id) return;
-    if (!pendingRows) { void resume(id); return; }
+  /** Asks the server (by the stable acceptance id) what happened to rows with an unknown outcome: a found lot marks its
+   *  row accepted (or drops it when the lot is already a row of the table), the rest stays locked. Returns those left. */
+  async function recheck(receiptId: string, rows: ReceiptLine[]): Promise<ReceiptLine[]> {
+    const left: ReceiptLine[] = [];
+    let found = 0;
+    for (const row of rows) {
+      const id = row.acceptance_id!;
+      try {
+        const result = await warehouseApi.receiptAcceptance(receiptId, id);
+        found += 1;
+        if (linesRef.current.some((line) => line.accepted?.lotId === result.lot.id)) {
+          setLines((current) => withTrailingBlank(current.filter((line) => line.acceptance_id !== id)));
+        } else {
+          markAccepted(id, result, row.sent?.labels ?? 0, Boolean(row.stuck), "Ответ нашёлся: строка принята");
+        }
+      } catch {
+        left.push(row); // 404 — no lot under this id (yet); no connection — still unknown
+      }
+    }
+    if (found) setNote(`Ответ нашёлся: строк принято — ${found}${left.length ? `; исход неизвестен — ${left.length}` : ""}`);
+    return left;
+  }
+
+  /** «Проверить ещё раз» of one locked row. */
+  async function recheckRow(line: ReceiptLine) {
+    if (!receipt || checking) return;
+    setChecking(true);
+    try {
+      const left = await recheck(receipt.id, [line]);
+      if (left.length) setNote(`«${line.article.trim()}»: партии с этим номером операции на складе нет — проверьте склад по артикулу`);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  /** «Снять строку — я проверил склад»: the only way out of a stuck row, behind an ERP confirmation naming the article. */
+  function askDrop(line: ReceiptLine) {
+    const article = line.article.trim() || "без артикула";
     setAsk({
-      title: "Продолжить другую поставку?", yes: "Заменить строки",
-      text: `Непринятые строки этой поставки (${pendingRows}) будут заменены строками выбранной.`,
+      title: "Снять строку?", yes: "Снять строку",
+      text: `Строка «${article}» могла быть принята на склад. Снимите её, только если проверили склад по артикулу «${article}» и этой партии там нет.`,
+      run: () => setLines((current) => withTrailingBlank(current.filter((item) => item.acceptance_id !== line.acceptance_id))),
+    });
+  }
+
+  /** Before leaving this delivery: the rows with an unknown outcome are asked about; what is still unknown is named. */
+  async function settleUnknown(): Promise<{ left: ReceiptLine[]; found: boolean }> {
+    const open = unresolvedRows(linesRef.current);
+    if (!open.length || !receipt) return { left: open, found: false };
+    setChecking(true);
+    try {
+      const left = await recheck(receipt.id, open);
+      return { left, found: left.length < open.length };
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  const unknownText = (left: ReceiptLine[]) => `По ${left.length} ${plural(left.length, ["строке", "строкам", "строкам"])} исход неизвестен — партия могла быть принята. `
+    + `Проверьте склад по артикулу: ${left.map((line) => line.article.trim() || "без артикула").join(", ")}.`;
+
+  async function askResume(id: string) {
+    if (!id || busy || checking) return;
+    const { left, found } = await settleUnknown();
+    if (found) return; // the found rows are shown accepted first
+    const plain = linesRef.current.filter((line) => !line.accepted && !isBlankLine(line) && !line.unknown && !line.stuck).length;
+    if (!plain && !left.length) { void resume(id); return; }
+    setAsk({
+      title: "Продолжить другую поставку?", yes: left.length ? "Продолжить всё равно" : "Заменить строки",
+      text: [
+        left.length ? `${unknownText(left)} Они вернутся, когда вы снова откроете эту поставку.` : "",
+        plain ? `Непринятые строки этой поставки (${plain}) будут заменены строками выбранной.` : "",
+      ].filter(Boolean).join(" "),
       run: () => void resume(id),
     });
   }
 
-  /** × / Esc / «Отмена»: typed rows that were not accepted are asked about (nothing of them is saved yet). */
-  function requestClose() {
-    if (busy) return;
-    if (!pendingRows) { onClose(); return; }
+  /** × / Esc / «Отмена»: rows with an unknown outcome are asked about first; typed rows that were not accepted are
+   *  asked about (nothing of them is saved); rows whose lot may be on stock are named apart — never «не сохранятся». */
+  async function requestClose() {
+    if (busy || checking) return;
+    const { left, found } = await settleUnknown();
+    if (found) return; // the found rows are shown accepted: one more × closes
+    const plain = linesRef.current.filter((line) => !line.accepted && !isBlankLine(line) && !line.unknown && !line.stuck).length;
+    if (!plain && !left.length) { onClose(); return; }
     setAsk({
-      title: "Закрыть поставку?", yes: "Закрыть без приёмки",
-      text: `Не принято строк: ${pendingRows}. Они не сохранятся.`,
+      title: "Закрыть поставку?", yes: left.length ? "Закрыть всё равно" : "Закрыть без приёмки",
+      text: [left.length ? unknownText(left) : "", plain ? `Не принято строк: ${plain}. Они не сохранятся.` : ""].filter(Boolean).join(" "),
       run: onClose,
     });
+  }
+
+  /** A row's lot is on stock: the row turns read-only with its ГРН (`earlier` — accepted before with other data: the row
+   *  shows the lot's data). */
+  function markAccepted(id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false, notice = "") {
+    patchById(id, (current) => ({
+      // a lot accepted earlier with other data: the row shows what is on stock, not what was typed after
+      ...(earlier ? { ...lotLine(result.lot), acceptance_id: id } : current),
+      error: "", problem: undefined, expected_conflict: false, unknown: false, stuck: false, sent: undefined,
+      notice: earlier ? `Строка уже принята ранее с прежними данными: ГРН ${result.lot.grn}` : notice,
+      // what went to the server stays on the row
+      purpose: earlier ? result.lot.purpose : current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
+      accepted: {
+        lotId: result.lot.id,
+        grn: result.lot.grn,
+        place: result.lot.storage_location,
+        labels: !result.label_error && !earlier ? count : 0,
+        labelError: result.label_error,
+      },
+    }));
+    onAccepted(result.lot);
   }
 
   /** The supply is created on the first acceptance; later header edits go up with the version. */
@@ -539,24 +654,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     let labels = 0;
     let refused = 0;
     let offline = false;
-    const accepted = (id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false) => {
-      patchById(id, (current) => ({
-        // a lot accepted earlier with other data: the row shows what is on stock, not what was typed after
-        ...(earlier ? { ...lotLine(result.lot), acceptance_id: id } : current),
-        error: "", problem: undefined, expected_conflict: false, unknown: false, sent: undefined,
-        notice: earlier ? `Строка уже принята ранее с прежними данными: ГРН ${result.lot.grn}` : "",
-        // what went to the server stays on the row
-        purpose: earlier ? result.lot.purpose : current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
-        accepted: {
-          lotId: result.lot.id,
-          grn: result.lot.grn,
-          place: result.lot.storage_location,
-          labels: !result.label_error && !earlier ? count : 0,
-          labelError: result.label_error,
-        },
-      }));
-      onAccepted(result.lot);
-    };
+    const accepted = (id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false) => markAccepted(id, result, count, earlier);
     for (const [index, row] of rows.entries()) {
       const id = ids.get(row)!;
       const line = { ...snapshot[row], acceptance_id: id };
@@ -693,6 +791,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (state.kind === "problem") {
       return <span className="wr-status">
         <span className="wr-status-bad">{state.problem.text}</span>
+        {line.stuck && <>
+          <button type="button" className="rg-link" disabled={busy || checking} onClick={() => void recheckRow(line)}>Проверить ещё раз</button>
+          <button type="button" className="rg-link danger-link" disabled={busy || checking} onClick={() => askDrop(line)}>Снять строку — я проверил склад</button>
+        </>}
         {line.expected_conflict && <button type="button" className="rg-link" disabled={busy}
           onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>Принять здесь</button>}
       </span>;
@@ -725,21 +827,21 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const subtitle = [scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
   return (
-    <PageWindow label="Поставка" width={1280} close={requestClose}>
+    <PageWindow label="Поставка" width={1280} close={() => void requestClose()}>
       <div className="panel wr-window" ref={root}>
         <header className="wr-top">
           <h2>Поставка</h2>
           <span className="wr-top-sub">{subtitle}</span>
           <span className="rg-spacer" />
           {recent.length > 0 && <label className="wr-resume">Продолжить поставку
-            <select aria-label="Продолжить поставку" value="" disabled={busy} onChange={(event) => askResume(event.target.value)}>
+            <select aria-label="Продолжить поставку" value="" disabled={busy} onChange={(event) => void askResume(event.target.value)}>
               <option value="">— выбрать —</option>
               {recent.map((item) => <option key={item.id} value={item.id}>
                 {[item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ")}
               </option>)}
             </select>
           </label>}
-          <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={requestClose}>×</button>
+          <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={() => void requestClose()}>×</button>
         </header>
         <div className="wr-body">
           <fieldset className="wr-fields" disabled={busy}>
@@ -865,7 +967,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
                         <td className="wr-col-expiry_date">{done ? <span className="wr-ro">{shortDate(line.expiry_date) || "—"}</span> : control(row, "expiry_date", line, state)}</td>
                         <td className="wr-col-status wr-stick wr-stick-status">{status(row, line, state)}</td>
                         <td className="wr-col-del wr-stick wr-stick-del">
-                          {!done && !isBlankLine(line) && !line.unknown && <button type="button" className="rg-link wr-del" aria-label={`Убрать строку ${row + 1}`} title="Убрать строку"
+                          {!done && !isBlankLine(line) && !line.unknown && !line.stuck && <button type="button" className="rg-link wr-del" aria-label={`Убрать строку ${row + 1}`} title="Убрать строку"
                             onClick={() => setLines((current) => withTrailingBlank(current.filter((_, index) => index !== row)))}>×</button>}
                         </td>
                       </tr>
@@ -943,7 +1045,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             {places.length > 0 && <> · мест: {places.slice(0, 6).join(", ")}{places.length > 6 ? ` и ещё ${places.length - 6}` : ""}</>}
           </span>
           <span className="rg-spacer" />
-          <button type="button" className="secondary" disabled={busy} onClick={requestClose}>Отмена</button>
+          <button type="button" className="secondary" disabled={busy} onClick={() => void requestClose()}>Отмена</button>
           <button type="button" className="primary" disabled={busy || !ready.length} onClick={() => void acceptReady()}>
             {accepting ? `Принимаем ${accepting.done} из ${accepting.total}…`
               : ready.length ? `Принять ${ready.length} ${plural(ready.length, POSITIONS)} и напечатать ${readyLabels} ${plural(readyLabels, LABELS)}` : "Принять позиции"}

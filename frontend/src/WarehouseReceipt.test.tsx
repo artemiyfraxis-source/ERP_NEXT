@@ -33,7 +33,8 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
     const path = String(input);
     const call: Call = { path, method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : null };
     calls.push(call);
-    const custom = handlers[`${call.method} ${path.split("?")[0]}`]?.(call);
+    const custom = handlers[`${call.method} ${path.split("?")[0]}`]?.(call)
+      ?? (path.includes("/acceptances/") ? handlers["GET acceptance"]?.(call) ?? json({ detail: "Строка этой поставки с таким номером операции не принята" }, 404) : undefined);
     if (custom) return custom;
     if (call.method === "GET" && path === "/api/auth/ui-settings") return json({ views: { "scan.device": scanDevice } });
     if (call.method === "GET" && path === "/api/stock/scan/agents") return json({ agents: [scanAgent] });
@@ -51,8 +52,8 @@ function mockApi(handlers: Record<string, (call: Call) => Response | undefined> 
   return calls;
 }
 
-beforeEach(() => { forgetPersonalViews(); forgetScanDevice(); });
-afterEach(() => { cleanup(); forgetPersonalViews(); forgetScanDevice(); vi.restoreAllMocks(); window.localStorage.clear(); });
+beforeEach(() => { forgetPersonalViews(); forgetScanDevice(); window.sessionStorage.clear(); });
+afterEach(() => { cleanup(); forgetPersonalViews(); forgetScanDevice(); vi.restoreAllMocks(); window.localStorage.clear(); window.sessionStorage.clear(); });
 
 async function openSupply() {
   render(<WarehousePage />);
@@ -849,4 +850,85 @@ it("× with typed rows asks before closing; nothing typed — closes at once", a
   fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть поставку?" })).getByRole("button", { name: "Закрыть без приёмки" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Поставка" })).toBeNull());
+});
+
+/** One row sent, its answer lost (the lot may be on stock). */
+async function lostRow(handlers: Record<string, (call: Call) => Response | undefined> = {}) {
+  let attempt = 0;
+  const calls = mockApi({
+    "POST /api/stock/receipts/r1/accept": () => { attempt += 1; if (attempt === 1) throw new TypeError("Failed to fetch"); return undefined; },
+    ...handlers,
+  });
+  await openSupply();
+  type("Артикул", "ART-1"); type("Кол-во", "1");
+  chooseCategories();
+  acceptAll();
+  await screen.findByText(/^Ответ не дошёл — /);
+  return calls;
+}
+
+it("closing with a row of unknown outcome asks the server first and names what is still unknown", async () => {
+  const calls = await lostRow();
+  expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toContain("ART-1");
+  const unload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  const ask = await screen.findByRole("dialog", { name: "Закрыть поставку?" });
+  expect(calls.some((call) => call.path.includes("/acceptances/"))).toBe(true);
+  expect(within(ask).getByText("По 1 строке исход неизвестен — партия могла быть принята. Проверьте склад по артикулу: ART-1.")).toBeInTheDocument();
+  expect(within(ask).queryByText(/не сохранятся/)).toBeNull();
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться" }));
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть поставку?" })).getByRole("button", { name: "Закрыть всё равно" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Поставка" })).toBeNull());
+  expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toContain("ART-1"); // kept until resolved
+});
+
+it("closing finds the lot of a row whose answer was lost: the row is shown accepted, the next × closes", async () => {
+  await lostRow({ "GET acceptance": () => json({ lot: { ...lot, grn: "PPM.26.000555" }, label_job_id: "j", label_error: "" }) });
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  expect(await screen.findByText("✓ PPM.26.000555")).toBeInTheDocument();
+  expect(screen.getByText("Ответ нашёлся: строк принято — 1")).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Закрыть поставку?" })).toBeNull();
+  await waitFor(() => expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Поставка" })).toBeNull());
+});
+
+it("re-opened after a close (or F5), the window continues that delivery and brings the row back locked, resent as it went", async () => {
+  const calls = await lostRow({
+    "GET /api/stock/receipts/r1": () => json({ receipt: { ...receipt, upd_number: "—" }, lots: [] }),
+  });
+  const first = calls.find((call) => call.path.endsWith("/accept"))!.body;
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Закрыть поставку?" })).getByRole("button", { name: "Закрыть всё равно" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Поставка" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "+ Внести позиции" }));
+  expect(await screen.findByText(/^Ответ не дошёл — /)).toBeInTheDocument();
+  expect(cellOf("Артикул")).toHaveValue("ART-1");
+  expect(cellOf("Кол-во")).toBeDisabled();
+  await waitFor(() => expect(calls.filter((call) => call.path.includes("/acceptances/")).length).toBeGreaterThan(0));
+  acceptAll();
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(2));
+  expect(calls.filter((call) => call.path.endsWith("/accept"))[1].body).toEqual(first);
+  expect(await screen.findByText("✓ FRX.26.0000009")).toBeInTheDocument();
+});
+
+it("a stuck row has no «×»: «Проверить ещё раз» asks the server, «Снять строку» needs a confirmation naming the article", async () => {
+  await lostRow({
+    "POST /api/stock/receipts/r1/accept": (() => { let attempt = 0; return () => { attempt += 1; if (attempt === 1) throw new TypeError("Failed to fetch"); return json({ detail: "Повтор приёмки с тем же номером содержит другие данные" }, 409); }; })(),
+  });
+  acceptAll();
+  expect(await screen.findByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Убрать строку 1" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Проверить ещё раз" }));
+  expect(await screen.findByText("«ART-1»: партии с этим номером операции на складе нет — проверьте склад по артикулу")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Снять строку — я проверил склад" }));
+  const ask = await screen.findByRole("dialog", { name: "Снять строку?" });
+  expect(ask).toHaveTextContent("Строка «ART-1» могла быть принята на склад. Снимите её, только если проверили склад по артикулу «ART-1» и этой партии там нет.");
+  fireEvent.click(within(ask).getByRole("button", { name: "Снять строку" }));
+  await waitFor(() => expect(screen.queryByText(/Строка могла быть принята ранее/)).toBeNull());
+  expect(cellOf("Артикул")).toHaveValue("");
+  await waitFor(() => expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toBeNull());
 });
