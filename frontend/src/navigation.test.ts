@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { ACCESS_LEVEL_LABELS, accessLevelLabel, type AccessMode, type Principal } from "./api";
 import {
-  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, procurementMenuTab, runsTheSystem, sectionOfTab,
+  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, myWork, navKey, procurementMenuTab, runsTheSystem, sectionOfTab,
   openSection, openUpdCard, setUrlParam, useUrlChoice, visibleBlocks, visibleNav,
 } from "./navigation";
 
@@ -471,4 +471,28 @@ it("useUrlChoice reads the tab from the address, writes it back and follows Back
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   expect(result.current[0]).toBe("overview");
+});
+
+// RD5a «Моя работа»: the person's screens follow their edit rights only (the level seeds of identity/domain.py LEVEL_SEED).
+const FILE = { ...OWN, print: "edit", eqsetup: "edit" } as const;
+it.each([
+  ["superadmin", as("superadmin", {}), ["staff", "access", "operations"]],
+  ["storekeeper", as("storekeeper", { ...FILE, projects: "view", erpref: "view", procurement: "view", receiving: "edit", warehouse: "edit",
+    fulfillment: "edit", handout: "edit", shipping: "view", shipping_goods: "edit" }), ["receiving", "stock", "kitting", "intake"]],
+  ["storekeeper on the foreman level", as("foreman", { ...FOREMAN, ...FILE }), ["receiving", "stock", "kitting", "intake"]],
+  ["ОТК on the foreman level", as("foreman", { ...FOREMAN, quality: "edit" }), ["quality", "registry", "references:ob_measuring"]],
+  ["operator", as("operator", { ...OPERATOR, ...FILE }), ["myops", "machines"]],
+  ["technologist", as("tech_lead", { ...TECH_LEAD, ...FILE }), ["techcards", "projects", "references"]],
+  ["manager", as("pm", { ...FILE, projects: "edit", techcards: "view", production: "view", erpref: "view", requests: "edit",
+    procurement: "view", warehouse: "view", shipping: "edit", shipping_goods: "view" }), ["projects", "prodplan", "intake"]],
+  ["buyer", as("commercial", { procurement: "edit", requests: "edit" }), ["procurement:today", "procurement:requests", "procurement:orders"]],
+  ["a reader of everything", as("commercial", { projects: "view", warehouse: "view", production: "view" }), []],
+] as const)("«Моя работа» of the %s", (_name, person, keys) => {
+  expect(myWork(person).map(navKey)).toEqual(keys);
+});
+
+it("«Моя работа» names a tab item by its tab", () => {
+  const items = myWork(as("foreman", { ...FOREMAN, quality: "edit" }));
+  expect(items.map((item) => item.label)).toEqual(["ОТК", "Реестр изделий", "Средства измерений"]);
+  expect(myWork(as("commercial", { procurement: "edit" }))[0].label).toBe("Сегодня");
 });

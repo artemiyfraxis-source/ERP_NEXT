@@ -286,6 +286,49 @@ export function visibleBlocks(principal: Principal, capabilities: NavCapabilitie
     .filter((block) => block.items.length > 0);
 }
 
+/* «Моя работа» (RD5a, UX-проход 09.12.2026): 3–5 экранов, с которых человек начинает день, — «Быстрый переход» главной и
+   первый блок меню. Кто он, решают только его права (правка раздела), ни одно право не меняется: наборы идут по порядку,
+   подходящий набор берётся целиком (пункты — по своему ключу правки), пока не наберётся три пункта. Правка «ОТК» стоит
+   первой: на уровне «Бригадир» её даёт только личное исключение контролёра, остальное у него — права бригадира. */
+type WorkPick = { id: Section; tab?: string; label?: string; sub?: string; edit?: string[] };
+const WORK_SETS: ReadonlyArray<{ when: (principal: Principal) => boolean; items: WorkPick[] }> = [
+  { when: hasFullAccess, items: [{ id: "staff" }, { id: "access" }, { id: "operations" }] },
+  { when: (p) => canAct(p, "quality"), items: [
+    { id: "quality" }, { id: "registry" },
+    { id: "references", tab: "ob_measuring", label: "Средства измерений", sub: "поверка · сроки · паспорта" },
+  ] },
+  { when: (p) => canAct(p, "techcards"), items: [{ id: "techcards" }, { id: "projects" }, { id: "references", edit: ["erpref", "erptctpl"] }] },
+  { when: (p) => canAct(p, "projects") || canAct(p, "shipping"), items: [{ id: "projects" }, { id: "prodplan" }, { id: "intake", edit: ["shipping"] }] },
+  { when: (p) => canAct(p, "procurement"), items: [{ id: "procurement", tab: "today" }, { id: "procurement", tab: "requests" }, { id: "procurement", tab: "orders" }] },
+  { when: (p) => ["receiving", "warehouse", "fulfillment", "handout", "shipping_goods"].some((key) => canAct(p, key)), items: [
+    { id: "receiving", edit: ["receiving"] }, { id: "stock", edit: ["warehouse"] }, { id: "kitting", edit: ["fulfillment", "handout"] },
+    { id: "intake", edit: ["shipping_goods"] },
+  ] },
+  { when: (p) => canAct(p, "production"), items: [{ id: "production" }, { id: "prodplan" }, { id: "quality" }] },
+  { when: (p) => canAct(p, "myops"), items: [{ id: "myops" }, { id: "machines" }] },
+];
+const MY_WORK_MIN = 3;
+const MY_WORK_MAX = 5;
+
+/** The person's own screens, in the order they are used; each is a menu item open to them. */
+export function myWork(principal: Principal, capabilities: NavCapabilities = {}): NavItem[] {
+  const open = visibleNav(principal, capabilities);
+  const picked: NavItem[] = [];
+  for (const set of WORK_SETS) {
+    if (picked.length >= MY_WORK_MIN) break;
+    if (!set.when(principal)) continue;
+    for (const pick of set.items) {
+      const item = open.find(({ id }) => id === pick.id);
+      if (!item || (pick.edit && !pick.edit.some((key) => canAct(principal, key)))) continue;
+      const tab = pick.tab ? PROCUREMENT_TABS.find(([key]) => key === pick.tab) : undefined;
+      const entry: NavItem = { ...item, ...(pick.tab ? { tab: pick.tab } : {}),
+        ...(tab ? { label: tab[1], sub: tab[2] } : {}), ...(pick.label ? { label: pick.label } : {}), ...(pick.sub ? { sub: pick.sub } : {}) };
+      if (!picked.some((other) => navKey(other) === navKey(entry))) picked.push(entry);
+    }
+  }
+  return picked.slice(0, MY_WORK_MAX);
+}
+
 /** A query parameter of the address bar ("" when absent): the pages read their starting filter from it (`?q=`). */
 export function urlParam(name: string): string {
   return new URLSearchParams(window.location.search).get(name) ?? "";

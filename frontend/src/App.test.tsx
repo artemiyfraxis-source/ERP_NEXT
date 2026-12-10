@@ -413,21 +413,63 @@ it("opens procurement by the section grant alone: the level's name decides nothi
   expect(sidebar().getAllByRole("button", { name: "Закупка" })).toHaveLength(2); // the buying tab and the reference book
 });
 
-it("draws the block tiles with line icons, never emoji (audit М-6)", async () => {
-  vi.spyOn(globalThis, "fetch").mockResolvedValue(json(as("superadmin", {})));
+const TODAY_ROWS = [
+  { key: "receiving_wait", group: "Приёмка", label: "Принять поставку", count: 2, forms: ["позиция", "позиции", "позиций"],
+    date: "2026-12-11", date_label: "ждём", overdue: false, hint: "ЧипДип, Компэл", extra: "", section: "receiving", params: {}, action: "Принять" },
+  { key: "kit_issue", group: "Комплектация и выдача", label: "Выдать в цех", count: 1, forms: ["заявка", "заявки", "заявок"],
+    date: "2026-12-09", date_label: "срок", overdue: true, hint: "614К.1 · КБ2", extra: "", section: "kitting", params: {}, action: "Выдать" },
+  { key: "receiving_quarantine", group: "Приёмка", label: "Решить по карантину", count: 0, forms: ["позиция", "позиции", "позиций"],
+    date: null, date_label: "", overdue: false, hint: "", extra: "", section: "receiving", params: {}, action: "Открыть" },
+];
+
+it("RD5a: home is «Мои дела» — one row per waiting thing, its date and the action to the exact screen", async () => {
+  const storekeeper = as("storekeeper", { receiving: "edit", warehouse: "edit", fulfillment: "edit", handout: "edit", shipping_goods: "edit" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(storekeeper);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: TODAY_ROWS });
+    if (path === "/api/notifications") return json({ unread: 1, notifications: [
+      { id: "n1", created_at: "2026-12-08T17:19:00", type: "x", reference: "", title: "Разрешения упаковки: 614К.1", body: "КБ2 — 20 шт.", read: false },
+    ] });
+    return json({}, 404);
+  });
 
   render(<App />);
 
-  await screen.findByText("Добрый день, Сотрудник");
-  const tiles = document.querySelectorAll(".block-tile");
-  expect(tiles.length).toBeGreaterThan(0);
-  expect(within(screen.getByRole("main")).getByRole("button", { name: "Администрирование" }).querySelector("svg path")).not.toBeNull();
-  tiles.forEach((tile) => {
-    expect(tile.querySelector(".tile-icon svg.block-icon")).not.toBeNull();
-    expect(tile.querySelector(".tile-icon")?.textContent).toBe("");
-    // Счётчик подписан (владелец 16.10: «1, 2, 2 — непонятно, что считают»).
-    expect(tile.querySelector(".tile-count")?.textContent).toMatch(/^\d+ раздел(а|ов)?$/);
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  await within(deeds).findByText("2 позиции");
+  // No block tiles any more: the menu has the blocks.
+  expect(document.querySelector(".block-tile")).toBeNull();
+  // Rows grouped, the group with the earliest date first; the overdue date in red; empty kinds in one line.
+  const groups = [...deeds.querySelectorAll(".home-group th")].map((cell) => cell.textContent);
+  expect(groups).toEqual(["Комплектация и выдача · 1", "Приёмка · 2"]);
+  expect(within(deeds).getByText("2 позиции")).toBeInTheDocument();
+  expect(within(deeds).getByText("срок 09.12")).toHaveClass("tone-danger");
+  expect(within(deeds).getByText("ЧипДип, Компэл")).toBeInTheDocument();
+  expect(within(deeds).getByText("Пусто: решить по карантину.")).toBeInTheDocument();
+  expect(await screen.findByText("Разрешения упаковки: 614К.1")).toBeInTheDocument();
+  // «Быстрый переход» — the storekeeper's own screens.
+  const quick = screen.getByRole("region", { name: "Быстрый переход" });
+  expect(within(quick).getAllByRole("button").map((button) => button.querySelector("span")?.textContent))
+    .toEqual(["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"]);
+
+  fireEvent.click(within(deeds).getByRole("button", { name: "Принять" }));
+  expect(await screen.findByRole("heading", { name: "Приёмка", level: 1 })).toBeInTheDocument();
+  expect(window.location.search).toBe("?section=receiving");
+});
+
+it("RD5a: with nothing waiting the home says so", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("pm", { projects: "edit" }));
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [TODAY_ROWS[2]] });
+    return json({}, 404);
   });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  expect(await within(deeds).findByText("На сегодня дел нет.")).toBeInTheDocument();
 });
 
 it("closes procurement without a grant on it, whatever the level", async () => {
@@ -779,7 +821,8 @@ it("does not pretend to log out when the server cannot revoke the session", asyn
   expect(screen.queryByRole("button", { name: "Войти" })).not.toBeInTheDocument();
 });
 
-it("NAV-1: home shows the blocks as tiles and a block shows its section cards in order", async () => {
+it("NAV-1: an old block link still shows the block's section cards in order", async () => {
+  window.history.replaceState({}, "", "/?block=supply");
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json({
     ...principal,
     permissions: {
@@ -790,36 +833,13 @@ it("NAV-1: home shows the blocks as tiles and a block shows its section cards in
 
   render(<App />);
 
-  const main = await screen.findByRole("main");
-  const tiles = within(main).getAllByRole("button").map((button) => button.getAttribute("aria-label"));
-  expect(tiles).toEqual(["Производство", "Снабжение", "Склад", "Менеджмент", "Справочники"]);
-
-  fireEvent.click(within(main).getByRole("button", { name: "Снабжение" }));
-
   expect(await screen.findByRole("heading", { name: /Снабжение/, level: 1 })).toBeInTheDocument();
   expect(within(screen.getByRole("main")).getAllByRole("button").map((button) => button.getAttribute("aria-label")))
     .toEqual([null, "Оформить заявку", "Заявки"]); // «Мои заявки» open from the personal card
-  expect(window.location.search).toBe("?block=supply");
   // Sidebar groups agree with the blocks.
   const nav = screen.getByRole("navigation", { name: "Основная навигация" });
   expect(within(nav).getAllByRole("heading", { level: 4 }).map((heading) => heading.querySelector("button")?.textContent?.replace(/^[▾▸]/, "")))
     .toEqual(["Производство", "Снабжение", "Склад", "Менеджмент", "Справочники"]);
-});
-
-it("NAV-1: a block with a single visible section opens that section directly", async () => {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const path = String(input);
-    if (path === "/api/auth/me") return json({ ...principal, permissions: { production: "view" } });
-    throw new Error(`Unexpected request: ${path}`);
-  });
-
-  render(<App />);
-
-  const main = await screen.findByRole("main");
-  expect(within(main).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Производство", "Менеджмент"]);
-  fireEvent.click(within(main).getByRole("button", { name: "Менеджмент" }));
-
-  expect(await screen.findByRole("heading", { name: "Производственный план", level: 1 })).toBeInTheDocument();
 });
 
 it("NAV-1: a block URL the principal cannot open falls back to home", async () => {
