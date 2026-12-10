@@ -1,6 +1,6 @@
 import { cleanup, act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DataTable, columnClass, compareCells, matchesWords, moveKey, orderColumns, readSaved, searchHint, tableText, type DataColumn } from "./DataTable";
+import { DataTable, columnClass, compareCells, excelSafe, matchesWords, moveKey, orderColumns, readSaved, searchHint, tableText, type DataColumn } from "./DataTable";
 
 interface Row { id: string; name: string; supplier: string; qty: number; status: string }
 
@@ -1084,5 +1084,33 @@ describe("server-paged lists: countText, exportValue, openRow", () => {
     expect(screen.queryByText("Подробно: Разъём Molex")).not.toBeInTheDocument();
     view.rerender(<DataTable rows={rows} columns={columns} rowKey={(row) => row.id} renderDetail={detail} openRow={{ key: "3" }} />);
     expect(screen.getByText("Подробно: Разъём Molex")).toBeInTheDocument();
+  });
+});
+
+describe("Excel: текст, похожий на формулу, остаётся текстом", () => {
+  it("апостроф перед «=», «+», «-», «@», табуляцией и CR в начале; числа, даты и одиночный «-» — как есть", () => {
+    expect(excelSafe("=1+1")).toBe("'=1+1");
+    expect(excelSafe("@SUM(A1)")).toBe("'@SUM(A1)");
+    expect(excelSafe("-5")).toBe("-5");
+    expect(excelSafe("+3")).toBe("+3");
+    expect(excelSafe("-1,5")).toBe("-1,5");
+    expect(excelSafe("-5 шт")).toBe("'-5 шт");
+    expect(excelSafe("+7 900 000-00-00")).toBe("'+7 900 000-00-00");
+    expect(excelSafe("\tзаметка")).toBe("'\tзаметка");
+    expect(excelSafe("\r=1")).toBe("'\r=1");
+    expect(excelSafe("08.12.2026")).toBe("08.12.2026");
+    expect(excelSafe("-")).toBe("-");
+    expect(excelSafe("Жгут = 2 шт")).toBe("Жгут = 2 шт");
+  });
+
+  it("tableText: число остаётся числом, заметка с табуляцией в начале — текстом в одной ячейке", () => {
+    type Note = { id: string; note: string; qty: number; phone: string };
+    const columns: DataColumn<Note>[] = [
+      { key: "note", title: "Комментарий", value: (row) => row.note },
+      { key: "qty", title: "Кол-во", value: (row) => row.qty, numeric: true },
+      { key: "phone", title: "Телефон", value: (row) => row.phone },
+    ];
+    expect(tableText([{ id: "1", note: "\t=HYPERLINK(\"x\")", qty: -5, phone: "+7 900 000-00-00" }], columns))
+      .toBe("Комментарий\tКол-во\tТелефон\r\n' =HYPERLINK(\"x\")\t-5\t'+7 900 000-00-00\r\n");
   });
 });

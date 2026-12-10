@@ -234,10 +234,15 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .sd-grid td[data-key="contact"] .sd-text { max-width: 120px; }
 .sd-grid .sd-pin { position: sticky; z-index: 1; background: var(--card); }
 .sd-grid th.sd-pin { z-index: 2; background: var(--accent); }
-.sd-grid .sd-pin-1 { left: 0; width: 80px; min-width: 80px; max-width: 80px; }
+.sd-table .table-scroll { scroll-padding-left: calc(var(--sd-pin-1) + var(--sd-pin-2)); }
+.sd-table { --sd-pin-1: 80px; --sd-pin-2: 112px; }
+.sd-grid .sd-pin-1 { left: 0; width: var(--sd-pin-1); min-width: var(--sd-pin-1); max-width: var(--sd-pin-1); }
 /* Номер проекта не обрезается: общая отправка нескольких проектов переносится по запятой. */
 .shipping-page .sd-grid td.sd-pin-1, .sd-grid td.sd-pin-1 { white-space: normal; }
-.sd-grid .sd-pin-2 { left: 80px; box-shadow: inset -1px 0 0 var(--border); }
+/* PL целиком: своя ширина и отступ справа от черты закреплённой части. */
+.sd-grid .sd-pin-2 { left: var(--sd-pin-1); min-width: var(--sd-pin-2); padding-right: 12px; box-shadow: inset -1px 0 0 var(--border); }
+/* Подсветка строки — и под закреплёнными ячейками (фон непрозрачный, прокрученное под ними не просвечивает). */
+.sd-grid tbody tr:hover td:not(.gap-cell) { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
 .sd-grid tr.sd-closed td.sd-pin { background: var(--card); }
 .sd-auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
 .stock-intake-form { border: 0; padding: 0; margin: 0; min-width: 0; }
@@ -252,3 +257,8 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .ship-req-summary { flex: 1 1 320px; min-width: 0; font-variant-numeric: tabular-nums; }
 .ship-qty.invalid { border-color: var(--tone-warn); }
 .ship-req-hint { display: block; margin-top: 2px; color: var(--tone-warn); font-size: 12px; font-weight: 400; white-space: normal; }
+/* «×» в шапке окна журнала (стандарт окна: слова «Закрыть» как кнопки нет). */
+.ship-window-head { justify-content: space-between; }
+.ship-x { min-width: 32px; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.ship-x:hover, .ship-x:focus-visible { background: var(--accent); color: var(--foreground); }
+@media (pointer: coarse) { .ship-x { min-width: 44px; min-height: 44px; } }

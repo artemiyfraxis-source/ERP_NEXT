@@ -232,7 +232,7 @@ it("exports one populated record per KB including hidden project and shipment fi
   expect(header).not.toContain("Действие");
   expect(text).not.toContain("Данные отправки");
   for (const record of records) {
-    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: "+7 123", Адрес: "Тула",
+    for (const [title, value] of Object.entries({ Проект: "100К.1", Заказчик: "Заказчик", Отправка: "100К.1 · КБ1, КБ2 · PL-1", Организация: "Организация", ТК: "СДЭК", Телефон: "'+7 123", Адрес: "Тула",
       Создана: "01.11.2026", Срок: "08.11.2026", Отгружена: "10.11.2026", "Дата УПД": "01.11.2026", "Дата упаковки": "01.11.2026", "Файл УПД": new URL("/file", window.location.origin).href })) {
       expect(record[header.indexOf(title)], title).toBe(value);
     }
@@ -245,4 +245,23 @@ it("never shows the internal ОТГ number in the journal or in the shipment dat
   fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: /^Данные отправки/ }));
   expect(screen.getByRole("dialog", { name: /^Данные отправки 100К\.1/ })).toBeInTheDocument();
   expect(document.body.textContent).not.toContain("ОТГ-");
+});
+
+it("keeps the way into shipment data when both «Наименование» and «Отправка» are hidden", () => {
+  show();
+  reveal("Наименование");
+  expect(cell(shipmentRows()[0], "Наименование")).toBeNull();
+  fireEvent.click(within(shipmentRows()[0]).getByRole("button", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" }));
+  expect(screen.getByRole("dialog", { name: "Данные отправки 100К.1 · КБ1, КБ2 · PL-1" })).toBeInTheDocument();
+});
+
+it("closes from «×» in the header; no button named «Закрыть»", () => {
+  const close = vi.fn();
+  render(<JournalWindow shipments={[shipment]} close={close} />);
+  const journal = within(screen.getByRole("dialog", { name: "Журнал отгрузок" }));
+  expect(journal.queryByRole("button", { name: "Закрыть" })).not.toBeInTheDocument();
+  const x = journal.getByRole("button", { name: "Закрыть окно" });
+  expect(x).toHaveTextContent("×");
+  fireEvent.click(x);
+  expect(close).toHaveBeenCalled();
 });

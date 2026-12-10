@@ -354,10 +354,17 @@ export function findOption(options: DataCellOption[], text: string): DataCellOpt
   return starts.length === 1 ? starts[0] : null;
 }
 
+/** Текст ячейки выгрузки, который Excel принял бы за формулу («=…», «+…», «-…», «@…», табуляция, CR в начале), получает
+ *  апостроф и остаётся текстом. Число («-5», «+3», «1,5») и дата не трогаются; «+7 900…», «-5 шт» — текст, с апострофом. */
+export function excelSafe(text: string): string {
+  if (!/^[=+\-@\t\r]/.test(text) || /^[+-]?(?:\d+(?:[.,]\d+)?)?$/.test(text.trim())) return text;
+  return `'${text}`;
+}
+
 /** Текст выгрузки: табуляция, заголовок первой строкой, CRLF — Excel открывает как таблицу. */
 export function tableText<T>(rows: T[], columns: DataColumn<T>[]) {
-  const cell = (value: CellValue) => String(value ?? "").replace(/[\t\r\n]+/g, " ");
-  const lines = [columns.map((column) => column.title).join("\t")];
+  const cell = (value: CellValue) => (typeof value === "number" ? String(value) : excelSafe(String(value ?? ""))).replace(/[\t\r\n]+/g, " ");
+  const lines = [columns.map((column) => cell(column.title)).join("\t")];
   for (const row of rows) lines.push(columns.map((column) => cell((column.exportValue ?? column.value)(row))).join("\t"));
   return lines.join("\r\n") + "\r\n";
 }
