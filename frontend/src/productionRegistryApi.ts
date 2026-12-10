@@ -98,7 +98,11 @@ export interface RegistryGroup {
   goods: RegistryGoods | null;
 }
 
-export interface KbPlanCheck { kind: CheckKind; title: string; criterion: string; source: string; tools: string; required: boolean }
+export interface KbPlanCheck {
+  kind: CheckKind; title: string; criterion: string; source: string; tools: string; required: boolean;
+  /** Пункты критерия из ЭТК по отдельности (`criterion` — они же через «; »; пункт сам может содержать «; »). */
+  points?: string[];
+}
 
 export interface KbPlan {
   task_number: string;
@@ -144,6 +148,8 @@ export interface RegistryPage {
   limit: number;
   counts: Record<RegistryStatus, number>;
   projects: string[];
+  /** Поиск нашёл точный заводской номер: в списке только его КБ, счётчики — по этому изделию. */
+  exact?: boolean;
 }
 
 export const REGISTRY_PAGE = 100;

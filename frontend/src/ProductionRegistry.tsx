@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDay, formatNumber } from "./format";
+import { formatDay, formatDayMonth, formatNumber } from "./format";
 import { LoadMore } from "./LoadMore";
 import { setUrlParam, urlParam } from "./navigation";
 import { PageWindow } from "./PageWindow";
@@ -16,7 +16,7 @@ import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 import {
   CANCELLED_STATUS, CHECK_NAMES, KB_PAGE, REGISTRY_STATUSES, registryApi,
-  type CheckKind, type KbCard, type KbPlan, type RegistryFilters, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
+  type CheckKind, type KbCard, type KbPlan, type KbPlanCheck, type RegistryFilters, type RegistryGoods, type RegistryGroup, type RegistryItem, type RegistryPage, type RegistryStatus,
 } from "./productionRegistryApi";
 import "./productionRegistry.css";
 
@@ -38,6 +38,8 @@ const DOC_NAME = { "sto-001": "СТО ФРАК-001-2026", "sto-002": "СТО Ф�
 const VSWR_MODE = { all: "каждое изделие", sample: "выборка", none: "не проверять" } as const;
 
 const num = (value: number | null | undefined, digits = 2) => (value == null ? "" : formatNumber(value, { digits }));
+/** Дробное число для Excel — с запятой, без разрядов (Excel читает «1,22» как число). */
+const excelNumber = (value: number | null | undefined) => (value == null ? "" : String(value).replace(".", ","));
 const stop = (event: MouseEvent) => event.stopPropagation();
 const empty = <span className="muted">—</span>;
 
@@ -49,8 +51,9 @@ export function periodText(from: string, to: string): string {
   return "за всё время";
 }
 
-/** Период группы: один день — одна дата. */
-const span = (from: string, to: string) => (from === to ? formatDay(from) : `${formatDay(from)} — ${formatDay(to)}`);
+/** Период группы: один день — одна дата; один год — год только у второй даты («08.12 — 10.12.2026»). */
+export const span = (from: string, to: string) => (from === to ? formatDay(from)
+  : `${from.slice(0, 4) === to.slice(0, 4) ? formatDayMonth(from) : formatDay(from)} — ${formatDay(to)}`);
 
 /** «каждое изделие» / «1 из 10» / «не проверять» — режим КСВН ЭТК. */
 export function vswrModeText(plan: KbPlan["vswr"]): string {
@@ -62,7 +65,12 @@ function isoDay(date: Date): string {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
 
-const count = (value: number, tone?: Tone) => value ? <span className={tone ? `tone-${tone === "success" ? "ok" : tone}` : undefined}>{value}</span> : <span className="muted">0</span>;
+const count = (value: number, tone?: Tone) => value ? <span className={tone ? `tone-${tone === "success" ? "ok" : tone}` : undefined}>{formatNumber(value)}</span> : <span className="muted">0</span>;
+/** Изделий заданий группы (архивные номера ОТК не проходили): «Проверено N из …». */
+const taskItems = (row: RegistryGroup) => row.items - row.archive;
+/** «Проверено» и «Паспорта» имеют смысл только у изделий заданий: у КБ без номеров и у одного архива — «—». */
+const noTaskItems = (row: RegistryGroup) => row.no_serials || taskItems(row) <= 0;
+const piecesWord = (value: number) => (value % 10 === 1 && value % 100 !== 11 ? "без номера" : "без номеров");
 
 /** «Брак» и «Доработка» — колонки только когда на загруженной странице есть что показать (редкие колонки не занимают место). */
 export function sparseColumns(groups: RegistryGroup[]) {
@@ -71,92 +79,144 @@ export function sparseColumns(groups: RegistryGroup[]) {
 
 export function groupColumns(openCard: (group: RegistryGroup) => void, show = { scrap: true, rework: true }): DataColumn<RegistryGroup>[] {
   const columns: DataColumn<RegistryGroup>[] = [
+    // Заказ — заголовок группы на экране; в Excel — своя колонка, иначе выгрузка теряет, чья это КБ.
+    { key: "project", title: "Заказ", value: (row) => row.project, hidden: true, export: true },
     // КБ — сама ссылка на карточку КБ (отдельная колонка «Карточка» отнимала ширину у «Периода» на 16").
     { key: "item", title: "КБ", value: (row) => row.item, render: (row) => <><button type="button" className="link-button reg-fn"
       aria-label={`Карточка КБ ${row.project} · ${row.item}`} title="Карточка КБ" onClick={(event) => { stop(event); openCard(row); }}>{row.item}</button>
       {row.no_serials && <span className="reg-tag" title="Склад принял и отгрузил КБ по штукам, заводских номеров нет">без номеров</span>}
-      {row.archive > 0 && <span className="reg-tag" title="Номера присвоены в ERP после отгрузки, на изделиях не нанесены">номера в ERP: {formatNumber(row.archive)}</span>}
-      {!row.no_serials && row.unnumbered > 0 && <span className="reg-tag" title="Штук склада ГП сверх изделий КБ: в счётчиках, заводских номеров у них нет">+{row.unnumbered} без номеров</span>}</> },
-    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 140,
+      {row.archive > 0 && <span className="reg-tag" title="Архивные номера: присвоены в ERP после отгрузки, на изделиях не нанесены">архив {formatNumber(row.archive)}</span>}</> },
+    { key: "name", title: "Изделие", value: (row) => row.name, wrap: true, grow: true, minWidth: 150, maxWidth: 320,
       render: (row) => <>{row.name || empty}{row.cancelled && <span className="muted"> · задание отменено</span>}</> },
-    { key: "tasks", title: "Задания", value: (row) => row.tasks.map((task) => task.number).join(", "),
-      render: (row) => row.no_serials ? empty : <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> },
-    { key: "quantity", title: "Кол-во", hint: "Штук по заданиям КБ (без отменённых)", value: (row) => row.quantity, numeric: true },
+    // Задания — в раскрытой строке и карточке КБ; колонкой — по «Колонки» (в Excel всегда): иначе список не входит в 16".
+    { key: "tasks", title: "Задания", hidden: true, export: true, value: (row) => row.tasks.map((task) => task.number).join(", "),
+      render: (row) => row.tasks.length ? <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> : empty },
+    // Штуки склада сверх изделий — здесь же, «+1 без номера»: сумма статусов строки = количество + они.
+    { key: "quantity", title: "Кол-во", hint: "Штук по заданиям КБ (без отменённых); «+N без номера» — штуки склада ГП сверх изделий КБ, они в статусах",
+      value: (row) => row.quantity, numeric: true, exportValue: (row) => row.unnumbered > 0 && !row.no_serials ? `${row.quantity} + ${row.unnumbered} ${piecesWord(row.unnumbered)}` : row.quantity,
+      render: (row) => <>{formatNumber(row.quantity)}{!row.no_serials && row.unnumbered > 0 && <span className="reg-hint muted"
+        title={`${formatNumber(row.unnumbered)} шт склада ГП ${piecesWord(row.unnumbered)} сверх изделий КБ: в статусах, заводских номеров у них нет`}>+{formatNumber(row.unnumbered)} без №</span>}</> },
     { key: "work", title: "В работе", value: (row) => row.counts["В работе"], numeric: true, render: (row) => count(row.counts["В работе"]) },
     { key: "accepted", title: "Принято ОТК", value: (row) => row.counts["Принято ОТК"], numeric: true, render: (row) => count(row.counts["Принято ОТК"], "success") },
     { key: "goods", title: "Сдано на ГП", hint: "Штук принято складом готовой продукции и ещё не отгружено", value: (row) => row.counts["Сдано на ГП"], numeric: true, render: (row) => count(row.counts["Сдано на ГП"], "info") },
     { key: "shipped", title: "Отгружено", hint: "Штук отгружено со склада готовой продукции", value: (row) => row.counts["Отгружено"], numeric: true,
-      render: (row) => <>{count(row.counts["Отгружено"], "success")}{row.no_qc > 0 && <span className="reg-hint tone-warn" title="Отгружено без решения ОТК в реестре">без ОТК {row.no_qc}</span>}</> },
+      exportValue: (row) => row.no_qc > 0 ? `${row.counts["Отгружено"]} (без ОТК ${row.no_qc})` : row.counts["Отгружено"],
+      render: (row) => <>{count(row.counts["Отгружено"], "success")}{row.no_qc > 0 && <span className="reg-hint tone-warn" title="Отгружено без решения ОТК в реестре">без ОТК {formatNumber(row.no_qc)}</span>}</> },
     ...(show.scrap ? [{ key: "scrap", title: "Брак", value: (row: RegistryGroup) => row.counts["Брак"], numeric: true, render: (row: RegistryGroup) => count(row.counts["Брак"], "danger") }] : []),
     ...(show.rework ? [{ key: "rework", title: "Доработка", value: (row: RegistryGroup) => row.counts["На доработке"], numeric: true, render: (row: RegistryGroup) => count(row.counts["На доработке"], "warning") }] : []),
-    { key: "measured", title: "Проверено", hint: "Изделий с замером КСВН или записанной проверкой ОТК — из изделий группы", value: (row) => row.no_serials ? -1 : row.measured, numeric: true,
-      render: (row) => row.no_serials ? empty : <span>{row.measured} <span className="muted">из {row.items}</span></span> },
-    { key: "passports", title: "Паспорта", value: (row) => row.no_serials ? -1 : row.passports, numeric: true, render: (row) => row.no_serials ? empty : count(row.passports) },
+    { key: "measured", title: "Проверено", hint: "Изделий заданий с замером КСВН или записанной проверкой ОТК — из изделий заданий группы (архивные номера ОТК не проходили)",
+      value: (row) => noTaskItems(row) ? -1 : row.measured, numeric: true,
+      exportValue: (row) => noTaskItems(row) ? "" : `${row.measured} из ${taskItems(row)}`,
+      render: (row) => noTaskItems(row) ? empty : <span>{formatNumber(row.measured)} <span className="muted">из {formatNumber(taskItems(row))}</span></span> },
+    { key: "passports", title: "Паспорта", value: (row) => noTaskItems(row) ? -1 : row.passports, numeric: true,
+      exportValue: (row) => noTaskItems(row) ? "" : row.passports, render: (row) => noTaskItems(row) ? empty : count(row.passports) },
     { key: "controls", title: "Контроль", hint: "Чем изделия уже проверяли; план — в карточке КБ", value: (row) => row.controls.map((kind) => CHECK_NAMES[kind]).join(" · "),
-      render: (row) => row.controls.length ? row.controls.map((kind) => CHECK_NAMES[kind]).join(" · ") : empty },
-    { key: "period", title: "Период", value: (row) => row.date_to, render: (row) => row.date_to ? <span className="tnum">{span(row.date_from, row.date_to)}</span> : empty },
+      wrap: true, minWidth: 88, maxWidth: 120, render: (row) => row.controls.length ? row.controls.map((kind) => CHECK_NAMES[kind]).join(" · ") : empty },
+    { key: "period", title: "Период", value: (row) => row.date_to, exportValue: (row) => row.date_to ? span(row.date_from, row.date_to) : "",
+      render: (row) => row.date_to ? <span className="tnum reg-period-cell">{span(row.date_from, row.date_to)}</span> : empty },
   ];
   return columns;
+}
+
+/** «годно · 4855 мм» / «не годно · обрыв цепи 3» — результат строки ОТК словами (и в Excel). */
+export function resultText(check: RegistryItem["checks"][CheckKind]): string {
+  if (!check?.result) return "";
+  return `${check.result === "ok" ? "годно" : "не годно"}${check.value ? ` · ${check.value}` : ""}`;
 }
 
 function resultCell(check: RegistryItem["checks"][CheckKind]): ReactNode {
   if (!check?.result) return empty;
   return <span className={check.result === "ok" ? "tone-ok" : "tone-danger"} title={check.checked_by ? `${check.checked_by}${check.checked_at ? `, ${formatDay(check.checked_at)}` : ""}` : undefined}>
-    {check.result === "ok" ? "годно" : "не годно"}{check.value ? ` · ${check.value}` : ""}</span>;
+    {resultText(check)}</span>;
+}
+
+const statusText = (row: RegistryItem) => row.no_qc ? "Отгружено · без ОТК" : row.status;
+const passportText = (row: RegistryItem) => row.passport
+  ? `выдан ${formatDay(row.passport.issued_at)}${row.passport.version > 1 ? ` · вер. ${row.passport.version}` : ""}` : "";
+
+/** Общие колонки изделия: номер, задание, статус — у раскрытой строки и у карточки КБ. */
+function itemHead(): DataColumn<RegistryItem>[] {
+  return [
+    { key: "factory_number", title: "Заводской №", value: (row) => row.factory_number ?? "",
+      exportValue: (row) => row.factory_number ?? `№ ${row.position} · номер не выдан`,
+      render: (row) => row.factory_number ? <b className="reg-fn">{row.factory_number}</b> : <span className="muted">№ {row.position} · номер не выдан</span> },
+    { key: "task", title: "Задание", value: (row) => row.archive ? "присвоен в ERP" : row.task_number,
+      render: (row) => row.archive ? <span className="muted" title="Номер присвоен в ERP после отгрузки, на изделии не нанесён">присвоен в ERP</span> : <span className="reg-task">{row.task_number}</span> },
+    { key: "status", title: "Статус", value: (row) => row.status, exportValue: statusText, render: (row) => row.no_qc
+        ? <span title="Склад ГП отгрузил КБ, решения ОТК по этому изделию в реестре нет"><StatusChip status="Отгружено · без ОТК" tone="warning" /></span>
+        : <span title={row.derived ? `Выведено из склада ГП; записано: ${row.stored_status}` : undefined}><StatusChip status={row.status} tone={STATUS_TONE[row.status]} /></span> },
+  ];
+}
+
+/** КСВН, вердикт и затухание — когда КСВН в плане ОТК КБ. */
+function vswrColumns(plan: KbPlan | null, withLoss: boolean): DataColumn<RegistryItem>[] {
+  const norm = plan?.vswr?.norm;
+  const loss = plan?.vswr?.loss_norm_db;
+  return [
+    { key: "vswr", title: norm != null ? `КСВН ≤ ${num(norm)}` : "КСВН", hint: "Наибольший КСВН последнего замера", value: (row) => row.vswr?.max_vswr ?? "", numeric: true,
+      exportValue: (row) => excelNumber(row.vswr?.max_vswr),
+      render: (row) => row.vswr?.max_vswr != null ? <span title={row.vswr.max_vswr_mhz != null ? `при ${num(row.vswr.max_vswr_mhz, 0)} МГц, норма замера ≤ ${num(row.vswr.norm)}` : undefined}>{num(row.vswr.max_vswr)}</span> : empty },
+    { key: "verdict", title: "Вердикт КСВН", value: (row) => row.vswr?.verdict_name ?? "",
+      render: (row) => row.vswr ? <StatusChip status={row.vswr.verdict_name} tone={VERDICT_TONE[row.vswr.verdict] ?? "neutral"} /> : empty },
+    ...(withLoss ? [{ key: "loss", title: loss != null ? `Затухание ≤ ${num(loss, 1)} дБ` : "Затухание, дБ", hint: "Наибольшее затухание последнего замера",
+      value: (row: RegistryItem) => row.vswr?.loss_db ?? "", numeric: true, exportValue: (row: RegistryItem) => excelNumber(row.vswr?.loss_db),
+      render: (row: RegistryItem) => row.vswr?.loss_db != null
+        ? <span className={row.vswr.loss_verdict === "fail" ? "tone-danger" : undefined}>{num(row.vswr.loss_db)}</span> : empty }] : []),
+  ];
+}
+
+const passportColumn: DataColumn<RegistryItem> = { key: "passport", title: "Паспорт", value: (row) => row.passport ? row.passport.version : "", exportValue: passportText,
+  render: (row) => row.passport
+    ? <span className="reg-passport">
+      <a className="link-button" href={row.passport.pdf_url} target="_blank" rel="noopener" onClick={stop}>PDF</a>
+      {row.passport.public_url && <a className="link-button" href={row.passport.public_url} target="_blank" rel="noopener noreferrer" onClick={stop}>Открыть</a>}
+      {row.passport.version > 1 && <span className="muted">вер. {row.passport.version}</span>}
+    </span>
+    : empty };
+const dateColumn: DataColumn<RegistryItem> = { key: "date", title: "Дата", hint: "Решение ОТК, без него — последний замер, без него — запуск задания",
+  value: (row) => row.date, exportValue: (row) => formatDay(row.date), render: (row) => <span className="tnum">{formatDay(row.date)}</span> };
+const inspectorColumn: DataColumn<RegistryItem> = { key: "inspector", title: "Контролёр", value: (row) => row.qc?.inspector ?? "", render: (row) => row.qc?.inspector || empty };
+
+/** Раскрытая строка списка — коротко: номер, задание, статус, КСВН (если в плане), контролёр, паспорт, дата. Остальное
+ *  (проверки по видам, ЭТК, коробка) — в карточке КБ. */
+export function compactItemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn<RegistryItem>[] {
+  return [...itemHead(), ...(kinds.includes("vswr") ? vswrColumns(plan, false) : []), inspectorColumn, passportColumn, dateColumn];
 }
 
 /** Колонки изделий КБ: общие + проверки плана ОТК её ЭТК (`columns`), КСВН и затухание — только если КСВН в плане. */
 export function itemColumns(kinds: CheckKind[], plan: KbPlan | null): DataColumn<RegistryItem>[] {
-  const head: DataColumn<RegistryItem>[] = [
-    { key: "factory_number", title: "Заводской №", value: (row) => row.factory_number ?? "",
-      render: (row) => row.factory_number ? <b className="reg-fn">{row.factory_number}</b> : <span className="muted">№ {row.position} · номер не выдан</span> },
-    { key: "task", title: "Задание", value: (row) => row.archive ? "присвоен в ERP" : row.task_number,
-      render: (row) => row.archive ? <span className="muted" title="Номер присвоен в ERP после отгрузки, на изделии не нанесён">присвоен в ERP</span> : <span className="reg-task">{row.task_number}</span> },
-    { key: "etk", title: "ЭТК", hint: "Ревизия ЭТК, по которой ОТК судит изделие", value: (row) => row.etk_revision ?? "", numeric: true,
-      render: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : empty },
-    { key: "status", title: "Статус", value: (row) => row.status, render: (row) => row.no_qc
-        ? <span title="Склад ГП отгрузил КБ, решения ОТК по этому изделию в реестре нет"><StatusChip status="Отгружено · без ОТК" tone="warning" /></span>
-        : <span title={row.derived ? `Выведено из склада ГП; записано: ${row.stored_status}` : undefined}><StatusChip status={row.status} tone={STATUS_TONE[row.status]} /></span> },
-  ];
-  const checks: DataColumn<RegistryItem>[] = kinds.filter((kind) => kind !== "passport").flatMap((kind): DataColumn<RegistryItem>[] => {
-    if (kind !== "vswr") return [{ key: `check-${kind}`, title: CHECK_NAMES[kind], value: (row) => row.checks[kind]?.result ?? "", render: (row) => resultCell(row.checks[kind]) }];
-    const norm = plan?.vswr?.norm;
-    const loss = plan?.vswr?.loss_norm_db;
-    return [
-      { key: "vswr", title: norm != null ? `КСВН ≤ ${num(norm)}` : "КСВН", hint: "Наибольший КСВН последнего замера", value: (row) => row.vswr?.max_vswr ?? "", numeric: true,
-        render: (row) => row.vswr?.max_vswr != null ? <span title={row.vswr.max_vswr_mhz != null ? `при ${num(row.vswr.max_vswr_mhz, 0)} МГц, норма замера ≤ ${num(row.vswr.norm)}` : undefined}>{num(row.vswr.max_vswr)}</span> : empty },
-      { key: "verdict", title: "Вердикт КСВН", value: (row) => row.vswr?.verdict_name ?? "",
-        render: (row) => row.vswr ? <StatusChip status={row.vswr.verdict_name} tone={VERDICT_TONE[row.vswr.verdict] ?? "neutral"} /> : empty },
-      { key: "loss", title: loss != null ? `Затухание ≤ ${num(loss, 1)} дБ` : "Затухание, дБ", hint: "Наибольшее затухание последнего замера", value: (row) => row.vswr?.loss_db ?? "", numeric: true,
-        render: (row) => row.vswr?.loss_db != null
-          ? <span className={row.vswr.loss_verdict === "fail" ? "tone-danger" : undefined}>{num(row.vswr.loss_db)}</span> : empty },
-    ];
-  });
+  const [number, task, status] = itemHead();
+  const etk: DataColumn<RegistryItem> = { key: "etk", title: "ЭТК", hint: "Ревизия ЭТК, по которой ОТК судит изделие", value: (row) => row.etk_revision ?? "", numeric: true,
+    exportValue: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : "", render: (row) => row.etk_revision != null ? `ред. ${row.etk_revision}` : empty };
+  const checks: DataColumn<RegistryItem>[] = kinds.filter((kind) => kind !== "passport").flatMap((kind): DataColumn<RegistryItem>[] => kind === "vswr"
+    ? vswrColumns(plan, true)
+    : [{ key: `check-${kind}`, title: CHECK_NAMES[kind], value: (row) => row.checks[kind]?.result ?? "", exportValue: (row) => resultText(row.checks[kind]), render: (row) => resultCell(row.checks[kind]) }]);
+  // Склад ГП — у КБ целиком (штуки, не изделия): он один раз в «Склад готовой продукции» карточки, не колонкой у каждого изделия.
   const tail: DataColumn<RegistryItem>[] = [
-    { key: "qc_date", title: "Дата ОТК", value: (row) => row.qc?.decided_at ?? "", render: (row) => row.qc?.decided_at ? <span className="tnum">{formatDay(row.qc.decided_at)}</span> : empty },
-    { key: "inspector", title: "Контролёр", value: (row) => row.qc?.inspector ?? "", render: (row) => row.qc?.inspector || empty },
-    { key: "passport", title: "Паспорт", value: (row) => row.passport ? `версия ${row.passport.version}` : "",
-      render: (row) => row.passport
-        ? <span className="reg-passport">
-          <a className="link-button" href={row.passport.pdf_url} target="_blank" rel="noopener" onClick={stop}>PDF</a>
-          {row.passport.public_url && <a className="link-button" href={row.passport.public_url} target="_blank" rel="noopener noreferrer" onClick={stop}>Открыть</a>}
-          {row.passport.version > 1 && <span className="muted">вер. {row.passport.version}</span>}
-        </span>
-        : empty },
+    { key: "qc_date", title: "Дата ОТК", value: (row) => row.qc?.decided_at ?? "", exportValue: (row) => formatDay(row.qc?.decided_at),
+      render: (row) => row.qc?.decided_at ? <span className="tnum">{formatDay(row.qc.decided_at)}</span> : empty },
+    inspectorColumn,
+    passportColumn,
     { key: "box", title: "Коробка", value: (row) => row.box?.code || row.box?.number || "", render: (row) => row.box ? (row.box.code || row.box.number || "без номера") : empty },
-    { key: "goods", title: "Готовая продукция", hint: "Состояние КБ на складе готовой продукции", value: (row) => row.goods?.state ?? "",
-      render: (row) => row.goods ? <span title={`ГРН ${row.goods.grn}`}>{row.goods.state || row.goods.grn}</span> : empty },
-    { key: "date", title: "Дата", hint: "Решение ОТК, без него — последний замер, без него — запуск задания", value: (row) => row.date,
-      render: (row) => <span className="tnum">{formatDay(row.date)}</span> },
+    dateColumn,
   ];
-  return [...head, ...checks, ...tail];
+  return [number, task, etk, status, ...checks, ...tail];
 }
 
-/** Критерий строки плана: несколько пунктов ЭТК («…; …») — списком, иначе одной строкой. */
-function Criterion({ text }: { text: string }) {
+/** Критерий строки плана: пункты ЭТК (`points`, сервер) — списком, один — строкой. Текст по «; » не режется: «; » бывает
+ *  внутри пункта («…по утверждённым критериям; типовую глубину не применять»). */
+function Criterion({ check }: { check: KbPlanCheck }) {
   // Один и тот же шаг «Контроль» стоит в нескольких операциях ЭТК — в плане он один раз.
-  const parts = [...new Set(text.split(/;\s+/).map((part) => part.trim()).filter(Boolean))];
-  return parts.length > 1 ? <ul className="reg-criteria">{parts.map((part, index) => <li key={index}>{part}</li>)}</ul> : <>{text}</>;
+  const parts = [...new Set((check.points ?? []).map((part) => part.trim()).filter(Boolean))];
+  return parts.length > 1 ? <ul className="reg-criteria">{parts.map((part, index) => <li key={index}>{part}</li>)}</ul> : <>{parts[0] ?? check.criterion}</>;
+}
+
+/** «каждое изделие · норма ≤ 1,30 · 1 000–3 000 МГц» / «… · норма не задана (причина)» — полоса только с обеими границами. */
+export function vswrPlanText(vswr: NonNullable<KbPlan["vswr"]>): string {
+  const band = vswr.band_mhz;
+  const bandText = band && band.length === 2 && band[0] != null && band[1] != null ? ` · ${num(band[0], 0)}–${num(band[1], 0)} МГц` : "";
+  const norm = vswr.norm != null ? ` · норма ≤ ${num(vswr.norm)}` : ` · норма не задана${vswr.norm_reason ? ` (${vswr.norm_reason})` : ""}`;
+  return `${vswrModeText(vswr)}${norm}${bandText}`;
 }
 
 /** Откуда норма КСВН: заказчик (КД), генератор ЭТК по разъёмам и кабелю или запись в ЭТК. */
@@ -167,12 +227,20 @@ export function normSource(vswr: NonNullable<KbPlan["vswr"]>): string {
   return `${vswr.source}${basis}`;
 }
 
-/** Изделия КБ с колонками её плана ОТК. */
-function KbItemsTable({ card, openItem }: { card: KbCard; openItem: (serialId: string, row?: RegistryItem) => void }) {
+/** Открыть изделие в окне ОТК: строка реестра и ГРН склада ГП (у изделия своего ГРН нет, когда статус выведен из КБ). */
+export type OpenItem = (serialId: string, row?: RegistryItem, grn?: string) => void;
+
+/** Изделия КБ с колонками её плана ОТК; `compact` — раскрытая строка списка: короткие колонки, без своей панели. */
+function KbItemsTable({ card, openItem, compact = false }: { card: KbCard; openItem: OpenItem; compact?: boolean }) {
   // У архивного номера нет изделия в ОТК: клик ничего не открывает (CSS `.reg-archive` снимает курсор и подсветку).
-  return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows} columns={itemColumns(card.columns, card.plan)} rowKey={(row) => row.serial_id}
-    storageKey={`production-registry-items-${card.columns.join("-")}`} exportName={`Реестр изделий ${card.project} ${card.item} (текущая страница)`}
-    onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row); }}
+  return <DataTable label={`Изделия КБ ${card.item}`} rows={card.rows}
+    // Только архивные номера: проверок, ЭТК, паспортов и коробок у них нет — номер, «присвоен в ERP», статус и дата.
+    columns={archiveOnly(card) ? [...itemHead(), dateColumn] : compact ? compactItemColumns(card.columns, card.plan) : itemColumns(card.columns, card.plan)}
+    rowKey={(row) => row.serial_id}
+    storageKey={compact ? undefined : `production-registry-items-${card.columns.join("-")}`}
+    exportName={compact ? undefined : `Реестр изделий ${card.project} ${card.item} (текущая страница)`}
+    compactBelow={compact ? Number.MAX_SAFE_INTEGER : 0}
+    onRowClick={(row) => { if (!row.archive) openItem(row.serial_id, row, row.goods?.grn || card.goods?.grn || ""); }}
     rowClassName={(row) => row.archive ? "reg-archive" : ""}
     rowTitle={(row) => row.archive ? "" : `Карточка ОТК изделия ${row.factory_number ?? `№ ${row.position}`}`}
     phoneCards={false} emptyText="По отбору списка изделий КБ нет" />;
@@ -209,10 +277,10 @@ export function planLine(card: Pick<KbCard, "plan" | "tasks" | "plan_error">): s
 function GoodsFacts({ goods }: { goods: RegistryGoods | null }) {
   if (!goods) return <p className="empty">Склад готовой продукции эту КБ не вёл.</p>;
   return <dl className="reg-card-facts reg-goods">
-    <div><dt>Заказано</dt><dd className="tnum">{goods.ordered} шт</dd></div>
-    <div><dt>Принято складом</dt><dd className="tnum">{goods.accepted} шт</dd></div>
-    <div><dt>Упаковано</dt><dd className="tnum">{goods.packed} шт</dd></div>
-    <div><dt>Отгружено</dt><dd className="tnum">{goods.sent} шт · {goods.shipped_at ? formatDay(goods.shipped_at) : "даты отгрузки нет"}</dd></div>
+    <div><dt>Заказано</dt><dd className="tnum">{formatNumber(goods.ordered)} шт</dd></div>
+    <div><dt>Принято складом</dt><dd className="tnum">{formatNumber(goods.accepted)} шт</dd></div>
+    <div><dt>Упаковано</dt><dd className="tnum">{formatNumber(goods.packed)} шт</dd></div>
+    <div><dt>Отгружено</dt><dd className="tnum">{formatNumber(goods.sent)} шт{goods.sent ? ` · ${goods.shipped_at ? formatDay(goods.shipped_at) : "даты отгрузки нет"}` : ""}</dd></div>
     <div><dt>ГРН</dt><dd className="tnum">{goods.grn || "—"}</dd></div>
     <div><dt>Состояние</dt><dd>{goods.state}</dd></div>
   </dl>;
@@ -255,24 +323,28 @@ function useKb(group: RegistryGroup, loadKb: KbLoader) {
 /** «Изделия по отбору: 3 из 8» — когда раскрытая КБ показывает не все свои изделия. */
 const shownText = (card: KbCard) => card.shown < card.items ? `Изделия по отбору: ${formatNumber(card.shown)} из ${formatNumber(card.items)}` : `Все изделия КБ: ${formatNumber(card.items)}`;
 
-/** Раскрытая группа: план одной строкой и изделия КБ. */
-function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; loadKb: KbLoader; openItem: (id: string, row?: RegistryItem) => void; openCard: () => void }) {
+/** КБ знает только архивные номера (заданий нет): ОТК по ним не проводился — плана и «Проверено» нет. */
+export const archiveOnly = (card: Pick<KbCard, "tasks" | "archive" | "no_serials">) => !card.no_serials && !card.tasks.length && card.archive > 0;
+const ARCHIVE_TEXT = "Номера присвоены в ERP после отгрузки, на изделиях не нанесены; ОТК по ним не проводился";
+
+/** Раскрытая группа: план одной строкой и изделия КБ коротким списком (полный — в карточке КБ). */
+function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; loadKb: KbLoader; openItem: OpenItem; openCard: () => void }) {
   const { card, error, more } = useKb(group, loadKb);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!card) return <p className="empty">Загрузка…</p>;
   if (card.no_serials) return <div className="reg-kb"><p className="reg-kb-plan"><span>{NO_SERIALS_TEXT}: склад вёл её штуками.</span>
     <button type="button" className="secondary small" onClick={openCard}>Карточка КБ</button></p><GoodsFacts goods={card.goods} /></div>;
   return <div className="reg-kb">
-    <div className="reg-kb-plan"><span>{planLine(card)} · {shownText(card)}</span>
-      <button type="button" className="secondary small" onClick={openCard}>Что и как мерится</button></div>
+    <div className="reg-kb-plan"><span>{archiveOnly(card) ? ARCHIVE_TEXT : planLine(card)} · {shownText(card)}</span>
+      <button type="button" className="secondary small" onClick={openCard}>{archiveOnly(card) ? "Карточка КБ" : "Что и как мерится"}</button></div>
     {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
-    <KbItemsTable card={card} openItem={openItem} />
+    <KbItemsTable card={card} openItem={openItem} compact />
     <KbPager card={card} more={more} />
   </div>;
 }
 
 /** Карточка КБ: что и как мерится (чек-лист ОТК из ЭТК) и изделия с результатами. */
-export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: (id: string, row?: RegistryItem) => void }) {
+export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: OpenItem }) {
   const { card, error, more } = useKb(group, loadKb);
   const plan = card?.plan ?? null;
   return <PageWindow label={`КБ ${group.item} · ${group.project}`} width={1280} dismissable close={close}>
@@ -288,15 +360,25 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
           <p className="empty">{NO_SERIALS_TEXT}: склад принял и отгрузил её по штукам, заданий и ОТК по номерам в ERP нет.</p>
           <h3>Склад готовой продукции</h3>
           <GoodsFacts goods={card.goods} />
+        </> : archiveOnly(card) ? <>
+        <dl className="reg-card-facts">
+          <div><dt>Задания</dt><dd>{empty}</dd></div>
+          <div><dt>Изделий</dt><dd className="tnum">{formatNumber(card.items)} · номера в ERP</dd></div>
+        </dl>
+        <p className="reg-card-note">{ARCHIVE_TEXT}.</p>
+        <h3>Изделия <span className="muted">· {shownText(card)}</span></h3>
+        <KbItemsTable card={card} openItem={openItem} />
+        <KbPager card={card} more={more} />
+        <h3>Склад готовой продукции</h3>
+        <GoodsFacts goods={card.goods} />
         </> : <>
         <dl className="reg-card-facts">
-          <div><dt>Задания</dt><dd>{card.tasks.map((task) => `${task.number} · ${task.quantity} шт${task.cancelled ? " (отменено)" : ""}`).join("; ")}</dd></div>
-          <div><dt>ЭТК</dt><dd>{plan ? `ред. ${plan.etk.revision ?? "—"}${plan.etk.current_revision && plan.etk.current_revision !== plan.etk.revision ? ` (выдана ред. ${plan.etk.current_revision})` : ""} · задание ${plan.task_number}` : "не найдена"}</dd></div>
-          {plan?.vswr && <div><dt>КСВН</dt><dd>{vswrModeText(plan.vswr)}{plan.vswr.norm != null ? ` · норма ≤ ${num(plan.vswr.norm)}` : ` · норма не задана${plan.vswr.norm_reason ? ` (${plan.vswr.norm_reason})` : ""}`}
-            {plan.vswr.band_mhz ? ` · ${num(plan.vswr.band_mhz[0], 0)}–${num(plan.vswr.band_mhz[1], 0)} МГц` : ""}</dd></div>}
-          {plan?.vswr && <div><dt>Основание нормы</dt><dd>{normSource(plan.vswr)}</dd></div>}
+          <div><dt>Задания</dt><dd>{card.tasks.map((task) => `${task.number} · ${formatNumber(task.quantity)} шт${task.cancelled ? " (отменено)" : ""}`).join("; ")}</dd></div>
+          <div><dt>ЭТК</dt><dd>{plan ? `ред. ${plan.etk.revision ?? "—"}${plan.etk.current_revision && plan.etk.current_revision !== plan.etk.revision ? ` (выдана ред. ${plan.etk.current_revision})` : ""} · задание ${plan.task_number}` : noPlanText(card)}</dd></div>
+          {plan?.vswr && <div><dt>КСВН</dt><dd>{vswrPlanText(plan.vswr)}</dd></div>}
+          {plan?.vswr && plan.vswr.norm != null && <div><dt>Основание нормы</dt><dd>{normSource(plan.vswr)}</dd></div>}
           {plan?.vswr && <div><dt>Затухание</dt><dd>{plan.vswr.loss_norm_db != null ? `≤ ${num(plan.vswr.loss_norm_db, 1)} дБ` : `норма не задана${plan.vswr.loss_reason ? ` (${plan.vswr.loss_reason})` : ""}`}</dd></div>}
-          <div><dt>Изделий</dt><dd className="tnum">{formatNumber(card.items)} · принято {card.passed} · паспортов {card.passports}</dd></div>
+          <div><dt>Изделий</dt><dd className="tnum">{formatNumber(card.items)} · принято {formatNumber(card.passed)} · паспортов {formatNumber(card.passports)}{card.archive > 0 ? ` · номера в ERP ${formatNumber(card.archive)}` : ""}</dd></div>
         </dl>
         <h3>Что и как мерится</h3>
         {card.plan_error && <div className="warning-inline" role="status">{card.plan_error}</div>}
@@ -304,7 +386,7 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
           <thead><tr><th scope="col">Проверка</th><th scope="col">Что и норма</th><th scope="col">Основание</th><th scope="col">Чем</th><th scope="col">Методика</th></tr></thead>
           <tbody>{plan.checks.map((check) => <tr key={check.kind} className={check.required ? undefined : "muted"}>
             <td><b>{check.title}</b>{!check.required && <span className="muted"> · не обязательно</span>}</td>
-            <td><Criterion text={check.criterion} /></td>
+            <td><Criterion check={check} /></td>
             <td>{check.source || empty}</td>
             <td>{check.tools || empty}</td>
             <td>{methodDocs(check).length ? methodDocs(check).map((doc, index) => <span key={doc}>{index > 0 && ", "}<a className="link-button" href={`?section=quality&tab=methods&doc=${doc}`} target="_blank" rel="noopener">{DOC_NAME[doc]}</a></span>) : empty}</td>
@@ -326,22 +408,58 @@ export function KbCardWindow({ group, loadKb, close, openItem }: { group: Regist
 }
 
 const EMPTY_FILTERS: RegistryFilters = { q: "", project: "", status: "", date_from: "", date_to: "", cancelled: false };
+/** Отбор в адресе: поиск, проект, период, отменённые и вкладка статуса — F5 и ссылка открывают тот же отбор (SHELL-21). */
+const URL_KEYS = { q: "q", project: "project", date_from: "from", date_to: "to", cancelled: "cancelled", status: "status" } as const;
+/** Последний отбор вкладки браузера: вернулся в реестр из другого раздела (адрес без отбора) — отбор тот же. */
+const SAVED_FILTERS = "production-registry-filters";
+const isDay = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
 
-/** Отбор по статусу из адреса (`?status=Принято ОТК`): F5 и ссылка открывают ту же вкладку статуса (SHELL-21). */
 function filtersFromUrl(): RegistryFilters {
-  const status = urlParam("status");
-  return (REGISTRY_STATUSES as readonly string[]).includes(status) ? { ...EMPTY_FILTERS, status: status as RegistryStatus } : EMPTY_FILTERS;
+  const cancelled = urlParam(URL_KEYS.cancelled) === "1";
+  const status = urlParam(URL_KEYS.status);
+  const known = (REGISTRY_STATUSES as readonly string[]).includes(status) || (cancelled && status === CANCELLED_STATUS);
+  return { q: urlParam(URL_KEYS.q).slice(0, 200), project: urlParam(URL_KEYS.project), date_from: isDay(urlParam(URL_KEYS.date_from)),
+    date_to: isDay(urlParam(URL_KEYS.date_to)), cancelled, status: known ? status as RegistryStatus : "" };
 }
 
+function saveFilters(filters: RegistryFilters) {
+  setUrlParam(URL_KEYS.q, filters.q || null);
+  setUrlParam(URL_KEYS.project, filters.project || null);
+  setUrlParam(URL_KEYS.date_from, filters.date_from || null);
+  setUrlParam(URL_KEYS.date_to, filters.date_to || null);
+  setUrlParam(URL_KEYS.cancelled, filters.cancelled ? "1" : null);
+  setUrlParam(URL_KEYS.status, filters.status || null);
+  try { window.sessionStorage.setItem(SAVED_FILTERS, JSON.stringify(filters)); } catch { /* без хранилища — только адрес */ }
+}
+
+/** Отбор при открытии: из адреса; адрес без отбора (пришли из другого раздела) — последний отбор этой вкладки. */
+export function initialFilters(): RegistryFilters {
+  if (Object.values(URL_KEYS).some((key) => urlParam(key))) return filtersFromUrl();
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(SAVED_FILTERS) ?? "null") as Partial<RegistryFilters> | null;
+    if (!saved) return EMPTY_FILTERS;
+    const restored: RegistryFilters = { ...EMPTY_FILTERS, ...saved, date_from: isDay(String(saved.date_from ?? "")), date_to: isDay(String(saved.date_to ?? "")) };
+    if (restored.status === CANCELLED_STATUS && !restored.cancelled) restored.status = "";
+    if (restored.status && !(REGISTRY_STATUSES as readonly string[]).includes(restored.status) && restored.status !== CANCELLED_STATUS) restored.status = "";
+    saveFilters(restored);
+    return restored;
+  } catch {
+    return EMPTY_FILTERS;
+  }
+}
+
+/** «Показано 100 КБ из 123»: список приходит с сервера страницами по 100 КБ, догружается прокруткой до низа. */
+export const shownGroupsText = (shown: number, total: number) => `Показано ${formatNumber(shown)} КБ из ${formatNumber(total)}`;
+
 export function ProductionRegistry() {
-  const [filters, setFilters] = useState<RegistryFilters>(filtersFromUrl);
+  const [filters, setFilters] = useState<RegistryFilters>(initialFilters);
   const [page, setPage] = useState<RegistryPage | null>(null);
   const [groups, setGroups] = useState<RegistryGroup[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [item, setItemId] = useState("");
-  const [itemRow, setItemRow] = useState<RegistryItem | undefined>();
-  const setItem = (id: string, row?: RegistryItem) => { setItemId(id); setItemRow(row); };
+  const [itemRow, setItemRow] = useState<{ row?: RegistryItem; grn: string }>({ grn: "" });
+  const setItem: OpenItem = (id, row, grn = "") => { setItemId(id); setItemRow({ row, grn: row?.goods?.grn || grn }); };
   const [card, setCard] = useState<RegistryGroup | null>(null);
   const request = useRef(0);
   // Один запрос карточки КБ на КБ и отбор: раскрытая строка и окно «Карточка» берут его отсюда; новый отбор — заново.
@@ -364,7 +482,7 @@ export function ProductionRegistry() {
   async function load(next: RegistryFilters, offset = 0) {
     const ticket = ++request.current;
     applied.current = next;
-    if (!offset) { kbCache.current.clear(); setEpoch((value) => value + 1); }
+    if (!offset) kbCache.current.clear();
     setLoading(true);
     setError("");
     try {
@@ -375,17 +493,19 @@ export function ProductionRegistry() {
     } catch (reason) {
       if (ticket === request.current) setError(failureText(reason, "Реестр изделий не загрузился"));
     } finally {
-      if (ticket === request.current) setLoading(false);
+      // Раскрытые КБ перечитываются вместе с новым списком, не раньше: строка, которой под новым отбором нет (КБ
+      // отменённого задания после «Отменённые задания» = нет), уходит, не спросив сервер (иначе 404 в консоли).
+      if (ticket === request.current) { setLoading(false); if (!offset) setEpoch((value) => value + 1); }
     }
   }
 
   useEffect(() => {
     void load(filters);
-    // «Назад» / «Вперёд» внутри раздела: вкладка статуса — из адреса.
+    // «Назад» / «Вперёд» внутри раздела: отбор — из адреса.
     const listener = () => {
       if (urlParam("section") !== "registry") return;  // ушли в другой раздел — экран закрывается
       const next = filtersFromUrl();
-      if (next.status === applied.current.status) return;
+      if (JSON.stringify(next) === JSON.stringify(applied.current)) return;
       setFilters(next); void load(next);
     };
     window.addEventListener("popstate", listener);
@@ -395,7 +515,7 @@ export function ProductionRegistry() {
   function apply(patch: Partial<RegistryFilters>) {
     const next = { ...filters, ...patch };
     if (patch.cancelled === false && next.status === CANCELLED_STATUS) next.status = "";
-    setUrlParam("status", next.status === CANCELLED_STATUS ? null : next.status || null);
+    saveFilters(next);
     setFilters(next);
     void load(next);
   }
@@ -406,20 +526,21 @@ export function ProductionRegistry() {
   const today = new Date();
   const monthAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
   const filtered = Boolean(filters.q || filters.project || filters.status || filters.date_from || filters.date_to);
+  const period = Boolean(filters.date_from || filters.date_to);
 
   return <section className="page registry-page">
     <header className="page-head">
       <h1>Реестр изделий</h1>
-      {page && <span className="page-count" title="Изделий и штук склада ГП по отбору">{page.items}</span>}
+      {page && <span className="page-count" title="Изделий и штук склада ГП по отбору">{formatNumber(page.items)}</span>}
       <span className="reg-period">Период: <b>{periodText(filters.date_from, filters.date_to)}</b></span>
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="seg-tabs reg-statuses" role="tablist" aria-label="Статус изделия">
       <button type="button" role="tab" aria-selected={!filters.status} className={!filters.status ? "on" : undefined} onClick={() => apply({ status: "" })}>
-        Все <span className="ship-tab-count">{all}</span></button>
+        Все <span className="ship-tab-count">{formatNumber(all)}</span></button>
       {statuses.map((status) => <button key={status} type="button" role="tab" aria-selected={filters.status === status}
         className={filters.status === status ? "on" : undefined} onClick={() => apply({ status })}>
-        {status} <span className="ship-tab-count">{counts?.[status] ?? 0}</span></button>)}
+        {status} <span className="ship-tab-count">{formatNumber(counts?.[status] ?? 0)}</span></button>)}
     </div>
     <section className="panel table-panel">
       <DataTable
@@ -431,20 +552,24 @@ export function ProductionRegistry() {
         groupLabel={(name) => `Заказ ${name}`}
         groupNote={(_name, rows) => {
           const shipped = rows.reduce((sum, row) => sum + row.counts["Отгружено"], 0);
-          // КБ без номеров считается штуками склада ГП, а не изделиями (их 0).
-          const pieces = rows.reduce((sum, row) => sum + (row.no_serials ? row.counts["Сдано на ГП"] + row.counts["Отгружено"] : row.items), 0);
-          return <span className="muted"> КБ · {pieces} шт{shipped > 0 && ` · отгружено ${shipped}`}</span>;
+          // Штуки — те же, что в статусах строк (изделия, архивные номера и штуки склада без номеров).
+          const pieces = rows.reduce((sum, row) => sum + Object.values(row.counts).reduce((total, value) => total + value, 0), 0);
+          return <span className="muted"> КБ · {formatNumber(pieces)} шт{shipped > 0 && ` · отгружено ${formatNumber(shipped)}`}</span>;
         }}
         collapsibleGroups
         renderDetail={(row) => <KbItems group={row} loadKb={loadKb} openItem={setItem} openCard={() => setCard(row)} />}
+        // Точный заводской номер — единственная КБ раскрыта сразу: статус найденного изделия виден без клика.
+        openRow={page?.exact && groups.length === 1 ? groups[0].key : undefined}
         storageKey="production-registry-groups"
         exportName="Реестр изделий по КБ"
         emptyText={loading ? "Загрузка…" : page && !page.total && !filtered
           ? "Изделий пока нет — они появляются при запуске задания" : "По отбору изделий нет — измените поиск, проект, статус или период"}
-        onSearch={(q) => apply({ q })}
+        onSearch={(q) => apply({ q: q.trim() })}
         searchedQuery={filters.q}
+        initialQuery={filters.q}
         searchLabel="Поиск"
-        searchPlaceholder="Заводской № FRX…, проект, КБ или задание"
+        searchPlaceholder="Заводской №, заказ, КБ, задание"
+        countText={(shown) => page ? shownGroupsText(shown, page.total) : ""}
         phoneCards={false}
         toolbar={<div className="reg-toolbar">
           <select aria-label="Проект" value={filters.project} disabled={loading} onChange={(event) => apply({ project: event.target.value })}>
@@ -456,13 +581,14 @@ export function ProductionRegistry() {
           <label className="reg-date">по <input type="date" aria-label="Период по" value={filters.date_to} min={filters.date_from || undefined}
             onChange={(event) => apply({ date_to: event.target.value })} /></label>
           <button type="button" className="secondary small" onClick={() => apply({ date_from: isoDay(monthAgo), date_to: isoDay(today) })}>30 дней</button>
-          {(filters.date_from || filters.date_to) && <button type="button" className="secondary small" onClick={() => apply({ date_from: "", date_to: "" })}>Всё время</button>}
+          {/* Кнопка стоит всегда (без периода — неактивна): панель не перескакивает на вторую строку после «30 дней». */}
+          <button type="button" className="secondary small" disabled={!period} onClick={() => apply({ date_from: "", date_to: "" })}>Всё время</button>
           <label className="reg-check"><input type="checkbox" checked={filters.cancelled} onChange={(event) => apply({ cancelled: event.target.checked })} /> Отменённые задания</label>
         </div>}
       />
       {page && groups.length < page.total && <LoadMore busy={loading} token={groups.length} onMore={() => void load(filters, groups.length)} />}
     </section>
     {card && <KbCardWindow group={card} loadKb={loadKb} close={() => setCard(null)} openItem={setItem} />}
-    {item && <QcItemWindow serialId={item} regRow={itemRow ? { status: itemRow.status, date: itemRow.date, grn: itemRow.goods?.grn ?? "" } : undefined} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
+    {item && <QcItemWindow serialId={item} regRow={itemRow.row ? { status: itemRow.row.status, date: itemRow.row.date, grn: itemRow.grn } : undefined} canQuality={false} instruments={[]} close={() => setItem("")} onChanged={() => void load(filters)} />}
   </section>;
 }

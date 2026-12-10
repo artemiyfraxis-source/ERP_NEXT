@@ -33,6 +33,9 @@ export interface DataColumn<T> {
   hidden?: boolean;
   /** Колонка попадает в Excel, даже когда скрыта (остальные — как видны). */
   export?: boolean;
+  /** Значение ячейки в Excel, когда `value` (сортировка, поиск) — сырое: «годно» вместо «ok», «08.12.2026» вместо ISO,
+      «1,22» с запятой. По умолчанию — `value`. */
+  exportValue?: (row: T) => CellValue;
   /** Длинный текст с переносом. */
   wrap?: boolean;
   /** Ширина колонки (px) — чтобы несколько таблиц одной страницы шли колонка в колонку. */
@@ -205,6 +208,11 @@ export interface DataTableProps<T> {
   cards?: (row: T) => ReactNode;
   /** Строки ещё не пришли: вместо «Ничего не найдено» и «Показано 0 из 0» — «Загрузка…». */
   loading?: boolean;
+  /** Подпись «Показано …» внизу, когда строки приходят с сервера страницами: «Показано 100 КБ из 123» (по умолчанию —
+      по загруженным строкам). `shown` — строк на экране. */
+  countText?: (shown: number) => ReactNode;
+  /** Раскрыть строку с этим ключом (`renderDetail`) — когда значение меняется: единственная находка точного поиска. */
+  openRow?: string;
 }
 
 type Sort = { key: string; direction: 1 | -1 } | null;
@@ -347,7 +355,7 @@ export function findOption(options: DataCellOption[], text: string): DataCellOpt
 export function tableText<T>(rows: T[], columns: DataColumn<T>[]) {
   const cell = (value: CellValue) => String(value ?? "").replace(/[\t\r\n]+/g, " ");
   const lines = [columns.map((column) => column.title).join("\t")];
-  for (const row of rows) lines.push(columns.map((column) => cell(column.value(row))).join("\t"));
+  for (const row of rows) lines.push(columns.map((column) => cell((column.exportValue ?? column.value)(row))).join("\t"));
   return lines.join("\r\n") + "\r\n";
 }
 
@@ -501,6 +509,8 @@ export function DataTable<T>({
   blockSection,
   blockColumns,
   loading = false,
+  countText,
+  openRow,
 }: DataTableProps<T>) {
   // Blocks always sort inside every group (the groups keep the screen's order); a list without groups is one block.
   const groupSort = groupSortProp || blocks;
@@ -567,6 +577,7 @@ export function DataTable<T>({
   const [titles, setTitles] = useState<Record<string, string>>(saved.titles ?? {});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<string | null>(null);
+  useEffect(() => { if (openRow) setExpanded(openRow); }, [openRow]);
   const [limit, setLimit] = useState(pageSize);
   const [choosingColumns, setChoosingColumns] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -597,7 +608,13 @@ export function DataTable<T>({
   useEffect(() => {
     const root = rootRef.current;
     if (!root || typeof ResizeObserver === "undefined") return;
-    const sync = () => root.style.setProperty("--detail-width", `${root.clientWidth}px`);
+    // the visible width of the scroll box: the root's width without its own padding (`.panel > .data-table` has 16 px a side),
+    // otherwise the right edge of a wide table's opened row (its buttons) is cut off
+    const sync = () => {
+      const style = window.getComputedStyle(root);
+      const padding = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+      root.style.setProperty("--detail-width", `${root.clientWidth - padding}px`);
+    };
     sync();
     const observer = new ResizeObserver(sync);
     observer.observe(root);
@@ -1875,7 +1892,8 @@ export function DataTable<T>({
       {/* Blocks: the counts are in the block headings and the keys under the toolbar's «?» — only an edit's result shows here. */}
       {!compact && (!blocks || note) && (
         <div className="table-footer">
-          {!blocks && !(loading && !rows.length) && <span>Показано {shown.length} из {filtered.length}{filtered.length !== rows.length ? ` (всего ${rows.length})` : ""}</span>}
+          {!blocks && !(loading && !rows.length) && <span>{countText && filtered.length === rows.length ? countText(shown.length)
+            : <>Показано {shown.length} из {filtered.length}{filtered.length !== rows.length ? ` (всего ${rows.length})` : ""}</>}</span>}
           {note && <span className={`dt-edit-note tone-${note.tone}`} role="status">{note.text}</span>}
           {!note && !blocks && hasEditing && !(loading && !rows.length) && <span className="dt-edit-hint">{EDIT_HINT}</span>}
         </div>
