@@ -16,7 +16,16 @@ def migrated(tmp_path, monkeypatch):
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
     path = tmp_path / "runtime.db"
     command.upgrade(_config(path), "0172_resource_unit_ids")  # 0170 tables, machines by unit id
-    return f"sqlite+pysqlite:///{path.as_posix()}"
+    url = f"sqlite+pysqlite:///{path.as_posix()}"
+    # 0265: the kitset repository reads the card with its КБ exclusions (one join) — the table the current code reads.
+    from app.modules.techcards.kitset_infrastructure import KitExclusionRow
+
+    engine = create_engine(url)
+    try:
+        KitExclusionRow.__table__.create(engine)
+    finally:
+        engine.dispose()
+    return url
 
 
 @pytest.mark.parametrize(("value", "expected"), [(None, False), ("0", False), ("1", True)])

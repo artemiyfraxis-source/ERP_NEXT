@@ -167,6 +167,8 @@ def database(tmp_path, monkeypatch):
             connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {column} VARCHAR(255)"))
         # 0242: partner project links (load_kitset checks adoption)
         Base.metadata.tables["techcard_partner_projects"].create(connection)
+        # 0265: КБ exclusions — the kitset repository reads the card joined with them (empty here: no exclusions then).
+        Base.metadata.tables["techcard_kit_exclusions"].create(connection)
     sessions =sessionmaker(bind=engine, expire_on_commit=False, class_=Session)
     app.state.production_uow_factory = lambda: SqlAlchemyProductionUnitOfWork(sessions)
     app.state.techcards_uow_factory = lambda: SqlAlchemyTechcardsUnitOfWork(sessions)

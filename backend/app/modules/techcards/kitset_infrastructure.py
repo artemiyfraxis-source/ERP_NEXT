@@ -174,7 +174,7 @@ class SqlAlchemyKitsetRepository:
             statement = statement.where(where)
         found: dict[str, tuple[KitsetRow, list[KitExclusion]]] = {}
         for card, exclusion in self.session.execute(statement):
-            entry = found.setdefault(card.project, (card, []))
+            entry = found.setdefault(card.project_key, (card, []))
             if exclusion is not None:
                 entry[1].append(_exclusion(exclusion))
         return [(card.project_key, self._domain(card, tuple(exclusions))) for card, exclusions in found.values()]

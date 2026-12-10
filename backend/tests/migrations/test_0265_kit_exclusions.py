@@ -110,6 +110,48 @@ def test_one_live_exclusion_per_kb_and_history_stays_as_rows(database):
         assert connection.execute(f"SELECT count(*) FROM {TABLE}").fetchone()[0] == 4
 
 
+def test_postgresql_refuses_a_lower_case_cyrillic_index():
+    """SQLite's UPPER folds ASCII only, so «кб4» passes the CHECK there; PostgreSQL folds Cyrillic and refuses it.
+    Opt-in like the other PostgreSQL tests: loopback database erp_stock_test, an isolated schema dropped afterwards."""
+    import os
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from sqlalchemy.engine import make_url
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.pool import NullPool
+    from sqlalchemy.schema import CreateSchema, DropSchema
+
+    from app.modules.techcards.kitset_infrastructure import KitExclusionRow
+
+    raw = os.environ.get("ERP_TEST_POSTGRES_URL")
+    if raw is None:
+        pytest.skip("ERP_TEST_POSTGRES_URL is not set (PostgreSQL CHECK not verified)")
+    url = make_url(raw)
+    if url.host not in {"localhost", "127.0.0.1", "::1"} or url.database != "erp_stock_test":
+        pytest.fail("PostgreSQL tests require loopback database erp_stock_test")
+    url = url.set(drivername="postgresql+psycopg")
+    schema = f"erp_kit_exclusions_{uuid4().hex}"
+    admin = create_engine(url, poolclass=NullPool)
+    engine = create_engine(url, poolclass=NullPool, connect_args={"options": f"-csearch_path={schema}"})
+    with admin.begin() as connection:
+        connection.execute(CreateSchema(schema))
+    try:
+        KitExclusionRow.__table__.create(engine)
+        insert = text(f"INSERT INTO {TABLE} (id, project_key, project, item_index, reason, excluded_by, excluded_at) "
+                      "VALUES (:id, '663К.3', '663К.3', :index, 'Снята', 'Т', now())")
+        with engine.begin() as connection:
+            connection.execute(insert, {"id": uuid4(), "index": "КБ4"})
+        with pytest.raises(IntegrityError, match="ck_techcard_kit_exclusions_index"):
+            with engine.begin() as connection:
+                connection.execute(insert, {"id": uuid4(), "index": "кб4"})
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(DropSchema(schema, cascade=True))
+        admin.dispose()
+
+
 def test_seeder_fills_the_new_table_for_the_next_migration(tmp_path, monkeypatch):
     """CI seeds head-1 before the next migration: the table must take the seeder's rows under its checks."""
     monkeypatch.delenv("ERP_DATABASE_URL", raising=False)
