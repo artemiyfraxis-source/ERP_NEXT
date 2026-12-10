@@ -1,10 +1,10 @@
 import { expect, it } from "vitest";
-import { auditDetails, auditEventName, auditModule } from "./auditLabels";
+import { AUDIT_MODULES, auditActorName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
 
 it("names events in Russian and falls back to the module for unknown ones", () => {
   expect(auditEventName("warehouse.written_off")).toBe("Списание со склада");
   expect(auditEventName("requests.reorder_requested")).toBe("Запрошена дозакупка");
-  expect(auditEventName("shipping.something_new")).toBe("Отгрузка: something new");
+  expect(auditEventName("shipping.something_new")).toBe("Отгрузка: прочее событие");
   expect(auditModule("techcards.project_issued")).toBe("Техкарты");
   expect(auditModule("requests.reorder_requested")).toBe("Заявки");
 });
@@ -62,7 +62,7 @@ it("names «Готово» in the cutting queue and shows who pressed it, withou
   })).toBe("проект: 708К. · КБ: КБ3 · задание: ПЗ-26-0007 · кол-во: 120 · исполнитель: Оператор · нажал: Мастер");
   // A receipt written before the rename keeps `key` (the replay key) and no names; a plain `key` elsewhere stays.
   expect(auditDetails({ key: "press-1", fingerprint: "ab12cd", quantity: 3, result: { notice: "Готово" } })).toBe("кол-во: 3");
-  expect(auditDetails({ key: "ООО Ромашка", supplier: "Ромашка" })).toBe("key: ООО Ромашка · supplier: Ромашка");
+  expect(auditDetails({ key: "ООО Ромашка", supplier: "Ромашка" })).toBe("ключ: ООО Ромашка · поставщик: Ромашка");
 });
 
 it("names the access-level events and the level and flag details in Russian", () => {
@@ -91,4 +91,66 @@ it("names the acceptance rollback and reads the confirm beyond handed-over in wo
   expect(auditDetails({ beyond_tasks: { confirmed_by: "Алексей", handed_over: "0", accepted: "2", beyond: "2", has_tasks: false } }))
     .toBe("Заданий в ERP нет · принято 2 · сверх 2 · подтвердил Алексей");
   expect(auditDetails({ beyond_tasks: { handed_over: "0", accepted: "5", beyond: "5" } })).not.toMatch(/beyond|object/);
+});
+
+it("turns the technical details of identity events into Russian", () => {
+  expect(auditDetails({ client_key: "client:12ca", identifier_hash: "ab" })).toBe("");
+  expect(auditDetails({ client_key: "client:12ca", method: "pin" })).toBe("способ: PIN");
+  expect(auditDetails({ login: "volkov.op", changes: "{}", password: "сменён" })).toBe("логин: volkov.op · пароль: изменён");
+  expect(auditDetails({ login: "petrov", changes: JSON.stringify({ site: ["ЦАР", "ЖУК"], active: [true, false] }) }))
+    .toBe("логин: petrov · изменения: площадка: ЦАР → ЖУК; активен: да → нет");
+  expect(auditDetails({ login: "x", changes: JSON.stringify({ fulfillment: ["", "edit"], handout: ["view", "none"] }) }))
+    .toBe("логин: x · изменения: Комплектация — набор (резерв): закрыт → полный; Выдача и возвраты со списанием: просмотр → закрыт");
+  expect(auditDetails({ level: "pm", changes: JSON.stringify({ access_level: ["foreman", "pm"] }) }))
+    .toBe("уровень: Менеджер по проектам · изменения: уровень доступа: Бригадир → Менеджер по проектам");
+});
+
+it("names system actors, extra sections and the events of the seeded journal without Latin", () => {
+  expect(auditActorName("ERP Integration")).toBe("Интеграция ERP");
+  expect(auditActorName("Identity")).toBe("Система входа");
+  expect(auditActorName("Орлова Анна")).toBe("Орлова Анна");
+  expect(auditModule("production.qc_accepted")).toBe("ОТК");
+  expect(auditModule("production.instrument_registered")).toBe("Оборудование");
+  expect(auditModule("production.launched")).toBe("Производство");
+  expect(auditModule("identity.login_succeeded")).toBe("Сотрудники и вход");
+  expect(AUDIT_MODULES.map((item) => item.label)).toEqual(expect.arrayContaining(["ОТК", "Оборудование", "Вход и выход"]));
+  expect(eventNameSearch("заведён").types).toContain("identity.user_created");
+  expect(eventNameSearch("  ")).toEqual({ types: [], truncated: false, tooShort: false });
+  expect(eventNameSearch("о")).toEqual({ types: [], truncated: false, tooShort: true });
+  expect(eventNameSearch("сохранён").types.length).toBeGreaterThan(0);
+  expect(eventNameSearch("ена").truncated).toBe(true);
+  // The event types and detail keys of the demo journal (stand 1, 303 events): nothing in Latin but the grey code line.
+  const seeded: Array<[string, Record<string, unknown>]> = [
+    ["references.coax_vswr_bands_filled", { rows: 4, kept: 1, missing: 0, dry_run: false }],
+    ["references.coax_names_imported", { cables_changed: 1, aliases_added: 2, aliases_removed: 0, full_names_changed: 1, aliases: 3, refused: 0, dry_run: false }],
+    ["identity.login_succeeded", { client_key: "client:12ca" }],
+    ["identity.user_created", { login: "a", email: "a@b.c", name: "Иванов", department: "Склад", role: "r", access_level: "storekeeper", site: "ЦАР", pin: "назначен", site_master: true, shop_worker: false }],
+    ["identity.user_access_saved", { login: "a", changes: JSON.stringify({ warehouse: ["", "view"] }) }],
+    ["grn.quick_accepted", { assigned: 2, errors: 0 }],
+    ["purchasing.rfq_created", { number: "Р-1", lines: 2, suppliers: 3, declined: 0 }],
+    ["production.marking_profile_created", { equipment_id: "x", name: "Профиль", copy_from: "y", width_mm: 40, height_mm: 20 }],
+    ["production.instrument_registered", { source: "склад", legacy_unit_id: "1", before: {}, after: {}, inventory_number: "СИ-1", kind: "ВАЦ", category: "К", parent_id: "p", quantity: 1, warehouse_grn: "ГРН", warehouse_writeoff_id: "w" }],
+    ["shipping.addressee_set", { project: "708К.4", fields: ["carrier"], before_carrier: "СДЭК", after_carrier: "ПЭК" }],
+    ["shipping.pack_permission_changed", { project: "708К.4", item_index: 1, before: "нет", quantity: 2, version: 2, shipment: "ОТ-1", shipment_id: "i" }],
+    ["techcards.scheme_corrected", { project: "1", item_index: 1, card_id: "c", revision: 2, mode: "ручной", ops: 4, auto_route: "а", final_route: "б", changes: "{}" }],
+    ["receiving.inspected", { legacy_id: "1", from_status: "а", to_status: "б", verdict: "принято", grn: "ГРН", grn_id: "i", grn_category: "к", quality_state: "ок", quality_basis: "акт", quality_version: 1, fact_quantity: 3, accepted_quantity: 3 }],
+  ];
+  for (const [type, details] of seeded) {
+    const text = `${auditEventName(type)} ${auditDetails(details)}`;
+    expect(text, type).not.toMatch(/[a-z]{3,}/);
+  }
+});
+
+it("shortens a background job error to one Russian line", () => {
+  expect(errorSummary("KeyError: 'recipient' Traceback (most recent call last): ...")).toBe("В задании не хватило поля «recipient»");
+  expect(errorSummary("partner projects: FeedError: лента партнёра: ответ 502")).toBe("Лента партнёра: ответ 502");
+  expect(errorSummary("Traceback (most recent call last):\n  File x\nhttpx.ConnectError: connection refused")).toBe("Внешний сервис не ответил");
+  expect(errorSummary("boom")).toBe("Техническая ошибка выполнения задания");
+  expect(errorSummary(null)).toBe("");
+});
+
+it("never prints a value stored under pin, password, token, secret or hash", () => {
+  expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
+    .toBe("PIN: задан · пароль: изменён");
+  expect(auditDetails({ pin: "", password: null })).toBe("");
 });

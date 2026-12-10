@@ -1,0 +1,11 @@
+.operations-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 16px; margin: 0 0 8px; }
+.operations-filters label { display: grid; gap: 2px; color: var(--muted-foreground); font-size: 12px; }
+.operations-filters input, .operations-filters select { width: auto; min-height: var(--control-h); }
+.operations-more { display: flex; align-items: center; gap: 16px; margin: 12px 0 24px; color: var(--muted-foreground); font-size: 13px; }
+.operations-failures > .operations-fail-row { display: grid; align-items: start; grid-template-columns: minmax(200px, 1fr) 110px minmax(260px, 3fr) 190px auto; gap: 8px 16px; border-top: 1px solid var(--border); padding: 8px 0; font-size: 13px; }
+.operations-failures > .operations-fail-row.operations-bg-head { border-top: 0; padding-top: 0; }
+.operations-fail-name { display: grid; gap: 2px; }
+.operations-fail-text details { margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.operations-fail-text summary { cursor: pointer; }
+.operations-fail-text pre { max-height: 160px; margin: 4px 0 0; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; }
+@media (max-width: 1100px) { .operations-fail-row { grid-template-columns: 1fr; } .operations-failures .operations-bg-head { display: none; } }

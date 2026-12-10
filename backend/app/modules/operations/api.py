@@ -1,7 +1,7 @@
 """Portal inbox, the module tasks of a project, plus restricted audit and outbox diagnostics."""
 
 from collections.abc import Callable
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from app.modules.production.plan import normalize_project_number
-from app.shared.clock import moscow_now
+from app.shared.clock import MOSCOW, moscow_now
 from app.shared.http_auth import (
     Principal,
     access_admin_principal,
@@ -137,21 +137,61 @@ def delete_many(
     return {"deleted": deleted, "unread": unread}
 
 
+_AUDIT_PARAMS = frozenset({
+    "event_type", "aggregate_id", "limit", "actor", "q", "q_event", "date_from", "date_to", "before",
+})
+
+def _audit_cursor(value: str) -> tuple[datetime, UUID]:
+    """`before` = «<occurred_at ISO>|<id>» of the last row already shown."""
+    try:
+        moment, _, row_id = value.rpartition("|")
+        return datetime.fromisoformat(moment), UUID(row_id)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="Некорректный курсор журнала") from None
+
+
+def _day_start(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=MOSCOW)
+
+
 @router.get("/api/operations/audit")
 def audit(
+    request: Request,
     _principal: Annotated[Principal, Depends(operations_view_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
-    event_type: Annotated[str, Query(max_length=128)] = "",
+    event_type: Annotated[list[Annotated[str, Field(max_length=128)]], Query(max_length=40)] = (),
     aggregate_id: UUID | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    actor: Annotated[str, Query(max_length=255)] = "",
+    q: Annotated[str, Query(max_length=200)] = "",
+    q_event: Annotated[list[Annotated[str, Field(max_length=128)]], Query(max_length=200)] = (),
+    date_from: date | None = None,
+    date_to: date | None = None,
+    before: Annotated[str, Query(max_length=100)] = "",
 ) -> dict:
+    """The journal page by page: filters (event type contains, actor, text, period `date_from`..`date_to` inclusive in
+    Moscow days), newest first, `before` = the previous page's `next_before`. `total` = events in the whole filter.
+    A parameter the endpoint does not know is refused, never silently ignored."""
+    unknown = sorted(set(request.query_params) - _AUDIT_PARAMS)
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Неизвестные параметры журнала: {', '.join(unknown)}")
+    if date_from and date_to and date_to < date_from:
+        raise HTTPException(status_code=422, detail="Конец периода раньше начала")
+    cursor = _audit_cursor(before) if before else None
     with uow_factory() as uow:
-        rows = uow.operations.audit(
-            event_type=event_type.strip(),
+        page = uow.operations.audit(
+            event_types=tuple(item.strip() for item in event_type if item.strip()),
             aggregate_id=aggregate_id,
             limit=limit,
+            actor=actor.strip(),
+            text=q.strip(),
+            text_events=tuple(q_event),
+            since=_day_start(date_from) if date_from else None,
+            until=_day_start(date_to + timedelta(days=1)) if date_to else None,
+            before=cursor,
+            with_actors=cursor is None,
         )
-    return {"events": [{
+    events = [{
         "id": str(row["id"]),
         "aggregate_id": str(row["aggregate_id"]),
         "event_type": row["event_type"],
@@ -159,7 +199,14 @@ def audit(
         "department": row["department"],
         "occurred_at": row["occurred_at"].isoformat(),
         "details": row["details"],
-    } for row in rows]}
+    } for row in page["events"]]
+    last = events[-1] if events else None
+    return {
+        "events": events,
+        "total": page["total"],
+        "next_before": f"{last['occurred_at']}|{last['id']}" if last and page["more"] else None,
+        "actors": page["actors"],
+    }
 
 
 def _iso(value: datetime | None) -> str | None:
@@ -216,6 +263,10 @@ def outbox(
             "attempts": row["attempts"],
             "error": row["error"],
             "dead": row["dead"],
+            "created_at": _iso(row["created_at"]),
+            "failed_at": _iso(row["failed_at"]),
+            "next_attempt_at": _iso(row["next_attempt_at"]),
+            "reference": row["reference"],
         } for row in counts["failures"]],
         # «Повторить» on a stopped job: the administrator's command, journalled (POST …/retry).
         "can_retry": principal.full_access and not principal.service,

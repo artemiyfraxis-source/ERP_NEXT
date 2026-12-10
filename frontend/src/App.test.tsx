@@ -749,7 +749,7 @@ it("opens the restricted operations journal by the operations key", async () => 
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/auth/me") return json(as("tech_lead", { operations: "view" }));
-    if (path === "/api/operations/audit") return json({ events: [] });
+    if (path.startsWith("/api/operations/audit")) return json({ events: [], total: 0, next_before: null, actors: [] });
     if (path === "/api/operations/outbox") return json({ total: 0, published: 0, pending: 0, dead: 0, failures: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -757,7 +757,7 @@ it("opens the restricted operations journal by the operations key", async () => 
   render(<App />);
 
   expect(await screen.findByRole("heading", { name: "Системный журнал", level: 1 })).toBeInTheDocument();
-  expect(await screen.findByText("Событий в этом разделе нет.")).toBeInTheDocument();
+  expect(await screen.findByText("Событий за этот период и отбор нет.")).toBeInTheDocument();
 });
 
 it("does not pretend to log out when the server cannot revoke the session", async () => {

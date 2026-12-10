@@ -197,3 +197,114 @@ def test_audit_is_restricted_to_management_and_admin(operations_api):
     assert allowed.status_code == 200
     assert allowed.json()["events"][0]["event_type"] == "request.created"
     assert health.json()["dead"] == 0
+
+
+def _admin_sees_journal(actor):
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=actor, email="admin@example.test", roles=frozenset({"admin"}), permissions={"operations": "edit"},
+    )
+
+
+def _fill_journal(count: int = 7):
+    """`count` events one minute apart on 9 Sep 2026 (+ the fixture's 22 Sep one); two share the same instant."""
+    factory = app.state.operations_uow_factory
+    people = [Actor(UUID(int=n), name, "Склад") for n, name in ((1, "Иванов"), (2, "Петров"))]
+    with factory() as uow:
+        repo = SqlAlchemyAuditRepository(uow.session)
+        for index in range(count):
+            moment = datetime(2026, 9, 9, 10, min(index, count - 2))  # the last two events share a minute
+            repo.add(AuditEvent(
+                id=UUID(int=1000 + index), aggregate_id=UUID(int=2000 + index),
+                event_type="warehouse.moved" if index % 2 else "identity.login_succeeded",
+                actor=people[index % 2], occurred_at=moment, details={"note": f"memo {index}"},
+            ))
+        uow.session.commit()
+
+
+def test_audit_pages_never_skip_or_repeat_and_count_the_whole_filter(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    _fill_journal(7)
+
+    seen, cursor, totals = [], "", set()
+    for _ in range(10):
+        body = client.get("/api/operations/audit", params={"limit": 3, **({"before": cursor} if cursor else {})}).json()
+        seen += [event["id"] for event in body["events"]]
+        totals.add(body["total"])
+        cursor = body["next_before"]
+        if not cursor:
+            break
+    assert totals == {8}
+    assert len(seen) == 8 and len(set(seen)) == 8
+    first = client.get("/api/operations/audit", params={"limit": 500}).json()
+    assert [event["id"] for event in first["events"]] == seen  # one total order: newest first, ties by id
+    assert first["next_before"] is None
+    assert {"name": "Иванов", "department": "Склад"} in first["actors"]
+
+
+def test_audit_filters_period_actor_text_and_type(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    _fill_journal(7)
+    get = lambda **params: client.get("/api/operations/audit", params=params).json()
+
+    assert get(date_from="2026-09-22")["total"] == 1
+    assert get(date_to="2026-09-21")["total"] == 7
+    assert get(date_from="2026-09-09", date_to="2026-09-09")["total"] == 7
+    assert get(actor="Петров")["total"] == 3
+    assert get(q="memo 4")["total"] == 1
+    assert get(q="WAREHOUSE")["total"] == 3
+    assert get(q="нет такого", q_event="request.created")["total"] == 1
+    assert get(event_type=["warehouse.", "request"])["total"] == 4
+    assert get(date_from="2026-09-09", actor="Иванов", event_type="identity.")["total"] == 4
+    # an actor filter does not narrow the list of people offered by the period
+    assert {item["name"] for item in get(actor="Петров")["actors"]} >= {"Иванов", "Петров"}
+
+
+def test_audit_refuses_what_it_does_not_understand(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    unknown = client.get("/api/operations/audit", params={"offset": 100, "search": "x"})
+    assert unknown.status_code == 422 and "offset" in unknown.json()["detail"]
+    assert client.get("/api/operations/audit", params={"before": "garbage"}).status_code == 422
+    assert client.get("/api/operations/audit", params={"date_from": "2026-09-10", "date_to": "2026-09-01"}).status_code == 422
+    assert client.get("/api/operations/audit", params={"limit": 501}).status_code == 422
+
+
+def test_outbox_failures_carry_time_and_object(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    from app.shared.persistence import OutboxMessageRow
+
+    with app.state.operations_uow_factory() as uow:
+        uow.session.add(OutboxMessageRow(
+            id=UUID(int=77), topic="notification.requested", idempotency_key="k-77",
+            created_at=datetime(2026, 9, 22, 9, 0), payload={"recipient": "a@b.c", "number": "СМ-9"},
+            attempt_count=5, last_error="KeyError: 'recipient'", dead_lettered_at=datetime(2026, 9, 22, 9, 5),
+        ))
+        uow.session.commit()
+    failure = client.get("/api/operations/outbox").json()["failures"][0]
+    assert failure["reference"] == "СМ-9"  # an object reference, never the recipient's address
+    assert failure["failed_at"].startswith("2026-09-22T09:05")
+
+
+def test_outbox_failure_never_shows_an_address_as_the_object(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    from app.shared.persistence import OutboxMessageRow
+
+    with app.state.operations_uow_factory() as uow:
+        uow.session.add(OutboxMessageRow(
+            id=UUID(int=78), topic="notification.requested", idempotency_key="k-78",
+            created_at=datetime(2026, 9, 22, 9, 0), payload={"recipient": "a@b.c", "email": "x@y.z", "title": "Тема"},
+            attempt_count=5, last_error="boom", dead_lettered_at=datetime(2026, 9, 22, 9, 5),
+        ))
+        uow.session.commit()
+    assert client.get("/api/operations/outbox").json()["failures"][0]["reference"] == ""
+
+
+def test_audit_event_type_items_are_length_bounded(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    assert client.get("/api/operations/audit", params={"event_type": "x" * 129}).status_code == 422
+    assert client.get("/api/operations/audit", params={"q_event": "x" * 129}).status_code == 422
