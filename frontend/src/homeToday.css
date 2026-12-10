@@ -25,6 +25,7 @@
 .home-deed-action { width: 1%; text-align: right; }
 .home-deed-action button { min-width: 96px; }
 .home-deeds-foot { margin: 0; padding: 8px 16px 12px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; }
+.home-deeds-help { margin: 0; padding: 14px 16px 6px; border-top: 1px solid var(--border); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
 .home-deeds-pending { margin: 0; padding: 8px 16px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 13px; }
 .home-empty { padding: 24px !important; }
 

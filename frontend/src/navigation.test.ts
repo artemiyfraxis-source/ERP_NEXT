@@ -2,7 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { ACCESS_LEVEL_LABELS, accessLevelLabel, type AccessMode, type Principal } from "./api";
 import {
-  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, myWork, navKey, procurementMenuTab, runsTheSystem, sectionOfTab,
+  ALIAS_PARAMS, BLOCKS, SECTION_ALIASES, MOVED_TABS, MOVED_TAB_NAMES, NAV, canAct, canSee, hasFullAccess, isSection, isViewOnly, manualJobsDestination, myWork, navKey, worksByDepartment, procurementMenuTab, runsTheSystem, sectionOfTab,
   openSection, openUpdCard, setUrlParam, useUrlChoice, visibleBlocks, visibleNav,
 } from "./navigation";
 
@@ -495,4 +495,38 @@ it("«Моя работа» names a tab item by its tab", () => {
   const items = myWork(as("foreman", { ...FOREMAN, quality: "edit" }));
   expect(items.map((item) => item.label)).toEqual(["ОТК", "Реестр изделий", "Средства измерений"]);
   expect(myWork(as("commercial", { procurement: "edit" }))[0].label).toBe("Сегодня");
+});
+
+// «Моя работа» по отделу сотрудника: тот же уровень и те же права, другая работа.
+const inDepartment = (person: Principal, department: string): Principal => ({ ...person, user: { ...person.user, department } });
+it.each([
+  ["Склад", "foreman", FOREMAN, ["receiving", "stock", "kitting", "intake"]],
+  ["Производственный отдел", "foreman", FOREMAN, ["production", "myops", "machines"]],
+  ["Отдел технического контроля (ОТК)", "foreman", FOREMAN, ["quality", "registry", "references:ob_measuring"]],
+  ["Отдел снабжения", "tech_lead", TECH_LEAD, ["procurement:today", "procurement:requests", "procurement:orders", "primarydocs"]],
+  ["Технический отдел", "tech_lead", TECH_LEAD, ["techcards", "projects", "references"]],
+  ["Монтажный отдел", "operator", OPERATOR, ["myops", "machines"]],
+] as const)("«Моя работа» отдела «%s» на уровне %s", (department, level, matrix, keys) => {
+  const person = inDepartment(as(level, { ...matrix, ...FILE }), department);
+  expect(myWork(person).map(navKey)).toEqual(keys);
+  expect(worksByDepartment(person)).toBe(true);
+});
+
+it("a storekeeper and a master on one level get different «Моя работа»; an unknown department and full access change nothing", () => {
+  const level = as("foreman", { ...FOREMAN, ...FILE });
+  expect(myWork(inDepartment(level, "Склад")).map(navKey)).not.toEqual(myWork(inDepartment(level, "Производственный отдел")).map(navKey));
+  expect(myWork(inDepartment(level, "КБ")).map(navKey)).toEqual(myWork(level).map(navKey));
+  expect(worksByDepartment(inDepartment(level, "КБ"))).toBe(false);
+  const admin = inDepartment(as("admin", {}), "Склад");
+  expect(myWork(admin).map(navKey)).toEqual(["staff", "access", "operations"]);
+  expect(worksByDepartment(admin)).toBe(false);
+});
+
+it("«Моя работа» отдела never holds a screen the person may not open", () => {
+  const buyerReader = inDepartment(as("commercial", { projects: "view", warehouse: "view", production: "view" }), "Склад");
+  const open = new Set(visibleNav(buyerReader).map(navKey));
+  expect(myWork(buyerReader).every((item) => open.has(navKey({ ...item, tab: undefined })) || open.has(navKey(item)))).toBe(true);
+  // Reader of procurement: no «Сегодня» tab; a department with nothing open falls back to the rights (here: nothing).
+  expect(myWork(inDepartment(as("commercial", {}), "Отдел снабжения"))).toEqual([]);
+  expect(myWork(inDepartment(as("commercial", { procurement: "view" }), "Отдел снабжения")).some((item) => item.tab === "today")).toBe(false);
 });

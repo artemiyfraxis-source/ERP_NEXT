@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Principal, ProductionTask } from "./api";
 import type { NavItem } from "./navigation";
-import { deedGroups, moscowDayEnd, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { deedGroups, helpDeeds, moscowDayEnd, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 
 const row = (key: string, group: string, count: number, date: string | null = null, section = "receiving"): TodayRow => ({
@@ -77,4 +77,16 @@ it("an inspector without the reference books still sees «Отдать на по
 it("ends the shop day at the Moscow midnight, whatever the browser's zone", () => {
   expect(moscowDayEnd("2026-12-10").toISOString()).toBe("2026-12-10T21:00:00.000Z");
   expect(moscowDayEnd("2026-12-31").toISOString()).toBe("2026-12-31T21:00:00.000Z");
+});
+
+it("puts a department's own deeds first and the rest under «Могу помочь»; no department mapping — rows as before", () => {
+  const master: Principal = { user: { id: "1", email: "", name: "", department: "Производственный отдел" }, roles: ["foreman"], access_level: "foreman",
+    permissions: { production: "edit", myops: "edit", receiving: "edit", warehouse: "edit", fulfillment: "edit" } };
+  const rows = [row("a", "Приёмка", 2), row("b", "Задания", 1, null, "production")];
+  const work = myWork(master);
+  expect(myDeeds(rows, master, work).map((item) => item.key)).toEqual(["b"]);
+  expect(helpDeeds(rows, master, work).map((item) => item.key)).toEqual(["a"]);
+  const stranger = { ...master, user: { ...master.user, department: "КБ" } };
+  expect(helpDeeds(rows, stranger, myWork(stranger))).toEqual([]);
+  expect(helpDeeds(rows, { ...master, roles: ["admin"], access_level: "admin" }, [])).toEqual([]);
 });
