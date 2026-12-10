@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiError, shippingApi, type Shipment } from "./api";
-import { Readiness, ShipmentDataWindow } from "./ShipmentData";
+import { attachUpdFile, Readiness, ShipmentDataWindow } from "./ShipmentData";
 
 vi.mock("./ScanAgent", () => ({
   useScanAgent: () => ({ begin: async () => null, dialogs: () => null }),
@@ -213,5 +213,28 @@ describe("ShipmentDataWindow read-only mode", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Исправление истории сохранено");
     expect(screen.queryByRole("button", { name: "Записать исправление" })).not.toBeInTheDocument();
     expect(correction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("attachUpdFile", () => {
+  const scanAnswer = { scan_file: "/api/stock/receipts/files/f1", recognised: { supplier: "", inn: "", upd_number: "773", upd_date: "2026-12-10", invoice_number: "", invoice_date: "" } };
+  const sent = async (upd_type: string) => {
+    const applied: Array<Record<string, unknown>> = [];
+    const done = { ...source, id: "s1", version: 4, upd_type, upd_number: "", upd_date: null, upd_url: "" } as unknown as Shipment;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const json = (data: unknown) => new Response(JSON.stringify(data), { status: 200, headers: { "Content-Type": "application/json" } });
+      if (url.endsWith("/upd-scan/file")) return json({ result: scanAnswer, status: "done" });
+      applied.push(JSON.parse(String(init?.body)));
+      return json({ status: "applied", shipment: done, invoice: "" });
+    }));
+    await attachUpdFile({ ...done, version: 3 } as Shipment, new File(["%PDF"], "upd.pdf", { type: "application/pdf" }), () => true);
+    return applied[0];
+  };
+  it("PDF к отправке «ЭДО» уходит с edo — тип не переписывается на «БУМАГА»", async () => {
+    expect((await sent("ЭДО")).edo).toBe(true);
+  });
+  it("PDF к бумажной отправке edo не несёт", async () => {
+    expect((await sent("БУМАГА")).edo).toBeUndefined();
   });
 });

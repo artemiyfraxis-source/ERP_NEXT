@@ -11,6 +11,8 @@ import { PageWindow } from "./PageWindow";
 import { daysUntil } from "./productionGraph";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
+import { parseDecimal } from "./decimalInput";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { DataChip, Readiness, UPD_TYPES, updLabel } from "./ShipmentData";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
 import { StatusChip as SharedChip } from "./StatusChip";
@@ -175,6 +177,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
   const { canManage, canWarehouse, canEdit, canUnship } = rights;
   const [documents, setDocuments] = useState({ upd_type: shipment.inherited.includes("upd_type") ? "" : shipment.upd_type ?? "", upd_number: shipment.upd_number, upd_date: shipment.upd_date ?? "", track_number: shipment.track_number });
   const [requested, setRequested] = useState<Record<string, string>>({});
+  const [requestedProblems, setRequestedProblems] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState(false);
   const [rollback, setRollback] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
@@ -189,10 +192,15 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
     if (!file) return;
     void mutate(`upd:${shipment.id}`, async () => shippingApi.uploadUpd(shipment.id, shipment.version, await readFile(file)), "УПД приложена");
   };
-  const saveRequested = (lineId: string, current: string) => {
+  /** «Заказано»: «2,5» — два с половиной (через `parseDecimal`); не число / 0 / дробные штуки — отказ под полем, запрос не уходит. */
+  const saveRequested = (lineId: string, current: string, unit: string) => {
     const value = requested[lineId];
-    if (value === undefined || value === "" || num(value) === num(current)) return;
-    void mutate(`qty:${lineId}`, () => shippingApi.setRequested(shipment.id, shipment.version, lineId, value), "Заказанное количество сохранено");
+    if (value === undefined) return;
+    const checked = checkQuantity(value, { unit });
+    if (isQuantityError(checked)) { setRequestedProblems({ ...requestedProblems, [lineId]: checked.error }); return; }
+    setRequestedProblems({ ...requestedProblems, [lineId]: "" });
+    if (checked.value === num(current)) { setRequested({ ...requested, [lineId]: current }); return; }
+    void mutate(`qty:${lineId}`, () => shippingApi.setRequested(shipment.id, shipment.version, lineId, checked.text), "Заказанное количество сохранено");
   };
   const pickedLines = shipment.lines.filter((line) => num(line.picked) > 0);
   const pickedUnits = round2(pickedLines.reduce((sum, line) => sum + num(line.picked), 0));
@@ -243,7 +251,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
       <thead><tr><th>Позиция</th><th>Наименование</th><th className="num">Заказано</th><th className="num">Упаковано</th><th className="num">Недобор</th><th>ГРН</th>{canWarehouse && <th aria-label="Возврат" />}</tr></thead>
       <tbody>{shipment.lines.map((line) => <tr key={line.id}>
         <td><strong>{line.project} · {line.item_index}</strong></td><td className="ship-name">{line.name}</td>
-        <td className="num">{canEdit && open ? <input className="ship-qty" aria-label={`Заказано ${line.item_index}`} type="number" min="0.01" step="any" value={requested[line.id] ?? line.requested} onChange={(event) => setRequested({ ...requested, [line.id]: event.target.value })} onBlur={() => saveRequested(line.id, line.requested)} /> : `${line.requested} ${line.unit}`}</td>
+        <td className="num">{canEdit && open ? <><input className={requestedProblems[line.id] ? "ship-qty invalid" : "ship-qty"} aria-label={`Заказано ${line.item_index}`} aria-invalid={requestedProblems[line.id] ? true : undefined} type="text" inputMode="decimal" autoComplete="off" value={requested[line.id] ?? line.requested} onChange={(event) => { setRequested({ ...requested, [line.id]: event.target.value }); setRequestedProblems({ ...requestedProblems, [line.id]: "" }); }} onBlur={() => saveRequested(line.id, line.requested, line.unit)} />{requestedProblems[line.id] && <small className="tone-danger ship-row-error" role="alert">{requestedProblems[line.id]}</small>}</> : `${line.requested} ${line.unit}`}</td>
         <td className="num">{line.picked}</td><td className={num(line.shortage) > 0 ? "num tone-warn" : "num"}>{line.shortage}</td><td>{line.grn || ""}</td>
         {canWarehouse && <td>{num(line.picked) > 0 && ["Новая", "Собрана"].includes(shipment.status) && <button type="button" className="danger small" disabled={disabled} onClick={() => { if (window.confirm(`Вернуть на склад ${line.item_index} (${line.picked} ${line.unit})? Набранное снимется с отправки.`)) void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), "Позиция возвращена на склад"); }}>Вернуть на склад</button>}</td>}
       </tr>)}</tbody>
@@ -366,12 +374,13 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
   return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} width={520}>
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузка без УПД · {shipmentTitle(shipment)}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
+      {approvers && !approvers.length && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
       <div className="form-grid intake-pin-grid">
         <label>Кто разрешает<select aria-label="Кто разрешает" value={approver} disabled={!approvers} onChange={(event) => setApprover(event.target.value)}>
-          <option value="">{approvers ? "выберите" : "загрузка…"}</option>
+          <option value="">{!approvers ? "загрузка…" : approvers.length ? "выберите" : "никого нет"}</option>
           {(approvers ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Разрешительный ПИН<input aria-label="Разрешительный ПИН" type="password" inputMode="numeric" autoComplete="off" maxLength={12} value={pin} onChange={(event) => setPin(event.target.value)} /></label>
       </div>
@@ -437,11 +446,11 @@ interface BoxDraft { kind: string; dims: string; net: string; gross: string; sea
 /** Сетка «КБ × BXN», характеристики каждого места и примечания для ТК: «Сформировать» — PL и DN, «Перевыпустить» — заново. */
 export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Shipment; busy: string; mutate: Mutate; onDone: () => void }) {
   const packed = useMemo(() => {
-    const order: Array<{ index: string; name: string; qty: number }> = [];
+    const order: Array<{ index: string; name: string; qty: number; unit: string }> = [];
     for (const line of shipment.lines) {
       if (!(num(line.picked) > 0)) continue;
       const found = order.find((item) => item.index === line.item_index);
-      if (found) found.qty = round2(found.qty + num(line.picked)); else order.push({ index: line.item_index, name: line.name, qty: num(line.picked) });
+      if (found) found.qty = round2(found.qty + num(line.picked)); else order.push({ index: line.item_index, name: line.name, qty: num(line.picked), unit: line.unit });
     }
     return order;
   }, [shipment]);
@@ -464,24 +473,33 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     });
   };
   const change = (index: number, patch: Partial<BoxDraft>) => setBoxes((current) => current.map((box, position) => position === index ? { ...box, ...patch } : box));
+  /** Количество в месте — через `parseDecimal`: «1 000» — тысяча, «abc» — отказ под полем (раньше молча 0). */
+  const boxProblem = (box: BoxDraft, item: { index: string; unit: string }): string => {
+    const text = box.q[item.index];
+    if (text === undefined || text.trim() === "") return "";
+    const checked = checkQuantity(text, { unit: item.unit, allowZero: true });
+    return isQuantityError(checked) ? checked.error : "";
+  };
+  const hasBoxProblem = boxes.some((box) => packed.some((item) => boxProblem(box, item)));
   const submit = () => {
+    if (hasBoxProblem) return;
     if (shipment.pl_number && !window.confirm(`Перевыпустить ${[shipment.pl_number, shipment.dn_number].filter(Boolean).join(" и ")}? Прежние документы и этикетки станут недействительны — их придётся перепечатать.`)) return;
     send();
   };
   const send = () => void mutate(`boxes:${shipment.id}`, () => shippingApi.boxes(shipment.id, {
     version: shipment.version, tk_note: tkNote,
     boxes: boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal,
-      items: packed.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) })),
+      items: packed.map((item) => ({ item_index: item.index, quantity: String(parseDecimal(box.q[item.index]) ?? 0) })).filter((item) => num(item.quantity) > 0) })),
   }), shipment.pl_number ? `Перевыпущены: ${shipment.pl_number} и ${shipment.dn_number}` : "Отгрузочные документы сформированы").then((saved) => { if (saved) onDone(); });
   const fields: Array<[keyof BoxDraft, string, string]> = [["kind", "Вид упаковки", "Короб"], ["dims", "Габариты ШхДхВ, см", "30х30х30"], ["net", "Вес нетто, кг", "13,6"], ["gross", "Вес брутто, кг", "14,2"], ["seal", "Пломба №", ""]];
   return <div className="ship-boxes">
     <div className="ship-boxes-head"><strong>{shipment.pl_number ? "Перевыпустить документы" : "Отгрузочные документы"} · {shipmentTitle(shipment)}</strong>
       <label className="ship-inline">Коробов<input aria-label="Коробов" type="number" min="1" max="30" value={boxes.length} onChange={(event) => resize(Number(event.target.value))} /></label></div>
     <div className="table-scroll"><table className="ship-lines"><thead><tr><th>КБ</th><th className="num">Упак.</th>{boxes.map((_, index) => <th key={index}>BXN {index + 1}</th>)}</tr></thead><tbody>
-      {packed.map((item) => <tr key={item.index}><td><strong>{item.index}</strong><small>{item.name}</small></td><td className="num">{item.qty}</td>{boxes.map((box, index) => <td key={index}><input className="ship-qty" aria-label={`${item.index} в BXN ${index + 1}`} value={box.q[item.index] ?? ""} onChange={(event) => change(index, { q: { ...box.q, [item.index]: event.target.value } })} /></td>)}</tr>)}
+      {packed.map((item) => <tr key={item.index}><td><strong>{item.index}</strong><small>{item.name}</small></td><td className="num">{item.qty}</td>{boxes.map((box, index) => <td key={index}><input className={boxProblem(box, item) ? "ship-qty invalid" : "ship-qty"} aria-invalid={boxProblem(box, item) ? true : undefined} type="text" inputMode="decimal" autoComplete="off" aria-label={`${item.index} в BXN ${index + 1}`} value={box.q[item.index] ?? ""} onChange={(event) => change(index, { q: { ...box.q, [item.index]: event.target.value } })} />{boxProblem(box, item) && <small className="tone-danger ship-row-error" role="alert">{boxProblem(box, item)}</small>}</td>)}</tr>)}
       {fields.map(([key, label, placeholder]) => <tr key={key}><td colSpan={2}>{label}</td>{boxes.map((box, index) => <td key={index}><input aria-label={`${label} BXN ${index + 1}`} placeholder={placeholder} value={String(box[key] ?? "")} onChange={(event) => change(index, { [key]: event.target.value })} /></td>)}</tr>)}
     </tbody></table></div>
     <label>Примечания для ТК<textarea rows={2} value={tkNote} onChange={(event) => setTkNote(event.target.value)} /></label>
-    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy)} onClick={submit}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
+    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy) || hasBoxProblem} onClick={submit}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
   </div>;
 }

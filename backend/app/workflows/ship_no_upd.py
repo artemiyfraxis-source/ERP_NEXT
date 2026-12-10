@@ -19,7 +19,7 @@ from app.modules.identity.api import _client_key as client_key  # the login's co
 from app.modules.identity.application import (
     ApproverRefused, AuthenticationError, AuthenticationRateLimited, PinRefused, section_editors,
 )
-from app.modules.identity.approval_pin import confirm_with_approval_pin
+from app.modules.identity.approval_pin import approval_pin_dates, confirm_with_approval_pin
 from app.modules.shipping.application import ApproveNoUpdCommand, ShipmentCommand, approve_no_upd, check_no_upd
 from app.modules.shipping.domain import Shipment
 from app.shared.identity import Actor
@@ -43,8 +43,11 @@ class Approver:
 
 
 def no_upd_approvers(identity_uow) -> list[Approver]:
-    """Кто сейчас может разрешить отгрузку без УПД: действующие сотрудники с разделом на правку, по имени."""
-    return [Approver(id=user.id, name=user.name or user.email) for user in section_editors(NO_UPD_SECTION, identity_uow)]
+    """Кто сейчас может разрешить отгрузку без УПД: действующие сотрудники с разделом на правку, по имени, и только те,
+    у кого задан разрешительный ПИН — без него разрешить нельзя, и предлагать такого человека значит вести к отказу."""
+    with_pin = approval_pin_dates(identity_uow)
+    return [Approver(id=user.id, name=user.name or user.email)
+            for user in section_editors(NO_UPD_SECTION, identity_uow) if user.id in with_pin]
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,8 @@ import { intakeApi, type IntakeAct, type IntakeRow } from "./productionIntakeApi
 import { isoDay } from "./Gantt";
 import { formatDay, formatNumber } from "./format";
 import { kbKey } from "./intakeStages";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
+import { parseDecimal } from "./decimalInput";
 
 /* Окно приёмки на склад (владелец 22.10): число в колонке «Можно принять» открывает его; та же форма — для
    «Принять всё» проекта. Количество по умолчанию — всё, что можно принять; место — своё у каждой КБ (пусто — прежнее).
@@ -42,22 +44,24 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
   const [confirming, setConfirming] = useState<Beyond[] | null>(null);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже сделанную приёмку, а не примет второй раз.
   // Отказ «подтвердите сверх сданного» ничего не записал — повтор с подтверждением идёт с новым ключом.
+  // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже сделанную приёмку, а не примет второй раз; если ответ
+  // потерян, а количество правят, сервер ответит 409 «ключ уже использован для другой приёмки» — второй приёмки не будет.
+  // Отказ «подтвердите сверх сданного» ничего не записал — повтор с подтверждением идёт с новым ключом.
   const idempotencyKey = useRef<string>(crypto.randomUUID());
   const confirmedKeys = useRef<Set<string>>(new Set());
-  const total = round2(rows.reduce((sum, row) => sum + num(qty[keyOf(row)]), 0));
+  const total = round2(rows.reduce((sum, row) => sum + (parseDecimal(qty[keyOf(row)]) ?? 0), 0));
   const single = rows.length === 1;
 
   function submit() {
     if (busy) return;
     const bad: Record<string, string> = {};
     for (const row of rows) {
-      const value = num(qty[keyOf(row)]);
-      if (!(value > 0)) bad[keyOf(row)] = "укажите количество больше 0";
-      else if (value > num(row.remaining)) bad[keyOf(row)] = `больше сданного: можно ${row.remaining}`;
+      const checked = checkQuantity(qty[keyOf(row)], { unit: row.unit, max: num(row.remaining) });
+      if (isQuantityError(checked)) bad[keyOf(row)] = checked.error.startsWith("больше допустимого") ? `больше сданного: можно ${row.remaining}` : checked.error;
     }
     setProblems(bad);
     if (Object.keys(bad).length) return;
-    const beyond = rows.map((row) => ({ row, handed: handedOf(row), quantity: round2(num(qty[keyOf(row)])), hasTasks: row.tasks.length > 0 }))
+    const beyond = rows.map((row) => ({ row, handed: handedOf(row), quantity: round2(parseDecimal(qty[keyOf(row)]) ?? 0), hasTasks: row.tasks.length > 0 }))
       .filter((item) => item.quantity > item.handed);
     if (beyond.length) setConfirming(beyond);
     else void send(new Set());
@@ -68,7 +72,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
     confirmedKeys.current = confirmed;
     const lines = rows.map((row) => {
       const place = (places[keyOf(row)] ?? "").trim();
-      return { project: row.project, item_index: row.item_index, quantity: String(qty[keyOf(row)]).replace(",", "."),
+      return { project: row.project, item_index: row.item_index, quantity: String(parseDecimal(qty[keyOf(row)]) ?? 0),
         ...(place ? { location: place } : {}), ...(confirmed.has(keyOf(row)) ? { confirm_beyond_tasks: true } : {}) };
     });
     setBusy(true); setError("");
@@ -113,7 +117,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
             <td className="grow"><span className="intake-clip intake-name" title={row.name}>{row.name}</span></td>
             <td className="num">{row.needed}</td><td className="num">{row.accepted}</td>
             <td className="num" title="Сдано цехом по заданиям и ещё не принято">{handedOf(row)}</td><td className="num">{leftOf(row)}</td>
-            <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="number" min="0" step="any" max={row.remaining}
+            <td className="num"><input className={problems[key] ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" autoComplete="off"
               aria-label={`Сколько принять ${row.project} ${row.item_index}`} aria-invalid={problems[key] ? true : undefined}
               value={qty[key] ?? ""} onChange={(event) => setQty({ ...qty, [key]: event.target.value })} />
               {problems[key] && <small className="tone-danger ship-row-error" role="alert">{problems[key]}</small>}</td>
@@ -158,6 +162,17 @@ function BeyondConfirm({ items, total, cancel, confirm }: { items: Beyond[]; tot
   </PageWindow>;
 }
 
+/** Что мешает откату, когда часть штук акта уже не на складе: отгруженное не вернуть, набранное в отправки — можно.
+ *  `taken` / `shipped` — по самому акту (сервер, `act.taken` / `act.shipped`). */
+export function takenReason(taken: number, sent: number, unit: string): string {
+  const shipped = round2(Math.min(taken, Math.max(sent, 0)));
+  const packed = round2(taken - shipped);
+  const piece = (value: number) => `${formatNumber(value)} ${unit}`;
+  if (shipped <= 0) return `Из акта ${piece(packed)} уже в отправках — сначала верните их на склад`;
+  const gone = `Из акта ${piece(shipped)} уже отгружено — отгруженное не вернуть, поэтому откатить эту приёмку нельзя`;
+  return packed <= 0 ? gone : `${gone} (ещё ${piece(packed)} в отправках)`;
+}
+
 /** «Откатить приёмку» акта (руководитель): сводка акта, причина обязательна; штуки акта снова «В производстве».
  *  `onStock` — сколько штук акта ещё лежит на складе (не набрано в отправки). */
 export function RollbackActWindow({ row, act, onStock, close, onDone }: {
@@ -173,7 +188,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
   const sources = act.sources ?? [];
   const blocked = sources.length ? "Это акт перевода ошибочного прихода в ГП — его отменяют в карточке партии на складе (списанная целиком — с отметкой «показывать нулевые»): «В готовую продукцию…» → «Отменить перевод»"
     : later ? `После этого акта есть приёмка ${later.grn} — сначала откатите её`
-    : taken > 0 ? `Из акта уже набрано в отправки ${formatNumber(taken)} шт — сначала верните их на склад` : "";
+    : taken > 0 ? takenReason(act.taken !== undefined ? num(act.taken) : taken, num(act.shipped), row.unit) : "";
 
   async function submit() {
     if (busy || blocked || !reason.trim()) return;

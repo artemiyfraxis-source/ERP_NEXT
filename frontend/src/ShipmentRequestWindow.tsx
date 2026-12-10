@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockLot } from "./api";
 import { CarrierSelect, termsFor, termsText } from "./carriers";
-import { formatDayMonth } from "./format";
+import { parseDecimal } from "./decimalInput";
+import { formatDayMonth, unitKey } from "./format";
 import { PageWindow } from "./PageWindow";
 import { Banners, useMutate } from "./ShipmentCard";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { UPD_TYPES, updLabel } from "./ShipmentData";
 
 /* «+ Заявка на отгрузку» (владелец 03.12.2026): один проект на заявку, КБ этого проекта, а то, чего не хватает на складе, —
@@ -13,9 +15,12 @@ const num = (value: string | number | null | undefined) => {
   const parsed = Number(String(value ?? "").replace(",", "."));
   return Number.isFinite(parsed) ? parsed : 0;
 };
+/** Набранное руками количество: «2,5» — два с половиной; не число — 0, а отказ показывает `rowProblem` под полем. */
+const typed = (value: string | null | undefined) => parseDecimal(value) ?? 0;
 const r6 = (value: number) => Math.round(value * 1e6) / 1e6;
 const show = (value: number) => String(r6(value)).replace(".", ",");
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const wholeOnly = (unit: string | null | undefined) => unitKey(unit) === "шт";
 const freeOf = (lot: StockLot) => num(lot.free ?? lot.quantity);
 /** Артикул партий КБ: как `kb_lot_article` на сервере — артикул КД, а без него «проект КБ». */
 const lotArticle = (good: FinishedGood) => good.article.trim() || `${good.project.trim()} ${good.item_index.trim()}`.trim();
@@ -98,7 +103,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   const plans: RowPlan[] = useMemo(() => {
     const used = new Map<string, number>(); // сколько штук каждой партии уже взято строками выше
     return rows.map((good) => {
-      const qty = r6(Math.max(0, num(quantities[good.id])));
+      const qty = r6(Math.max(0, typed(quantities[good.id])));
       const remaining = num(good.remaining);
       const shortage = qty > 0 ? r6(Math.max(0, qty - remaining)) : 0;
       const lots = lotsByGood[good.id] ?? [];
@@ -110,10 +115,10 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         const defaultQty = r6(Math.max(0, Math.min(avail, left)));
         const pick = picks[key] ?? {};
         const on = shortage > 0 && (pick.on ?? defaultQty > 0);
-        const amount = on ? r6(num(pick.qty ?? show(defaultQty))) : 0;
+        const amount = on ? r6(typed(pick.qty ?? show(defaultQty).replace(",", "."))) : 0;
         left = r6(Math.max(0, left - amount));
         used.set(lot.id, r6((used.get(lot.id) ?? 0) + amount));
-        const hint = !on ? "" : amount <= 0 ? "впишите количество или снимите галочку" : amount > avail ? `свободно только ${show(avail)}` : "";
+        const hint = !on ? "" : pick.qty?.trim() && parseDecimal(pick.qty) === null ? "введите число, например 12 или 12,5" : wholeOnly(lot.unit) && !Number.isInteger(amount) ? "штуки — только целым числом" : amount <= 0 ? "впишите количество или снимите галочку" : amount > avail ? `свободно только ${show(avail)}` : "";
         return { lot, key, free, avail, qty: amount, on, defaultQty, over: hint !== "", hint };
       });
       const sum = r6(taken.reduce((total, item) => total + item.qty, 0));
@@ -122,7 +127,15 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   }, [rows, quantities, lotsByGood, picks]);
 
   const selected = plans.filter((plan) => plan.qty > 0);
-  const invalid = selected.some((plan) => plan.lots.some((item) => item.over) || plan.taken > plan.qty);
+  /** Отказ по строке КБ: введено, но не число / не больше 0 / не целые штуки — показывается под полем. */
+  const rowProblem = (good: FinishedGood): string => {
+    const text = quantities[good.id];
+    if (text === undefined || text.trim() === "") return "";
+    const checked = checkQuantity(text, { unit: good.unit });
+    return isQuantityError(checked) ? checked.error : "";
+  };
+  const counted = selected.filter((plan) => !rowProblem(plan.good)).length;
+  const invalid = rows.some((good) => rowProblem(good) !== "") || selected.some((plan) => plan.lots.some((item) => item.over) || plan.taken > plan.qty);
   const body = () => {
     const out: Record<string, unknown> = { ...draft, customer, no_docs: noDocs,
       lines: selected.map((plan) => ({ good_id: plan.good.id, quantity: show(plan.qty).replace(",", ".") })),
@@ -144,7 +157,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   };
 
   const summary = [
-    ...selected.map((plan) => {
+    ...selected.filter((plan) => !rowProblem(plan.good)).map((plan) => {
       const unit = plan.good.unit || "шт";
       const lots = plan.taken;
       const short = r6(plan.qty - plan.covered);
@@ -158,12 +171,14 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
     ...(selected.length && draft.upd_type ? [updLabel(draft.upd_type)] : []),
   ].join(" · ");
 
+  // Заявка набирает отправку со склада сразу, без разрешения упаковки по КБ: так и сказано, а не «упакует склад».
+  const stockPill = noDocs ? "есть на складе — наберём без документов" : "есть на складе — наберём и выпустим PL и DN";
   const pill = (plan: RowPlan) => {
-    if (plan.qty > 0 && plan.shortage === 0) return <span className="pill ok">есть на складе — упакует склад</span>;
+    if (plan.qty > 0 && plan.shortage === 0) return <span className="pill ok">{stockPill}</span>;
     if (plan.shortage > 0 && lotsFailed) return <span className="pill warn">не удалось проверить склад без заказа</span>;
     if (plan.shortage > 0 && plan.freeTotal > 0) return <span className="pill warn">на складе нет — ниже есть {show(plan.freeTotal)} без заказа</span>;
     if (plan.shortage > 0) return <span className="pill warn">нет нигде</span>;
-    return plan.remaining > 0 ? <span className="pill ok">есть на складе — упакует склад</span> : <span className="pill wait">в работе в цехе</span>;
+    return plan.remaining > 0 ? <span className="pill ok">{stockPill}</span> : <span className="pill wait">в работе в цехе</span>;
   };
   const edit = (patch: Partial<typeof blank>) => { for (const key of Object.keys(patch)) dirty.current.add(key); setEdited(true); setDraft({ ...draft, ...patch }); };
   const field = (key: keyof typeof blank, label: string, placeholder: string, className?: string) => <label className={className}>{label}
@@ -176,8 +191,8 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   const leave = () => { if (filled) setAsking(true); else close(); };
   return <PageWindow label="Заявка на отгрузку" close={leave} width={1200}>
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="secondary small" onClick={leave}>Закрыть</button></header>
-      <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано».</p>
+      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
+      <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано». Разрешение упаковки по КБ для заявки не нужно: что есть на складе, набирается сразу.</p>
       <Banners error={error || cardError} notice={notice} />
       <div className="ship-form">
         <label className="ship-span2">Проект / заказчик
@@ -201,8 +216,9 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         <tbody>{plans.map((plan) => <tr key={plan.good.id}>
           <td><strong>{plan.good.item_index}</strong></td><td className="ship-name">{plan.good.name}</td>
           <td className="num">{plan.good.ordered}</td><td className="num">{plan.good.sent}</td><td className="num">{plan.good.remaining}</td>
-          <td className="num"><input className="ship-qty" aria-label={`Отгрузить ${plan.good.item_index}`} type="number" min="0" step="any" value={quantities[plan.good.id] ?? ""}
-            onChange={(event) => setQuantities({ ...quantities, [plan.good.id]: event.target.value })} /></td>
+          <td className="num"><input className={rowProblem(plan.good) ? "ship-qty invalid" : "ship-qty"} aria-label={`Отгрузить ${plan.good.item_index}`} aria-invalid={rowProblem(plan.good) ? true : undefined} type="text" inputMode="decimal" autoComplete="off" value={quantities[plan.good.id] ?? ""}
+            onChange={(event) => setQuantities({ ...quantities, [plan.good.id]: event.target.value })} />
+            {rowProblem(plan.good) && <small className="tone-danger ship-row-error" role="alert">{rowProblem(plan.good)}</small>}</td>
           <td>{pill(plan)}</td></tr>)}</tbody>
       </table></div>}
       {withLots.map((plan) => <section key={plan.good.id} className="ship-req-lots" aria-label={`Запас без заказа для ${plan.good.item_index}`}>
@@ -214,8 +230,8 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
             <td>{onPrintLabel ? <button type="button" className="link ship-doc-link" title="Печать этикетки" onClick={() => void onPrintLabel(item.lot.grn)}>{item.lot.grn}</button> : item.lot.grn}</td>
             <td className="ship-name">{[item.lot.article, item.lot.name].filter(Boolean).join(" · ")}</td>
             <td>{item.lot.origin_text}</td><td className="num">{show(item.free)}</td>
-            <td className="num"><input className={`ship-qty${item.over ? " invalid" : ""}`} aria-label={`Взять в ${plan.good.item_index} из ${item.lot.grn}`} type="number" min="0" step="any" disabled={!item.on}
-              value={item.on ? picks[item.key]?.qty ?? show(item.defaultQty).replace(",", ".") : ""} onChange={(event) => setPicks({ ...picks, [item.key]: { ...picks[item.key], qty: event.target.value } })} />{item.hint && <small className="ship-req-hint" role="alert">{item.hint}</small>}</td>
+            <td className="num"><input className={`ship-qty${item.over ? " invalid" : ""}`} aria-label={`Взять в ${plan.good.item_index} из ${item.lot.grn}`} type="text" inputMode="decimal" autoComplete="off" disabled={!item.on}
+              value={item.on ? picks[item.key]?.qty ?? show(item.defaultQty) : ""} onChange={(event) => setPicks({ ...picks, [item.key]: { ...picks[item.key], qty: event.target.value } })} />{item.hint && <small className="ship-req-hint" role="alert">{item.hint}</small>}</td>
           </tr>)}</tbody>
         </table></div>
         {plan.taken > plan.qty && !plan.lots.some((item) => item.over) && <div className="error-banner" role="alert">Из запаса взято больше, чем в строке {plan.good.item_index}: {show(plan.taken)} из {show(plan.qty)}</div>}
@@ -225,7 +241,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         <label className="check-inline"><input type="checkbox" checked={noDocs} onChange={(event) => setNoDocs(event.target.checked)} />Без отгрузочных документов (только набрать)</label>
         <span className="ship-actions-end">
           <button type="button" className="secondary" onClick={leave}>Отмена</button>
-          <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>Создать заявку</button>
+          <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>{counted ? `Создать заявку на ${counted} поз.` : "Создать заявку"}</button>
         </span>
       </div>
     </form>

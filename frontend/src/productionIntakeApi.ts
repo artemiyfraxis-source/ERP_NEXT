@@ -11,6 +11,8 @@ export interface IntakeTask { number: string; status: string; site: string; quan
 export interface IntakeActSource { grn: string; series: string; quantity: string }
 export interface IntakeAct extends GrnPassport {
   grn: string; quantity: string; received_at: string; location: string; actor?: string;
+  /** Штук акта в отправках (набрано, упаковано, отгружено) и из них уже отгружено — по самому акту (0173). */
+  taken?: string; shipped?: string;
   /** Есть только у акта перевода ошибочного прихода в ГП. */
   sources?: IntakeActSource[];
 }

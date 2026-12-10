@@ -55,6 +55,15 @@ def pack(client, good, quantity="4"):
     })
 
 
+def test_fractional_pieces_are_refused_for_a_kb_counted_in_pieces(shipping_api):
+    client = shipping_api
+    _good(client)
+    refused = grant(client, quantity="1.5")
+    assert refused.status_code == 422, refused.text
+    assert "целым числом" in refused.text
+    assert grant(client, quantity="2.000000").status_code == 200
+
+
 def test_permission_is_explicit_atomic_versioned_and_not_a_stock_write(shipping_api):
     client = shipping_api
     good = _good(client)

@@ -162,3 +162,43 @@ it("asks before returning a line to the warehouse and before reissuing documents
   await waitFor(() => expect(String((fetcher.mock.calls[0] as unknown[])[0])).toMatch(/unpick$/));
   ask.mockRestore();
 });
+
+it("«Заказано»: «1,5» штук отказ под полем без запроса; «7,0» уходит как 7; «abc» и «0» — отказ", async () => {
+  const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ shipment: gappy })));
+  vi.stubGlobal("fetch", fetcher);
+  render(<Card value={gappy} full />);
+  const input = screen.getByLabelText("Заказано КБ1") as HTMLInputElement;
+  for (const [typed, message] of [["1,5", "штуки — только целым числом"], ["abc", "введите число, например 12 или 12,5"], ["0", "количество должно быть больше 0"]] as const) {
+    fireEvent.change(input, { target: { value: typed } });
+    fireEvent.blur(input);
+    expect(input.value).toBe(typed);
+    expect(await screen.findByText(message)).toBeInTheDocument();
+  }
+  expect(fetcher).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "7,0" } });
+  fireEvent.blur(input);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toEqual({ version: 3, quantity: "7" });
+});
+
+it("окно «Отгрузить без УПД» не предлагает человека без разрешительного ПИН и говорит об этом", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ approvers: [] }))));
+  const { NoUpdWindow } = await import("./ShipmentCard");
+  render(<NoUpdWindow shipment={gappy} close={vi.fn()} mutate={vi.fn()} />);
+  expect(await screen.findByText(/ни у одного уполномоченного не задан разрешительный ПИН/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Разрешить отгрузку без УПД" })).toBeDisabled();
+});
+
+it("окно коробов: количество в месте читается через parseDecimal, «abc» — отказ под полем, «Сформировать» недоступна", async () => {
+  const { BoxesEditor } = await import("./ShipmentCard");
+  const value = { ...gappy, boxes: [] } as unknown as Shipment;
+  render(<BoxesEditor shipment={value} busy="" mutate={vi.fn()} onDone={vi.fn()} />);
+  const input = screen.getByLabelText("КБ1 в BXN 1") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "abc" } });
+  expect(screen.getByText("введите число, например 12 или 12,5")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
+  fireEvent.change(input, { target: { value: "1 000" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(input, { target: { value: "1,5" } });
+  expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
+});
