@@ -76,7 +76,6 @@ def workload(
         with techcards_factory() as techcards:
             all_cards = list(techcards.techcards.list())
             kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
-    cards = [card for card in all_cards if card.status is TechcardStatus.ISSUED]
     goods: list = []
     if shipping_factory is not None:
         with shipping_factory() as shipping:
@@ -85,13 +84,32 @@ def workload(
         tasks = [task for task in uow.production.list(limit=10_000) if task.status is not ProductionStatus.CANCELLED]
         delivered = read_delivered(uow, tasks)
         registry = tuple(uow.plan_projects.list())
-        snapshots = {normalize_project_number(item.project): item for item in registry}
         journal = summarize_journal(uow.plan_events.list())
-        holidays = uow.calendar.holidays()
-        absences = tuple(AbsenceSpan(item.operator_id, item.from_date, item.to_date) for item in uow.calendar.absences())
-        shift = _shift(uow.calendar)
-        operators = list(uow.operators.list())
+        holidays, absences, shift, operators = shop_capacity(uow)
+    return compose_workload(
+        today, closed, all_cards=all_cards, kitsets=kitsets, goods=goods, tasks=tasks, delivered=delivered,
+        registry=registry, journal=journal, holidays=holidays, absences=absences, shift=shift, operators=operators,
+    )
 
+
+def shop_capacity(uow) -> tuple[frozenset, tuple, Any, list]:
+    """Календарь и люди цеха для прогноза: праздники, отсутствия, смена, сотрудники — одним чтением производства."""
+    return (
+        frozenset(uow.calendar.holidays()),
+        tuple(AbsenceSpan(item.operator_id, item.from_date, item.to_date) for item in uow.calendar.absences()),
+        _shift(uow.calendar),
+        list(uow.operators.list()),
+    )
+
+
+def compose_workload(
+    today: date, closed: frozenset[str], *, all_cards: list, kitsets: tuple, goods: list, tasks: list, delivered: dict,
+    registry: tuple, journal: dict, holidays: frozenset, absences: tuple, shift: Any, operators: list,
+) -> dict:
+    """«Загрузка» из уже прочитанного (`workload` читает сам; «Сроки проектов» — из одного чтения проектов): `tasks` —
+    без отменённых, `delivered` — `read_delivered` по ним."""
+    snapshots = {normalize_project_number(item.project): item for item in registry}
+    cards = [card for card in all_cards if card.status is TechcardStatus.ISSUED]
     site_of = {operator.id: operator.site for operator in operators}
     staff = [Staff(operator.id, operator.site) for operator in operators if operator.active and operator.shop_worker]
     goods_by_key = {kit_stage_key(good.project, good.item_index): good for good in goods}

@@ -19,3 +19,10 @@
 @media (pointer: coarse) {
   .shop-now td button.small, .shop-now-head button, .shop-now .link-button { min-height: 44px; }
 }
+/* «Сроки проектов»: шаг и его действие в одной ячейке; длинные заголовки чисел — в две строки. */
+.deadlines-table { min-width: 0; }
+.deadlines-table th { white-space: normal; }
+/* Кнопка шага — сразу за его текстом (действие в ячейке шага); не хватает ширины — переносится под текст. */
+.deadline-step { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; white-space: normal; }
+.deadline-burning { font-weight: 500; }
+.deadline-step button { white-space: nowrap; }

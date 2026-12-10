@@ -797,8 +797,8 @@ it("keeps only planning on the resource planning screen: no box confirmation, no
   // Отдельного шага «Запустить задание» нет (владелец 22.10): задание создаёт первое действие доски.
   // Вкладок и окон «Простои» / «Автоплан» нет: заголовок — только «Календарь цеха» и «Компетенции».
   expect(screen.getByRole("button", { name: "Компетенции" })).toBeInTheDocument();
-  // Вкладки — только «Цех сейчас» и «План по людям» (RD6); ни «Простоев», ни «Автоплана».
-  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Цех сейчас", "План по людям"]);
+  // Вкладки — «Цех сейчас», «План по людям», «Сроки проектов» (RD6); ни «Простоев», ни «Автоплана».
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Цех сейчас", "План по людям", "Сроки проектов"]);
   expect(screen.queryByRole("button", { name: "Автоплан" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Простои" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Запустить задание" })).not.toBeInTheDocument();
