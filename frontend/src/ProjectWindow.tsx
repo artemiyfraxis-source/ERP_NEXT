@@ -9,6 +9,9 @@ import "./projectWindow.css";
 /** `table` — окно, где вносят строки таблицей («Поставка», выбор ГРН): до 96 % экрана, не шире 1760 px (владелец 10.12). */
 export const WINDOW_WIDTHS = { narrow: 560, wide: 960, full: 1280, table: "min(1760px, 96%)" } as const;
 
+/** Один текст вопроса «закрыть без сохранения?» для всех окон правки (и меню статуса). */
+export const UNSAVED_QUESTION = "Закрыть без сохранения? Введённое пропадёт.";
+
 export function ProjectWindow({ title, label, width = "narrow", dirty = false, busy = false, close, primary, danger, confirming, children, onSubmit }: {
   title: ReactNode;
   /** Имя окна для чтения с экрана (без разметки). */
@@ -32,11 +35,13 @@ export function ProjectWindow({ title, label, width = "narrow", dirty = false, b
   const requestClose = () => {
     if (busy) return;
     if (confirming) { confirming.back(); return; }
-    if (dirty && !asking) { setAsking(true); return; }
+    // Вопрос уже задан: ещё один Esc / × закрытием не считается — окно остаётся с вопросом (как меню статуса).
+    if (asking) return;
+    if (dirty) { setAsking(true); return; }
     close();
   };
   return <PageWindow label={label} width={WINDOW_WIDTHS[width]} close={requestClose}>
-    <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && primary && !primary.disabled) onSubmit(); }}>
+    <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && !confirming && !asking && primary && !primary.disabled) onSubmit(); }}>
       <header className="pw-head">
         <h2>{title}</h2>
         <button type="button" className="pw-close" aria-label="Закрыть окно" disabled={busy} onClick={requestClose}>×</button>
@@ -52,7 +57,7 @@ export function ProjectWindow({ title, label, width = "narrow", dirty = false, b
         </footer>
         : asking
         ? <footer className="pw-foot pw-ask" role="alert">
-          <span>Закрыть без сохранения? Введённое пропадёт.</span>
+          <span>{UNSAVED_QUESTION}</span>
           <span className="pw-foot-end">
             <button type="button" className="secondary" autoFocus onClick={() => setAsking(false)}>Вернуться к правке</button>
             <button type="button" className="danger" onClick={close}>Закрыть без сохранения</button>

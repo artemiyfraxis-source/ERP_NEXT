@@ -112,7 +112,7 @@ it("телефон-мусор отклоняется под полем, а со�
   expect(screen.queryByRole("alert")).toBeNull();
   fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "Самовывоз" } });
   expect(screen.getByText(/10 цифр после \+7/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить доставку" }));
   expect(await screen.findByText(/Не сохранено: исправьте 1 поле/)).toBeInTheDocument();
   expect(save).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "8 (900) 555 01 91" } });

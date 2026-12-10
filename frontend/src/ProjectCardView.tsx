@@ -408,7 +408,7 @@ export function folderUrlError(value: string) {
   return "Введите ссылку, начинающуюся с http:// или https://";
 }
 
-function FolderDialog({ project, current, onSaved, onClose }: {
+export function FolderDialog({ project, current, onSaved, onClose }: {
   project: string; current: string; onSaved: (card: KitsetCard) => void; onClose: () => void;
 }) {
   const [value, setValue] = useState(current);

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { kitsetsApi, productionPlanApi, type KitsetCard, type ProjectMarkerField, type ProjectMarkerManual, type ProjectMarkers, type ProjectMarkerValue, type ProjectStatusAction, type StagePreview } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
 import { ProjectCloseDialog, STAGE_AUTO, StageChangeDialog } from "./StageChangeDialog";
+import { UNSAVED_QUESTION } from "./ProjectWindow";
 import { StatusChip } from "./StatusChip";
 import { statusTone } from "./statusTone";
 
@@ -211,7 +212,7 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
         <button type="submit" className="primary small" disabled={busy || !reason.trim()}>Поставить</button>
       </form>}
       {discarding && <div className="psm-ask" role="alert">
-        <span>Закрыть без сохранения? Введённая причина пропадёт.</span>
+        <span>{UNSAVED_QUESTION}</span>
         <span className="psm-ask-end">
           <button type="button" className="secondary small" autoFocus onClick={() => setDiscarding(false)}>Вернуться</button>
           <button type="button" className="danger small" onClick={() => { setReason(""); setHoldKind(""); setDiscarding(false); setOpen(false); }}>Закрыть без сохранения</button>
