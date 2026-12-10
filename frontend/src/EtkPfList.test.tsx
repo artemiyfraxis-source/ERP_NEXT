@@ -140,7 +140,7 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(within(within(mount).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent?.slice(0, 2))).toEqual(["05", "03"]);
     expect(within(mount).getByLabelText("Вход")).toHaveTextContent("2 Провод с терминалом ×2");
     expect(within(mount).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
-    expect(mount).toHaveTextContent("11,5 мин");
+    expect(mount).toHaveTextContent("12 мин");
     expect(mount).toHaveTextContent("изделие");
     // Первый щелчок выбирает ПФ, второй открывает операцию (владелец 19.10).
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));

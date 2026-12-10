@@ -7,12 +7,12 @@ export type EtkCardSource = "template" | "edited" | "snapshot";
 
 export type EtkCardSourceFields = { card_source?: string; card_changed_at?: string };
 
-/** Серая строка под названием операции, на экране и в печати: «по шаблону от 17.10», «правлена в ТК 17.10»,
+/** Серая строка под названием операции, на экране и в печати: «правлена в ТК 17.10»,
  *  «копия на момент сборки» (шаблона в базе нет). Своя операция ручной сборки и старый ответ — без `card_source`, пусто. */
 export function etkCardSourceNote(operation: EtkCardSourceFields): string {
   const day = operation.card_changed_at ? formatDayMonth(operation.card_changed_at) : "";
   switch (operation.card_source) {
-    case "template": return day ? `по шаблону от ${day}` : "по шаблону";
+    // «По шаблону» — состояние по умолчанию, его не пишут: видна только правка вручную и копия без шаблона.
     case "edited": return day ? `правлена в ТК ${day}` : "правлена в ТК";
     case "snapshot": return "копия на момент сборки";
     default: return "";

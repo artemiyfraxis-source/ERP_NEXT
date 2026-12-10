@@ -22,14 +22,14 @@ import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConne
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
-import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatMinutes, type EtkPfGroup } from "./etkRoute";
+import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, type EtkPfGroup } from "./etkRoute";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
-import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
-import { countLabel, formatDateTime, formatNumber, formatQty } from "./format";
+import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLabel, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
+import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
@@ -40,7 +40,7 @@ import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
 import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges } from "./etkRevisions";
-import { openDocumentWarnings, type AcceptedEntry } from "./tcGenCheck";
+import { acceptedFromDocument, checkId, openDocumentWarnings, type AcceptedEntry } from "./tcGenCheck";
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
@@ -101,6 +101,23 @@ function operations(document: ProjectTechcard["document"]): EtkOperation[] {
 function warnings(document: ProjectTechcard["document"]): string[] {
   const value = document?.warnings;
   return Array.isArray(value) ? value.map(String) : [];
+}
+
+/** Блок «Предупреждения сборки» (владелец 11.12): плашка «Есть непринятые предупреждения» уже перечисляет непринятые, поэтому
+ *  при ней в блоке — только принятые, с причиной; без плашки (черновик, задание) — все предупреждения как есть. */
+export function etkBuildWarnings(document: ProjectTechcard["document"], bannerShown: boolean): string[] {
+  const all = warnings(document);
+  if (!bannerShown) return all;
+  const { accepted } = acceptedFromDocument(document);
+  return all.filter((text) => accepted[checkId(text)]).map((text) => `${text} — принято: ${accepted[checkId(text)]}`);
+}
+
+/** Строка о ревизии в шапке листа: дата ТЕКУЩЕЙ ревизии (из журнала; нет в журнале — `updated_at` карты) и первый выпуск. */
+export function etkRevisionLine(card: Pick<ProjectTechcard, "revision" | "issued_at" | "updated_at">, revisions: Array<{ revision: number; occurred_at: string }>, format: (value: string | null | undefined) => string): string {
+  const own = revisions.find((item) => item.revision === card.revision)?.occurred_at || card.updated_at;
+  const at = own ? ` от ${format(own)}` : "";
+  const first = card.issued_at && card.revision > 1 ? ` · первый выпуск ${formatDay(card.issued_at)}` : card.issued_at && !own ? ` · выдана ${format(card.issued_at)}` : "";
+  return `ревизия ${card.revision}${at}${first}`;
 }
 
 function topology(document: ProjectTechcard["document"]): EtkTopology | null {
@@ -234,14 +251,6 @@ function minutes(value: string | undefined): number {
   return Number.isFinite(number) ? number : 0;
 }
 
-/** «2 ч 50 мин» для времени от часа. */
-function hoursText(value: number): string {
-  const total = Math.round(value);
-  if (total < 60) return "";
-  const rest = total % 60;
-  return `${Math.floor(total / 60)} ч${rest ? ` ${rest} мин` : ""}`;
-}
-
 /** 6 Результат: компактный блок. Слева главное — полуфабрикат (жирное название, части короткими строками), рядом тесная
  *  пара «подпись над значением»: количество и расчётное время одного размера, на одной базовой линии, цифры
  *  моноширинные. Несколько строк результата — плотная таблица (время по строкам — колонкой, если у каждой своё). */
@@ -250,13 +259,12 @@ function ResultView({ label, result = [], time = [], figure = "" }: { label: str
   const perRow = time.length > 1 && result.length === time.length && result.every((row) => byName.has(row.name || ""));
   const total = time.reduce((sum, row) => sum + minutes(row.norm), 0);
   const missingTime = time.some((row) => !row.norm?.trim());
-  const hours = hoursText(total);
   const timeKv = time.length > 0 && <div className="etk-time" aria-label="Расчётное время">
     <dt>{perRow || time.length > 1 ? "Расчётное время, итого" : "Расчётное время"}</dt>
-    <dd>{missingTime ? "не задано" : <>{formatMinutes(total)} <span>мин{hours ? ` · ${hours}` : ""}</span></>}</dd>
+    <dd>{missingTime ? "не задано" : formatDuration(total)}</dd>
   </div>;
   const detail = !perRow && time.length > 1 && <ul className="etk-time-list">{time.map((row, index) =>
-    <li key={`${row.name}:${index}`}><span>{row.name}</span><span className="num">{row.norm || "не задано"}</span></li>)}</ul>;
+    <li key={`${row.name}:${index}`}><span>{row.name}</span><span className="num">{row.norm?.trim() ? formatDuration(minutes(row.norm)) : "не задано"}</span></li>)}</ul>;
   // Нарезанные трубки — рисунком планок (etkDrawTubeCut): что и сколько получилось, видно без чтения строки.
   const art = figure && <div className="etk-result-art" aria-hidden="true" dangerouslySetInnerHTML={{ __html: figure }} />;
   if (result.length === 1) {
@@ -273,11 +281,11 @@ function ResultView({ label, result = [], time = [], figure = "" }: { label: str
   }
   return <div className="etk-result">
     {result.length > 0 && <table className="etk-result-table">
-      <thead><tr><th>{label}</th><th>Кол-во</th>{perRow && <th>Время, мин</th>}</tr></thead>
+      <thead><tr><th>{label}</th><th>Кол-во</th>{perRow && <th>Время</th>}</tr></thead>
       <tbody>{result.map((row, index) => <tr key={`${row.name}:${index}`}>
         <td><ProductText text={row.name || "—"} /></td>
         <td className="num">{quantity(row)}</td>
-        {perRow && <td className="num">{byName.get(row.name || "") ? formatNumber(byName.get(row.name || "")) : "не задано"}</td>}
+        {perRow && <td className="num">{byName.get(row.name || "") ? formatDuration(minutes(byName.get(row.name || ""))) : "не задано"}</td>}
       </tr>)}</tbody>
     </table>}
     {timeKv && <dl className="etk-kv">{timeKv}</dl>}
@@ -318,7 +326,7 @@ function StepTolerance({ text }: { text?: string }) {
   if (!lines.length) return null;
   return <dl className={`etk-step-tol${NOT_SET.test(text || "") ? " tone-danger" : ""}`} aria-label="Допуск">
     {lines.map((line, index) => <div key={index}>
-      <dt>{line.label || "Допуск"}</dt>
+      <dt>{!line.label || /^допуск$/i.test(line.label) ? etkToleranceLabel(line.value) : line.label}</dt>
       <dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
     </div>)}
   </dl>;
@@ -396,7 +404,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       <span className="operation-number">{number}</span>
       <div>
         <h3>{etkTitle(operation)}{operation.connector && !/^\d+$/.test(operation.connector) && <span className="etk-conn"> — {operation.connector}</span>}</h3>
-        <small>{showCode && opCode(operation) && <><code>{opCode(operation)}</code> · </>}операция {number} из {total}
+        <small><span title={showCode && opCode(operation) ? opCode(operation) : undefined}>операция {number} из {total}</span>
           {operation.edited && <b className="tr-edited"> · правлена {operation.edited.at}{operation.edited.by ? ` · ${operation.edited.by}` : ""}</b>}</small>
         {etkCardSourceNote(operation) && <small className="etk-card-source">{etkCardSourceNote(operation)}</small>}
       </div>
@@ -1044,6 +1052,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   // ЭТК не выходит с предупреждением, которое не исправили и не приняли: «Выпустить ЭТК» листа открывает то же окно,
   // что генератор (одна причина на все), и выпускает с этими принятыми — без похода в генератор.
   const openWarnings = openDocumentWarnings(card.document);
+  const bannerShown = issued && !task && readsJournal && openWarnings.length > 0;
+  const buildWarnings = etkBuildWarnings(card.document, bannerShown);
   function issueClick() {
     if (openWarnings.length) { setIssueAsk(true); return; }
     void issue();
@@ -1079,7 +1089,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     <div className="etk-part" hidden={editing}>
     <div className="etk-top">
       <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
-        <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? `ревизия ${card.revision}${card.issued_at ? ` · выдана ${stamp(card.issued_at)}` : ""}` : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
+        <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? etkRevisionLine(card, revisions, stamp) : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
       {canPrint && list.length > 0 && <button className="secondary small etk-print-btn" onClick={() => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
         stdFigures ? { index: stdFigures, base: window.location.origin } : null, units))}>Печать / PDF</button>}
       {canPrint && taskId && labelsPage && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMarkingOpen(true)}>Печать надписей</button>}
@@ -1090,7 +1100,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}
       onIssue={(reason) => void issue(openWarnings.map((item) => ({ key: item.id, text: `${item.title}. ${item.text}`, reason })))} />}
     {/* Выданная ЭТК с предупреждением, которое появилось при автоматической ревизии и никем не принято. */}
-    {issued && !task && readsJournal && openWarnings.length > 0 && <div className="warning-inline etk-open-warnings" role="status">
+    {bannerShown && <div className="warning-inline etk-open-warnings" role="status">
       <strong>Есть непринятые предупреждения: {openWarnings.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
       <ul>{openWarnings.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>
     </div>}
@@ -1099,8 +1109,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     {notice && <div className="success-banner">{notice}</div>}
     {list.length > 0 && !task && <TdIssuesPanel key={`td-${card.id}`} cardId={card.id} canEdit={canEdit} revision={card.revision} />}
     {card.review_note && <div className="warning-inline etk-review" role="status"><strong>Нужна проверка технолога:</strong> {reviewNoteText(card.review_note)}</div>}
-    {warnings(card.document).length > 0 && <details className="etk-warnings"><summary>Предупреждения сборки · {warnings(card.document).length}</summary>
-      {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
+    {buildWarnings.length > 0 && <details className="etk-warnings"><summary>{bannerShown ? "Принятые предупреждения сборки" : "Предупреждения сборки"} · {buildWarnings.length}</summary>
+      {buildWarnings.map((warning) => <div key={warning}>{warning}</div>)}</details>}
     {!bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
     </div>

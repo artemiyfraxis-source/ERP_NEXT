@@ -142,13 +142,30 @@ export function formatMinutes(value: number): string {
   return String(Math.round(value * 100) / 100).replace(".", ",");
 }
 
+/** Длительность без дробных минут: от часа — «10 ч 17 мин», от 10 мин — целые минуты («48 мин»), короче — минуты и
+ *  секунды («9 мин 59 с», «30 с»). Круглые значения без хвоста: «1 ч», «5 мин». Не число — пусто. */
+export function formatDuration(minutes: number): string {
+  if (!Number.isFinite(minutes) || minutes < 0) return "";
+  if (minutes === 0) return "0 мин";
+  const seconds = Math.round(minutes * 60);
+  if (seconds < 600) {
+    if (seconds === 0) return "< 1 с";
+    const min = Math.floor(seconds / 60), rest = seconds % 60;
+    return [min ? `${min} мин` : "", rest ? `${rest} с` : ""].filter(Boolean).join(" ");
+  }
+  const total = Math.round(minutes);
+  if (total < 60) return `${total} мин`;
+  const rest = total % 60;
+  return `${Math.floor(total / 60)} ч${rest ? ` ${rest} мин` : ""}`;
+}
+
 /** A numeric subtotal is a lower bound whenever at least one operation has no time norm. */
 export function formatTimeTotal(minutes: number, unknown = 0, unit = "мин"): string {
-  const value = minutes > 0 && minutes < .01 ? String(Number(minutes.toPrecision(2))).replace(".", ",") : formatMinutes(minutes);
+  const value = unit === "мин" ? formatDuration(minutes) : minutes > 0 && minutes < .01 ? String(Number(minutes.toPrecision(2))).replace(".", ",") : formatMinutes(minutes);
   const noun = unknown % 10 === 1 && unknown % 100 !== 11 ? "операции" : "операций";
   // Ни одной известной нормы: «≥ 0 мин» ничего не говорит (обход 08.12, techcards2:TC-15).
   if (unknown && !(minutes > 0)) return `норма не задана у ${unknown} ${noun}`;
-  const total = `${unknown ? "≥ " : ""}${value} ${unit}`;
+  const total = `${unknown ? "≥ " : ""}${value}${unit === "мин" ? "" : ` ${unit}`}`;
   return unknown ? `${total}, не задано у ${unknown} ${noun}` : total;
 }
 
@@ -262,28 +279,6 @@ export function etkInputText(text: string): string {
   return text.replace(/\s*×\s*1(?![\d,.])/g, "").replace(/;\s*/g, ", ").replace(/\s{2,}/g, " ").trim();
 }
 
-/** Порядок блоков в колонках по барицентру соседей (Сугияма): блок встаёт среди своих связанных, а не по метке — стрелки
- *  между колонками пересекаются реже. Несколько проходов вперёд и назад, при равенстве — прежний порядок. */
-function orderColumns(columns: string[][], edges: Array<{ from: string; to: string }>): string[][] {
-  const result = columns.map((column) => [...column]);
-  const rank = (index: number, size: number) => (index + 0.5) / size;
-  const place = (column: number, neighbours: (key: string) => string[], side: number) => {
-    const at = new Map(result[side].map((key, index) => [key, rank(index, result[side].length)]));
-    const own = new Map(result[column].map((key, index) => [key, rank(index, result[column].length)]));
-    const score = (key: string) => {
-      const found = neighbours(key).map((other) => at.get(other)).filter((value): value is number => value != null);
-      return found.length ? found.reduce((sum, value) => sum + value, 0) / found.length : own.get(key)!;
-    };
-    const keep = new Map(result[column].map((key, index) => [key, index]));
-    result[column] = [...result[column]].sort((a, b) => score(a) - score(b) || keep.get(a)! - keep.get(b)!);
-  };
-  for (let pass = 0; pass < 4; pass += 1) {
-    for (let column = 1; column < result.length; column += 1) place(column, (key) => edges.filter((edge) => edge.to === key).map((edge) => edge.from), column - 1);
-    for (let column = result.length - 2; column >= 0; column -= 1) place(column, (key) => edges.filter((edge) => edge.from === key).map((edge) => edge.to), column + 1);
-  }
-  return result;
-}
-
 /** Число пересечений стрелок между соседними колонками при данном порядке блоков (проверка порядка и тесты). */
 export function etkDiagramCrossings(diagram: EtkDiagram): number {
   const index = new Map(diagram.columns.flatMap((column) => column.boxes.map((box, at) => [box.key, { level: column.level, at }] as const)));
@@ -308,7 +303,8 @@ export function etkRouteDiagram(route: EtkRoute): EtkDiagram {
   [...route.blocks].sort((a, b) => levels.get(a.key)!.label.localeCompare(levels.get(b.key)!.label, "ru", { numeric: true }))
     .forEach((block) => { const level = levels.get(block.key)!.level; byLevel.set(level, [...(byLevel.get(level) ?? []), block.key]); });
   const keys = [...byLevel.keys()].sort((a, b) => a - b);
-  const ordered = orderColumns(keys.map((level) => byLevel.get(level)!), route.edges);
+  // Блоки колонки — по номеру ПФ (1.1, 1.2, 1.3 …): владелец 11.12 — порядок по номеру важнее числа пересечений стрелок.
+  const ordered = keys.map((level) => byLevel.get(level)!);
   const times = (value: number) => (value === 1 ? "" : `×${String(value).replace(".", ",")}`);
   // Количества в блоке — на партию ЭТК, а «×N» связи — штук на одно изделие: подпись это говорит (ревью #1321).
   const perItem = (value: number) => (value === 1 ? "" : `${times(value)} на изделие`);

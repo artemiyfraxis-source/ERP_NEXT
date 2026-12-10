@@ -335,6 +335,15 @@ export function etkToleranceIsReference(value: string): boolean {
   return /IPC|WHMA|ГОСТ|ОСТ(?![а-яёa-z])|(?<![а-яёa-z])КД(?![а-яёa-z])|Раздел|ТУ(?![а-яёa-z])/i.test(value);
 }
 
+/** Подпись строки допуска по значению (владелец 11.12): ссылка на документ («ГОСТ …», «по КД», «прил.», «табл.», «п. …»)
+ *  или значение без числа с единицей — «Основание»; настоящий допуск («±3 мм», «19,6 (А) / 29,4 (В) Н») — «Допуск». */
+export function etkToleranceLabel(value: string): "Допуск" | "Основание" {
+  const text = value.trim().replace(/^допуск(?:ы|ов)?\s*[:\-–—]?\s*/i, "");
+  if (/^(?:ГОСТ|СТО|по\s+КД|по\s+ДИ|прил\.|табл\.|п\.)/i.test(text)) return "Основание";
+  const unit = /\d(?:[.,]\d+)?\s*(?:\([А-Яа-яA-Za-z]{1,3}\)|мм|мкм|см|м|°\s?[CС]?|сек|с|мин|ч|%|Н|кгс|кг|г|А|мА|В|мВ|Ом|Гц|кГц|МГц|ГГц|дБ|об)(?![а-яёa-z])/i;
+  return unit.test(text) || /[±≤≥<>]\s?\d/.test(text) ? "Допуск" : "Основание";
+}
+
 /** Значение допуска кусками: числа с единицей и знаком (± 10 °C, 2–3 мм, ≤ 2,0 сек) — `strong`, остальное — текст. */
 export function etkToleranceParts(value: string): Array<{ text: string; strong: boolean }> {
   if (etkToleranceIsReference(value)) return [{ text: value, strong: false }];

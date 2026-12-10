@@ -55,9 +55,9 @@ describe("unknown time norms", () => {
     const route = etkRouteOf(document)!;
     expect(etkPfGroups(route, operations, 10)[0]).toMatchObject({ minutes: 3, unknownOperations: 1 });
     expect(etkRouteChips(route)[0]).toMatchObject({ perUnit: "≥ 0,3 мин/шт, не задано у 1 операции", rolledUnknownOperations: 1 });
-    expect(etkRouteSummary(etkRouteChips(route))).toContain("на изделие ≥ 0,3 мин, не задано у 1 операции");
+    expect(etkRouteSummary(etkRouteChips(route))).toContain("на изделие ≥ 18 с, не задано у 1 операции");
     render(<>{previewSummary(card)}</>);
-    expect(screen.getByText("≥ 0,3 мин, не задано у 1 операции")).toBeInTheDocument();
+    expect(screen.getByText("≥ 18 с, не задано у 1 операции")).toBeInTheDocument();
   });
 
   it("shows the incomplete PF subtotal instead of an exact total", () => {
@@ -84,11 +84,11 @@ describe("unknown time norms", () => {
 describe("no basis next to a missing norm (review #1321)", () => {
   it("writes «на изделие» / «на партию» only to a known time and «норма не задана» for one operation", () => {
     expect(formatTimeBasis(0, 2, { before: "на изделие" })).toBe("норма не задана у 2 операций");
-    expect(formatTimeBasis(5.2, 0, { before: "на изделие" })).toBe("на изделие 5,2 мин");
+    expect(formatTimeBasis(5.2, 0, { before: "на изделие" })).toBe("на изделие 5 мин 12 с");
     expect(formatTimeBasis(25, 0, { after: "на партию" })).toBe("25 мин на партию");
     expect(formatTimeBasis(3, 1, { after: "на партию" })).toBe("≥ 3 мин, не задано у 1 операции на партию");
     expect(formatOperationTime(0, true)).toBe("норма не задана");
-    expect(formatOperationTime(0.5, false)).toBe("0,5 мин");
+    expect(formatOperationTime(0.5, false)).toBe("30 с");
     expect(timeNotSet(0, 0)).toBe(false);
   });
 });
