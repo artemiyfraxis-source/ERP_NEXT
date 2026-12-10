@@ -46,7 +46,7 @@ export function absentMark(line: FulfillmentLine): { by: string; at: string } | 
 }
 
 // «Возможно есть»: the tones, legend and wording live in stockCandidates.ts (the project's «Снабжение» uses them too).
-export { CANDIDATE_LEGEND, candidateTone, matchText, type CandidateTone } from "./stockCandidates";
+export { CANDIDATE_LEGEND, candidateTone, matchLabelText, matchText, type CandidateTone } from "./stockCandidates";
 
 export const STALE_TEXT = "Заявки изменились, пока выбирали ГРН. Список обновлён — повторите.";
 

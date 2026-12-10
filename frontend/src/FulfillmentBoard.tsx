@@ -1,7 +1,7 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, fulfillmentApi } from "./api";
-import type { FulfillmentHandout, FulfillmentRequest } from "./api";
+import type { FulfillmentHandout, FulfillmentRequest, FulfillmentScanResult } from "./api";
 import { formatDay, formatDayMonth } from "./format";
 import { issuable, partlyIssuable, projectOf } from "./FulfillmentPage";
 import { CardMenu } from "./IntakeBoardView";
@@ -37,6 +37,12 @@ function Handouts({ request, kb }: { request: FulfillmentRequest; kb?: string })
 }
 const ROWS_SHOWN = 6;
 
+/** «Смирнова Елена» → «Смирнова Е.»; одно слово — как есть. */
+export const shortName = (name: string) => {
+  const [family, first] = name.trim().split(/\s+/);
+  return first ? `${family} ${first[0]}.` : family ?? "";
+};
+
 export interface OpenOptions { tab?: string; issue?: boolean }
 export interface BoardActions {
   open: (card: BoardCard, options?: OpenOptions) => void;
@@ -53,6 +59,11 @@ export interface BoardActions {
   returnToStock: (card: BoardCard, requests: FulfillmentRequest[]) => void;
   /** Окно проекта на вкладке одной заявки (ссылка между довыдачей и её КБ). */
   openRequest: (request: FulfillmentRequest) => void;
+  /** «Выдать в цех…»: одна КБ — сразу окно выдачи (кому, что спишется), несколько — выбор КБ в окне проекта. */
+  issueWhole: (card: BoardCard, requests: FulfillmentRequest[]) => void;
+  /** Скан ГРН в поле доски прошёл: открыть проект, куда встала партия (с ответом и «отменить» в окне); false — окно не
+   *  открылось, ответ остаётся на доске. */
+  scanned?: (result: FulfillmentScanResult) => boolean;
 }
 interface Ctx extends BoardActions {
   now: Date; busy: boolean; canEdit: boolean; canHandout: boolean;
@@ -141,7 +152,6 @@ function FoundLine({ card, ctx, more = false }: { card: BoardCard; ctx: Ctx; mor
   return <>
     {start && <div className="fb-start">цех с <b>{formatDayMonth(start)}</b></div>}
     {known && ctx.canEdit && (!more || found > 0) && <div className="fb-found">на складе найдено {more ? "ещё " : ""}<b>{more ? found : `${found} из ${total}`}</b> поз.</div>}
-    {ctx.canEdit && found > 0 && <Act ctx={ctx} tone="primary" onClick={() => ctx.bindFound(card)}>Набрать найденное · {found}</Act>}
   </>;
 }
 
@@ -157,14 +167,16 @@ function Deadline({ card, now }: { card: BoardCard; now: Date }) {
 }
 
 /** Компактная карточка в одну строку: закрытая. */
-function CompactLine({ card, ctx, tail }: { card: BoardCard; ctx: Ctx; tail: string }) {
+function CompactLine({ card, ctx, day, who }: { card: BoardCard; ctx: Ctx; day: string; who: string }) {
+  const tail = [day, who].filter(Boolean).join(" · ");
   const names = [...new Set(card.requests.map(kbName))];
   return <article className="board-card is-closed" data-column={card.column} data-card={card.id} onClick={() => ctx.open(card)}>
     <div className="board-card-head">
       <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span>
       <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={`${card.title} · ${kbList(names, 99)}${tail ? ` · ${tail}` : ""}`}
         onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
-        <strong>{card.title}</strong><span className="board-card-customer"> · {kbList(names)}{tail ? ` · ${tail}` : ""}</span></button>
+        {/* Макет 01: «проект · КБ», под ним кому выдано — своей строкой (на 1024 «08.12 · С…» не читалось), дата — ниже. */}
+        <strong>{card.title}</strong>{who && <span className="board-card-tail is-who">{who}</span>}{day && <span className="board-card-tail">{day}</span>}</button>
       <CardMenu items={cardMenu(card, ctx)} label={card.title} />
     </div>
   </article>;
@@ -176,12 +188,53 @@ function cardMenu(card: BoardCard, ctx: Ctx) {
   const back = card.requests.filter((request) => request.status === "КБ Выдана");
   const sort = card.requests.filter((request) => request.status === "КБ Возвращена");
   const stock = card.requests.filter(returnable);
+  const step = nextStep(card, ctx);
+  const found = ctx.canEdit && card.project && (card.column === "notStarted" || card.column === "picking") ? cardFound(ctx.found, card.project, card.requests).length : 0;
+  const finishable = completeRows(card.requests.map(kbRow)).map((row) => row.request);
+  const ready = card.requests.filter(issuable);
+  const partly = card.requests.filter((request) => request.status === PARTLY);
+  const names = (list: FulfillmentRequest[]) => kbList(list.map(kbName), 4);
   return [{ label: "Открыть", run: () => ctx.open(card) },
+    // Остальные шаги карточки — здесь: на самой карточке одна кнопка следующего шага (обход 09.12).
+    ...(found > 0 ? [{ label: `Набрать найденное (${found})`, run: () => ctx.bindFound(card) }] : []),
+    ...(ctx.canEdit && card.column === "picking" && finishable.length && step?.id !== "complete" ? [{ label: `Передать к выдаче: ${names(finishable)}`, run: () => ctx.complete(card, finishable) }] : []),
+    ...(handout && card.column === "toIssue" && ready.length && step?.id !== "issue" ? [{ label: `Выдать ${names(ready)} целиком…`, run: () => ctx.issueWhole(card, ready) }] : []),
+    ...(handout && card.column === "toIssue" && partly.length ? [{ label: "Закрыть остаток…", run: () => ctx.closeRemainder(card, partly) }] : []),
     ...(handout && card.column === "picking" && card.requests.some(partlyIssuable) ? [{ label: "Выдать набранное…", run: () => ctx.issuePicked(card, card.requests.filter(partlyIssuable)) }] : []),
     ...(handout && card.column === "picking" && card.requests.some(portionable) ? [{ label: "Выдать на N шт…", run: () => ctx.portion(card, card.requests.filter(portionable)) }] : []),
     ...(handout && stock.length > 0 ? [{ label: "Вернуть на склад…", run: () => ctx.returnToStock(card, stock) }] : []),
     ...(handout && back.length > 0 ? [{ label: "Комплект вернулся…", run: () => ctx.giveBack(card, back) }] : []),
     ...(handout && sort.length > 0 ? [{ label: "Разнести…", run: () => ctx.giveBack(card, sort) }] : [])];
+}
+
+/** Одна кнопка следующего шага карточки для того, кто смотрит (PRINCIPLES 4, обход 09.12); остальное — в «⋯». */
+function nextStep(card: BoardCard, ctx: Ctx): { id: string; label: string; run: () => void } | null {
+  const names = (list: FulfillmentRequest[]) => kbList(list.map(kbName), 4);
+  switch (card.column) {
+    case "notStarted":
+      return ctx.canEdit ? { id: "pick", label: "Набрать…", run: () => ctx.open(card) } : null;
+    case "picking": {
+      if (!ctx.canEdit) return null;
+      const finishable = completeRows(card.requests.map(kbRow)).map((row) => row.request);
+      return finishable.length === card.requests.length
+        ? { id: "complete", label: `Передать к выдаче: ${names(finishable)}`, run: () => ctx.complete(card, finishable) }
+        : { id: "pick", label: "Продолжить набор…", run: () => ctx.open(card) };
+    }
+    case "waiting":
+      return { id: "open", label: "Проверить приход…", run: () => ctx.open(card) };
+    case "toIssue": {
+      if (!ctx.canHandout) return null;
+      const byPieces = card.requests.filter(portionable);
+      if (byPieces.length) {
+        const more = byPieces.every((request) => request.status === PARTLY);
+        return { id: "portion", label: more ? "Выдать ещё…" : "Выдать на N шт…", run: () => ctx.portion(card, byPieces) };
+      }
+      const ready = card.requests.filter(issuable);
+      return ready.length ? { id: "issue", label: "Выдать в цех…", run: () => ctx.issueWhole(card, ready) } : null;
+    }
+    default:
+      return null;
+  }
 }
 
 function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
@@ -197,20 +250,16 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
       return <>
         <div className="board-card-kb">{card.requests.length} КБ · {positions} поз.</div>
         <FoundLine card={card} ctx={ctx} />
-        {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Набрать…</Act>}
       </>;
     case "picking": {
       const progress = progressOf(card.requests);
       const complete = completeRows(rows);
-      const finishable = complete.map((row) => row.request);
       return <>
         <div className="fb-progress"><span>набрано <b>{progress.done}</b> из {progress.total} поз.</span></div>
         <Bar {...progress} />
         <FoundLine card={card} ctx={ctx} more />
         <PickRows card={card} />
         {complete.length > 0 && <div className="kb-more">{complete.length > 4 ? `набраны ${complete.length} КБ` : `${kbList(complete.map((row) => row.kb), 4)} ${complete.length > 1 ? "набраны" : "набран"} полностью`}</div>}
-        {ctx.canEdit && finishable.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.complete(card, finishable)}>Укомплектован {names(finishable)}</Act>}
-        {ctx.canEdit && <Act ctx={ctx} tone="primary" onClick={() => ctx.open(card)}>Продолжить набор…</Act>}
       </>;
     }
     case "waiting": {
@@ -229,14 +278,9 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
             {(() => { const eta = arrivalLabel(item.arrival); return <span className={`fb-lack-eta${eta.late ? " late" : eta.title ? " known" : ""}`} title={eta.title || undefined}>{eta.text}</span>; })()}</div>)}
           {lack.length > 4 && <div className="kb-more">ещё {lack.length - 4}</div>}
         </div>
-        <Act ctx={ctx} tone="secondary" onClick={() => ctx.open(card)}>Проверить приход…</Act>
       </>;
     }
     case "toIssue": {
-      const ready = card.requests.filter(issuable);
-      const byPieces = card.requests.filter(portionable);
-      const partly = card.requests.filter((request) => request.status === PARTLY);
-      const more = byPieces.length > 0 && byPieces.every((request) => request.status === PARTLY);
       return <>
         {startLine}
         <KbBlock card={card} picked shop ctx={ctx} legacy={(request) => {
@@ -249,9 +293,6 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
             pills={request.status === "Готов к выдаче" ? <Pill tone="ok">{request.handout_location || "на выдаче"}</Pill>
               : <Pill tone="wait">{request.handout_place || DEFAULT_PLACE} · не отправлен</Pill>} />;
         }} />
-        {ctx.canHandout && byPieces.length > 0 && <Act ctx={ctx} tone={portionPrimary(byPieces[0]) ? "primary" : "secondary"} onClick={() => ctx.portion(card, byPieces)}>{more ? "Выдать ещё…" : "Выдать на N шт…"}</Act>}
-        {ctx.canHandout && ready.length > 0 && <Act ctx={ctx} tone={byPieces.length ? "secondary" : "primary"} onClick={() => ctx.open(card, { issue: true })}>Выдать {names(ready)}{byPieces.length ? " целиком" : ""}…</Act>}
-        {ctx.canHandout && partly.length > 0 && <Act ctx={ctx} tone="secondary" onClick={() => ctx.closeRemainder(card, partly)}>Закрыть остаток…</Act>}
       </>;
     }
     default:
@@ -262,7 +303,10 @@ function Body({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
 function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
   if (card.column === "closed") {
     const last = card.requests.map((request) => request.at_closed ?? request.at_issued ?? "").sort().pop() ?? "";
-    return <CompactLine card={card} ctx={ctx} tail={last ? formatDayMonth(last) : ""} />;
+    // «08.12 · Смирнова Е.» — когда и кому выдано (макет 01); получателей несколько — последний.
+    const handouts = card.requests.flatMap((request) => request.handouts ?? []).sort((a, b) => String(a.issued_at).localeCompare(String(b.issued_at)));
+    const who = shortName(handouts[handouts.length - 1]?.receiver.name ?? "");
+    return <CompactLine card={card} ctx={ctx} day={last ? formatDayMonth(last) : ""} who={who} />;
   }
   const extra = card.requests.length === 1 && card.requests[0].kind === "extra" ? card.requests[0] : undefined;
   const main = extra ? mainOfExtra(extra, ctx.all) : undefined;
@@ -270,11 +314,13 @@ function BoardCardView({ card, ctx }: { card: BoardCard; ctx: Ctx }) {
     <div className="board-card-head">
       <button type="button" className="board-card-title" aria-label={`Открыть ${card.title}`} title={card.title} onClick={(event) => { event.stopPropagation(); ctx.open(card); }}>
         <strong>{card.title}</strong></button>
+      {card.requests.length === 1 && !card.title.includes(card.requests[0].number) && <span className="board-card-num" title="Номер заявки">{card.requests[0].number}</span>}
       <Deadline card={card} now={ctx.now} />
       <CardMenu items={cardMenu(card, ctx)} label={card.title} />
     </div>
-    {extra && <div className="fb-extra-why"><b>{extraReason(extra) || "довыдача"}</b> <span className="muted">{extra.number}</span></div>}
+    {extra && <div className="fb-extra-why"><b>{extraReason(extra) || "довыдача"}</b></div>}
     <Body card={card} ctx={ctx} />
+    {(() => { const step = nextStep(card, ctx); return step ? <Act ctx={ctx} tone="primary" onClick={step.run}>{step.label}</Act> : null; })()}
     {extra && main && <div className="fb-xlink">Довыдача для {kbName(extra)} · <button type="button" className="link-button" onClick={(event) => { event.stopPropagation(); ctx.openRequest(main); }}>{kbName(main)} в «{COLUMNS.find((info) => info.id === columnOf(main, ctx.now)?.column)?.title ?? "цехе"}» ↗</button></div>}
     <OverReport card={card} ctx={ctx} />
   </article>;
@@ -356,7 +402,9 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
   const filtered = Boolean(query.trim() || chip || customer);
   // Проекты карточек набора: «найдено на складе» читается одним запросом на все (склад — один раз) и только когда
   // меняется набор проектов или заявки/их версии — после загрузки или перезагрузки доски, не на каждый новый массив.
-  const pickCards = useMemo(() => (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => board[id]), [board]);
+  // По всей доске, а не по отбору: поиск (и скан, который печатается в то же поле) не перечитывает «найдено».
+  const fullBoard = useMemo(() => buildBoard(requests, now), [requests, now]);
+  const pickCards = useMemo(() => (["notStarted", "picking", "waiting"] as ColumnId[]).flatMap((id) => fullBoard[id]), [fullBoard]);
   const pickProjects = useMemo(() => [...new Set(pickCards.map((card) => card.project).filter(Boolean))].sort().slice(0, 200), [pickCards]);
   const stamp = useMemo(() => requestsStamp(pickCards.flatMap((card) => card.requests)), [pickCards]);
   const found = useBoardFound(pickProjects, loaded && canEdit, stamp);
@@ -394,15 +442,17 @@ export function FulfillmentBoard({ requests, customers, customer, onCustomer, lo
 
   return <div className="board fb" data-mode="all">
     <div className="board-tools">
-      <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />
+      {/* Одно поле поиска и скана (обход 09.12): слова — фильтр доски, Enter с кодом ГРН — скан (партия встаёт в резерв
+          там, где её ждут, и открывается этот проект); у кого нет права набора — только поиск. */}
+      {canEdit
+        ? <ScanGrnField requests={requests} compact query={query} onQuery={setQuery} onScanned={actions.scanned}
+          onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} />
+        : <input type="search" className="board-search" aria-label="Поиск по доске" placeholder="Проект, КБ, № заявки, артикул, ГРН" value={query} onChange={(event) => setQuery(event.target.value)} />}
       {CHIPS.map((item) => <button key={item.id} type="button" className={`board-chip${chip === item.id ? " on" : ""}`} aria-pressed={chip === item.id}
         onClick={() => setChip(chip === item.id ? null : item.id)}>{item.label} <b>{counts[item.id]}</b></button>)}
       <CustomerFilter customers={customers} value={customer} onChange={onCustomer} />
       {filtered && <button type="button" className="link-button" onClick={() => { setQuery(""); setChip(null); onCustomer(""); }}>Сбросить</button>}
       {(!canEdit || !canHandout) && <span className="fb-viewonly" role="note">{!canEdit && !canHandout ? "только просмотр" : !canEdit ? "набор — только просмотр" : "выдача и возврат — только просмотр"}</span>}
-      {canEdit && <div className="fb-scan-bar">
-        <ScanGrnField requests={requests} onChanged={async () => { setBindNote(""); setBindError(""); await reload?.(); }} compact />
-      </div>}
     </div>
     {bindNote && <div className="fb-scan-res" role="status">{bindNote}</div>}
     {bindError && <div className="fb-scan-err" role="alert"><FulfillmentErrorText text={bindError} /></div>}

@@ -1111,10 +1111,10 @@ it("NAV-1: handout is its own route and shows only requests waiting for the shop
   expect(await screen.findByRole("heading", { name: "Комплектация и выдача", level: 1 })).toBeInTheDocument();
   // The board: the picked kit is a card «К выдаче»; a «Новая» one waits folded in «Набирается» → «Не начата».
   const toIssue = await screen.findByRole("region", { name: "К выдаче" });
-  expect(within(toIssue).getByRole("button", { name: "Открыть FRX-ISS-2" })).toBeInTheDocument();
+  expect(within(toIssue).getByRole("button", { name: "Открыть FRX-ISS-2 · КБ1" })).toBeInTheDocument();
   // One board: the old `section=handout` link lands here, and a «Новая» kit is in «Не начата», not in «К выдаче».
-  expect(within(toIssue).queryByRole("button", { name: "Открыть FRX-ISS-1" })).not.toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Не начата" })).getByRole("button", { name: "Открыть FRX-ISS-1" })).toBeInTheDocument();
+  expect(within(toIssue).queryByRole("button", { name: "Открыть FRX-ISS-1 · КБ1" })).not.toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Не начата" })).getByRole("button", { name: "Открыть FRX-ISS-1 · КБ1" })).toBeInTheDocument();
   expect(screen.getByText("только просмотр")).toBeInTheDocument();
 });
 

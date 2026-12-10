@@ -244,7 +244,7 @@ def test_a_new_kit_with_every_lot_is_not_issued_before_it_is_marked_complete(sho
     refused = _batch(client, created)
 
     assert refused.status_code == 422
-    assert refused.json()["detail"] == f"КБ5 ({created['number']}): комплект не отмечен «Укомплектован». Ничего не выдано."
+    assert refused.json()["detail"] == f"КБ5 ({created['number']}): комплект не передан к выдаче. Ничего не выдано."
 
 
 def test_issue_takes_the_handout_right_not_the_picking_one(shop):

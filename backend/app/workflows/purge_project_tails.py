@@ -21,7 +21,7 @@ from app.shared.identity import Actor
 from app.workflows.project_kitset import TAIL_SECTIONS, ProjectTails, purge_project_tails
 
 SECTION_TITLES = {
-    "fulfillment": "Запросы на комплектацию",
+    "fulfillment": "Комплектация и выдача",
     "production": "Производственные задания",
     "requests": "Заявки на закупку",
     "procurement": "Строки закупки этих заявок",

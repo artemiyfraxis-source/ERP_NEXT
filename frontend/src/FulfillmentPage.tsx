@@ -1,16 +1,18 @@
 import { FulfillmentErrorText } from "./fulfillmentErrorText";
 import { usePurposeLabel } from "./purposeLabels";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import {
   ApiError,
   fulfillmentApi,
   type FulfillmentCalcLine,
-  type FulfillmentCandidate,
+  type FulfillmentFoundLot,
+  type FulfillmentFoundPosition,
   type FulfillmentLine,
   type FulfillmentLot,
   type FulfillmentPlaces,
   type FulfillmentReceiver,
+  type FulfillmentScanResult,
   type FulfillmentRequest,
   type Principal,
 } from "./api";
@@ -23,13 +25,15 @@ import { unitConflict } from "./format";
 import { ReceiverSelect, useReceiverChoice } from "./FulfillmentReceiver";
 import { useCanPrint } from "./rights";
 import { StatusChip } from "./StatusChip";
+import { CardMenu } from "./IntakeBoardView";
 import { CustomerFilter, FulfillmentBoard, type BoardActions } from "./FulfillmentBoard";
 import { CloseRemainderWindow, OverReportWindow, PortionIssueWindow } from "./FulfillmentPortion";
 import { ReturnPanel, ReturnToStockWindow, ReturnWindow } from "./FulfillmentReturn";
-import { columnOf, COLUMNS, customerMatches, customerOptions, extraPositions, kbName, kbRow, openExtraFor, portionMax, returnable, type ColumnId } from "./fulfillmentBoardModel";
+import { CLOSED_STATUSES, columnOf, COLUMNS, customerMatches, customerOptions, extraPositions, kbName, kbRow, openExtraFor, portionMax, purposeTitle, returnable, stateWord, type ColumnId } from "./fulfillmentBoardModel";
 import { positionStats, RENEWED_TEXT } from "./fulfillmentShared";
-import { PickSections, ScanGrnField, useFound, versionsOf } from "./FulfillmentPick";
-import { BulkLotsPanel, absentPosition, absentTargets, searchSeed, CANDIDATE_LEGEND, OffBookQtyPopover, absentMark, bindPosition, bulkApi, candidateTone, isOffBook, matchText, type BulkPosition } from "./FulfillmentBulkLots";
+import { useFound, useRequestFound } from "./FulfillmentPick";
+import { KitTable } from "./FulfillmentKitTable";
+import { searchSeed, OffBookQtyPopover, absentMark, bulkApi, isOffBook, matchLabelText } from "./FulfillmentBulkLots";
 
 /** One position of a project card: article + name, the same key for the groups and for the candidates (a line's unit is not part of it here). */
 export const positionKey = (article: string, name: string) => `${article}|${name}`.trim().toLocaleLowerCase("ru");
@@ -60,17 +64,26 @@ const PICKED = "Укомплектован";
 const AT_HANDOUT = "Готов к выдаче";
 export const PICKED_STAGES = [PICKED, AT_HANDOUT];
 
+/* One state — one word (warehouse walk 09.12.2026): the stored status read as the person's word, the same the server
+   writes in its messages (`FulfillmentStatus.word`). «Ждёт поставки» depends on the lines — `stateWord` on the board. */
+const STATUS_WORDS: Record<string, string> = {
+  "Новая": "Не начата", "Недоукомплектован": "Набирается", "Укомплектован": "К выдаче", "Готов к выдаче": "К выдаче",
+  "Выдана частично": "К выдаче", "КБ Выдана": "Закрыто", "КБ Возвращена": "Закрыто", "Готово": "Закрыто",
+};
+
 export function stageLabel(status: string) {
-  if (status === "Новая") return "Не начата";
-  return status === AT_HANDOUT ? PICKED : status;
+  return STATUS_WORDS[status] ?? status;
 }
 
-function RequestStatus({ status, place }: { status: string; place?: string | null }) {
-  if (status === "Новая") return <StatusChip status={status} title={NOT_STARTED_HINT}>{stageLabel(status)}</StatusChip>;
-  if (status === AT_HANDOUT) {
-    return <StatusChip status={PICKED} title={place ? `Лежит в зоне выдачи: ${place}` : "Отправлен на выдачу"}>{place ? `${PICKED} · ${place}` : PICKED}</StatusChip>;
+/** Значок состояния заявки — то же слово, что колонка доски и архив (`stateWord`); тон — по хранимому статусу. */
+function RequestStatus({ request }: { request: FulfillmentRequest }) {
+  const word = stateWord(request);
+  if (request.status === "Новая") return <StatusChip status={request.status} title={NOT_STARTED_HINT}>{word}</StatusChip>;
+  if (request.status === AT_HANDOUT) {
+    const place = request.handout_location;
+    return <StatusChip status={PICKED} title={place ? `Лежит в зоне выдачи: ${place}` : "Отправлен на выдачу"}>{place ? `${word} · ${place}` : word}</StatusChip>;
   }
-  return <StatusChip status={status} />;
+  return <StatusChip status={request.status} title={word}>{word}</StatusChip>;
 }
 
 type StageChip = { label: string; stages: string[]; hint?: string };
@@ -142,12 +155,12 @@ function coveredLine(line: FulfillmentLine) {
 
 /** Why a kit of the order can't be handed out now — the chooser shows it next to the disabled box. */
 export function notIssuable(request: FulfillmentRequest) {
-  if (["КБ Выдана", "КБ Возвращена", "Готово"].includes(request.status)) return request.at_issued ? `выдана ${stamp(request.at_issued)}` : "уже выдана";
+  if (CLOSED_STATUSES.includes(request.status)) return request.at_issued ? `выдана ${stamp(request.at_issued)}` : "уже выдана";
   if (request.status === "Отменена") return "заявка отменена";
   const total = request.lines.length;
   const open = openLines(request).length;
   if (open) return `набрано ${total - open} из ${total}`;
-  return "не отмечен «Укомплектован»";
+  return "не передан к выдаче";
 }
 
 function stamp(value?: string | null) {
@@ -198,7 +211,7 @@ function saveView(view: "tiles" | "table") {
   }
 }
 
-type Win = { project: string; requestId: string; tab?: string; issue?: boolean };
+type Win = { project: string; requestId: string; tab?: string; issue?: boolean; scan?: FulfillmentScanResult };
 
 export function FulfillmentPage({ principal, mode }: { principal: Principal; mode?: "all" }) {
   const returnState = useState<{ ids: string[] } | null>(null);
@@ -220,6 +233,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   }
   const [win, setWin] = useState<Win | null>(null);
   const [issuingId, setIssuingId] = useState<string | null>(null);
+  const [wholeId, setWholeId] = useState<string | null>(null);
   const [portionWin, setPortionWin] = useState<{ kind: "issue" | "close" | "over"; ids: string[] } | null>(null);
   const [creating, setCreating] = useState(false);
   const [fromCalc, setFromCalc] = useState(false);
@@ -301,7 +315,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   };
 
   // issFilterRender_: the table keeps the stage presets with their counts; the archive splits into its two closings.
-  const chips: StageChip[] = archive ? ARCHIVE.map((stage) => ({ label: stage, stages: [stage] })) : stageChips(stages ?? ALL_STAGES);
+  const chips: StageChip[] = archive ? ARCHIVE.map((stage) => ({ label: stageLabel(stage), stages: [stage] })) : stageChips(stages ?? ALL_STAGES);
   // «Комплектация и выдача»: the chips of the table are the board's columns — one status name on the board and in the table.
   const columnTitle = (request: FulfillmentRequest) => { const place = columnOf(request, nowDay); return place ? COLUMNS.find((info) => info.id === place.column)?.title ?? "" : stageLabel(request.status); };
   const presets = mode === "all" && !archive
@@ -323,10 +337,10 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     },
     { key: "purpose", title: "Назначение", value: (request) => purposeText(request.purpose), wrap: true, grow: true },
     { key: "requester", title: "Заявитель", value: (request) => request.requester },
-    { key: "status", title: "Статус", value: (request) => mode === "all" && !archive ? columnTitle(request) : stageLabel(request.status), filter: true,
+    { key: "status", title: "Статус", value: (request) => mode === "all" && !archive ? columnTitle(request) : stateWord(request, nowDay), filter: true,
       render: (request) => mode === "all" && !archive
         ? <><StatusChip status={request.status}>{columnTitle(request)}</StatusChip>{request.kind === "extra" ? <StatusChip tone="warning">довыдача</StatusChip> : openExtraFor(request, requests) ? <StatusChip tone="warning">{`довыдача: ${extraPositions(openExtraFor(request, requests)!)} поз.`}</StatusChip> : null}</>
-        : <RequestStatus status={request.status} place={request.handout_location} /> },
+        : <RequestStatus request={request} /> },
     { key: "deadline", title: "Дедлайн", value: (request) => request.deadline ?? "", render: (request) => day(request.deadline) || "—" },
     // One helper for card, window and table: positions, not lines (a lot split does not count).
     { key: "count", title: "Позиций", numeric: true, value: (request) => positionStats(request.lines ?? []).total },
@@ -378,8 +392,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const boardActions: BoardActions = {
     open: (card, options) => setWin({ project: card.project, requestId: card.requests[0].id, tab: options?.tab, issue: options?.issue }),
     complete: (card, list) => {
-      if (!window.confirm(`Укомплектован: ${list.map(kbOf).join(", ")}\n\nКомплект собран полностью. Отдать его в цех — отдельной кнопкой «Отправить на выдачу».`)) return;
-      void mutate(`batch:${card.id}`, () => eachRequest(list, "Укомплектованы", (request) => fulfillmentApi.complete(request.id, request.version)));
+      if (!window.confirm(`Передать к выдаче: ${list.map(kbOf).join(", ")}\n\nКомплект собран полностью и перейдёт в «К выдаче». Отдать его в цех — кнопкой «Выдать в цех…».`)) return;
+      void mutate(`batch:${card.id}`, () => eachRequest(list, "Переданы к выдаче", (request) => fulfillmentApi.complete(request.id, request.version)));
     },
     issuePicked: (card, list) => { if (list.length === 1) setIssuingId(list[0].id); else boardActions.open(card); },
     portion: (_card, list) => setPortionWin({ kind: "issue", ids: list.map((request) => request.id) }),
@@ -389,6 +403,15 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
     openRequest: (request) => setWin({ project: projectOf(request), requestId: request.id, tab: request.id }),
     giveBack: (_card, list) => setReturnWin({ ids: list.map((request) => request.id) }),
     returnToStock: (_card, list) => setStockWin({ ids: list.map((request) => request.id) }),
+    // «Выдать в цех…» с карточки (обход 09.12, J4): одна КБ — сразу окно выдачи, а не окно заявки.
+    issueWhole: (card, list) => { if (list.length === 1) setWholeId(list[0].id); else boardActions.open(card, { issue: true }); },
+    // Скан ГРН в поле доски: партия встала в резерв — открыть проект, где её ждали; ответ с «отменить» — в окне.
+    scanned: (result) => {
+      const requestId = result.request_id || requests.find((request) => projectOf(request) === result.project)?.id;
+      if (!result.project || !requestId) return false;
+      setWin({ project: result.project, requestId, scan: result });
+      return true;
+    },
   };
   const stockRequests = stockWin ? stockWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
   const returnRequests = returnWin ? returnWin.ids.map((id) => requests.find((request) => request.id === id)).filter((request): request is FulfillmentRequest => Boolean(request)) : [];
@@ -406,6 +429,7 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const winActive = win?.project ? activeOf(win.project) : [];
   const winProject = win?.project && !winActive.length ? requests.filter((request) => projectOf(request) === win.project && request.status === "Готово") : winActive;
   const issuing = issuingId ? requests.find((request) => request.id === issuingId) : undefined;
+  const whole = wholeId ? requests.find((request) => request.id === wholeId) : undefined;
 
   const projectWindow = Boolean(win && (win.project ? winProject.length > 0 : winRequest));
   const winHead = winProject.length === 1 ? winProject[0] : winProject.find((request) => request.id === win?.requestId) ?? winProject[0];
@@ -449,19 +473,24 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         </>}
         renderDetail={(request) => <FulfillmentCard key={`${request.id}:${request.version}`} request={request} busy={busy === request.id} {...cardProps} />}
       />}
-      {win && (win.project ? winProject.length > 0 : Boolean(winRequest)) && <PageWindow label={win.project || winRequest!.number} close={() => setWin(null)} width={1100}>
+      {win && (win.project ? winProject.length > 0 : Boolean(winRequest)) && <PageWindow label={win.project || winRequest!.number} close={() => setWin(null)} width={1280}>
+        {/* Шапка окна по стандарту (PRINCIPLES 3): что и над чем слева, состояние и «×» справа. */}
         <div className="fb-window-head">
-          {win.project && <span className="fb-window-title"><strong>{win.project}</strong>
-            {winDeadline && <span className="fb-due" title="Срок заявки">срок {day(winDeadline).slice(0, 5)}</span>}
-            {winProject.length === 1 && winHead?.kb_quantity != null && <span className="muted">{kbName(winHead)} · <b>{winHead.kb_quantity} шт</b></span>}
-            {winProject.length > 1 && <span className="muted">КБ {winProject.length}</span>}</span>}
-          <button type="button" className="secondary small" onClick={() => setWin(null)}>Закрыть</button>
+          {win.project ? <span className="fb-window-title"><strong>Набор · {win.project}{winProject.length === 1 ? ` · ${kbName(winHead!)}` : ""}</strong>
+            {winProject.length === 1 && winHead?.kb_quantity != null && <span className="muted"><b>{winHead.kb_quantity} шт</b></span>}
+            {winProject.length > 1 && <span className="muted">КБ {winProject.length}</span>}
+            {winDeadline && <span className="fb-due" title="Срок заявки">срок {day(winDeadline).slice(0, 5)}</span>}</span>
+            : <span className="fb-window-title"><strong>{winRequest!.number}</strong></span>}
+          <span className="fb-window-side">
+            {win.project && winProject.length === 1 && winHead && <StatusChip status={winHead.status} title={stateWord(winHead)}>{stateWord(winHead)}</StatusChip>}
+            <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={() => setWin(null)}>×</button>
+          </span>
         </div>
         {error && <div className="error-banner" role="alert"><FulfillmentErrorText text={error} /></div>}
         {notice && <div className="success-banner" role="status">{notice}</div>}
         {win.project
           ? <ProjectPanel project={win.project} requests={winProject} cancelled={cancelledOf(win.project)} onClose={() => setWin(null)} inWindow
-            initialTab={win.tab} openIssue={win.issue} busyId={busy} {...cardProps} />
+            initialTab={win.tab} openIssue={win.issue} initialScan={win.scan} busyId={busy} {...cardProps} />
           : <FulfillmentCard key={`${winRequest!.id}:${winRequest!.version}`} request={winRequest!} busy={busy === winRequest!.id} {...cardProps} />}
       </PageWindow>}
       {portionWin?.kind === "issue" && portionRequests.length > 0 && <PortionIssueWindow {...portionProps} />}
@@ -471,6 +500,8 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         done={(message) => { setError(""); setNotice(message); void reload(); }} stale={() => void reload()} />}
       {stockWin && stockRequests.length > 0 && <ReturnToStockWindow requests={stockRequests} close={() => setStockWin(null)}
         done={(message) => { setError(""); setNotice(message); void reload(); }} stale={() => void reload()} />}
+      {whole && <IssueWholeWindow request={whole} place={whole.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === whole.id} close={() => setWholeId(null)}
+        onIssue={(to) => { setWholeId(null); void mutate(whole.id, () => fulfillmentApi.issueBatch([{ id: whole.id, version: whole.version }], to)); }} />}
       {issuing && <IssuePickedWindow request={issuing} place={issuing.handout_place || DEFAULT_HANDOUT_PLACE} busy={busy === issuing.id} close={() => setIssuingId(null)}
         onIssue={(to) => { setIssuingId(null); void mutate(issuing.id, () => fulfillmentApi.issuePicked(issuing.id, issuing.version, to)); }} />}
     </section>
@@ -494,7 +525,7 @@ type CardProps = {
 
 /* portalIssueProject: requests are created one per КБ; the project card glues them on reading — «Весь заказ» (every
    position across the КБ, picked / needed per КБ) and a tab per КБ with the ordinary request card. */
-function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWindow = false, initialTab, openIssue = false, reload, ...cardProps }: CardProps & {
+function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWindow = false, initialTab, openIssue = false, initialScan, reload, ...cardProps }: CardProps & {
   project: string;
   requests: FulfillmentRequest[];
   cancelled?: FulfillmentRequest[];
@@ -506,6 +537,8 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   initialTab?: string;
   /** Start with the «Выдать комплекты» chooser open. */
   openIssue?: boolean;
+  /** Скан с доски, открывший окно: его ответ с «отменить» — в поле набора. */
+  initialScan?: FulfillmentScanResult;
 }) {
   const [tab, setTab] = useState(initialTab ?? "all");
   const current = requests.find((request) => request.id === tab);
@@ -538,34 +571,11 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
   }, [requests]);
   const round = (value: number) => Math.round(value * 100) / 100;
   const done = positions.filter((position) => round(position.got + position.off) >= round(position.need)).length;
-  const [bulkKey, setBulkKey] = useState<string | null>(null);
-  // «Есть, не заведено» → «Сколько есть?» (owner 14.10.2026): the position whose popover is open and its button.
-  const [offBookAt, setOffBookAt] = useState<{ key: string; anchor: HTMLElement } | null>(null);
   const canBulk = cardProps.canEdit;
   const versionKey = requests.map((request) => `${request.id}:${request.version}`).join(",");
-  const bulkOf = (position: (typeof positions)[number]): BulkPosition => ({
-    article: position.article, name: position.name, unit: position.unit,
-    kbs: [...position.kb.values()].filter((kb) => kb.remaining > 0.0001)
-      .map((kb) => ({ request: kb.request, label: kbOf(kb.request), remaining: round(kb.remaining) }))
-      .sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true })),
-  });
-  // «Возможно есть»: one request for the whole card, again after every change of the requests; a failure leaves the
-  // column empty — the binding itself works without it.
-  const [maybe, setMaybe] = useState<Map<string, { items: FulfillmentCandidate[]; more: number }>>(new Map());
-  useEffect(() => {
-    if (!canBulk) return;
-    let alive = true;
-    fulfillmentApi.candidates(project)
-      .then((result) => { if (alive) setMaybe(new Map(result.positions.map((item) => [positionKey(item.article, item.name), { items: item.candidates, more: item.more }]))); })
-      .catch(() => { if (alive) setMaybe(new Map()); });
-    return () => { alive = false; };
-  }, [project, versionKey, canBulk]);
-  // «Нет на складе» is offered while some КБ line of the position is still unmarked (a marked one is lifted per КБ).
-  const absentable = (position: (typeof positions)[number]) => absentTargets(bulkOf(position)).length > 0;
-  // Окно набора (владелец 08.12.2026): «Скан ГРН» и разделы «найдено / похожее / нет на складе» над общей таблицей позиций.
+  // Набор одной таблицей (обход 09.12): что нашёл сервер по каждой строке проекта; перечитывается с версиями заявок.
   const found = useFound(project, versionKey, canBulk);
-  // Both actions go through the page's mutate: one busy lock, the banner, the reload; a 409 reloads and says so.
-  const runBulk = (operation: () => Promise<{ message: string }>) => void cardProps.mutate(`project:${project}`, operation);
+  const foundByLine = useMemo(() => found ? new Map(found.positions.map((item) => [item.line_id, item])) : undefined, [found]);
   // «Выдать…» (owner 06.10.2026): the whole order or the КБ ticked, in one call; the chooser closes once it went through.
   const [choosing, setChoosing] = useState(openIssue);
   const canGive = cardProps.canHandout;
@@ -578,7 +588,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
     : "Выдать комплекты";
   // Disabled, not hidden, when nothing is ready: the title says why (the first КБ that is not).
   const issueWhy = issuableRequests.length ? undefined
-    : requests.length && requests.every((request) => ["КБ Выдана", "КБ Возвращена", "Готово"].includes(request.status)) ? "Все КБ проекта уже выданы"
+    : requests.length && requests.every((request) => CLOSED_STATUSES.includes(request.status)) ? "Все КБ проекта уже выданы"
     : `Нет КБ, готовых к выдаче${requests[0] ? `: ${kbOf(requests[0])} — ${notIssuable(requests[0])}` : ""}`;
   // A КБ sent again after its cancel shows only its live request; one cancelled request per КБ is enough of a trace.
   const liveKbs = new Set(requests.map((request) => kbOf(request)));
@@ -587,7 +597,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
 
   return <div className="panel fulfillment-project">
     <div className="procurement-title">
-      <div><strong>Проект {project}</strong><small>КБ: {requests.length}{gone.length ? ` · отменено: ${gone.length}` : ""} · набрано {done} из {positions.length} поз. по заказу</small></div>
+      <div>{!inWindow && <strong>Проект {project}</strong>}<small>КБ: {requests.length}{gone.length ? ` · отменено: ${gone.length}` : ""} · набрано {done} из {positions.length} поз. по заказу</small></div>
       <div className="fulfillment-head-actions">
         {!inWindow && <button className="secondary" onClick={onClose}>← К заявкам</button>}
       </div>
@@ -610,7 +620,7 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
         const { waiting: waitingPositions, absent } = positionStats(request.lines ?? []);
         const waiting = waitingPositions + absent;
         return <button type="button" role="tab" key={request.id} aria-selected={tab === request.id} className={`calendar-chip${tab === request.id ? " active" : ""}`} onClick={() => setTab(request.id)}>
-          {kbOf(request)}{["КБ Выдана", "КБ Возвращена", "Готово"].includes(request.status) ? " · выдан" : waiting ? ` · ждут ${waiting}` : " ✓"}{absent ? ` (нет ${absent})` : ""}
+          {kbOf(request)}{CLOSED_STATUSES.includes(request.status) ? " · закрыто" : waiting ? ` · ждут ${waiting}` : " ✓"}{absent ? ` (нет ${absent})` : ""}
         </button>;
       })}
       {gone.map((request) => <span key={request.id} className="calendar-chip chip-cancelled" title={`Заявка ${request.number} отменена — КБ можно отправить на комплектацию заново из карточки проекта`}>
@@ -620,57 +630,21 @@ function ProjectPanel({ project, requests, cancelled = [], onClose, busyId, inWi
     {canGive && <button className="primary project-issue-btn" aria-expanded={choosing && canIssue} disabled={!canIssue || Boolean(busyId)} title={issueWhy} onClick={() => setChoosing((value) => !value)}>{issueLabel}</button>}
     </div>
     {current
-      ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} busy={busyId === current.id} {...cardProps} />
-      : <>
-      {canBulk && <ScanGrnField project={project} requests={requests} onChanged={async () => { await reload?.(); }} />}
-      {canBulk && found && <PickSections requests={requests} found={found} busy={Boolean(busyId)} canEdit={canBulk}
-        onBind={(lineIds) => runBulk(async () => {
-          const done = await fulfillmentApi.bindFound(project, lineIds, versionsOf(requests));
-          return { message: `Назначено поз.: ${done.reserved_positions}` };
-        })} />}
-      {canBulk && <div className="cand-legend" aria-label="Цвета строк">
-        <span>Возможно есть на складе:</span>
-        {CANDIDATE_LEGEND.map((item) => <span key={item.tone} className={`cand-key cand-${item.tone}`}>{item.text}</span>)}
-      </div>}
-      <div className="table-wrap"><table className="grid wide"><thead><tr><th>Артикул КД</th><th>Наименование</th><th>По КБ (набрано / нужно)</th><th className="num">Нужно</th><th className="num">Набрано</th>{canBulk && <th>Возможно есть</th>}{canBulk && <th />}</tr></thead><tbody>
-        {positions.map((position) => {
-          const key = `${position.article}|${position.name}`;
-          const open = canBulk && position.remaining > 0.0001;
-          const offered = maybe.get(positionKey(position.article, position.name));
-          const tone = candidateTone(position.remaining, offered?.items ?? []);
-          const best = offered?.items[0];
-          const others = offered ? offered.items.length - 1 + offered.more : 0;
-          return <Fragment key={key}>
-            <tr className={canBulk && offered ? `cand-row cand-${tone}` : undefined}>
-              <td>{position.article || "—"}</td><td><strong>{position.name}</strong><ComponentLinks links={position.links} /></td>
-              <td>{[...position.kb.values()].map((kb) => <button type="button" key={kb.request.id} className="secondary small" onClick={() => setTab(kb.request.id)}>{kbOf(kb.request)} {round(kb.got + kb.off)} / {round(kb.need)}{kb.off > 0 ? ` · ${round(kb.off)} не заведено` : ""}{kb.absent > 0 ? " · нет на складе" : ""}</button>)}</td>
-              <td className="num">{round(position.need)} {position.unit}</td>
-              <td className="num">{round(position.got + position.off)}{position.off > 0 && <small>из них {round(position.off)} есть, не заведено</small>}{position.absent > 0 && <small>{round(position.absent)} нет на складе</small>}</td>
-              {canBulk && <td className="cand-cell">{tone === "done" ? <span className="t-sub">—</span>
-                : !offered ? <span className="t-sub">…</span>
-                : best ? <button type="button" className="link-button" aria-expanded={bulkKey === key} disabled={Boolean(busyId)} title={`${matchText(best)} · ${best.name}`} onClick={() => setBulkKey(bulkKey === key ? null : key)}>
-                  <span>ГРН {best.grn}{best.package ? ` · пакет ${best.package}` : ""} · {best.available} {best.unit} · {best.warehouse}</span>
-                  <small>{matchText(best)}{others > 0 ? ` · ещё ${others}` : ""}</small>
-                </button>
-                : <span className="cand-none-text">не найдено</span>}</td>}
-              {canBulk && <td>{open && <>
-                <button type="button" className="secondary small" aria-expanded={bulkKey === key} disabled={Boolean(busyId)} onClick={() => setBulkKey(bulkKey === key ? null : key)}>ГРН на все КБ</button>{" "}
-                <button type="button" className="secondary small" disabled={Boolean(busyId)} aria-label={`Есть, не заведено: ${position.name}`} aria-haspopup="dialog" aria-expanded={offBookAt?.key === key}
-                  onClick={(event) => { const anchor = event.currentTarget; setOffBookAt((at) => at?.key === key ? null : { key, anchor }); }}>Есть, не заведено</button>
-                {offBookAt?.key === key && <OffBookQtyPopover anchor={offBookAt.anchor} name={position.name} unit={position.unit} max={position.remaining}
-                  scope={`по ${bulkOf(position).kbs.length} КБ`} busy={Boolean(busyId)} onCancel={() => setOffBookAt(null)}
-                  onConfirm={(quantity) => { const chosen = bulkOf(position); setOffBookAt(null); runBulk(() => bindPosition(project, chosen, [], true, quantity)); }} />}{" "}
-                {absentable(position) && <button type="button" className="secondary small" disabled={Boolean(busyId)} aria-label={`Нет на складе: ${position.name}`} title="Детали физически нет на складе: строки останутся недобором, снабжение получит уведомление"
-                  onClick={() => runBulk(() => absentPosition(bulkOf(position)))}>Нет на складе</button>}
-              </>}</td>}
-            </tr>
-            {open && bulkKey === key && <tr className="detail"><td colSpan={7}>
-              <BulkLotsPanel project={project} position={bulkOf(position)} versionKey={versionKey} busy={Boolean(busyId)} run={runBulk} onClose={() => setBulkKey(null)} suggested={offered?.items} />
-            </td></tr>}
-          </Fragment>;
-        })}
-        {!positions.length && <tr><td colSpan={canBulk ? 7 : 5} className="empty">Позиций нет.</td></tr>}
-      </tbody></table></div></>}
+      ? <FulfillmentCard key={`${current.id}:${current.version}`} request={current} busy={busyId === current.id} {...cardProps}
+        foundPositions={foundByLine} />
+      : canBulk
+        ? found ? <KitTable project={project} requests={requests} found={found} lots={cardProps.lots} busy={Boolean(busyId)} canEdit={canBulk} initialScan={initialScan}
+            run={(operation) => void cardProps.mutate(`project:${project}`, operation)} reload={reload} onCancel={inWindow ? onClose : undefined} />
+          : <div className="empty">Загружаю…</div>
+        : <div className="table-wrap"><table className="grid wide"><thead><tr><th>Артикул КД</th><th>Наименование</th><th>По КБ (набрано / нужно)</th><th className="num">Нужно</th><th className="num">Набрано</th></tr></thead><tbody>
+          {positions.map((position) => <tr key={`${position.article}|${position.name}`}>
+            <td>{position.article || "—"}</td><td><strong>{position.name}</strong><ComponentLinks links={position.links} /></td>
+            <td>{[...position.kb.values()].map((kb) => <button type="button" key={kb.request.id} className="secondary small" onClick={() => setTab(kb.request.id)}>{kbOf(kb.request)} {round(kb.got + kb.off)} / {round(kb.need)}{kb.off > 0 ? ` · ${round(kb.off)} не заведено` : ""}{kb.absent > 0 ? " · нет на складе" : ""}</button>)}</td>
+            <td className="num">{round(position.need)} {position.unit}</td>
+            <td className="num">{round(position.got + position.off)}{position.off > 0 && <small>из них {round(position.off)} есть, не заведено</small>}{position.absent > 0 && <small>{round(position.absent)} нет на складе</small>}</td>
+          </tr>)}
+          {!positions.length && <tr><td colSpan={5} className="empty">Позиций нет.</td></tr>}
+        </tbody></table></div>}
   </div>;
 }
 
@@ -714,7 +688,7 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
           <td className="check"><input type="checkbox" aria-label={`Выдать ${kbOf(request)}`} disabled={!can || busy} checked={can && picked.has(request.id)} onChange={() => toggle(request.id)} /></td>
           <td><strong>{kbOf(request)}</strong></td>
           <td>{request.number}</td>
-          <td><RequestStatus status={request.status} place={request.handout_location} /></td>
+          <td><RequestStatus request={request} /></td>
           <td className="num">{request.lines.length}</td>
           <td>{request.at_picked ? `${stamp(request.at_picked)}${request.handout_location ? ` · ${request.handout_location}` : ""}` : can ? `сейчас · ${request.handout_place || DEFAULT_HANDOUT_PLACE}` : "—"}</td>
           <td>{can ? "" : notIssuable(request)}</td>
@@ -735,9 +709,11 @@ function IssueChooser({ project, requests, busy, onCancel, onIssue }: {
   </div>;
 }
 
-function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, busy, mutate, giveBack, returnToStock }: CardProps & {
+function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, busy, mutate, giveBack, returnToStock, foundPositions }: CardProps & {
   request: FulfillmentRequest;
   busy: boolean;
+  /** «Найдено» проекта по строкам (окно проекта уже прочитало его); без него карточка читает своё. */
+  foundPositions?: Map<string, FulfillmentFoundPosition>;
 }) {
   const purposeText = usePurposeLabel();
   const [sending, setSending] = useState(false);
@@ -745,11 +721,15 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
   const [issuingPicked, setIssuingPicked] = useState(false);
   const [issuingWhole, setIssuingWhole] = useState(false);
   const [printError, setPrintError] = useState("");
-  const closed = ["КБ Выдана", "КБ Возвращена", "Готово", "Отменена"].includes(request.status);
+  const closed = [...CLOSED_STATUSES, "Отменена"].includes(request.status);
   const hasIssuedLines = request.lines.some((line) => Number(line.issued) > 0);
   const stats = positionStats(request.lines);
   const waiting = openLines(request);
   const canPick = canEdit && !closed && request.status !== "Готов к выдаче";
+  // «Ждём поставки», а партия с тем же артикулом лежит на складе (обход 09.12): строка называет место и ГРН и берёт одним нажатием.
+  // Вкладка КБ окна проекта отдаёт уже прочитанное «найдено» проекта: второй проход по складу после каждого действия не нужен.
+  const ownFound = useRequestFound(request.id, String(request.version), !foundPositions && canPick && waiting.length > 0);
+  const found = foundPositions ?? ownFound;
   // G1-T3: the server offers the last place used at the kit's site, else «Зона выдачи» — sending is one click.
   const offered = request.handout_place || DEFAULT_HANDOUT_PLACE;
   const meta: Array<[string, string]> = ([
@@ -788,25 +768,25 @@ function FulfillmentCard({ request, lots, places, canEdit, canHandout, isAdmin, 
 
   return (
     <article className="panel fulfillment-card">
-      <div className="procurement-title"><div><strong>{request.number}</strong><small>{purposeText(request.purpose)} · {request.requester}</small></div><RequestStatus status={request.status} place={request.handout_location} /></div>
+      <div className="procurement-title"><div><strong>{request.number}</strong><small>{purposeText(request.purpose)} · {request.requester}</small></div><RequestStatus request={request} /></div>
       {meta.length > 0 && <dl className="fulfillment-meta">{meta.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
       <p className="fulfillment-progress">Набрано {stats.done} из {stats.total} поз.{stats.waiting > 0 && !closed ? ` · ждут ГРН: ${stats.waiting}` : ""}{stats.absent > 0 && !closed ? ` · нет на складе: ${stats.absent}` : ""}</p>
       {request.shortfall && <details className="fulfillment-short"><summary>Недобор по составу</summary><div>{request.shortfall}</div></details>}
       <div className="table-wrap fulfillment-lines"><table className="grid wide"><thead><tr><th>Позиция</th><th className="num">Потребность</th><th className="num">Резерв</th><th className="num">Выдано</th><th>Партия</th><th>Место</th><th /></tr></thead><tbody>
-        {request.lines.map((line) => <FulfillmentLineRow key={line.id} request={request} line={line} lots={lots} canEdit={canPick} busy={busy} mutate={mutate} />)}
+        {request.lines.map((line) => <FulfillmentLineRow key={line.id} request={request} line={line} lots={lots} canEdit={canPick} busy={busy} mutate={mutate} found={found.get(line.id)} />)}
       </tbody></table></div>
       <div className="fulfillment-actions fulfillment-card-actions">
-        {canPick && ["Новая", "Недоукомплектован"].includes(request.status) && !waiting.length && <button className="secondary" disabled={busy} onClick={() => move("Укомплектован", "Комплект собран полностью. Отдать его в цех — отдельной кнопкой «Отправить на выдачу».", () => fulfillmentApi.complete(request.id, request.version))}>Укомплектован</button>}
+        {canPick && ["Новая", "Недоукомплектован"].includes(request.status) && !waiting.length && <button className="secondary" disabled={busy} onClick={() => move("К выдаче", "Комплект собран полностью и перейдёт в «К выдаче». Отдать его в цех — кнопкой «Выдать комплект…».", () => fulfillmentApi.complete(request.id, request.version))}>Передать к выдаче</button>}
         {canPick && request.status === "Укомплектован" && !sending && <>
           <span className="handout-offer">Место выдачи: <b>{offered}</b> <button className="link-button table-link" disabled={busy} onClick={() => setSending(true)}>Другое место</button></span>
           <button className="primary" disabled={busy} onClick={() => void mutate(request.id, () => fulfillmentApi.ready(request.id, request.version, offered))}>Отправить на выдачу</button>
         </>}
-        {canHandout && issuable(request) && <button className="primary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingWhole(true)}>Выдать комплект…</button>}
+        {canHandout && issuable(request) && <button className="primary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingWhole(true)}>Выдать в цех…</button>}
         {canHandout && partlyIssuable(request) && <button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => setIssuingPicked(true)}>Выдать набранное…</button>}
         {canHandout && returnable(request) && <button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => returnToStock?.(request)}>Вернуть на склад…</button>}
-        {canHandout && request.status === "КБ Выдана" && <><button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => giveBack?.(request)}>Комплект вернулся…</button><button className="secondary" disabled={busy} onClick={() => move("Готово", "Заявка закроется и уйдёт в архив.", () => fulfillmentApi.close(request.id, request.version))}>Готово</button></>}
-        {canEdit && request.status === "Готов к выдаче" && <button className="secondary" disabled={busy} title="Снять комплект с выдачи — это не возврат материала из цеха" onClick={() => move(returnTarget(request), `Комплект снимут с выдачи${request.handout_location ? ` (${request.handout_location})` : ""} и вернут в комплектацию. Это не возврат материала («КБ Возвращена»): со склада ничего не списано и ничего не двигается, резерв остаётся на партиях. Отменить заявку можно будет после этого.`, () => fulfillmentApi.returnToKitting(request.id, request.version))}>Вернуть в комплектацию</button>}
-        {canEdit && request.kind !== "extra" && ["КБ Выдана", "КБ Возвращена", "Готово"].includes(request.status) && !adding && <button className="secondary" disabled={busy} onClick={() => setAdding(true)}>Довыдать</button>}
+        {canHandout && request.status === "КБ Выдана" && <><button className="secondary" disabled={busy} aria-haspopup="dialog" onClick={() => giveBack?.(request)}>Комплект вернулся…</button><button className="secondary" disabled={busy} onClick={() => move("Закрыто", "Заявка закроется и через 30 дней уйдёт в архив.", () => fulfillmentApi.close(request.id, request.version))}>Отметить «Закрыто»</button></>}
+        {canEdit && request.status === "Готов к выдаче" && <button className="secondary" disabled={busy} title="Снять комплект с выдачи — это не возврат материала из цеха" onClick={() => move(returnTarget(request), `Комплект снимут с выдачи${request.handout_location ? ` (${request.handout_location})` : ""} и вернут в комплектацию. Это не возврат материала из цеха: со склада ничего не списано и ничего не двигается, резерв остаётся на партиях. Отменить заявку можно будет после этого.`, () => fulfillmentApi.returnToKitting(request.id, request.version))}>Вернуть в комплектацию</button>}
+        {canEdit && request.kind !== "extra" && CLOSED_STATUSES.includes(request.status) && !adding && <button className="secondary" disabled={busy} onClick={() => setAdding(true)}>Довыдать</button>}
         {canPrint && <button className="secondary" onClick={() => void print(() => fulfillmentApi.printSheet(request.id))}>Печать заявки</button>}
         {canPrint && hasIssuedLines && <button className="secondary" onClick={() => void print(() => fulfillmentApi.returnSheet(request.id))}>Печать листа возврата</button>}
         {(canEdit && !closed && request.status !== "Готов к выдаче") || isAdmin ? <span className="fulfillment-danger-group">
@@ -890,7 +870,7 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
     <div className="panel issue-picked">
       <header className="page-head"><h2>Выдать набранное · {request.number}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <p className="muted">Набранное уйдёт на выдачу (место: {place}), сразу будет выдано и спишется со склада, заявка станет «КБ Выдана». Остальное уйдёт в новую довыдачу этой КБ и будет ждать ГРН.</p>
+      <p className="muted">Набранное уйдёт на выдачу (место: {place}), сразу будет выдано и спишется со склада, заявка станет «Закрыто». Остальное уйдёт в новую довыдачу этой КБ и будет ждать ГРН.</p>
       <h3>Выдаётся сейчас: {given.length} поз.{writtenOff < given.length ? ` · без списания («есть, не заведено»): ${given.length - writtenOff}` : ""}</h3>
       <div className="table-wrap"><table className="grid wide" aria-label="Выдаётся сейчас"><thead><tr><th>Артикул</th><th>Наименование</th><th className="num">Количество</th><th>Ед.</th><th>Партия (ГРН)</th></tr></thead><tbody>
         {given.map((line) => <tr key={line.id}>
@@ -915,7 +895,7 @@ function IssuePickedWindow({ request, place, busy, close, onIssue }: {
   </PageWindow>;
 }
 
-/* «Выдать комплект…» на карточке одной КБ: кто получил и что спишется; заявка становится «КБ Выдана». */
+/* «Выдать комплект…» на карточке одной КБ: кто получил и что спишется; заявка становится «Закрыто». */
 function IssueWholeWindow({ request, place, busy, close, onIssue }: {
   request: FulfillmentRequest;
   place: string;
@@ -924,15 +904,24 @@ function IssueWholeWindow({ request, place, busy, close, onIssue }: {
   onIssue: (receiver: FulfillmentReceiver) => void;
 }) {
   const receiver = useReceiverChoice([request]);
-  return <PageWindow label={`Выдать комплект · ${request.number}`} close={close} width={560}>
+  // Окно выдачи как образец «Выдать на N шт» (обход 09.12): кому, что спишется; «Отмена» слева от главной кнопки, «×» в шапке.
+  const title = `Выдать в цех · ${projectOf(request) ? `${projectOf(request)} · ${kbOf(request)}` : purposeTitle(request)}`;
+  const writeOff = request.lines.filter((line) => line.lot && Number(line.reserved) > 0)
+    .sort((a, b) => (a.lot!.storage_location || "").localeCompare(b.lot!.storage_location || "", "ru", { numeric: true }));
+  const offBook = request.lines.filter(isOffBook).length;
+  return <PageWindow label={title} close={close} width={560}>
     <div className="panel issue-picked">
-      <header className="page-head"><h2>Выдать комплект · {request.number}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
-      <p className="muted">{request.status === "Укомплектован" ? `Комплект уйдёт на выдачу (место: ${place}) и сразу будет выдан. ` : ""}Количество спишется со склада, заявка станет «КБ Выдана». Отменить можно только возвратом.</p>
+      <header className="page-head"><h2>{title}</h2>
+        <button type="button" className="fb-window-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>
+      <p className="muted">{request.status === "Укомплектован" ? `Комплект уйдёт на выдачу (место: ${place}) и сразу будет выдан. ` : ""}Количество спишется со склада, заявка станет «Закрыто». Отменить можно только возвратом на склад.</p>
+      <div className="table-wrap"><table className="grid wide" aria-label="Спишется со склада"><thead><tr><th>Место</th><th>Позиция</th><th>ГРН</th><th className="num">Спишется</th></tr></thead><tbody>
+        {writeOff.map((line) => <tr key={line.id}><td>{line.lot!.storage_location || "—"}</td><td>{line.name}</td><td>{line.lot!.grn}</td><td className="num">{line.reserved} {line.unit}</td></tr>)}
+        {offBook > 0 && <tr><td colSpan={4} className="muted">без списания («есть, не заведено»): {offBook} поз.</td></tr>}
+      </tbody></table></div>
       <ReceiverSelect choice={receiver} />
-      <div className="fulfillment-actions">
-        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать комплект</button>
+      <div className="fulfillment-actions fb-actions-right">
         <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy || !receiver.receiver} onClick={() => receiver.receiver && onIssue(receiver.receiver)}>Выдать в цех</button>
       </div>
     </div>
   </PageWindow>;
@@ -1005,19 +994,26 @@ function HandoutPlaceForm({ request, places, offered, busy, mutate, onCancel }: 
   </div>;
 }
 
-function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
+function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate, found }: {
   request: FulfillmentRequest;
   line: FulfillmentLine;
   lots: FulfillmentLot[];
   canEdit: boolean;
   busy: boolean;
   mutate: Mutate;
+  /** Что сервер нашёл на складе для этой строки (`/issues/{id}/found`). */
+  found?: FulfillmentFoundPosition;
 }) {
   const [picking, setPicking] = useState(false);
   const [asking, setAsking] = useState<HTMLElement | null>(null);
   const [fixing, setFixing] = useState(false);
+  const actions = useRef<HTMLSpanElement>(null);
   const off = isOffBook(line);
   const absent = absentMark(line);
+  const here = !line.lot && !off && !absent && found?.group === "found" ? found.lots[0] : undefined;
+  const lookalike = !line.lot && !off && !absent && found?.group === "similar" ? found : undefined;
+  // «Взять»: та же команда, что «Взять отмеченные» в окне проекта — сервер берёт точные партии или пишет, почему нет.
+  const take = () => void mutate(request.id, () => fulfillmentApi.takeLines([{ request_id: request.id, line_id: line.id }], { [request.id]: request.version }));
   return <>
     <tr>
       <td className="text"><strong>{line.name}</strong><small>{line.article || "—"}</small><ComponentLinks links={line.links} /></td>
@@ -1025,7 +1021,8 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
       <td>{line.lot ? `${line.lot.grn}${line.lot.package ? ` · ${line.lot.package}` : ""}`
         : off ? <StatusChip tone="neutral">есть, не заведено</StatusChip>
           : absent ? <span className="absent-mark"><StatusChip tone="danger">нет на складе</StatusChip><small>{[absent.by, stamp(absent.at)].filter(Boolean).join(" · ")}</small></span>
-            : "Ждём поставки"}</td>
+            : here ? <span className="stock-here">есть на складе: <b>{[here.warehouse, here.place || "без места"].filter(Boolean).join(" ")}</b>, {here.grn}{found!.lots.length > 1 ? ` и ещё ${found!.lots.length - 1}` : ""}</span>
+              : <>Ждём поставки{lookalike && <small className="stock-lookalike">на складе похожее: {lookalike.lots[0]?.grn}{lookalike.note ? ` · ${lookalike.note}` : ""}</small>}</>}</td>
       <td>{line.lot ? line.lot.storage_location || "без места" : "—"}</td>
       <td>{canEdit && Number(line.issued) <= 0 && (line.lot
         ? <button className="link-button table-link" disabled={busy} onClick={() => void mutate(request.id, () => fulfillmentApi.unbind(request.id, line.id, request.version))}>Снять резерв</button>
@@ -1033,7 +1030,20 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
           ? <button className="link-button table-link" disabled={busy} onClick={() => void mutate(request.id, () => bulkApi.offBook(request.id, line.id, request.version, false))}>Снять отметку</button>
           : absent
             ? <button className="link-button table-link" disabled={busy} onClick={() => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, false))}>Снять отметку</button>
-            : <>
+            : here
+              // Деталь лежит на складе: одно действие «Взять», редкое — в «⋯» (PRINCIPLES 4, design-critique RD3).
+              ? <span className="line-take" ref={actions}>
+                <button className="primary small" disabled={busy} aria-label={`Взять ${here.grn} · ${here.place || "без места"}`} onClick={take}>Взять {here.grn}</button>
+                <CardMenu label={line.name} items={[
+                  { label: "Другой ГРН…", run: () => setPicking(true) },
+                  { label: "Есть, не заведено…", run: () => setAsking(actions.current?.querySelector<HTMLElement>(".board-menu-btn") ?? null) },
+                  { label: "Нет на складе", run: () => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, true)) },
+                  ...(canCorrectUnit(line) ? [{ label: "Исправить единицу позиции…", run: () => setFixing(true) }] : []),
+                ]} />
+                {asking && <OffBookQtyPopover anchor={asking} name={line.name} unit={line.unit} max={Number(line.requirement)} busy={busy} onCancel={() => setAsking(null)}
+                  onConfirm={(quantity) => { setAsking(null); void mutate(request.id, () => bulkApi.offBook(request.id, line.id, request.version, true, quantity)); }} />}
+              </span>
+              : <>
             <button className="secondary small" disabled={busy} aria-expanded={picking} onClick={() => setPicking((value) => !value)}>Выбрать ГРН</button>{" "}
             <button className="secondary small" disabled={busy} aria-haspopup="dialog" aria-expanded={Boolean(asking)} title="Деталь физически есть, но ещё не заведена на склад: строка закроется без списания"
               onClick={(event) => { const anchor = event.currentTarget; setAsking((at) => at ? null : anchor); }}>Есть, не заведено</button>{" "}
@@ -1041,7 +1051,7 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
               onConfirm={(quantity) => { setAsking(null); void mutate(request.id, () => bulkApi.offBook(request.id, line.id, request.version, true, quantity)); }} />}
             <button className="secondary small" disabled={busy} title="Детали физически нет на складе: строка останется недобором, снабжение получит уведомление" onClick={() => void mutate(request.id, () => bulkApi.absent(request.id, line.id, request.version, true))}>Нет на складе</button>
           </>)}
-        {canEdit && canCorrectUnit(line) && <div className="unit-fix-link"><button className="link-button table-link" disabled={busy} aria-haspopup="dialog" onClick={() => setFixing(true)}>Исправить единицу позиции</button></div>}
+        {canEdit && !here && canCorrectUnit(line) && <div className="unit-fix-link"><button className="link-button table-link" disabled={busy} aria-haspopup="dialog" onClick={() => setFixing(true)}>Исправить единицу позиции</button></div>}
         {fixing && <CorrectUnitWindow request={request} line={line} project={projectOf(request)} close={() => setFixing(false)}
           done={(message) => void mutate(request.id, async () => ({ message }))} />}</td>
     </tr>
@@ -1054,24 +1064,33 @@ function FulfillmentLineRow({ request, line, lots, canEdit, busy, mutate }: {
 /* stockPick_ / portalIssueStock: the whole warehouse with a balance, searched by words (stockPickMatch_: наименование,
    ГРН, пакет, место, склад, единица). The first opening is already filtered by the position's name — usually what is
    needed is on screen at once; if not, the person erases the words and searches their own way. */
-function LotPicker({ line, lots, busy, onPick }: {
+export function LotPicker({ line, lots, busy, onPick, suggested = [], reason = "" }: {
   line: FulfillmentLine;
   lots: FulfillmentLot[];
   busy: boolean;
   onPick: (lotId: string) => void;
+  /** Партии, которые сервер нашёл для строки («похоже»): первыми и с причиной совпадения, поиск — запасной путь. */
+  suggested?: FulfillmentFoundLot[];
+  /** Почему строку надо выбрать глазами: «не хватает: есть 10 шт», «тот же артикул КД, наименование другое — проверьте». */
+  reason?: string;
 }) {
   const [query, setQuery] = useState(searchSeed(line.name, line.article));
-  const found = lots.filter((lot) => matchesWords([lot.article, lot.name, lot.grn, lot.package, lot.storage_location, lot.warehouse, lot.unit], query));
+  const offered = new Map(suggested.map((lot, index) => [lot.lot_id, { lot, index }]));
+  const found = lots.filter((lot) => offered.has(lot.id) || matchesWords([lot.article, lot.name, lot.grn, lot.package, lot.storage_location, lot.warehouse, lot.unit], query))
+    .sort((a, b) => (offered.get(a.id)?.index ?? 1e9) - (offered.get(b.id)?.index ?? 1e9));
   const need = Number(line.requirement);
   return <div className="lot-picker">
+    {reason && <p className="page-sub">{reason}</p>}
     <input className="search" type="search" aria-label={`Поиск партии для ${line.name}`} placeholder="поиск: вилка usb · 3B4 · ГРН-2026 …" value={query} onChange={(event) => setQuery(event.target.value)} />
     {!found.length && <div className="empty">{lots.length ? `По запросу ничего нет. Сотри слова — покажется весь склад (${lots.length} строк).` : "На складе нет ни одной строки с остатком."}</div>}
     {found.length > 0 && <table className="grid wide"><thead><tr><th>Наименование</th><th>ГРН</th><th className="num">Доступно</th><th /></tr></thead><tbody>
       {found.slice(0, 300).map((lot) => {
         const low = need > 0 && Number(lot.available) < need;
         const other = unitConflict(lot.unit, line.unit);  // known before choosing, not refused after
+        const hint = offered.get(lot.id)?.lot;
         return <tr key={lot.id} className={other ? "lot-other-unit" : undefined}>
-          <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small></td>
+          <td className="text"><strong>{lot.article || "—"}</strong> <span>{lot.name}</span><small>{lot.storage_location || "без места"}</small>
+            {hint && <small className="cand-tag">найдено для строки · {matchLabelText(hint.match) || "похоже"}</small>}</td>
           <td>{lot.grn}<small>{lot.warehouse}{lot.package ? ` · пакет ${lot.package}` : ""}</small></td>
           <td className="num">{lot.available} {lot.unit}{other ? <small>другая единица</small> : low && <small>меньше нужного</small>}</td>
           <td><button className="secondary small" disabled={busy || other} title={other ? `Партия в ${lot.unit}, потребность в ${line.unit}` : undefined} aria-label={`Выбрать ${lot.grn}`} onClick={() => onPick(lot.id)}>Выбрать</button></td>

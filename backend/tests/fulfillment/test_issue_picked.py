@@ -156,7 +156,7 @@ def test_a_new_kit_with_a_lot_bound_at_creation_can_issue_what_it_has():
 ])
 def test_other_statuses_are_refused(status):
     request = replace(_picking_kit(), status=status)
-    with pytest.raises(FulfillmentValidationError, match=f"а заявка REQ.26.0000100 — «{status.value}»"):
+    with pytest.raises(FulfillmentValidationError, match=f"а заявка REQ.26.0000100 — «{status.word}»"):
         request.split_picked()
 
 

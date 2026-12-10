@@ -881,7 +881,7 @@ def create_fulfillment(
         live = uow.fulfillment.live_kit_request(*kit) if kit is not None else None
         if live is not None:
             raise DuplicateKitRequest(
-                f"Заявка на {kit[1]} проекта {project_of(command.purpose)} уже есть: {live.number} ({live.status.value})"
+                f"Заявка на {kit[1]} проекта {project_of(command.purpose)} уже есть: {live.number} («{live.state_word}»)"
             )
         request = FulfillmentRequest.create(
             number=uow.fulfillment.next_number(command.now.year),
@@ -978,7 +978,7 @@ def create_extra_issue(command: CreateExtraIssueCommand, uow: UnitOfWork) -> Ful
         raise FulfillmentValidationError("Довыдают по основной заявке КБ, а не по довыдаче")
     if main.status not in EXTRA_AFTER:
         raise FulfillmentValidationError(
-            f"Довыдать можно после выдачи комплекта, а заявка {main.number} — «{main.status.value}»"
+            f"Довыдать можно после выдачи комплекта, а заявка {main.number} — «{main.state_word}»"
         )
     known = {_item_key(line.article, line.name) + (line.unit.strip().casefold(),): line for line in main.lines}
     lines = []
@@ -1912,10 +1912,10 @@ def _refuse_status(request: FulfillmentRequest) -> str:
         total = len(request.lines)
         if request.open_lines():
             return f"комплект не собран, набрано {total - len(request.open_lines())} из {total} позиций"
-        return "комплект не отмечен «Укомплектован»"
+        return "комплект не передан к выдаче"
     if request.status in {FulfillmentStatus.ISSUED, FulfillmentStatus.RETURNED, FulfillmentStatus.DONE}:
         return "уже выдана"
-    return f"заявку в статусе «{request.status.value}» не выдают"
+    return f"заявку «{request.state_word}» не выдают"
 
 
 def issue_batch(command: IssueBatchCommand, uow: UnitOfWork) -> tuple[FulfillmentRequest, ...]:

@@ -200,7 +200,7 @@ it("lets a technical lead with edit on picking pick a kit for the storekeeper", 
   await expand("FRX-ISS-26-0001");
   expect(await screen.findByRole("button", { name: "Снять резерв" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "+ Заявка" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Укомплектован" }));
+  fireEvent.click(screen.getByRole("button", { name: "Передать к выдаче" }));
   await waitFor(() => expect(posts).toEqual([`/api/issues/${request.id}/complete`]));
   // Deleting stays the administrator's cleanup.
   expect(screen.queryByRole("button", { name: "Удалить заявку" })).not.toBeInTheDocument();
@@ -221,10 +221,10 @@ it("lets a technical lead with edit on handout hand a kit out", async () => {
   render(<FulfillmentPage principal={director} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать в цех…" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -465,6 +465,7 @@ it("opens a project with every request of it and a whole-order view", async () =
       { ...request, id: "k3", number: "REQ.26.0000003", purpose: "Ручная", project: "" },
     ], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.endsWith("/found")) return json({ project: "728К.2", counts: {}, positions: [] });
     throw new Error(`Unexpected request: ${path}`);
   });
 
@@ -475,7 +476,7 @@ it("opens a project with every request of it and a whole-order view", async () =
   expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toBeInTheDocument();
   expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1" })).toBeInTheDocument();
   expect(screen.getByText(/набрано 0 из 1 поз\. по заказу/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "КБ2 0 / 4" }));
+  fireEvent.click(screen.getByRole("tab", { name: "КБ2 · ждут 1" }));
   expect(await screen.findByText("REQ.26.0000002")).toBeInTheDocument();
   expect(screen.queryByText("REQ.26.0000003")).not.toBeInTheDocument();
 });
@@ -494,10 +495,11 @@ it("the board shows a manual request as its own card, opens its request card and
   window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="all" />);
-  expect(await screen.findByRole("button", { name: "Открыть 728К.2" })).toBeInTheDocument();
-  expect(screen.queryByText("REQ.26.0000001")).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 728К\.2( · |$)/ })).toBeInTheDocument();
+  // Заголовок «проект · КБ», номер заявки — мелко сбоку (макет 01); ручная заявка — по назначению.
+  expect(screen.getByRole("button", { name: "Открыть 728К.2 · КБ1" }).closest("article")).toHaveTextContent("REQ.26.0000001");
 
-  fireEvent.click(screen.getByRole("button", { name: "Открыть REQ.26.0000004" }));
+  fireEvent.click(screen.getByRole("button", { name: "Открыть Ремонт стенда" }));
   expect(await screen.findByRole("button", { name: "Печать заявки" })).toBeInTheDocument();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
@@ -518,9 +520,9 @@ it("opens a project whose every request is closed from the «Закрыто» co
   window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Открыть 115К.4" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 115К\.4( · |$)/ }));
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
-  expect(within(screen.getByRole("dialog")).getByText(/Проект 115К\.4/)).toBeInTheDocument();
+  expect(within(screen.getByRole("dialog")).getByText(/Набор · 115К\.4/)).toBeInTheDocument();
 });
 
 // A request every line of which got its lot before the automatic «Укомплектован» (or at creation) still has the button.
@@ -544,7 +546,7 @@ it("marks the kit complete once every line is closed and sends it to handout wit
   render(<FulfillmentPage principal={{ ...principal, roles: ["tech_lead"], access_level: "tech_lead", permissions: { fulfillment: "edit" } }} />);
   await expand("FRX-ISS-26-0001");
   expect(await screen.findByText("Взята в работу")).toBeInTheDocument();
-  fireEvent.click(await screen.findByRole("button", { name: "Укомплектован" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Передать к выдаче" }));
   await waitFor(() => expect(calls[0]).toEqual({ path: `/api/issues/${request.id}/complete`, body: { version: 3 } }));
 
   // No place used at the site yet: «Зона выдачи» is offered, «Другое место» opens the form with it filled in.
@@ -580,7 +582,7 @@ it("sends a complete kit to handout in one click with the place the server offer
   await expand("FRX-ISS-26-0001");
   expect(await screen.findByText("2B3")).toBeInTheDocument();
   // The manual «Укомплектован» is gone: the last bound line completed the kit.
-  expect(screen.queryByRole("button", { name: "Укомплектован" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Передать к выдаче" })).not.toBeInTheDocument();
   // «Другое место» opens the rack fields already set to the offered address.
   fireEvent.click(screen.getByRole("button", { name: "Другое место" }));
   expect(screen.getByLabelText("Стеллаж")).toHaveValue("2");
@@ -612,11 +614,11 @@ it("closes an issued request without return on the handout screen", async () => 
   await showAll();
   await expand("FRX-ISS-26-0001");
   // issMove_: every stage move asks first; «Отмена» in the dialog leaves the request as it is.
-  fireEvent.click(await screen.findByRole("button", { name: "Готово" }));
-  expect(confirm).toHaveBeenCalledWith("Заявка FRX-ISS-26-0001 → Готово\n\nЗаявка закроется и уйдёт в архив.");
+  fireEvent.click(await screen.findByRole("button", { name: "Отметить «Закрыто»" }));
+  expect(confirm).toHaveBeenCalledWith("Заявка FRX-ISS-26-0001 → Закрыто\n\nЗаявка закроется и через 30 дней уйдёт в архив.");
   expect(closed).toBe("");
   confirm.mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Готово" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отметить «Закрыто»" }));
 
   await waitFor(() => expect(closed).toBe(`/api/issues/${request.id}/close`));
 });
@@ -636,14 +638,14 @@ it("warns that handing the kit out writes the stock off before it does", async (
   render(<FulfillmentPage principal={principal} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать в цех…" }));
 
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText(/Количество спишется со склада/)).toBeInTheDocument();
   // Без получателя выдать нельзя.
-  expect(within(dialog).getByRole("button", { name: "Выдать комплект" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Выдать в цех" })).toBeDisabled();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -775,6 +777,20 @@ async function openWholeOrder() {
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
 }
 
+/* Набор одной таблицей (обход 09.12): что сервер нашёл по каждой строке проекта (`/found`); «есть, не заведено» — «набрано». */
+function foundBody(requests: FulfillmentRequest[], group: "found" | "similar" | "absent" = "absent") {
+  return { project: "728К.2", counts: {}, positions: requests.flatMap((item) => item.lines.map((line) => ({
+    line_id: line.id, request_id: item.id, kb: String(item.purpose).split(" · ")[1] ?? "", article: line.article, name: line.name,
+    unit: line.unit, need: line.requirement, group: (line as { off_book?: boolean }).off_book ? "picked" : group, lots: [], note: "",
+  }))) };
+}
+
+/** «⋯» строки набора → пункт меню. */
+async function rowMenu(item: string, nth = 0, name = "Разъём") {
+  fireEvent.click((await screen.findAllByRole("button", { name: `Ещё действия: ${name}` }))[nth]);
+  fireEvent.click(screen.getByRole("menuitem", { name: item }));
+}
+
 it("shows the purchased name in bold and unique read-only links across КБ and split lines", async () => {
   const first = "https://supplier.test/one";
   const second = "https://supplier.test/two";
@@ -817,21 +833,6 @@ it("shows the purchased name in bold and unique read-only links across КБ and 
 const candidateOf = (lot: (typeof projectLots)[number], kind: "exact" | "fuzzy", available = lot.available) =>
   ({ ...lot, lot_id: lot.id, kind, match: kind === "exact" ? "exact" : "fuzzy-separators", available });
 
-async function openWithCandidates(candidates: ReturnType<typeof candidateOf>[], more = 0) {
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-    const path = String(input);
-    if (path === STAFF_PATH) return staffResponse();
-    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [{ ...kb1, status: "Недоукомплектован" }, { ...kb2, status: "Недоукомплектован" }], next_cursor: null });
-    if (path.startsWith("/api/issues/lots")) return json({ lots: projectLots });
-    if (path === "/api/issues/projects/728%D0%9A.2/candidates") return json({ positions: [{ article: "CON-001", name: "Разъём", unit: "шт", candidates, more }] });
-    throw new Error(`Unexpected request: ${path}`);
-  });
-  render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
-}
-
-const positionRow = () => screen.getByRole("cell", { name: "CON-001" }).closest("tr")!;
-
 it("candidateTone: green exact and enough, yellow lookalike or too little, red nothing, neutral picked", () => {
   const exact = (available: string) => candidateOf(projectLots[0], "exact", available);
   expect(candidateTone(8, [exact("10")])).toBe("ok");
@@ -842,42 +843,12 @@ it("candidateTone: green exact and enough, yellow lookalike or too little, red n
   expect(candidateTone(0, [])).toBe("done");
 });
 
-it("shows the best lot of «Возможно есть» with «ещё N», a green row and the legend; a click opens the lot list with it marked", async () => {
-  await openWithCandidates([candidateOf(projectLots[0], "exact"), candidateOf(projectLots[1], "fuzzy")], 3);
-
-  expect(await screen.findByText("ГРН FRX.26.0000002 · 10 шт · ЦАР")).toBeInTheDocument();
-  expect(screen.getByText("тот же артикул · ещё 4")).toBeInTheDocument();
-  expect(positionRow()).toHaveClass("cand-ok");
-  expect(screen.getByLabelText("Цвета строк")).toHaveTextContent("на складе не найдено");
-
-  fireEvent.click(screen.getByText("ГРН FRX.26.0000002 · 10 шт · ЦАР"));
-  expect(await screen.findByRole("group", { name: "ГРН на все КБ: Разъём" })).toBeInTheDocument();
-  expect(screen.getByText("возможно есть · тот же артикул")).toBeInTheDocument();
-  expect(screen.getByText("возможно есть · похожий артикул")).toBeInTheDocument();
-});
-
-it("paints the row yellow for lookalikes only or too little exact, red when nothing is found", async () => {
-  await openWithCandidates([candidateOf(projectLots[1], "fuzzy")]);
-  expect(await screen.findByText("похожий артикул")).toBeInTheDocument();
-  expect(positionRow()).toHaveClass("cand-maybe");
-  cleanup();
-  vi.restoreAllMocks();
-
-  await openWithCandidates([]);
-  expect(await screen.findByText("не найдено")).toBeInTheDocument();
-  expect(positionRow()).toHaveClass("cand-none");
-});
-
 it("says what the lot matched by: the position's name first, the КД article as the fallback (owner, 13.10.2026)", async () => {
   const lot = projectLots[0];
   expect(matchText({ ...candidateOf(lot, "exact"), by: "name" })).toBe("по наименованию");
   expect(matchText({ ...candidateOf(lot, "fuzzy"), by: "name" })).toBe("похоже по наименованию");
   expect(matchText({ ...candidateOf(lot, "exact"), by: "article" })).toBe("тот же артикул");
   expect(matchText(candidateOf(lot, "fuzzy"))).toBe("похожий артикул");
-
-  await openWithCandidates([{ ...candidateOf(lot, "exact"), match: "exact-name_article", by: "name" } as ReturnType<typeof candidateOf>]);
-  expect(await screen.findByText("по наименованию")).toBeInTheDocument();
-  expect(positionRow()).toHaveClass("cand-ok");
 });
 
 it("«Возможно есть» is for those who can pick: the viewer gets neither the column nor the request", async () => {
@@ -904,6 +875,7 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
     if (path === STAFF_PATH) return staffResponse();
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [offKb1, absentKb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.endsWith("/found")) return json(foundBody([offKb1, absentKb2]));
     throw new Error(`Unexpected request: ${path}`);
   });
 
@@ -911,10 +883,12 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
   const tabs = await screen.findByRole("tablist", { name: "Заявки проекта" });
   expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toBeInTheDocument();
   expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1)" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "КБ2 0 / 4 · нет на складе" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "КБ1 4 / 4 · 4 не заведено" })).toBeInTheDocument();
-  expect(screen.getByText("4 нет на складе")).toBeInTheDocument();
-  expect(screen.getByText("из них 4 есть, не заведено")).toBeInTheDocument();
+  const rows = screen.getAllByRole("row").filter((row) => row.hasAttribute("data-kit-line"));
+  // Ждущая строка — выше набранной (порядок обхода); «нет на складе» — не «есть».
+  expect(rows.map((row) => [within(row).getAllByRole("cell")[2].textContent, row.querySelector(".status-chip")?.textContent])).toEqual([
+    ["КБ2", "нет на складе"], ["КБ1", "есть, не заведено"],
+  ]);
+  expect(screen.getByRole("button", { name: "Взять отмеченные (0)" })).toBeDisabled();
 });
 
 it("picks several lots for every КБ at once, previews the FIFO split and reports what was assigned", async () => {
@@ -925,6 +899,7 @@ it("picks several lots for every КБ at once, previews the FIFO split and repor
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path === `/api/issues/projects/${encodeURIComponent("728К.2")}/bind-lots`) {
       payload = JSON.parse(String(init?.body));
       return json({ bound: [
@@ -937,7 +912,7 @@ it("picks several lots for every КБ at once, previews the FIFO split and repor
   });
 
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…");
   const assign = screen.getByRole("button", { name: "Назначить ГРН на все КБ" });
   expect(assign).toBeDisabled();
   fireEvent.click(await screen.findByRole("checkbox", { name: "ГРН FRX.26.0000002" }));
@@ -962,11 +937,12 @@ it("says how much is still missing when the chosen lots do not cover every КБ"
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path.endsWith("/bind-lots")) return json({ bound: [{ request_id: "k1", number: "n", kb: "КБ1", line_id: "l", lot_id: "lot-1", grn: "FRX.26.0000001", quantity: "4" }, { request_id: "k2", number: "n", kb: "КБ2", line_id: "l2", lot_id: "lot-1", grn: "FRX.26.0000001", quantity: "1" }], short: "3" });
     throw new Error(`Unexpected request: ${path}`);
   });
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…");
   fireEvent.click(await screen.findByRole("checkbox", { name: "ГРН FRX.26.0000001" }));
   expect(within(screen.getByRole("table", { name: "Предварительная раскладка" })).getAllByRole("row")[2]).toHaveTextContent("3");
   fireEvent.click(screen.getByRole("button", { name: "Назначить ГРН на все КБ" }));
@@ -981,11 +957,12 @@ it("reloads the requests and says so when a КБ changed under the bulk pick (40
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) { loads += 1; return json({ requests: [kb1, kb2], next_cursor: null }); }
     if (path === "/api/issues/lots") return json({ lots: [] });
     if (path.startsWith("/api/issues/lots?project=")) return json({ lots: projectLots });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path.endsWith("/bind-lots")) return new Response(JSON.stringify({ detail: "Версия заявки устарела" }), { status: 409, headers: { "Content-Type": "application/json" } });
     throw new Error(`Unexpected request: ${path}`);
   });
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…");
   fireEvent.click(await screen.findByRole("checkbox", { name: "ГРН FRX.26.0000001" }));
   fireEvent.click(screen.getByRole("button", { name: "Назначить ГРН на все КБ" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Заявки изменились, пока выбирали ГРН");
@@ -999,6 +976,7 @@ it("shows a failed lot load honestly and retries it", async () => {
     if (path === STAFF_PATH) return staffResponse();
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path.startsWith("/api/issues/lots?project=")) {
       lotCalls += 1;
       return lotCalls === 1 ? new Response(JSON.stringify({ detail: "Склад недоступен" }), { status: 500, headers: { "Content-Type": "application/json" } }) : json({ lots: projectLots });
@@ -1006,7 +984,7 @@ it("shows a failed lot load honestly and retries it", async () => {
     throw new Error(`Unexpected request: ${path}`);
   });
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…");
   expect(await screen.findByRole("alert")).toHaveTextContent("Склад недоступен");
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
   expect(await screen.findByRole("checkbox", { name: "ГРН FRX.26.0000001" })).toBeInTheDocument();
@@ -1021,12 +999,13 @@ it("opens the whole-order lot picker with the position's name in the search; «�
     if (path === STAFF_PATH) return staffResponse();
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [named(kb1), named(kb2)], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: [jst, other] });
+    if (path.endsWith("/found")) return json(foundBody([named(kb1), named(kb2)]));
     if (path.endsWith("/candidates")) return json({ positions: [{ article: "CON-001", name: "XHP-4", unit: "шт", candidates: [candidateOf(jst, "fuzzy")], more: 0 }] });
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…", 0, "XHP-4");
   const search = await screen.findByRole("searchbox", { name: "Поиск партий для XHP-4" });
   expect(search).toHaveValue("XHP-4");
   expect(screen.getByRole("checkbox", { name: "ГРН FRX.26.0000009" })).toBeInTheDocument();
@@ -1035,18 +1014,19 @@ it("opens the whole-order lot picker with the position's name in the search; «�
   expect(screen.getByRole("checkbox", { name: "ГРН FRX.26.0000008" })).toBeInTheDocument();
 });
 
-it("«Нет на складе» on the whole-order row marks every КБ line of the position through the per-КБ endpoint", async () => {
+it("«Нет на складе на все КБ» in «⋯» of a row marks every КБ line of the position through the per-КБ endpoint", async () => {
   const calls: Array<[string, unknown]> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: [] });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path.endsWith("/absent")) { calls.push([`${init?.method} ${path}`, JSON.parse(String(init?.body))]); return json({ request: kb1 }); }
     throw new Error(`Unexpected request: ${path}`);
   });
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "Нет на складе: Разъём" }));
+  await rowMenu("Нет на складе на все КБ");
   expect(await screen.findByText("Отмечено «нет на складе»: Разъём, строк 2")).toBeInTheDocument();
   expect(calls).toEqual([
     [`POST /api/issues/k1/lines/${kb1.lines[0].id}/absent`, { version: 3 }],
@@ -1060,6 +1040,7 @@ function mockOffBookBulk(sent: unknown[]) {
     if (path === STAFF_PATH) return staffResponse();
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     if (path.endsWith("/bind-lots")) { sent.push(JSON.parse(String(init?.body))); return json({ bound: [], short: 0, message: "Отмечено: КБ1, КБ2" }); }
     throw new Error(`Unexpected request: ${path}`);
   });
@@ -1069,7 +1050,7 @@ it("marks a whole position «есть, не заведено» for every КБ: �
   const sent: unknown[] = [];
   mockOffBookBulk(sent);
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "Есть, не заведено: Разъём" }));
+  await rowMenu("Есть, не заведено на все КБ…");
   const dialog = screen.getByRole("dialog", { name: "Сколько есть: Разъём" });
   const qty = within(dialog).getByRole("textbox", { name: "Сколько есть" });
   expect(qty).toHaveValue("8");
@@ -1086,7 +1067,7 @@ it("«Сколько есть?» sends the typed quantity (a comma is a point), 
   const sent: unknown[] = [];
   mockOffBookBulk(sent);
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "Есть, не заведено: Разъём" }));
+  await rowMenu("Есть, не заведено на все КБ…");
   let dialog = screen.getByRole("dialog", { name: "Сколько есть: Разъём" });
   const qty = within(dialog).getByRole("textbox", { name: "Сколько есть" });
   const mark = within(dialog).getByRole("button", { name: "Отметить" });
@@ -1105,7 +1086,7 @@ it("«Сколько есть?» sends the typed quantity (a comma is a point), 
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   expect(sent).toEqual([]);
 
-  fireEvent.click(screen.getByRole("button", { name: "Есть, не заведено: Разъём" }));
+  await rowMenu("Есть, не заведено на все КБ…");
   dialog = screen.getByRole("dialog", { name: "Сколько есть: Разъём" });
   fireEvent.change(within(dialog).getByRole("textbox", { name: "Сколько есть" }), { target: { value: "5" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Отметить" }));
@@ -1194,7 +1175,7 @@ it("marks one line «нет на складе»: it stays open, shows who and wh
   expect(screen.getByText("нет на складе")).toBeInTheDocument();
   expect(screen.getByText("Кладовщик · 12.10.2026, 09:30")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Есть, не заведено" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Укомплектован" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Передать к выдаче" })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Снять отметку" }));
   expect(await screen.findByText("Набрано 0 из 1 поз. · ждут ГРН: 1")).toBeInTheDocument();
   expect(calls).toEqual([["POST", url, { version: 3 }], ["DELETE", url, { version: 4 }]]);
@@ -1233,12 +1214,12 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  fireEvent.click(screen.getByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Выдать в цех…" }));
 
-  const dialog = await screen.findByRole("dialog", { name: /Выдать комплект/ });
+  const dialog = await screen.findByRole("dialog", { name: /Выдать в цех/ });
   expect(within(dialog).getByText(/Комплект уйдёт на выдачу \(место: 1B3\) и сразу будет выдан\./)).toBeInTheDocument();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   expect(await screen.findByText("Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1.")).toBeInTheDocument();
 });
@@ -1305,7 +1286,7 @@ it("keeps the issue button visible but disabled, with the reason, when no КБ i
 
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
-  expect(screen.getByRole("tab", { name: "КБ1 · выдан" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "КБ1 · закрыто" })).toBeInTheDocument();
   const issue = screen.getByRole("button", { name: "Выдать комплекты" });
   expect(issue).toBeDisabled();
   expect(issue).toHaveAttribute("title", expect.stringContaining("Нет КБ, готовых к выдаче"));
@@ -1319,7 +1300,7 @@ it("gives no issue action without the handout right", async () => {
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   expect(screen.queryByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  expect(screen.queryByRole("button", { name: "Выдать комплект" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Выдать в цех" })).not.toBeInTheDocument();
 });
 
 it("the handout board puts a kit at the handout point into «К выдаче» with its place, and a legacy issued one into «Закрыто»", async () => {
@@ -1328,14 +1309,14 @@ it("the handout board puts a kit at the handout point into «К выдаче» w
   render(<FulfillmentPage principal={principal} mode="all" />);
   const toIssue = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(toIssue).findByText("1B3")).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть 40К.1" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: /^Открыть 40К\.1( · |$)/ })).toBeInTheDocument();
   expect(screen.queryByText("Готов к выдаче")).not.toBeInTheDocument();
 });
 
-it("shows a kit at the handout point as «Укомплектован» with its place in the table, never as «Готов к выдаче»", async () => {
+it("shows a kit at the handout point as «К выдаче» with its place in the table, never as «Готов к выдаче»", async () => {
   issueFetch([{ ...request, status: "Готов к выдаче", handout_location: "1B3", lines: [boundLine] }], []);
   render(<FulfillmentPage principal={principal} />);
-  const badge = (await screen.findAllByText("Укомплектован · 1B3"))[0];
+  const badge = (await screen.findAllByText("К выдаче · 1B3"))[0];
   expect(badge).toHaveAttribute("title", "Лежит в зоне выдачи: 1B3");
   expect(screen.queryByText("Готов к выдаче")).not.toBeInTheDocument();
 });
@@ -1369,11 +1350,12 @@ it("shows lots other projects hold in full greyed with who holds them, not to pi
       { id: "lot-9", warehouse: "ЦАР", grn: "FRX.26.0000009", package: "", article: "CON-001", name: "Разъём", unit: "шт",
         storage_location: "1F9", available: "0", reserved: "200", held_by: "591К.4 КБ2" },
     ] });
+    if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
     throw new Error(`Unexpected request: ${path}`);
   });
 
   await openWholeOrder();
-  fireEvent.click(await screen.findByRole("button", { name: "ГРН на все КБ" }));
+  await rowMenu("ГРН на все КБ…");
   expect(await screen.findByRole("checkbox", { name: "ГРН FRX.26.0000001" })).toBeEnabled();
   expect(screen.getByRole("checkbox", { name: "ГРН FRX.26.0000009 в резерве" })).toBeDisabled();
   expect(screen.getByText("в резерве: 591К.4 КБ2")).toBeInTheDocument();
@@ -1429,12 +1411,63 @@ it("«Заказчик» на доске отбирает карточки вс�
   window.history.replaceState({}, "", "/?customer=%D0%9E%D0%9E%D0%9E%20%D0%A0%D0%BE%D0%BC%D0%B0%D1%88%D0%BA%D0%B0");
   mockCustomers();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  expect(await screen.findByRole("button", { name: "Открыть 708К.4" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Открыть 709К.1" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Открыть 710К.1" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 708К\.4( · |$)/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 709К\.1( · |$)/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 710К\.1( · |$)/ })).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
-  expect(await screen.findByRole("button", { name: "Открыть 709К.1" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Открыть 710К.1" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 709К\.1( · |$)/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Открыть 710К\.1( · |$)/ })).toBeInTheDocument();
   window.history.replaceState({}, "", "/");
+});
+
+it("names the place and ГРН of a waiting line whose part lies on stock and takes it in one press (обход 09.12)", async () => {
+  const takes: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [request], next_cursor: null });
+    if (path === "/api/issues/lots") return json({ lots: [] });
+    if (path === `/api/issues/${request.id}/found`) return json({ positions: [{
+      line_id: request.lines[0].id, request_id: request.id, kb: "", article: request.lines[0].article, name: request.lines[0].name,
+      unit: request.lines[0].unit, need: "4", group: "found", note: "",
+      lots: [{ lot_id: "l-1", grn: "PPM.26.000008", package: "", free: "60", place: "2C4" }],
+    }] });
+    if (init?.method === "POST" && path === "/api/issues/take-lines") {
+      takes.push(JSON.parse(String(init.body)));
+      return json({ message: "Взято 1 из 1 поз.", taken: 1, lines: [], requests: [] });
+    }
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal} />);
+  await expand("FRX-ISS-26-0001");
+  expect(await screen.findByText("2C4")).toBeInTheDocument();
+  expect(screen.getByText(/есть на складе:/)).toHaveTextContent("есть на складе: 2C4, PPM.26.000008");
+  expect(screen.queryByText("Ждём поставки")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Взять PPM.26.000008 · 2C4" }));
+  await waitFor(() => expect(takes).toEqual([{ lines: [{ request_id: request.id, line_id: request.lines[0].id }], versions: { [request.id]: 3 } }]));
+  expect(await screen.findByText("Взято 1 из 1 поз.")).toBeInTheDocument();
+});
+
+it("the КБ tab of the project window uses the project's «найдено»: no second stock pass per request (ревью RD3)", async () => {
+  const paths: string[] = [];
+  const kb = { ...request, id: "k1", number: "REQ.26.0000001", purpose: "728К.2 · КБ1 · Жгут", project: "728К.2", status: "Недоукомплектован" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === STAFF_PATH) return staffResponse();
+    paths.push(path);
+    if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb], next_cursor: null });
+    if (path.startsWith("/api/issues/lots")) return json({ lots: [] });
+    if (path.includes("/candidates")) return json({ positions: [] });
+    if (path === `/api/issues/projects/${encodeURIComponent("728К.2")}/found`) return json({ project: "728К.2", counts: {}, positions: [{
+      line_id: kb.lines[0].id, request_id: "k1", kb: "КБ1", article: "CON-001", name: "Разъём", unit: "шт", need: "4", group: "found", match: "exact-name_kd",
+      lots: [{ lot_id: "l-1", grn: "PPM.26.000013", package: "", free: "50", place: "2B4", warehouse: "ЦАР", take: "4", match: "exact-name_kd" }],
+    }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
+  fireEvent.click(await screen.findByRole("tab", { name: /^КБ1/ }));
+  expect(await screen.findByText(/есть на складе:/)).toHaveTextContent("есть на складе: ЦАР 2B4, PPM.26.000013");
+  expect(paths.filter((path) => path === "/api/issues/k1/found")).toEqual([]);
 });

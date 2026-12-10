@@ -208,7 +208,7 @@ def test_kit_requests_by_number_project_and_an_article_of_a_line_open_their_scre
     hit = {item["title"].split(" · ")[0]: item for item in results(client, "НШВ", "Комплектация и выдача")}
     assert set(hit) == {"ЗК-26-0011", "ЗК-26-0013"}  # by an article of a line; КБ2 carries none
     assert (hit["ЗК-26-0011"]["section"], hit["ЗК-26-0011"]["params"]) == ("issues", {"q": "ЗК-26-0011"})
-    assert "Запросы на комплектацию" in hit["ЗК-26-0011"]["subtitle"] and "НШВ 0,5-8" in hit["ЗК-26-0011"]["subtitle"]
+    assert "Комплектация и выдача" in hit["ЗК-26-0011"]["subtitle"] and "НШВ 0,5-8" in hit["ЗК-26-0011"]["subtitle"]
     assert hit["ЗК-26-0013"]["params"] == {"q": "ЗК-26-0013", "archive": "1"}
     given = results(client, "713К.4 КБ2", "Комплектация и выдача")
     assert [(item["section"], item["params"]) for item in given] == [("handout", {"q": "ЗК-26-0012"})]

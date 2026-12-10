@@ -248,7 +248,7 @@ def reopen_in(
     if request is None:
         return _refuse(None, number, "заявка не найдена")
     if request.status is not FulfillmentStatus.CANCELLED:
-        return _refuse(request, number, f"заявка не отменена («{request.status.value}») — возвращать нечего")
+        return _refuse(request, number, f"заявка не отменена («{request.state_word}») — возвращать нечего")
     trail = read_trail(uow.session, request.id)
     cancel = last_cancel(trail)
     if cancel is None:
@@ -264,7 +264,7 @@ def reopen_in(
         live = uow.fulfillment.live_kit_request(*key)
         if live is not None and live.id != request.id:
             return _refuse(request, number, f"у {key[1]} проекта {key[0]} уже есть живая заявка {live.number} "
-                                            f"(«{live.status.value}») — две заявки на одну КБ нельзя")
+                                            f"(«{live.state_word}») — две заявки на одну КБ нельзя")
         if key in reopened:
             return _refuse(request, number, f"{key[1]} проекта {key[0]} уже возвращается в этом запуске")
 

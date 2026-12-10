@@ -108,7 +108,7 @@ it("keeps a cancelled КБ on the project card as a muted chip with its request 
 
   window.localStorage.removeItem("erp.fulfillment.view");  // the board: the card opens the project in a window
   render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Открыть 719К.2" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 719К\.2( · |$)/ }));
 
   const tabs = screen.getByRole("tablist", { name: "Заявки проекта" });
   expect(within(tabs).getByText("КБ1 · отменена · REQ.26.0000001")).toHaveClass("chip-cancelled");
@@ -125,9 +125,9 @@ it("the merged screen opens on the board: a kit to hand out, legacy issued and r
   window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="all" />);
-  expect(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: "Открыть REQ.26.0000001" })).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть REQ.26.0000002" })).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть REQ.26.0000003" })).toBeInTheDocument();
+  expect(await within(await screen.findByRole("region", { name: "К выдаче" })).findByRole("button", { name: "Открыть Ручная 1" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть Ручная 2" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть Ручная 3" })).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
   expect(await screen.findByRole("button", { name: "К выдаче · 1" })).toBeInTheDocument();

@@ -96,7 +96,18 @@ from .domain import (
     PORTION_FROM, DuplicateKitRequest, FulfillmentLine, FulfillmentRequest, FulfillmentStatus, FulfillmentValidationError,
     Receiver, project_of,
 )
-from .pick_found import FOUND, BindFoundCommand, FoundPosition, bind_found, found_by_project, found_positions, group_counts
+from .pick_found import (
+    FOUND,
+    BindFoundCommand,
+    FoundPosition,
+    TakeLinesCommand,
+    bind_found,
+    found_by_project,
+    found_for_request,
+    found_positions,
+    group_counts,
+    take_lines,
+)
 from .pick_scan import PickScanResult, UndoPickCommand, undo_pick
 
 
@@ -275,6 +286,7 @@ def _result(request: FulfillmentRequest, start: KitStart | None | object = _NO_S
         "purpose": request.purpose,
         "deadline": request.deadline.isoformat() if request.deadline else None,
         "status": request.status.value,
+        "state": request.state_word,  # слово доски для человека (обход 09.12); хранимый статус — `status`
         "kind": request.kind.value,
         "handout_location": request.handout_location,
         "return_location": request.return_location,
@@ -930,6 +942,24 @@ class BindFoundPayload(BaseModel):
     versions: Versions | None = Field(default=None, max_length=500)
 
 
+class TakeLot(BaseModel):
+    lot_id: UUID
+    quantity: Quantity | None = None  # None — всё, что нужно строке
+
+
+class TakeLine(BaseModel):
+    request_id: UUID
+    line_id: UUID
+    # Скан ГРН закрепил партию за строкой: её берут первой (сервер проверяет, что она точная для строки).
+    lots: list[TakeLot] = Field(default_factory=list, max_length=20)
+
+
+class TakeLinesPayload(BaseModel):
+    """«Взять отмеченные»: отмеченные строки и версии их заявок, которые показывал экран."""
+    lines: list[TakeLine] = Field(min_length=1, max_length=1000)
+    versions: Versions = Field(max_length=500)
+
+
 def _binding(item: ProjectBinding) -> dict:
     return {
         "request_id": str(item.request_id),
@@ -957,9 +987,11 @@ def _position(position: FoundPosition) -> dict:
         "unit": position.unit,
         "need": _number(position.need),
         "group": position.group,
+        "note": position.note,
+        "match": position.match,
         "lots": [{
             "lot_id": str(lot.lot_id), "grn": lot.grn, "package": lot.package, "free": _number(lot.free),
-            "place": lot.place,
+            "place": lot.place, "warehouse": lot.warehouse, "take": _number(lot.take), "match": lot.match,
         } for lot in position.lots],
     }
 
@@ -1013,6 +1045,63 @@ def project_found(
         "project": project,
         "positions": [_position(position) for position in positions],
         "counts": group_counts(positions),
+    }
+
+
+@router.get("/{request_id}/found")
+def request_found(
+    request_id: UUID,
+    _principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """Окно заявки: её строки с теми же группами, что в окне проекта, — у ждущей строки, чья партия лежит на складе,
+    экран пишет «есть на складе: место, ГРН» и даёт «Взять». Заявка без проекта считается сама по себе. Только чтение."""
+    with uow_factory() as uow:
+        positions = found_for_request(uow, request_id, now.date())
+    return {"positions": [_position(position) for position in positions], "counts": group_counts(positions)}
+
+
+@router.post("/take-lines")
+def take_lines_route(
+    http_request: Request,
+    payload: TakeLinesPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Взять отмеченные» — всё или с отчётом: каждая отмеченная строка из «найдено» получает свои точные партии; строку,
+    которую взять нельзя, ответ называет с причиной (уже набрана, похожее — выберите партию, нет на складе, заявку
+    изменили после загрузки), остальные берутся. Ничего не взято — ничего не записано."""
+    result = _guarded(lambda: take_lines(TakeLinesCommand(
+        lines=tuple((line.request_id, line.line_id) for line in payload.lines),
+        versions=dict(payload.versions), actor=principal.actor, now=now,
+        pins={(line.request_id, line.line_id): tuple((lot.lot_id, lot.quantity) for lot in line.lots)
+              for line in payload.lines if line.lots},
+    ), uow_factory()))
+    taken = [outcome for outcome in result.outcomes if not outcome.refused and outcome.short <= 0]
+    partly = [outcome for outcome in result.outcomes if not outcome.refused and outcome.short > 0]
+    refused = [outcome for outcome in result.outcomes if outcome.refused]
+    message = f"Взято {len(taken)} из {len(result.outcomes)} поз."
+    if partly:
+        message += " Частично: " + "; ".join(
+            f"{outcome.name}{f' ({outcome.kb})' if outcome.kb else ''} — {_number(outcome.taken)} из "
+            f"{_number(outcome.taken + outcome.short)} {outcome.unit}".rstrip() for outcome in partly[:5]
+        ) + (f"; и ещё {len(partly) - 5}" if len(partly) > 5 else "") + "."
+    if refused:
+        message += " Не взято: " + "; ".join(
+            f"{outcome.name}{f' ({outcome.kb})' if outcome.kb else ''} — {outcome.refused}" for outcome in refused[:5]
+        ) + (f"; и ещё {len(refused) - 5}" if len(refused) > 5 else "") + "."
+    return {
+        "message": message,
+        "taken": len(taken),
+        "partly": len(partly),
+        "lines": [{
+            "request_id": str(outcome.request_id), "line_id": str(outcome.line_id), "kb": outcome.kb,
+            "name": outcome.name, "unit": outcome.unit, "taken": _number(outcome.taken), "short": _number(outcome.short),
+            "grns": list(outcome.grns), "refused": outcome.refused,
+        } for outcome in result.outcomes],
+        "requests": _results(http_request, result.requests),
     }
 
 

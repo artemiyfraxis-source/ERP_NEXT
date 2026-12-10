@@ -532,7 +532,7 @@ def test_forward_to_work_keeps_every_kit_and_its_techcard_reserves(production):
     ]
     assert kb3["close"] == [] and kb3["keep"] == [{
         "kind": "kit_request", "label": f"Заявка на комплектацию {picked.number}",
-        "reason": "Комплект собран («Укомплектован») — остаётся, не мешает переносу.",
+        "reason": "Комплект собран («К выдаче») — остаётся, не мешает переносу.",
     }]
     assert preview["totals"] == {"tasks": 0, "kit_requests": 0, "reserves": 0, "close": 0, "keep": 5}
     assert _world(sessions)[:2] == (requests, lots)  # предпросмотр ничего не пишет

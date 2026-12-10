@@ -380,7 +380,7 @@ def plan_cascade(
             elif request.status is FulfillmentStatus.READY:
                 keep.append(KeepItem(CLOSE_KIT_REQUEST, label, "Комплект собран и лежит в зоне выдачи — остаётся, не мешает переносу."))
             elif request.status is FulfillmentStatus.COMPLETE:
-                keep.append(KeepItem(CLOSE_KIT_REQUEST, label, "Комплект собран («Укомплектован») — остаётся, не мешает переносу."))
+                keep.append(KeepItem(CLOSE_KIT_REQUEST, label, "Комплект собран («К выдаче») — остаётся, не мешает переносу."))
             elif request.status in _OPEN_REQUESTS and not at_made:
                 keep.append(KeepItem(CLOSE_KIT_REQUEST, label, KIT_NEEDED))
             elif request.status in _OPEN_REQUESTS and kit_picked(request):

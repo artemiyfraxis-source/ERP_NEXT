@@ -40,7 +40,10 @@ _MIN_CODE = 4
 _COLOR_PREFIX = 3
 
 
-_NAME_RULES = ("name_article", "name_separators", "name_in", "name_wire")
+# «name_kd» (warehouse walk 09.12): the name matched the lot only fuzzily AND the КД article is the lot's article — the
+# same part matched both ways («Корпус JST XHP-4» / XHP-4 and the lot XHP-4), exact. The КД article alone never is
+# (owner 13.10: stock is matched by the NAME).
+_NAME_RULES = ("name_article", "name_kd", "name_separators", "name_in", "name_wire")
 _ARTICLE_RULES = ("", "separators", "in_name", "wire", "name")
 
 
@@ -182,8 +185,16 @@ def _by_article(kd_article: object, kd_name: object, lot_article: object, lot_na
 
 def match_lot(kd_article: object, kd_name: object, lot_article: object, lot_name: object) -> Match | None:
     """How the lot (article, name) may be the КД position (article, name): by the name first, then by the КД article;
-    None — it is not."""
-    return _by_name(kd_name, lot_article, lot_name) or _by_article(kd_article, kd_name, lot_article, lot_name)
+    None — it is not. A fuzzy name match of a lot with the same КД article is «name_kd», exact (warehouse walk 09.12:
+    «Корпус JST XHP-4» / XHP-4 against the lot XHP-4 read «похоже по наименованию»); the КД article alone stays the
+    article match it was."""
+    by_name = _by_name(kd_name, lot_article, lot_name)
+    if by_name is not None and by_name.kind == EXACT:
+        return by_name
+    by_article = _by_article(kd_article, kd_name, lot_article, lot_name)
+    if by_name is not None and by_article is not None and by_article.kind == EXACT:
+        return Match(EXACT, "name_kd")
+    return by_name or by_article
 
 
 def binding_kind(kd_article: object, kd_name: object, lot_article: object, lot_name: object) -> str:
@@ -193,24 +204,54 @@ def binding_kind(kd_article: object, kd_name: object, lot_article: object, lot_n
     return found.label if found else MANUAL
 
 
+_RANK_ORDER = ("name_article", "name_kd", "", "name_separators", "name", "name_in", "name_wire", "separators", "in_name", "wire")
+
+
 def rank(match: Match | None) -> int:
-    """Sort key: by the name before by the article, exact first, then the fuzzy rules in the order of trust."""
+    """Sort key: exact by the name first (also «name_kd»), then the same КД article alone (shown first among what the
+    storekeeper must check, never taken by itself), then the fuzzy rules in the order of trust — the lot's own name the
+    same as the position's right after the name without separators, the article rules last."""
     if match is None:
         return 99
-    order = _NAME_RULES + _ARTICLE_RULES
-    return order.index(match.rule) if match.rule in order else len(order)
+    return _RANK_ORDER.index(match.rule) if match.rule in _RANK_ORDER else len(_RANK_ORDER)
+
+
+def narrow(found: Iterable[tuple[Match, object]]) -> list[tuple[Match, object]]:
+    """Which matches stay offered (owner 13.10.2026: the name first, the КД article is the fallback). The name found a
+    lot exactly — only the lots found by the name («BL2018P-04 / SMP-04V-BC» is the lot SMP-04V-BC, not a lot of the
+    КД article); the name found only lookalikes — those plus the lots of the same КД article (warehouse walk 09.12: the
+    lot SMA-J-RG316 for «Разъём SMA вилка под RG-316» was hidden behind a lookalike cable RG316) and the lots named
+    exactly as the position (rule «name»); the name found nothing — every article match."""
+    found = list(found)
+    if any(match.basis == "name" and match.kind == EXACT for match, _lot in found):
+        return [pair for pair in found if pair[0].basis == "name"]
+    if any(match.basis == "name" for match, _lot in found):
+        return [pair for pair in found if pair[0].basis == "name" or pair[0].kind == EXACT or pair[0].rule == "name"]
+    return found
+
+
+def settle(kd_name: object, found: Iterable[tuple[Match, object]]) -> list[tuple[Match, object]]:
+    """«name_kd» stays exact only while the name found nothing else: if the name ALSO fuzzily found a lot of another
+    article («BL2018P-04 / SMP-04V-BC» — two part numbers in the name, lots BL2018P-04 and SMP-04V-BC), the КД article
+    does not decide which part it is (owner 13.10: by the name) — the lot goes back to its fuzzy name match and both stay
+    «похоже». `found` — every match of the position (lots with a balance, free or not)."""
+    found = list(found)
+    chosen = {fold(lot.article) for match, lot in found if match.rule == "name_kd"}
+    if not chosen or not any(match.basis == "name" and match.kind == FUZZY and fold(lot.article) not in chosen
+                             for match, lot in found):
+        return found
+    return [((_by_name(kd_name, lot.article, lot.name) or match) if match.rule == "name_kd" else match, lot)
+            for match, lot in found]
 
 
 def candidates(kd_article: object, kd_name: object, lots: Iterable) -> list[tuple[Match, object]]:
-    """The lots (anything with `.article` and `.name`) that may be the position, best first; stable within a rank.
-    When the name finds any lot, only those are offered — the КД article is the fallback for a name that finds none."""
+    """The lots (anything with `.article` and `.name`) that may be the position, best first; stable within a rank;
+    «name_kd» settled against the other name matches (`settle`); which of them stay — `narrow`."""
     found = [(match, lot) for lot in lots if (match := match_lot(kd_article, kd_name, lot.article, lot.name))]
-    if any(match.basis == "name" for match, _lot in found):
-        found = [pair for pair in found if pair[0].basis == "name"]
-    return sorted(found, key=lambda pair: rank(pair[0]))
+    return sorted(narrow(settle(kd_name, found)), key=lambda pair: rank(pair[0]))
 
 
-_RULE_MATCH = {rule: Match(EXACT if rule in ("name_article", "") else FUZZY, rule) for rule in _NAME_RULES + _ARTICLE_RULES}
+_RULE_MATCH = {rule: Match(EXACT if rule in ("name_article", "name_kd", "") else FUZZY, rule) for rule in _NAME_RULES + _ARTICLE_RULES}
 
 
 class LotIndex:
@@ -314,7 +355,13 @@ class LotIndex:
 
         kd_art, kd_c = fold(kd_article), compact(kd_article)
         if kd_art:
-            article_hit(self._fa.get(kd_art, ()), "")
+            # A lot the name found fuzzily and with the same КД article is «name_kd» (`match_lot`); exact by name stays.
+            exact_name = order.index("name_article")
+            for index in self._fa.get(kd_art, ()):
+                if index in named and best[index] != exact_name:
+                    article_best[index] = order.index("name_kd")
+                elif index not in named:
+                    article_best[index] = order.index("")
         if kd_c:
             article_hit(self._ca.get(kd_c, ()), "separators")
         if len(kd_c) >= _MIN_CODE and _has_digit(kd_c):

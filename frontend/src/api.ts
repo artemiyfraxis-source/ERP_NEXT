@@ -954,11 +954,30 @@ export interface FulfillmentRequest {
 
 /** Кто получил выданное: `staff_id` пуст, если сотрудника нет в справочнике. */
 /** «Найдено на складе»: позиция проекта по строке КБ — в какой группе и какие партии на полке. */
-export interface FulfillmentFoundLot { lot_id: string; grn: string; package: string; free: string | number; place: string }
+export interface FulfillmentFoundLot {
+  lot_id: string; grn: string; package: string; free: string | number; place: string;
+  /** Площадка (ЦАР / ЖУК): «2B4» без неё неоднозначно. */
+  warehouse?: string;
+  /** «Найдено»: сколько строка возьмёт из партии — ровно это резервирует «Взять отмеченные». */
+  take?: string | number;
+  /** Чем партия совпала: «exact-name_article», «exact-name_kd», «exact», «fuzzy-…». */
+  match?: string;
+}
 export interface FulfillmentFoundPosition {
   line_id: string; request_id: string; kb: string; article: string; name: string; unit: string; need: string | number;
   group: "found" | "similar" | "absent" | "picked"; lots: FulfillmentFoundLot[];
+  /** Чем совпала первая партия строки. */
+  match?: string;
+  /** Почему «похоже»: «другая единица», «не хватает: есть 10 шт», «похожий артикул». */
+  note?: string;
 }
+/** «Взять отмеченные»: что взято по каждой строке и почему не взято (`refused`, пусто — взято). */
+export interface FulfillmentTakeLine {
+  request_id: string; line_id: string; kb: string; name: string; unit: string; taken: string; short: string; grns: string[]; refused: string;
+}
+export interface FulfillmentTakeResult { message: string; taken: number; partly?: number; lines: FulfillmentTakeLine[]; requests: FulfillmentRequest[] }
+/** Строка для «Взять отмеченные»; `lots` — партии, закреплённые сканом (сервер берёт их первыми, если они точные для строки). */
+export interface FulfillmentTakeRequestLine { request_id: string; line_id: string; lots?: Array<{ lot_id: string; quantity?: string }> }
 export interface FulfillmentFound {
   project: string;
   positions: FulfillmentFoundPosition[];
@@ -4542,6 +4561,12 @@ export const fulfillmentApi = {
     }),
   /** «На складе найдено»: позиции проекта по группам (найдено / похожее / нет / набрано) с партиями на полке. */
   found: (project: string) => api<FulfillmentFound>(`/api/issues/projects/${encodeURIComponent(project)}/found`),
+  /** Окно заявки: её строки с группами — у ждущей строки «есть на складе: место, ГРН». */
+  requestFound: (requestId: string) =>
+    api<{ positions: FulfillmentFoundPosition[] }>(`/api/issues/${requestId}/found`),
+  /** «Взять отмеченные»: всё или с отчётом — сервер берёт найденные строки и называет остальные с причиной. */
+  takeLines: (lines: FulfillmentTakeRequestLine[], versions: Record<string, number>) =>
+    api<FulfillmentTakeResult>("/api/issues/take-lines", { method: "POST", body: JSON.stringify({ lines, versions }) }),
   /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
   foundMany: (projects: string[], signal?: AbortSignal) =>
     api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),
