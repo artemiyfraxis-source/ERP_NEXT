@@ -5,7 +5,7 @@ import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { projectLabel } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
-import { QcBatchFilesWindow } from "./QcBatchFilesWindow";
+import { QcBatchFilesWindow, etkHref, vswrFilesRefusal } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
 import { qualityApi, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
@@ -72,9 +72,12 @@ function KbButton({ kb, suffix, selected, onSelect }: { kb: QcProjectKb; suffix:
 }
 
 /** Изделия КБ: строка кликается и открывает изделие справа; кнопок в строках нет. */
-function SerialTable({ kb, card, picked, onPick }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void }) {
+function SerialTable({ kb, card, picked, onPick, focusKey = 0 }: { kb: QcProjectKb; card: QcTaskCard; picked: string; onPick: (serialId: string) => void;
+  /** Меняется — фокус на строку выбранного изделия (после решения окно перешло к следующему: кнопка, открывшая решение, ушла). */
+  focusKey?: number }) {
   const selected = useRef<HTMLTableRowElement>(null);
   useEffect(() => { selected.current?.scrollIntoView?.({ block: "nearest" }); }, [picked]);
+  useEffect(() => { if (focusKey) selected.current?.focus({ preventScroll: true }); }, [focusKey]);
   const showVswr = kb.vswr_mode !== "none";
   const rows = [...card.items].sort((left, right) => left.position - right.position);
   return <table className="qcp-serials" aria-label={`Изделия ${kb.kb}`}>
@@ -137,10 +140,11 @@ function BatchTable({ kb, waiting, history, picked, onPick }: {
 
 /** Окно проекта ОТК — рабочее место контролёра (макет 01 обхода 09.12.2026): слева КБ проекта, в середине изделия или
  *  коробки выбранной КБ (строка кликается, скан номера выбирает изделие), справа выбранное изделие или коробка с решением в
- *  закреплённой нижней строке. Поверх открываются только окна решения (брак, доработка, «Принять партию») и замера.
+ *  закреплённой нижней строке. Окна действий (брак, доработка, «Принять партию», замеры, карточка задания) встают на место
+ *  этого окна и возвращают в него (стандарт окон 09.12.2026 §3); поверх — только подтверждение.
  *  Правила приёмки — на сервере: окно показывает его отказы словами. */
 export function QcProjectWindow({ project, board, canQuality, highlight = "", highlightTask = "", refreshed = null, notice = "", close, onOpenTask, onOpenBatch, onChanged,
-  instruments = [], instrumentsError = false, boxPane, onPick }: {
+  instruments = [], instrumentsError = false, boxPane, onPick, hidden = false }: {
   project: QcProject;
   board: QcBoard;
   canQuality: boolean;
@@ -165,6 +169,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   boxPane?: (group: QcBoardGroup) => ReactNode;
   /** Контролёр сам выбрал другое (строка, скан, КБ): итог и отказ прошлого дела больше не относятся к выбранному. */
   onPick?: () => void;
+  /** На месте окна — окно, открытое страницей отсюда (карточка задания, коробка): окно спрятано, его выбор цел. */
+  hidden?: boolean;
 }) {
   const counts = project.counts;
   const perKb = new Map<string, number>();
@@ -183,14 +189,19 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [scanning, setScanning] = useState(false);
   // Прибор по виду проверки, выбранный у прошлого изделия КБ, — до смены КБ.
   const [tools, setTools] = useState<Partial<Record<string, string>>>({});
+  // Длина «Размеров», набранная у прошлого изделия КБ, — подставляется у следующего (правится) до смены КБ.
+  const [lengths, setLengths] = useState<Partial<Record<string, string>>>({});
   // Итог решения здесь же («КБ1.5 — брак записан»): до следующего действия контролёра.
   const [localNotice, setLocalNotice] = useState("");
+  // Решение по изделию перевело к следующему: кнопка, открывшая окно решения, размонтирована — фокус на строку следующего,
+  // а не в никуда (иначе случайный Esc с <body> закрыл бы всё рабочее место).
+  const [focusRow, setFocusRow] = useState(0);
 
   /** Другая КБ — с чистого листа: прибор, запомненный у прошлой КБ, итог и строка скана к ней не относятся. Один путь для
    *  выбора КБ слева, скана в строке над таблицей и скана на доске. */
   function enterKb(taskId: string) {
     if (taskId === kbTask) return;
-    setKbTask(taskId); setTools({}); setLocalNotice(""); setScanNote("");
+    setKbTask(taskId); setTools({}); setLengths({}); setLocalNotice(""); setScanNote("");
   }
   /** Выбор самим контролёром (строка, скан): итог прошлого дела уходит. */
   function userPick(next: Picked | null) {
@@ -275,7 +286,10 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   let pane: ReactNode = <p className="empty qcwp-hint">{allIdle ? "В ОТК ещё не сдано" : "Выберите изделие в таблице или отсканируйте его номер"}</p>;
   if (picked?.kind === "serial" && kb && !kb.batch) {
     pane = <QcItemPanel key={picked.id} serialId={picked.id} canQuality={canQuality} instruments={instruments} instrumentsError={instrumentsError}
-      workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => setPicked({ kind: "serial", id: serialId })}
+      workplace tools={tools} onToolPicked={(kind, id) => setTools((current) => ({ ...current, [kind]: id }))} onChanged={changed} onNavigate={(serialId) => { setPicked({ kind: "serial", id: serialId }); setFocusRow((value) => value + 1); }}
+      lengths={lengths} onLengthTyped={(key, value) => setLengths((current) => ({ ...current, [key]: value }))}
+      // Вернулись из окна действия (замеры, «Принять партию», карточка задания) — изделие справа перечитывается тоже.
+      refreshKey={refresh}
       onDecided={setLocalNotice}
       sampleOf={card?.items.find((item) => item.serial_id === picked.id)?.sample_of ?? ""} />;
   } else if (pickedBox) {
@@ -298,7 +312,11 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   }
 
   const waiting = kb?.counts.waiting ?? 0;
-  return <PageWindow label={`ОТК · проект ${projectLabel(project.project)}`} close={close} width={1280}>
+  // «Загрузить замеры…» — только КБ, чья ЭТК велит мерить КСВН («не проверять» — кнопки нет) и чья норма судит файл: без
+  // нормы или без её полосы окно было тупиком (повторный обход 10.12.2026) — кнопка неактивна, причина и ссылка на ЭТК под ней.
+  const vswrFiles = Boolean(canQuality && serialKb && kb && kb.vswr_mode !== "none");
+  const filesRefusal = vswrFiles && card?.norm ? vswrFilesRefusal(card.norm) : "";
+  return <PageWindow label={`ОТК · проект ${projectLabel(project.project)}`} close={close} width={1280} hidden={hidden}>
     <div className="panel qcp qcwp">
       <header className="qcp-head">
         <h2>{projectLabel(project.project)}</h2>
@@ -327,17 +345,20 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
             <b className="kb" title={kb.name}>{kb.kb}</b>
             <span className="sp" />
             <form className="qcwp-scan" role="search" onSubmit={(event) => void submitScan(event)}>
-              <input name="qcwp-scan" type="search" autoComplete="off" aria-label="Скан или номер в проекте" placeholder={kb.batch ? "Скан коробки" : "Скан или зав. №"}
+              <input name="qcwp-scan" type="search" autoComplete="off" aria-label="Скан или номер в проекте" placeholder={kb.batch ? "Скан коробки" : "Скан / зав. №"}
                 value={scan} onChange={(event) => { setScan(event.target.value); setScanNote(""); }} />
             </form>
-            {canQuality && serialKb && kb.vswr_mode !== "none" && <button type="button" className="secondary" onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
-            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" onClick={() => setAcceptTask(kb.task_id)}>Принять партию ({waiting} шт)</button>}
+            {vswrFiles && <button type="button" className="secondary" disabled={!card || Boolean(filesRefusal)} aria-describedby={filesRefusal ? "qcwp-files-why" : undefined}
+              onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
+            {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" onClick={() => setAcceptTask(kb.task_id)}>Принять партию · {waiting} шт</button>}
           </div>
+          {filesRefusal && <p className="warning-inline qcwp-files-why" id="qcwp-files-why">Замеры файлами не загружаются: {filesRefusal}.{" "}
+            <a className="link-button" href={etkHref(project.project)} target="_blank" rel="noopener">Открыть ЭТК {kb.kb}</a></p>}
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           <div className="qcwp-table qcp-table">
             {allIdle ? <p className="muted qcp-idle">В ОТК ещё не сдано</p>
               : kb.batch ? <BatchTable kb={kb} waiting={waitingBoxes} history={history} picked={picked} onPick={userPick} />
-              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} />
+              : card ? <SerialTable kb={kb} card={card} picked={picked?.kind === "serial" ? picked.id : ""} onPick={(id) => userPick({ kind: "serial", id })} focusKey={focusRow} />
               : cardError ? <p className="error-banner" role="alert">{cardError}</p>
               : <p className="empty qcp-load">Загрузка…</p>}
             {card && cardError && <p className="error-banner" role="alert">{cardError}</p>}

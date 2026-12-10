@@ -263,7 +263,7 @@ it("closes with «×» and shows the last result line", async () => {
 it("offers «Принять партию» only for a serial КБ with items waiting for ОТК, and only with the quality right", async () => {
   const batchAccept = vi.spyOn(qualityApi, "getBatchAccept").mockReturnValue(new Promise(() => {}));
   const { unmount } = render(<QcProjectWindow project={project([kb()])} board={board()} canQuality close={vi.fn()} onOpenTask={vi.fn()} onOpenBatch={vi.fn()} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Принять партию (2 шт)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Принять партию · 2 шт" }));
   expect(batchAccept).toHaveBeenCalledWith("t4");
   expect(screen.getByRole("dialog", { name: "Принять партию" })).toBeInTheDocument();
   unmount();
@@ -313,15 +313,79 @@ it("opens the batch measurement files of a VSWR КБ and the task card of the ch
   const task = vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
   const { onOpenTask } = show();
   await table();
-  fireEvent.click(screen.getByRole("button", { name: "Загрузить замеры…" }));
-  expect(screen.getByRole("dialog", { name: "Замеры КСВН партии · 831К. · КБ4" })).toBeInTheDocument();
+  const opener = screen.getByRole("button", { name: "Загрузить замеры…" });
+  opener.focus();
+  fireEvent.click(opener);
+  const files = screen.getByRole("dialog", { name: "Замеры КСВН партии · 831К. · КБ4" });
   expect(task).toHaveBeenCalledWith("t4");
+  // Окно действия встаёт НА МЕСТО рабочего места (стандарт окон §3), а не поверх: рабочее место спрятано, не закрыто.
+  expect(screen.queryByRole("dialog", { name: "ОТК · проект 831К." })).not.toBeInTheDocument();
+  expect(screen.queryByRole("navigation", { name: "КБ проекта" })).not.toBeInTheDocument();
+  fireEvent.click(within(files).getByRole("button", { name: "Закрыть" }));
+  // Закрыли — рабочее место снова здесь, выбор КБ тот же, фокус на кнопке, которая открыла замеры.
+  expect(screen.getByRole("navigation", { name: "КБ проекта" })).toBeInTheDocument();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Загрузить замеры…" }));
   fireEvent.click(within(screen.getByRole("navigation", { name: "КБ проекта" })).getByRole("button", { name: "Карточка задания КБ4" }));
   expect(onOpenTask).toHaveBeenCalledWith("t4");
+});
+
+// Ревью #1351: спрятанное рабочее место инертно — Esc закрывает только окно действия, скан и клавиши идут в окно действия.
+it("keeps the hidden workplace inert: Esc closes only the action window, typing does not reach the hidden scan field", async () => {
+  vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
+  const { close } = show();
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить замеры…" }));
+  const files = screen.getByRole("dialog", { name: "Замеры КСВН партии · 831К. · КБ4" });
+  const scan = document.querySelector<HTMLInputElement>('input[name="qcwp-scan"]')!;
+  expect(scan.closest("[hidden]")).not.toBeNull();
+  expect(files.contains(document.activeElement)).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "7" });
+  expect(scan).toHaveValue("");
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("dialog", { name: /Замеры КСВН партии/ })).not.toBeInTheDocument();
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "ОТК · проект 831К." })).toBeInTheDocument();
+});
+
+// Ревью #1351: после «Брак…» с переходом к следующему изделию кнопка «Брак…» размонтирована — фокус на строку следующего,
+// не на <body> (оттуда случайный Esc закрыл бы всё рабочее место).
+it("puts the focus on the next item's row after a decision moved on", async () => {
+  show();
+  await table();
+  fireEvent.click(rowOf(3));
+  fireEvent.click(screen.getByRole("button", { name: "брак" }));
+  await waitFor(() => expect(rowOf(4)).toHaveAttribute("aria-selected", "true"));
+  expect(document.activeElement).toBe(rowOf(4));
 });
 
 it("offers no batch files for a КБ without VSWR control or without the inspector's right", async () => {
   show({ project: project([kb({ vswr_mode: "none", vswr_norm: null })]) });
   await table();
   expect(screen.queryByRole("button", { name: "Загрузить замеры…" })).not.toBeInTheDocument();
+});
+
+// Повторный обход 10.12.2026 (716К.1, FAKRA): ЭТК велит мерить, но нормы нет — окно файлов было тупиком («Укажите полосу»,
+// а поля нет). Кнопка неактивна, причина и ссылка на ЭТК под ней; окно не открывается — ни приёмки, ни паспорта оттуда.
+it("does not open the batch files of a КБ whose ETK norm is not set or has no band, and links to the ETK", async () => {
+  const task = vi.spyOn(productionApi, "vswrTask");
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card(items4, { norm: { status: "undefined", reason: "у 59K13o-1M4A4 нет КСВ в БД.КОАКС",
+    vswr_max: null, band_mhz: [1, null], basis: null, source: null } }));
+  show({ project: project([kb({ vswr_norm: null })]) });
+  await table();
+  const button = screen.getByRole("button", { name: "Загрузить замеры…" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAccessibleDescription("Замеры файлами не загружаются: норма КСВН в ЭТК не установлена (у 59K13o-1M4A4 нет КСВ в БД.КОАКС). Открыть ЭТК КБ4");
+  expect(screen.getByRole("link", { name: "Открыть ЭТК КБ4" })).toHaveAttribute("href", "?section=techcards&project=831%D0%9A.");
+  fireEvent.click(button);
+  expect(task).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog", { name: /Замеры КСВН партии/ })).not.toBeInTheDocument();
+});
+
+it("names the missing band of a set norm instead of asking for a field", async () => {
+  vi.spyOn(qualityApi, "task").mockResolvedValue(card(items4, { norm: { status: "ok", reason: "", vswr_max: 1.35, band_mhz: null, basis: null, source: null } }));
+  show();
+  await table();
+  expect(screen.getByRole("button", { name: "Загрузить замеры…" })).toBeDisabled();
+  expect(screen.getByText(/в норме КСВН ЭТК нет полосы замера/)).toBeInTheDocument();
+  expect(screen.queryByText(/Укажите полосу/)).not.toBeInTheDocument();
 });

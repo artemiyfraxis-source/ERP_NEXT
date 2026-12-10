@@ -142,7 +142,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
   }
 
   const title = card ? `Принять партию · ${card.task.project} · ${card.task.kb}` : "Принять партию";
-  return <PageWindow label={title} close={close} width={1280}>
+  return <PageWindow label={title} close={close} width={1280} replace>
     <div className="panel qca">
       <header className="qca-head">
         <h2>{title}</h2>
@@ -235,7 +235,7 @@ export function QcBatchAcceptWindow({ taskId, close, onAccepted }: { taskId: str
           <span className="sp" />
           <button type="button" className="secondary" onClick={close}>Отмена</button>
           <button type="button" className="primary" disabled={!canSubmit} onClick={() => void submit()}>
-            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять ${items.length} шт` : `Принять ${accept} шт, доработка ${rework}, брак ${reject}`}</button>
+            {busy ? "Принимаю…" : siftedItems.length === 0 ? `Принять ${items.length} шт` : `Принять ${accept} шт · доработка ${rework} · брак ${reject}`}</button>
         </footer>
       </>}
     </div>

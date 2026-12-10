@@ -3,6 +3,7 @@ import { productionApi, type ProductionInstrument, type VswrPreview, type VswrSe
 import { formatDay, formatNumber, plural } from "./format";
 import { isUsable, isVectorAnalyser } from "./instrumentKind";
 import { PageWindow } from "./PageWindow";
+import { qualityApi } from "./qualityApi";
 import { RemeasurePresets } from "./RemeasureReason";
 import { FILE_ACCEPT, readBase64 } from "./VswrSection";
 
@@ -10,7 +11,10 @@ import { FILE_ACCEPT, readBase64 } from "./VswrSection";
    (заводской номер или «КБ1.5»), ничего не угадывается: файл без номера, с номером двух изделий или второй файл на то же
    изделие ждёт выбора в строке и не пишется. Вердикт каждой строки — с сервера ДО записи (`/vswr/preview`: тот же путь,
    что запись, без фиксации); запись — тем же «Загрузить замер» по файлу. Прибор выбирается один раз и запоминается.
-   Решения (годен / брак) окно не принимает — замер записывается, решение — в карточке изделия. */
+   Решения (годен / брак) окно не принимает — замер записывается, решение — в карточке изделия.
+   Повторный обход 10.12.2026: КБ без нормы или без её полосы файлы не грузит (окно было тупиком: «Укажите полосу», а поля
+   нет) — причина и ссылка на ЭТК; файл с номером другого изделия, изделие которому выбрано руками, пишется только отмеченным
+   галочкой; после записи — итог (записано, принято ОТК по замеру, ждут «Годно») и «Готово». */
 
 const LOOKALIKE: Record<string, string> = { A: "А", B: "В", C: "С", E: "Е", H: "Н", K: "К", M: "М", O: "О", P: "Р", T: "Т", X: "Х", Y: "У" };
 const VNA_KEY = "erp-quality-batch-vna";
@@ -34,6 +38,26 @@ function contains(stem: string, needle: string): boolean {
 /** В имени есть номер проекта («FRX.…», «830К.…»): тогда изделие узнаётся только по полному номеру. */
 const PROJECT_PREFIX = /FRХ|\d+К(?:[^А-Я]|$)/;
 
+/** Номер проекта в имени файла или в заводском номере: «FRX.716К.1.КБ1.3.s2p» → «716К.1»; нет — "". */
+export function projectOf(text: string): string {
+  return /(?:^|[^\dА-Я])(\d+К(?:\.\d+)?)(?![\dА-Я])/.exec(numberKey(text.replace(/\.[^.]+$/, "")))?.[1] ?? "";
+}
+
+/** ЭТК проекта — «Техкарты проектов» с фильтром по проекту (там норма КСВН КБ: норма заказчика и «Контроль КСВН»). */
+export const etkHref = (project: string) => `?section=techcards&project=${encodeURIComponent(project)}`;
+
+/** Почему замеры КБ файлами не загружаются; "" — загружаются. Окно судит файл по норме ЭТК и её полосе: ЭТК «КСВН не
+ *  проверять» (708К., владелец 19.11: нет переходников к ВАЦ) — мерить нечего; норма не установлена или без полосы — судить
+ *  не по чему, а полосу окно не спрашивает (её задаёт ЭТК). Приёмки и паспорта отсюда нет. */
+export function vswrFilesRefusal(norm: { status: string; reason?: string; band_mhz?: [number | null, number | null] | null } | null | undefined,
+  control?: string): string {
+  if (control === "none") return "по ЭТК КСВН не проверяется";
+  if (!norm) return "";
+  if (norm.status !== "ok") return `норма КСВН в ЭТК не установлена${norm.reason ? ` (${norm.reason})` : ""}`;
+  if (norm.band_mhz?.[0] == null || norm.band_mhz?.[1] == null) return "в норме КСВН ЭТК нет полосы замера";
+  return "";
+}
+
 /** Изделие по имени файла (ревью #1326: годный файл чужого изделия принял бы его и напечатал паспорт без замера):
  *  - в имени есть номер проекта — только полный заводской номер изделия ТОЧНО («FRX.831К.1.КБ1.5» в окне 830К.1 — нет);
  *  - номер ERP «ПЗ-0004-0003» — тоже полный;
@@ -53,8 +77,13 @@ export function matchFile(fileName: string, rows: Array<Pick<VswrSerialRow, "pos
 }
 
 type Check = { state: "idle" } | { state: "checking" } | { state: "ok" | "recorded"; preview: VswrPreview } | { state: "refused"; error: string };
-/** `ticked` — галочка «записать»: по умолчанию стоит у проверенной строки; изделие без номера в имени — только явным выбором. */
-type Row = { key: string; file: File; position: number | null; matched: "file" | "none" | "foreign" | "ambiguous" | "picked"; check: Check; ticked?: boolean; written?: string; failed?: string };
+/** `ticked` — галочка «записать»: по умолчанию стоит у строки, изделие которой узнано по имени файла. Изделие, выбранное руками
+ *  (`matched: "picked"` — файл без номера, с номером двух изделий, другого изделия или второй на то же), пишется только с
+ *  галочкой, поставленной самим (ревью #1351: одна строгость для всех ручных). `foreign` — в имени номер другого изделия. */
+type Row = { key: string; file: File; position: number | null; matched: "file" | "none" | "foreign" | "ambiguous" | "picked"; check: Check; ticked?: boolean;
+  foreign?: boolean; written?: string; failed?: string };
+/** Записанный замер для итога: изделие и вердикт сервера по записи (не предпросмотра). */
+type Written = { serialId: string; verdict: string };
 /** Не больше двух проверок разом: файл до 6 МБ разбирается на сервере. */
 const IN_FLIGHT = 2;
 
@@ -82,6 +111,9 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   const [reasonCommitted, setReasonCommitted] = useState("");
   useEffect(() => { const timer = setTimeout(() => setReasonCommitted(reason.trim()), 700); return () => clearTimeout(timer); }, [reason]);
   const [writing, setWriting] = useState(false);
+  const [written, setWritten] = useState<Written[]>([]);
+  // Сколько годных записанных изделий ОТК уже принял по замеру (воркер очереди, `otk_passport_print`): null — ещё смотрю.
+  const [acceptedNow, setAcceptedNow] = useState<number | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -167,12 +199,12 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   }, [overview, signature, writing]);
 
   function addFiles(list: FileList | File[] | null) {
-    if (!list) return;
+    if (!list || refusal) return;
     const added: Row[] = Array.from(list).map((file) => {
       const found = matchFile(file.name, serials);
+      const foreign = found == null && PROJECT_PREFIX.test(numberKey(file.name.replace(/\.[^.]+$/, "")));
       return { key: `f${++seq.current}`, file, position: typeof found === "number" ? found : null,
-        matched: found === "ambiguous" ? "ambiguous" : found != null ? "file"
-          : PROJECT_PREFIX.test(numberKey(file.name.replace(/\.[^.]+$/, ""))) ? "foreign" : "none", check: { state: "idle" } };
+        matched: found === "ambiguous" ? "ambiguous" : found != null ? "file" : foreign ? "foreign" : "none", foreign, check: { state: "idle" } };
     });
     setRows((current) => [...current, ...added]);
   }
@@ -196,21 +228,47 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
   async function writeAll() {
     if (writing || checking || !ready.length) return;
     setWriting(true);
-    let written = 0;
+    const done: Written[] = [];
     for (const row of ready) {
       const serial = serialAt(row.position);
       if (!serial) continue;
       try {
-        await productionApi.uploadVswr(await payloadOf(row, serial, instrumentId, reasonCommitted));
-        written += 1;
+        // Итог — по ответу записи: что сервер записал и как судил, а не что показал предпросмотр.
+        const answer = await productionApi.uploadVswr(await payloadOf(row, serial, instrumentId, reasonCommitted));
+        done.push({ serialId: serial.serial_id, verdict: answer.measurement?.verdict ?? "" });
         patch(row.key, { written: "записан" });
       } catch (reasonError) {
         patch(row.key, { failed: reasonError instanceof Error ? reasonError.message : "Замер не записан" });
       }
     }
     setWriting(false);
-    if (written) await onSaved(`Записано ${written} ${plural(written, ["замер", "замера", "замеров"])} КСВН · ${label}`);
-    if (written === ready.length && written === pending.length) close();
+    if (!done.length) return;
+    const all = [...written, ...done];
+    setWritten(all);
+    await onSaved(`Записано ${done.length} ${plural(done.length, ["замер", "замера", "замеров"])} КСВН · ${label}`);
+    void countAccepted(all);
+  }
+  /** Годный замер принимает изделие в ОТК сам — после записи, воркером очереди, если чек-лист больше ничего не ждёт.
+   *  Итог смотрит карточку задания несколько раз за ~3 с; кто не принят — ждёт «Годно» в карточке изделия. */
+  async function countAccepted(all: Written[]) {
+    const passed = new Set(all.filter((entry) => entry.verdict === "pass").map((entry) => entry.serialId));
+    setAcceptedNow(null);
+    if (!passed.size) { setAcceptedNow(0); return; }
+    let count = 0;
+    for (const wait of [0, 1500, 1500]) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      try {
+        const card = await qualityApi.task(taskId);
+        count = card.items.filter((item) => passed.has(item.serial_id) && item.state === "accepted").length;
+      } catch { break; }
+      if (count === passed.size) break;
+    }
+    setAcceptedNow(count);
+  }
+  /** «Загрузить ещё файлы»: записанные строки уходят из таблицы (итог остаётся), выбор файлов — сразу. */
+  function loadMore() {
+    setRows((current) => current.filter((row) => !row.written));
+    fileInput.current?.click();
   }
 
   const tryClose = () => { if (writing) return; if (pending.length) setConfirmClose(true); else close(); };
@@ -219,8 +277,24 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
     ? `норма ≤ ${vswr2(norm.vswr_max)}${norm.band_mhz?.[0] != null && norm.band_mhz[1] != null ? ` в полосе ${mhz(norm.band_mhz[0])}–${mhz(norm.band_mhz[1])} МГц` : ""}`
     : norm ? `норма не установлена${norm.reason ? ` (${norm.reason})` : ""}` : "";
   const chosen = analysers.find((item) => item.id === instrumentId);
+  const refusal = overview ? vswrFilesRefusal(overview.norm, overview.control?.mode) : "";
+  const project = overview?.task.project ?? "";
+  /** Файл с номером другого изделия, изделие выбрано руками: что в имени и что выбрано — словами в строке. */
+  function foreignText(row: Row): string {
+    const serial = serialAt(row.position);
+    const number = serial?.factory_number || serial?.serial_number || "";
+    const inFile = projectOf(row.file.name);
+    const chosenProject = projectOf(serial?.factory_number ?? "") || project;
+    return inFile && chosenProject && inFile !== chosenProject
+      ? `в имени файла проект ${inFile}, вы выбрали изделие ${number} — проверьте и отметьте галочку`
+      : `в имени файла номер другого изделия, вы выбрали ${number} — проверьте и отметьте галочку`;
+  }
+  const passedTotal = written.filter((entry) => entry.verdict === "pass").length;
+  const failedTotal = written.filter((entry) => entry.verdict === "fail").length;
+  // «На границе» / ждёт подтверждения контролёра: решение — в карточке изделия.
+  const heldTotal = written.length - passedTotal - failedTotal;
 
-  return <PageWindow label={`Замеры КСВН партии · ${label}`} width={1280} close={tryClose}>
+  return <PageWindow label={`Замеры КСВН партии · ${label}`} width={1280} close={tryClose} replace>
     <div className="panel qcbf" onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
       <header className="qcw-head">
         <h2>Замеры КСВН партии · {label}</h2>
@@ -229,6 +303,19 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
       </header>
       <div className="qcw-body">
         {loadError && <p className="error-banner" role="alert">{loadError}</p>}
+        {refusal ? <div className="warning-inline qcbf-refusal" role="status">
+          <p><b>Замеры файлами не загружаются:</b> {refusal}.</p>
+          <p>Окно судит замер по норме ЭТК и её полосе; принять изделие или выдать паспорт отсюда нельзя.
+            {project && <> <a className="link-button" href={etkHref(project)} target="_blank" rel="noopener">Открыть ЭТК {project}</a></>}</p>
+        </div> : <>
+        {written.length > 0 && <div className="qcbf-result" role="status" aria-label="Итог записи">
+          <p><b>Записано {written.length} {plural(written.length, ["замер", "замера", "замеров"])} КСВН.</b></p>
+          {passedTotal > 0 && <p>Годных {passedTotal}: {acceptedNow == null ? "смотрю, кого ОТК принял по замеру…"
+            : <>принято в ОТК по замеру — <b className="tone-ok tabular">{acceptedNow}</b>{passedTotal - acceptedNow > 0
+              && <>; ждут «Годно» в карточке изделия — <b className="tone-warn tabular">{passedTotal - acceptedNow}</b> (в чек-листе есть другие проверки)</>}</>}</p>}
+          {failedTotal > 0 && <p>Не годных <b className="tone-danger tabular">{failedTotal}</b>: решение «Брак…» — в карточке изделия.</p>}
+          {heldTotal > 0 && <p>Ждут решения контролёра <b className="tone-warn tabular">{heldTotal}</b>: в карточке изделия.</p>}
+        </div>}
         <div className="qcbf-bar">
           <label className="qcbf-instrument">Прибор
             <select value={instrumentId} disabled={writing} onChange={(event) => pickInstrument(event.target.value)}>
@@ -271,17 +358,22 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
               else if (row.check.state === "checking" || row.check.state === "idle") what = "проверяю…";
               else if (row.check.state === "refused") { what = `не запишется: ${row.check.error}`; tone = "tone-danger"; }
               else if (row.check.state === "recorded") { what = "этот файл уже записан — повторно не пишется"; tone = "muted"; }
-              else what = `замер, попытка ${preview!.attempt}${preview!.verdict === "fail" ? " · решение «Брак…» — в карточке изделия" : ""}`;
+              else if (row.matched === "picked" && row.ticked !== true) {
+                what = row.foreign ? foreignText(row) : "изделие выбрано вручную — проверьте и отметьте галочку"; tone = "tone-warn"; }
+              else what = `замер, попытка ${preview!.attempt}${preview!.verdict === "fail" ? " · решение «Брак…» — в карточке изделия" : ""}${row.matched !== "picked" ? ""
+                : row.foreign ? " · файл другого изделия — отмечен вами" : " · изделие выбрано вручную — отмечено вами"}`;
               const verdictTone = preview?.verdict === "pass" ? "ok" : preview?.verdict === "fail" ? "bad" : "wait";
-              return <tr key={row.key} className={row.written ? "qcbf-done" : undefined}>
+              return <tr key={row.key} className={row.written ? "qcbf-done" : row.matched === "picked" && row.position != null && row.ticked !== true ? "qcbf-foreign" : undefined}>
                 <td className="cb">{!row.written && <input type="checkbox" aria-label={`Записать ${row.file.name}`} disabled={writing || row.check.state !== "ok" || twice}
                   checked={row.check.state === "ok" && !twice && row.ticked !== false} onChange={(event) => patch(row.key, { ticked: event.target.checked })} />}</td>
                 <td className="file" title={row.file.name}>{row.file.name}</td>
                 <td>{row.written ? <b>{serialAt(row.position)?.factory_number ?? serialAt(row.position)?.serial_number}</b>
                   : <select aria-label={`Изделие для файла ${row.file.name}`} value={row.position ?? ""} disabled={writing}
                     className={row.position == null || twice ? "bad" : undefined}
-                    onChange={(event) => patch(row.key, { position: event.target.value ? Number(event.target.value) : null, matched: "picked", check: { state: "idle" } })}>
-                    <option value="">— выберите изделие —</option>
+                    onChange={(event) => patch(row.key, { position: event.target.value ? Number(event.target.value) : null, matched: "picked", check: { state: "idle" },
+                      // Изделие выбрано руками — запишется, только если контролёр сам отметит строку.
+                      ticked: false })}>
+                    <option value="">— выберите —</option>
                     {serials.map((serial) => <option key={serial.serial_id} value={serial.position}>{serial.factory_number || serial.serial_number}</option>)}
                   </select>}</td>
                 <td className="num tabular">{preview ? vswr2(preview.max_vswr) : ""}</td>
@@ -295,22 +387,30 @@ export function QcBatchFilesWindow({ taskId, label, instruments, close, onSaved 
           </table></div>}
         {good > 0 && <p className="muted qcbf-after">Годных замеров к записи: {good}. По годному замеру ERP сама примет изделие в ОТК и отправит паспорт на принтер ОТК,
           если чек-лист изделия больше ничего не ждёт; иначе изделие ждёт «Годно» в карточке.</p>}
+        </>}
       </div>
+      {/* Пока ничего не записано — «Отмена» и «Записать N»; после записи — итог выше, «Загрузить ещё файлы» и главная «Готово»
+          («Отмена» после записи читалась как отмена записанного — повторный обход 10.12.2026). */}
       <footer className="qcw-foot">
-        <span className="muted qcbf-sum" role="status">{rows.length ? [`${pending.length} ${plural(pending.length, ["файл", "файла", "файлов"])}`, `сопоставлено ${matchedCount}`,
+        <span className="muted qcbf-sum" role="status">{!refusal && rows.length ? [`${pending.length} ${plural(pending.length, ["файл", "файла", "файлов"])}`, `сопоставлено ${matchedCount}`,
           ready.length ? `годных ${good}` : "", bad ? `не годных ${bad}` : "", skipped ? `не запишется ${skipped}` : ""].filter(Boolean).join(" · ") : ""}</span>
         <span className="sp" />
-        <button type="button" className="secondary" disabled={writing} onClick={tryClose}>Отмена</button>
-        <button type="button" className="primary" disabled={writing || checking || !ready.length} onClick={() => void writeAll()}>
-          {writing ? "Записываю…" : ready.length ? `Записать ${ready.length} ${plural(ready.length, ["замер", "замера", "замеров"])}` : "Записать"}</button>
+        {written.length > 0
+          ? <button type="button" className="secondary" disabled={writing} onClick={loadMore}>Загрузить ещё файлы</button>
+          : <button type="button" className="secondary" disabled={writing} onClick={tryClose}>{refusal ? "Вернуться" : "Отмена"}</button>}
+        {written.length > 0 && <button type="button" className={ready.length ? "secondary" : "primary"} disabled={writing} onClick={tryClose}>Готово</button>}
+        {!refusal && (!written.length || ready.length > 0) && <button type="button" className="primary" disabled={writing || checking || !ready.length} onClick={() => void writeAll()}>
+          {writing ? "Записываю…" : ready.length ? `Записать ${ready.length} ${plural(ready.length, ["замер", "замера", "замеров"])}` : "Записать"}</button>}
       </footer>
     </div>
     {confirmClose && <PageWindow label="Закрыть без записи?" width={560} close={() => setConfirmClose(false)}>
       <section className="panel qcbf-confirm"><h2>Закрыть без записи?</h2>
         <p>{pending.length} {plural(pending.length, ["файл", "файла", "файлов"])} ещё не {pending.length === 1 ? "записан" : "записаны"}: замеры не сохранятся.</p>
-        <div className="qcw-foot"><span className="sp" />
-          <button type="button" className="secondary" onClick={() => setConfirmClose(false)}>Вернуться</button>
-          <button type="button" className="primary" onClick={close}>Закрыть без записи</button></div>
+        {/* Опасное — слева и красным, «Вернуться» справа (стандарт окон §3). */}
+        <div className="qcw-foot">
+          <button type="button" className="secondary danger" onClick={close}>Закрыть без записи</button>
+          <span className="sp" />
+          <button type="button" className="secondary" autoFocus onClick={() => setConfirmClose(false)}>Вернуться</button></div>
       </section>
     </PageWindow>}
   </PageWindow>;

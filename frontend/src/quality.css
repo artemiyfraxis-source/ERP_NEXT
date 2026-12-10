@@ -120,6 +120,8 @@
 .qc-result-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 4px; }
 .qc-result-actions input { width: 132px; }
 .qc-result-actions input.qc-value { width: 72px; text-align: right; font-variant-numeric: tabular-nums; }
+.qci-carried { font-size: 12px; white-space: nowrap; }
+@media (max-width: 1180px), (pointer: coarse) { .qci-pane .qci-carried { min-height: 44px; } }
 .qc-result-actions button.on { border-color: var(--tone-ok); color: var(--tone-ok); }
 .qc-result-actions button.on-danger { border-color: var(--tone-danger); color: var(--tone-danger); }
 .qc-result-actions .button-link { text-decoration: none; display: inline-flex; align-items: center; }
@@ -476,7 +478,8 @@
   .qcwp-kbs { grid-column: 1 / -1; flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .qcwp-kb { flex: 0 0 auto; width: 240px; }
   .qcwp .c-opt { display: none; }
-  .qcwp-scan input { width: 160px; }
+  /* Скан уже — «Загрузить замеры…» и «Принять партию · N шт» помещаются в одну строку на 1024. */
+  .qcwp-scan input { width: 120px; }
 }
 @media (pointer: coarse) {
   .qcwp-kb, .qcwp-scan input, .qci-pane-foot button, .qcwp-bar button { min-height: 44px; }
@@ -524,6 +527,7 @@
 .qcbf-confirm h2 { margin: 0 0 8px; font-size: 18px; }
 .qcbf-confirm p { margin: 0 0 12px; }
 .qcbf-confirm .qcw-foot { padding: 12px 0 0; }
+.qcbf-confirm .sp { flex: 1; }
 @media (max-width: 1180px) {
   .qcbf-table col.c-file { width: 180px; }
   .qcbf-table col.c-item { width: 180px; }
@@ -532,4 +536,25 @@
 }
 @media (pointer: coarse) {
   .qcbf-table select, .qcbf-instrument select, .qcbf-table .act button { min-height: 44px; }
+}
+/* Повторный обход 10.12.2026. КБ без нормы / полосы: причина и ссылка на ЭТК вместо тупика; итог записи; файл другого изделия. */
+.qcbf-refusal, .qcbf-result { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border-radius: 8px; font-size: 14px; }
+.qcbf-refusal p, .qcbf-result p { margin: 0; }
+.qcbf-result { border: 1px solid var(--border); background: var(--sheet-selected); }
+.qcbf-table tr.qcbf-foreign > td { background: var(--warn-soft); }
+.qcwp-files-why { margin: 0; padding: 6px 12px; border-radius: 0; font-size: 13px; }
+.qcwp-files-why .link-button { padding: 0; font-size: 13px; }
+/* Причина брака коробки: выбранный дефект читается целиком в две строки (на планшете обрезался), выбор — тем же списком. */
+.qc-reason-pick { position: relative; display: block; }
+.qc-reason-shown { display: -webkit-box; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; min-height: 44px; padding: 10px 32px 10px 12px;
+  border: 1px solid var(--border); border-radius: var(--control-radius); background: var(--card); color: var(--foreground); font-size: 14px; font-weight: 400; line-height: 1.3; white-space: normal; }
+.qc-reason-shown.empty-choice { color: var(--muted-foreground); }
+.qc-reason-pick::after { content: "▾"; position: absolute; top: 50%; right: 12px; transform: translateY(-50%); color: var(--muted-foreground); pointer-events: none; }
+.qc-reason-pick select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.qc-reason-pick:focus-within .qc-reason-shown { outline: 2px solid var(--primary); outline-offset: 1px; }
+/* Планшет 1024 (и касание): главные и опасные кнопки окон ОТК, ×, чипы СИ — не меньше 44 px. */
+@media (max-width: 1180px), (pointer: coarse) {
+  .qcw-foot button, .qcw-x, .qci-pane-foot button, .qcwp-bar button { min-height: 44px; }
+  .qcw-x { min-width: 44px; }
+  .qcw .qc-instrument.secondary, .qcw .qc-instrument-add { min-height: 44px; }
 }
