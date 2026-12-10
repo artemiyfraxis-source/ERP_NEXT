@@ -225,10 +225,10 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const work = { onBehalfOf };
   const fillable = wholePieces(fill, null);
   const after = continueAfter(good, defect, limits);
-  // «Продолжаю эту работу» (редизайн 10.12): сдача части не заканчивает работу. По умолчанию включено, пока в коробках
-  // (у первой операции — по этапу) после этой сдачи что-то остаётся; монтажник может снять галочку.
+  // «Продолжаю эту работу» (редизайн 10.12): сдача части не заканчивает работу, если монтажник отметил галочку. Сама она
+  // не включается: в конце смены сдают часть и уходят, а автопаузы по концу смены нет — работа шла бы всю ночь.
   const [keep, setKeep] = useState<boolean | null>(null);
-  const continuing = after !== null && (keep ?? true);
+  const continuing = after !== null && (keep ?? false);
   const goodValue = wholePieces(good, null), defectValue = wholePieces(defect, 0);
   const total = goodValue !== null && defectValue !== null ? goodValue + defectValue : null;
   const typical = useTypicalDefects(session.task_id, session.operation_id, withDefect);
