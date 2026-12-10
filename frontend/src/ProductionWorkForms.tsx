@@ -222,8 +222,9 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
   const fill = goodPrefill(operation?.remaining, session.input_limit);
   const check = handInCheck(good, defect, limits);
   const withDefect = (wholePieces(defect, 0) ?? 0) > 0;
-  const missingDefect = withDefect && (!defectCharacter.trim() || !defectDescription.trim());
-  const why = check.block || (withDefect && !defectCharacter.trim() ? "Выберите, какой брак" : missingDefect ? "Опишите брак" : "");
+  // Типовой брак из ЭТК выбран плиткой — описание по желанию; «Другое…» — характер и описание обязательны (правило 10.12).
+  const missingDefect = withDefect && other && !defectDescription.trim();
+  const why = check.block || (withDefect && !defectCharacter.trim() ? (other ? "Впишите характер брака" : "Выберите, какой брак") : missingDefect ? "Опишите брак" : "");
   const edit = (set: (value: string) => void) => (value: string) => { set(value); setError(""); };
   const work = { onBehalfOf };
   const fillable = wholePieces(fill, null);
@@ -303,7 +304,7 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
           onClick={() => { setOther(true); edit(setDefectCharacter)(""); }}>Другое…</button>
       </div>
       {other && <label className="defect-text">Характер брака<input aria-label="Характер брака" maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label>}
-      <label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} placeholder="например: контакт 7, недосыл 1 мм" /></label>
+      <label className="defect-text"><span>Описание брака{other ? "" : <span className="mw-optional"> — по желанию</span>}</span><AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} placeholder="например: контакт 7, недосыл 1 мм" /></label>
     </div>}
     {/* Отказ сервера — в окне над строкой действий (ошибки чисел — под полями). */}
     {error && <div className="error-banner mw-alert" role="alert">{error}</div>}

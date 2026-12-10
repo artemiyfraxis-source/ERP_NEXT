@@ -185,6 +185,15 @@ def test_give_back_inputs_returns_to_the_latest_taken_box_first():
         give_back_inputs(taken, Decimal("11"))
 
 
+def test_defect_needs_character_but_description_is_optional():
+    now = datetime(2026, 12, 10, 10, 0)
+    common = dict(number="000001-8", output_id=uuid4(), source_box_id=uuid4(), task_id=uuid4(),
+                  operation_id=uuid4(), operator_id=uuid4(), quantity=Decimal("1"), created_at=now)
+    assert DefectRecord.create(character="Недосыл", description="  ", **common).description == ""
+    with pytest.raises(ProductionValidationError, match="характер"):
+        DefectRecord.create(character=" ", description="текст", **common)
+
+
 def test_replaced_defect_keeps_quantity_and_status_but_cannot_be_decided():
     now = datetime(2026, 9, 22, 10, 0)
     defect = DefectRecord.create(

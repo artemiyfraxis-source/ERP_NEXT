@@ -121,7 +121,7 @@ def _receiving(session: Session, today: date) -> list[dict]:
         _row("receiving_wait", G_RECEIVING, "Принять поставку", PIECES, "receiving", "Принять", count=len(waiting),
              date_value=_earliest(row.expected_arrival for row in waiting), date_label="ждём",
              hint=_first(row.supplier for row in waiting), today=today),
-        _row("receiving_quarantine", G_RECEIVING, "Решить по карантину", PIECES, "receiving", "Открыть",
+        _row("receiving_quarantine", G_RECEIVING, "Решить по карантину", PIECES, "receiving", "Решить",
              count=len(quarantine), hint=_first(row.supplier for row in quarantine)),
         _row("receiving_to_stock", G_RECEIVING, "Разложить принятое", PIECES, "receiving", "Разложить",
              count=len(to_stock), hint=_first(row.supplier for row in to_stock)),
@@ -210,7 +210,7 @@ def _shipping(principal: Principal, session: Session, today: date) -> list[dict]
     if _may(principal, "shipping_goods"):
         ready = [item for item in shipments if not manager_gaps(item)]
         due = sum(1 for item in ready if item.deadline is not None and item.deadline <= today)
-        found.append(_row("ship_out", G_SHIPPING, "Собрать и отгрузить", SHIPMENTS, "intake", "Открыть",
+        found.append(_row("ship_out", G_SHIPPING, "Собрать и отгрузить", SHIPMENTS, "intake", "Отгрузить",
                           count=len(ready), date_value=_earliest(item.deadline for item in ready), date_label="срок",
                           hint=_first(_project_of(item) for item in ready), today=today,
                           extra=f"на сегодня {due}" if due else ""))
@@ -251,7 +251,7 @@ def _instruments(session: Session, today: date) -> dict:
     ).order_by(item.verification_due)).all()
     limit = today + timedelta(days=VERIFICATION_SOON_DAYS)
     soon = [row for row in rows if (_day(row.verification_due) or date.max) <= limit]
-    return _row("instruments_due", G_QC, "Отдать на поверку", INSTRUMENTS, "references", "Открыть",
+    return _row("instruments_due", G_QC, "Отдать на поверку", INSTRUMENTS, "references", "Отдать",
                 count=len(soon), date_value=_earliest(_day(row.verification_due) for row in soon),
                 date_label="поверка до", hint=_first(f"{row.inventory_number} {row.name}" for row in soon),
                 params={"tab": "ob_measuring"}, today=today)
@@ -315,10 +315,10 @@ def _projects(principal: Principal, projects: list[_Project], today: date) -> li
     # «Сроки горят» ведут в «Производственный план» (там блокеры и этапы), без его права — в «Проекты».
     target = "prodplan" if _see(principal, "production") else "projects"
     return [
-        _row("deadlines_hot", G_PROJECTS, "Сроки горят", PROJECTS, target, "Открыть", count=len(hot),
+        _row("deadlines_hot", G_PROJECTS, "Сроки горят", PROJECTS, target, "Проверить", count=len(hot),
              date_value=_earliest(item.deadline for item in hot), date_label="дедлайн",
              hint=_first(item.project for item in hot), today=today),
-        _row("no_deadline", G_PROJECTS, "Задать дедлайн", PROJECTS, "projects", "Открыть", count=len(without),
+        _row("no_deadline", G_PROJECTS, "Задать дедлайн", PROJECTS, "projects", "Задать", count=len(without),
              hint=_first(item.project for item in without),
              params={"project": without[0].project} if len(without) == 1 else None),
     ]
@@ -331,10 +331,10 @@ def _techcards(projects: list[_Project], cards: list, today: date) -> list[dict]
                     key=lambda card: (card.deadline or date.max, card.project, card.item_index))
     without = [item for item in projects if not item.closed and not item.has_card]
     return [
-        _row("etk_draft", G_TECHCARDS, "Выпустить ЭТК", CARDS, "techcards", "Открыть", count=len(drafts),
+        _row("etk_draft", G_TECHCARDS, "Выпустить ЭТК", CARDS, "techcards", "Выпустить", count=len(drafts),
              date_value=_earliest(card.deadline for card in drafts), date_label="срок",
              hint=_first(f"{card.project} · {card.item_index}" for card in drafts), today=today),
-        _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Открыть", count=len(without),
+        _row("no_techcard", G_TECHCARDS, "Собрать ЭТК проекта", PROJECTS, "projects", "Собрать", count=len(without),
              date_value=_earliest(item.deadline for item in without), date_label="дедлайн",
              hint=_first(item.project for item in without), today=today,
              params={"project": without[0].project} if len(without) == 1 else None),
@@ -355,7 +355,7 @@ def _background(request: Request, now: datetime) -> dict | None:
     failures = int(counts.get("dead", 0) or 0) + sum(1 for group in health.groups if group.status == "red")
     if not failures and not health.ok:
         failures = max(1, len(health.problems))
-    return _row("jobs_failed", G_ADMIN, "Разобрать сбои фоновых заданий", FAILURES, "operations", "Открыть",
+    return _row("jobs_failed", G_ADMIN, "Разобрать сбои фоновых заданий", FAILURES, "operations", "Разобрать",
                 count=failures, hint=_first(health.problems, 2))
 
 
@@ -367,7 +367,7 @@ def _login_locks(request: Request, now: datetime) -> dict | None:
 
     locks = login_locks(now, factory())
     accounts = len(locks.accounts)
-    return _row("login_locks", G_ADMIN, "Снять блокировки входа", LOCKS, "staff", "Открыть",
+    return _row("login_locks", G_ADMIN, "Снять блокировки входа", LOCKS, "staff", "Снять",
                 count=accounts + locks.devices,
                 hint=", ".join(part for part in (f"сотрудников: {accounts}" if accounts else "",
                                                  f"адресов: {locks.devices}" if locks.devices else "") if part))

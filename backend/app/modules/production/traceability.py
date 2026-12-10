@@ -844,8 +844,9 @@ class DefectRecord:
     ) -> DefectRecord:
         clean_character = str(character or "").strip()
         clean_description = str(description or "").strip()
-        if not clean_character or not clean_description:
-            raise ProductionValidationError("Для брака обязательны характер и описание")
+        # Описание по желанию (10.12): типовой брак из ЭТК выбирают плиткой; для «Другое…» его требует окно сдачи.
+        if not clean_character:
+            raise ProductionValidationError("Для брака обязателен характер")
         return cls(
             id=uuid4(), number=f"Б-{validate_box_number(number)}", version=1,
             created_at=created_at, output_id=output_id, source_box_id=source_box_id,

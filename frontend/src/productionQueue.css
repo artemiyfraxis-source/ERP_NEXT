@@ -123,7 +123,10 @@ table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-v
 .mw-facts b { color: var(--foreground); }
 .mw-defect { display: grid; gap: 8px; }
 .mw-defect-title { font-size: 13px; color: var(--muted-foreground); }
+.mw-defect { container-type: inline-size; }
 .mw-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
+@container (min-width: 460px) { .mw-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); } .mw-tile { min-height: 44px; display: flex; align-items: center; line-height: 1.25; overflow-wrap: anywhere; } }
+.mw-optional { color: var(--muted-foreground); font-weight: 400; }
 .mw-tile { min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font: inherit; text-align: left; cursor: pointer; }
 .mw-tile.on { border-color: var(--primary); background: var(--sheet-selected); font-weight: 600; }
 .mw-foot .mw-cancel-start { margin-right: auto; color: var(--tone-danger); }

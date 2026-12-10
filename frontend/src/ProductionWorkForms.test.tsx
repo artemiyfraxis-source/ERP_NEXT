@@ -436,11 +436,31 @@ it("брак выбирают плиткой из «Типовых дефект�
   fireEvent.click(within(dialog).getByRole("button", { name: "Брак, шт: больше на 1" }));
   fireEvent.click(await within(dialog).findByRole("radio", { name: "Недосыл" }));
   expect(within(dialog).queryByLabelText("Характер брака")).not.toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: /^Сдать/ })).toBeDisabled();
+  // Типовой брак из ЭТК: описание по желанию, сдать можно и без него.
+  expect(within(dialog).getByRole("button", { name: "Сдать 6 шт" })).toBeEnabled();
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "контакт 7" } });
   fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 6 шт" }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
   expect(posted(calls, "/submit")[0].body).toMatchObject({ good_quantity: "5", defect_quantity: "1", defect_character: "Недосыл", defect_description: "контакт 7" });
+});
+
+it("типовой брак без описания уходит с пустым описанием; «Другое…» без описания не сдать", async () => {
+  const { calls } = shop({ post: () => null });
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input).endsWith("/etk")
+    ? json({ card: { document: { operations: [{ position: 2, card: { steps: [], defects: "Недосыл: терминал не дошёл до упора" } }] } }, focus: { position: 2, code: "OP-02" } })
+    : base(input, init));
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Брак, шт: больше на 1" }));
+  fireEvent.click(await within(dialog).findByRole("radio", { name: "Другое…" }));
+  fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "Грязь" } });
+  expect(within(dialog).getByRole("button", { name: /^Сдать/ })).toBeDisabled();
+  fireEvent.click(within(dialog).getByRole("radio", { name: "Недосыл" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 6 шт" }));
+  await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+  expect(posted(calls, "/submit")[0].body).toMatchObject({ defect_character: "Недосыл", defect_description: "" });
 });
 
 it("Esc с введённым числом спрашивает «Закрыть без сдачи?», без числа — закрывает сразу", async () => {

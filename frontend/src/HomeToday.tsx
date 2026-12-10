@@ -261,7 +261,7 @@ function Deeds({ load, pending, laterError }: { load: Load<TodayRow[]>; pending:
           <td className="home-deed-label">{row.label}</td>
           <td className="num">{countLabel(row.count, row.forms)}</td>
           <td className="home-deed-date"><DeedDate row={row} /></td>
-          <td className="home-deed-hint" title={[row.hint, row.extra].filter(Boolean).join(" · ")}>{[row.hint, row.extra].filter(Boolean).join(" · ") || <span className="muted">—</span>}</td>
+          <td className="home-deed-hint" title={[row.hint, row.extra].filter(Boolean).join(" · ")}><span className="home-deed-hint-text">{[row.hint, row.extra].filter(Boolean).join(" · ") || <span className="muted">—</span>}</span></td>
           <td className="home-deed-action"><button type="button" className={row.key === urgent ? "primary small" : "secondary small"} onClick={(event) => { event.stopPropagation(); openRow(row); }}>{row.action}</button></td>
         </tr>)}
       </tbody>)}

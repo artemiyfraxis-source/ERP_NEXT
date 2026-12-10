@@ -20,7 +20,8 @@
 .home-deed:hover { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 .home-deed-label { font-weight: 600; white-space: nowrap; }
 .home-deed-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.home-deed-hint { max-width: 0; width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-gray-7); }
+.home-deed-hint { max-width: 0; width: 45%; color: var(--fg-gray-7); }
+.home-deed-hint-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; white-space: normal; line-height: 1.3; }
 .home-deed-action { width: 1%; text-align: right; }
 .home-deed-action button { min-width: 96px; }
 .home-deeds-foot { margin: 0; padding: 8px 16px 12px; border-top: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; }
