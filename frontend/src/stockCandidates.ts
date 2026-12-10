@@ -29,3 +29,11 @@ export function matchText(candidate: FulfillmentCandidate) {
   if (candidate.by === "name") return candidate.kind === "exact" ? "по наименованию" : "похоже по наименованию";
   return candidate.kind === "exact" ? "тот же артикул" : "похожий артикул";
 }
+
+/** Подпись совпадения по его метке с сервера (`article_match.Match.label`) — для партий из «найдено». */
+export function matchLabelText(match: string | undefined) {
+  if (!match) return "";
+  if (match === "exact-name_article") return "по наименованию";
+  if (match === "exact-name_kd" || match === "exact") return "тот же артикул";
+  return /^fuzzy-name/.test(match) ? "похоже по наименованию" : "похожий артикул";
+}

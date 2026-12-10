@@ -164,3 +164,45 @@
 .stock-here b { font-variant-numeric: tabular-nums; }
 .stock-lookalike { display: block; color: var(--muted-foreground); }
 .line-take { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+/* Окно набора (PRINCIPLES 3): «×» справа в шапке, состояние рядом. */
+.fb-window-side { display: inline-flex; align-items: center; gap: 12px; }
+.fb-window-x { min-width: 32px; min-height: 32px; padding: 0 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.fb-window-x:hover, .fb-window-x:focus-visible { border-color: var(--border); color: var(--foreground); }
+/* Набор проекта одной таблицей (обход 09.12, макет 02): одно поле скана и поиска, плотная таблица по местам, закреплённая строка. */
+.kit-table { display: grid; gap: 8px; }
+.kit-scan input { width: 100%; min-height: 36px; padding: 6px 12px; border: 1px solid var(--primary); border-radius: 8px; font-size: 14px; }
+.kit-grid { width: 100%; font-size: 13px; }
+.kit-grid th { font-size: 12px; font-weight: 500; color: var(--muted-foreground); white-space: nowrap; }
+.kit-grid td { padding: 4px 8px; vertical-align: middle; }
+.kit-grid td.num, .kit-grid th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.kit-grid .mono, .kit-grid .loc { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
+.kit-grid .chk { width: 32px; text-align: center; }
+.kit-grid .kit-name { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kit-grid .kit-act { white-space: nowrap; text-align: right; }
+.kit-grid .kit-act > * + * { margin-left: 4px; }
+.kit-grid tr.is-on td { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
+.kit-grid tr.is-picked td { color: var(--muted-foreground); }
+.kit-grid .status-chip { white-space: nowrap; }
+.kit-foot { position: sticky; bottom: -18px; z-index: 2; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin: 0 -18px -18px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); }
+.kit-sum { margin-right: auto; font-size: 13px; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.kit-sum b { color: var(--foreground); }
+@media (pointer: coarse) {
+  .kit-scan input, .kit-foot button, .kit-grid .board-menu-btn, .kit-grid .kit-act button, .fb-window-x { min-height: 44px; }
+  .kit-grid .chk input { width: 22px; height: 22px; }
+  .kit-grid td { padding: 6px 8px; }
+}
+/* Планшет (1024): без прокрутки вбок — «Артикул КД» остаётся (ревью RD3); прячутся «Берём» (= «Нужно» у найденного) и
+   «Ед.» (единица уходит в «Нужно»), наименование и состояние переносятся. */
+.kit-grid .kit-unit-inline { display: none; }
+@media (max-width: 1180px) {
+  .kit-grid .kit-take, .kit-grid .kit-unit { display: none; }
+  .kit-grid .kit-unit-inline { display: inline; }
+  .kit-grid td, .kit-grid th { padding-left: 6px; padding-right: 6px; }
+  .kit-grid .kit-name { max-width: 200px; white-space: normal; }
+  .kit-grid .status-chip { white-space: normal; }
+}
+/* Галочка: сама маленькая, а нажимается вся ячейка (≥ 44 px на планшете). */
+.kit-grid .kit-hit { display: inline-flex; align-items: center; justify-content: center; min-width: 28px; min-height: 28px; cursor: pointer; }
+@media (pointer: coarse) { .kit-grid .kit-hit { min-width: 44px; min-height: 44px; } }
+/* Ответ сервера в окне набора — полосой под шапкой, без щели до тела окна. */
+.page-window > .fb-window-head ~ .success-banner, .page-window > .fb-window-head ~ .error-banner { margin: 0; border-radius: 0; }
