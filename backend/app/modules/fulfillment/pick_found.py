@@ -582,6 +582,10 @@ def take_lines(command: TakeLinesCommand, uow: UnitOfWork) -> TakeLinesResult:
                     for lot in item.lots:
                         if lot.take > 0 and item.kb not in counted_for.setdefault(lot.lot_id, []):
                             counted_for[lot.lot_id].append(item.kb)
+            # Порядок записи (= блокировок строк партий в PostgreSQL): КБ по номеру → строки КБ по порядку → партии
+            # строки (закреплённая, показанные, остальные по ГРН). «Взять» на весь заказ (`pick_items.take_items`) идёт
+            # позиция (по ключу) → КБ по номеру → партии по ГРН; встречная блокировка двух путей — 40P01, ответ 409
+            # «повторите», не записано ничего (`api._guarded`).
             for position in positions.values():  # КБ по порядку, как их считал «найдено»
                 if position.line_id not in picked_here:
                     continue

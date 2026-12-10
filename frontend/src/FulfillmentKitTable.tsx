@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ApiError, failureText, fulfillmentApi, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
+import { ApiError, failureText, fulfillmentApi, UnknownResultError, type FulfillmentCandidate, type FulfillmentFound, type FulfillmentFoundItem, type FulfillmentFoundLot, type FulfillmentLine, type FulfillmentLot, type FulfillmentRequest, type FulfillmentScanResult, type FulfillmentTakeItem } from "./api";
 import { matchesWords } from "./DataTable";
 import { absentMark, bindPosition, bulkApi, BulkLotsPanel, isOffBook, OffBookQtyPopover, type BulkPosition } from "./FulfillmentBulkLots";
 import { latinKeys, notAGrn, qty, scanLike, versionsOf } from "./FulfillmentPick";
@@ -44,6 +44,9 @@ export interface KitRow {
 const keyboardFocus = (element: Element) => { try { return element.matches(":focus-visible"); } catch { return false; } };
 const byPlace = (a: string, b: string) => (a ? 0 : 1) - (b ? 0 : 1) || a.localeCompare(b, "ru", { numeric: true });
 const num = (value: string | number | null | undefined) => Number(value) || 0;
+/** Ключ повтора одного нажатия «Взять». */
+const newKey = () => (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+  ? crypto.randomUUID() : `take-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 /** Строки таблицы «Весь заказ» — позиции из ответа «найдено» (`items`) и их строки в заявках. */
 export function kitRows(found: FulfillmentFound, requests: FulfillmentRequest[]): KitRow[] {
@@ -173,10 +176,21 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     article: row.item.article, name: row.item.name, unit: row.item.unit,
     ...(lotId ? { lot_id: lotId, only_lot: only } : {}),
   });
-  /** «Взять» строки (действие строки — в её ячейке) и «Взять отмеченные»: один вызов `take-items`, всё или ничего. */
+  /** «Взять» строки (действие строки — в её ячейке) и «Взять отмеченные»: один вызов `take-items`, всё или ничего.
+      Ключ повтора — один на нажатие: ответ потерян (связь, срок) — тот же запрос с тем же ключом ещё раз, сервер отдаёт
+      первый результат и не пишет ничего. Любая ошибка — страница перечитывает заявки (`mutate`), таблица — правда. */
   function send(items: FulfillmentTakeItem[], focus: string) {
     setFocusKey(focus);
-    run(() => fulfillmentApi.takeItems(project, items, versionsOf(requests)));
+    const key = newKey();
+    const versions = versionsOf(requests);
+    run(async () => {
+      try {
+        return await fulfillmentApi.takeItems(project, items, versions, key);
+      } catch (reason) {
+        if (!(reason instanceof UnknownResultError)) throw reason;
+        return fulfillmentApi.takeItems(project, items, versions, key);
+      }
+    });
   }
   function takeOne(row: KitRow) { const pin = pins.get(row.item.key); send([asItem(row, pin?.lot_id)], row.item.key); }
   function take() { if (marked.length) send(marked.map((row) => asItem(row, pins.get(row.item.key)?.lot_id)), marked[0].item.key); }
@@ -251,15 +265,9 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
     const anchor = document.querySelector<HTMLElement>(`[data-kit-item="${CSS.escape(key)}"] .board-menu-btn`);
     if (anchor) setOffBookAt({ key, anchor });
   };
-  /** «Нет на складе» / снять отметку по ждущим строкам позиции: один вызов на строку, версия заявки идёт за ответом. */
-  const markAbsent = (targets: Pair[], on: boolean) => run(async () => {
-    const versions = new Map<string, number>();
-    for (const { request, line } of targets) {
-      const result = await bulkApi.absent(request.id, line.id, versions.get(request.id) ?? request.version, on);
-      versions.set(request.id, result.request?.version ?? (versions.get(request.id) ?? request.version) + 1);
-    }
-    return { message: `${on ? "Отмечено «нет на складе»" : "Снята отметка «нет на складе»"}: ${targets[0]?.line.name ?? ""}, строк ${targets.length}` };
-  });
+  /** «Нет на складе» / снять отметку по ждущим строкам позиции во всех КБ: одна команда сервера, всё или ничего. */
+  const markAbsent = (row: KitRow, on: boolean) =>
+    run(() => fulfillmentApi.absentItems(project, [asItem(row)], on, versionsOf(requests)));
   const kbLabel = (request: FulfillmentRequest) => (many ? `${kbName(request)} · ` : "");
 
   function menu(row: KitRow) {
@@ -272,8 +280,8 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       items.push({ label: "Есть, не заведено…", run: () => popAt(row.item.key) });
       const unmarked = row.waiting.filter(({ line }) => !absentMark(line));
       const markedAbsent = row.waiting.filter(({ line }) => absentMark(line));
-      if (unmarked.length) items.push({ label: "Нет на складе", run: () => markAbsent(unmarked, true) });
-      if (markedAbsent.length) items.push({ label: "Снять отметку «нет на складе»", run: () => markAbsent(markedAbsent, false) });
+      if (unmarked.length) items.push({ label: "Нет на складе", run: () => markAbsent(row, true) });
+      if (markedAbsent.length) items.push({ label: "Снять отметку «нет на складе»", run: () => markAbsent(row, false) });
     }
     // Взятое снимается по КБ и ГРН прямо отсюда — та же команда, что на вкладке КБ.
     for (const { request, line } of row.picked) {

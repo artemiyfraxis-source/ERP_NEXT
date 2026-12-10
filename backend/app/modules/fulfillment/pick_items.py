@@ -9,21 +9,33 @@
 взятую часть и ждущий остаток, тот же журнал привязок. Модель данных не меняется: заявка на КБ, строка, резерв партии.
 
 Вся раскладка — одна транзакция: версии всех затронутых заявок сверяются до записи, любая не та или позиции уже нечего
-брать — `ConcurrentFulfillmentUpdate` / отказ, не записано ничего; повтор того же запроса после успеха получает 409
-(версии ушли вперёд) и ничего не пишет.
+брать — `ConcurrentFulfillmentUpdate` / отказ, не записано ничего.
+
+Повтор. Нажатие несёт ключ повтора (`Idempotency-Key`, как сдача в производстве): повтор с тем же ключом (ответ потерян)
+отдаёт первый результат из записи `ITEMS_TAKEN` и не пишет ничего; тот же ключ с другим телом — 409. Повтор БЕЗ ключа
+после успеха не обязательно 409: КБ, которую первый вызов закрыл, выпадает из сверяемых заявок, а версия КБ, которой
+не хватило, не менялась (партия 400, КБ1 — 400, КБ2 — 300: КБ2 ничего не получила) — повтор проходит сверку и получает
+422 «нет доступного остатка» или берёт КБ2 НОВУЮ партию, если она пришла между вызовами. Двойного резерва нет: строку
+ограничивает её потребность.
+
+`mark_items_absent` — «Нет на складе» / снять отметку для всех ждущих строк позиции одной транзакцией, той же сверкой
+версий.
 
 `found_items` — то же самое без записи: сколько возьмёт одно «Взять» (`take`) и кому (`kbs[].take`), чтобы кнопка
 строки и итог «в резерв» говорили ровно то, что запишет `take_items`."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 from decimal import Decimal
-from uuid import UUID
+from hashlib import sha256
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.modules.warehouse.domain import StockLot
+from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.shared.units import unit_key
 
@@ -33,7 +45,10 @@ from .application import (
     UnitOfWork,
     _audit_auto_complete,
     _fill_line_fifo,
+    _scan_bindings,
+    apply_absent,
     kit_lot_refusal,
+    record_absent,
     refuse_duplicate_kits,
 )
 from .domain import (
@@ -248,6 +263,8 @@ class TakeItemsCommand:
     versions: Mapping[UUID, int]
     actor: Actor
     now: datetime
+    # Ключ повтора одного нажатия (`Idempotency-Key`); None — без защиты от повтора (см. модуль).
+    idempotency_key: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,32 +283,124 @@ class ItemOutcome:
 class TakeItemsResult:
     items: tuple[ItemOutcome, ...]
     requests: tuple[FulfillmentRequest, ...]
+    replayed: bool = False
 
 
-_STALE = "Заявки проекта изменились после загрузки — обновите экран"
+# Запись нажатия «Взять» с ключом повтора: id и агрегат — из ключа (uuid5), первичный ключ журнала не даст записать
+# нажатие дважды; в ней — отпечаток тела и что взято, повтор отдаёт это.
+ITEMS_TAKEN = "fulfillment.items_taken"
+_TAKE_NAMESPACE = uuid5(NAMESPACE_URL, "erp-next:fulfillment:take-items")
+
+
+def take_record_id(idempotency_key: str) -> UUID:
+    return uuid5(_TAKE_NAMESPACE, idempotency_key)
+
+
+def _fingerprint(command: TakeItemsCommand, keys: Sequence[str]) -> str:
+    """Отпечаток нажатия: тот же ключ с другим телом — отказ, а не чужой результат."""
+    body = {
+        "actor": str(command.actor.id), "project": str(command.project or "").strip().casefold(),
+        "items": sorted([key, str(item.lot_id or ""), item.only_lot] for item, key in zip(command.items, keys)),
+        "versions": sorted([str(request_id), version] for request_id, version in command.versions.items()),
+    }
+    return sha256(json.dumps(body, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _kb_name(request: FulfillmentRequest) -> str:
+    return kb_of(request.purpose) or request.number
+
+
+def refuse_stale(involved: Sequence[FulfillmentRequest], versions: Mapping[UUID, int]) -> None:
+    """Заявки, которые затрагивает действие, сверяются с версиями экрана; отказ называет КБ: «Изменилась заявка КБ3 —
+    обновлено, проверьте и повторите», «Появилась заявка КБ5 — …» (её не было на экране)."""
+    changed = [_kb_name(request) for request in involved
+               if request.id in versions and versions[request.id] != request.version]
+    unseen = [_kb_name(request) for request in involved if request.id not in versions]
+    if not changed and not unseen:
+        return
+    parts = []
+    if changed:
+        parts.append(f"изменил{'ась заявка' if len(changed) == 1 else 'ись заявки'} {', '.join(changed)}")
+    if unseen:
+        parts.append(f"появил{'ась заявка' if len(unseen) == 1 else 'ись заявки'} {', '.join(unseen)}")
+    text = "; ".join(parts)
+    raise ConcurrentFulfillmentUpdate(f"{text[0].upper()}{text[1:]} — обновлено, проверьте и повторите")
+
+
+def _replay(record: AuditEvent, fingerprint: str, uow: UnitOfWork) -> TakeItemsResult:
+    """Повтор нажатия с тем же ключом: что взял первый вызов (из его записи) и заявки, какие они сейчас."""
+    details = record.details
+    if details.get("fingerprint") != fingerprint:
+        raise ConcurrentFulfillmentUpdate("Ключ повтора уже использован другим действием — обновите экран")
+    outcomes = tuple(
+        ItemOutcome(
+            name=item["name"], unit=item["unit"], bound=_scan_bindings(item),
+            short=tuple((kb, Decimal(amount)) for kb, amount in item.get("short", ())),
+        )
+        for item in details.get("items", ())
+    )
+    requests = tuple(request for request_id in details.get("request_ids", ())
+                     if (request := uow.fulfillment.get(UUID(request_id))) is not None)
+    return TakeItemsResult(items=outcomes, requests=requests, replayed=True)
+
+
+def _record_take(command: TakeItemsCommand, key: str, fingerprint: str, outcomes: Sequence[ItemOutcome],
+                 saved: Sequence[FulfillmentRequest], uow: UnitOfWork) -> None:
+    record_id = take_record_id(key)
+    uow.audit.add(AuditEvent(
+        id=record_id, aggregate_id=record_id, event_type=ITEMS_TAKEN, actor=command.actor, occurred_at=command.now,
+        details={
+            "project": command.project, "idempotency_key": key, "fingerprint": fingerprint,
+            "request_ids": [str(request.id) for request in saved],
+            "items": [{
+                "name": outcome.name, "unit": outcome.unit,
+                "short": [[kb, str(amount)] for kb, amount in outcome.short],
+                "bindings": [{
+                    "request_id": str(binding.request_id), "number": binding.number, "kb": binding.kb,
+                    "line_id": str(binding.line_id), "lot_id": str(binding.lot_id), "grn": binding.grn,
+                    "quantity": str(binding.quantity),
+                    "taken": [{"source": taken.source, "reserve_id": str(taken.reserve_id),
+                               "quantity": str(taken.quantity)} for taken in binding.taken],
+                } for binding in outcome.bound],
+            } for outcome in outcomes],
+        },
+    ))
 
 
 def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
     """«Взять» позиции на весь заказ: всё или ничего. Каждая позиция раскладывается по своим ждущим строкам, КБ по
     порядку, существующим `_fill_line_fifo`; ни одна позиция ничего не получила бы, заявка изменилась, появилась
-    заявка, которой не было на экране, партия не выдаётся или в другой единице — отказ, не записано ничего."""
+    заявка, которой не было на экране, партия не выдаётся или в другой единице — отказ, не записано ничего.
+
+    Порядок записи (= порядок блокировок строк партий в PostgreSQL): позиции по ключу `item_key` (артикул, наименование,
+    единица), а не в порядке экрана; внутри позиции — КБ по номеру, строки КБ по порядку, партии: выбранная, затем по ГРН
+    (`_lot_order`). Два «Взять» на весь заказ берут общие партии в одном порядке и не ждут друг друга по кругу;
+    «Взять» по КБ (`take_lines`) идёт КБ → строка → партии по ГРН — при встречной блокировке с ним PostgreSQL снимает
+    одного (40P01), ответ — 409 «повторите», не записано ничего."""
     project = str(command.project or "").strip()
     if not project:
         raise FulfillmentValidationError("Не выбран проект")
     if not command.items:
         raise FulfillmentValidationError("Не отмечено ни одной позиции")
-    keys = [item_key(item.article, item.name, item.unit) for item in command.items]
+    keyed = sorted(((item_key(item.article, item.name, item.unit), item) for item in command.items),
+                   key=lambda pair: pair[0])
+    keys = [key for key, _item in keyed]
     if len(set(keys)) != len(keys):
         raise FulfillmentValidationError("Позиция отмечена дважды — обновите экран")
+    replay_key = str(command.idempotency_key or "").strip()
+    fingerprint = _fingerprint(command, [item_key(item.article, item.name, item.unit) for item in command.items])
     with uow:
+        if replay_key:
+            record_id = take_record_id(replay_key)
+            record = next(iter(uow.audit.for_aggregate(record_id, (ITEMS_TAKEN,))), None)
+            if record is not None:
+                return _replay(record, fingerprint, uow)
         requests = project_requests(list(uow.fulfillment.open_requests()), project)
         refuse_duplicate_kits(requests)
         wanted = set(keys)
         involved = [request for request in requests
                     if any(line.waiting and _line_key(line) in wanted for line in request.lines)]
-        for request in involved:
-            if command.versions.get(request.id) != request.version:
-                raise ConcurrentFulfillmentUpdate(_STALE)
+        refuse_stale(involved, command.versions)
         lots = list(uow.warehouse.filtered(include_zero=False))
         current_lots = {lot.id: lot for lot in lots}
         matches = _Matches([lot for lot in lots if lot.balance > 0])
@@ -304,7 +413,7 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
 
         saved: dict[UUID, FulfillmentRequest] = {}
         outcomes: list[ItemOutcome] = []
-        for item, key in zip(command.items, keys):
+        for key, item in keyed:
             label = item.name or item.article
             waiting_lines = [(request, line) for request in requests for line in request.lines
                              if line.waiting and _line_key(line) == key]
@@ -358,8 +467,71 @@ def take_items(command: TakeItemsCommand, uow: UnitOfWork) -> TakeItemsResult:
             _audit_auto_complete(original, request, command.actor, command.now, uow)
             uow.fulfillment.add(request)
             results.append(request)
+        if replay_key:
+            _record_take(command, replay_key, fingerprint, outcomes, results, uow)
         uow.commit()
         return TakeItemsResult(items=tuple(outcomes), requests=tuple(results))
+
+
+@dataclass(frozen=True)
+class AbsentItemsCommand:
+    """«Нет на складе» (`absent=True`) или снять отметку для всех ждущих строк позиций проекта, всё или ничего."""
+
+    project: str
+    items: tuple[TakeItem, ...]
+    absent: bool
+    versions: Mapping[UUID, int]
+    actor: Actor
+    now: datetime
+
+
+@dataclass(frozen=True)
+class AbsentItemsResult:
+    changed: int
+    requests: tuple[FulfillmentRequest, ...]
+
+
+def mark_items_absent(command: AbsentItemsCommand, uow: UnitOfWork) -> AbsentItemsResult:
+    """«Нет на складе» из «⋯» строки «Весь заказ»: каждая ждущая строка позиции во всех КБ, ещё не в нужном состоянии,
+    получает отметку (или теряет её) одной транзакцией — сверка версий её заявок, как у `take_items`; сбой на любой
+    строке — не записано ничего. Те же правила, журнал и сообщение снабжению, что у отметки строки (`set_absent`).
+    Отмечать нечего (уже так) — ничего не пишется, ответ говорит, что изменено 0 строк."""
+    project = str(command.project or "").strip()
+    if not project:
+        raise FulfillmentValidationError("Не выбран проект")
+    if not command.items:
+        raise FulfillmentValidationError("Не отмечено ни одной позиции")
+    wanted = {item_key(item.article, item.name, item.unit) for item in command.items}
+    with uow:
+        requests = project_requests(list(uow.fulfillment.open_requests()), project)
+        targets = {
+            request.id: [line for line in request.lines
+                         if line.waiting and _line_key(line) in wanted and line.absent != command.absent]
+            for request in requests
+        }
+        involved = [request for request in requests if targets[request.id]]
+        refuse_stale(involved, command.versions)
+        saved: list[FulfillmentRequest] = []
+        changed = 0
+        for original in involved:  # КБ по порядку
+            request, done = original, []
+            for line in targets[original.id]:
+                # Отмеченная строка свободной не бывает, поэтому снятие отметки с одной строки (она сливается со
+                # свободной строкой той же позиции) не убирает другую отмеченную; строка пропала — менять нечего.
+                current = next((row for row in request.lines if row.id == line.id), None)
+                if current is None or current.absent == command.absent:
+                    continue
+                request = apply_absent(request, current, command.absent, command.actor, command.now)
+                done.append(current)
+            # Каждая отметка двигала версию; заявка изменилась один раз — один шаг версии, как ждёт экран.
+            request = replace(request, version=original.version + 1).stamped(command.now)
+            uow.fulfillment.add(request)
+            for line in done:
+                record_absent(request, line, command.absent, command.actor, command.now, uow)
+            changed += len(done)
+            saved.append(request)
+        uow.commit()
+        return AbsentItemsResult(changed=changed, requests=tuple(saved))
 
 
 def take_message(result: TakeItemsResult) -> str:

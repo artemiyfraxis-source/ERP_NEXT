@@ -1004,6 +1004,8 @@ export interface FulfillmentFoundItem {
 export interface FulfillmentTakeItem { article: string; name: string; unit: string; lot_id?: string; only_lot?: boolean }
 export interface FulfillmentTakeItemsResult {
   message: string;
+  /** Повтор с тем же ключом: первый результат, ничего не записано. */
+  replayed?: boolean;
   items: Array<{ name: string; unit: string; taken: string; short: Array<{ kb: string; quantity: string }> }>;
   requests: FulfillmentRequest[];
 }
@@ -4598,9 +4600,17 @@ export const fulfillmentApi = {
   /** «Взять отмеченные»: всё или с отчётом — сервер берёт найденные строки и называет остальные с причиной. */
   takeLines: (lines: FulfillmentTakeRequestLine[], versions: Record<string, number>) =>
     api<FulfillmentTakeResult>("/api/issues/take-lines", { method: "POST", body: JSON.stringify({ lines, versions }) }),
-  /** «Взять» на весь заказ: всё или ничего — партии раскладываются всем КБ позиции по порядку, каждой своей строкой. */
-  takeItems: (project: string, items: FulfillmentTakeItem[], versions: Record<string, number>) =>
-    api<FulfillmentTakeItemsResult>(`/api/issues/projects/${encodeURIComponent(project)}/take-items`, { method: "POST", body: JSON.stringify({ items, versions }) }),
+  /** «Взять» на весь заказ: всё или ничего — партии раскладываются всем КБ позиции по порядку, каждой своей строкой.
+      `idempotencyKey` — один на нажатие: повтор с ним (ответ потерян) отдаёт первый результат и ничего не пишет. */
+  takeItems: (project: string, items: FulfillmentTakeItem[], versions: Record<string, number>, idempotencyKey?: string) =>
+    api<FulfillmentTakeItemsResult>(`/api/issues/projects/${encodeURIComponent(project)}/take-items`, {
+      method: "POST", body: JSON.stringify({ items, versions }), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    }),
+  /** «Нет на складе» / снять отметку на весь заказ: все ждущие строки позиций во всех КБ, всё или ничего. */
+  absentItems: (project: string, items: FulfillmentTakeItem[], absent: boolean, versions: Record<string, number>) =>
+    api<{ message: string; changed: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/absent-items`, {
+      method: "POST", body: JSON.stringify({ items, absent, versions }),
+    }),
   /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
   foundMany: (projects: string[], signal?: AbortSignal) =>
     api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),

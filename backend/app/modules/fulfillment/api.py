@@ -107,7 +107,10 @@ from .pick_found import (
     group_counts,
     take_lines,
 )
-from .pick_items import FoundItem, TakeItem, TakeItemsCommand, found_with_items, take_items, take_message
+from .pick_items import (
+    AbsentItemsCommand, FoundItem, TakeItem, TakeItemsCommand, found_with_items, mark_items_absent, take_items,
+    take_message,
+)
 from .pick_scan import PickScanResult, UndoPickCommand, undo_pick
 
 
@@ -917,7 +920,15 @@ def _guarded(operation):
         raise HTTPException(status_code=404, detail="Партия или заявка не найдена — обнови экран") from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
+    except OperationalError as error:
+        # PostgreSQL снял одного из двух писателей (взаимная блокировка 40P01, сериализация 40001): транзакция откатилась,
+        # не записано ничего — человек повторяет действие (порядок блокировок: `pick_items.take_items`).
+        if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
+            raise HTTPException(status_code=409, detail=STOCK_CHANGED) from error
+        raise
 
+
+STOCK_CHANGED = "Склад изменился — повторите"
 
 Versions = dict[UUID, Annotated[int, Field(ge=1)]]
 
@@ -1092,22 +1103,57 @@ def take_items_route(
     principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=255)] = None,
 ) -> dict:
     """Позиция на весь заказ одной строкой (владелец 10.12.2026): партии резервируются всем КБ, которые её ждут, КБ по
     порядку, каждой — своей строкой, как если бы брали по КБ. Всё или ничего: заявка изменилась — 409, позицию уже
-    набрали — 409, партия не подходит — 422; не записано ничего."""
+    набрали — 409, партия не подходит — 422, склад меняли одновременно (40P01/40001) — 409; не записано ничего.
+    Idempotency-Key (как сдача в производстве): повтор с тем же ключом отдаёт первый результат и ничего не пишет."""
     result = _guarded(lambda: take_items(TakeItemsCommand(
         project=project.strip(), versions=dict(payload.versions), actor=principal.actor, now=now,
         items=tuple(TakeItem(article=item.article, name=item.name, unit=item.unit, lot_id=item.lot_id,
                              only_lot=item.only_lot) for item in payload.items),
+        idempotency_key=idempotency_key,
     ), uow_factory()))
     return {
         "message": take_message(result),
+        "replayed": result.replayed,
         "items": [{
             "name": item.name, "unit": item.unit, "taken": _number(item.taken),
             "bound": [_binding(binding) for binding in item.bound],
             "short": [{"kb": kb, "quantity": _number(amount)} for kb, amount in item.short],
         } for item in result.items],
+        "requests": _results(http_request, result.requests),
+    }
+
+
+class AbsentItemsPayload(BaseModel):
+    """«Нет на складе» на весь заказ: позиции (артикул, наименование, единица), отметить или снять, версии экрана."""
+    items: list[TakeItemPayload] = Field(min_length=1, max_length=500)
+    absent: bool = True
+    versions: Versions = Field(max_length=500)
+
+
+@router.post("/projects/{project}/absent-items")
+def absent_items_route(
+    http_request: Request,
+    project: str,
+    payload: AbsentItemsPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Нет на складе» / снять отметку из «⋯» строки «Весь заказ»: все ждущие строки позиции во всех КБ одной
+    транзакцией — заявка изменилась — 409, сбой на любой строке — не записано ничего."""
+    result = _guarded(lambda: mark_items_absent(AbsentItemsCommand(
+        project=project.strip(), absent=payload.absent, versions=dict(payload.versions), actor=principal.actor,
+        now=now, items=tuple(TakeItem(article=item.article, name=item.name, unit=item.unit) for item in payload.items),
+    ), uow_factory()))
+    name = payload.items[0].name or payload.items[0].article
+    verb = "Отмечено «нет на складе»" if payload.absent else "Снята отметка «нет на складе»"
+    return {
+        "message": f"{verb}: {name}, строк {result.changed}",
+        "changed": result.changed,
         "requests": _results(http_request, result.requests),
     }
 

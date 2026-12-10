@@ -1030,7 +1030,7 @@ it("opens the whole-order lot picker with the position's name in the search; «�
   expect(screen.getByRole("checkbox", { name: "ГРН FRX.26.0000008" })).toBeInTheDocument();
 });
 
-it("«Нет на складе на все КБ» in «⋯» of a row marks every КБ line of the position through the per-КБ endpoint", async () => {
+it("«Нет на складе на все КБ» in «⋯» of a row marks every КБ line of the position with one server command", async () => {
   const calls: Array<[string, unknown]> = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -1038,16 +1038,20 @@ it("«Нет на складе на все КБ» in «⋯» of a row marks ever
     if (/^\/api\/issues(\?starts=1)?$/.test(path)) return json({ requests: [kb1, kb2], next_cursor: null });
     if (path.startsWith("/api/issues/lots")) return json({ lots: [] });
     if (path.endsWith("/found")) return json(foundBody([kb1, kb2]));
-    if (path.endsWith("/absent")) { calls.push([`${init?.method} ${path}`, JSON.parse(String(init?.body))]); return json({ request: kb1 }); }
+    if (path.endsWith("/absent-items")) {
+      calls.push([`${init?.method} ${path}`, JSON.parse(String(init?.body))]);
+      return json({ message: "Отмечено «нет на складе»: Разъём, строк 2", changed: 2, requests: [] });
+    }
     throw new Error(`Unexpected request: ${path}`);
   });
   await openWholeOrder();
   await rowMenu("Нет на складе");
   expect(await screen.findByText("Отмечено «нет на складе»: Разъём, строк 2")).toBeInTheDocument();
-  expect(calls).toEqual([
-    [`POST /api/issues/k1/lines/${kb1.lines[0].id}/absent`, { version: 3 }],
-    ["POST /api/issues/k2/lines/line-2/absent", { version: 5 }],
-  ]);
+  // Одна команда — всё или ничего: сбой посередине не оставит часть КБ отмеченной.
+  expect(calls).toEqual([[
+    "POST /api/issues/projects/728%D0%9A.2/absent-items",
+    { items: [{ article: kb1.lines[0].article, name: kb1.lines[0].name, unit: kb1.lines[0].unit }], absent: true, versions: { k1: kb1.version, k2: 5 } },
+  ]]);
 });
 
 function mockOffBookBulk(sent: unknown[]) {

@@ -59,8 +59,12 @@ const scanDone = {
 
 const brief = { counts: found.counts, found: [{ line_id: "1-1", request_id: "1" }, { line_id: "2-1", request_id: "2" }] };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
-const posts: Array<{ path: string; body: Record<string, unknown> }> = [];
+const posts: Array<{ path: string; body: Record<string, unknown>; key?: string | null }> = [];
 const gets: string[] = [];
+const deletes: Array<{ path: string; body: Record<string, unknown> }> = [];
+// «Взять» на весь заказ: ok — ответ; lost — первый ответ потерян (обрыв связи), повтор — ответ; fail — 500.
+let takeMode: "ok" | "lost" | "fail" = "ok";
+let foundBody: FulfillmentFound = found;
 let scanFails = false;
 let undoStatus = 200;
 let bindStatus = 200;
@@ -68,19 +72,26 @@ let scanGate: Promise<void> | null = null;
 let scanProject = "663К.1";
 let scanDetail = "ГРН FRX.26.9999999 не найден на складе";
 function serve() {
-  posts.length = 0; gets.length = 0; scanFails = false; undoStatus = 200; bindStatus = 200; scanGate = null; requests = initial();
+  posts.length = 0; gets.length = 0; deletes.length = 0; takeMode = "ok"; foundBody = found; scanFails = false; undoStatus = 200; bindStatus = 200; scanGate = null; requests = initial();
   scanProject = "663К.1"; scanDetail = "ГРН FRX.26.9999999 не найден на складе";
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     if (path === STAFF_PATH) return staffResponse();
+    if (init?.method === "DELETE") {
+      deletes.push({ path, body: JSON.parse(String(init.body)) });
+      return json({ request: requests[0] });
+    }
     if (init?.method === "POST") {
-      posts.push({ path, body: JSON.parse(String(init.body)) });
+      posts.push({ path, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("Idempotency-Key") });
       if (path.endsWith("/scan-grn")) {
         if (scanGate) await scanGate;
         return scanFails ? json({ detail: scanDetail }, 422) : json({ ...scanDone, project: scanProject });
       }
       if (path.endsWith("/scan-grn/undo")) return undoStatus === 200 ? json({ requests }) : json({ detail: "Заявку изменили после скана — обнови экран и сними резерв вручную" }, undoStatus);
       if (path.endsWith("/bind-found") && bindStatus !== 200) return json({ detail: bindStatus === 409 ? "Заявка изменилась, обновите доску" : "Нечего набирать: найденных позиций нет" }, bindStatus);
+      if (path.endsWith("/take-items") && takeMode === "fail") return json({ detail: "Внутренняя ошибка" }, 500);
+      if (path.endsWith("/take-items") && takeMode === "lost") { takeMode = "ok"; throw new TypeError("Failed to fetch"); }
+      if (path.endsWith("/absent-items")) return json({ message: "Отмечено «нет на складе»: Провод МГТФ, строк 1", changed: 1, requests: [] });
       if (path.endsWith("/take-items")) return json({ message: "«Розетка SMA»: взято 8 шт — КБ1 4, КБ2 4.", items: [], requests: [] });
       if (path.endsWith("/bind-found")) { requests = requests.map((request) => ({ ...request, version: request.version + 1 })); return json({ reserved_positions: 2, partial_positions: 0, requests }); }
       return json({ request: requests[0], message: "ok", requests: [] });
@@ -93,7 +104,7 @@ function serve() {
     ] });
     if (path.includes("/candidates")) return json({ positions: [] });
     if (path.startsWith("/api/issues/found?")) return json({ projects: { "663К.1": brief } });
-    if (path.endsWith("/found")) return json(found);
+    if (path.endsWith("/found")) return json(foundBody);
     throw new Error(`Unexpected request: ${path}`);
   });
 }
@@ -409,4 +420,66 @@ it("«Весь заказ»: «Взять» in the row's «Берём» cell tak
   await waitFor(() => expect(takes()).toHaveLength(1));
   expect(takes()[0].body).toEqual({ items: [{ article: "SMA-1", name: "Розетка SMA", unit: "шт" }], versions: { "1": 3, "2": 3 } });
   expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Розетка SMA");
+});
+
+const issueReads = () => gets.filter((path) => path === "/api/issues" || path === "/api/issues?starts=1").length;
+
+it("«Весь заказ»: «Взять» carries one Idempotency-Key per press; a lost answer is repeated once with the same key", async () => {
+  serve();
+  takeMode = "lost";
+  const dialog = await openProject();
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" }));
+  await waitFor(() => expect(takes()).toHaveLength(2));
+  const [first, again] = takes();
+  expect(first.key).toBeTruthy();
+  expect(again.key).toBe(first.key);
+  expect(again.body).toEqual(first.body);
+  expect(await within(dialog).findByText("«Розетка SMA»: взято 8 шт — КБ1 4, КБ2 4.")).toBeInTheDocument();
+  // Следующее нажатие — новый ключ.
+  fireEvent.click(within(dialog).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" }));
+  await waitFor(() => expect(takes()).toHaveLength(3));
+  expect(takes()[2].key).not.toBe(first.key);
+});
+
+it("«Весь заказ»: any failure of «Взять» re-reads the project before the reason shows — never an error over a stale table", async () => {
+  serve();
+  takeMode = "fail";
+  const dialog = await openProject();
+  const button = await within(dialog).findByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" });
+  const before = issueReads();
+  fireEvent.click(button);
+  expect(await screen.findByText("Внутренняя ошибка")).toBeInTheDocument();
+  expect(takes()).toHaveLength(1);
+  expect(issueReads()).toBeGreaterThan(before);
+});
+
+it("«Весь заказ»: «Нет на складе» from the row's «⋯» is one server command for every КБ of the position", async () => {
+  serve();
+  const dialog = await openProject();
+  await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Ещё действия: Провод МГТФ" }));
+  fireEvent.click(within(dialog).getByRole("menuitem", { name: "Нет на складе" }));
+  await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/absent-items"))).toHaveLength(1));
+  const [post] = posts.filter((item) => item.path.endsWith("/absent-items"));
+  expect(post.path).toBe("/api/issues/projects/663%D0%9A.1/absent-items");
+  expect(post.body).toEqual({ items: [{ article: "MGTF", name: "Провод МГТФ", unit: "м" }], absent: true, versions: { "1": 3, "2": 3 } });
+  expect(posts.filter((item) => item.path.endsWith("/absent"))).toHaveLength(0);
+});
+
+it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the row's «⋯» takes that КБ's reserve off with the КБ tab's command", async () => {
+  serve();
+  const bound = { ...line("2-3"), article: "RG316", name: "Кабель RG316", unit: "м", requirement: "49", reserved: "49",
+    lot: { id: "lot-FRX.26.0000044", warehouse: "ЦАР", grn: "FRX.26.0000044", package: "3", storage_location: "2·Б·2" } } as FulfillmentLine;
+  requests = [requests[0], { ...requests[1], lines: [line("2-1"), line("2-2"), bound] }];
+  foundBody = { ...found, items: found.items!.map((item) => item.key === "rg"
+    ? { ...item, taken: "49", waiting: "0", take: "0", group: "picked" as const, line_ids: [], picked_ids: ["2-3"] } : item) };
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  // КБ2 с резервом — в другой колонке доски: у проекта две карточки, окно проекта открывает любая.
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ }))[0]);
+  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
+  fireEvent.click(within(dialog).getByRole("tab", { name: /^Весь заказ/ }));
+  fireEvent.click(await within(dialog).findByRole("button", { name: "Ещё действия: Кабель RG316" }));
+  fireEvent.click(within(dialog).getByRole("menuitem", { name: "Снять резерв: КБ2 · FRX.26.0000044 · 49 м" }));
+  await waitFor(() => expect(deletes).toHaveLength(1));
+  expect(deletes[0]).toEqual({ path: "/api/issues/2/lines/2-3/bind", body: { version: 3 } });
 });
