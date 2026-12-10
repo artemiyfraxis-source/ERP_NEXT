@@ -268,6 +268,55 @@ it("RD9: без права выпуска — только «Сохранить 
   expect(screen.getByText(/Выпускает технолог с правом «Техкарты проектов»/)).toBeInTheDocument();
 });
 
+it("RD9: выданная ЭТК без права выпуска — ни «сохраните черновик», ни кнопок записи: ревизию выпускает другой", async () => {
+  mockApi();
+  render(<TcGenerator card={{ ...card, status: "Выдана", revision: 1 }} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} canIssue={false} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  expect(screen.getByText("Ревизию выпускает сотрудник с правом выпуска ЭТК")).toBeInTheDocument();
+  expect(screen.queryByText(/сохраните черновик/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Выпустить|Сохранить черновик ЭТК/ })).not.toBeInTheDocument();
+});
+
+it("RD9: принятое в выданной ЭТК — «Принято: причина — кто, когда»; принятие уходит в предпросмотр (у выданной это изменение)", async () => {
+  mockApi();
+  const accepted = { key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "старая", by: "Анна Петрова", at: "2026-12-10T14:30:00+03:00" };
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: unknown) => ({
+    ...card, status: "Выдана", revision: 1, changes: [], document: { operations: [{ code: "X" }], warnings: [], build_config: config, accepted_warnings: [accepted] },
+  }) as unknown as ProjectTechcard);
+  render(<TcGenerator card={{ ...card, status: "Выдана", revision: 1, document: { ...(card.document ?? {}), accepted_warnings: [accepted] } as ProjectTechcard["document"] }}
+    busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  await waitFor(() => expect(buildPreview).toHaveBeenCalled());
+  expect(buildPreview.mock.calls.at(-1)![1]).toEqual([{ key: "Нет схемы ПФ", text: "Нет схемы ПФ", reason: "старая" }]);
+  const row = (await screen.findByText("Нет схемы ПФ.")).closest("li")!;
+  expect(row).toHaveTextContent(/Принято: старая — Анна Петрова, 10\.12 \d\d:\d\d/);
+  fireEvent.click(within(row).getByRole("button", { name: "Вернуть" }));
+  fireEvent.click(within(row).getByRole("button", { name: "Принять как есть…" }));
+  fireEvent.change(within(row).getByLabelText("Причина: Нет схемы ПФ"), { target: { value: "одна операция" } });
+  fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toContainEqual({ key: "Нет схемы ПФ", text: "Нет схемы ПФ", reason: "одна операция" }));
+});
+
+it("RD9: «Нет нормы обжима» — «Открыть терминал…» в строке открывает «Базу данных» → «Терминалы» в новой вкладке", async () => {
+  mockApi();
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: unknown) => ({
+    ...card, changes: null, document: { operations: [{ code: "X" }], route: { blocks: [], edges: [] }, build_config: config,
+      warnings: ["Операция 2 (PRS_TERM): нет нормы терминала XHP-T 0.5 для 0,5 мм² (20 AWG)"] },
+  }) as unknown as ProjectTechcard);
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  const row = (await screen.findByText("Нет нормы обжима.")).closest("li")!;
+  expect(row).toHaveTextContent("высота обжима будет «не задано»");
+  expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Открыть терминал…", "Принять как есть…"]);
+  fireEvent.click(within(row).getByRole("button", { name: "Открыть терминал…" }));
+  expect(open).toHaveBeenCalledWith(expect.stringContaining("?section=references&tab=ter&q=XHP-T%200.5"), "_blank", "noopener");
+  open.mockRestore();
+});
+
 it("«Маркировка по КД»: fills marks by connectors and from the harness drawing and sends them to the build", async () => {
   mockApi((path) => {
     if (path === "/api/techcards/templates") return json({ metadata: null, items: [

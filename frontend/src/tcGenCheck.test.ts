@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedNow, blockingCount, collectChecks, kitArt, openCount } from "./tcGenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, kitArt, openCount } from "./tcGenCheck";
 
 describe("шаг «Проверка» генератора (RD9)", () => {
   it("блокирующее сверху, предупреждения — с полем, куда вести «Исправить…»", () => {
@@ -51,13 +51,40 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     expect(item).toMatchObject({ level: "block", target: { kind: "reload" }, fixLabel: "Открыть свежую ЭТК" });
   });
 
-  it("«осталось N»: блокирующие и непринятые; принятое берётся в сборку только по нынешним строкам", () => {
+  it("«осталось N»: блокирующие и непринятые", () => {
     const items = collectChecks({ serverError: "Выберите шаблон", unusedKit: ["A × 1 — контакт", "B × 2 — провод"] });
     expect(blockingCount(items)).toBe(1);
     expect(openCount(items, {})).toBe(3);
     const accepted = { [items[1].id]: "выдаёт склад", "старая строка": "больше нет" };
     expect(openCount(items, accepted)).toBe(2);
-    expect(acceptedNow(items, accepted)).toEqual({ [items[1].id]: "выдаёт склад" });
     expect(kitArt("SXH-001T-P0.6 × 8 — контакт")).toBe("SXH-001T-P0.6");
+  });
+
+  it("«Нет нормы обжима»: в ЭТК — «не задано», как она печатает, и «Открыть терминал…» в строке", () => {
+    const [item] = collectChecks({ preview: { warnings: ["Операция 2 (PRS_TERM): нет нормы терминала SXH-001T-P0.6 для 0,5 мм² (20 AWG)"], operations: [], hasRoute: true } });
+    expect(item.text).toContain("высота обжима будет «не задано»");
+    expect(item.text).not.toContain("нет в базе");
+    expect(item).toMatchObject({ target: { kind: "terminal", art: "SXH-001T-P0.6" }, fixLabel: "Открыть терминал…" });
+  });
+
+  it("принятое уходит на сервер с ключами его предупреждений: состав вне операций — когда приняты все строки", () => {
+    const kit = "Состав КБ не вошёл ни в одну операцию: A × 1 — контакт; B × 2 — провод";
+    const items = collectChecks({ unusedKit: ["A × 1 — контакт", "B × 2 — провод"], pinout: [{ id: "ep1", key: "А1", conn: "" }],
+      preview: { warnings: [kit], operations: [], hasRoute: true } });
+    const pinout = items.find((item) => item.title === "Распиновка не проверена")!;
+    const [first, second] = items.filter((item) => item.title === "Состав не вошёл в операции");
+    const partly = acceptedEntries({ [first.id]: "склад", [pinout.id]: "прямая" }, items, [kit]);
+    expect(partly.map((entry) => entry.key)).toEqual([first.id, pinout.id]);
+    expect(partly[1]).toEqual({ key: pinout.id, text: `Распиновка не проверена. ${pinout.text}`, reason: "прямая" });
+    const all = acceptedEntries({ [first.id]: "склад", [second.id]: "склад" }, items, [kit]);
+    expect(all.at(-1)).toEqual({ key: kit, text: kit, reason: "склад" });
+  });
+
+  it("принятое в ЭТК открывается в «Проверке» с тем, кто и когда принял", () => {
+    const { accepted, stamps } = acceptedFromDocument({ accepted_warnings: [
+      { key: "Нет схемы ПФ", text: "Нет схемы ПФ", reason: "одна операция", by: "Анна", at: "2026-12-10T14:30" }, { key: "", reason: "x" },
+    ] });
+    expect(accepted).toEqual({ "Нет схемы ПФ": "одна операция" });
+    expect(stamps["Нет схемы ПФ"]).toMatchObject({ by: "Анна", at: "2026-12-10T14:30" });
   });
 });

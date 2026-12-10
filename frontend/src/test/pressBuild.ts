@@ -24,9 +24,14 @@ export function backToInput() {
   fireEvent.click(screen.getByRole("button", { name: "← Исходные данные" }));
 }
 
-/** Главная кнопка шага «Проверка». */
-export function pressIssue() {
+/** Главная кнопка шага «Проверка». Непринятые предупреждения открывают окно с одной причиной — она вводится
+ *  (`reason`) и выпуск идёт «Выпустить с N предупреждениями». */
+export function pressIssue(reason = "Проверено технологом") {
   fireEvent.click(screen.getByRole("button", { name: /^(Выпустить ЭТК|Выпустить ревизию \d+)$/ }));
+  const confirm = screen.queryByRole("button", { name: /^Выпустить с \d+ предупреждени/ });
+  if (!confirm) return;
+  fireEvent.change(screen.getByPlaceholderText("Почему так можно"), { target: { value: reason } });
+  fireEvent.click(screen.getByRole("button", { name: /^Выпустить с \d+ предупреждени/ }));
 }
 
 /** Бывший вопрос «Состав КБ не вошёл в операции»: теперь строка «Проверки», выпуск не держит. */

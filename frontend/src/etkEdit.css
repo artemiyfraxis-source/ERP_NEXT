@@ -39,6 +39,8 @@
 /* «Что изменилось» — в самой строке журнала, раскрывается на месте: длинный шаг и оснастка переносятся по строкам. */
 .etk-revs > .etk-rev { display: block; padding: 0; }
 .etk-rev .etk-rev-row { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; }
+/* Принятое как есть ревизией: под строкой журнала, тоном предупреждения — что, почему, кто и когда. */
+.etk-rev .etk-rev-accepted { margin: 0 0 6px; padding: 2px 0 2px 12px; border-left: 3px solid var(--tone-warn); list-style: none; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
 .etk-changes { padding: 4px 0 10px 12px; border-left: 3px solid var(--border); margin: 0 0 6px; }
 .etk-changes .etk-changes-op h3 { margin: 6px 0 4px; font-size: 13px; }
 .etk-changes table th:first-child { width: 22%; }

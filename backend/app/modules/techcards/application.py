@@ -26,8 +26,11 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from .etk_builder import EQUIPMENT_ID, _route_ops, build_etk
-from .etk_derive import document_diff
+from .etk_builder import _route_ops, build_etk
+from .etk_derive import (
+    ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, issued_document_changes, newly_accepted, normalized_key,
+    open_warnings,
+)
 from .etk_live import (
     VIEW_KEYS, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
 )
@@ -114,9 +117,22 @@ class AutoBuildProjectTechcardCommand(ChangeProjectTechcardCommand):
     # audit event carries it.
     reason: str = "Автопересборка"
     # The generator's «Выпустить ревизию N» (RD9): an issued card whose rebuilt document does not differ from the issued
-    # one (`document_diff`) is left as it is — no revision, no save, no audit — and the revision that does go out carries
-    # the changes for «Что изменилось». Batch rebuilds (schema upgrades) keep the old behaviour.
+    # one (the whole document without service marks, `build_changes`) is left as it is — no revision, no save, no audit —
+    # and the revision that does go out carries the changes for «Что изменилось» and is refused while a server-side
+    # warning is neither fixed nor accepted. Batch rebuilds (schema upgrades) keep the old behaviour.
     only_if_changed: bool = False
+    # The warnings the technologist accepted as they are on «Проверка» ({key, text, reason}); the server stamps who and
+    # when (`_stamped_accepted`). None — the card keeps the ones its document has (batch and automatic rebuilds).
+    accepted_warnings: tuple[Mapping[str, Any], ...] | None = None
+    # May this person write a revision of an issued card (the issue right, «Техкарты проектов» on edit)? A draft build
+    # stays under the generator right.
+    may_revise: bool = True
+
+
+@dataclass(frozen=True)
+class IssueProjectTechcardCommand(ChangeProjectTechcardCommand):
+    # A person's «Выпустить ЭТК» (API): refused while a server-side warning is neither fixed nor accepted.
+    refuse_open_warnings: bool = False
 
 
 @dataclass(frozen=True)
@@ -192,16 +208,22 @@ def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> 
 
 
 def _revision(card: ProjectTechcard, reason: str, actor: Actor, now: datetime, source: str = "manual",
-              changes: Sequence[Mapping[str, Any]] | None = None) -> TechcardRevision:
+              changes: Sequence[Mapping[str, Any]] | None = None,
+              accepted: Sequence[Mapping[str, Any]] | None = None) -> TechcardRevision:
     """A journal row of the card's current revision. `changes` — what changed ([{operation_key, label, field, old,
-    new}], the shape `etk_refresh` writes): stored as `diff` beside the reason, so «Что изменилось» shows it."""
+    new}], the shape `etk_refresh` writes): stored as `diff` beside the reason, so «Что изменилось» shows it.
+    `accepted` — the warnings this revision accepted as they are ({key, text, reason, by, at}): the journal shows them."""
     if card.document is None or card.revision <= 0:
         raise TechcardValidationError("Нельзя записать пустую ревизию ЭТК")
+    diff = {
+        **({"changes": [dict(item) for item in changes], "reason": reason} if changes else {}),
+        **({"accepted": [dict(item) for item in accepted]} if accepted else {}),
+    }
     return TechcardRevision(
         id=uuid4(), project_card_id=card.id, revision=card.revision,
         reason=reason, actor_name=actor.name, occurred_at=now,
         document=card.document, source=source,
-        diff={"changes": [dict(item) for item in changes], "reason": reason} if changes else None,
+        diff=diff or None,
     )
 
 
@@ -397,7 +419,14 @@ def recheck_sketch_sizes(uow: UnitOfWork, card: ProjectTechcard, now: datetime,
 def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
     with uow:
         current = _current(command, uow)
-        updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, command.document), command.now), command.inputs)
+        # A raw document never brings its own «who and when» of accepted warnings: the server stamps them.
+        raw = command.document.get(ACCEPTED_KEY) if isinstance(command.document, dict) else None
+        accepted = stamped_accepted(raw if isinstance(raw, list) else None, current.document, command.actor, command.now)
+        document = {key: value for key, value in command.document.items() if key != ACCEPTED_KEY} \
+            if isinstance(command.document, dict) else command.document
+        if accepted and isinstance(document, dict):
+            document[ACCEPTED_KEY] = accepted
+        updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
         _validate_saved_sketches(uow, updated)
         updated = _with_size_check(uow, current.document, updated)
         uow.techcards.save(updated)
@@ -410,6 +439,37 @@ def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOf
         ))
         uow.commit()
         return updated
+
+
+def _stamped_accepted(command: AutoBuildProjectTechcardCommand, previous: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    return stamped_accepted(command.accepted_warnings, previous, command.actor, command.now)
+
+
+def stamped_accepted(entries: Sequence[Mapping[str, Any]] | None, previous: Mapping[str, Any] | None,
+                     actor: Actor, now: datetime) -> list[dict[str, str]]:
+    """The accepted warnings the built document carries: the request's ({key, text, reason}), each stamped by the
+    server — who (the principal) and when (its clock), never the client's; one accepted before with the same reason
+    keeps its stamp. None — the current document's are kept as they are. A reason is mandatory."""
+    before = {normalized_key(item["key"]): item for item in accepted_warnings(previous)}
+    if entries is None:
+        return list(before.values())
+    stamped: dict[str, dict[str, str]] = {}
+    for raw in entries:
+        if not isinstance(raw, Mapping):
+            continue
+        key = normalized_key(raw.get("key"))
+        text = normalized_key(raw.get("text")) or key
+        reason = normalized_key(raw.get("reason"))
+        if not key or key in stamped:
+            continue
+        if not reason:
+            raise TechcardValidationError(f"Не указана причина, почему принято как есть: {text}")
+        old = before.get(key)
+        kept = old is not None and old["reason"] == reason and old["by"] and old["at"]
+        stamped[key] = {"key": key, "text": text, "reason": reason,
+                        "by": old["by"] if kept else actor.name,
+                        "at": old["at"] if kept else now.isoformat(timespec="minutes")}
+    return list(stamped.values())
 
 
 def _auto_built(
@@ -425,40 +485,51 @@ def _auto_built(
         ), library)
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
+    accepted = _stamped_accepted(command, current.document)
+    if accepted:
+        document = {**document, ACCEPTED_KEY: accepted}
     updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
     _validate_saved_sketches(uow, updated)
     return _with_size_check(uow, current.document, updated), document
 
 
-def _without_identity(value: Any) -> Any:
-    """A document without the keys that only name WHICH record a row is (as `etk_refresh.without_identity`)."""
-    if isinstance(value, Mapping):
-        return {key: _without_identity(item) for key, item in value.items() if key != EQUIPMENT_ID}
-    if isinstance(value, list):
-        return [_without_identity(item) for item in value]
-    return value
-
-
 def build_changes(previous: dict[str, Any] | None, document: dict[str, Any] | None) -> list[dict[str, str]]:
-    """What a rebuild changes in an issued ETK ([{operation_key, label, field, old, new}]) — the comparison the
-    automatic revisions make (`etk_derive.document_diff`)."""
-    return document_diff(_without_identity(previous), _without_identity(document))
+    """What «Выпустить ревизию N» of the generator changes in an issued ETK ([{operation_key, label, field, old, new}]):
+    the whole document without its service marks (`etk_derive.issued_document_changes`). The automatic revisions keep
+    their narrower `document_diff`."""
+    return issued_document_changes(previous, document)
 
 
 def _changed_what(changes: Sequence[Mapping[str, Any]]) -> str:
-    """«Опрессовка терминалов А1 — Вход, Схема ПФ и ещё 2»: what a generator revision changed, for the journal line."""
+    """«Опрессовка терминалов А1 — Вход, Контроль ОТК и ещё 2»: what a generator revision changed, for the journal
+    line; an accepted warning — «Принято как есть: <предупреждение>»."""
     def name(item: Mapping[str, Any]) -> str:
         label, field = str(item.get("label") or "").strip(), str(item.get("field") or "").strip()
+        if label == ACCEPTED_LABEL:
+            return f"{label}: {field}"
         return f"{label} — {field}" if label and field and label != field else field or label
     names = list(dict.fromkeys(name(item) for item in changes))
     return ", ".join(names[:3]) + (f" и ещё {len(names) - 3}" if len(names) > 3 else "")
 
 
+def _refuse_open_warnings(document: Mapping[str, Any] | None) -> None:
+    """An ETK is never issued with a server-side warning that was neither fixed nor accepted (coordinator, 10.12.2026)."""
+    left = open_warnings(document)
+    if left:
+        listed = "; ".join(left[:3]) + (f" и ещё {len(left) - 3}" if len(left) > 3 else "")
+        raise TechcardValidationError(
+            f"ЭТК не выпущена: предупреждения сборки не исправлены и не приняты — {listed}. "
+            "Исправьте их или примите как есть с причиной на шаге «Проверка» генератора."
+        )
+
+
 def preview_project_techcard_changes(
     command: AutoBuildProjectTechcardCommand, uow: UnitOfWork,
 ) -> tuple[ProjectTechcard, list[dict[str, str]] | None]:
-    """The preview and, for an issued card, what «Выпустить ревизию N» would change (empty — nothing: no revision);
-    a draft — None (its save is not a revision)."""
+    """«Схема полуфабрикатов» and «Проверка» of the generator: the card the build would make from this config, computed
+    in a unit of work that is never committed — no save, no revision, no ТД kit, no audit event (the form may hold an
+    older version of the card: the preview is still shown, the build checks the version). For an issued card also what
+    «Выпустить ревизию N» would change (empty — nothing: no revision); a draft — None (its save is not a revision)."""
     with uow:
         current = uow.techcards.get(command.card_id)
         if current is None:
@@ -469,31 +540,30 @@ def preview_project_techcard_changes(
         return updated, build_changes(current.document, updated.document)
 
 
-def preview_project_techcard(command: AutoBuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
-    """«Схема полуфабрикатов» of the generator: the card «Создать» would build from this config, computed in a unit of
-    work that is never committed — no save, no revision, no ТД kit, no audit event. The form may hold an older version
-    of the card than the server (another tab rebuilt it): the preview is still shown, «Создать» checks the version."""
-    with uow:
-        current = uow.techcards.get(command.card_id)
-        if current is None:
-            raise KeyError(f"Project techcard not found: {command.card_id}")
-        updated, _ = _auto_built(command, uow, current)
-        return updated
+# Who may write a revision of an issued ETK from the generator: the same right as «Выпустить ЭТК» (/issue).
+REVISE_DENIED = "Ревизию выданной ЭТК выпускает сотрудник с правом выпуска ЭТК (раздел «Техкарты проектов» на правку)."
 
 
 def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
     with uow:
         current = _current(command, uow)
+        if current.status is TechcardStatus.ISSUED and not command.may_revise:
+            raise PermissionError(REVISE_DENIED)
         updated, document = _auto_built(command, uow, current)
         changes: list[dict[str, str]] | None = None
         if command.only_if_changed and current.status is TechcardStatus.ISSUED:
             changes = build_changes(current.document, updated.document)
             if not changes:
                 return current  # nothing to issue: the issued revision stays, nothing is written
+            _refuse_open_warnings(updated.document)
         uow.techcards.save(updated)
-        if updated.revision > current.revision:
+        revised = updated.revision > current.revision
+        if revised:
             reason = f"{command.reason}: {_changed_what(changes)}" if changes else command.reason
-            _record_revision(uow, updated, _revision(updated, reason, command.actor, command.now, changes=changes))
+            _record_revision(uow, updated, _revision(updated, reason, command.actor, command.now, changes=changes,
+                                                     accepted=newly_accepted(current.document, updated.document)))
+        # The generator's reason is a revision's reason: a draft save does not carry it.
+        with_reason = command.reason != "Автопересборка" and (revised or not command.only_if_changed)
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_auto_built",
             actor=command.actor, occurred_at=command.now,
@@ -501,7 +571,7 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
                 "revision": updated.revision,
                 "operations": len(document["operations"]),
                 "warnings": len(document["warnings"]),
-                **({"reason": command.reason} if command.reason != "Автопересборка" else {}),
+                **({"reason": command.reason} if with_reason else {}),
             },
         ))
         correction = scheme_correction(document, command.generator_origin, current.document)
@@ -520,10 +590,16 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
 
 
 def issue_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
+    """«Выпустить ЭТК»: revision 1. A person's issue (`IssueProjectTechcardCommand.refuse_open_warnings`) is refused
+    while a server-side warning is neither fixed nor accepted; the batch generation (`techcards_all`) is not."""
     with uow:
-        updated = _current(command, uow).issue(command.now)
+        current = _current(command, uow)
+        if getattr(command, "refuse_open_warnings", False):
+            _refuse_open_warnings(current.document)
+        updated = current.issue(command.now)
         uow.techcards.save(updated)
-        _record_revision(uow, updated, _revision(updated, "Первая выдача", command.actor, command.now))
+        _record_revision(uow, updated, _revision(updated, "Первая выдача", command.actor, command.now,
+                                                 accepted=accepted_warnings(updated.document)))
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_issued",
             actor=command.actor, occurred_at=command.now,

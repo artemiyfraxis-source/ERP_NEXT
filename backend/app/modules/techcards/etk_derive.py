@@ -414,3 +414,174 @@ def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> 
                                 "old": left, "new": right})
                 break
     return changes
+
+
+# ── The generator's «Выпустить ревизию N» (RD9 review, coordinator 10.12.2026) ──
+# Production, ОТК and passports read the ISSUED document as a whole (`build_config.otkControl`, connections, kit…), so
+# for the generator a change is ANY difference of the document once the volatile service marks are removed — not only
+# what `document_diff` compares for the automatic revisions (`techcards_all`, `pf_split_existing`, `etk_refresh`, which
+# keep their rule). Every difference is named in Russian; one without a name of its own is «Изменены параметры
+# сборки: <поле>», never an empty list beside a changed document.
+
+# Accepted warnings of the «Проверка» step: [{key, text, reason, by, at}] — `by`/`at` stamped by the server.
+ACCEPTED_KEY = "accepted_warnings"
+ACCEPTED_LABEL = "Принято как есть"
+# Service marks at any depth: build fingerprints, the view-only keys, edit stamps (who/when), the equipment identity.
+_VOLATILE_KEYS = frozenset({"operation_fingerprint", "edited", etk_builder.EQUIPMENT_ID, *VIEW_KEYS})
+# Top-level service marks: the provenance (template versions, library commit, reference snapshot), the engine versions
+# and the key aliases a rebuild records.
+_VOLATILE_TOP = frozenset({"source", "schema_version", "output_version", "operation_key_aliases"})
+# The generator form snapshot (`genBuildState.ts`): the engine never reads it, the ETK does not change with it.
+FORM_STATE_KEY = "gen_state"
+_KIT_LABELS = {"project": "проект", "item": "изделие", "index": "индекс", "name": "наименование",
+               "part_quantity": "партия", "mode": "вид сборки"}
+_CONFIG_LABELS = {
+    "wires": "кабели", "ops": "операции генератора", "endpoints": "разъёмы", "partQty": "партия",
+    "assemblyName": "наименование", "assemblyIndex": "индекс", "projectNo": "проект", "itemId": "изделие",
+    "coax": "коаксиальная сборка", "topology": "схема жгута", "topologyVersion": "версия схемы жгута",
+    "strip": "разделка", "rework": "доработка", "mode": "вид сборки", "tab": "вкладка генератора",
+    "manual": "ручная сборка", "wrap": "оплётка и обмотка", "twist": "свивка", "tin": "лужение",
+    "route": "схема ПФ",
+}
+_TOP_LABELS = {"operations": "операции", "route": "схема ПФ", "coaxVswrNorm": "норма КСВН сборки",
+               "otk_control": "контроль ОТК"}
+PINOUT_FIELD = "Распиновка и таблица соединений"
+OTK_FIELD = "Контроль ОТК"
+
+
+def normalized_key(value: object) -> str:
+    """A warning's key as the screen makes it (`tcGenCheck.checkId`): whitespace collapsed, trimmed."""
+    return " ".join(str(value or "").split())
+
+
+def _plain(value: Any) -> Any:
+    """JSON-equal form without the volatile keys (tuples become lists, key order is irrelevant)."""
+    def strip(item: Any) -> Any:
+        if isinstance(item, Mapping):
+            return {str(key): strip(inner) for key, inner in item.items() if key not in _VOLATILE_KEYS}
+        if isinstance(item, (list, tuple)):
+            return [strip(inner) for inner in item]
+        return item
+    return json.loads(json.dumps(strip(value), ensure_ascii=False, default=str))
+
+
+def accepted_warnings(document: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """The document's accepted warnings ({key, text, reason, by, at}); entries without a key are not counted."""
+    raw = document.get(ACCEPTED_KEY) if isinstance(document, Mapping) else None
+    return [{name: str(item.get(name) or "") for name in ("key", "text", "reason", "by", "at")}
+            for item in raw or [] if isinstance(item, Mapping) and normalized_key(item.get("key"))]
+
+
+def comparable_document(document: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The document as the generator compares it: no service marks, no form snapshot, accepted warnings as key and
+    reason only — who, when and the shown wording are not the decision (accepting again with the same reason is no
+    change)."""
+    result = _plain(document or {})
+    for key in _VOLATILE_TOP:
+        result.pop(key, None)
+    config = result.get("build_config")
+    if isinstance(config, dict):
+        config.pop(FORM_STATE_KEY, None)
+    accepted = [{"key": normalized_key(item["key"]), "reason": item["reason"]} for item in accepted_warnings(document)]
+    result.pop(ACCEPTED_KEY, None)
+    if accepted:
+        result[ACCEPTED_KEY] = sorted(accepted, key=lambda item: item["key"])
+    return result
+
+
+def _short(value: Any, limit: int = 300) -> str:
+    text = value.strip() if isinstance(value, str) else _text(value)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _line(field: str, old: Any, new: Any, label: str | None = None) -> dict[str, str]:
+    return {"operation_key": "", "label": label or field, "field": field, "old": _short(old), "new": _short(new)}
+
+
+def _otk_text(document: Mapping[str, Any]) -> str:
+    return etk_builder.otk_control_text(etk_builder.otk_control(document)) or "каждое изделие"
+
+
+def _listed(document: Mapping[str, Any], key: str) -> list[str]:
+    value = document.get(key)
+    return [row if isinstance(row, str) else json.dumps(row, ensure_ascii=False, sort_keys=True)
+            for row in (value if isinstance(value, list) else [] if value is None else [value])]
+
+
+def _accepted_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    before = {normalized_key(item["key"]): item for item in accepted_warnings(old)}
+    after = {normalized_key(item["key"]): item for item in accepted_warnings(new)}
+    changes = []
+    for key in dict.fromkeys([*after, *before]):
+        old, new = before.get(key), after.get(key)
+        if old is not None and new is not None and old["reason"] == new["reason"]:
+            continue
+        text = (new or old or {}).get("text") or key
+        changes.append(_line(text, (old or {}).get("reason", ""), (new or {}).get("reason", ""), label=ACCEPTED_LABEL))
+    return changes
+
+
+def issued_document_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *,
+                            norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> list[dict[str, str]]:
+    """What «Выпустить ревизию N» of the generator changes in an issued ETK ([{operation_key, label, field, old, new}]):
+    empty exactly when the documents are equal after `comparable_document`."""
+    left, right = comparable_document(old), comparable_document(new)
+    if left == right:
+        return []
+    changes = [*document_diff(left, right, norm_loss=norm_loss), *title_diff(left, right)]
+    named = {item["field"] for item in changes}
+    if _otk_text(left) != _otk_text(right):
+        changes.append(_line(OTK_FIELD, _otk_text(left), _otk_text(right)))
+    config_old = left.get("build_config") if isinstance(left.get("build_config"), dict) else {}
+    config_new = right.get("build_config") if isinstance(right.get("build_config"), dict) else {}
+    if left.get("connections") != right.get("connections") or config_old.get("pinout") != config_new.get("pinout"):
+        rows_old, rows_new = _listed(left, "connections"), _listed(right, "connections")
+        gone = [row for row in rows_old if row not in rows_new] or _listed(config_old, "pinout")
+        came = [row for row in rows_new if row not in rows_old] or _listed(config_new, "pinout")
+        changes.append(_line(PINOUT_FIELD, gone, came))
+    if left.get("topology") != right.get("topology"):
+        changes.append(_line("Схема жгута", left.get("topology"), right.get("topology")))
+    kit_old = left.get("kit") if isinstance(left.get("kit"), dict) else {}
+    kit_new = right.get("kit") if isinstance(right.get("kit"), dict) else {}
+    for key in dict.fromkeys([*kit_old, *kit_new]):
+        if kit_old.get(key) != kit_new.get(key):
+            changes.append(_line(f"Состав и шапка ЭТК: {_KIT_LABELS.get(key, key)}", kit_old.get(key), kit_new.get(key)))
+    if config_old.get("kitNotInOperations") != config_new.get("kitNotInOperations"):
+        changes.append(_line("Состав вне операций", config_old.get("kitNotInOperations"),
+                             config_new.get("kitNotInOperations")))
+    changes.extend(_accepted_changes(old, new))
+    # Config keys with a line of their own above (the route — when «Схема ПФ» names it).
+    config_named = {"otkControl", "pinout", "kitNotInOperations", *(("route",) if "Схема ПФ" in named else ())}
+    for key in dict.fromkeys([*config_old, *config_new]):
+        if key not in config_named and config_old.get(key) != config_new.get(key):
+            changes.append(_line(f"Изменены параметры сборки: {_CONFIG_LABELS.get(key, key)}",
+                                 config_old.get(key), config_new.get(key)))
+    # Top-level keys: the ones named above are skipped; the rest that differ get the generic line.
+    skip = {"warnings", "connections", "topology", "kit", "build_config", ACCEPTED_KEY}
+    if any(item["operation_key"] for item in changes):
+        skip.add("operations")
+    if "Схема ПФ" in named:
+        skip.add("route")
+    if DOCUMENT_NORM_FIELD in named:
+        skip.add("coaxVswrNorm")
+    if any(item["field"] == OTK_FIELD for item in changes):
+        skip.add("otk_control")
+    for key in dict.fromkeys([*left, *right]):
+        if key not in skip and left.get(key) != right.get(key):
+            changes.append(_line(f"Изменены параметры сборки: {_TOP_LABELS.get(key, key)}", left.get(key), right.get(key)))
+    if not changes:  # equal documents returned above: a difference is always named
+        changes.append(_line("Изменены параметры сборки: ЭТК", "", "изменена"))
+    return changes
+
+
+def open_warnings(document: Mapping[str, Any] | None) -> list[str]:
+    """Server-side warnings of the document (`warnings`) that no accepted warning covers (by `normalized_key`)."""
+    covered = {normalized_key(item["key"]) for item in accepted_warnings(document)}
+    raw = document.get("warnings") if isinstance(document, Mapping) else None
+    return [text for item in raw or [] if (text := str(item or "").strip()) and normalized_key(text) not in covered]
+
+
+def newly_accepted(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """Accepted warnings of `new` that `old` did not have with the same reason — what this revision accepted."""
+    before = {(normalized_key(item["key"]), item["reason"]) for item in accepted_warnings(old)}
+    return [item for item in accepted_warnings(new) if (normalized_key(item["key"]), item["reason"]) not in before]

@@ -43,6 +43,7 @@ from .application import (
     SketchChange,
     recheck_sketch_sizes,
     ChangeProjectTechcardCommand,
+    IssueProjectTechcardCommand,
     AutoBuildProjectTechcardCommand,
     CreateProjectTechcardCommand,
     EditTechcardOperationCommand,
@@ -129,6 +130,12 @@ class RebuildTechcardPayload(VersionPayload):
     document: dict[str, Any]
 
 
+class AcceptedWarningPayload(BaseModel):
+    key: str = Field(min_length=1, max_length=1000)
+    text: str = Field(default="", max_length=2000)
+    reason: str = Field(min_length=1, max_length=300)
+
+
 class AutoBuildTechcardPayload(VersionPayload):
     config: dict[str, Any]
     # «Ручная сборка» opened from an agent's draft: the build finalises it (final config + revision, corpus example).
@@ -136,6 +143,9 @@ class AutoBuildTechcardPayload(VersionPayload):
     # «Поправить вручную»: the generator («Типовая») config the manual one came from. The server rebuilds the automatic
     # scheme from it to log the master's corrections (techcards.scheme_corrected); it is never taken as the scheme.
     generator_origin: dict[str, Any] | None = None
+    # «Проверка» генератора: предупреждения, принятые как есть, с причиной; кто и когда — ставит сервер. Нет поля —
+    # у ЭТК остаются принятые в её документе.
+    accepted_warnings: list[AcceptedWarningPayload] | None = Field(default=None, max_length=200)
 
 
 class EditOperationPayload(VersionPayload):
@@ -807,19 +817,26 @@ def auto_build_project_etk(
         _draft_run(lambda: draft_for_card(payload.draft_id, card_id, uow_factory))
     _refuse_coax_customer(payload.config)
     config, technology_source = with_technology(payload.config, references_factory)
-    card = _run(lambda: auto_build_project_techcard(AutoBuildProjectTechcardCommand(
-        card_id=card_id,
-        expected_version=payload.version,
-        config=config,
-        inputs=payload.config,
-        actor=principal.actor,
-        now=now,
-        technology_source=technology_source,
-        generator_origin=payload.generator_origin,
-        # «Выпустить ревизию N» генератора: выданная ЭТК без изменений — без ревизии (RD9); ревизия несёт «что изменилось».
-        reason="Пересборка в генераторе",
-        only_if_changed=True,
-    ), uow_factory()))
+    try:
+        card = _run(lambda: auto_build_project_techcard(AutoBuildProjectTechcardCommand(
+            card_id=card_id,
+            expected_version=payload.version,
+            config=config,
+            inputs=payload.config,
+            actor=principal.actor,
+            now=now,
+            technology_source=technology_source,
+            generator_origin=payload.generator_origin,
+            # «Выпустить ревизию N» генератора: выданная ЭТК без изменений — без ревизии (RD9); ревизия несёт «что
+            # изменилось» и пишется с причиной «Пересборка в генераторе» (черновик — без неё).
+            reason="Пересборка в генераторе",
+            only_if_changed=True,
+            accepted_warnings=_accepted(payload),
+            # Ревизию выданной ЭТК пишет тот же, кто выпускает (/issue); черновик — право генератора.
+            may_revise=section_allowed(principal, ("techcards",), "edit"),
+        ), uow_factory()))
+    except PermissionError as error:
+        raise HTTPException(status_code=403, detail=str(error)) from error
     if payload.draft_id is not None:
         # The config as the master built it (before the reference norms are filled in) — the pair to the draft.
         _draft_run(lambda: finalise_draft(
@@ -828,8 +845,15 @@ def auto_build_project_etk(
     return etk.one(card)
 
 
-# «Схема полуфабрикатов» of the generator (owner 22.10: «как на 713К»): the same body, gate and build as «Создать»,
-# computed and returned as the card view without writing anything (preview_project_techcard never commits).
+def _accepted(payload: AutoBuildTechcardPayload) -> tuple[dict[str, str], ...] | None:
+    if payload.accepted_warnings is None:
+        return None
+    return tuple(item.model_dump() for item in payload.accepted_warnings)
+
+
+# «Схема полуфабрикатов» and «Проверка» of the generator: the same body, gate and build as the build itself, computed
+# and returned as the card view without writing anything (preview_project_techcard_changes never commits), plus — for
+# an issued card — what «Выпустить ревизию N» would change.
 @router.post(
     "/techcards/projects/{card_id}/build/preview",
     dependencies=[Depends(refuse_api_tokens("Токен API не собирает техкарты проектов."))],
@@ -856,6 +880,7 @@ def preview_project_etk(
         actor=principal.actor,
         now=now,
         technology_source=technology_source,
+        accepted_warnings=_accepted(payload),
     ), uow_factory()))
     # «Проверка» генератора: у выданной ЭТК — что изменит «Выпустить ревизию N» (пусто — ревизия не нужна); черновик — null.
     return {**etk.one(card), "changes": changes}
@@ -891,11 +916,12 @@ def issue_project_etk(
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
     etk: Annotated[EtkCards, Depends(etk_cards)],
 ) -> dict:
-    card = _run(lambda: issue_project_techcard(ChangeProjectTechcardCommand(
+    card = _run(lambda: issue_project_techcard(IssueProjectTechcardCommand(
         card_id=card_id,
         expected_version=payload.version,
         actor=principal.actor,
         now=now,
+        refuse_open_warnings=True,
     ), uow_factory()))
     return etk.one(card)
 

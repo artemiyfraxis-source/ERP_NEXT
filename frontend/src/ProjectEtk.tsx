@@ -39,7 +39,8 @@ import { canSee, hasFullAccess } from "./navigation";
 import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
-import { changesByOperation, changeValue, revisionActor, revisionChanges } from "./etkRevisions";
+import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges } from "./etkRevisions";
+import type { AcceptedEntry } from "./tcGenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPfList } from "./EtkPfList";
@@ -1103,6 +1104,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       {revisions.map((revision) => {
         const open = changed === revision.id;
         const listed = revisionChanges(revision.diff).length > 0;
+        const accepted = revisionAccepted(revision.diff);
         return <div key={revision.id} className="etk-rev">
           <div className="etk-rev-row">
             <span><strong>Ревизия {revision.revision}</strong> · {revision.reason}</span>
@@ -1110,6 +1112,11 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
             {listed && <button type="button" className="secondary small" aria-expanded={open} aria-controls={`etk-rev-changes-${revision.id}`}
               onClick={() => setChanged(open ? "" : revision.id)}>{open ? "Свернуть" : "Что изменилось"}</button>}
           </div>
+          {/* Принятое как есть этой ревизией — строкой журнала: что, почему, кто и когда (ставит сервер). */}
+          {accepted.length > 0 && <ul className="etk-rev-accepted" aria-label={`Принято как есть в ревизии ${revision.revision}`}>
+            {accepted.map((item, index) => <li key={index}>Принято как есть: {item.text} — {item.reason}
+              {(item.by || item.at) && <span className="muted"> — {[item.by, item.at ? stamp(item.at) : ""].filter(Boolean).join(", ")}</span>}</li>)}
+          </ul>}
           {listed && open && <RevisionChanges id={`etk-rev-changes-${revision.id}`} revision={revision} />}
         </div>;
       })}
@@ -1167,15 +1174,17 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
   }, [card.project, card.item_index]);
 
   // Схема ПФ и «Проверка» генератора — сборка ЭТК без записи; версия карты — та, что открыта (сервер её не сверяет).
-  const buildPreview = useCallback((config: Record<string, unknown>) => techcardsApi.buildPreview(card.id, card.version, config), [card.id, card.version]);
+  const buildPreview = useCallback((config: Record<string, unknown>, accepted?: AcceptedEntry[]) =>
+    techcardsApi.buildPreview(card.id, card.version, config, accepted), [card.id, card.version]);
 
   /** true — записано (черновик или выпуск); отказ сервера — исключением: генератор показывает его строкой «Проверки». */
-  async function build(config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode: "draft" | "issue" = "issue"): Promise<boolean> {
+  async function build(config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode: "draft" | "issue" = "issue",
+    accepted?: AcceptedEntry[]): Promise<boolean> {
     if (busy) return false;
     setBusy(true); setError(""); setNotice("");
     try {
       const wasIssued = card.status === "Выдана";
-      let updated = await techcardsApi.autoBuild(card.id, card.version, config, draftId, generatorOrigin);
+      let updated = await techcardsApi.autoBuild(card.id, card.version, config, draftId, generatorOrigin, accepted);
       let message: string;
       if (wasIssued) {
         message = updated.revision > card.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${card.revision} остаётся, новая не выпущена`;

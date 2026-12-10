@@ -1,6 +1,38 @@
 import { useState } from "react";
-import { openCount, type Accepted, type CheckItem, type PreviewChange } from "./tcGenCheck";
+import { PageWindow } from "./PageWindow";
+import { formatServerMoment } from "./serverTime";
+import { openCount, type Accepted, type AcceptedStamp, type CheckItem, type PreviewChange } from "./tcGenCheck";
 import "./genCheck.css";
+
+/** Шапка небольшого окна генератора: заголовок и × (как у окон ЭТК). */
+export function GenWindowHead({ title, close }: { title: string; close: () => void }) {
+  return <header className="gen-win-head"><h2>{title}</h2>
+    <button type="button" className="gen-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></header>;
+}
+
+/** «Выпустить» при непринятых предупреждениях: одно окно со списком и одной обязательной причиной — все они
+ *  записываются в ЭТК принятыми как есть (кто и когда — ставит сервер). Без причины выпуска нет. */
+export function IssueWarningsWindow({ items, label, close, onIssue }: {
+  items: CheckItem[]; label: string; close: () => void; onIssue: (reason: string) => void;
+}) {
+  const [reason, setReason] = useState("");
+  const count = items.length;
+  const word = count === 1 ? "предупреждением" : "предупреждениями";
+  const submit = () => { if (reason.trim()) onIssue(reason.trim()); };
+  return <PageWindow label={`${label}: непринятые предупреждения`} width={680} close={close}>
+    <form className="panel gen-issue-window" onSubmit={(event) => { event.preventDefault(); submit(); }}>
+      <GenWindowHead title={`${label} с ${count} ${word}?`} close={close} />
+      <p>Эти предупреждения не исправлены и не приняты. ЭТК выйдет с ними — они будут записаны в ЭТК как «Принято как есть» с вашей причиной.</p>
+      <ul className="gen-issue-list">{items.map((item) => <li key={item.id}><strong>{item.title}.</strong> {item.text}</li>)}</ul>
+      <label className="gen-issue-reason"><span>Причина — одна для всех</span>
+        <input autoFocus aria-required="true" value={reason} maxLength={200} placeholder="Почему так можно" onChange={(event) => setReason(event.target.value)} /></label>
+      <div className="form-actions gen-issue-acts">
+        <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="submit" className="primary" disabled={!reason.trim()}>Выпустить с {count} {word}</button>
+      </div>
+    </form>
+  </PageWindow>;
+}
 
 export type GenStep = "input" | "check";
 
@@ -29,13 +61,23 @@ export function GenSteps({ step, onStep, input, check, checkTone, issue, issueDo
   </ol>;
 }
 
-function AcceptCell({ item, reason, onAccept, onReturn }: {
-  item: CheckItem; reason: string | undefined; onAccept: (id: string, reason: string) => void; onReturn: (id: string) => void;
+/** «Анна Петрова, 10.12.2026 14:30»: кто и когда принял (ставит сервер при записи ЭТК). */
+export function stampLine(stamp: AcceptedStamp | undefined): string {
+  if (!stamp) return "";
+  const when = stamp.at ? formatServerMoment(stamp.at) : "";
+  return [stamp.by, when].filter(Boolean).join(", ");
+}
+
+function AcceptCell({ item, reason, stamp, onAccept, onReturn }: {
+  item: CheckItem; reason: string | undefined; stamp?: AcceptedStamp;
+  onAccept: (id: string, reason: string) => void; onReturn: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   if (reason) {
-    return <span className="gen-check-accepted"><span>Принято: {reason}</span>
+    // Принятое в записанной ЭТК — с тем, кто и когда; причина та же, что в ЭТК (правка — «Вернуть» и принять заново).
+    const who = stamp && stamp.reason === reason ? stampLine(stamp) : "";
+    return <span className="gen-check-accepted"><span>Принято: {reason}{who && <> — {who}</>}</span>
       <button type="button" className="link-button" onClick={() => onReturn(item.id)}>Вернуть</button></span>;
   }
   if (!open) return <button type="button" className="secondary small" onClick={() => setOpen(true)}>Принять как есть…</button>;
@@ -50,8 +92,8 @@ function AcceptCell({ item, reason, onAccept, onReturn }: {
 
 /** Список «Проверка»: строка — что не так и действие в ней же: «Исправить…» ведёт к полю, «Принять как есть» — с причиной
  *  (только предупреждения: блокирующее принять нельзя). */
-export function GenCheckList({ items, accepted, loading, onFix, onAccept, onReturn }: {
-  items: CheckItem[]; accepted: Accepted; loading: boolean;
+export function GenCheckList({ items, accepted, stamps = {}, loading, onFix, onAccept, onReturn }: {
+  items: CheckItem[]; accepted: Accepted; stamps?: Record<string, AcceptedStamp>; loading: boolean;
   onFix: (item: CheckItem) => void; onAccept: (id: string, reason: string) => void; onReturn: (id: string) => void;
 }) {
   const left = openCount(items, accepted);
@@ -70,7 +112,7 @@ export function GenCheckList({ items, accepted, loading, onFix, onAccept, onRetu
           {item.where && <small className="muted"> Правится: {item.where}.</small>}</div>
         <div className="gen-check-acts">
           {item.target && !reason && <button type="button" className={item.level === "block" ? "primary small" : "secondary small"} onClick={() => onFix(item)}>{item.fixLabel || "Исправить…"}</button>}
-          {item.level === "warn" && <AcceptCell item={item} reason={reason} onAccept={onAccept} onReturn={onReturn} />}
+          {item.level === "warn" && <AcceptCell item={item} reason={reason} stamp={stamps[item.id]} onAccept={onAccept} onReturn={onReturn} />}
         </div>
       </li>;
     })}</ul>}

@@ -12,7 +12,8 @@ import { pluralRu } from "./tcGenLogic";
    (POST …/build/preview); схема рисуется тем же EtkRouteDiagram, что в техкарте: ПФ по уровням, входы, эскиз,
    операции по номерам, выход. Форма меняется — схема перестраивается через ~0,6 с; прежняя видна, пока строится новая. */
 
-export type BuildPreview = (config: Record<string, unknown>) => Promise<ProjectTechcard>;
+/** accepted — принятое как есть («Проверка»): у выданной ЭТК его изменение — тоже изменение. */
+export type BuildPreview = (config: Record<string, unknown>, accepted?: Array<{ key: string; text: string; reason: string }>) => Promise<ProjectTechcard>;
 
 export type PreviewState = { card: ProjectTechcard | null; loading: boolean; error: string };
 

@@ -7,6 +7,8 @@
  * Здесь только данные: что проверить и куда вести исправление (`target`). Кнопки вешает генератор.
  */
 
+import { ETK_NOT_SET } from "./etkDraw";
+
 export type CheckLevel = "block" | "warn";
 
 /** Куда ведёт «Исправить…»: поле формы по подписи, распиновка разъёма, карточка или норма операции «Итога»,
@@ -20,7 +22,9 @@ export type CheckTarget =
   | { kind: "manualTab" }
   | { kind: "route" }
   | { kind: "form" }
-  | { kind: "reload" };
+  | { kind: "reload" }
+  /** Терминал в «Базе данных» → «Терминалы» в новой вкладке (поиск по артикулу). */
+  | { kind: "terminal"; art: string };
 
 export interface CheckItem {
   /** Ключ строки: по нему помнится «Принять как есть» (текст без лишних пробелов). */
@@ -63,7 +67,7 @@ export interface CheckInput {
 
 export const checkId = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Без маркера списка; десятичная точка числа — запятой («0.5 мм²» → «0,5 мм²»), артикул («P0.6») — как есть. */
-const clean = (text: string) => checkId(text.replace(/^[•·\-\s]+/, "").replace(/(^|[\s(–—])(\d+)\.(\d+)(?=[\s)–—,;:]|$)/g, "$1$2,$3"));
+export const clean = (text: string) => checkId(text.replace(/^[•·\-\s]+/, "").replace(/(^|[\s(–—])(\d+)\.(\d+)(?=[\s)–—,;:]|$)/g, "$1$2,$3"));
 
 /** Предупреждения формы: провод вне диапазона контакта ведёт к полю «Терминал А1». */
 function formWarning(text: string): CheckItem {
@@ -99,8 +103,12 @@ function serverWarning(text: string, labels: string[]): CheckItem {
       where: "ход операции — в «Шаблонах техкарт» → «Операции»" };
   }
   if (op && /нет нормы терминала/.test(op[3])) {
-    return { id: checkId(text), level: "warn", title: "Нет нормы обжима", text: `Операция ${op[1]} «${op[2]}»: ${op[3]} — в ЭТК высота обжима будет «нет в базе».`,
-      where: "нормы — в «Базе данных» → «Терминалы»" };
+    // Как печатает ЭТК (etkDraw.ts, ETK_NOT_SET): нормы нет в БД.ТЕР — «не задано».
+    // Артикул — из текста сервера как есть (без замены десятичной точки).
+    const art = /нет нормы терминала\s+(.+?)\s+для\s/.exec(text)?.[1]?.trim();
+    return { id: checkId(text), level: "warn", title: "Нет нормы обжима", text: `Операция ${op[1]} «${op[2]}»: ${op[3]} — в ЭТК высота обжима будет «${ETK_NOT_SET}».`,
+      where: "нормы — в «Базе данных» → «Терминалы»",
+      ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   }
   return { id: checkId(text), level: "warn", title: "Предупреждение сборки", text: shown };
 }
@@ -191,9 +199,53 @@ export const blockingCount = (items: CheckItem[]) => items.filter((item) => item
 export const openCount = (items: CheckItem[], accepted: Accepted) =>
   items.filter((item) => item.level === "block" || !accepted[item.id]).length;
 
-/** Принятое только по строкам, которые сейчас в списке (исчезнувшее предупреждение не тянется в сборку). */
-export const acceptedNow = (items: CheckItem[], accepted: Accepted): Accepted =>
-  Object.fromEntries(items.filter((item) => item.level === "warn" && accepted[item.id]).map((item) => [item.id, accepted[item.id]]));
+/** Принятое как есть, как его хранит ЭТК (`document.accepted_warnings`): кто и когда — ставит сервер. */
+export type AcceptedEntry = { key: string; text: string; reason: string };
+export type AcceptedStamp = { text: string; reason: string; by: string; at: string };
+
+/** Принятое из собранной ЭТК: ключ → причина и ключ → кто и когда — «Проверка» открывается с ним. */
+export function acceptedFromDocument(document: unknown): { accepted: Accepted; stamps: Record<string, AcceptedStamp> } {
+  const raw = document && typeof document === "object" ? (document as Record<string, unknown>).accepted_warnings : null;
+  const accepted: Accepted = {};
+  const stamps: Record<string, AcceptedStamp> = {};
+  for (const item of Array.isArray(raw) ? raw : []) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const key = checkId(String(row.key ?? ""));
+    const reason = String(row.reason ?? "").trim();
+    if (!key || !reason) continue;
+    accepted[key] = reason;
+    stamps[key] = { text: String(row.text ?? key), reason, by: String(row.by ?? ""), at: String(row.at ?? "") };
+  }
+  return { accepted, stamps };
+}
+
+/** Что уходит на сервер как принятое: каждая принятая строка (подпись — из списка, если строка в нём) и ключи
+ *  предупреждений сервера, показанных на экране другой строкой: предупреждение формы с тем же текстом;
+ *  «Состав КБ не вошёл…» — строками состава (принято, когда приняты все они). */
+export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], serverWarnings: string[] = []): AcceptedEntry[] {
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const out = new Map<string, AcceptedEntry>();
+  for (const [key, reason] of Object.entries(accepted)) {
+    if (!reason.trim()) continue;
+    const item = byId.get(key);
+    out.set(key, { key, text: item ? `${item.title}. ${item.text}` : key, reason: reason.trim() });
+  }
+  const kit = items.filter((item) => item.level === "warn" && item.id.startsWith("Состав вне операций:"));
+  for (const text of serverWarnings) {
+    const key = checkId(text);
+    if (!key || out.has(key)) continue;
+    let reason = "";
+    if (/^Состав КБ не вошёл/.test(key)) {
+      if (kit.length && kit.every((item) => accepted[item.id])) reason = [...new Set(kit.map((item) => accepted[item.id].trim()))].join("; ");
+    } else {
+      const twin = items.find((item) => item.level === "warn" && accepted[item.id] && clean(item.id) === clean(key));
+      if (twin) reason = accepted[twin.id].trim();
+    }
+    if (reason) out.set(key, { key, text: key, reason });
+  }
+  return [...out.values()];
+}
 
 /** Что изменится в выданной ЭТК (сервер, предпросмотр): [{label, field, old, new}]. */
 export type PreviewChange = { operation_key?: string; label: string; field: string; old: string; new: string };

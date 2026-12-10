@@ -139,8 +139,8 @@ import {
 import { setCustomColors } from "./wireColors";
 import { GEN_STATE_KEY, genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromConfig } from "./genBuildState";
 import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
-import { GenChanges, GenCheckList, GenSteps, type GenStep } from "./GenCheck";
-import { acceptedNow, blockingCount, collectChecks, openCount, type Accepted, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
+import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
 import { formatServerMoment } from "./serverTime";
 import { PageWindow } from "./PageWindow";
 import { etkRouteOf } from "./etkRoute";
@@ -189,14 +189,6 @@ function badgeCls(t: string) {
 let refsCache: Promise<Refs> | null = null;
 /** Тесты: каждый тест подменяет справочники своими — кэш сбрасывается после теста (src/test/setup.ts). */
 export function resetGeneratorRefs() { refsCache = null; }
-
-/** Принятое как есть на «Проверке» прошлой сборки (снимок формы в build_config) — форма открывается с ним. */
-function acceptedFromConfig(config: unknown): Accepted {
-  const snapshot = config && typeof config === "object" ? (config as Record<string, unknown>)[GEN_STATE_KEY] : null;
-  const value = snapshot && typeof snapshot === "object" ? (snapshot as Record<string, unknown>).accepted : null;
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, reason]) => typeof reason === "string" && reason.trim()).map(([id, reason]) => [id, String(reason)]));
-}
 
 /** Тесты: справочники генератора так, как их читает форма. */
 export const generatorRefs = () => loadRefs();
@@ -263,7 +255,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   /** draftId — «Ручная сборка» открыта из черновика с чертежа: сборка завершает его. generatorOrigin — типовая сборка,
       из которой «Поправить вручную» сделало эту ручную (сервер сверяет с ней правки технолога). mode — «draft»: только
       сохранить черновик ЭТК; «issue»: выпустить (черновик — ревизия 1, выданная — ревизия N+1). Отказ — исключением. */
-  onBuild: (config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode?: "draft" | "issue") => Promise<boolean | void> | boolean | void;
+  /** accepted — принятое как есть на «Проверке» ({key, text, reason}; кто и когда — ставит сервер). */
+  onBuild: (config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode?: "draft" | "issue", accepted?: AcceptedEntry[]) => Promise<boolean | void> | boolean | void;
   onDiscard: () => Promise<void> | void;
   onConfig?: (config: Record<string, unknown>) => void;
   /** Собранный по черновику, но ещё без урока: живёт у владельца вкладок, чтобы переживать переход на «ТК КБn». */
@@ -298,9 +291,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // Распиновка: раскрытые после проверки панели разъёмов.
   const [pinOpen, setPinOpen] = useState<Record<string, boolean>>({});
   // Шаги «Исходные данные → Проверка → Выпуск» (аудит 09.12, очередь 9): вопросы окнами браузера и «Создать без них»
-  // стали строками шага «Проверка»; принятое как есть (с причиной) живёт в черновике формы и уходит в снимок сборки.
+  // стали строками шага «Проверка»; принятое как есть (с причиной) живёт в черновике формы и уходит в ЭТК
+  // (`accepted_warnings`: кто и когда ставит сервер).
   const [step, setStep] = useState<GenStep>("input");
   const [accepted, setAccepted] = useState<Accepted>({});
+  const [stamps, setStamps] = useState<Record<string, AcceptedStamp>>({});
+  // «Выпустить…» при непринятых предупреждениях — окно с ними и одной причиной.
+  const [issueAsk, setIssueAsk] = useState<CheckItem[] | null>(null);
   // Отказ сервера при сохранении/выпуске — блокирующая строка «Проверки» (конфликт версий — с «Открыть свежую ЭТК»).
   const [failure, setFailure] = useState<{ text: string; conflict: boolean } | null>(null);
   const [fixTarget, setFixTarget] = useState<CheckTarget | null>(null);
@@ -496,11 +493,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const fromBuild = withOtkFromConfig(back && snap?.S.coax?.vswrMode ? back.S
       : withCoaxVswrFromConfig(restored ? switchGenTab(seeded, "manual") : back ? back.S : restoreCoaxFromConfig(fromPinout(restorePinout(D, seeded, card.document?.build_config)), card.document?.build_config),
         card.document?.build_config), card.document?.build_config);
+    // Принятое как есть в записанной ЭТК (`document.accepted_warnings`, кто и когда — от сервера).
+    const saved = acceptedFromDocument(card.document);
     // Несохранённый черновик поверх текущей сборки возвращается вместо засева.
     const form = draft.open({ S: fromBuild, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {}, complexTopology: undefined,
-      accepted: acceptedFromConfig(card.document?.build_config) });
+      accepted: saved.accepted });
     setComplexTopology(form.complexTopology);
-    setAccepted(form.accepted ?? {}); setStep("input"); setFailure(null);
+    setAccepted(form.accepted ?? {}); setStamps(saved.stamps); setStep("input"); setFailure(null); setIssueAsk(null);
     setManual(form.manual); setS(ensureSeparateLengths({ ...form.S, coax: restoreCoaxState(fromBuild.coax, form.S.coax) })); setTerEdits(form.terEdits); setCoaxAdd(form.coaxAdd);
     setStatus({ text: back?.note || "", error: false });
     setSeededCard(card.id);
@@ -975,12 +974,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     return manualCfg;
   }
 
-  /** Конфигурация сборки из проверенной формы: распиновка, снимок формы (с принятым как есть), ручная схема. */
-  function typicalConfig(cfg: Record<string, unknown>, keep: Accepted = {}): Record<string, unknown> {
+  /** Конфигурация сборки из проверенной формы: распиновка, снимок формы, ручная схема. */
+  function typicalConfig(cfg: Record<string, unknown>): Record<string, unknown> {
     const pinout = reworkTab ? null : pinoutRecord(gen, S);
     // Снимок формы: пересборка открывает карту с прошлыми настройками (genBuildState.ts); движок ЭТК его не читает.
-    // Принятое как есть на шаге «Проверка» (строка → причина) лежит в нём же: по истории карты видно, кто что принял.
-    const snapshot = { ...genSnapshot(components, S, terEdits, coaxAdd), ...(Object.keys(keep).length ? { accepted: keep } : {}) };
+    // Принятое как есть — не здесь: оно уходит отдельно и хранится в ЭТК (`accepted_warnings`, кто и когда — сервер).
+    const snapshot = genSnapshot(components, S, terEdits, coaxAdd);
     const withPinout = { ...(pinout ? { ...cfg, pinout } : cfg), [GEN_STATE_KEY]: snapshot };
     if (reworkTab) return withPinout;
     return routeOverride ? { ...withPinout, route: routePayload(routeOverride) } : withPinout;
@@ -1006,25 +1005,32 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
 
   /** skipped — позиции состава вне операций, принятые на «Проверке» (бывшее «Создать без них»): остаются в build_config
    *  ревизии (`kitNotInOperations`) — по истории карты видно, что и кем собрано без них. */
-  function typicalPayload(skipped: string[] = [], keep: Accepted = {}): Record<string, unknown> | null {
+  function typicalPayload(skipped: string[] = []): Record<string, unknown> | null {
     const { cfg, error, field } = gen.validate();
     if (error) { showProblem(error, field); return null; }
     // Ручная схема уходит как build_config.route; без неё сервер выводит схему сам.
     const problem = !reworkTab && routeOverride ? routeProblem(routeOverride, routeOps, finalName) : null;
     if (routeOverride && problem) { setRouteError(`Схема полуфабрикатов: ${problem}`); return null; }
     setRouteError("");
-    return typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg, keep);
+    return typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg);
   }
 
-  // Схема ПФ (владелец 22.10: «как на 713К»): то, что соберёт «Создать», без вопросов и записи. Форма ещё не
-  // собирается (нет шаблона, длины) или ручная схема не подходит — запроса нет.
-  const previewConfig = useMemo(() => {
-    if (!buildPreview || manualTab) return null;
-    const { cfg, error } = gen.validate();
+  // Схема ПФ (владелец 22.10: «как на 713К») и «Проверка»: то, что запишет сборка, без вопросов и записи — тот же
+  // конфиг (с составом вне операций) и то же принятое как есть, что уйдут при сохранении: у выданной ЭТК сервер
+  // сравнивает с ним. Форма ещё не собирается (нет шаблона, длины) или ручная схема не подходит — запроса нет. Ручная
+  // сборка проверяется на шаге «Проверка» (её предупреждения сервера).
+  const previewBody = useMemo(() => {
+    if (!buildPreview) return null;
+    const sentAccepted = acceptedEntries(accepted);
+    if (manualTab) return step === "check" && !manualProblem(manual, finalName) ? { config: manualCfg, accepted: sentAccepted } : null;
+    const { cfg, error, unusedKit } = gen.validate();
     if (error || (!reworkTab && routeOverride && routeProblem(routeOverride, routeOps, finalName))) return null;
-    return typicalConfig(cfg);
-  }, [buildPreview, manualTab, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd]); // eslint-disable-line react-hooks/exhaustive-deps
-  const pf = useBuildPreview(previewConfig, buildPreview);
+    const skipped = unusedKit || [];
+    return { config: typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg), accepted: sentAccepted };
+  }, [buildPreview, manualTab, step, manual, manualCfg, accepted, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd]); // eslint-disable-line react-hooks/exhaustive-deps
+  const previewLoad = useCallback((body: Record<string, unknown>) =>
+    buildPreview!(body.config as Record<string, unknown>, body.accepted as AcceptedEntry[]), [buildPreview]);
+  const pf = useBuildPreview(previewBody, buildPreview ? previewLoad : undefined);
   const pfScheme = !manualTab && (pf.card || pf.loading || pf.error)
     ? { node: <GenPfScheme preview={pf} />, summary: pf.card ? previewSummary(pf.card) : null } : null;
 
@@ -1060,7 +1066,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
    *  Перед записью — те же проверки формы, что у шага: неверное число или пустая длина возвращают к полю. Отказ сервера
    *  (в том числе «ЭТК изменилась после того, как вы открыли форму» — второй технолог) — блокирующая строка «Проверки»;
    *  форма и черновик формы остаются. */
-  async function release(mode: "draft" | "issue") {
+  async function release(mode: "draft" | "issue", acceptedNow: Accepted = accepted) {
     let skipped: string[] = [];
     if (!manualTab) {
       if (numberProblem()) return;
@@ -1068,8 +1074,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       if (check.error) { showProblem(check.error, check.field); return; }
       skipped = check.unusedKit || [];
     }
-    const keep = acceptedNow(checks, accepted);
-    const payload = manualTab ? manualPayload() : typicalPayload(skipped, keep);
+    // Принятое как есть: каждая принятая строка и ключи предупреждений сервера, которые она закрывает.
+    const sentAccepted = acceptedEntries(acceptedNow, checks, serverWarnings);
+    const payload = manualTab ? manualPayload() : typicalPayload(skipped);
     if (!payload) return;
     // Not `fromDraft`: Babel (legacy bundle) fails on a local that shadows PurchasingUpdCard.tsx `fromDraft` in one chunk.
     const sourceDraft = manualTab ? draftId : "";
@@ -1077,7 +1084,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     setStatus({ text: mode === "draft" ? "Сохраняю черновик ЭТК…" : issuedCard ? `Выпускаю ревизию ${card.revision + 1}…` : "Выпускаю ЭТК…", error: false });
     try {
       const sent = manualTab ? origin : null;
-      const built = await onBuild(payload, sourceDraft || undefined, sent ?? undefined, mode);
+      const built = await onBuild(payload, sourceDraft || undefined, sent ?? undefined, mode, sentAccepted);
       setStatus({ text: "", error: false });
       if (built !== false) draft.clear();
       if (sourceDraft && built !== false) { setDraftId(""); setBuiltId(sourceDraft); void reloadDrafts(); }
@@ -1089,6 +1096,21 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       setFailure({ text, conflict: /изменилась после того, как вы открыли/.test(text) });
       setStep("check");
     }
+  }
+
+  /** «Выпустить ЭТК» / «Выпустить ревизию N»: ЭТК не выходит с предупреждением, которое не исправили и не приняли —
+   *  такие открываются одним окном с одной обязательной причиной (координатор, 10.12). */
+  function issueClick() {
+    const open = checks.filter((item) => item.level === "warn" && !accepted[item.id]);
+    if (open.length) { setIssueAsk(open); return; }
+    void release("issue");
+  }
+
+  function issueWithReason(open: CheckItem[], reason: string) {
+    const next = { ...accepted, ...Object.fromEntries(open.map((item) => [item.id, reason])) };
+    setAccepted(next);
+    setIssueAsk(null);
+    void release("issue", next);
   }
 
   /** «Проверить ЭТК»: шаг «Проверка» с первой строки. */
@@ -1118,6 +1140,11 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       return;
     }
     if (target.kind === "reload") { setFailure(null); await onReload?.(); return; }
+    if (target.kind === "terminal") {
+      // Норма обжима правится в «Базе данных» → «Терминалы»: новая вкладка с поиском по артикулу, генератор остаётся.
+      window.open(`${window.location.pathname}?section=references&tab=ter&q=${encodeURIComponent(target.art)}`, "_blank", "noopener");
+      return;
+    }
     if (target.kind === "manualTab") { switchMode("manual"); setStep("input"); return; }
     if (target.kind === "pinout") setPinOpen((current) => ({ ...current, [target.id]: true }));
     setStep("input");
@@ -1339,7 +1366,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   }
 
   const discardWindow = discardAsk && <PageWindow label="Удалить черновик ЭТК" width={560} close={() => setDiscardAsk(false)}><div className="panel">
-      <h2>Удалить черновик ЭТК {card.project} · {card.item_index}?</h2>
+      <GenWindowHead title={`Удалить черновик ЭТК ${card.project} · ${card.item_index}?`} close={() => setDiscardAsk(false)} />
       <p>Собранный черновик от {formatServerMoment(card.updated_at)} пропадёт; форма генератора останется, ЭТК можно собрать заново.</p>
       <div className="form-actions">
         <button type="button" className="secondary" onClick={() => setDiscardAsk(false)}>Отмена</button>
@@ -1458,6 +1485,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const previewCard = pf.card as (ProjectTechcard & { changes?: PreviewChange[] | null }) | null;
   const formCheck = manualTab ? null : gen.validate();
   const previewOps = (previewCard?.document?.operations as Array<Record<string, unknown>> | undefined) ?? [];
+  // Предупреждения сервера в собранной из формы ЭТК: без принятия выпуск сервер не пропустит.
+  const previewShown = !!previewCard && (manualTab ? step === "check" : !formCheck?.error);
+  const serverWarnings = previewShown ? ((previewCard?.document?.warnings as unknown[] | undefined) ?? []).map(String) : [];
   const checks: CheckItem[] = collectChecks({
     conflict: failure?.conflict ? failure.text : undefined,
     serverError: failure && !failure.conflict ? failure.text : !manualTab && pf.error ? pf.error : undefined,
@@ -1472,8 +1502,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     warnings: formCheck && !formCheck.error ? formCheck.warnings : [],
     savedManualTab: savedManual && !manualTab ? TABS.find(([key]) => key === S.tab)?.[1] : undefined,
     opsWithoutCard: manualTab ? [] : ops.map((spec, index) => ({ label: spec.label, number: index + 1, off: !gen.opRow(spec).templateId })).filter((op) => op.off),
-    preview: previewCard && !manualTab && !formCheck?.error ? {
-      warnings: ((previewCard.document?.warnings as unknown[] | undefined) ?? []).map(String), operations: previewOps, hasRoute: !!etkRouteOf(previewCard.document),
+    preview: previewCard && previewShown ? {
+      warnings: serverWarnings, operations: previewOps, hasRoute: manualTab || !!etkRouteOf(previewCard.document),
     } : null,
     // Номера операций сервера — по операциям с карточкой (они и уходят в сборку).
     opLabels: routeSpecs.map((spec) => spec.label),
@@ -1482,11 +1512,13 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const left = openCount(checks, accepted);
   const changes = issuedCard && previewCard && Array.isArray(previewCard.changes) ? previewCard.changes : null;
   const noChange = changes !== null && changes.length === 0;
-  const previewBusy = !manualTab && !!buildPreview && pf.loading;
+  const previewBusy = (!manualTab || step === "check") && !!buildPreview && pf.loading;
   const issueLabel = issuedCard ? `Выпустить ревизию ${card.revision + 1}` : "Выпустить ЭТК";
+  // Без права выпуска: у черновика есть «Сохранить черновик ЭТК»; у выданной ЭТК кнопок записи нет — форма
+  // сохраняется сама (черновик формы), ревизию выпускает другой.
   const why = busy ? "" : blocking ? `Выпуск закрыт: исправьте ${blocking} ${plural(blocking, "блокирующую строку", "блокирующие строки", "блокирующих строк")}`
-    : previewBusy ? "Собираю ЭТК для проверки…" : noChange ? "Изменений нет — новая ревизия не нужна"
-      : !canIssue ? "Выпускает технолог с правом «Техкарты проектов» — сохраните черновик" : "";
+    : !canIssue ? (issuedCard ? "Ревизию выпускает сотрудник с правом выпуска ЭТК" : "Выпускает технолог с правом «Техкарты проектов» — сохраните черновик")
+      : previewBusy ? "Собираю ЭТК для проверки…" : noChange ? "Изменений нет — новая ревизия не нужна" : "";
   const checkSub = blocking ? `блокирует ${blocking} · осталось ${left}` : left ? `осталось ${left} из ${checks.length}` : checks.length ? `все ${checks.length} проверены` : "замечаний нет";
   const issueSub = issuedCard ? `действует ревизия ${card.revision}${card.issued_at ? ` · выдана ${formatServerMoment(card.issued_at)}` : ""}`
     : card.document ? `черновик от ${formatServerMoment(card.updated_at)}, не выпущен` : "ЭТК ещё не собрана";
@@ -2116,7 +2148,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     <div className="gen-layout">
       <div className="gen-main"><div className={S.tab === "coax" ? "gen-grid gen-coax" : "gen-grid"}>
         {step === "check" && <>
-          <GenCheckList items={checks} accepted={accepted} loading={previewBusy} onFix={(item) => void fix(item)}
+          <GenCheckList items={checks} accepted={accepted} stamps={stamps} loading={previewBusy} onFix={(item) => void fix(item)}
             onAccept={(id, reason) => setAccepted((current) => ({ ...current, [id]: reason }))}
             onReturn={(id) => setAccepted((current) => { const next = { ...current }; delete next[id]; return next; })} />
           {issuedCard && <GenChanges revision={card.revision + 1} changes={changes} />}
@@ -2190,10 +2222,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
           {!issuedCard && <button type="button" className={canIssue ? "secondary" : "primary"} disabled={busy || blocking > 0}
             onClick={() => void release("draft")}>Сохранить черновик ЭТК</button>}
           {canIssue && <button type="button" className="primary" disabled={busy || blocking > 0 || previewBusy || noChange}
-            onClick={() => void release("issue")}>{busy ? "Выпускаю…" : issueLabel}</button>}
+            onClick={issueClick}>{busy ? "Выпускаю…" : issueLabel}</button>}
         </div>}
       </aside>
     </div>
     {discardWindow}
+    {issueAsk && <IssueWarningsWindow items={issueAsk} label={issueLabel} close={() => setIssueAsk(null)}
+      onIssue={(reason) => issueWithReason(issueAsk, reason)} />}
   </div></NumNeed.Provider></NumGuard.Provider>;
 }

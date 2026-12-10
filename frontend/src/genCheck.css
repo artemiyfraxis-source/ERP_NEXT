@@ -63,5 +63,20 @@
 @media (pointer: coarse) {
   .tcgen .gen-step-face, .tcgen .gen-check-acts button { min-height: 44px; }
 }
+/* Небольшие окна генератора (выпуск с предупреждениями, удаление черновика): шапка с ×, «Отмена» слева, главное справа. */
+.gen-win-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.gen-win-head h2 { margin: 0; font-size: 16px; }
+.gen-win-x { flex: none; min-width: 36px; min-height: 36px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card);
+  color: var(--foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.gen-win-x:hover { background: var(--accent); }
+.gen-win-x:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.gen-issue-window p { margin: 0 0 8px; }
+.gen-issue-list { max-height: 280px; overflow: auto; margin: 0 0 12px; padding: 8px 10px 8px 26px; border: 1px solid var(--warn-border); border-radius: 8px;
+  background: var(--warn-soft); font-size: 13px; line-height: 1.45; }
+.gen-issue-list li + li { margin-top: 4px; }
+.gen-issue-reason { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+.gen-issue-reason input { font-weight: 400; }
+.gen-issue-acts { display: flex; justify-content: space-between; gap: 8px; margin-top: 14px; }
+@media (pointer: coarse) { .gen-win-x { min-width: 44px; min-height: 44px; } }
 .tcgen .gen-input-part { display: contents; }
 .tcgen .gen-input-part[hidden] { display: none; }

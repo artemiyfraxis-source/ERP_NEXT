@@ -138,10 +138,26 @@ it("kit contacts in no operation: «Проверка» names them, «Приня�
   expect(rows[0]).toHaveTextContent("Принято: контакт выдаёт склад отдельно");
   expect(left()).not.toBe(before);
 
-  pressIssue();
+  // «Выпустить ЭТК» с непринятой второй строкой: окно со списком и одной обязательной причиной, × и «Отмена» слева.
+  fireEvent.click(screen.getByRole("button", { name: "Выпустить ЭТК" }));
+  const ask = screen.getByRole("dialog", { name: /непринятые предупреждения/ });
+  expect(within(ask).getByText(/SXH-001T-P0\.6 × 4 — контакт/)).toBeInTheDocument();
+  expect(within(ask).queryByText(/SPH-002T-P0\.5S/)).not.toBeInTheDocument();
+  expect(within(ask).getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+  const listed = within(ask).getAllByRole("listitem").length;
+  const go = within(ask).getByRole("button", { name: `Выпустить с ${listed} предупреждениями` });
+  expect(go).toBeDisabled();
+  expect(within(ask).getAllByRole("button").map((button) => button.textContent)).toEqual(["×", "Отмена", `Выпустить с ${listed} предупреждениями`]);
+  fireEvent.change(within(ask).getByPlaceholderText("Почему так можно"), { target: { value: "выдаёт склад" } });
+  fireEvent.click(go);
   await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
   expect(onBuild.mock.calls[0][0].kitNotInOperations).toEqual(["SPH-002T-P0.5S × 4 — контакт", "SXH-001T-P0.6 × 4 — контакт"]);
-  expect(Object.values(onBuild.mock.calls[0][0].gen_state.accepted)).toEqual(["контакт выдаёт склад отдельно"]);
+  // Принятое уходит отдельно (не в снимок формы): причина своя у каждой строки; кто и когда — ставит сервер.
+  expect(onBuild.mock.calls[0][0].gen_state).not.toHaveProperty("accepted");
+  const sent = onBuild.mock.calls[0][4] as Array<{ key: string; reason: string }>;
+  expect(sent.filter((entry) => entry.key.startsWith("Состав вне операций")).map((entry) => entry.reason))
+    .toEqual(["контакт выдаёт склад отдельно", "выдаёт склад"]);
+  expect(sent.every((entry) => !("by" in entry) && !("at" in entry))).toBe(true);
 });
 
 it("confirmed pinout collapses to a summary, builds without asking, survives a reload and resets on a change", async () => {

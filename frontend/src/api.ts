@@ -5521,16 +5521,21 @@ export const techcardsApi = {
       body: JSON.stringify({ version, document }),
     }),
   /** generatorOrigin — типовая сборка, из которой «Поправить вручную» сделало ручную (`generator_origin`, та же форма). */
-  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>) =>
+  /** accepted — принятое как есть на «Проверке» генератора (`accepted_warnings`; кто и когда ставит сервер); без него
+   *  у ЭТК остаётся принятое в её документе. */
+  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>,
+    accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build`, {
       method: "POST",
-      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}) }),
+      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}),
+        ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  /** Схема ПФ генератора: та же сборка, что «Создать», без записи — техкарта, какой она станет (ревизии нет). */
-  buildPreview: (cardId: string, version: number, config: Record<string, unknown>) =>
+  /** Схема ПФ и «Проверка» генератора: та же сборка без записи — техкарта, какой она станет (ревизии нет); у выданной —
+   *  `changes`, что изменит «Выпустить ревизию N». */
+  buildPreview: (cardId: string, version: number, config: Record<string, unknown>, accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build/preview`, {
       method: "POST",
-      body: JSON.stringify({ version, config }),
+      body: JSON.stringify({ version, config, ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
   issue: (cardId: string, version: number) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/issue`, {
