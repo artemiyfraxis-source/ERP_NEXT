@@ -119,7 +119,7 @@ export function MisreceiptToFinishedWindow({ lotId, close, onChanged }: {
     } finally { sending.current = false; setBusy(false); }
   }
 
-  return <PageWindow label="В готовую продукцию" close={finish} width={1040}>
+  return <PageWindow label="В готовую продукцию" close={finish} size="table">
     <section className="panel misreceipt-window">
       <header className="page-head">
         <h2>В готовую продукцию</h2>

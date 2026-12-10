@@ -192,7 +192,7 @@
 .qcp-table td { overflow: hidden; text-overflow: ellipsis; }
 
 /* «Принять партию»: сводка, скан, дефекты по СТО, таблица изделий с отсевом. Только тона приложения. */
-.qca { display: flex; flex-direction: column; gap: 0; padding: 0 !important; max-height: calc(100vh - 32px); }
+.qca { display: flex; flex-direction: column; gap: 0; padding: 0 !important; max-height: var(--pw-max-h); }
 .qca .tabular { font-variant-numeric: tabular-nums slashed-zero; }
 .qca .sp { flex: 1; }
 .qca-head { display: flex; align-items: center; gap: 14px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
@@ -324,7 +324,7 @@
 
 /* Окно коробки (макет 02 обхода 09.12.2026): шапка, решение сверху, ЭТК свёрнута по видам проверки, нижняя строка
    действий закреплена — тело окна прокручивается само, кнопка «Принять N шт» видна на 1024 без прокрутки. */
-.page-window > .qcw { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.page-window > .qcw { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: var(--pw-max-h); }
 .qcw .tabular { font-variant-numeric: tabular-nums slashed-zero; }
 .qcw .sp { flex: 1; }
 .qcw-head { display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
@@ -391,7 +391,7 @@
 
 /* Окно проекта — рабочее место ОТК (макет 01 обхода 09.12.2026): высота окна постоянная, три части прокручиваются сами —
    КБ слева, таблица изделий в середине, выбранное изделие справа с закреплённой строкой решений. */
-.page-window > .qcwp { height: calc(100vh - 32px); max-height: calc(100vh - 32px); overflow: hidden; }
+.page-window > .qcwp { height: var(--pw-max-h); max-height: var(--pw-max-h); overflow: hidden; }
 .qcwp .qcp-head { padding: 12px 16px; }
 .qcwp .qcp-facts { padding: 8px 16px; }
 .qcwp .qcp-notice { margin: 8px 16px 0; }
@@ -495,7 +495,7 @@
 .qcw-embedded .qc-instrument.secondary { max-width: 100%; }
 
 /* «Замеры КСВН партии» (макет 03): прибор один раз, файлы перетаскиванием, вердикт каждой строки до записи. */
-.page-window > .qcbf { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: calc(100vh - 32px); }
+.page-window > .qcbf { margin: 0; padding: 0; display: flex; flex-direction: column; max-height: var(--pw-max-h); }
 .qcbf .sp { flex: 1; }
 .qcbf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .qcbf-instrument { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted-foreground); }

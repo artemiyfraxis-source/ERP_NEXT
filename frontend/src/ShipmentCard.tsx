@@ -331,7 +331,7 @@ export function ShipWithoutDataWindow({ shipment, gaps, close, mutate }: { shipm
     setBusy(false);
     if (saved) close();
   }
-  return <PageWindow label={`Отгрузить без данных · ${shipmentTitle(shipment)}`} close={close} width={520}>
+  return <PageWindow label={`Отгрузить без данных · ${shipmentTitle(shipment)}`} close={close} size="s">
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузить без данных · {shipmentTitle(shipment)}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
@@ -377,7 +377,7 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
     close();
     await mutate(`noupd:${shipment.id}`, async () => result, `Отгрузка без УПД разрешена: ${shipmentTitle(shipment)} — ${name}`);
   }
-  return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} width={520}>
+  return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} size="s">
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузка без УПД · {shipmentTitle(shipment)}</h2>
         <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>

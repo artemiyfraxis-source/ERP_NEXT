@@ -750,7 +750,7 @@ export function LabelDesigner({ initialKind = "lot", initialCategory, printerNam
       {right}
     </div>
     {footer}
-    {confirmReset && <PageWindow label="Сбросить шаблон" close={() => setConfirmReset(false)} width={480}>
+    {confirmReset && <PageWindow label="Сбросить шаблон" close={() => setConfirmReset(false)} size="confirm">
       <section className="panel ld-confirm">
         <h2>Сбросить к стандартному?</h2>
         <p>Шаблон «{targetTitle(target)}», {formatText(format)} мм станет стандартным. Ваш макет этого размера пропадёт.</p>
@@ -934,7 +934,7 @@ export function LabelTemplatesWindow({ initialKind = "lot", printerName = "", ho
   useEffect(() => { templatesApi.settings().then((answer) => setSettings(answer.settings), () => undefined); }, [version]);
   const tryClose = () => dirty ? setConfirmClose(true) : close();
   const printer = printerName || settings?.printer_name || "";
-  return <PageWindow label="Шаблоны этикеток" close={tryClose} width={1480}>
+  return <PageWindow label="Шаблоны этикеток" close={tryClose} size="table">
     <section className="panel ld-window">
       <header className="ld-head">
         <div><h2>Шаблоны этикеток</h2>
@@ -946,7 +946,7 @@ export function LabelTemplatesWindow({ initialKind = "lot", printerName = "", ho
       <LabelDesigner initialKind={initialKind} printerName={printer} host={host} readOnly={readOnly} onDirty={setDirty} settingsVersion={version} />
     </section>
     {settingsOpen && settingsWindow?.(() => { setSettingsOpen(false); setVersion((n) => n + 1); })}
-    {confirmClose && <PageWindow label="Несохранённый шаблон" close={() => setConfirmClose(false)} width={480}>
+    {confirmClose && <PageWindow label="Несохранённый шаблон" close={() => setConfirmClose(false)} size="confirm">
       <section className="panel ld-confirm"><h2>Закрыть без сохранения?</h2><p>В шаблонах этикеток есть несохранённые изменения.</p>
         <div className="ld-confirm-actions"><button type="button" className="primary" onClick={() => setConfirmClose(false)}>Вернуться к шаблонам</button>
           <button type="button" className="secondary" onClick={close}>Закрыть без сохранения</button></div></section>

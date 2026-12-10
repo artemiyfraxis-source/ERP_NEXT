@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
-import { groupRecordFields, recordGroup, recordWindowWidth, refusedFields } from "./recordFields";
+import { groupRecordFields, recordGroup, recordWindowSize, refusedFields } from "./recordFields";
 
 /* Окно записи «Базы данных» по стандарту окна (RD8): группы полей, одна главная кнопка с числом правок, вопрос при
    уходе с несохранённым, ошибка под полем, запись, которую поменяли, пока шла правка. */
@@ -39,7 +39,7 @@ describe("recordFields", () => {
     ]);
     expect(recordGroup("Артикул поставщика")).toBe("Поставка");
     expect(recordGroup("Ссылка на datasheet на сайте производителя")).toBe("Документы и источник");
-    expect([recordWindowWidth(5), recordWindowWidth(12), recordWindowWidth(28)]).toEqual([560, 960, 1280]);
+    expect([recordWindowSize(5), recordWindowSize(12), recordWindowSize(28)]).toEqual(["s", "m", "l"]);
   });
 
   it("reads the server's refusal by field (key or caption) and tells a stale record", () => {

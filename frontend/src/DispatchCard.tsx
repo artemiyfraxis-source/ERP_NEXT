@@ -164,7 +164,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
     onSaved?.();
   };
 
-  return <PageWindow label={`Данные отправки ${project}`} close={close} width={900}>
+  return <PageWindow label={`Данные отправки ${project}`} close={close} size="m">
     <section className="panel dispatch-card">
       <header className="page-head"><h2>Данные отправки · {project}{customer ? ` · ${customer}` : ""}</h2>
         <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>

@@ -303,7 +303,7 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
   const gaps = shipment.missing_data;
   if (correcting && grantedEdit && canCorrectHistory && historical) return <ShipmentHistoryWindow
     shipment={shipment} close={() => setCorrecting(false)} onSaved={async () => { await onSaved(); close(); }} />;
-  return <PageWindow label={`Данные отправки ${shipmentTitle(shipment)}`} width={760} close={close}>
+  return <PageWindow label={`Данные отправки ${shipmentTitle(shipment)}`} size="m" close={close}>
     {canEdit && scan.agentDialogs()}
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); if (canEdit) void save(); }}>
       <h2>Данные отправки {shipmentTitle(shipment)}</h2>
@@ -455,7 +455,7 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
     catch (failure) { setError(failureText(failure, "Исправление сохранено, но список не обновлён. Закройте окно и обновите страницу.")); }
     finally { setBusy(false); }
   };
-  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} width={860} close={() => { if (!busy) close(); }}>
+  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} size="m" close={() => { if (!busy) close(); }}>
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <h2>Исправление истории {shipmentTitle(shipment)}</h2>
       <p className="ship-data-sub">{shipment.status} · дата отгрузки: {formatDate(shipment.shipped_at ?? "") || "не указана"}

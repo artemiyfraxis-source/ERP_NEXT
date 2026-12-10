@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InlineField } from "./InlineField";
-import { PageWindow } from "./PageWindow";
+import { PageWindow, sizeOfWidth } from "./PageWindow";
 
 afterEach(() => cleanup());
 
@@ -183,5 +183,21 @@ describe("PageWindow", () => {
     list.scrollTop = 0;   // display:none в браузере сбрасывает прокрутку
     view.rerender(<Tree action={false} />);
     expect(list.scrollTop).toBe(240);
+  });
+});
+
+describe("PageWindow: размер", () => {
+  it("size ставит вид окна в DOM, инлайн-ширины нет", () => {
+    render(<PageWindow label="Таблица" close={() => {}} size="table">x</PageWindow>);
+    const box = screen.getByRole("dialog", { name: "Таблица" });
+    expect(box.getAttribute("data-size")).toBe("table");
+    expect(box.getAttribute("style")).toBeNull();
+  });
+
+  it("старая width переводится в вид: 400 — вопрос, 640 — S, 960 — M, 1280 — L, строка CSS — таблица, без неё — M", () => {
+    const kinds = [[400, "confirm"], [640, "s"], [960, "m"], [1280, "l"], ["min(1760px, 100%)", "table"], [undefined, "m"]] as const;
+    for (const [width, kind] of kinds) expect(sizeOfWidth(width)).toBe(kind);
+    render(<PageWindow label="Старое" close={() => {}} width={1280}>x</PageWindow>);
+    expect(screen.getByRole("dialog", { name: "Старое" }).getAttribute("data-size")).toBe("l");
   });
 });

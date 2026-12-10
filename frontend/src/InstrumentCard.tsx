@@ -216,7 +216,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
   };
   const control = matings?.control ?? null;
 
-  return <PageWindow label={`Средство измерений: ${record.name}`} width={1440} close={close}>
+  return <PageWindow label={`Средство измерений: ${record.name}`} size="table" close={close}>
     <div className="panel instrument-window instrument-card" aria-busy={busy || loading}>
       <header className="instrument-card-head">
         <div className="instrument-card-title">
@@ -378,7 +378,7 @@ export function InstrumentCard({ record, onRecord, source, canEditIdentity, canE
     </div>
     {labels && <InstrumentLabelPrint instruments={[record]} close={() => setLabels(false)} />}
     {stock && <InstrumentStockWindow parent={record} close={() => setStock(false)} onChanged={onChanged} />}
-    {concession && <PageWindow label="Допуск с отклонением" width={880} close={() => { setConcession(false); setReload((value) => value + 1); }}>
+    {concession && <PageWindow label="Допуск с отклонением" size="m" close={() => { setConcession(false); setReload((value) => value + 1); }}>
       <div className="panel instrument-window"><header className="page-head"><h2>Допуск с отклонением · {record.inventory_number}</h2>
         <button type="button" className="secondary small" onClick={() => { setConcession(false); setReload((value) => value + 1); }}>Закрыть</button></header>
         <InstrumentConcession instrumentId={record.id} refreshKey={reload} />
@@ -403,7 +403,7 @@ function ReferencePicker({ rows, busy, close, choose }: {
   const [picked, setPicked] = useState(() => rows.find((row) => row.reference)?.id ?? rows[0]?.id ?? "");
   const current = rows.find((row) => row.reference);
   const row = rows.find((item) => item.id === picked);
-  return <PageWindow label="Эталон — другой замер" width={760} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Эталон — другой замер" size="s" close={() => { if (!busy) close(); }}>
     <form className="panel instrument-window" onSubmit={(event) => { event.preventDefault(); if (row && row.id !== current?.id) choose(row); }}>
       <header className="page-head"><h2>Сделать эталоном другой замер</h2></header>
       <p className="muted-text">Выбранный замер остаётся эталоном до следующего записанного годного замера.</p>

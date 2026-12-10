@@ -232,7 +232,7 @@ function InstrumentEditWindow({ instrument, kind, category: newCategory, parentI
   }
 
   const newTitle = accessory ? "принадлежность" : instrumentCategoryTitles[category].toLocaleLowerCase("ru");
-  return <PageWindow label={record ? `Изменить: ${record.inventory_number} · ${record.name}` : `Добавить: ${newTitle}`} width={1120} close={requestClose}>
+  return <PageWindow label={record ? `Изменить: ${record.inventory_number} · ${record.name}` : `Добавить: ${newTitle}`} size="l" close={requestClose}>
     <div className="panel instrument-window" aria-busy={busy}>
       <header className="page-head"><h2>{record ? <>Изменить: {record.inventory_number} · {record.name}<PreviousNumbers item={record} /></> : `Новая запись: ${newTitle}`}</h2>
         <div className="header-actions">
@@ -386,7 +386,7 @@ export function InstrumentStockWindow({ parent, close, onChanged }: { parent: Pr
       else if (reason.status === 409) { setSelected(null); setLots([]); setCursor(null); }
     } finally { setBusy(false); }
   }
-  return <PageWindow label="Принадлежность со склада" width={1080} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Принадлежность со склада" size="table" close={() => { if (!busy) close(); }}>
     <div className="panel instrument-window"><header className="page-head"><h2>Принадлежность со склада</h2><button className="secondary small" disabled={busy} onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       <form className="instrument-stock-search" onSubmit={(event) => { event.preventDefault(); void search(); }}>

@@ -89,7 +89,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
       } else setError(failureText(reason, "Разрешения не сохранены"));
     } finally { setBusy(false); }
   }
-  return <PageWindow label={`Разрешения упаковки ${project}`} close={close} width={1100}>
+  return <PageWindow label={`Разрешения упаковки ${project}`} close={close} size="table">
     <section className="panel intake-window pack-permission-window">
       <header className="page-head"><h2>Упаковка по КБ · {project}</h2><button className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="muted">Для КБ без разрешения предложим неупакованный остаток. «Разрешить ещё» — количество для дальнейшей упаковки, без уже упакованного.</p>

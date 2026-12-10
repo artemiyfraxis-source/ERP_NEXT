@@ -70,7 +70,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
     }
   }
 
-  return <PageWindow label="Исправить счёт" close={() => { if (!busy) close(); }} width={620}>
+  return <PageWindow label="Исправить счёт" close={() => { if (!busy) close(); }} size="s">
     <section className="panel machine-card ob019-countfix ob019-touch">
       <h2>Исправить счёт · {row.number}</h2>
       <p className="machine-muted">Прогоны, где «Сколько нарезано» вводили вручную. Исправление остаётся в журнале с причиной.</p>
@@ -98,7 +98,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
           {busy ? "Сохранение…" : "Исправить"}</button>
       </div>
     </section>
-    {belowDue !== null && <PageWindow label="Меньше сданного" close={() => { if (!busy) setBelowDue(null); }} width={520}>
+    {belowDue !== null && <PageWindow label="Меньше сданного" close={() => { if (!busy) setBelowDue(null); }} size="confirm">
       <section className="panel machine-card ob019-touch">
         <h2>Сдано {formatNumber(belowDue.taken)} шт, по счёту {formatNumber(belowDue.count)} — подтвердить</h2>
         <p>{formatNumber(belowDue.below)} шт сданы не с этого прогона — они могут лечь на другой прогон этой длины (например, КБ нарезан вручную, пока шёл прогон). Прогон
@@ -110,7 +110,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
         </div>
       </section>
     </PageWindow>}
-    {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} width={520}>
+    {overDue !== null && <PageWindow label="Больше тиража прогона" close={() => { if (!busy) setOverDue(null); }} size="confirm">
       <section className="panel machine-card ob019-touch">
         <h2>Больше тиража прогона на +{formatNumber(overDue)} шт — подтвердить</h2>
         <p className="ob019-dialog-note">Проверка счёта: сколько станок должен был нарезать в прогоне.</p>

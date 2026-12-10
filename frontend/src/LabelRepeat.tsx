@@ -24,7 +24,7 @@ export function repeatAsk(prints: number, copies: number, grn: string, run: () =
 
 export function RepeatConfirm({ ask, close }: { ask: RepeatAsk | null; close: () => void }) {
   if (!ask) return null;
-  return <PageWindow label={ask.title} width={560} close={close}>
+  return <PageWindow label={ask.title} size="s" close={close}>
     <div className="panel wr-ask">
       <h2>{ask.title}</h2>
       <p>{ask.text}</p>

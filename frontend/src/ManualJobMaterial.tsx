@@ -229,7 +229,7 @@ export function ManualJobMaterial({ job, close, onSaved }: {
   const current = view?.job ?? job;
   const title = `Материал ${current.number}`;
   const pending = current.status === "done" && current.material === "pending";
-  return <PageWindow label={title} close={close} width={1100}>
+  return <PageWindow label={title} close={close} size="table">
     <section className="panel mj-window">
       <header className="mj-window-head">
         <h2>{title}</h2>

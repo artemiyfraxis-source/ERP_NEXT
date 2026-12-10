@@ -242,7 +242,7 @@ function useWindowGuard(box: RefObject<HTMLElement | null>, dirty: () => boolean
     if (touched.current || dirty() || box.current?.querySelector(".tc-bar") || hasUnsaved()) setPending(() => proceed);
     else proceed();
   };
-  const dialog = pending && <PageWindow label="Несохранённые правки" width={560} close={() => setPending(null)}><div className="panel">
+  const dialog = pending && <PageWindow label="Несохранённые правки" size="confirm" close={() => setPending(null)}><div className="panel">
     <h2>Закрыть без сохранения?</h2>
     <p>В окне есть несохранённый ввод: если закрыть окно сейчас, он пропадёт.</p>
     <div className="form-actions">
@@ -295,7 +295,7 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   const setupUnits = useCardSetupUnits(card?.id ?? "");
   const head = card ?? row;
   const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
-  return <PageWindow label={label} width={1280} close={guardedClose}>
+  return <PageWindow label={label} size="table" close={guardedClose}>
     <div ref={box} className="panel tc-window" {...fieldProps}>
       {!editing && <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
         {head && <StatusChip status={head.status} />}
@@ -328,7 +328,7 @@ function OperationWindow({ code, close, children }: { code: string; close: () =>
   const box = useRef<HTMLDivElement>(null);
   const { guard, dialog: ask, fieldProps } = useWindowGuard(box);
   const guardedClose = () => guard(close);
-  return <PageWindow label={`Операция ${code}`} width={1280} close={guardedClose}>
+  return <PageWindow label={`Операция ${code}`} size="table" close={guardedClose}>
     <div ref={box} className="tc-op-window" {...fieldProps}>
       {/* Название и код — в листе карточки ниже; шапка окна — что это за окно и × */}
       <WindowHead close={guardedClose} title="Карточка операции" />

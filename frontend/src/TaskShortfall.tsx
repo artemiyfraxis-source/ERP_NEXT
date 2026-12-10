@@ -37,7 +37,7 @@ export function ShortCloseWindow({ task, close, refresh }: { task: ShortTask; cl
       setBusy(false);
     }
   }
-  return <PageWindow label="Выполнено с недостачей" width={560} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Выполнено с недостачей" size="s" close={() => { if (!busy) close(); }}>
     <div className="panel short-window">
       <div className="manual-stock-head"><div><h2>Выполнено с недостачей</h2><small>{task.number} · {task.item}</small></div>
         <button type="button" className="win-x" aria-label="Закрыть окно" onClick={close}>×</button></div>
@@ -98,7 +98,7 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
       setBusy(false);
     }
   }
-  return <PageWindow label="Сдать после доработки" width={520} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Сдать после доработки" size="s" close={() => { if (!busy) close(); }}>
     <div className="panel short-window">
       <div className="manual-stock-head"><div><h2>Сдать после доработки</h2>
         <small>Брак {defect.number} · этап {operation.position} «{operation.stage}»</small></div>
@@ -151,7 +151,7 @@ function ReasonWindow({ title, subtitle, facts, consequence, action, busyText, p
       setBusy(false);
     }
   }
-  return <PageWindow label={title} width={520} close={() => { if (!busy) close(); }}>
+  return <PageWindow label={title} size="s" close={() => { if (!busy) close(); }}>
     <div className="panel short-window">
       <div className="manual-stock-head"><div><h2>{title}</h2><small>{subtitle}</small></div>
         <button type="button" className="win-x" aria-label="Закрыть окно" onClick={close}>×</button></div>

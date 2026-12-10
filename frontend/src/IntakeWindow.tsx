@@ -103,7 +103,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
     } finally { setBusy(false); }
   }
 
-  return <PageWindow label={single ? `Приёмка ${rows[0].project} ${rows[0].item_index}` : `Принять всё ${rows[0].project}`} close={close} width={960}>
+  return <PageWindow label={single ? `Приёмка ${rows[0].project} ${rows[0].item_index}` : `Принять всё ${rows[0].project}`} close={close} size="l">
     <section className="panel intake-window">
       <header className="page-head"><h2>{single ? `Принять на склад · ${rows[0].project} ${rows[0].item_index}` : `Принять всё · ${rows[0].project}`}</h2>
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
@@ -142,7 +142,7 @@ function BeyondConfirm({ items, total, cancel, confirm }: { items: Beyond[]; tot
   const title = items.length > 1 ? `Сверх сданного цехом — ${items.length} КБ`
     : items[0].hasTasks ? `Цех сдал по заданиям ${formatNumber(items[0].handed)}, принимаете ${formatNumber(items[0].quantity)}`
       : `У КБ нет заданий в ERP — принимаете ${formatNumber(items[0].quantity)}`;
-  return <PageWindow label={title} close={cancel} width={640}>
+  return <PageWindow label={title} close={cancel} size="s">
     <section className="panel intake-window intake-confirm">
       <header className="page-head"><h2>{title}</h2></header>
       <table className="grid compact intake-window-table">
@@ -200,7 +200,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
     finally { setBusy(false); }
   }
 
-  return <PageWindow label={`Акт приёмки ${act.grn}`} close={close} width={640}>
+  return <PageWindow label={`Акт приёмки ${act.grn}`} close={close} size="s">
     <section className="panel intake-window intake-act">
       <header className="page-head"><h2>{`Акт приёмки ${act.grn}`}</h2><QualityChip passport={act} quietLegacy />
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>

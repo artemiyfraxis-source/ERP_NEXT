@@ -404,7 +404,7 @@ export function OperatorExecution({ execution, tasks, busy, mutate, readOnly = f
       {hiddenBoxes > 0 && <button type="button" className="secondary" aria-expanded={false} onClick={() => setAllBoxes(true)}>ещё {hiddenBoxes}…</button>}
     </div>}
     {/* Исправление — окном, как «Сдать работу» (владелец 14.10: формы правки — окнами), с «Отмена» и своим отказом. */}
-    {!readOnly && correctingBox && <PageWindow label="Исправить коробку" width={560} close={() => setCloseAsk((count) => count + 1)}>
+    {!readOnly && correctingBox && <PageWindow label="Исправить коробку" size="s" close={() => setCloseAsk((count) => count + 1)}>
       <BoxCorrection key={correctingBox.id} box={correctingBox} stage={stageOf(tasks, correctingBox)} busy={busy} mutate={mutate} onBehalfOf={onBehalfOf} closeAsk={closeAsk}
         onCancel={() => setCorrecting("")} onDone={(number, box) => { setCorrecting(""); onCorrected(number, box); }} />
     </PageWindow>}

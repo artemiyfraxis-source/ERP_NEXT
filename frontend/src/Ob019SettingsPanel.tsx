@@ -1309,7 +1309,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
         {differentJob && <button type="button" className="secondary" onClick={openRunningJob}>К заданию на станке</button>}
       </>}
     </section>}
-    {confirmLoad && (shownPlan || due) && !sourceProblem && <PageWindow label="Загрузить в станок" close={dismissLoad} width={760}>
+    {confirmLoad && (shownPlan || due) && !sourceProblem && <PageWindow label="Загрузить в станок" close={dismissLoad} size="s">
       <section className="panel machine-card">
       <h2>Загрузить в станок · {inventory}</h2>
       {shownPlan ? <p>{shownPlan.number} · {shownPlan.wire} · {shownPlan.length_mm} мм · {shownPlan.quantity ?? EMPTY} шт</p>
@@ -1329,7 +1329,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
       </div>
       </section>
     </PageWindow>}
-    {overDue && <PageWindow label="Сверх задания" close={() => { if (!sending) setOverDue(null); }} width={520}>
+    {overDue && <PageWindow label="Сверх задания" close={() => { if (!sending) setOverDue(null); }} size="confirm">
       <section className="panel machine-card ob019-touch">
         <h2>Сверх задания +{overDue.excess} шт — подтвердить</h2>
         <p className="ob019-dialog-note">Проверка тиража: сколько ещё осталось нарезать по группе резки.</p>
@@ -1341,7 +1341,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
         </div>
       </section>
     </PageWindow>}
-    {batchDue && <PageWindow label="Записать в станок" close={() => { if (!sending) setBatchDue(null); }} width={680}>
+    {batchDue && <PageWindow label="Записать в станок" close={() => { if (!sending) setBatchDue(null); }} size="confirm">
       <section className="panel machine-card">
         <h2>Записать в станок · {inventory}</h2>
         {rowTable(rowsOf(batchDue), "Значения совпадают со станком.")}
@@ -1353,7 +1353,7 @@ export function Ob019SettingsPanel({ inventory, equipmentId, live = null, old = 
         </div>
       </section>
     </PageWindow>}
-    {confirmReset && <PageWindow label="Новый тираж" close={() => { if (!sending) setConfirmReset(null); }} width={620}>
+    {confirmReset && <PageWindow label="Новый тираж" close={() => { if (!sending) setConfirmReset(null); }} size="confirm">
       <section className="panel machine-card">
         <h2>Новый тираж</h2>
         <p>{confirmReset.description}</p>

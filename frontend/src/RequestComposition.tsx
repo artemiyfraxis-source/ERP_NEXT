@@ -95,7 +95,7 @@ export function RequestComposition({ project, projectKey, scope, canAct, onSaved
   }
 
   return <section className="rq-composition" aria-label="Состав ЗКП проекта">
-    {actionId && actions && lines.find((line) => line.id === actionId) && <PageWindow label="Действия по заявке" close={() => setActionId(null)} width={1280}>
+    {actionId && actions && lines.find((line) => line.id === actionId) && <PageWindow label="Действия по заявке" close={() => setActionId(null)} size="table">
       <div className="filters"><h3>Действия по заявке</h3><button type="button" className="secondary small" onClick={() => setActionId(null)}>Закрыть</button></div>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {actions(lines.find((line) => line.id === actionId)!, async () => {

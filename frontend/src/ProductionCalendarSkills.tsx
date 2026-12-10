@@ -131,7 +131,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const overlaps = overlappingAbsences(absences);
   const toggleDay = (day: number) => setShift({ ...shift, weekdays: shift.weekdays.includes(day) ? shift.weekdays.filter((value) => value !== day) : [...shift.weekdays, day].sort() });
 
-  return <PageWindow label="Календарь цеха" width={960} close={requestClose}><div className="psk-window production-calendar">
+  return <PageWindow label="Календарь цеха" size="table" close={requestClose}><div className="psk-window production-calendar">
     <header className="psk-head"><div><h2>Календарь цеха</h2></div><button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button></header>
     <div className="pcal-body">
       <section className="calendar-block" aria-label="Смена">
@@ -185,7 +185,7 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
       <button type="button" className="primary" disabled={busy || stale || Boolean(hoursProblem)} onClick={() => void save()}>Сохранить календарь</button>
     </footer>
-    {asking && <PageWindow label="Несохранённые изменения календаря" width={560} close={() => setAsking(false)}><div className="panel">
+    {asking && <PageWindow label="Несохранённые изменения календаря" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Изменения календаря цеха (смена, нерабочие дни, отсутствия) будут потеряны.</p>
       <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
         <button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться к календарю</button>
@@ -402,7 +402,7 @@ export function SkillsForm({ operators, close }: {
     </td>;
   };
 
-  return <PageWindow label="Компетенции" width={width} close={requestClose}><div className="psk-window">
+  return <PageWindow label="Компетенции" size="table" close={requestClose}><div className="psk-window">
     <header className="psk-head">
       <div><h2>Компетенции</h2><small>Пока на операцию не заведён ни один монтажник, допуск к ней не проверяется. Без допуска назначить можно — план предупредит.</small></div>
       <button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button>
@@ -447,7 +447,7 @@ export function SkillsForm({ operators, close }: {
       <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
       <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0 || Boolean(status?.stale)} onClick={() => void save()}>{saveLabel}</button>
     </footer>
-    {asking && <PageWindow label="Несохранённые изменения компетенций" width={560} close={() => setAsking(false)}><div className="panel">
+    {asking && <PageWindow label="Несохранённые изменения компетенций" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2>
       <p>{changed.length ? `Не сохранено ${changesWord(changed.length)}: ${touchedPeople.map((id) => nameOf(id)).join(", ")}.` : "Есть поля с ошибкой."} Они будут потеряны.</p>
       <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>

@@ -38,7 +38,7 @@ export function ShipmentDocsWindow({ shipment, rights, reload, close }: {
   const [layout, setLayout] = useState(false);
   const upd = updState(shipment);
   const active = ACTIVE.includes(shipment.status);
-  return <PageWindow label={`Документы отправки ${shipmentTitle(shipment)}`} close={close} width={640}>
+  return <PageWindow label={`Документы отправки ${shipmentTitle(shipment)}`} close={close} size="s">
     <section className="panel intake-window intake-docs-window">
       <header className="page-head"><h2>Документы отправки · {shipmentTitle(shipment)}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <Banners error={error || printError} notice={notice} />

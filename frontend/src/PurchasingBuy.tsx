@@ -260,7 +260,7 @@ export function PurchasingBuy({ readOnly = false, onOpenRfq, onOpenOrder }: {
       )}
 
       {opened && (
-        <PageWindow label={`${opened.supplier} · ${opened.tag}`} close={() => setOpenKey(null)} width={1180} dismissable>
+        <PageWindow label={`${opened.supplier} · ${opened.tag}`} close={() => setOpenKey(null)} size="table" dismissable>
           <div className="panel buy-window">
             <div className="buy-window-head">
               <h2>{opened.supplier}</h2>
@@ -397,7 +397,7 @@ function LetterWindow({ card, canRequest, onClose, onRequested, onConflict }: {
   }
 
   return (
-    <PageWindow label={`Запрос счёта · ${card.supplier}`} close={onClose} width={900}>
+    <PageWindow label={`Запрос счёта · ${card.supplier}`} close={onClose} size="m">
       <div className="panel buy-window">
         <div className="buy-window-head">
           <h2>Запрос счёта · {card.supplier}</h2>
@@ -493,7 +493,7 @@ function PayWindow({ card, withFile, onClose, onPaid, onConflict }: {
 
   const title = withFile ? "Внести ПП" : "Оплачено";
   return (
-    <PageWindow label={`${title} · ${number}`} close={() => { if (!busy) onClose(); }} width={820}>
+    <PageWindow label={`${title} · ${number}`} close={() => { if (!busy) onClose(); }} size="m">
       <form className="panel buy-window" onSubmit={(event) => void submit(event)}>
         <div className="buy-window-head">
           <h2>{title} · {number}</h2>

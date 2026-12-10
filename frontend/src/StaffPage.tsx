@@ -375,7 +375,7 @@ function EmployeeForm({ data, labels, editing, actorIsSuperadmin, busy, onChange
   const storedLevel = stored?.access_level;
   const levelLocked = !actorIsSuperadmin && data.levels.some((level) => level.full && level.key === storedLevel);
   const setManager = (text: string) => onChange({ ...draft, managerText: text, manager_id: managerIdByLabel.get(text.trim()) ?? null });
-  return <PageWindow label={creating ? "Новый сотрудник" : "Правка сотрудника"} width={1100} close={onCancel}><div className="panel" id="staff-edit-form">
+  return <PageWindow label={creating ? "Новый сотрудник" : "Правка сотрудника"} size="l" close={onCancel}><div className="panel" id="staff-edit-form">
     <h2>{creating ? "Новый сотрудник" : `Правка: ${draft.name}`}</h2>
     <section className="staff-form-block" aria-labelledby="staff-form-hr">
       <h3 id="staff-form-hr">Кадры</h3>

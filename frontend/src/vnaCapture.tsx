@@ -285,7 +285,7 @@ function UserVnaCapture({ instruments, onFile, onBusy, disabled = false, childre
         setInstrumentId(chosen); setAgentId(arinst ? remembered?.id ?? "" : ""); setAgents(null); setError(""); setGuide(false); setPc(arinst ? remembered?.pc ?? "" : ""); setTransfer(null); setNotice(""); setOpened(true);
       }}>Снять с ВАЦ</button>
     </div>
-    {opened && <PageWindow label="Снять с ВАЦ" width={680} close={close}><div className="panel">
+    {opened && <PageWindow label="Снять с ВАЦ" size="s" close={close}><div className="panel">
       <h2>Снять с ВАЦ</h2>
       {configured.length ? <label>Средство измерений<select name="vna_instrument_id" value={instrumentId} disabled={busy || transferring} onChange={(event) => {
         const arinst = configured.find((item) => item.id === event.target.value)?.vna_app === "Arinst VL";

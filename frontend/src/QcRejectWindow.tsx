@@ -62,7 +62,7 @@ export function QcRejectWindow({ mode = "reject", serialId, number, defects, sto
   const ready = value.length > 0 && value.every((defect) => defect.name.trim() && defect.location.trim());
   const rework = mode === "rework";
   const heading = `${rework ? "На доработку" : "Брак"} · ${number}`;
-  return <PageWindow label={heading} width={760} close={close} replace>
+  return <PageWindow label={heading} size="s" close={close} replace>
     <form className="panel qc-reject" onSubmit={(event) => {
       event.preventDefault();
       if (ready && !busy) submit(value.map((defect) => (defect.code
@@ -98,7 +98,7 @@ export function QcDecisionWindow({ group, item, busy, error, close, submit }: {
     : group.defect ? `${group.defect.quantity} шт · ${group.defect.character} — ${group.defect.description}`
       : `${group.rejection?.rejected ?? 0} шт · ${group.rejection?.character ?? ""} — ${group.rejection?.description ?? ""}`;
   const ready = Boolean(disposition && act.trim());
-  return <PageWindow label={`Решение по браку ${number}`} width={760} close={close} replace>
+  return <PageWindow label={`Решение по браку ${number}`} size="s" close={close} replace>
     <form className="panel qc-reject" onSubmit={(event) => { event.preventDefault(); if (ready && !busy) submit(disposition as QcDisposition, act.trim()); }}>
       <div className="manual-stock-head"><h2>Решение по браку · <span className="tabular">{number}</span></h2><span className="qc-window-head">{subject}</span></div>
       {error && <div className="error-banner" role="alert">{error}</div>}

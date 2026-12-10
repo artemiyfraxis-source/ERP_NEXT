@@ -316,7 +316,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   // нормы или без её полосы окно было тупиком (повторный обход 10.12.2026) — кнопка неактивна, причина и ссылка на ЭТК под ней.
   const vswrFiles = Boolean(canQuality && serialKb && kb && kb.vswr_mode !== "none");
   const filesRefusal = vswrFiles && card?.norm ? vswrFilesRefusal(card.norm) : "";
-  return <PageWindow label={`ОТК · проект ${projectLabel(project.project)}`} close={close} width={1280} hidden={hidden}>
+  return <PageWindow label={`ОТК · проект ${projectLabel(project.project)}`} close={close} size="table" hidden={hidden}>
     <div className="panel qcp qcwp">
       <header className="qcp-head">
         <h2>{projectLabel(project.project)}</h2>
