@@ -1,0 +1,67 @@
+/* Генератор ЭТК: шаги «Исходные данные → Проверка → Выпуск» и список «Проверка» (RD9). */
+.tcgen .gen-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
+.tcgen .gen-step { min-width: 0; }
+.tcgen .gen-step-face { width: 100%; height: 100%; display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: 10px; background: var(--card); color: var(--foreground); font: inherit; text-align: left; }
+.tcgen button.gen-step-face { cursor: pointer; }
+.tcgen button.gen-step-face:hover { border-color: var(--chip-box); }
+.tcgen button.gen-step-face:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.tcgen .gen-step.is-current .gen-step-face { border-color: var(--primary); box-shadow: inset 0 -3px 0 var(--primary); }
+.tcgen .gen-step-num { flex: none; display: inline-grid; place-items: center; width: 26px; height: 26px; border: 1px solid var(--border); border-radius: 50%;
+  color: var(--muted-foreground); font-size: 13px; font-weight: 700; }
+.tcgen .gen-step-num.done { border-color: var(--tone-ok); background: var(--tone-ok); color: var(--on-accent); }
+.tcgen .gen-step-text { min-width: 0; display: grid; gap: 1px; }
+.tcgen .gen-step-text strong { font-size: 14px; font-weight: 600; }
+.tcgen .gen-step-text small { overflow: hidden; color: var(--muted-foreground); font-size: 12.5px; white-space: nowrap; text-overflow: ellipsis; }
+.tcgen .gen-step-text small.tone-danger { color: var(--tone-danger); }
+.tcgen .gen-step-text small.tone-warn { color: var(--tone-warn); }
+.tcgen .gen-step-text small.tone-ok { color: var(--tone-ok); }
+
+.tcgen .gen-check-left { color: var(--tone-warn); font-size: 12.5px; font-weight: 600; }
+.tcgen .gen-check-left.tone-ok { color: var(--tone-ok); }
+.tcgen .gen-check-empty { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.tcgen .gen-check-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.tcgen .gen-check-row { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 8px 10px;
+  border: 1px solid var(--warn-border); border-radius: 8px; background: var(--warn-soft); font-size: 13px; line-height: 1.4; }
+.tcgen .gen-check-row.is-block { border-color: var(--tone-danger); background: var(--danger-soft); }
+.tcgen .gen-check-row.is-done { border-color: var(--border); background: var(--card); color: var(--muted-foreground); }
+.tcgen .gen-check-mark { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; background: var(--tone-warn); color: var(--on-accent);
+  font-size: 13px; font-weight: 700; }
+.tcgen .is-block .gen-check-mark { background: var(--tone-danger); }
+.tcgen .is-done .gen-check-mark { background: var(--tone-ok); }
+.tcgen .gen-check-what { min-width: 0; overflow-wrap: anywhere; }
+.tcgen .gen-check-what strong { color: var(--foreground); font-weight: 600; }
+.tcgen .gen-check-acts { display: flex; flex-direction: column; align-items: stretch; gap: 6px; width: 184px; }
+.tcgen .gen-check-acts > button { white-space: nowrap; }
+.tcgen .gen-check-reason { display: flex; gap: 6px; align-items: center; }
+.tcgen .gen-check-reason input { width: 220px; }
+.tcgen .gen-check-accepted { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; color: var(--muted-foreground); font-size: 12.5px; }
+.tcgen .gen-check-accepted .link-button { padding: 0; font-size: inherit; }
+
+.tcgen .gen-changes-wrap { max-height: 320px; overflow: auto; }
+.tcgen .gen-changes-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tcgen .gen-changes-table th { position: sticky; top: 0; padding: 5px 8px; background: var(--table-head); color: var(--table-head-fg); font-weight: 600; text-align: left; }
+.tcgen .gen-changes-table td { padding: 5px 8px; border-top: 1px solid var(--sheet-line); vertical-align: top; overflow-wrap: anywhere; }
+.tcgen .gen-change-old { color: var(--muted-foreground); text-decoration: line-through; }
+
+/* Строка действий «Проверки»: причина недоступного выпуска — строкой над кнопками, кнопки не переносят подпись. */
+.tcgen .gen-foot.is-check { flex-wrap: wrap; row-gap: 6px; }
+.tcgen .gen-foot.is-check > button { white-space: nowrap; }
+.tcgen .gen-foot .gen-foot-why { order: -1; flex: 1 0 100%; min-width: 0; color: var(--tone-warn); font-size: 12.5px; text-align: right; }
+.tcgen .gen-foot .gen-foot-back { margin-right: auto; }
+.tcgen .gen-steps { scroll-margin-top: 84px; }
+/* В окне ЭТК: «Итог» с закреплённой строкой действий помещается в окно под его шапкой. */
+.tc-window .tcgen .gen-side { top: 64px; max-height: calc(100dvh - 140px); }
+.tc-window .tcgen .gen-foot { bottom: 0; }
+.tcgen .gen-draft-state { color: var(--foreground); font-size: 12.5px; }
+
+@media (max-width: 1100px) {
+  .tcgen .gen-steps { grid-template-columns: minmax(0, 1fr); }
+  .tcgen .gen-check-row { grid-template-columns: 24px minmax(0, 1fr); }
+  .tcgen .gen-check-acts { grid-column: 2; justify-content: flex-start; max-width: none; }
+}
+@media (pointer: coarse) {
+  .tcgen .gen-step-face, .tcgen .gen-check-acts button { min-height: 44px; }
+}
+.tcgen .gen-input-part { display: contents; }
+.tcgen .gen-input-part[hidden] { display: none; }

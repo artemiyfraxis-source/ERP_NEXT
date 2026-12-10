@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
-import { pressBuild } from "./test/pressBuild";
+import { backToInput, pressBuild, toCheck } from "./test/pressBuild";
 
 /* «Ручная сборка» (владелец 04.10, схема первой — 05.10): кастомный провод, под который типовые генераторы не подходят. */
 const card: ProjectTechcard = {
@@ -151,7 +151,7 @@ it("draws the diagram first: adds a block, puts library operations into it by a 
   ]);
 
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config).toMatchObject({ mode: "manual", assemblyIndex: "КБ7", assemblyName: "Провод нетиповой 300мм", partQty: 10 });
@@ -206,16 +206,20 @@ it("adds several cards at once into the selected block and deletes a block with 
 it("does not build an empty list, an own operation without a name or an empty block", async () => {
   const onBuild = mount();
   await openManual();
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Ручная сборка: добавьте хотя бы одну операцию — из библиотеки или свою.");
+  // Блокирующее — строкой «Проверки», выпуск закрыт; «← Исходные данные» — снова форма.
+  pressBuild();
+  expect(within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText(/Ручная сборка: добавьте хотя бы одну операцию — из библиотеки или свою/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Выпустить ЭТК" })).toBeDisabled();
+  backToInput();
   fireEvent.click(screen.getByRole("button", { name: "+ Своя операция" }));
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Ручная сборка: операция 1 — укажите название своей операции.");
+  pressBuild();
+  expect(within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText(/Ручная сборка: операция 1 — укажите название своей операции/)).toBeInTheDocument();
+  backToInput();
   fireEvent.change(screen.getByLabelText("Название операции 1"), { target: { value: "Сборка" } });
   fireEvent.click(screen.getByRole("button", { name: "+ Блок" }));
   fireEvent.change(screen.getByLabelText("Название блока"), { target: { value: "Трубка" } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Ручная сборка: блок «Трубка» без операций — добавьте операцию или удалите блок.");
+  pressBuild();
+  expect(within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText(/Ручная сборка: блок «Трубка» без операций — добавьте операцию или удалите блок/)).toBeInTheDocument();
   expect(onBuild).not.toHaveBeenCalled();
 });
 
@@ -264,17 +268,16 @@ it("opens a card built by hand on its tab with its blocks, keeps them across tab
 
   fireEvent.click(screen.getByRole("tab", { name: "Межплатная" }));
   expect(screen.queryByLabelText("Название операции 1")).not.toBeInTheDocument();
-  // Типовая вкладка по карте, собранной вручную, — только после подтверждения.
-  const confirm = vi.spyOn(window, "confirm").mockImplementation((text) => !String(text).includes("ручной сборкой"));
-  pressBuild("Пересобрать");
-  expect(confirm).toHaveBeenCalledWith(expect.stringContaining("Техкарта КБ7 собрана ручной сборкой.\n\nСобрать по вкладке «Межплатная»?"));
-  expect(screen.getByRole("alert")).toHaveTextContent("Сборка отменена — техкарта осталась ручной сборкой.");
+  // Типовая вкладка по карте, собранной вручную: строка «Проверки» с возвратом к ручной сборке.
+  toCheck();
+  const row = within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText("ЭТК была ручной сборкой.").closest("li")!;
+  expect(row).toHaveTextContent("Сборка по вкладке «Межплатная» заменит ручной список операций.");
   expect(onBuild).not.toHaveBeenCalled();
+  fireEvent.click(within(row).getByRole("button", { name: "Вернуться к ручной сборке" }));
 
-  fireEvent.click(await screen.findByText("Ручная сборка", { selector: "[role=tab]" }, { timeout: 10000 }));
+  expect(await screen.findByText("Ручная сборка", { selector: "[role=tab][aria-selected=true]" }, { timeout: 10000 })).toBeInTheDocument();
   pick(/Провод с лепестком/);
   expect(screen.getByLabelText("Название операции 2")).toHaveValue("Пайка экрана");
-  confirm.mockImplementation(() => true);
   pressBuild("Пересобрать");
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][0].ops.map((op: Record<string, unknown>) => op.seq)).toEqual([4, 7]);
@@ -402,7 +405,7 @@ it("shows block kinds, the master's check and the КД marks of operations, and 
   expect(screen.queryByLabelText("Вид блока")).not.toBeInTheDocument(); // итог — всегда изделие
 
   vi.spyOn(window, "confirm").mockImplementation(() => true);
-  fireEvent.click(screen.getByRole("button", { name: "Пересобрать" }));
+  pressBuild("Пересобрать");
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config.route.blocks).toEqual([

@@ -109,7 +109,7 @@ it("a draft whose project is gone cannot be issued and says why at the top", asy
   });
   render(<EtkSheet card={draft} principal={technologist} onChange={vi.fn()} />);
   expect(await screen.findByText(/Проект 614К\.1 удалён — черновик ЭТК КБ2 можно только посмотреть/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Выдать ЭТК" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Выпустить ЭТК" })).toBeDisabled();
 });
 
 it("reports typed-but-unsaved input to the page that holds the sheet (onDirtyChange) and clears it on cancel", async () => {

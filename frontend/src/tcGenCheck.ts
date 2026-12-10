@@ -1,0 +1,199 @@
+/*
+ * Шаг «Проверка» генератора ЭТК (аудит 09.12, очередь 9): всё, что генератор не решил сам или что выглядит неверно, —
+ * одним списком на одном экране, у каждой строки своё действие. Блокирующее (форма не собирается, сервер отказал)
+ * держит выпуск, пока его не исправят; предупреждение выпуск не держит (владелец: на время испытаний количества
+ * предупреждают, жёсткие пределы остаются жёсткими) — его исправляют или принимают как есть с причиной.
+ *
+ * Здесь только данные: что проверить и куда вести исправление (`target`). Кнопки вешает генератор.
+ */
+
+export type CheckLevel = "block" | "warn";
+
+/** Куда ведёт «Исправить…»: поле формы по подписи, распиновка разъёма, карточка или норма операции «Итога»,
+ *  строка состава, вкладка ручной сборки, схема ПФ, свежая ЭТК с сервера. */
+export type CheckTarget =
+  | { kind: "field"; label: string }
+  | { kind: "pinout"; id: string }
+  | { kind: "card"; label: string }
+  | { kind: "time"; label: string }
+  | { kind: "kitRemove"; art: string }
+  | { kind: "manualTab" }
+  | { kind: "route" }
+  | { kind: "form" }
+  | { kind: "reload" };
+
+export interface CheckItem {
+  /** Ключ строки: по нему помнится «Принять как есть» (текст без лишних пробелов). */
+  id: string;
+  level: CheckLevel;
+  title: string;
+  text: string;
+  target?: CheckTarget;
+  /** Подпись кнопки исправления; без неё — «Исправить…». */
+  fixLabel?: string;
+  /** Где это правится, когда в форме поля нет (справочник). */
+  where?: string;
+}
+
+/** Принятое как есть: ключ строки → причина (пишется в снимок формы сборки). */
+export type Accepted = Record<string, string>;
+
+export interface CheckInput {
+  topology?: string[];
+  numbers?: Array<{ label: string; error: string }>;
+  formError?: { text: string; field?: string } | null;
+  routeProblem?: string;
+  manualProblem?: string;
+  /** Сервер не собрал ЭТК из формы (предпросмотр) или отказал при сохранении/выпуске. */
+  serverError?: string;
+  /** Отказ «ЭТК изменилась после того, как вы открыли форму» — ведёт к свежей ЭТК. */
+  conflict?: string;
+  pinout?: Array<{ id: string; key: string; conn: string }>;
+  unusedKit?: string[];
+  canRemoveKit?: boolean;
+  warnings?: string[];
+  /** Карта собрана «Ручной сборкой», а собирается по вкладке: ручной список операций не сохранится. */
+  savedManualTab?: string;
+  opsWithoutCard?: Array<{ label: string; number: number }>;
+  /** ЭТК, которую сервер собрал из формы без записи. */
+  preview?: { warnings: string[]; operations: Array<Record<string, unknown>>; hasRoute: boolean } | null;
+  /** Метки операций «Итога» — поле нормы времени ищется по названию операции. */
+  opLabels?: string[];
+}
+
+export const checkId = (text: string) => text.replace(/\s+/g, " ").trim();
+/** Без маркера списка; десятичная точка числа — запятой («0.5 мм²» → «0,5 мм²»), артикул («P0.6») — как есть. */
+const clean = (text: string) => checkId(text.replace(/^[•·\-\s]+/, "").replace(/(^|[\s(–—])(\d+)\.(\d+)(?=[\s)–—,;:]|$)/g, "$1$2,$3"));
+
+/** Предупреждения формы: провод вне диапазона контакта ведёт к полю «Терминал А1». */
+function formWarning(text: string): CheckItem {
+  const shown = clean(text);
+  // «… вне диапазона терминала A «…»» — сторона латиницей (A/B), поле формы — «Терминал А1».
+  const terminal = /вне диапазона терминала\s+([АВAB])(\d*)\s/.exec(shown);
+  if (terminal) {
+    const side = terminal[1] === "A" ? "А" : terminal[1] === "B" ? "В" : terminal[1];
+    return { id: checkId(text), level: "warn", title: "Провод не подходит к контакту", text: shown.replace(/терминала\s+[AB](\d*)\s/, (_all, n: string) => `терминала ${side}${n} `),
+      target: { kind: "field", label: `Терминал ${side}${terminal[2] || "1"}` }, fixLabel: "Сменить контакт…" };
+  }
+  return { id: checkId(text), level: "warn", title: "Предупреждение формы", text: shown, target: { kind: "form" }, fixLabel: "К форме" };
+}
+
+/** Предупреждения собранной сервером ЭТК: «Операция 4 (Опрессовка …): не задана норма времени» → поле нормы. */
+function serverWarning(text: string, labels: string[]): CheckItem {
+  let shown = clean(text);
+  const raw = /^Операция\s+(\d+)\s+\((.+?)\):\s*(.+)$/.exec(shown);
+  // Сервер называет операцию кодом карточки («PRS_TERMINAL_auto») — на экране её название из «Итога» по номеру.
+  if (raw && /^[A-Za-z0-9_+.,\-]+$/.test(raw[2]) && labels[Number(raw[1]) - 1]) shown = `Операция ${raw[1]} (${labels[Number(raw[1]) - 1]}): ${raw[3]}`;
+  const op = /^Операция\s+(\d+)\s+\((.+?)\):\s*(.+)$/.exec(shown);
+  const label = op ? labels.find((item) => item === op[2] || op[2].includes(item) || item.includes(op[2])) : undefined;
+  if (op && /не задана норма времени/.test(op[3])) {
+    return { id: checkId(text), level: "warn", title: "Нет нормы времени", text: `Операция ${op[1]} «${op[2]}» — в ЭТК время будет «не задано».`,
+      ...(label ? { target: { kind: "time", label } as CheckTarget, fixLabel: "Задать время…" } : { where: "норма — в «Шаблонах техкарт» → «Операции»" }) };
+  }
+  if (op && /нет карточки/.test(op[3])) {
+    return { id: checkId(text), level: "warn", title: "Нет карточки операции", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
+      ...(label ? { target: { kind: "card", label } as CheckTarget, fixLabel: "Выбрать карточку…" } : {}) };
+  }
+  if (op && /не заполнен ход операции/.test(op[3])) {
+    return { id: checkId(text), level: "warn", title: "Пустой ход операции", text: `Операция ${op[1]} «${op[2]}»: монтажник не увидит шагов.`,
+      where: "ход операции — в «Шаблонах техкарт» → «Операции»" };
+  }
+  if (op && /нет нормы терминала/.test(op[3])) {
+    return { id: checkId(text), level: "warn", title: "Нет нормы обжима", text: `Операция ${op[1]} «${op[2]}»: ${op[3]} — в ЭТК высота обжима будет «нет в базе».`,
+      where: "нормы — в «Базе данных» → «Терминалы»" };
+  }
+  return { id: checkId(text), level: "warn", title: "Предупреждение сборки", text: shown };
+}
+
+const KVT = /производитель по умолчанию — КВТ\s*([^;—"\\]*)/;
+
+/** Термоусадка без читаемого производителя: взята КВТ того же типа и размера (владелец 17.11) — сказать прямо. */
+function kvtDefaults(operations: Array<Record<string, unknown>>): CheckItem[] {
+  const found = new Map<string, string[]>();
+  operations.forEach((op, index) => {
+    const hit = KVT.exec(JSON.stringify(op));
+    if (!hit) return;
+    const series = hit[1].trim() || "КВТ";
+    const name = String(op.label ?? op.name ?? op.code ?? "").replace(/^[A-Z0-9_+.()-]+\s*\|\s*/, "").trim();
+    found.set(series, [...(found.get(series) || []), `${op.position ?? index + 1}${name ? ` «${name}»` : ""}`]);
+  });
+  return [...found.entries()].map(([series, ops]) => ({
+    id: checkId(`КВТ по умолчанию: ${series}`), level: "warn" as const, title: "Термоусадка без производителя — взята КВТ",
+    text: `${series} — по умолчанию, в составе производитель не читается. Операции: ${ops.join(", ")}.`,
+    where: "производителя трубки — в составе КБ",
+  }));
+}
+
+/** Строка состава «SXH-001T-P0.6 × 8 — контакт» → артикул. */
+export const kitArt = (line: string) => line.split(" — ")[0].split(" × ")[0].trim();
+
+/** Всё, что показывает шаг «Проверка», в порядке: блокирующее сверху, потом предупреждения формы, потом сервера. */
+export function collectChecks(input: CheckInput): CheckItem[] {
+  const items: CheckItem[] = [];
+  const block = (id: string, title: string, text: string, target?: CheckTarget, fixLabel?: string) =>
+    items.push({ id: checkId(id), level: "block", title, text: clean(text), ...(target ? { target } : {}), ...(fixLabel ? { fixLabel } : {}) });
+  if (input.conflict) block(input.conflict, "ЭТК изменили, пока вы проверяли", input.conflict, { kind: "reload" }, "Открыть свежую ЭТК");
+  (input.topology || []).forEach((text) => block(text, "Схема жгута не сходится", text, { kind: "form" }, "К форме"));
+  const numbers = input.numbers || [];
+  numbers.forEach((item) => block(`число:${item.label}`, "Неверное число", `Поле «${item.label}»: ${item.error}.`, { kind: "field", label: item.label }, "К полю"));
+  const numberText = new Set(numbers.map((item) => checkId(`Поле «${item.label}»: ${item.error}.`)));
+  if (input.formError && !numberText.has(checkId(input.formError.text)) && !(input.topology || []).length) {
+    block(input.formError.text, "Форма не собирается", input.formError.text,
+      input.formError.field ? { kind: "field", label: input.formError.field } : { kind: "form" }, input.formError.field ? undefined : "К форме");
+  }
+  if (input.manualProblem) block(input.manualProblem, "Ручная сборка не готова", input.manualProblem, { kind: "form" }, "К форме");
+  if (input.routeProblem) block(input.routeProblem, "Схема ПФ не подходит", input.routeProblem, { kind: "route" }, "К схеме ПФ");
+  if (input.serverError) block(input.serverError, "Сервер не собрал ЭТК", input.serverError, { kind: "form" }, "К форме");
+
+  const pinout = input.pinout || [];
+  if (pinout.length) {
+    items.push({ id: checkId(`Распиновка не проверена: ${pinout.map((end) => end.key).join(", ")}`), level: "warn",
+      title: "Распиновка не проверена", text: `${pinout.map((end) => `${end.key}${end.conn ? ` ${end.conn}` : ""}`).join(", ")} — проверьте контакты на схеме, даже если порядок прямой.`,
+      target: { kind: "pinout", id: pinout[0].id }, fixLabel: "Проверить распиновку" });
+  }
+  (input.unusedKit || []).forEach((line) => items.push({
+    id: checkId(`Состав вне операций: ${line}`), level: "warn", title: "Состав не вошёл в операции",
+    text: `${line} — монтажник его не получит.`,
+    ...(input.canRemoveKit ? { target: { kind: "kitRemove", art: kitArt(line) } as CheckTarget, fixLabel: "Убрать из состава" } : { where: "контакт — в поле «Терминал» разъёма, провод — в «Кабелях»" }),
+  }));
+  (input.opsWithoutCard || []).forEach((op) => items.push({
+    id: checkId(`Без карточки: ${op.label}`), level: "warn", title: "Операция без карточки",
+    text: `${op.number} «${op.label}» не войдёт в ЭТК.`, target: { kind: "card", label: op.label }, fixLabel: "Выбрать карточку…",
+  }));
+  if (input.savedManualTab) {
+    items.push({ id: checkId(`Ручная сборка → ${input.savedManualTab}`), level: "warn", title: "ЭТК была ручной сборкой",
+      text: `Сборка по вкладке «${input.savedManualTab}» заменит ручной список операций.`, target: { kind: "manualTab" }, fixLabel: "Вернуться к ручной сборке" });
+  }
+  const seen = new Set(items.map((item) => item.id));
+  for (const text of input.warnings || []) {
+    const item = formWarning(text);
+    if (!seen.has(item.id)) { seen.add(item.id); items.push(item); }
+  }
+  if (input.preview) {
+    const shownForm = new Set((input.warnings || []).map(clean));
+    for (const text of input.preview.warnings) {
+      // «Состав КБ не вошёл…» сервер пишет только для принятого «без них»; строки состава уже выше.
+      if (/^Состав КБ не вошёл/.test(text) || shownForm.has(clean(text))) continue;
+      const item = serverWarning(text, input.opLabels || []);
+      if (!seen.has(item.id)) { seen.add(item.id); items.push(item); }
+    }
+    for (const item of kvtDefaults(input.preview.operations)) if (!seen.has(item.id)) { seen.add(item.id); items.push(item); }
+    if (!input.preview.hasRoute && input.preview.operations.length) {
+      items.push({ id: "Нет схемы ПФ", level: "warn", title: "Нет схемы ПФ", text: "Собранная ЭТК без схемы полуфабрикатов — задания разобьются по операциям.", target: { kind: "route" }, fixLabel: "К схеме ПФ" });
+    }
+  }
+  return items;
+}
+
+export const blockingCount = (items: CheckItem[]) => items.filter((item) => item.level === "block").length;
+
+/** «Осталось N»: блокирующие и непринятые предупреждения. */
+export const openCount = (items: CheckItem[], accepted: Accepted) =>
+  items.filter((item) => item.level === "block" || !accepted[item.id]).length;
+
+/** Принятое только по строкам, которые сейчас в списке (исчезнувшее предупреждение не тянется в сборку). */
+export const acceptedNow = (items: CheckItem[], accepted: Accepted): Accepted =>
+  Object.fromEntries(items.filter((item) => item.level === "warn" && accepted[item.id]).map((item) => [item.id, accepted[item.id]]));
+
+/** Что изменится в выданной ЭТК (сервер, предпросмотр): [{label, field, old, new}]. */
+export type PreviewChange = { operation_key?: string; label: string; field: string; old: string; new: string };

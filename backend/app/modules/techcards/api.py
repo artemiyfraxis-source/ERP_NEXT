@@ -52,7 +52,7 @@ from .application import (
     create_project_techcard,
     auto_build_project_techcard,
     card_version,
-    preview_project_techcard,
+    preview_project_techcard_changes,
     new_operation,
     discard_project_techcard_draft,
     edit_project_operation,
@@ -816,6 +816,9 @@ def auto_build_project_etk(
         now=now,
         technology_source=technology_source,
         generator_origin=payload.generator_origin,
+        # «Выпустить ревизию N» генератора: выданная ЭТК без изменений — без ревизии (RD9); ревизия несёт «что изменилось».
+        reason="Пересборка в генераторе",
+        only_if_changed=True,
     ), uow_factory()))
     if payload.draft_id is not None:
         # The config as the master built it (before the reference norms are filled in) — the pair to the draft.
@@ -845,7 +848,7 @@ def preview_project_etk(
 ) -> dict:
     _refuse_coax_customer(payload.config)
     config, technology_source = with_technology(payload.config, references_factory)
-    card = _run(lambda: preview_project_techcard(AutoBuildProjectTechcardCommand(
+    card, changes = _run(lambda: preview_project_techcard_changes(AutoBuildProjectTechcardCommand(
         card_id=card_id,
         expected_version=payload.version,
         config=config,
@@ -854,7 +857,8 @@ def preview_project_etk(
         now=now,
         technology_source=technology_source,
     ), uow_factory()))
-    return etk.one(card)
+    # «Проверка» генератора: у выданной ЭТК — что изменит «Выпустить ревизию N» (пусто — ревизия не нужна); черновик — null.
+    return {**etk.one(card), "changes": changes}
 
 
 @router.get("/techcards/scheme-corrections", dependencies=[Depends(tcgen_principal)])

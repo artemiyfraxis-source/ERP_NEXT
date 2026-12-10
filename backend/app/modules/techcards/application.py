@@ -26,7 +26,8 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from .etk_builder import _route_ops, build_etk
+from .etk_builder import EQUIPMENT_ID, _route_ops, build_etk
+from .etk_derive import document_diff
 from .etk_live import (
     VIEW_KEYS, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
 )
@@ -112,6 +113,10 @@ class AutoBuildProjectTechcardCommand(ChangeProjectTechcardCommand):
     # Why the ETK is rebuilt — the revision journal line; a batch rebuild (workflows) names its own reason, and the
     # audit event carries it.
     reason: str = "Автопересборка"
+    # The generator's «Выпустить ревизию N» (RD9): an issued card whose rebuilt document does not differ from the issued
+    # one (`document_diff`) is left as it is — no revision, no save, no audit — and the revision that does go out carries
+    # the changes for «Что изменилось». Batch rebuilds (schema upgrades) keep the old behaviour.
+    only_if_changed: bool = False
 
 
 @dataclass(frozen=True)
@@ -172,8 +177,14 @@ def _last_revision(uow: UnitOfWork, card: ProjectTechcard) -> TechcardRevision |
 
 def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> str:
     """The refusal of a save made on an older version of the card (two people editing one ETK): who changed it and
-    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open)."""
-    now = f"сейчас ревизия {card.revision}" if card.status is TechcardStatus.ISSUED else "сейчас черновик"
+    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open).
+    A draft has no revision journal: its last save time says it (two technologists on one generator draft)."""
+    if card.status is TechcardStatus.ISSUED:
+        now = f"сейчас ревизия {card.revision}"
+    elif card.document is not None:
+        now = f"сейчас черновик от {as_utc(card.updated_at).astimezone(MOSCOW):%d.%m.%Y %H:%M}"
+    else:
+        now = "сейчас черновик"
     when = as_utc(last.occurred_at).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M") if last is not None else ""
     who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
@@ -419,6 +430,45 @@ def _auto_built(
     return _with_size_check(uow, current.document, updated), document
 
 
+def _without_identity(value: Any) -> Any:
+    """A document without the keys that only name WHICH record a row is (as `etk_refresh.without_identity`)."""
+    if isinstance(value, Mapping):
+        return {key: _without_identity(item) for key, item in value.items() if key != EQUIPMENT_ID}
+    if isinstance(value, list):
+        return [_without_identity(item) for item in value]
+    return value
+
+
+def build_changes(previous: dict[str, Any] | None, document: dict[str, Any] | None) -> list[dict[str, str]]:
+    """What a rebuild changes in an issued ETK ([{operation_key, label, field, old, new}]) — the comparison the
+    automatic revisions make (`etk_derive.document_diff`)."""
+    return document_diff(_without_identity(previous), _without_identity(document))
+
+
+def _changed_what(changes: Sequence[Mapping[str, Any]]) -> str:
+    """«Опрессовка терминалов А1 — Вход, Схема ПФ и ещё 2»: what a generator revision changed, for the journal line."""
+    def name(item: Mapping[str, Any]) -> str:
+        label, field = str(item.get("label") or "").strip(), str(item.get("field") or "").strip()
+        return f"{label} — {field}" if label and field and label != field else field or label
+    names = list(dict.fromkeys(name(item) for item in changes))
+    return ", ".join(names[:3]) + (f" и ещё {len(names) - 3}" if len(names) > 3 else "")
+
+
+def preview_project_techcard_changes(
+    command: AutoBuildProjectTechcardCommand, uow: UnitOfWork,
+) -> tuple[ProjectTechcard, list[dict[str, str]] | None]:
+    """The preview and, for an issued card, what «Выпустить ревизию N» would change (empty — nothing: no revision);
+    a draft — None (its save is not a revision)."""
+    with uow:
+        current = uow.techcards.get(command.card_id)
+        if current is None:
+            raise KeyError(f"Project techcard not found: {command.card_id}")
+        updated, _ = _auto_built(command, uow, current)
+        if current.status is not TechcardStatus.ISSUED:
+            return updated, None
+        return updated, build_changes(current.document, updated.document)
+
+
 def preview_project_techcard(command: AutoBuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
     """«Схема полуфабрикатов» of the generator: the card «Создать» would build from this config, computed in a unit of
     work that is never committed — no save, no revision, no ТД kit, no audit event. The form may hold an older version
@@ -435,9 +485,15 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
     with uow:
         current = _current(command, uow)
         updated, document = _auto_built(command, uow, current)
+        changes: list[dict[str, str]] | None = None
+        if command.only_if_changed and current.status is TechcardStatus.ISSUED:
+            changes = build_changes(current.document, updated.document)
+            if not changes:
+                return current  # nothing to issue: the issued revision stays, nothing is written
         uow.techcards.save(updated)
         if updated.revision > current.revision:
-            _record_revision(uow, updated, _revision(updated, command.reason, command.actor, command.now))
+            reason = f"{command.reason}: {_changed_what(changes)}" if changes else command.reason
+            _record_revision(uow, updated, _revision(updated, reason, command.actor, command.now, changes=changes))
         uow.audit.add(AuditEvent(
             id=uuid4(), aggregate_id=updated.id, event_type="techcards.project_auto_built",
             actor=command.actor, occurred_at=command.now,
