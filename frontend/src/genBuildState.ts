@@ -30,6 +30,15 @@ export function genSnapshot(components: Comp[], S: GenState, terEdits: GenSnapsh
   return { v: FORMAT, kit: components.map((c) => ({ id: c.id, key: kitKey(c) })), S, terEdits, coaxAdd };
 }
 
+/** Сколько строк снимка есть в нынешнем составе (тип + артикул, дубли — по порядку) и сколько строк состава в снимке нет. */
+export function snapshotKitMatch(components: Comp[], snap: GenSnapshot): { same: number; total: number; added: number } {
+  const free = new Map<string, number>();
+  components.forEach((c) => free.set(kitKey(c), (free.get(kitKey(c)) || 0) + 1));
+  let same = 0;
+  snap.kit.forEach((old) => { const left = free.get(old.key) || 0; if (left) { free.set(old.key, left - 1); same += 1; } });
+  return { same, total: snap.kit.length, added: components.length - same };
+}
+
 /** Снимок из build_config собранной карты; нет или не тот формат — null (старая карта: форма засевается, как раньше). */
 export function snapshotFromConfig(config: unknown): GenSnapshot | null {
   const raw = isPlain(config) ? config[GEN_STATE_KEY] : null;

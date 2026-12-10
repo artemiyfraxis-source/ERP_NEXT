@@ -98,7 +98,8 @@ it("TC-PAGE: a row opens its ETK in a window read by id; × closes it and the ad
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(window.location.search).toBe("?section=techcards");
   expect(screen.getByText("P-200")).toBeInTheDocument();
-  expect(paths.filter((path) => path === "/api/techcards/projects")).toHaveLength(1); // список не перечитывается
+  // Страница список не перечитывает; второе чтение — генератор пустой карты ищет то же изделие в других проектах (#1378).
+  await waitFor(() => expect(paths.filter((path) => path === "/api/techcards/projects")).toHaveLength(2));
 });
 
 it("TC-17: an unknown ?card says «не найдена» and opens no other card", async () => {

@@ -2356,6 +2356,7 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-restored-list { margin-top: 6px; white-space: normal; }
 .tcgen .gen-restored-list summary { cursor: pointer; font-weight: 600; }
 .tcgen .gen-restored-list ul { margin: 6px 0 0; padding-left: 18px; max-height: 240px; overflow-y: auto; }
+.tcgen .gen-copy-offer { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--muted); font-size: 13px; }
 .tcgen .gen-foot-sum { display: none; margin-right: auto; color: var(--muted-foreground); font-size: 12.5px; }
 
 /* Операции — таблица: № · операция (код серым) · карточка · три времени. Узкий итог — карточка второй строкой. */
