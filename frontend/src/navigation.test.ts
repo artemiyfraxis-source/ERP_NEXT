@@ -94,7 +94,7 @@ const EVERYTHING = {
 };
 
 it("keeps work blocks in their order and administrative tools in their own block", () => {
-  expect(BLOCKS.map((block) => block.title)).toEqual(["Производство", "Снабжение", "Склад", "Менеджмент", "Документация", "Справочники", "Администрирование"]);
+  expect(BLOCKS.map((block) => block.title)).toEqual(["Производство", "Склад", "Снабжение", "Менеджмент", "Документация", "Справочники", "Администрирование"]);
 });
 
 it("shows superadmin and admin every block, «Доступы» and «Сотрудники» included, whatever the permissions map holds", () => {

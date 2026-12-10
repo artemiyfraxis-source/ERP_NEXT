@@ -99,9 +99,16 @@ def env():
 
 
 def rows(client):
+    """Обе части главной: быстрые строки и (когда сервер их обещал) проекты и техкарты."""
     response = client.get(URL)
     assert response.status_code == 200, response.text
-    return {row["key"]: row for row in response.json()["rows"]}
+    body = response.json()
+    found = {row["key"]: row for row in body["rows"]}
+    if body["later"]:
+        later = client.get(f"{URL}/projects")
+        assert later.status_code == 200, later.text
+        found.update({row["key"]: row for row in later.json()["rows"]})
+    return found
 
 
 def receiving(status, supplier, expected=None, emitted=False):
@@ -366,14 +373,55 @@ def test_quality_counts_the_handed_boxes_of_the_final_operation(production_api):
     assert found["qc_boxes"]["section"] == "quality"
 
 
-def test_statement_counts_for_the_report(env):
-    client, _seed, statements = env
-    counts = {}
-    for name, permissions, level in (("admin", {}, "superadmin"), ("storekeeper", {**STOREKEEPER, "shipping": "edit"}, "storekeeper"),
-                                     ("fitter", {"myops": "edit"}, "operator")):
+def test_statement_counts_have_an_upper_bound(env):
+    """Сколько SQL-запросов делает главная: быстрая часть и отдельная часть «Проекты/Техкарты» — с верхней границей."""
+    client, seed, statements = env
+    kitsets("708К.2", "713К.4")
+    seed(plan("708К.2", TODAY + timedelta(days=2)), *shipment("ОТГ-1", "Упакована", TODAY, project="614К.1"),
+         receiving("В пути", "ЧипДип"), kit("REQ.26.0000002", "Новая", item="1"))
+
+    def count(url, permissions, level):
         _as(permissions, level=level)
         statements.clear()
-        rows(client)
-        counts[name] = len(statements)
-    # Монтажник базу не трогает (его операции — `GET /api/production/my`); кладовщик — четыре чтения.
-    assert counts["fitter"] == 0 and counts["storekeeper"] <= 6
+        assert client.get(url).status_code == 200
+        return len(statements)
+
+    assert count(URL, {"myops": "edit"}, "operator") == 0
+    assert count(f"{URL}/projects", {"myops": "edit"}, "operator") == 0
+    assert count(URL, {**STOREKEEPER, "shipping": "edit"}, "storekeeper") <= 6
+    assert count(URL, {}, "superadmin") <= 14  # 12 на стенде теста
+    # Набор фактов списка «Проекты» читается один раз (карточки проектов — вместе с ним, не вторым `kitsets.list()`).
+    projects = count(f"{URL}/projects", {}, "superadmin")
+    assert projects <= 18  # 16 на стенде теста
+    assert sum("FROM techcard_kitsets" in text for text in statements) == 1
+
+
+def test_the_quick_part_promises_the_project_rows_only_to_their_editors(env):
+    client, _seed, _statements = env
+    _as({"projects": "edit"}, level="pm")
+    body = client.get(URL).json()
+    assert body["later"] == ["projects"] and not any(row["group"] in ("Проекты", "Техкарты") for row in body["rows"])
+    _as(STOREKEEPER)
+    assert client.get(URL).json()["later"] == []
+    assert client.get(f"{URL}/projects").json()["rows"] == []
+
+
+def test_gap_rules_read_only_the_header():
+    """`_open_shipments` строит отправку без строк и коробок: правила пробелов обязаны читать только шапку."""
+    from app.modules.shipping.domain import Shipment, shipping_gap_codes
+
+    class Untouchable(tuple):
+        def __iter__(self):
+            raise AssertionError("shipping_gap_codes read the shipment lines")
+
+        def __len__(self):
+            raise AssertionError("shipping_gap_codes read the shipment lines")
+
+    header = dict(id=uuid4(), number="ОТГ-1", version=1, created_at=NOW, customer="x", receiver="", shipping_point="",
+                  contact="", phone="", terms=None, carrier="", deadline=None, upd_type=None, upd_number="", upd_date=None,
+                  upd_url="", pl_number="PL-1", dn_number="", track_number="", packed_at=None, shipped_at=None, manager="",
+                  note="")
+    from app.modules.shipping.domain import ShipmentStatus
+    for status in (ShipmentStatus.NEW, ShipmentStatus.ASSEMBLED, ShipmentStatus.PACKED):
+        shipment = Shipment(**header, status=status, lines=Untouchable(), boxes=Untouchable())
+        assert shipping_gap_codes(shipment, with_track=False) and shipping_gap_codes(shipment)

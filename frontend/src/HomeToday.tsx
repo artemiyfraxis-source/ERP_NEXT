@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask } from "./api";
 import { canAct, hasFullAccess, openPlace, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
@@ -7,6 +7,7 @@ import { PageWindow } from "./PageWindow";
 import { OperationEtk } from "./ProductionWorkForms";
 import { notificationKind } from "./notificationLabels";
 import { notificationsApi, openNotificationPlace, type LinkedNotification } from "./notificationLinks";
+import { NOTIFICATIONS_CHANGED } from "./NotificationBell";
 import "./homeToday.css";
 
 /* Главная «Сегодня» (RD5a, макеты 01-home-today, 01b-…-operator-tablet, 05-home-proposal прохода 09.12.2026): вместо
@@ -31,7 +32,10 @@ export interface TodayRow {
 }
 
 export const todayApi = {
-  rows: () => api<{ today: string; rows: TodayRow[] }>("/api/today"),
+  /** Быстрая часть; `later: ["projects"]` — строки «Проекты» и «Техкарты» придут отдельным запросом. */
+  rows: () => api<{ today: string; rows: TodayRow[]; later?: string[] }>("/api/today"),
+  /** Строки «Проекты» и «Техкарты» — набор фактов списка «Проекты» (до секунды): после остальной главной. */
+  projectRows: () => api<{ today: string; rows: TodayRow[] }>("/api/today/projects"),
 };
 
 const WEEKDAYS = ["воскресенье", "понедельник", "вторник", "среда", "четверг", "пятница", "суббота"];
@@ -83,19 +87,57 @@ export function openRow(row: Pick<TodayRow, "section" | "params">) {
   openPlace(row.section, row.params);
 }
 
-export type TodayData = { today: string; rows: TodayRow[] };
+/** `later` — строки «Проекты»/«Техкарты»: не нужны (none), считаются (loading), не посчитаны (error, `laterError`). */
+export type TodayData = { today: string; rows: TodayRow[]; later: "none" | "loading" | "error"; laterError?: string };
+/** Строки второго запроса (`/api/today/projects`). */
+const PROJECT_ROW_KEYS = new Set(["deadlines_hot", "no_deadline", "etk_draft", "no_techcard"]);
 export type Load<T> = { state: "loading" } | { state: "error"; error: string } | { state: "ready"; data: T };
 
-/** «Мои дела» одним запросом; `refresh` — перечитать (возврат на главную). */
-export function useToday(principal: Principal, refresh = 0): Load<TodayData> {
+/** «Мои дела» — для главной и цифр меню «Моя работа», двумя запросами. `quickKey` — перечитать быструю часть
+ *  (`/api/today`, цифры меню; прежние цифры видны, пока идёт запрос). `projectsKey` — строки «Проекты»/«Техкарты»
+ *  (`/api/today/projects`, полный набор фактов списка «Проекты», до секунды): только пока открыта главная (не `null`) и
+ *  только когда быстрая часть их обещала; меню их не перечитывает — до следующего захода на главную видны прежние.
+ *  Без входа (`null`) ничего не спрашивает. */
+export function useToday(principal: Principal | null, quickKey: unknown = 0, projectsKey: number | null = null): Load<TodayData> {
   const [load, setLoad] = useState<Load<TodayData>>({ state: "loading" });
+  const [wantsProjects, setWantsProjects] = useState(false);
+  const userId = principal?.user.id, level = principal?.access_level;
+  const onHome = useRef(projectsKey !== null);
+  onHome.current = projectsKey !== null;
   useEffect(() => {
+    if (!userId) return;
     let live = true;
     todayApi.rows()
-      .then((result) => { if (live) setLoad({ state: "ready", data: { today: result.today ?? "", rows: result.rows ?? [] } }); })
+      .then((result) => {
+        if (!live) return;
+        const later = (result.later ?? []).includes("projects");
+        setWantsProjects(later);
+        // Строки проектов остаются прежними до своего запроса; на главной до него — «считаю…».
+        setLoad((current) => {
+          const kept = later && current.state === "ready" ? current.data.rows.filter((row) => PROJECT_ROW_KEYS.has(row.key)) : [];
+          const stage = !later ? "none" : current.state === "ready" && current.data.later !== "none" ? current.data.later
+            : onHome.current && !kept.length ? "loading" : "none";
+          return { state: "ready", data: { today: result.today ?? "", later: stage, rows: [...(result.rows ?? []), ...kept],
+            laterError: current.state === "ready" ? current.data.laterError : undefined } };
+        });
+      })
       .catch((reason) => { if (live) setLoad({ state: "error", error: failureText(reason, "Дела не загрузились") }); });
     return () => { live = false; };
-  }, [principal.user.id, principal.access_level, refresh]);
+  }, [userId, level, quickKey]);
+  useEffect(() => {
+    if (!userId || projectsKey === null || !wantsProjects) return;
+    let live = true;
+    setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: { ...current.data, later: "loading" } });
+    todayApi.projectRows()
+      .then((more) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
+        ...current.data, later: "none", laterError: undefined,
+        rows: [...current.data.rows.filter((row) => !PROJECT_ROW_KEYS.has(row.key)), ...(more.rows ?? [])],
+      } }); })
+      .catch((reason) => { if (live) setLoad((current) => current.state !== "ready" ? current : { state: "ready", data: {
+        ...current.data, later: "error", laterError: failureText(reason, "не посчитаны"),
+      } }); });
+    return () => { live = false; };
+  }, [userId, level, projectsKey, wantsProjects]);
   return load;
 }
 
@@ -111,8 +153,7 @@ const isDone = ({ operation }: MyOperation) => operation.state === "выполн
 /** На сегодня: начатые и всё, что запланировано на сегодня и раньше; без плана — тоже (мастер ещё не назначил время).
  *  «Сегодня» — день цеха от сервера (`serverDay`, «2026-12-10»). */
 export function todayOperations(tasks: ProductionTask[], serverDay: string): { open: MyOperation[]; done: number } {
-  const day = parseServerTime(serverDay) ?? new Date();
-  const end = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  const end = moscowDayEnd(serverDay);
   const all = tasks.flatMap((task) => task.operations.map((operation) => ({ task, operation })));
   const open = all.filter((item) => !isDone(item)).filter((item) => {
     if (item.operation.state === "в работе") return true;
@@ -120,6 +161,14 @@ export function todayOperations(tasks: ProductionTask[], serverDay: string): { o
     return !start || start < end;
   });
   return { open, done: all.length - all.filter((item) => !isDone(item)).length };
+}
+
+/** Конец дня цеха: полночь по Москве после `serverDay` («2026-12-10» → 11.12 00:00 MSK), в какой бы зоне ни был браузер. */
+export function moscowDayEnd(serverDay: string): Date {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(serverDay);
+  if (!match) return new Date(Date.now() + 86_400_000);
+  const next = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + 1));
+  return parseServerTime(`${next.toISOString().slice(0, 10)}T00:00:00`) ?? next;
 }
 
 /** «09.12 09:07–10:03»; через полночь — обе даты: «08.12 17:19 – 09.12 09:06». */
@@ -191,7 +240,7 @@ function DeedDate({ row }: { row: TodayRow }) {
   return <span className={row.overdue ? "tone-danger" : undefined}>{row.date_label} {formatDayMonth(row.date)}</span>;
 }
 
-function Deeds({ load }: { load: Load<TodayRow[]> }) {
+function Deeds({ load, pending, laterError }: { load: Load<TodayRow[]>; pending: string[]; laterError: string }) {
   const view = load.state === "ready" ? deedGroups(load.data) : null;
   const total = view?.groups.reduce((sum, group) => sum + group.count, 0) ?? 0;
   // Одна главная кнопка на экране — у дела, которое нужно раньше всех (первая строка первой группы).
@@ -203,7 +252,7 @@ function Deeds({ load }: { load: Load<TodayRow[]> }) {
     </header>
     {load.state === "loading" && <div className="empty">Загрузка…</div>}
     {load.state === "error" && <div className="error-banner" role="status">{load.error}</div>}
-    {view && !view.groups.length && <div className="empty home-empty">На сегодня дел нет.</div>}
+    {view && !view.groups.length && !pending.length && !laterError && <div className="empty home-empty">На сегодня дел нет.</div>}
     {view && view.groups.length > 0 && <table className="home-deeds-table">
       <thead><tr><th scope="col">Что сделать</th><th scope="col" className="num">Сколько</th><th scope="col">Срок</th><th scope="col">Что именно</th><th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
       {view.groups.map((group) => <tbody key={group.title}>
@@ -217,6 +266,8 @@ function Deeds({ load }: { load: Load<TodayRow[]> }) {
         </tr>)}
       </tbody>)}
     </table>}
+    {pending.length > 0 && <p className="home-deeds-pending" role="status">{pending.join(" · ")} — считаю…</p>}
+    {laterError && <p className="home-deeds-pending">Проекты и техкарты не посчитаны: {laterError}</p>}
     {view && view.empty.length > 0 && <p className="home-deeds-foot">Пусто: {view.empty.join(", ")}.</p>}
   </section>;
 }
@@ -235,7 +286,10 @@ function Notifications() {
   const items = load.state === "ready" ? [...load.data.items].sort((a, b) => Number(a.read) - Number(b.read)).slice(0, 3) : [];
   // Как в колокольчике (#1316): строка прочитана и ведёт к делу; без места — на страницу уведомлений.
   const open = (item: LinkedNotification) => {
-    if (!item.read) operationsApi.markRead([item.id]).catch(() => undefined);
+    // Новое число непрочитанных — колокольчику, как это делает его список (#1316).
+    if (!item.read) operationsApi.markRead([item.id])
+      .then((result) => window.dispatchEvent(new CustomEvent(NOTIFICATIONS_CHANGED, { detail: result.unread })))
+      .catch(() => undefined);
     if (item.link) openNotificationPlace(item.link); else openPlace("notifications");
   };
   return <section className="panel home-notes" aria-labelledby="home-notes-title">
@@ -283,6 +337,15 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
   const deeds = useMemo<Load<TodayRow[]>>(() => today.state === "ready" ? { state: "ready", data: myDeeds(today.data.rows, principal, workItems) } : today,
     [today, principal, workItems]);
   const serverDay = today.state === "ready" ? today.data.today : "";
+  // Группы, что считаются вторым запросом, — те же, что покажет `myDeeds`: «Проекты» ведут в «Проекты»/план, «Техкарты» —
+  // в «Техкарты проектов»/«Проекты».
+  const sees = (...ids: string[]) => hasFullAccess(principal) || workItems.some((item) => ids.includes(item.id));
+  const later = today.state === "ready" ? today.data.later : "none";
+  const pending = later !== "loading" ? [] : [
+    ...(canAct(principal, "projects") && sees("projects", "prodplan") ? ["Проекты"] : []),
+    ...(canAct(principal, "techcards") && sees("techcards", "projects") ? ["Техкарты"] : []),
+  ];
+  const laterError = later === "error" && today.state === "ready" ? today.data.laterError ?? "" : "";
   return <section className="page home-today">
     <header className="home-head">
       <h1>Добрый день, {principal.user.name}</h1>
@@ -292,7 +355,7 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
       <div className="home-main">
         {operator && <MyOperations principal={principal} own={workItems.some((item) => item.id === "myops")} serverDay={serverDay} />}
         {/* У монтажника без других дел (строк нет вовсе) — только его операции. */}
-        {!(operator && deeds.state === "ready" && !deeds.data.length) && <Deeds load={deeds} />}
+        {!(operator && deeds.state === "ready" && !deeds.data.length && !pending.length) && <Deeds load={deeds} pending={pending} laterError={laterError} />}
       </div>
       <aside className="home-side">
         {showNotifications && <Notifications />}
@@ -300,9 +363,4 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
       </aside>
     </div>
   </section>;
-}
-
-/** Главная со своей загрузкой дел (когда меню цифры не держит). */
-export function HomeTodayPage(props: Omit<Parameters<typeof HomeToday>[0], "today">) {
-  return <HomeToday {...props} today={useToday(props.principal)} />;
 }

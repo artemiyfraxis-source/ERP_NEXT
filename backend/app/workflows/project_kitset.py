@@ -764,6 +764,8 @@ class KitsetFacts:
     worked: frozenset[UUID] = frozenset()
     # КБ runs (kit_stage_key → pieces, `issued_runs`): «Готово» / «ОТК» only once the whole run is made.
     runs: dict[str, int] = field(default_factory=dict)
+    # The project cards read with the facts (`kitsets.list()`): a caller that needs them too («Сегодня») reads them once.
+    kitsets: tuple[Kitset, ...] = ()
 
 
 def _qc_facts(uow, tasks=()) -> tuple[tuple[ProductionBox, ...], frozenset[UUID], frozenset[UUID]]:
@@ -804,6 +806,7 @@ def kitset_facts(techcards, production=None, fulfillment=None, shipping=None) ->
         inspected=inspected,
         worked=worked,
         runs=issued_runs(cards, kitsets),
+        kitsets=kitsets,
     )
 
 

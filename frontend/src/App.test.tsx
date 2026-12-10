@@ -68,7 +68,7 @@ it("collapses sidebar blocks and restores the viewer's preference after remount"
 
 it.each(["/?section=primarydocs&tab=upd&upd=u42", "/?block=supply"])
   ("forces the current sidebar block open for %s without overwriting the saved collapse", async address => {
-    window.localStorage.setItem(`erp-sidebar-collapsed:${principal.user.id}`, '["supply"]');
+    window.localStorage.setItem(`erp-sidebar-open:${principal.user.id}`, '[]');
     window.history.replaceState({}, "", address);
     serveCollapsibleSidebar();
     render(<App />);
@@ -467,13 +467,165 @@ it("RD5a: a notification on the home screen opens its own place, like the bell",
       { id: "n1", created_at: "2026-12-08T17:19:00", type: "x", reference: "", title: "Разрешения упаковки: 614К.1", body: "КБ2 — 20 шт.",
         read: false, link: { section: "intake", params: { q: "614К.1" }, label: "Открыть доску отгрузки" } },
     ] });
+    if (path === "/api/notifications/read") return json({ unread: 0 });
     return json({}, 404);
   });
 
   render(<App />);
 
+  const changed = vi.fn();
+  window.addEventListener("erp:notifications-changed", changed);
   fireEvent.click(await screen.findByRole("button", { name: /Разрешения упаковки: 614К\.1/ }));
   await waitFor(() => expect(window.location.search).toBe("?section=intake&q=614%D0%9A.1"));
+  // The bell learns the new unread count, as from its own list.
+  await waitFor(() => expect(changed).toHaveBeenCalledWith(expect.objectContaining({ detail: 0 })));
+  window.removeEventListener("erp:notifications-changed", changed);
+});
+
+it("RD5a: «Моя работа» leads the menu with the counts, its screens leave their blocks, the other blocks fold", async () => {
+  const foreman = as("foreman", { newrequest: "edit", myrequests: "edit", production: "edit", myops: "edit", receiving: "edit",
+    warehouse: "edit", fulfillment: "edit", handout: "edit", shipping_goods: "edit", procurement: "view", quality: "view" });
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(foreman);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: TODAY_ROWS });
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const nav = await screen.findByRole("navigation", { name: "Основная навигация" });
+  const work = within(nav).getByRole("group", { name: "Моя работа" });
+  await within(work).findByLabelText("дел: 2");
+  expect(within(work).getAllByRole("button").map((button) => button.querySelector("span")?.textContent))
+    .toEqual(["Приёмка", "Склад", "Комплектация и выдача", "Приёмка с производства"]);
+  expect(within(work).getByRole("button", { name: /Комплектация и выдача/ })).toHaveTextContent("1");
+  // Not repeated in «Склад»: the block holds nothing else, so it is gone; the rest fold with their item count.
+  expect(within(nav).queryByRole("button", { name: "Склад", expanded: false })).toBeNull();
+  const production = within(nav).getByRole("button", { name: "Производство" });
+  expect(production).toHaveAttribute("aria-expanded", "false");
+  expect(production).toHaveTextContent("Производство · 5");
+  expect(within(nav).getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent?.replace(/^[▾▸]/, "").replace(/ · \d+$/, "")))
+    .toEqual(["Моя работа", "Производство", "Снабжение", "Менеджмент", "Справочники"]);
+
+  // A screen of «Моя работа» is lit there and unfolds no block.
+  fireEvent.click(within(work).getAllByRole("button")[0]);
+  await screen.findByRole("heading", { name: "Приёмка", level: 1 });
+  expect(within(work).getAllByRole("button")[0]).toHaveClass("active");
+  expect(production).toHaveAttribute("aria-expanded", "false");
+});
+
+it("RD5a: in «Моя работа» only the open screen is lit, not the section it opens inside", async () => {
+  window.history.replaceState({}, "", "/?section=techcards");
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("tech_lead", { projects: "edit", techcards: "edit", erpref: "edit" }));
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const work = await screen.findByRole("group", { name: "Моя работа" });
+  expect(within(work).getAllByRole("button").filter((button) => button.classList.contains("active")).map((button) => button.textContent))
+    .toEqual(["Техкарты проектов"]);
+});
+
+it("RD5a: the project rows come after the rest of the home; their failure leaves the rest", async () => {
+  let finish: (value: Response) => void = () => undefined;
+  const projects = new Promise<Response>((resolve) => { finish = resolve; });
+  const shipData = { ...TODAY_ROWS[0], key: "ship_data", group: "Отгрузка", label: "Внести данные отправки", section: "intake", action: "Внести" };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("pm", { projects: "edit", production: "view", shipping: "edit" }));
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: [shipData], later: ["projects"] });
+    if (path === "/api/today/projects") return projects;
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  expect(await within(deeds).findByText("Внести данные отправки")).toBeInTheDocument();
+  expect(within(deeds).getByText("Проекты — считаю…")).toBeInTheDocument();
+  finish(json({ today: "2026-12-10", rows: [{ ...TODAY_ROWS[0], key: "deadlines_hot", group: "Проекты", label: "Сроки горят",
+    section: "prodplan", action: "Открыть", hint: "713К.4" }] }));
+  expect(await within(deeds).findByText("Сроки горят")).toBeInTheDocument();
+  expect(within(deeds).queryByText(/считаю/)).toBeNull();
+});
+
+it("RD5a: when the project rows fail, the rest of the home stays", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/auth/me") return json(as("pm", { projects: "edit", shipping: "edit" }));
+    if (path === "/api/today") return json({ today: "2026-12-10", later: ["projects"], rows: [{ ...TODAY_ROWS[0], key: "ship_data",
+      group: "Отгрузка", label: "Внести данные отправки", section: "intake", action: "Внести" }] });
+    if (path === "/api/today/projects") return json({ detail: "Ошибка" }, 500);
+    return json({}, 404);
+  });
+
+  render(<App />);
+
+  const deeds = await screen.findByRole("region", { name: /Мои дела/ });
+  expect(await within(deeds).findByText(/Проекты и техкарты не посчитаны/)).toBeInTheDocument();
+  expect(within(deeds).getByText("Внести данные отправки")).toBeInTheDocument();
+});
+
+function serveToday(person: Principal) {
+  const calls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    calls.push(path);
+    if (path === "/api/auth/me") return json(person);
+    if (path === "/api/today") return json({ today: "2026-12-10", rows: TODAY_ROWS, later: ["projects"] });
+    if (path === "/api/today/projects") return json({ today: "2026-12-10", rows: [] });
+    return json({}, 404);
+  });
+  return calls;
+}
+const MANAGER = as("pm", { projects: "edit", production: "view", shipping: "edit" });
+const count = (calls: string[], path: string) => calls.filter((call) => call === path).length;
+
+it("RD5a: the first home view reads «Мои дела» once, the project rows once", async () => {
+  const calls = serveToday(MANAGER);
+  render(<App />);
+  await screen.findByRole("region", { name: /Мои дела/ });
+  await waitFor(() => expect(count(calls, "/api/today/projects")).toBe(1));
+  expect(count(calls, "/api/today")).toBe(1);
+});
+
+it("RD5a: off the home screen the timer reads only the quick part; a hidden tab reads nothing", async () => {
+  window.history.replaceState({}, "", "/?section=projects");
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const calls = serveToday(MANAGER);
+  render(<App />);
+  await screen.findByRole("navigation", { name: "Основная навигация" });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(1));
+  act(() => { vi.advanceTimersByTime(120_000); });
+  act(() => { vi.advanceTimersByTime(120_000); });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(3));
+  expect(count(calls, "/api/today/projects")).toBe(0);
+
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+  act(() => { vi.advanceTimersByTime(120_000); });
+  act(() => { vi.advanceTimersByTime(120_000); });
+  await act(async () => { await Promise.resolve(); });
+  expect(count(calls, "/api/today")).toBe(3);
+  // Back in sight: one catch-up read, still no project rows away from the home screen.
+  hidden.mockReturnValue(false);
+  act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await waitFor(() => expect(count(calls, "/api/today")).toBe(4));
+  expect(count(calls, "/api/today/projects")).toBe(0);
+});
+
+it("RD5a: the opened blocks are kept as a list, so gaining «Моя работа» flips nothing", async () => {
+  window.localStorage.setItem(`erp-sidebar-open:${principal.user.id}`, '["prod"]');
+  serveToday(as("pm", { projects: "edit", production: "view", shipping: "edit", warehouse: "view", erpref: "view" }));
+  render(<App />);
+  const nav = await screen.findByRole("navigation", { name: "Основная навигация" });
+  const toggles = within(nav).getAllByRole("button", { expanded: true }).concat(within(nav).getAllByRole("button", { expanded: false }));
+  expect(toggles.filter((button) => button.getAttribute("aria-expanded") === "true").map((button) => button.textContent?.replace(/^[▾▸]/, "")))
+    .toEqual(["Производство"]);
+  expect(toggles.length).toBeGreaterThan(1);
 });
 
 it("RD5a: with nothing waiting the home says so", async () => {
@@ -857,7 +1009,7 @@ it("NAV-1: an old block link still shows the block's section cards in order", as
   // Sidebar groups agree with the blocks.
   const nav = screen.getByRole("navigation", { name: "Основная навигация" });
   expect(within(nav).getAllByRole("heading", { level: 4 }).map((heading) => heading.querySelector("button")?.textContent?.replace(/^[▾▸]/, "")))
-    .toEqual(["Производство", "Снабжение", "Склад", "Менеджмент", "Справочники"]);
+    .toEqual(["Производство", "Склад", "Снабжение", "Менеджмент", "Справочники"]);
 });
 
 it("NAV-1: a block URL the principal cannot open falls back to home", async () => {

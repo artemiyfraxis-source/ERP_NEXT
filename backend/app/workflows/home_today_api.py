@@ -177,6 +177,8 @@ def _open_shipments(session: Session) -> tuple[list[Shipment], dict]:
         ).order_by(ShipmentLineRow.shipment_id, ShipmentLineRow.position)):
             if project:
                 projects.setdefault(shipment_id, project)
+    # Только шапка: `lines=()` и коробок нет. Правила пробелов (`shipping_gap_codes`) читают одни поля шапки — если они
+    # начнут читать строки или коробки, цифры главной станут неверными (тест test_gap_rules_read_only_the_header).
     shipments = [Shipment(
         id=row.id, number=row.number, version=row.version, created_at=row.created_at, status=ShipmentStatus(row.status),
         customer=row.customer, receiver=row.receiver, shipping_point=row.shipping_point, contact=row.contact,
@@ -280,10 +282,11 @@ def _plan_projects(request: Request, today: date) -> tuple[list[_Project], list]
     if not callable(techcards):
         return [], []
     production = production_read_uow_factory(request)
-    with techcards() as uow:
-        kitsets = list(uow.kitsets.list())
+    # Целый набор фактов списка «Проекты» (≈1,2 с на проде): поэтому эти строки идут отдельным запросом
+    # `GET /api/today/projects` после остальной главной. Карточки проектов читаются вместе с фактами — один раз.
     facts = project_kitset.kitset_facts(techcards, production, getattr(state, "fulfillment_uow_factory", None),
                                         getattr(state, "shipping_uow_factory", None))
+    kitsets = list(facts.kitsets)
     stages = project_kitset.kitset_stages(kitsets, facts)
     journal = summarize_journal(facts.events)
     snapshots = {normalize_project_number(item.project): item for item in facts.projects}
@@ -401,10 +404,25 @@ def today_rows(
                 rows += _kitting(principal, session, today)
             if _may(principal, "shipping_goods", "shipping"):
                 rows += _shipping(principal, session, today)
-    if wants_plan:
-        projects, cards = _plan_projects(request, today)
-        if _may(principal, "projects"):
-            rows += _projects(principal, projects, today)
-        if _may(principal, "techcards"):
-            rows += _techcards(projects, cards, today)
+    # «Проекты» и «Техкарты» считаются отдельно (`/projects`): экран показывает остальное сразу, эти группы — «считаю…».
+    return {"today": today.isoformat(), "rows": rows, "later": ["projects"] if wants_plan else []}
+
+
+@router.get("/projects")
+def today_project_rows(
+    request: Request,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+) -> dict:
+    """Строки «Проекты» (сроки горят, задать дедлайн) и «Техкарты» (выпустить ЭТК, собрать ЭТК проекта) — по правке
+    «Проектов» / «Техкарт»; без них — пусто и без чтения базы."""
+    today = now.date()
+    rows: list[dict] = []
+    if principal.service or not _may(principal, "projects", "techcards"):
+        return {"today": today.isoformat(), "rows": rows}
+    projects, cards = _plan_projects(request, today)
+    if _may(principal, "projects"):
+        rows += _projects(principal, projects, today)
+    if _may(principal, "techcards"):
+        rows += _techcards(projects, cards, today)
     return {"today": today.isoformat(), "rows": rows}
