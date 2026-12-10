@@ -516,3 +516,29 @@ def test_a_rework_hand_in_by_someone_else_refuses_the_rollback(shop):
     assert code == 1
     assert "ОТКАЗ" in text and "По тестовому браку" in text and "сдал(а) после доработки Напарник" in text
     assert len(shop.rows(ProductionOutputRow)) == 2 and len(shop.rows(ProductionDefectRow)) == 1
+
+
+def test_a_rework_rest_scrapped_by_someone_else_refuses_the_rollback(shop):
+    """PB-2a-B2: «Списать остаток доработки» меняет решение по тестовому браку — опора, отказ (как чужое решение)."""
+    from app.modules.production.execution import ScrapReworkRestCommand, scrap_rework_rest
+
+    _box, _output, defect = _rework_after_test_defect(shop, OWNER, ELINA)
+    scrap_rework_rest(ScrapReworkRestCommand(defect.id, defect.version, "порвали жилу", MASTER, at(10, 50)), shop.factory())
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 1, text
+    assert "По тестовому браку" in text and "остаток доработки списал(а) Мастер" in text
+    assert len(shop.rows(ProductionDefectRow)) == 1
+
+
+def test_a_tester_own_rest_scrap_rolls_back_with_the_defect(shop):
+    from app.modules.production.execution import ScrapReworkRestCommand, scrap_rework_rest
+
+    _box, _output, defect = _rework_after_test_defect(shop, OWNER, ELINA)
+    scrap_rework_rest(ScrapReworkRestCommand(defect.id, defect.version, "порвали жилу", OWNER, at(10, 50)), shop.factory())
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 0, text
+    assert shop.rows(ProductionDefectRow) == [] and "остаток доработки" not in text.split("Не откатывается")[-1]

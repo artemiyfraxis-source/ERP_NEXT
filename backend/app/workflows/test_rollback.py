@@ -112,6 +112,8 @@ EVENT_NAMES = {
     "production.box_returned": "вернул(а)",
     "production.box_corrected": "исправил(а)",
     "production.rework_handed_in": "сдал(а) после доработки",
+    "production.rework_cancelled": "отменил(а) сдачу после доработки",
+    "production.defect_rest_scrapped": "списал(а) остаток доработки",
     "production.qc_accepted": "принял(а) в ОТК",
     "production.box_handed_to_finished_goods": "сдал(а) на склад ГП",
     "production.done": "отметил(а) «Выполнено»",
@@ -484,6 +486,12 @@ def _collect_box_dependents(session, scope: Scope, plan: Plan, read: _Reader, ev
     for defect in session.scalars(select(ProductionDefectRow).where(ProductionDefectRow.output_id.in_(outputs))):
         plan.defect_ids.add(defect.id)
         plan.lines.append(f"Брак {defect.number}: {_count(defect.quantity)} шт «{defect.character}» — удаляется")
+        # «Списать остаток доработки» (PB-2a-B2) меняет решение по браку: не тестирующим — опора, отказ.
+        for row in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == defect.id, AuditEventRow.event_type == "production.defect_rest_scrapped",
+            AuditEventRow.actor_id.notin_(scope.actor_ids),
+        )):
+            plan.conflicts.append(f"По тестовому браку {defect.number} остаток доработки списал(а) {row.actor_name} {_at(row.occurred_at)}")
         decision = session.scalar(select(ProductionDefectDecisionRow).where(ProductionDefectDecisionRow.defect_id == defect.id))
         if decision is None:
             continue
@@ -675,7 +683,7 @@ def _collect_events(session, scope: Scope, plan: Plan, read: _Reader, events) ->
                 plan.kept.append(f"{_at(row.occurred_at)} сдача после доработки по браку {details.get('defect_number', '')}"
                                  " — не откатывается автоматически")
             continue
-        if kind == "production.defect_decided":
+        if kind in ("production.defect_decided", "production.defect_rest_scrapped"):
             if row.aggregate_id in plan.defect_ids:
                 plan.audit_ids.add(row.id)
             elif not employee:

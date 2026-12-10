@@ -19,6 +19,7 @@ from .domain import PIECES, ProductionOperation, ProductionStatus, ProductionTas
 from .downtime import DowntimeConflict
 from .launchable import stage_name
 from .traceability import (
+    BoxStatus,
     ConsumptionEdge,
     DefectDecision,
     DefectDisposition,
@@ -67,6 +68,8 @@ class BoxRepository(Protocol):
     def reserve_code(self, *, project: str, item: str, operator_id: UUID, day: date) -> str: ...
     def by_code(self, text: str) -> Sequence[ProductionBox]: ...
     def save(self, box: ProductionBox) -> None: ...
+    def holds(self, box_id: UUID) -> Sequence[str]: ...
+    def delete_with_outputs(self, box_id: UUID) -> None: ...
 
 
 class WorkRepository(Protocol):
@@ -138,6 +141,8 @@ class DefectRepository(Protocol):
     def save(self, defect: DefectRecord) -> None: ...
     def add_decision(self, decision: DefectDecision) -> None: ...
     def dispositions(self, defect_ids: Sequence[UUID]) -> dict[UUID, DefectDisposition]: ...
+    def decision(self, defect_id: UUID) -> DefectDecision | None: ...
+    def replace_decision(self, decision: DefectDecision) -> None: ...
 
 
 class AppendOnlyRepository(Protocol):
@@ -256,6 +261,27 @@ class ReworkHandInCommand:
     # Ключ повтора (Idempotency-Key, как у сдачи #1318/#1334): повтор после потерянного ответа с теми же числами отдаёт
     # ту же сдачу, другие числа — отказ.
     idempotency_key: str | None = field(default=None, kw_only=True)
+
+
+@dataclass(frozen=True)
+class CancelReworkCommand:
+    """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача после доработки, записанная по ошибке, уходит вместе с
+    коробкой; expected_version — версия записи брака из формы, reason — почему (обязательно, в журнал)."""
+    output_id: UUID
+    expected_version: int
+    reason: str
+    actor: Actor
+    now: datetime
+
+
+@dataclass(frozen=True)
+class ScrapReworkRestCommand:
+    """«Списать остаток доработки…» (PB-2a-B2 п. 3): остаток брака с решением «Доработка» — «Списание»."""
+    defect_id: UUID
+    expected_version: int
+    reason: str
+    actor: Actor
+    now: datetime
 
 
 @dataclass(frozen=True)
@@ -1320,3 +1346,105 @@ def decide_defect(command: DecideDefectCommand, uow: ExecutionUnitOfWork) -> tup
         }, uow)
         uow.commit()
         return updated, decision
+
+
+# Коробка сдачи после доработки, которую ещё можно убрать: её никто не взял и не проверял (ОТК ставит «Подтверждена»).
+_CANCELLABLE_BOX = frozenset({BoxStatus.OPEN, BoxStatus.OPERATOR_CLOSED, BoxStatus.RETURNED})
+
+
+def _reason(text: str, what: str) -> str:
+    clean = str(text or "").strip()
+    if not clean:
+        raise ProductionValidationError(f"Укажите причину: {what}")
+    if len(clean) > 2000:
+        raise ProductionValidationError("Причина — не длиннее 2000 знаков")
+    return clean
+
+
+def cancel_rework_hand_in(command: CancelReworkCommand, uow: ExecutionUnitOfWork) -> tuple[DefectRecord, ProductionBox, ProductionOutput]:
+    """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача после доработки, записанная по ошибке (1 шт, а на деле
+    0), убирается вместе со своей коробкой — штуки снова «осталось доработать» по браку, этап дальше больше не видит их
+    достижимыми. Исправить её до 0 нельзя (CHECK 0263: годных больше нуля), поэтому — удаление, как откат теста убирает
+    сдачу тестирующего, но командой с причиной и записью в журнал действий (`production.rework_cancelled`, всё о сдаче).
+
+    Можно, пока на коробку никто не опирается: её не взял следующий этап (расход, вход работы), не принял ОТК, она не на
+    складе ГП, в ней нет серийных номеров (`holds`); задание в работе; решение по браку всё ещё «Доработка». Под замком
+    проекта, как сдача; версия записи брака — защита от устаревшей формы."""
+    reason = _reason(command.reason, "почему отменяется сдача после доработки")
+    with uow:
+        output = uow.outputs.get(command.output_id)
+        if output is None or output.rework_of_defect_id is None:
+            raise KeyError(f"Rework hand-in not found: {command.output_id}")
+        lock_reflow_projects(uow, (output.task_id,), command.now)
+        record = uow.defects.get(output.rework_of_defect_id)
+        if record is None:
+            raise KeyError(f"Production defect not found: {output.rework_of_defect_id}")
+        if record.version != command.expected_version:
+            raise ConcurrentProductionUpdate("Запись брака изменилась после загрузки формы — обновите страницу")
+        if uow.outputs.is_superseded(output.id):
+            raise ConcurrentProductionUpdate("Сдачу после доработки исправили — обновите страницу")
+        task = uow.production.get(output.task_id)
+        if task is None:
+            raise KeyError(f"Production task not found: {output.task_id}")
+        if task.status is not ProductionStatus.RUNNING:
+            raise ProductionValidationError(
+                f"Задание {task.number} не в работе — сдачу после доработки не отменить (сначала «Вернуть в работу»)")
+        box = uow.boxes.get(output.output_box_id)
+        if box is None:
+            raise KeyError(f"Production box not found: {output.output_box_id}")
+        label = f"коробку {box.code or box.number}"
+        if any(item.rework_of_defect_id != record.id for item in uow.outputs.active_for_box(box.id)):
+            raise ProductionValidationError(f"В {label} есть не только эта сдача после доработки — отменить нельзя")
+        reasons = list(uow.boxes.holds(box.id))
+        if box.status not in _CANCELLABLE_BOX:
+            reasons.insert(0, f"она «{box.status.value}»")
+        elif box.consumed or box.reserved or box.rejected:
+            reasons.insert(0, "из неё уже брали штуки")
+        if reasons:
+            raise ProductionValidationError(
+                f"Сдачу после доработки по браку {record.number} не отменить: {label} — {'; '.join(dict.fromkeys(reasons))}")
+        updated = record.rework_cancelled(uow.defects.dispositions((record.id,)).get(record.id))
+        uow.boxes.delete_with_outputs(box.id)
+        uow.defects.save(updated)
+        _audit(output.id, "production.rework_cancelled", command.actor, command.now, {
+            "task_id": str(task.id), "operation_id": str(output.operation_id), "defect_id": str(record.id),
+            "defect_number": record.number, "good": _count(output.good_quantity), "box_id": str(box.id),
+            "box": box.code or box.number, "operator_id": str(output.operator_id),
+            "handed_in_at": output.finished_at.isoformat(), "reason": reason,
+        }, uow)
+        uow.commit()
+        return updated, box, output
+
+
+def scrap_rework_rest(command: ScrapReworkRestCommand, uow: ExecutionUnitOfWork) -> tuple[DefectRecord, Decimal]:
+    """«Списать остаток доработки…» (PB-2a-B2 п. 3): остаток брака с решением «Доработка», который оказался браком, —
+    «Списание»: строка «Брак на доработке, осталось N» больше не висит, этапы дальше не ждут доработки, недостача
+    задания (#1344) считается как у списанного брака. Решение по записи одно (UNIQUE) — оно меняется на «Списание»,
+    основание дописывается к акту («…; остаток N шт списан: причина»); прежнее решение — в журнале действий
+    (`production.defect_rest_scrapped`). Право — то же, что у решения по браку (правка производства)."""
+    reason = _reason(command.reason, "почему остаток доработки списывается")
+    with uow:
+        record = uow.defects.get(command.defect_id)
+        if record is None:
+            raise KeyError(f"Production defect not found: {command.defect_id}")
+        lock_reflow_projects(uow, (record.task_id,), command.now)
+        record = uow.defects.get(command.defect_id)
+        if record.version != command.expected_version:
+            raise ConcurrentProductionUpdate("Запись брака изменилась после загрузки формы — обновите страницу")
+        previous = uow.defects.decision(record.id)
+        reworked = uow.outputs.reworked(record.id)
+        updated, left = record.rest_scrapped(previous.disposition if previous else None, reworked)
+        decision = DefectDecision(
+            id=previous.id, defect_id=record.id, disposition=DefectDisposition.SCRAP,
+            decided_by=command.actor.name, decided_at=command.now,
+            act_reference=f"{previous.act_reference}; остаток {_count(left)} шт списан: {reason}",
+        )
+        uow.defects.replace_decision(decision)
+        uow.defects.save(updated)
+        _audit(record.id, "production.defect_rest_scrapped", command.actor, command.now, {
+            "number": record.number, "scrapped": _count(left), "reworked": _count(reworked), "reason": reason,
+            "before": {"disposition": previous.disposition.value, "decided_by": previous.decided_by,
+                       "decided_at": previous.decided_at.isoformat(), "act_reference": previous.act_reference},
+        }, uow)
+        uow.commit()
+        return updated, left

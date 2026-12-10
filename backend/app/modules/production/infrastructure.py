@@ -1977,6 +1977,37 @@ class SqlAlchemyBoxRepository:
             setattr(row, name, getattr(box, name))
         row.status = box.status.value
 
+    def holds(self, box_id: UUID) -> list[str]:
+        """Что опирается на коробку (PB-2a-B2, «Отменить сдачу после доработки»): её взял следующий этап (расход или
+        вход начатой работы), её принял ОТК (проверка коробки или изделий), она сдана на склад ГП, в ней серийные номера.
+        Пусто — коробку можно удалить вместе с её сдачами."""
+        reasons = []
+        checks = (
+            (select(ProductionConsumptionRow.output_id).where(ProductionConsumptionRow.source_box_id == box_id),
+             "из неё уже взяли штуки на следующий этап"),
+            (select(ProductionWorkInputRow.session_id).where(ProductionWorkInputRow.box_id == box_id),
+             "она введена на вход работы следующего этапа"),
+            (select(ProductionQcInspectionRow.id).where(ProductionQcInspectionRow.box_id == box_id), "её принял ОТК"),
+            (select(ProductionQcReviewRow.id).where(ProductionQcReviewRow.box_id == box_id), "по ней есть проверка ОТК изделий"),
+            (select(ProductionFinishedGoodsReceiptRow.id).where(ProductionFinishedGoodsReceiptRow.source_box_id == box_id),
+             "она сдана на склад ГП"),
+            (select(ProductionSerialRow.id).where(ProductionSerialRow.current_box_id == box_id), "в ней серийные номера изделий"),
+            (select(ProductionConsumptionRow.output_id).where(ProductionConsumptionRow.target_box_id == box_id),
+             "в неё взяты входы"),
+        )
+        for query, reason in checks:
+            if self.session.scalar(query.limit(1)) is not None:
+                reasons.append(reason)
+        return reasons
+
+    def delete_with_outputs(self, box_id: UUID) -> None:
+        """Удаляет коробку и все её сдачи (исправления — сначала связь «исправление чего»). Вызывающий проверил `holds`
+        и держит замок проекта; ссылки, которых `holds` не знает, остановит RESTRICT базы."""
+        outputs = ProductionOutputRow
+        self.session.execute(update(outputs).where(outputs.output_box_id == box_id).values(correction_of_id=None))
+        self.session.execute(delete(outputs).where(outputs.output_box_id == box_id))
+        self.session.execute(delete(ProductionBoxRow).where(ProductionBoxRow.id == box_id))
+
 
 class SqlAlchemyWorkRepository:
     def __init__(self, session: Session, resources=None):
@@ -2470,6 +2501,23 @@ class SqlAlchemyDefectRepository:
         rows = self.session.execute(select(ProductionDefectDecisionRow.defect_id, ProductionDefectDecisionRow.disposition)
                                     .where(ProductionDefectDecisionRow.defect_id.in_(ids)))
         return {defect_id: DefectDisposition(value) for defect_id, value in rows}
+
+    def decision(self, defect_id: UUID) -> DefectDecision | None:
+        row = self.session.scalar(select(ProductionDefectDecisionRow).where(ProductionDefectDecisionRow.defect_id == defect_id))
+        return None if row is None else DefectDecision(
+            id=row.id, defect_id=row.defect_id, disposition=DefectDisposition(row.disposition),
+            decided_by=row.decided_by, decided_at=row.decided_at, act_reference=row.act_reference,
+        )
+
+    def replace_decision(self, decision: DefectDecision) -> None:
+        """Решение по записи брака меняется целиком (одно на запись — UNIQUE): «Списать остаток доработки». Прежнее —
+        в журнале действий у вызывающего."""
+        row = self.session.scalar(select(ProductionDefectDecisionRow).where(
+            ProductionDefectDecisionRow.defect_id == decision.defect_id))
+        if row is None:
+            raise KeyError(f"Production defect decision not found: {decision.defect_id}")
+        row.disposition, row.decided_by = decision.disposition.value, decision.decided_by
+        row.decided_at, row.act_reference = decision.decided_at, decision.act_reference
 
     def reserve_number(self) -> str:
         row = self.session.scalar(select(ProductionSequenceRow).where(

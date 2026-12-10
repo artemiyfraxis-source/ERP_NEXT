@@ -79,6 +79,8 @@ from .execution import (
     ManualOutputCommand,
     ReturnBoxCommand,
     ReworkHandInCommand,
+    CancelReworkCommand,
+    ScrapReworkRestCommand,
     SessionCommand,
     StartWorkCommand,
     SubmitWorkCommand,
@@ -86,6 +88,9 @@ from .execution import (
     correct_box,
     decide_defect,
     hand_in_rework,
+    cancel_rework_hand_in,
+    scrap_rework_rest,
+    _CANCELLABLE_BOX,
     input_stages,
     material_operation,
     operation_quantity,
@@ -165,6 +170,12 @@ class ReworkHandInPayload(BaseModel):
     quantity: Decimal = Field(gt=0, le=1_000_000)
     # Монтажник, чьи штуки (мастер сдаёт за него); без него — тот, кто нажал.
     operator_id: UUID | None = None
+
+
+class ReworkReasonPayload(BaseModel):
+    """«Отменить сдачу после доработки…» / «Списать остаток доработки…»: версия записи брака из формы и причина."""
+    version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class MachineBindingPayload(BaseModel):
@@ -473,6 +484,7 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
             continue
     facts: dict[UUID, dict] = {}
     reworked: dict[UUID, Decimal] = {}
+    hand_ins: dict[UUID, list] = {}  # запись брака → её сдачи после доработки (PB-2a-B2: «Отменить сдачу…»)
     for output in (outputs if outputs is not None else uow.outputs.active_for_tasks(tuple(task_ids))):
         fact = facts.setdefault(output.operation_id, _empty_fact())
         fact["good"] += output.good_quantity
@@ -481,6 +493,7 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
         if again:
             fact["reworked"] = fact.get("reworked", Decimal(0)) + again
             reworked[output.rework_of_defect_id] = reworked.get(output.rework_of_defect_id, Decimal(0)) + again
+            hand_ins.setdefault(output.rework_of_defect_id, []).append(output)
         # Сдано каждым монтажником (годные + брак, в штуках операции) — для остатка его доли на доске мастера.
         by = fact.setdefault("by", {})
         by[output.operator_id] = by.get(output.operator_id, Decimal(0)) + output.good_quantity + output.defect_quantity - again
@@ -496,16 +509,36 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
     for defect_id, quantity in reworked.items():
         head = heads.get(defect_id, defect_id)
         by_head[head] = by_head.get(head, Decimal(0)) + quantity
+    rows_of: dict[UUID, list] = {}
+    for defect_id, items in hand_ins.items():
+        rows_of.setdefault(heads.get(defect_id, defect_id), []).extend(items)
+    # Коробка сдачи после доработки → (строка «hand_ins», решение всё ещё «Доработка»); коробка дозаполняет строку ниже.
+    rework_boxes: dict[UUID, tuple[dict, bool]] = {}
     for record in records:
         done = by_head.get(record.id, Decimal(0))
+        rows = []
+        for output in sorted(rows_of.get(record.id, ()), key=lambda item: (item.finished_at, str(item.id))):
+            row = {"output_id": str(output.id), "box_id": str(output.output_box_id), "box": "", "good": _number(output.good_quantity),
+                   "operator_id": str(output.operator_id), "at": output.finished_at.isoformat(), "box_status": "",
+                   "cancellable": False}
+            rework_boxes[output.output_box_id] = (row, decided.get(record.id) is DefectDisposition.REWORK)
+            rows.append(row)
         facts.setdefault(record.operation_id, _empty_fact()).setdefault("defects", []).append({
             "id": str(record.id), "number": record.number, "version": record.version,
             "quantity": _number(record.quantity), "status": record.status.value, "operator_id": str(record.operator_id),
             "disposition": decided[record.id].value if record.id in decided else None,
             "reworked": _number(done), "rework_left": _number(max(Decimal(0), record.quantity - done))
             if decided.get(record.id) is DefectDisposition.REWORK else "0",
+            # Сдачи после доработки по записи; cancellable — подсказка экрану (коробку никто не брал и не проверял,
+            # решение всё ещё «Доработка»), окончательно решает сервер при «Отменить сдачу…» (`holds`).
+            "hand_ins": rows,
         })
     for box in (boxes if boxes is not None else uow.boxes.list(limit=100_000)):
+        if box.id in rework_boxes:
+            row, rework = rework_boxes[box.id]
+            row["box"], row["box_status"] = box.code or box.number, box.status.value
+            # Списанный остаток назад в доработку не вернуть — отмена только при решении «Доработка».
+            row["cancellable"] = rework and box.status in _CANCELLABLE_BOX and not (box.consumed or box.reserved or box.rejected)
         if box.task_id not in task_ids or box.available <= 0:
             continue
         fact = facts.setdefault(box.operation_id, _empty_fact())
@@ -1805,6 +1838,41 @@ def hand_in_rework_defect(
     return {"box": _box_result(box), "output": _output_result(output), "defect": _defect_result(defect),
             "warnings": [f"Сдано после доработки {_number(output.good_quantity)} шт по браку {defect.number}, "
                          f"коробка {box.code or box.number}."]}
+
+
+@router.post("/rework-outputs/{output_id}/cancel")
+def cancel_rework_output(
+    output_id: UUID,
+    payload: ReworkReasonPayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача по ошибке уходит с коробкой, штуки — снова «осталось
+    доработать». Мастер (правка производства), причина обязательна, в журнал действий."""
+    defect, box, output = _execution(lambda: cancel_rework_hand_in(CancelReworkCommand(
+        output_id=output_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"defect": _defect_result(defect),
+            "warnings": [f"Сдача после доработки {_number(output.good_quantity)} шт по браку {defect.number} отменена, "
+                         f"коробка {box.code or box.number} удалена."]}
+
+
+@router.post("/defects/{defect_id}/scrap-rest")
+def scrap_defect_rework_rest(
+    defect_id: UUID,
+    payload: ReworkReasonPayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Списать остаток доработки…» (PB-2a-B2 п. 3): остаток «Доработки» — «Списание». Право — как у решения по браку
+    (`/defects/{id}/decide`: правка производства); причина обязательна, прежнее решение — в журнале действий."""
+    defect, left = _execution(lambda: scrap_rework_rest(ScrapReworkRestCommand(
+        defect_id=defect_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"defect": _defect_result(defect), "scrapped": _number(left),
+            "warnings": [f"Остаток доработки по браку {defect.number} списан: {_number(left)} шт."]}
 
 
 def instrument_file_result(item) -> dict:
