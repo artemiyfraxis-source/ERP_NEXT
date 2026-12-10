@@ -11,3 +11,10 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 /* «Блокер» и «Дальше» переносятся на вторую строку, но не раздувают таблицу (общий `.grid td.text` держит 220 px). */
 .projects-table .grid td.text { min-width: 0; max-width: 140px; }
 .projects-table .projects-next { padding: 0; min-height: 0; text-align: left; white-space: normal; font: inherit; font-weight: 500; }
+/* От 1500 px (владелец, 10.12.2026: на 27" таблица занимала левую половину, «Блокер» рвался на 3 строки): ширину текстовых колонок
+   задаёт `grow` в ProjectsTable.tsx, здесь снимаем 140 px и две строки прежней раскладки под 1366. */
+.projects-wide .grid td.text, .projects-wider .grid td.text, .projects-huge .grid td.text { max-width: none; }
+.projects-wide .projects-blocker .muted, .projects-wider .projects-blocker .muted, .projects-huge .projects-blocker .muted { display: inline; -webkit-line-clamp: unset; overflow: visible; }
+/* 1500–1900 px: чип и причина переносятся (места мало); от 1900 px — «СТОП · причина» в одну строку, пока хватает ширины. */
+.projects-wide .projects-blocker { flex-wrap: wrap; }
+.projects-wider .projects-blocker, .projects-huge .projects-blocker { flex-wrap: nowrap; align-items: baseline; }
