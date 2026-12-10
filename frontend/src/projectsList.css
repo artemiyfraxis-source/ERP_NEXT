@@ -20,7 +20,7 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
 .projects-wider .projects-blocker, .projects-huge .projects-blocker { flex-wrap: nowrap; align-items: baseline; }
 /* 1366: «Блокер» в одну строку с многоточием, полный текст — в подсказке (было: три строки и обрезанное «Ждём утверждённый…»). */
 @media (max-width: 1499px) {
-  .projects-table .grid td.text { max-width: 220px; }
+  .projects-table .grid td.text { max-width: 230px; }
   .projects-blocker { flex-wrap: nowrap; }
-  .projects-blocker .muted { display: block; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+  .projects-blocker .muted { display: block; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 }

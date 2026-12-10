@@ -35,7 +35,10 @@
 .pw-body > * { min-width: 0; }
 .pw-body .stage-dialog-body { max-height: none; overflow: visible; padding-right: 0; }
 .pw-body .stage-dialog-kbs { table-layout: auto; }
-.pw-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; }
+.pw-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 8px;
+  /* Тень у правого края — подсказка, что таблица прокручивается вбок (design-critique: обрезанное «На па…» читалось как ошибка). */
+  background: linear-gradient(to right, var(--card) 30%, transparent) 0 0 / 24px 100% no-repeat local, linear-gradient(to left, var(--card) 30%, transparent) 100% 0 / 24px 100% no-repeat local,
+    linear-gradient(to left, rgba(0, 26, 24, .16), transparent) 100% 0 / 10px 100% no-repeat scroll; }
 .pw-table-scroll .pw-table th, .pw-table-scroll .pw-table td { white-space: nowrap; }
 .pw-table-scroll .pw-table tbody tr:last-child td { border-bottom: 0; }
 .pw-field-error { display: block; }
