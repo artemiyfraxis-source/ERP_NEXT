@@ -2836,11 +2836,16 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .stock-col-reserved { width: 92px; }
 .stock-table td.stock-dim { color: var(--muted-foreground); }
 .stock-col-place { width: 110px; }
-.stock-col-received_on { width: 96px; }
+.stock-col-received_on { width: 84px; }
 .stock-col-warehouse { width: 92px; }
 .stock-col-purpose { width: 104px; }
 .stock-col-series { width: 110px; }
 .stock-col-type { width: 150px; }
+/* «Принято» took its width from the name on a 1366 px screen: the supplier's batch and the article give it back there. */
+@media (max-width: 1500px) {
+  .stock-col-series { width: 84px; } .stock-col-article { width: 11%; } .stock-col-type { width: 120px; } .stock-col-grn { width: 150px; }
+  .stock-col-reserved { width: 76px; } .stock-col-warehouse { width: 64px; }
+}
 .stock-table td.stock-pin, .stock-table th.stock-pin { position: sticky; left: 0; z-index: 1; box-shadow: inset -1px 0 var(--border); }
 .stock-table > thead > tr > th.stock-pin { z-index: 3; }
 .stock-table > tbody > tr.stock-group-row > td { background: var(--bg-teal-10); color: var(--fg-teal-1); text-transform: none; letter-spacing: 0; font-size: 12.5px; }

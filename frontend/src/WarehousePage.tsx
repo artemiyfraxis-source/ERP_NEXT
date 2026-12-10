@@ -894,9 +894,9 @@ function typeCell(key: ColumnKey, text: string, pinned: boolean) {
  *  from the old system has no such day: an empty cell that says why; a lot without a record — an empty cell. */
 function receivedCell(key: ColumnKey, lots: WarehouseLot[], pinned: boolean) {
   const shown = agreeing(lots.map((lot) => shortDate(lot.received_on)));
-  if (shown.text) return agreeCell(key, lots.map((lot) => shortDate(lot.received_on)), pinned, "num");
+  if (shown.text) return agreeCell(key, lots.map((lot) => shortDate(lot.received_on)), pinned);
   const before = lots.length > 0 && lots.every((lot) => lot.received_legacy);
-  return <td key={key} className={classes("cut stock-dim num", pinned && "stock-pin")} title={before ? "принято до переноса в ERP" : undefined}>—</td>;
+  return <td key={key} className={classes("cut stock-dim", pinned && "stock-pin")} title={before ? "принято до переноса в ERP" : undefined}>—</td>;
 }
 
 function agreeCell(key: ColumnKey, values: string[], pinned: boolean, className = "") {

@@ -23,7 +23,7 @@ export const DOCUMENT_WIDTHS: Record<DocumentColumn, number> = {
 // With document columns on, every column but the name gets a fixed width (the % widths of styles.css would grow with
 // the wider table and squeeze the name); the name takes the rest, at least NAME_MIN.
 const FIXED_WIDTHS: Partial<Record<ColumnKey, number>> = {
-  type: 150, grn: 168, balance: 98, lots: 76, available: 96, reserved: 92, place: 110, received_on: 96, series: 140, article: 200,
+  type: 150, grn: 168, balance: 98, lots: 76, available: 96, reserved: 92, place: 110, received_on: 84, series: 140, article: 200,
   maker_article: 170, supplier_article: 140,
   warehouse: 92, purpose: 104, maker: 150, ...DOCUMENT_WIDTHS,
 };
