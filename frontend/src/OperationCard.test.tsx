@@ -96,10 +96,11 @@ it("tct-02: a renamed card goes out as ONE save — the template with the БД.�
 
   fireEvent.change(screen.getByLabelText("Наименование операции"), { target: { value: "Лужение жил" } });
   fireEvent.change(screen.getByLabelText("Машина"), { target: { value: "CT-60" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить шаблон" }));
 
   await waitFor(() => expect(saved).toEqual(["SDR_tin"]));
-  expect(fetches).toEqual([]); // no separate БД.ОП write and no preflight: one request from the page
+  // no separate БД.ОП write and no preflight: one request from the page (the «Где используется» read is not a write)
+  expect(fetches.filter((url) => !url.endsWith("/usage"))).toEqual([]);
   expect(saves).toHaveLength(1);
   expect(saves[0][0]).toMatchObject({ name: "Лужение жил" });
   expect(saves[0][1]).toEqual({ op_record_id: "o1", op_edits: [{ field: "Машина", old: "CT-53D", value: "CT-60" }] });
@@ -110,7 +111,7 @@ it("a refused save (someone changed the card, or no right on «Справочн�
   render(<OperationCard {...props} canEditTemplate canEditOp code="SDR_tin" name="Лужение" template={template} op={sdrRow} initialEdit onSaveTemplate={onSaveTemplate} />);
 
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Облудить жилу на 2/3" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить шаблон" }));
 
   expect(await screen.findByRole("alert")).toHaveTextContent("Карточку операции SDR_tin изменили после того, как вы открыли правку");
   expect(screen.getByLabelText("Шаг 1")).toHaveValue("Облудить жилу на 2/3");
@@ -121,4 +122,45 @@ it("parameters count as changed only where the technologist typed", () => {
   expect(paramsChanged({ a: "1", b: "2" }, { a: "1", b: "2" })).toBe(false);
   expect(paramsChanged({ a: "1" }, {})).toBe(false);
   expect(paramsChanged({ a: "1" }, { a: "3" })).toBe(true);
+});
+
+it("RD9: «Где используется» — ЭТК шаблона со строкой «Открыть ЭТК» и фраза, что сделает сохранение, до сохранения", async () => {
+  const usage = {
+    template: { id: "sdr-tin", code: "SDR_tin", title: "Лужение" },
+    cards: [
+      { card_id: "c1", project: "614К.1", item_index: "КБ1", product_name: "Жгут питания", status: "Выдана", revision: 2, follows: true,
+        operations: [{ position: 3, label: "Лужение", follows: true }] },
+      { card_id: "c2", project: "713К.4", item_index: "КБ1", product_name: "Жгут XHP", status: "Выдана", revision: 1, follows: false,
+        operations: [{ position: 2, label: "Лужение", follows: false }, { position: 4, label: "Лужение", follows: false }] },
+      { card_id: "c3", project: "621К.2", item_index: "КБ1", product_name: "Кабель", status: "Черновик", revision: 0, follows: true,
+        operations: [{ position: 1, label: "Лужение", follows: true }] },
+    ],
+    issued_follow: 1, issued_edited: 1, drafts_follow: 1, auto_revision: true,
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input) === "/api/techcards/templates/sdr-tin/usage") return json(usage);
+    throw new Error(`Unexpected request: ${String(input)}`);
+  });
+  const { unmount } = render(<OperationCard {...props} canEditTemplate code="SDR_tin" name="Лужение" template={template} />);
+  const block = await screen.findByRole("region", { name: "Где используется" });
+  const effect = "Изменение дойдёт до 1 выданной ЭТК новой ревизией и обновит 1 черновик; 1 ЭТК с ручной правкой операции останется как есть.";
+  expect(await within(block).findByText(effect)).toBeInTheDocument();
+  const rows = within(block).getAllByRole("row").slice(1);
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringContaining("614К.1КБ1Жгут питанияВыдана2оп. 3новая ревизия"),
+    expect.stringContaining("713К.4КБ1Жгут XHPВыдана1оп. 2, оп. 4правлена вручную — останется"),
+    expect.stringContaining("621К.2КБ1КабельЧерновик—оп. 1черновик обновится"),
+  ]);
+  expect(within(rows[0]).getByRole("link", { name: "Открыть ЭТК" })).toHaveAttribute("href", "?section=techcards&card=c1");
+  // Правка: та же фраза в строке «Сохранить» — до нажатия.
+  fireEvent.click(screen.getByRole("button", { name: "Править" }));
+  expect(await screen.findByText(`Сохранение — в библиотеку. ${effect}`)).toBeInTheDocument();
+  unmount();
+});
+
+it("RD9: без автоматических ревизий фраза честно говорит «при их пересборке»", async () => {
+  const { usageEffect } = await import("./OperationUsage");
+  const usage = { template: { id: "t", code: "T", title: "T" }, cards: [{ card_id: "c", project: "1", item_index: "КБ1", product_name: "", status: "Выдана", revision: 1, follows: true, operations: [] }],
+    issued_follow: 2, issued_edited: 0, drafts_follow: 0, auto_revision: false };
+  expect(usageEffect(usage)).toBe("Изменение дойдёт до 2 выданных ЭТК при их пересборке.");
 });

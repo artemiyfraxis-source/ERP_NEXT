@@ -146,6 +146,17 @@ def _key(op: Mapping[str, Any]) -> str | None:
         return None
 
 
+def _hand_edited(op: Mapping[str, Any], manual: set[str] | frozenset[str]) -> bool:
+    """Corrected in this ETK by hand («Править операцию»): its card no longer follows the template."""
+    return bool(op.get("edited")) or _key(op) in manual
+
+
+def follows_template(op: Mapping[str, Any], manual_keys: Iterable[str]) -> bool:
+    """The operation's card comes from its template — the rule `live_document` applies, and so the operations a template
+    change reaches (a draft is filled anew, an issued ETK gets an automatic revision); a hand-edited one keeps its card."""
+    return isinstance(op, Mapping) and not _hand_edited(op, set(manual_keys)) and bool(str(op.get("template_id") or "").strip())
+
+
 def live_document(
     document: Mapping[str, Any] | None, *, manual_keys: Iterable[str], templates: Sequence[OperationCardTemplate],
     built_at: datetime | None, refill_all: bool = False, stored: bool = False,
@@ -170,7 +181,7 @@ def live_document(
             result.append(op)
             continue
         view = dict(op)
-        if op.get("edited") or _key(op) in manual:
+        if _hand_edited(op, manual):
             view.update(card_source=EDITED, card_changed_at=_edited_at(op))
             result.append(view)
             continue

@@ -503,7 +503,7 @@ it("shows a template as a techcard sheet and saves an edit with who/when (portal
   fireEvent.click(await screen.findByText("CUT_WIRE_auto"));
   expect(await screen.findByText("Работать в очках")).toHaveClass("tc-preview");
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод в размер" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить шаблон" }));
 
   expect(await screen.findByText("Карточка CUT_WIRE_auto сохранена")).toBeInTheDocument();
   expect(sent).toMatchObject({
@@ -931,10 +931,10 @@ it("one «Править» edits the template and the parameters; an unchanged t
   expect(screen.getByText("по длине провода")).toBeInTheDocument();
   fireEvent.change(type, { target: { value: "Статичный" } });
   expect(screen.getByText("фиксированное на штуку")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить шаблон" }));
   await waitFor(() => expect(patches).toHaveLength(1));
   expect(patches[0].edits).toEqual([{ field: "Тип операции", old: "Погонный", value: "Статичный" }]);
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Сохранить шаблон" })).toBeNull());
   expect(calls.some((call) => call.startsWith("PUT"))).toBe(false);
 });
 

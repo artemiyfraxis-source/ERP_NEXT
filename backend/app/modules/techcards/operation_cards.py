@@ -57,6 +57,16 @@ def resolve_template_id(
     return found[0] if len(found) == 1 else None
 
 
+def takes_template(op: Mapping[str, object], template_id: str, code: str) -> bool:
+    """Does an ETK operation take this template: by its id, a former (A)/(B) side's id (0192) or the operation code —
+    as `etk_live.template_for` and a rebuild pick it («Где используется», удаление шаблона-листа)."""
+    own = str(op.get("template_id") or "").strip()
+    former = FORMER_SIDE_ID.match(own)
+    wanted = code.strip().casefold()
+    return own == template_id or bool(former and former.group(1) == template_id) or bool(
+        wanted and str(op.get("code") or "").strip().casefold() == wanted)
+
+
 def _cell(rows: Sequence[Sequence[object]], row: int, column: int) -> str:
     if row >= len(rows) or column >= len(rows[row]):
         return ""

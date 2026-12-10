@@ -20,6 +20,24 @@ export interface TemplateSheetUsage {
   cards: Array<{ id: string; project: string; item: string; status: string }>;
 }
 
+/** «Где используется» карточки операции: ЭТК с операциями шаблона и что сделает сохранение шаблона (сервер считает по
+ *  правилу чтения ЭТК и автоматической ревизии — `etk_live.follows_template`). */
+export interface OperationUsage {
+  template: { id: string; code: string; title: string };
+  cards: Array<{
+    card_id: string; project: string; item_index: string; product_name: string; status: string; revision: number;
+    follows: boolean; operations: Array<{ position: number; label: string; follows: boolean }>;
+  }>;
+  /** Выданные ЭТК, до которых правка дойдёт новой ревизией. */
+  issued_follow: number;
+  /** Выданные ЭТК, где все операции шаблона правлены вручную: останутся как есть. */
+  issued_edited: number;
+  /** Черновики, которые обновятся на месте. */
+  drafts_follow: number;
+  /** Автоматические ревизии включены (ETK_AUTO_REVISION): без них выданные ЭТК меняются только пересборкой. */
+  auto_revision?: boolean;
+}
+
 const cardPath = (templateId: string) => `/api/techcards/templates/${encodeURIComponent(templateId)}`;
 
 export const operationCardApi = {
@@ -29,6 +47,7 @@ export const operationCardApi = {
       method: "PUT",
       body: JSON.stringify({ ...record, base_version: baseVersion, ...op }),
     }),
+  usage: (templateId: string) => api<OperationUsage>(`${cardPath(templateId)}/usage`),
   sheetUsage: (templateId: string) =>
     api<TemplateSheetUsage>(`/api/techcards/template-sheets/${encodeURIComponent(templateId)}/usage`),
 };
