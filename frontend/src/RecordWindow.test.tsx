@@ -85,7 +85,7 @@ describe("RecordWindow", () => {
     expect(await screen.findByText("укажите номер AWG — целое число не меньше нуля, а не «abc»")).toHaveClass("rw-error");
     expect(screen.getAllByRole("alert").map((node) => node.textContent).join("|")).toMatch(/Не сохранено: исправьте 1\sполе — «От AWG»\./);
     expect(screen.getByLabelText("От AWG")).toHaveAttribute("aria-invalid", "true");
-    expect(document.activeElement).toBe(screen.getByLabelText("От AWG"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("От AWG")));
   });
 
   it("a record changed meanwhile: reads it again, keeps the typed value, lists the change and makes writing over the colleague its own button", async () => {
