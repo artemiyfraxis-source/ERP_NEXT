@@ -107,7 +107,7 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       render: (row) => open.has("projects")
         ? <button type="button" className="link-button" title="Карточка проекта" onClick={() => openPlace("projects", { project: row.project })}>{row.project}</button>
         : <strong>{row.project}</strong> },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer || null, wrap: true, grow: true, hidden: !wide },
+    { key: "customer", title: "Заказчик", value: (row) => row.customer || null, wrap: true, maxWidth: 280, hidden: !wide },
     { key: "deadline", title: "Срок", value: (row) => row.deadline, render: (row) => (row.deadline ? day(row.deadline, today) : <span className="muted">{EMPTY}</span>),
       hint: "Дедлайн проекта: журнал плана → реестр проектов → срок техкарт" },
     { key: "left", title: "До срока, раб. дн.", numeric: true, value: (row) => row.work_days_left,
@@ -115,7 +115,7 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
         : <span className={row.burning ? "tone-danger deadline-burning" : ""} title={row.burning ? "Горит: до срока не больше 5 рабочих дней или он прошёл — как в «Проектах» и на главной" : undefined}>
           {signedDays(row.work_days_left)}</span>),
       hint: "Рабочих дней по календарю цеха от сегодня до срока; красным — горит: не больше 5 или срок прошёл (как в «Проектах»)" },
-    { key: "ready", title: "Прогноз", value: (row) => row.ready ?? (row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null), wrap: true, maxWidth: 170,
+    { key: "ready", title: "Прогноз", value: (row) => row.ready ?? (row.no_forecast ? `нет прогноза: ${row.no_forecast}` : null), wrap: true, maxWidth: wide ? 360 : 150,
       render: (row) => row.ready ? day(row.ready, today) : <span className="muted">{row.no_forecast ? `нет прогноза: ${row.no_forecast}` : EMPTY}</span>,
       hint: "Когда будет готово по «Загрузке»: работа по выданным ЭТК, мощность участков и календарь цеха" },
     { key: "slack", title: "Запас, раб. дн.", numeric: true, value: (row) => row.slack_days,
@@ -126,7 +126,7 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       render: (row) => <span className={`shop-state tone-${STATE_TONE[row.state] ?? "neutral"}`}>{row.state}</span> },
     { key: "owner", title: "Чей шаг", value: (row) => row.owner || null },
     // Действие — в ячейке шага, к которому оно относится (PRINCIPLES §3, правка владельца 10.12).
-    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: 340, grow: true,
+    { key: "step", title: "Что держит", value: (row) => row.step || null, wrap: true, minWidth: wide ? 340 : 230, grow: true,
       render: (row) => <span className="deadline-step"><span>{row.step || EMPTY}</span>{action(row)}</span> },
   ];
   const presets: DataPreset<DeadlineRow>[] = [
