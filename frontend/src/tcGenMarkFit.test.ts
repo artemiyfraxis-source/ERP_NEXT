@@ -98,6 +98,9 @@ it("G09: marks without a branch are put on by «Надеть метки» with t
   expect(fit.tmplHint).toBe("INS_TUT");
   expect((fit.marks as Array<{ text: string; art: string; material?: string }>).map((m) => [m.text, m.art, m.material])).toEqual(
     KIT_MARKS.map((m) => [m.art.match(/"(.+)"/)![1], m.art, "ТУТ(HF) 4/2 белая"]));
+  // Метки уходят в сохранённую сборку у операции надевания — сервер строит из них таблицу мест.
+  const saved = (gen.buildConfig().ops as Array<{ opKey: string; marks?: Array<{ text: string }> }>).find((o) => o.opKey === "onMark")!;
+  expect(saved.marks!.map((m) => m.text)).toEqual(["5", "I3", "C", "A6"]);
   // Позиции состава печатаются и режутся (их и списывает печать); «Надеть трубки» меток больше не перечисляет.
   expect(ops.find((o) => o.opKey === "cutMark")!.tutParts!.map((p) => p.art)).toEqual(KIT_MARKS.map((m) => m.art));
   expect(ops.some((o) => o.opKey.startsWith("insSleeves") && /маркировка/.test(o.label))).toBe(false);
@@ -122,10 +125,10 @@ it("G13: «Чем печатаем» — the calc's PRINT_MARK picks the portabl
   const portable = makeGen(calc, S);
   expect(portable.markPrinter_()).toBe("portable");
   const cut = portable.getActiveOps().find((o) => o.opKey === "cutMark")!;
-  expect([cut.tmplHint, cut.label]).toEqual(["PRINT_MARK", "Печать маркировки на Портативный принтер TP80E — «5» 15 мм, «I3» 15 мм, «C» 15 мм, «A6» 15 мм"]);
+  expect([cut.tmplHint, cut.label]).toEqual(["PRINT_MARK", "Печать маркировки на TP80E — «5» 15 мм, «I3» 15 мм, «C» 15 мм, «A6» 15 мм"]);
   expect(markPlan(portable.getActiveOps(), S.markRows)).toEqual({
-    line: "4 метки · печать: Портативный принтер TP80E · надеть до монтажа разъёмов · усадка",
-    where: "задание «Печать маркировки» появится в очереди принтера (Портативный принтер TP80E) после запуска КБ в производство" });
+    line: "4 метки · печать: портативный принтер TP80E · надеть до монтажа разъёмов · усадка",
+    where: "задание «Печать маркировки» появится в очереди принтера (портативный принтер TP80E) после запуска КБ в производство" });
   const tube = makeGen(calc, { ...S, markPrint: "tube" });
   expect(tube.getActiveOps().find((o) => o.opKey === "cutMark")!.tmplHint).toBe("PRINT_MARK_TUBE");
   // Расчёт не называет принтер — маркиратор с резкой, как до 10.12.

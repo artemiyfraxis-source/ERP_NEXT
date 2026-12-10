@@ -24,7 +24,8 @@ export function markPlan(ops: PlanOp[], rows: MarkRow[]): { line: string; where:
   if (!total) return { line: "", where: "" };
   const print = ops.find((op) => op.opKey === "cutMark" || op.opKey === "cutKdMark" || (op.type === "insMark" && op.markPhase === "print"));
   const code = String(print?.tmplHint || "").toUpperCase();
-  const printer = !print ? "" : code === "PRINT_MARK" ? markPrinterName("portable") : code === "PRINT_MARK_TUBE" || code === "INS_MARK_TUBE_AUTO" ? markPrinterName("tube")
+  const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+  const printer = !print ? "" : code === "PRINT_MARK" ? lower(markPrinterName("portable")) : code === "PRINT_MARK_TUBE" || code === "INS_MARK_TUBE_AUTO" ? lower(markPrinterName("tube"))
     : code === "INS_MARK_AUTO" ? "маркиратор флажков ZCUT-RT430" : "без печати — резка трубки";
   const fit = ops.filter((op) => op.type === "insTut" && op.markTube && /^onMark/.test(op.opKey));
   const shrink = ops.some((op) => op.type === "heatTut" && op.markTube && /^heatMark/.test(op.opKey));
@@ -145,7 +146,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
               {MARK_PLACES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
             {row.place === "dist" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от конца ${n}`} inputMode="decimal" value={row.mm} placeholder="—" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
-            {row.place === "body" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от корпуса ${n}`} inputMode="decimal" value={row.mm} placeholder="по КД" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
+            {row.place === "body" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от корпуса ${n}`} inputMode="decimal" value={row.mm} placeholder="—" title="Расстояние от корпуса разъёма, мм; пусто — по КД" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
             {row.place === "free" && <AutoTextarea aria-label={`Место ${n}`} value={row.where} placeholder="где по КД" onChange={(where) => set(index, { where })} />}
           </span></td>
           <td><input aria-label={`На изделие ${n}`} title="Штук на изделие" className="num" inputMode="decimal" value={row.qty} onChange={(event) => set(index, { qty: event.target.value })} /></td>

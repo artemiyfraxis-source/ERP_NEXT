@@ -655,11 +655,24 @@
       "tPrep": "",
       "tOp": "",
       "tMachine": "",
-      "label": "Надеть маркировку X1 «5» — «5»",
+      "label": "Надеть метки X1 «5» — «5»",
       "tutArt": "",
       "tutName": "",
       "tutCount": 1,
       "markTube": true,
+      "marks": [
+        {
+          "art": "Маркировка \"5\" 4/2мм",
+          "name": "Маркировка \"5\" 4/2мм",
+          "qty": 1,
+          "target": "Разъём 5 (SMR-02V-B)",
+          "text": "5",
+          "place": "у разъёма",
+          "placeKind": "conn",
+          "placeMm": "",
+          "lengthMm": 15
+        }
+      ],
       "branch": "X1 «5»"
     },
     {
@@ -819,11 +832,24 @@
       "tPrep": "",
       "tOp": "",
       "tMachine": "",
-      "label": "Надеть маркировку X2 «I3» — «I3»",
+      "label": "Надеть метки X2 «I3» — «I3»",
       "tutArt": "",
       "tutName": "",
       "tutCount": 1,
       "markTube": true,
+      "marks": [
+        {
+          "art": "Маркировка \"I3\" 4/2мм",
+          "name": "Маркировка \"I3\" 4/2мм",
+          "qty": 1,
+          "target": "Разъём I3 (SMR-02V-B)",
+          "text": "I3",
+          "place": "у разъёма",
+          "placeKind": "conn",
+          "placeMm": "",
+          "lengthMm": 15
+        }
+      ],
       "branch": "X2 «I3»"
     },
     {
@@ -983,11 +1009,24 @@
       "tPrep": "",
       "tOp": "",
       "tMachine": "",
-      "label": "Надеть маркировку X3 «C» — «C»",
+      "label": "Надеть метки X3 «C» — «C»",
       "tutArt": "",
       "tutName": "",
       "tutCount": 1,
       "markTube": true,
+      "marks": [
+        {
+          "art": "Маркировка \"C\" 4/2мм",
+          "name": "Маркировка \"C\" 4/2мм",
+          "qty": 1,
+          "target": "Разъём C (SMP-02V-BC)",
+          "text": "C",
+          "place": "у разъёма",
+          "placeKind": "conn",
+          "placeMm": "",
+          "lengthMm": 15
+        }
+      ],
       "branch": "X3 «C»"
     },
     {
@@ -1116,11 +1155,24 @@
       "tPrep": "",
       "tOp": "",
       "tMachine": "",
-      "label": "Надеть маркировку X4 «A6» — «A6»",
+      "label": "Надеть метки X4 «A6» — «A6»",
       "tutArt": "",
       "tutName": "",
       "tutCount": 1,
       "markTube": true,
+      "marks": [
+        {
+          "art": "Маркировка \"A6\" 4/2мм",
+          "name": "Маркировка \"A6\" 4/2мм",
+          "qty": 1,
+          "target": "Разъём A6 (SMR-04V-B)",
+          "text": "A6",
+          "place": "у разъёма",
+          "placeKind": "conn",
+          "placeMm": "",
+          "lengthMm": 15
+        }
+      ],
       "branch": "X4 «A6»"
     },
     {

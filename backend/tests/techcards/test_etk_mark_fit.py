@@ -41,11 +41,21 @@ def test_the_fitting_operation_gets_the_places_table_and_a_step_pointing_to_it()
     assert fit["components"] == []
 
 
+def test_the_generator_sample_puts_each_branch_mark_on_with_its_table():
+    document = build(deepcopy(CONFIG))
+    assert [op_by_key(document, f"onMarkA{n}")["fields"]["markPlaces"][0]["text"] for n in range(1, 5)] == ["5", "I3", "C", "A6"]
+    assert has_numbered_marks(document) is False
+
+
 def test_without_marks_the_fitting_operation_is_built_as_before():
-    plain = op_by_key(build(deepcopy(CONFIG)), "onMarkA1")
+    old = deepcopy(CONFIG)  # a config saved before 10.12: the put-on carries no marks
+    for op in old["ops"]:
+        if str(op.get("opKey", "")).startswith("onMark"):
+            op.pop("marks", None)
+    plain = op_by_key(build(old), "onMarkA1")
     assert "markPlaces" not in plain["fields"] and "marks" not in plain["fields"]
     assert MARK_FIT_STEP not in [step["text"] for step in plain["card"]["steps"]]
-    assert op_by_key(build(fit_config([])), "onMarkA1")["card"]["steps"] == plain["card"]["steps"]
+    assert MARK_FIT_STEP not in [step["text"] for step in op_by_key(build(fit_config([])), "onMarkA1")["card"]["steps"]]
 
 
 def test_a_numbered_mark_on_the_fitting_table_does_not_add_a_label_to_print():

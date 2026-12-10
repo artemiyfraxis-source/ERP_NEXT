@@ -11,7 +11,7 @@ import { matchCableRec } from "./cableMatch";
 import { coaxCardChoice } from "./coaxCableCard";
 import type { CoaxCardChoice } from "./api";
 import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_MARK_TUBE_SIZES_MM, KD_PRINT_KEY, kdMarkTubeMm, markIsTp80e, markIsTube, markLabel, markRowActive, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS,
-  markTargetIs, markPrinterOfCalc, markPrinterName, markRowsFromKit, markTubeSize, type MarkPrinter } from "./tcGenMarks";
+  markTargetIs, markPrinterOfCalc, markRowsFromKit, markTubeSize, type MarkPrinter } from "./tcGenMarks";
 import { bundleDiaMm, WIRE_MARK_TUBE_MARGIN_MM, laserMarkOf, laserPrintedKey, markerTubeName, markMediaOf, pickCoverTube, pickWireMarkTube, savedWireMarks, tubeBeforeShrink, WIRE_MARK_DIST_MM, WIRE_MARK_LEN_MM, wireMarkCoverLen, wireMarkCoverOn, wireMarkKey, wireMarkKindOf, wireMarkRow, wireMarkTexts, wireMarkTubeBySize, type LaserMark, type MarkMedia, type WireMarkCfg, type WireMarkRow, type WireMarkSkip } from "./tcGenWireMarks";
 import { twistGroupProblems, twistGroupsOf, type TwistRow } from "./twistGroups";
 import { pickTerminals, type TerminalPairs } from "./terminalPick";
@@ -3711,7 +3711,7 @@ export function makeGen(D: GenData, S: GenState) {
     // (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше.
     if (markPrinter_() === "portable" && hasTemplateCode_(PRINT_MARK_CODE_)) {
       return { type: "cutTut", opKey: "cutMark", tmplHint: PRINT_MARK_CODE_, tmplWant: PRINT_MARK_CODE_, cat: "Резка", markTube: true,
-        label: `Печать маркировки на ${markPrinterName("portable")} — ${sizes}`,
+        label: `Печать маркировки на TP80E — ${sizes}`,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
     }
     const markCode = [MARK_CUT_CODE_, MARK_CUT_CODE_OLD_].find(hasTemplateCode_), printed = !!markCode;
@@ -4885,6 +4885,8 @@ export function makeGen(D: GenData, S: GenState) {
         if (spec.markTube) op.markTube = true;
         if (spec.wireMarks) { op.wireMarks = true; if (spec.markTexts) op.markTexts = spec.markTexts; if (spec.markDist) op.markDist = spec.markDist; if (spec.markMedia) op.markMedia = spec.markMedia; }
         if (spec.kdPrint) { op.kdPrint = true; op.marks = spec.marks; if (spec.markTexts) op.markTexts = spec.markTexts; }
+        // «Надеть метки» (10.12, G09): метки, что надевает операция, — сервер кладёт их таблицей мест (fields.markPlaces).
+        if (spec.type === "insTut" && spec.markTube && spec.marks?.length) op.marks = spec.marks;
         // Резка оплётки ветвей (CUT_NEYLON): отрезки — по `tutParts`, материал в метрах — у этой операции.
         if (spec.type === "cutTut" && spec.wrapKind) op.wrapKind = spec.wrapKind;
         if (spec.tutParts) op.tutParts = spec.tutParts;
