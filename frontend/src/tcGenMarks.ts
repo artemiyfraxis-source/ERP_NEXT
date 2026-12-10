@@ -8,11 +8,14 @@
 import { hasMarkSerial } from "./markSerial";
 import { markerTubeName, markTubeOfSizes, WIRE_MARK_LEN_MM } from "./tcGenWireMarks";
 
-/** Где метка: у разъёма, на обоих концах провода, на расстоянии от конца, по КД, своё место. */
-export type MarkPlace = "conn" | "ends" | "dist" | "kd" | "item" | "free";
+/** Где метка: у разъёма, на обоих концах провода, на расстоянии от конца, от корпуса разъёма (ветвь), по КД, своё место. */
+export type MarkPlace = "conn" | "ends" | "dist" | "body" | "kd" | "item" | "free";
 export type MarkRow = { target: string; text: string; material: string; place: MarkPlace; mm: string; where: string; qty: string;
   /** Длина отрезка трубки, мм (только для термоусадочной и ПВХ-трубки); пусто — не задана. */
-  len?: string };
+  len?: string;
+  /** Позиция состава, которую метка расходует («Маркировка "A6" 4/2мм» — art, иначе name): материал строки тогда — трубка
+   *  справочника этого размера, а в комплектующие операции идёт эта позиция. Нет поля — как до 10.12: материал сам позиция. */
+  kit?: string };
 /** Материал маркировки из БД.МАТ: наименование (оно же ключ строки), группа, единица. */
 export type MarkMat = { name: string; group: string; unit: string; art?: string };
 /** Метка в конфиге операции insMark: art/name/qty — как у бирок из состава (комплектующие), остальное — для ЭТК. */
@@ -23,11 +26,36 @@ export type MarkSpec = {
   /** Метка TP80E (печать KD_PRINT_KEY): номер строки среди меток формы — форма без снимка открывается в прежнем порядке;
    *  `autoLen` — длина не задана, взята по умолчанию (kdMarkLen) и пересчитывается при открытии. */
   row?: number; autoLen?: boolean;
+  /** Метка расходует позицию состава (MarkRow.kit): art/name — эта позиция, `material` — трубка справочника для ЭТК. */
+  kit?: boolean; material?: string;
 };
 
 export const MARK_PLACES: ReadonlyArray<readonly [MarkPlace, string]> = [
-  ["conn", "У разъёма"], ["ends", "На концах"], ["dist", "От конца, мм"], ["kd", "По КД"], ["item", "На изделии"], ["free", "Своё место"],
+  ["conn", "У разъёма"], ["body", "От корпуса, мм"], ["ends", "На концах"], ["dist", "От конца, мм"], ["kd", "По КД"], ["item", "На изделии"], ["free", "Своё место"],
 ];
+
+/** «Чем печатаем» метки-трубки «Сложной сборки» (одна настройка на таблицу): маркиратор ZCUT-RT660 печатает и режет трубку
+ *  (карта PRINT_MARK_TUBE), портативный принтер TP80E только печатает (PRINT_MARK). Метки «Термотрубка TP80E (авто Ø)» — всегда TP80E. */
+export type MarkPrinter = "tube" | "portable";
+export const MARK_PRINTERS: ReadonlyArray<readonly [MarkPrinter, string, string]> = [
+  ["tube", "Маркиратор с резкой ZCUT-RT660", "PRINT_MARK_TUBE"],
+  ["portable", "Портативный принтер TP80E", "PRINT_MARK"],
+];
+export const markPrinterName = (printer: MarkPrinter): string => MARK_PRINTERS.find(([key]) => key === printer)?.[1] ?? MARK_PRINTERS[0][1];
+/** Принтер по коду операции расчёта (КБn: PRINT_MARK ×4 — портативный); расчёт не называет — null. */
+export function markPrinterOfCalc(codes: string[]): MarkPrinter | null {
+  const upper = codes.map((code) => String(code || "").trim().toUpperCase());
+  if (upper.some((code) => code === "PRINT_MARK_TUBE" || code === "INS_MARK_TUBE_AUTO")) return "tube";
+  if (upper.includes("PRINT_MARK")) return "portable";
+  return null;
+}
+/** Принтер сохранённой сборки по карте её печати меток состава (opKey cutMark); не было — null. */
+export function markPrinterFromConfig(config: unknown): MarkPrinter | null {
+  const ops = config && typeof config === "object" ? (config as { ops?: unknown }).ops : null;
+  if (!Array.isArray(ops)) return null;
+  const cut = ops.find((op) => op && typeof op === "object" && (op as Record<string, unknown>).opKey === "cutMark") as Record<string, unknown> | undefined;
+  return cut ? markPrinterOfCalc([String(cut.opNum || cut.tmplHint || "")]) : null;
+}
 /** Вид маркировки: термотрубка (на разъёмы и провода) или хлястик (на изделие). Старые сохранённые значения показываются как есть. */
 export const MARK_KINDS = ["Термотрубка", "Хлястик"] as const;
 export const MARK_KIND_DEFAULT = MARK_KINDS[0];
@@ -70,6 +98,7 @@ export function markPlaceText(row: Pick<MarkRow, "place" | "mm" | "where">): str
   if (row.place === "conn") return "у разъёма";
   if (row.place === "ends") return "на обоих концах";
   if (row.place === "dist") return row.mm.trim() ? `${row.mm.trim()} мм от конца` : "от конца, мм по КД";
+  if (row.place === "body") return row.mm.trim() ? `${row.mm.trim()} мм от корпуса разъёма` : "от корпуса разъёма, мм по КД";
   if (row.place === "kd") return "по КД";
   if (row.place === "item") return "на изделии";
   return row.where.trim() || "по КД";
@@ -124,24 +153,37 @@ export function markMatsFromRecords(records: Array<Record<string, string>>): Mar
 type CompLike = { art?: string; name?: string };
 const norm = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Материал строки в справочнике или в составе; null — «нет в справочнике». Пустой материал — не проверяется. */
-export function markMaterialSource(material: string, mats: MarkMat[], comps: CompLike[]): "ref" | "kit" | null {
+/** Материал строки в справочнике или в составе; null — «нет в справочнике». Пустой материал — не проверяется. Строка,
+ *  привязанная к позиции состава (`kit`), расходует её — материал не проверяется. */
+export function markMaterialSource(material: string, mats: MarkMat[], comps: CompLike[], kit?: string): "ref" | "kit" | null {
+  if (kit && findComp(kit, comps)) return "kit";
   const key = norm(material);
   if (!key || MARK_KINDS.some((kind) => norm(kind) === key) || key === norm(MARK_KIND_TP80E)) return "ref";
   if (comps.some((comp) => norm(comp.art || "") === key || norm(comp.name || "") === key)) return "kit";
   return mats.some((mat) => norm(mat.name) === key) ? "ref" : null;
 }
 
-/** Строки → метки операции insMark. Материал из состава отдаёт свой артикул и наименование. */
+const findComp = (key: string, comps: CompLike[]) => {
+  const k = norm(key);
+  return k ? comps.find((item) => norm(item.art || "") === k || norm(item.name || "") === k) : undefined;
+};
+/** Позиция состава метки: привязанная (`kit`), иначе (строки до 10.12) — материал, если это позиция состава. */
+const rowComp = (row: Pick<MarkRow, "material" | "kit">, comps: CompLike[]) =>
+  (row.kit ? findComp(row.kit, comps) : undefined) ?? findComp(row.material, comps);
+
+/** Строки → метки операции insMark. Материал из состава отдаёт свой артикул и наименование; привязанная позиция состава —
+ *  свой артикул (её спишет операция), а трубка справочника уходит в `material` (её видит ЭТК). */
 export function markSpecs(rows: MarkRow[], comps: CompLike[]): MarkSpec[] {
   return rows.filter(markRowActive).map((row) => {
     const material = row.material.trim();
-    const comp = material ? comps.find((item) => norm(item.art || "") === norm(material) || norm(item.name || "") === norm(material)) : undefined;
-    const lengthMm = markIsTube(comp ? (comp.name || comp.art || material) : material) ? markLength(row.len) : undefined;
+    const comp = rowComp(row, comps);
+    const linked = !!(row.kit && comp && findComp(row.kit, comps) === comp);
+    const lengthMm = markIsTube(comp ? `${comp.name || ""} ${comp.art || ""} ${linked ? material : ""}` : material) ? markLength(row.len) : undefined;
     return {
       art: comp ? (comp.art || comp.name || material) : material, name: comp ? (comp.name || comp.art || material) : material,
       qty: qtyOf(row.qty), target: row.target.trim(), text: row.text.trim(), place: markPlaceText(row), placeKind: row.place, placeMm: row.mm.trim(),
       ...(lengthMm !== undefined ? { lengthMm } : {}),
+      ...(linked ? { kit: true, ...(material ? { material } : {}) } : {}),
     };
   });
 }
@@ -169,8 +211,8 @@ export function markTubeSplit(rows: MarkRow[], comps: CompLike[],
     }
     if (opts.kitTubes === false) { rest.push(spec); return; }
     const material = row.material.trim();
-    const comp = material ? comps.find((item) => norm(item.art || "") === norm(material) || norm(item.name || "") === norm(material)) : undefined;
-    const text = comp ? `${comp.name || ""} ${comp.art || ""}` : "";
+    const comp = rowComp(row, comps);
+    const text = comp ? `${comp.name || ""} ${comp.art || ""}${spec.kit ? ` ${material}` : ""}` : "";
     if (!comp || !markIsTube(text)) { rest.push(spec); return; }
     const len = markLength(row.len);
     tubes.push({ spec, art: comp.art || comp.name || material, name: comp.name || comp.art || material, shrink: markTubeShrinks(text),
@@ -204,24 +246,100 @@ export function markRowsFromConfig(config: unknown): MarkRow[] {
   const str = (value: unknown) => (value === undefined || value === null ? "" : String(value));
   return marks.map((mark) => {
     const kind = MARK_PLACES.some(([key]) => key === mark.placeKind) ? mark.placeKind as MarkPlace : "free";
+    // Метка с привязанной позицией состава (10.12): материал — трубка справочника, позиция — `kit`.
+    const linked = !mark.tp80e && mark.kit === true;
     return newMarkRow({
-      target: str(mark.target), text: str(mark.text), material: mark.tp80e ? MARK_KIND_TP80E : str(mark.art || mark.name), place: kind,
+      target: str(mark.target), text: str(mark.text),
+      material: mark.tp80e ? MARK_KIND_TP80E : linked ? str(mark.material || mark.name || mark.art) : str(mark.art || mark.name), place: kind,
       mm: str(mark.placeMm), where: kind === "free" ? str(mark.place) : "", qty: str(mark.qty) || "1",
       ...(!mark.autoLen && markLength(str(mark.lengthMm)) !== undefined ? { len: str(mark.lengthMm).replace(".", ",") } : {}),
+      ...(linked ? { kit: str(mark.art || mark.name) } : {}),
     });
   });
+}
+
+/** Метки формы при открытии карты (TcGenerator): у собранной карты метки по КД возвращаются в форму; собранная карта без них
+ *  открывается без засева меток из состава (10.12) — пересборка та же, что была; новая карта — с засевом `init`. Принтер
+ *  меток — по карте её печати. */
+export function seedMarks<T extends { mark: boolean; markRows: MarkRow[]; markPrint?: MarkPrinter }>(init: T, config: unknown): T {
+  const markRows = markRowsFromConfig(config);
+  const markPrint = markPrinterFromConfig(config);
+  const seeded = markRows.length ? { ...init, mark: true, markRows } : config ? { ...init, markRows: [] } : init;
+  return markPrint ? { ...seeded, markPrint } : seeded;
 }
 
 /** opKey печати меток TP80E по КД (сервер etk_builder KD_PRINT_KEY). */
 export const KD_PRINT_KEY = "cutKdMark";
 
-/** Варианты «Что маркируем»: жгут, разъёмы сторон, провода из формы. */
+/** Варианты «Что маркируем»: жгут, ветви и разъёмы сторон, провода из формы. Ветвь — провода, что уходят от разъёма: метка
+ *  на них на расстоянии от корпуса. */
 export function markTargets(connectors: Array<{ name: string; art: string }>, wires: string[]): string[] {
   return [
     WHOLE_HARNESS,
+    ...connectors.map((item) => markBranchTarget(item.name, item.art)),
     ...connectors.map((item) => `Разъём ${item.name}${item.art ? ` (${item.art})` : ""}`),
     ...[...new Set(wires)].map((art) => `Провод ${art}`),
   ];
+}
+export const markBranchTarget = (name: string, art = "") => `Ветвь ${name}${art ? ` (${art})` : ""}`;
+/** «Что маркируем» указывает на разъём `name`: «Разъём X1», «Разъём X1 (DB-9F)», «Ветвь X1 (DB-9F)». */
+export function markTargetIs(target: string, name: string): boolean {
+  const t = target.trim();
+  return ["Разъём", "Ветвь"].some((kind) => t === `${kind} ${name}` || t.startsWith(`${kind} ${name} (`));
+}
+export const markTargetIsBranch = (target: string) => /^Ветвь\s/.test(target.trim());
+
+/** Размер трубки «4/2мм», «ТУТ(HF) 4/2 белая», «ТТК 4,8/1,6»: до и после усадки, мм; нет — null. Только настоящий размер d/d
+ *  (ревью 10.12): не часть артикула через дефис («TMS-SCE-1/4-2.0-4» — бирка, не трубка 1/4) и до усадки больше, чем после. */
+export function markTubeSize(text: string): { before: number; after: number } | null {
+  const re = /(?:^|[^\d.,\-])(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)(?![\d.,]*\d)(?!\s*-)/g;
+  for (let m = re.exec(String(text || "")); m; m = re.exec(String(text || ""))) {
+    const before = Number(m[1].replace(",", ".")), after = Number(m[2].replace(",", "."));
+    if (before > after) return { before, after };
+  }
+  return null;
+}
+const sameSize = (a: { before: number; after: number }, b: { before: number; after: number }) =>
+  Math.abs(a.before - b.before) < 0.05 && Math.abs(a.after - b.after) < 0.05;
+const sizeRu = (size: { before: number; after: number }) => `${String(size.before).replace(".", ",")}/${String(size.after).replace(".", ",")}`;
+
+/** Позиция состава «Маркировка "A6" 4/2мм» — надпись «A6» и трубка 4/2 (713К.4 КБ1); без надписи в кавычках — null. */
+export function kitMarkParse(item: CompLike): { text: string; size: { before: number; after: number } | null } | null {
+  const text = markItemText(item);
+  return text ? { text, size: markTubeSize(`${item.name || ""} ${item.art || ""}`) } : null;
+}
+/** Трубка справочника БД.МАТ этого размера: белая (на ней видна печать), иначе светлая, иначе первая; нет — наименование по размеру. */
+export function markTubeOfSize(mats: MarkMat[], size: { before: number; after: number }): string {
+  const fits = mats.filter((mat) => TUBE_GROUP_RE.test(mat.group) && (() => { const own = markTubeSize(mat.name); return !!own && sameSize(own, size); })());
+  const pick = fits.find((mat) => /бел/i.test(mat.name)) || fits.find((mat) => /прозр|ж[её]лт/i.test(mat.name)) || fits[0];
+  return pick ? pick.name : `Трубка термоусаживаемая ${sizeRu(size)} мм`;
+}
+/** Позиции состава с надписью → строки меток (по строке на позицию): надпись, трубка справочника её размера, кол-во из состава,
+ *  позиция привязана (`kit`). Разъём, чьё обозначение — эта надпись, становится ветвью метки. */
+export function markRowsFromKit(kitMarks: Array<CompLike & { qty?: number | string }>, mats: MarkMat[],
+  connectors: Array<{ name: string; art: string }> = []): MarkRow[] {
+  return kitMarks.flatMap((item) => {
+    const parsed = kitMarkParse(item);
+    if (!parsed) return [];
+    const conn = connectors.find((c) => norm(c.name) === norm(parsed.text));
+    const material = parsed.size ? markTubeOfSize(mats, parsed.size) : MARK_KIND_DEFAULT;
+    const qty = Number(String(item.qty ?? "").replace(",", "."));
+    return [newMarkRow({
+      // Разъёма с этой надписью нет (ревью 10.12) — место «По КД», а не «от корпуса разъёма» без разъёма.
+      target: conn ? markBranchTarget(conn.name, conn.art) : "", text: parsed.text, material, place: conn ? "body" : "kd", qty: qty > 0 ? String(qty).replace(".", ",") : "1",
+      kit: item.art || item.name || "", len: MARK_TUBE_LEN_MM,
+    })];
+  });
+}
+/** «Вид / материал»: виды, трубка TP80E, позиции состава без надписи (бирки), материалы маркировки БД.МАТ и трубки — того же
+ *  размера, что у строки (позиция «Маркировка "A6" 4/2мм» → трубки 4/2), иначе все. Позиции состава с надписью — не материал. */
+export function markMaterialOptions(row: Pick<MarkRow, "material" | "kit">, kitMarks: CompLike[], mats: MarkMat[], tp80e: boolean): string[] {
+  const kitNames = kitMarks.filter((comp) => !markItemText(comp)).map((comp) => comp.art || comp.name || "").filter(Boolean);
+  const size = markTubeSize(row.kit || "") ?? markTubeSize(row.material);
+  const tags = mats.filter((mat) => !TUBE_GROUP_RE.test(mat.group)).map((mat) => mat.name);
+  const tubes = mats.filter((mat) => TUBE_GROUP_RE.test(mat.group) && (!size || (() => { const own = markTubeSize(mat.name); return !!own && sameSize(own, size); })()))
+    .map((mat) => mat.name);
+  return [...new Set([...MARK_KINDS as readonly string[], ...(tp80e ? [MARK_KIND_TP80E] : []), ...kitNames, ...tags, ...tubes])];
 }
 
 /** «По разъёмам»: метка у каждого разъёма, надпись — его обозначение. */
@@ -229,6 +347,44 @@ export function markTargets(connectors: Array<{ name: string; art: string }>, wi
 export function productMarkRow(designation: string): MarkRow {
   const name = designation.trim();
   return newMarkRow({ target: `Изделие ${name}`.trim(), text: name, material: MARK_KIND_ITEM, place: "item", qty: "1" });
+}
+
+/** Короткие подписи мест для узкой графы «Где» (ревью 10.12: таблица меток помещается в колонку формы на 1366); полные — в подсказке. */
+export const MARK_PLACES_SHORT: Record<MarkPlace, string> = {
+  conn: "у разъёма", body: "от корп.", ends: "концы", dist: "от конца", kd: "по КД", item: "изделие", free: "своё",
+};
+
+const COLOR_SHORT: Array<[RegExp, string]> = [[/^бел\S*/i, "бел."], [/^ч[её]рн\S*/i, "чёрн."], [/^прозр\S*/i, "прозр."], [/^красн\S*/i, "кр."],
+  [/^ж[её]лт\S*/i, "жёлт."], [/^син\S*/i, "син."], [/^зел[её]н\S*/i, "зел."], [/^голуб\S*/i, "голуб."], [/^ор[ае]нж\S*/i, "оранж."]];
+/** Материал метки коротко для узкой графы (ревью 10.12): «ТУТ(HF) 4/2 белая» → «ТУТ 4/2 бел.»; марка без исполнения, если среди
+ *  `all` так не совпадёт с другой; TP80E — «TP80E Ø 3,2» при известном Ø. Полное наименование — в подсказке поля. */
+export function markMaterialShort(name: string, all: string[] = [], tp80eMm = 0): string {
+  if (markIsTp80e(name)) return tp80eMm > 0 ? `TP80E Ø ${String(tp80eMm).replace(".", ",")}` : "TP80E авто Ø";
+  const short = (value: string, plain: boolean) => {
+    const m = /^(ТУТ|ТТК)(\S*)\s+(\d+(?:[.,]\d+)?\s*\/\s*\d+(?:[.,]\d+)?)\s*(?:мм)?\s*(.*)$/i.exec(value.trim());
+    if (!m) return value;
+    const color = m[4].trim().split(/\s+/).filter(Boolean).map((word) => COLOR_SHORT.find(([re]) => re.test(word))?.[1] ?? word).join(" ");
+    return [`${m[1]}${plain ? "" : m[2]}`, m[3].replace(/\s+/g, ""), color].filter(Boolean).join(" ");
+  };
+  const plain = short(name, true);
+  return all.some((other) => other !== name && short(other, true) === plain) ? short(name, false) : plain;
+}
+
+/** Длина надписи на трубке, мм (ревью 10.12): знаки надписи (номер изделия — тремя цифрами) по 1,4 мм и по 2 мм поля с краёв, вверх
+ *  до целого. Калибровка — правило TP80E (kdMarkLen): заводской номер «FRX.713К.4.КБ1.001» (18 знаков) входит в его 30 мм. */
+export const MARK_CHAR_MM = 1.4;
+export const MARK_TEXT_MARGIN_MM = 2;
+export function markTextLenMm(text: string): number {
+  const shown = text.replace(/\{№(?::\d)?\}/g, "001").replace(/\s+/g, " ").trim();
+  return shown ? Math.ceil(shown.length * MARK_CHAR_MM + 2 * MARK_TEXT_MARGIN_MM) : 0;
+}
+/** Надпись не помещается на трубку строки: нужная длина, мм; помещается, не трубка или длина не задана — null. */
+export function markLenShort(row: Pick<MarkRow, "text" | "material" | "len">): number | null {
+  if (!markIsTube(row.material) && !markIsTp80e(row.material)) return null;
+  const len = markIsTp80e(row.material) ? kdMarkLen(row) : markLength(row.len);
+  if (len === undefined) return null;
+  const need = markTextLenMm(row.text);
+  return need > len ? need : null;
 }
 
 /** Отрезок метки-трубки по умолчанию, мм (713К.4 КБ1: «Маркировка "5" 4/2мм» — 10–15 мм по КД). */
@@ -243,8 +399,10 @@ export function markItemText(item: CompLike): string {
 /** `kitMarks` — метки состава: у каждой строки материал — метка со своей надписью в наименовании (713К.4 КБ1:
  *  «Маркировка "I3" 4/2мм» у разъёма «I3»), а не первая метка состава на всех; своей нет, а метки состава заведены под
  *  надписи — общий вид «Термотрубка»; иначе — `material`. Трубке — отрезок по умолчанию 15 мм. */
-export function markRowsByConnectors(connectors: Array<{ name: string; art: string }>, material: string, kitMarks: CompLike[] = []): MarkRow[] {
+export function markRowsByConnectors(connectors: Array<{ name: string; art: string }>, material: string, kitMarks: CompLike[] = [], mats?: MarkMat[]): MarkRow[] {
   const byText = kitMarks.filter((item) => markItemText(item));
+  // Метки состава заведены под надписи (10.12, G11): строки — только они, по одной на позицию; разъёмы без метки строк не дают.
+  if (mats && byText.length) return markRowsFromKit(byText, mats, connectors);
   return connectors.map((item) => {
     const own = byText.find((mark) => norm(markItemText(mark)) === norm(item.name));
     const rowMaterial = own ? own.art || own.name || material : byText.length ? MARK_KIND_DEFAULT : material;
@@ -277,7 +435,9 @@ export function mergeMarkRows(current: MarkRow[], extra: MarkRow[]): MarkRow[] {
   const kept = current.filter(markRowActive);
   const key = (row: MarkRow) => `${norm(row.target)}|${norm(row.text)}`;
   const seen = new Set(kept.map(key));
-  return [...kept, ...extra.filter((row) => !seen.has(key(row)))];
+  // Позиция состава уже стоит в таблице (цель могли поменять) — второй раз не добавляется.
+  const kits = new Set(kept.map((row) => norm(row.kit || "")).filter(Boolean));
+  return [...kept, ...extra.filter((row) => !seen.has(key(row)) && !(row.kit && kits.has(norm(row.kit))))];
 }
 
 /** `serial` — the factory-number label (owner 27.11): the text is the template `FRX.<project>.КБ<n>.{№}`, the number is

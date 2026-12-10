@@ -408,7 +408,7 @@ it("«Маркировать изделие»: одна метка «На изд
   render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
 
   (await screen.findAllByText("Резка — МГТФ 0,12"))[0];
-  fireEvent.click(screen.getByRole("switch", { name: /Маркировка жгута/ }));
+  fireEvent.click(screen.getByRole("switch", { name: /Маркировка ветвей и изделия/ }));
   fireEvent.click(screen.getByRole("button", { name: "+ Метка" }));
   expect(screen.getByLabelText("Материал 1")).toHaveValue("Термотрубка");
   const product = screen.getByRole("button", { name: "Маркировать изделие" });

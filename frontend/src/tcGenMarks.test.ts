@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { initState, makeGen, markPhaseConflict, type GenData } from "./tcGenLogic";
 import {
   markLabel, markMaterialSource, markMatsFromRecords, markPlaceText, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness,
-  markSpecs, markTargets, mergeMarkRows, newMarkRow, productMarkRow, markTubeShrinks,
+  markSpecs, markTargets, mergeMarkRows, newMarkRow, productMarkRow, markTubeShrinks, seedMarks,
 } from "./tcGenMarks";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
 
@@ -72,6 +72,44 @@ it("marks by КД replace the composition tags: every row goes to the operation 
   expect(markOp(makeGen(D, { ...S, mark: false }).buildConfig() as Record<string, unknown>)).toBeUndefined();
 });
 
+it("review 10.12: a new КБ of a simple harness with «Маркировка ‹X› 4/2мм» gets the marking with texts; the kit row is consumed once", () => {
+  // Before 10.12 the same composition gave «Маркировка» tag lines without texts (art/name/qty only).
+  const D = data([...kit.filter((item) => item.id !== "m"),
+    { id: "mx", type: "Маркировка", name: 'Маркировка "X1" 4/2мм', art: 'Маркировка "X1" 4/2мм', qty: 1 },
+    { id: "my", type: "Маркировка", name: 'Маркировка "X2" 4/2мм', art: 'Маркировка "X2" 4/2мм', qty: 2 }]);
+  const S = initState(D);
+  expect(S.mark).toBe(true);
+  expect(S.markRows.map((row) => [row.text, row.kit, row.qty])).toEqual([["X1", 'Маркировка "X1" 4/2мм', "1"], ["X2", 'Маркировка "X2" 4/2мм', "2"]]);
+  const cfg = makeGen(D, S).buildConfig() as Record<string, unknown>;
+  const op = markOp(cfg)!;
+  expect((op.marks as Array<{ text: string; art: string; qty: number }>).map((m) => [m.text, m.art, m.qty])).toEqual([
+    ["X1", 'Маркировка "X1" 4/2мм', 1], ["X2", 'Маркировка "X2" 4/2мм', 2]]);
+  // The composition rows appear in exactly one operation (the marking consumes them; no tube cut lists them too).
+  const ops = cfg.ops as Array<Record<string, unknown>>;
+  for (const art of ['Маркировка "X1" 4/2мм', 'Маркировка "X2" 4/2мм']) {
+    expect(ops.filter((item) => JSON.stringify(item).includes(JSON.stringify(art).slice(1, -1)))).toEqual([op]);
+  }
+});
+
+it("opening a card (TcGenerator seed): a card built without КД marks is not seeded from the composition on rebuild", () => {
+  const D = data([...kit.filter((item) => item.id !== "m"),
+    { id: "mx", type: "Маркировка", name: 'Маркировка "X1" 4/2мм', art: 'Маркировка "X1" 4/2мм', qty: 1 }]);
+  const init = initState(D);
+  expect(init.markRows).toHaveLength(1);
+  // New card (no build_config): the composition seed stays.
+  expect(seedMarks(init, undefined)).toBe(init);
+  // A card built before 10.12 — its marking carried composition tags only: rebuilt as it was, the tags, no seeded texts.
+  const old = { ops: [{ type: "insMark", marks: [{ art: 'Маркировка "X1" 4/2мм', name: 'Маркировка "X1" 4/2мм', qty: 1 }] }] };
+  const reopened = seedMarks(init, old);
+  expect(reopened.markRows).toEqual([]);
+  expect(markOp(makeGen(D, reopened).buildConfig() as Record<string, unknown>)!.marks).toEqual(old.ops[0].marks);
+  // A card built with КД marks gets them back, switched on.
+  const withKd = { ops: [{ type: "insMark", marks: [{ art: "Бирка ТМ", name: "Бирка ТМ", qty: 1, target: "", text: "W1", place: "по КД", placeKind: "kd", placeMm: "" }] }] };
+  expect(seedMarks({ ...init, mark: false }, withKd)).toMatchObject({ mark: true, markRows: [{ text: "W1", material: "Бирка ТМ" }] });
+  // The printer comes from the card's own print operation.
+  expect(seedMarks(init, { ops: [{ opKey: "cutMark", opNum: "PRINT_MARK" }] }).markPrint).toBe("portable");
+});
+
 it("marks by КД work without marking tags in the composition", () => {
   const D = data(kit.filter((item) => item.id !== "m"));
   const S = { ...initState(D), mark: true, markRows: [newMarkRow({ text: "X1", material: "Бирка ТМ" })] };
@@ -87,7 +125,7 @@ it("quick fills: by the form's connectors and from the harness drawing, without 
   expect(byConn.map((row) => [row.target, row.text, row.material, row.place, row.qty])).toEqual([
     ["Разъём А1 (DB-9F)", "А1", "Маркировка", "conn", "1"], ["Разъём В1 (XHP-4)", "В1", "Маркировка", "conn", "1"],
   ]);
-  expect(markTargets(connectors, ["МГТФ 0,12"])).toEqual(["Жгут целиком", "Разъём А1 (DB-9F)", "Разъём В1 (XHP-4)", "Провод МГТФ 0,12"]);
+  expect(markTargets(connectors, ["МГТФ 0,12"])).toEqual(["Жгут целиком", "Ветвь А1 (DB-9F)", "Ветвь В1 (XHP-4)", "Разъём А1 (DB-9F)", "Разъём В1 (XHP-4)", "Провод МГТФ 0,12"]);
 
   const design = { content: {
     connectors: [{ id: "x1", designation: "X1", partNumber: "DB-9F" }, { id: "x2", designation: "", partNumber: "XHP-4" }],
@@ -174,7 +212,7 @@ it("«Сложная сборка»: a branch's marking tube is put on and shrun
   const gen = makeGen(DSA, S);
   const ops = gen.getActiveOps().filter((o) => o.pf === "pf-A4");
   expect(ops.map((o) => o.label)).toEqual(["Монтаж контактов в разъём X4 «A6» — SMR-04V-B", "Надеть оплётку X4 «A6» — XP-3, 120 мм",
-    "Надеть маркировку X4 «A6» — «A6»", "Усадка маркировки X4 «A6» — «A6»"]);
+    "Надеть метки X4 «A6» — «A6»", "Усадка маркировки X4 «A6» — «A6»"]);
   expect(ops.filter((o) => o.markTube).map((o) => [o.opKey, o.tmplHint, o.tutCount])).toEqual([["onMarkA4", "INS_TUT", 1], ["heatMarkA4", "HEAT_TYT_short", 1]]);
   expect(gen.pfGraph()!.blocks.find((b) => b.key === "pf-A4")!.name).toBe("Ветвь X4 «A6», сторона А");
 });

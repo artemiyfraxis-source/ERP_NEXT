@@ -124,7 +124,7 @@ import { CableCoreColors } from "./CableCoreColors";
 import { CardSelect, CheckMark, Chip, Field, NumGuard, NumInput, NumNeed, Seg, ShieldSelect, Toggle, type CardOption, type NumFieldError } from "./GenControls";
 import { TER_L_MINUS_HINT, TER_L_PLUS_HINT } from "./referenceLabels";
 import { lMinusMissing, lMinusSuggestion, terChanges, terEditProblem, terLost, terNewFields, terSaved, terSavedText, withTerRecord } from "./terDbSave";
-import { MarkTable, markTotal } from "./GenMarkTable";
+import { MarkTable, markPlan, markTotal } from "./GenMarkTable";
 import { WireMarks } from "./GenWireMarks";
 import { wireMarksFromDefaults, type WireMarkDefaults } from "./tcGenWireMarks";
 import { DrawingButton, DrawingNoteView, configDrawingProblem } from "./GenDrawing";
@@ -153,7 +153,7 @@ import { coaxReseedPatch, coaxSerialPatch } from "./tcGenLogic";
 import { markingApi } from "./markingApi";
 import { applyEnd, firstFreePin, pinConns, pinRows, pinSummary, spliceLines } from "./tcGenPinTable";
 import { useTerminalPairs } from "./useTerminalPairs";
-import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromConfig, markRowsFromHarness, markTargets, mergeMarkRows } from "./tcGenMarks";
+import { coaxCoverLengths, coaxSerialKb, coaxSerialText, type CoaxLabelProfile, MARK_KIND_DEFAULT, markIsTube, markSpecs, markMatsFromRecords, markRowsByConnectors, markRowsFromHarness, markTargets, mergeMarkRows, seedMarks, type MarkPrinter } from "./tcGenMarks";
 
 /** library — карточки библиотеки операций целиком (код, сторона, нормы) для «Ручной сборки». */
 type Refs = Pick<GenData, "templates" | "ops" | "terRecords" | "coaxRecords" | "wireDia" | "coaxCableDia" | "markMats" | "cableRecords" | "lugRecords" | "coaxCards"> & { library: LibraryCard[] };
@@ -475,8 +475,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     if (seededFor.current && seededFor.current.card === card.id && seededFor.current.kit === kit) return;
     seededFor.current = { card: card.id, kit };
     const restored = manualFromConfig(card.document?.build_config);
-    // Метки по КД собранной карты возвращаются в форму: следующая сборка их не теряет.
-    const markRows = markRowsFromConfig(card.document?.build_config);
+    // Метки по КД собранной карты возвращаются в форму (seedMarks ниже): следующая сборка их не теряет.
     // Свой порядок операций собранной карты («Выше/Ниже» в схеме) возвращается в форму вместе с метками.
     // Новая карта «Сложной сборки» — без засева кабелей (владелец 13.10); пересборка — с ним: распиновка прошлой сборки
     // привязана к кабелям засева.
@@ -484,7 +483,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const base = { ...(card.document?.build_config ? init : complexByHand(init)), opOrder: restored ? [] : opOrderFromConfig(card.document?.build_config) };
     // Старая карта «Сложной сборки» открывается на своей вкладке (иначе эвристика состава показывала «Межплатную»).
     const onTab = !restored && savedComplex(card.document?.build_config) ? switchGenTab(base, "complex") : base;
-    const seeded = markRows.length ? { ...onTab, mark: true, markRows } : onTab;
+    // Собранная карта без меток по КД открывается без засева меток из состава (10.12) — пересборка та же, что была; принтер меток —
+    // по карте её печати (seedMarks).
+    const seeded = seedMarks(onTab, card.document?.build_config);
     // Распиновка и её проверка — из прошлой сборки (build_config.pinout), если разъёмы и провода те же.
     // Карта, собранная после 14.10, несёт снимок формы: открывается с ним, сверенным с нынешним составом набора.
     const snap = restored ? null : snapshotFromConfig(card.document?.build_config);
@@ -782,7 +783,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const [markDrawing, setMarkDrawing] = useState<{ busy: boolean; note: string }>({ busy: false, note: "" });
   const kitMarkArt = () => { const first = gen.markComps_()[0]; return (first && (first.art || first.name)) || MARK_KIND_DEFAULT; };
   const marksByConnectors = () => {
-    const rows = markRowsByConnectors(gen.markConnectors_(), kitMarkArt(), gen.markComps_());
+    const rows = markRowsByConnectors(gen.markConnectors_(), kitMarkArt(), gen.markComps_(), D.markMats || []);
     setMarkDrawing({ busy: false, note: rows.length ? "" : "В форме нет разъёмов — выберите разъёмы сторон А и В." });
     if (rows.length) update((current) => ({ ...current, markRows: mergeMarkRows(current.markRows, rows) }));
   };
@@ -1470,6 +1471,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const wireMarkPrintedTube = wireMarkPrint?.kind === "tube" ? wireMarkPrint.sizeMm : undefined;
   const wireMarkCover = wireMarkCoverCut ? `${wireMarkCoverCut.tutName || wireMarkCoverCut.tutArt}, ${String(wireMarkCoverCut.tutParts?.[0]?.len || "").replace(".", ",")} мм` : "";
   const kdMarks = S.markRows.filter((row) => row.text.trim() || row.target.trim());
+  const markPlanNow = markPlan(ops, S.mark ? S.markRows : []);
   const typical = S.tab !== "coax" && !manualTab && !reworkTab;
   const epsA = gen.endpointsOnSide_("A"), epsB = gen.endpointsOnSide_("B");
   const sidesFull = !epsA.length || !epsB.length;
@@ -1973,14 +1975,19 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
         {([["Концы", "ends", ends], ["Жгут", "harness", harness], ["Автомат при резке", "machine", machine]] as const).filter(([, , items]) => items.length > 0).map(([title, key, items]) =>
           <div className={`proc-group pg-${key}`} key={key}><h4>{title}</h4>{items}</div>)}
       </div>
-      <MarkTable enabled={S.mark} onEnabled={(on) => update({ mark: on })}
-        hint={kdMarks.length ? `${kdMarks.length} ${plural(kdMarks.length, "метка", "метки", "меток")} · ${markTotal(S.markRows)} шт. на изделие` : `бирки из состава: ${marks.map((m) => `${m.art || m.name} × ${m.qty}`).join("; ") || "бирок нет"}`}
-        rows={S.markRows} onChange={(markRows) => update({ markRows })} kitMarks={marks} comps={D.components} productDesignation={card.item_index} mats={D.markMats || []}
-        targets={markTargets(gen.markConnectors_(), active.map((w) => compLabel(w.compId)))}
-        onByConnectors={marksByConnectors} onFromDrawing={() => void marksFromDrawing()} drawingBusy={markDrawing.busy} note={markDrawing.note} tp80eMm={gen.kdMarkTubeMm_} />
-      {complex && <WireMarks cfg={S.wireMarks} onChange={(wireMarks) => update({ wireMarks })} rows={wireMarkList.rows} skipped={wireMarkList.skipped}
-        note={wireMarkList.rows.length ? gen.wireMarkCrimpNote_(wireMarkList.rows) : ""} tubes={gen.wireMarkTubeOptions_()} autoTube={gen.wireMarkTube_(wireMarkList.rows)}
-        wireDia={gen.wireMarkDia_(wireMarkList.rows)} cover={wireMarkCover} printedTubeMm={wireMarkPrintedTube} />}
+      {/* «Маркировка» (10.12): два блока рядом под одним заголовком — метки на ветви, разъёмы и изделие; метки на концах проводов. */}
+      <div className="gen-marking" role="group" aria-label="Маркировка">
+        <h4>Маркировка</h4>
+        <MarkTable enabled={S.mark} onEnabled={(on) => update({ mark: on })} title="Маркировка ветвей и изделия"
+          hint={kdMarks.length ? `${kdMarks.length} ${plural(kdMarks.length, "метка", "метки", "меток")} · ${markTotal(S.markRows)} шт. на изделие` : marks.length ? `бирки из состава: ${marks.map((m) => `${m.art || m.name} × ${m.qty}`).join("; ")}` : "метки на ветви, разъёмы и изделие: надпись, где, чем печатать"}
+          rows={S.markRows} onChange={(markRows) => update({ markRows })} kitMarks={marks} comps={D.components} productDesignation={card.item_index} mats={D.markMats || []}
+          targets={markTargets(gen.markConnectors_(), active.map((w) => compLabel(w.compId)))}
+          onByConnectors={marksByConnectors} onFromDrawing={() => void marksFromDrawing()} drawingBusy={markDrawing.busy} note={markDrawing.note} tp80eMm={gen.kdMarkTubeMm_}
+          {...(complex ? { printer: gen.markPrinter_(), onPrinter: (markPrint: MarkPrinter) => update({ markPrint }) } : {})} plan={markPlanNow} />
+        {complex && <WireMarks cfg={S.wireMarks} onChange={(wireMarks) => update({ wireMarks })} rows={wireMarkList.rows} skipped={wireMarkList.skipped}
+          note={wireMarkList.rows.length ? [gen.wireMarkCrimpNote_(wireMarkList.rows), gen.wireMarkTubeNote_(wireMarkList.rows)].filter(Boolean).join(" · ") : ""} tubes={gen.wireMarkTubeChoices_(wireMarkList.rows)} autoTube={gen.wireMarkTube_(wireMarkList.rows)}
+          wireDia={gen.wireMarkDia_(wireMarkList.rows)} cover={wireMarkCover} printedTubeMm={wireMarkPrintedTube} />}
+      </div>
     </section>
     {complex && <section className="gsec full gen-note" aria-label="Примечание технолога">
       <label className="gfield"><span className="gfield-label">Примечание технолога<small>отступления от чертежа, чего нет в составе — остаётся в черновике и в собранной карте</small></span>

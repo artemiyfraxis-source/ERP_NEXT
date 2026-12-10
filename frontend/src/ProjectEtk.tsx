@@ -28,7 +28,7 @@ import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSu
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
-import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
+import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
 import { useCanPrint } from "./rights";
@@ -383,7 +383,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
   const shrink = shrinkRequirementLines(raw);
   const safety = String(operation.card?.safety || "").replace(SAFETY_HEAD, "").trim();
   const resultLabel = String(raw.result_label || "") || "Результат";
-  const marks = operation.fields?.marks ?? [];
+  const marks = etkMarkRows(raw) as EtkMark[];
   // Печать — таблица выхода («Результат»); монтаж меток — места установки, спецификация на входе (по фазе, не по коду).
   const installMarks = etkMarkPhase(raw) === "install";
   const resultMarks = installMarks ? [] : marks;
@@ -597,12 +597,13 @@ function editContext(operation: EtkOperation, batch: string, sketchUrl: string):
   const labelResult = etkLabelResult(raw);
   const installMarks = etkMarkPhase(raw) === "install";
   const marks = installMarks ? [] : operation.fields?.marks ?? [];
+  const placed = etkMarkRows(raw) as EtkMark[];
   return {
     chips: <EtkParamBlock params={params} />,
     input: operation.components?.length || operation.semis?.length || installMarks
       ? <>{operation.components?.length || operation.semis?.length
         ? <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(null, operation.position || 0)} /> : null}
-        {installMarks && <MarksView marks={operation.fields?.marks ?? []} batch={batch} caption="Места установки меток" />}</> : undefined,
+        {installMarks && <MarksView marks={placed} batch={batch} caption="Места установки меток" />}</> : undefined,
     sketch: figure || sketchUrl ? <div className="etk-fig-row">
       {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
       {sketchUrl && <div className="etk-sketch"><img src={sketchUrl} alt="Эскиз операции" /></div>}

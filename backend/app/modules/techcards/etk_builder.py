@@ -238,6 +238,44 @@ def _kd_print(op: Mapping[str, Any]) -> bool:
     return bool(op.get("kdPrint")) and op.get("type") == "cutTut" and _mark_tube(op)
 
 
+def _kit_mark_print(op: Mapping[str, Any]) -> bool:
+    """Печать меток состава на портативном TP80E (generator 10.12, «Чем печатаем», cutMark → PRINT_MARK): the cut carries the
+    marks, so the ETK gives the print operation its `fields.marks` (the label window, numbers and the ОТК list read them);
+    the fitting operation shows the same marks as `markPlaces` only. The ZCUT-RT660 variant carries `markTexts` without
+    `marks` — its queue line prints them, no labels in the label window."""
+    return (op.get("type") == "cutTut" and _mark_tube(op) and not op.get("kdPrint") and not op.get("wireMarks")
+            and str(op.get("opKey") or "").startswith("cutMark") and _kd_marks(_mark_items(op)))
+
+
+def _mark_fit(op: Mapping[str, Any]) -> bool:
+    """Надеть метки-трубки (generator 10.12, G09: onMark… — INS_TUT with `markTube` and the marks it puts on): the ETK gets the
+    table «метка → куда, расстояние, трубка, длина» (`fields.markPlaces`) and one step that points to it."""
+    return op.get("type") == "insTut" and _mark_tube(op) and _kd_marks(_mark_items(op))
+
+
+MARK_FIT_STEP = ("Надеть метки по таблице «Места установки меток»: каждую надпись — на ветвь (разъём, провод) своей строки, "
+                 "на расстоянии из графы «Где»; надписи всех меток читаются в одну сторону.")
+# Review 10.12 (#1370): the INS_TUT template's own steps («надеть трубки из входа „Полуфабрикат 2“ … согласно КД», «сдвинуть
+# трубки от зоны пайки») contradict the «Где» column — a mark moved away is shrunk in the wrong place. The fitting operation
+# gets its own set of «Операция» steps; the template's checks stay, with the marks added to them.
+MARK_FIT_STEPS = (
+    "Взять напечатанные метки из входа операции; надписи сверить с таблицей «Места установки меток».",
+    MARK_FIT_STEP,
+    "Метки не сдвигать до усадки: каждая усаживается на месте из графы «Где».",
+)
+MARK_FIT_CHECK = "Надписи и места меток — по таблице «Места установки меток»."
+
+
+def _mark_fit_steps(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """«Надеть метки»: the marks set replaces the template's «Операция» steps; its «Контроль» steps stay and name the table."""
+    work = [{"number": "", "kind": "Операция", "text": text, "tolerance": ""} for text in MARK_FIT_STEPS]
+    checks = [{**step, "text": f"{str(step.get('text') or '').rstrip()} {MARK_FIT_CHECK}".strip()}
+              for step in steps if step.get("kind") == "Контроль"]
+    if not checks:
+        checks = [{"number": "", "kind": "Контроль", "text": f"ВИЗУАЛЬНЫЙ КОНТРОЛЬ: {MARK_FIT_CHECK}", "tolerance": "Согласно КД"}]
+    return [{**step, "number": str(index)} for index, step in enumerate([*work, *checks], start=1)]
+
+
 def _kd_print_text(item: Mapping[str, Any]) -> str:
     """«SA2.OUT» — Термотрубка маркировочная Ø 3,2 мм, 15 мм."""
     text = str(item.get("text") or item.get("target") or "").strip()
@@ -1325,7 +1363,8 @@ def _mark_rows(op: Mapping[str, Any], config: Mapping[str, Any]) -> list[dict[st
     quantity = _part_quantity(config)
     return [{
         "target": str(item.get("target") or "").strip(), "text": str(item.get("text") or "").strip(),
-        "material": str(item.get("name") or item.get("art") or "").strip(), "place": str(item.get("place") or "").strip(),
+        # A mark bound to a kit row (generator 10.12) names the reference tube in `material`; the kit row stays in name/art.
+        "material": str(item.get("material") or item.get("name") or item.get("art") or "").strip(), "place": str(item.get("place") or "").strip(),
         "qty": _format(_number(item.get("qty"), Decimal(1))), "batch": _format(_number(item.get("qty"), Decimal(1)) * quantity),
         **({"length": _format(length)} if (length := mark_length(item)) else {}),
     } for item in _mark_items(op) if str(item.get("text") or "").strip() or str(item.get("target") or "").strip()]
@@ -2508,8 +2547,12 @@ def _fields(op: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
         fields["machine"] = machine
     if operation_type.startswith("coax") and op.get("noTooling"):
         fields["noTooling"] = True
-    if (operation_type == "insMark" or _kd_print(op)) and _kd_marks(_mark_items(op)):
+    if (operation_type == "insMark" or _kd_print(op) or _kit_mark_print(op)) and _kd_marks(_mark_items(op)):
         fields["marks"] = _mark_rows(op, config)
+    elif _mark_fit(op):
+        # Its own key, not `marks`: label printing and serial numbers read `marks` of every operation, and these labels are
+        # already there in the print operation — the fitting table must not count them a second time.
+        fields["markPlaces"] = _mark_rows(op, config)
     wires = _wires(op, config)
     if _kind(op) or operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"}:
         pin_values = op.get("pins") if isinstance(op.get("pins"), list) else []
@@ -3658,6 +3701,8 @@ def _typed_operation(
                 step["number"] = str(i)
     if operation["card"] is not None and (laser := _laser_mark(op)) is not None:
         operation["card"]["steps"] = _with_mark_step(operation["card"]["steps"], _laser_step_text(laser))
+    if operation["card"] is not None and _mark_fit(op):
+        operation["card"]["steps"] = _mark_fit_steps(operation["card"]["steps"])
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
             operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))

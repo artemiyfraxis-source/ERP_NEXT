@@ -318,3 +318,20 @@ it("the unserialised print footer spans every column, an install hides the empty
   expect(html).not.toContain("на входе нет");
   expect(html).toMatch(/<td>не задано<\/td>/);
 });
+
+it("«Надеть метки» (10.12): the fitting operation shows its marks as «Места установки меток» in Input, on screen and in print", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+    new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  const placed = [{ target: "Ветвь A6 (SMR-04V-B)", text: "A6", material: "ТУТ(HF) 4/2 белая", place: "20 мм от корпуса разъёма", qty: "1", batch: "10", length: "15" }];
+  const card = techcard({ markPlaces: placed });
+  const operation = (card.document as { operations: Array<Record<string, unknown>> }).operations[0];
+  Object.assign(operation, { code: "INS_TUT", type: "insTut", title: "Монтаж", components: [] });
+  (operation.card as { name: string }).name = "Монтаж";
+  render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+  const table = await screen.findByRole("table", { name: "Места установки меток" });
+  expect(screen.getByRole("region", { name: "Вход" })).toContainElement(table);
+  expect(within(table).getAllByRole("row").map((row) => row.textContent)[1])
+    .toBe("1Ветвь A6 (SMR-04V-B)A6ТУТ(HF) 4/2 белая20 мм от корпуса разъёма15110");
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
+  expect(html).toMatch(/1\. Вход[\s\S]*Места установки меток[\s\S]*Ветвь A6 \(SMR-04V-B\)[\s\S]*20 мм от корпуса разъёма[\s\S]*2\. Оснастка/);
+});
