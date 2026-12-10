@@ -136,6 +136,8 @@ class CardFact:
 class KitRequestFact:
     purpose: str
     status: FulfillmentStatus
+    # Когда закрыли остаток («Закрыть остаток»): такой комплект ушёл меньше КБ и «набранным» не считается.
+    remainder_closed: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -338,9 +340,10 @@ class SqlAlchemyIntakeUnitOfWork:
     def kit_requests(self) -> list[KitRequestFact]:
         row = FulfillmentRequestRow
         found = self._session().execute(
-            select(row.purpose, row.status).where(row.status.in_([status.value for status in PICKED_KITS]))
+            select(row.purpose, row.status, row.remainder_closed_at)
+            .where(row.status.in_([status.value for status in PICKED_KITS]))
         )
-        return [KitRequestFact(purpose or "", FulfillmentStatus(status)) for purpose, status in found]
+        return [KitRequestFact(purpose or "", FulfillmentStatus(status), closed) for purpose, status, closed in found]
 
     def pack_permissions(self) -> dict[tuple[str, str], PackPermission]:
         return {(row.project_key, row.item_index): SqlAlchemyPackPermissionRepository._domain(row)
