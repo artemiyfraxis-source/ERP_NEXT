@@ -732,6 +732,9 @@ class ProjectAddressee:
                 changes[key] = _day(value)
             elif key == "upd_date":
                 changes[key] = _day(value, "Дата УПД")
+            elif key == "phone":
+                text = str(value or "").strip()
+                changes[key] = text if text == self.phone else normalize_phone_input(text)  # сохранённое не переписывается
             else:
                 changes[key] = str(value or "").strip()
         return replace(self, **changes)
@@ -793,7 +796,7 @@ class ItemAddressee:
         unknown = (set(fields) | set(inherit)) - set(ADDRESSEE_CARD_FIELDS)
         if unknown or set(fields) & set(inherit):
             raise ShippingValidationError("Поля доставки не должны повторяться или быть неизвестными")
-        parsed = ProjectAddressee(self.project).edit(fields)
+        parsed = ProjectAddressee(self.project, phone=self.phone).edit(fields)
         values = {key: getattr(parsed, key) for key in fields}
         for key in inherit:
             values[key] = None if key in {"terms", "upd_type"} else ""
@@ -1259,8 +1262,10 @@ class Shipment:
         )._followed(card)
         if self.status == ShipmentStatus.SHIPPED and filled(self.track_number, dash=False) and edited.track_number != self.track_number:
             raise ShippingValidationError("Трек отгруженной отправки меняют через исправление истории")
-        if self.status != ShipmentStatus.SHIPPED and edited.track_number and edited.track_number != self.track_number:
-            _check_track(edited)
+        if edited.track_number and edited.track_number != self.track_number:
+            if self.status != ShipmentStatus.SHIPPED:
+                _check_track(edited)
+            edited = replace(edited, track_number=normalize_track_input(edited.track_number))
         return replace(edited, version=self.version + 1)
 
     def edit_head(self, fields: dict[str, object], card: ProjectAddressee | None) -> Shipment:
@@ -1281,6 +1286,8 @@ class Shipment:
                 continue
             if key in ADDRESSEE_CARD_FIELDS and value is None and key not in {"terms", "upd_type"}:
                 value = ""
+            if key == "phone" and isinstance(value, str) and value != self.phone:
+                value = normalize_phone_input(value)
             inherited.discard(key)
             values[key] = value
         edited = replace(self, **values, inherited=frozenset(inherited))._followed(card)
@@ -1319,7 +1326,12 @@ class Shipment:
                 raise ShippingValidationError(f"Поле {key}: требуется строка не длиннее {HISTORY_CORRECTION_LIMITS[key]} символов")
             value = value.strip()
             if value != getattr(self, key):
-                changed[key] = value
+                if key == "phone":
+                    value = normalize_phone_input(value)
+                elif key == "track_number":
+                    value = normalize_track_input(value)
+                if value != getattr(self, key):
+                    changed[key] = value
         if not changed:
             return self
         return replace(self, **changed, inherited=self.inherited - changed.keys(), version=self.version + 1)
@@ -1597,6 +1609,64 @@ def filled(value: object, *, dash: bool = True) -> bool:
     «—» вместо номера документа не годится, «без УПД» — это тип УПД."""
     text = str(value or "").strip()
     return (dash and text == "—") or not _PLACEHOLDER.fullmatch(text)
+
+
+PHONE_PROBLEM = "Телефон: 10 цифр после +7 (иностранный номер — с «+» и 8–15 цифрами)"
+PHONE_RUSSIA = "Телефон: для России номер начинается с +7"
+PHONE_ONE = "Телефон: один номер в поле"
+TRACK_PROBLEM = "Трек-номер: только латинские буквы, цифры и дефис, не длиннее 40 знаков"
+_CYRILLIC_LOOKALIKES = str.maketrans("АВЕКМНОРСТХавекмнорстх", "ABEKMHOPCTXabekmhopctx")
+_PHONE_EXTENSION = re.compile(r"\s*(?:доб(?:авочный)?\.?|вн(?:утр(?:енний)?)?\.?|ext\.?|#)\s*(\d{1,6})\s*$", re.IGNORECASE)
+TRACK_PICKUP = "САМОВЫВОЗ"
+
+
+def normalize_phone_input(value: object) -> str:
+    """Телефон при записи (INT-2, 10.12.2026): одна форма «+7 XXX XXX-XX-XX» (доб. — «+7 XXX XXX-XX-XX доб. 123»).
+    Российский — 10 цифр после +7 / 8 / без кода; иностранный — с «+» и 8–15 цифрами, как введён. Пусто и «—» («данных нет»)
+    остаются; всё прочее — ShippingValidationError. Вызывается только для изменяемого значения: сохранённое не переписывается."""
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    if not text or text == "—":
+        return text
+    extension = ""
+    found = _PHONE_EXTENSION.search(text)
+    if found:
+        extension, text = found.group(1), text[:found.start()].strip()
+    if not text:
+        raise ShippingValidationError(PHONE_PROBLEM)
+    if text.count("+") > 1 or re.search(r"[,;/]", text) or re.search(r"\d{5,}\D+\d{5,}", re.sub(r"[()\-.]", "", text)):
+        raise ShippingValidationError(PHONE_ONE)
+    if re.search(r"[^\d\s()+\-.]", text) or ("+" in text and not text.startswith("+")):
+        raise ShippingValidationError(PHONE_PROBLEM)
+    digits = re.sub(r"\D", "", text)
+    suffix = f" доб. {extension}" if extension else ""
+    if text.startswith("+") and not digits.startswith("7"):
+        if digits.startswith("0") or not 8 <= len(digits) <= 15:
+            raise ShippingValidationError(PHONE_PROBLEM)
+        if digits.startswith("89"):
+            raise ShippingValidationError(PHONE_RUSSIA)
+        return text + suffix
+    if text.startswith("+"):
+        national = digits[1:] if len(digits) == 11 else ""
+    elif len(digits) == 11 and digits[0] in "78":
+        national = digits[1:]
+    else:
+        national = digits if len(digits) == 10 else ""
+    if len(national) != 10:
+        raise ShippingValidationError(PHONE_PROBLEM)
+    return f"+7 {national[:3]} {national[3:6]}-{national[6:8]}-{national[8:]}{suffix}"
+
+
+def normalize_track_input(value: object) -> str:
+    """Трек при записи: без пробелов; кириллица, похожая на латиницу (А В Е К М Н О Р С Т Х), заменяется латиницей, латиница —
+    заглавными; только латинские буквы, цифры, дефис, не длиннее 40 знаков. Короткий (меньше 6) принимается — экран
+    предупреждает, но не блокирует отгрузку. Пусто, «—» и «САМОВЫВОЗ» остаются как есть."""
+    text = re.sub(r"\s+", "", str(value or ""))
+    if text in {"", "—"} or text.upper() == TRACK_PICKUP:
+        return TRACK_PICKUP if text.upper() == TRACK_PICKUP else text
+    text = text.translate(_CYRILLIC_LOOKALIKES).upper()
+    if not re.fullmatch(r"[0-9A-Z-]{1,40}", text):
+        raise ShippingValidationError(TRACK_PROBLEM)
+    return text
 
 
 # Коды пробелов данных отправки (один набор правил для карточки проекта и отправки) и их слова на экранах.

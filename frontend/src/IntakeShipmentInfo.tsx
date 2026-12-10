@@ -163,7 +163,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
       <EditSection scope={shipment.id} title="Доставка" editable={any(deliveryKeys)} values={values(deliveryKeys)} onSave={save} extra={deliveryButton}>
         <div className="intake-fields">
           {field("terms", "Способ доставки", { kind: "select", options: TERMS_OPTIONS, display: (pickup ? "Самовывоз" : termsText(shipment.terms)) || undefined })}
-          {field("carrier", "ТК", { kind: "select", options: CARRIER_OPTIONS, display: pickup ? dash : undefined })}
+          {field("carrier", "Перевозчик", { kind: "select", options: CARRIER_OPTIONS, dataLabel: "ТК", display: pickup ? dash : undefined })}
           {field("track_number", "Трек-номер", { wide: true, dataLabel: "Трек", display: trackDisplay, editable: can("track_number") && (needsTrack(shipment) || Boolean(track)),
             after: track ? <CopyButton text={track} label="трек-номер" /> : null })}
         </div>
@@ -172,7 +172,7 @@ export function IntakeShipmentInfo({ shipment, rights, pl, dn, deliveryButton, o
         <div className="intake-fields">
           {field("contact", "Получатель", { maxLength: 255 })}
           {field("phone", "Телефон", { kind: "tel", maxLength: 255, after: shipment.phone.trim() ? <CopyButton text={shipment.phone.trim()} label="телефон" /> : null })}
-          {field("shipping_point", "Адрес", { wide: true, maxLength: 1000, display: pickup ? dash : undefined,
+          {field("shipping_point", "Адрес", { wide: true, maxLength: 1000, display: pickup ? <span className="muted">самовывоз</span> : undefined,
             after: !pickup && shipment.shipping_point.trim() ? <CopyButton text={shipment.shipping_point.trim()} label="адрес" /> : null })}
         </div>
       </EditSection>

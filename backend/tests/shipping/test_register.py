@@ -124,7 +124,7 @@ def test_unship_returns_a_shipment_to_packed_and_clears_the_date():
     good = _good(accepted=10)
     shipment = Shipment.create(
         number="ОТГ-1", created_at=NOW, customer="", receiver="Получатель", shipping_point="Москва", contact="",
-        phone="+7 900", terms=DeliveryTerms.PICKUP, carrier="", deadline=None, upd_type=UpdType.EDO, upd_number="1", upd_date=None, upd_url="",
+        phone="+7 900 000-00-00", terms=DeliveryTerms.PICKUP, carrier="", deadline=None, upd_type=UpdType.EDO, upd_number="1", upd_date=None, upd_url="",
         manager="М", note="", lines=(ShipmentLine.create(good, Decimal(4)),),
     )
     picked, _ = shipment.pick({good.id: Decimal(10)}, {good.id: "ГП.26.0000001"})
@@ -189,7 +189,7 @@ def test_every_shipping_path_writes_the_journal_and_it_sums_to_the_counters(regi
 
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1",
         "lines": [{"good_id": good["id"], "quantity": "20"}],
     }).json()["shipment"]
     line = made["lines"][0]["id"]
@@ -201,7 +201,7 @@ def test_every_shipping_path_writes_the_journal_and_it_sums_to_the_counters(regi
 
     permit_fixture_goods(client)
     second = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1",
         "lines": [{"good_id": good["id"], "quantity": "6"}],
     }).json()["shipment"]
     second = client.post(f"/api/shipping/shipments/{second['id']}/unpick", json={
@@ -235,7 +235,7 @@ def test_only_the_head_rolls_back_shipped_and_never_without_a_reason(register_ap
     good = client.post(f"/api/shipping/goods/{good['id']}/accept", json={"confirm_beyond_tasks": True, "version": good["version"], "quantity": "5"}).json()["good"]
     permit_fixture_goods(client)
     shipment = client.post("/api/shipping/shipments", json={
-        "receiver": "П", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1", "lines": [{"good_id": good["id"], "quantity": "5"}],
+        "receiver": "П", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "upd_number": "1", "lines": [{"good_id": good["id"], "quantity": "5"}],
     }).json()["shipment"]
     shipment = client.post(f"/api/shipping/shipments/{shipment['id']}/ship", json={"version": shipment["version"]}).json()["shipment"]
 

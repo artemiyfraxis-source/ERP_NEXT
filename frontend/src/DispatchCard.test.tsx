@@ -74,7 +74,7 @@ describe("Данные отправки", () => {
     fireEvent.change(screen.getByLabelText("Организация"), { target: { value: "ООО Получатель" } });
     fireEvent.change(screen.getByLabelText("Приложить УПД"), { target: { files: [new File(["%PDF-1.4"], "УПД.pdf", { type: "application/pdf" })] } });
     await screen.findByText("УПД приложена");
-    expect(screen.getByLabelText("УПД")).toHaveValue("ЭДО");
+    expect(screen.getByLabelText("Тип УПД")).toHaveValue("ЭДО");
     expect(screen.getByLabelText("№ УПД")).toHaveValue("523");
     expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Тула");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
@@ -96,8 +96,8 @@ describe("Данные отправки", () => {
   it("окно проекта: адрес, получатель, телефон, способ доставки и УПД — без комментария и плана", async () => {
     const dialog = await open();
     expect(within(dialog).getAllByRole("textbox").map((input) => input.getAttribute("aria-label"))).toEqual(["Организация", "Получатель", "Телефон", "Адрес доставки", "№ УПД"]);
-    expect(within(dialog).getAllByRole("combobox").map((input) => input.getAttribute("aria-label"))).toEqual(["Способ доставки", "УПД"]);
-    for (const hidden of ["Тип доставки", "Перевозчик", "Комментарий для склада", "Контактное лицо", "Условия доставки", "Способ отгрузки / ТК", "Плановая дата отгрузки", "Комментарий"]) {
+    expect(within(dialog).getAllByRole("combobox").map((input) => input.getAttribute("aria-label"))).toEqual(["Способ доставки", "Перевозчик", "Тип УПД"]);
+    for (const hidden of ["Тип доставки", "Комментарий для склада", "Контактное лицо", "Условия доставки", "Способ отгрузки / ТК", "Плановая дата отгрузки", "Комментарий"]) {
       expect(within(dialog).queryByLabelText(hidden)).not.toBeInTheDocument();
     }
   });
@@ -108,30 +108,33 @@ describe("Данные отправки", () => {
     render(<DispatchCard project="591К.3" stage={stage} canEdit close={() => undefined} />);
     await waitFor(() => expect(screen.getByLabelText("Организация")).toHaveValue("ООО Заказчик"));
     for (const label of ["Организация", "Адрес доставки", "Телефон", "Способ доставки"]) expect(screen.getByLabelText(label)).toBeInTheDocument();
-    expect(Boolean(screen.queryByLabelText("УПД"))).toBe(withUpd);
-    for (const hidden of ["Тип доставки", "Перевозчик", "Комментарий для склада"]) expect(screen.queryByLabelText(hidden)).not.toBeInTheDocument();
+    expect(Boolean(screen.queryByLabelText("Тип УПД"))).toBe(withUpd);
+    for (const hidden of ["Тип доставки", "Комментарий для склада"]) expect(screen.queryByLabelText(hidden)).not.toBeInTheDocument();
   });
 
-  it("самовывоз в карточке не прячет адрес и не стирает ТК: PUT не содержит доставки, ТК и комментария", async () => {
+  it("самовывоз прячет адрес, но не стирает его и ТК: PUT не содержит адреса, доставки, ТК и комментария", async () => {
     stored = { ...card, terms: "САМОВЫВОЗ", carrier: "Самовывоз" };
     await open();
-    expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
-    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900" } });
+    expect(screen.queryByLabelText("Адрес доставки")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 000-00-00" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByText("Данные отправки сохранены");
-    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900" });
+    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900 000-00-00" });
     expect(stored.terms).toBe("САМОВЫВОЗ");
   });
 
-  it("способ доставки: ТК выбирается и сохраняется вместе с условиями; самовывоз адрес не прячет", async () => {
+  it("способ доставки: ТК выбирается и сохраняется вместе с условиями; самовывоз прячет адрес, смена обратно возвращает его", async () => {
     await open();
-    expect(screen.getByLabelText("Способ доставки")).toHaveValue("СДЭК");
-    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "Самовывоз" } });
-    expect(screen.getByLabelText("Адрес доставки")).toBeInTheDocument();
+    expect(screen.getByLabelText("Способ доставки")).toHaveValue("ДОСТАВКА ТК");
+    expect(screen.getByLabelText("Перевозчик")).toHaveValue("СДЭК");
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "САМОВЫВОЗ" } });
+    expect(screen.queryByLabelText("Адрес доставки")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByText("Данные отправки сохранены");
     expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, carrier: "Самовывоз", terms: "САМОВЫВОЗ" });
-    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "Деловые линии" } });
+    fireEvent.change(screen.getByLabelText("Способ доставки"), { target: { value: "ДОСТАВКА ТК" } });
+    expect(await screen.findByLabelText("Адрес доставки")).toHaveValue("Москва");
+    fireEvent.change(await screen.findByLabelText("Перевозчик"), { target: { value: "Деловые линии" } });
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(calls.filter((call) => call.method === "PUT")).toHaveLength(2));
     expect(calls.filter((call) => call.method === "PUT")[1].body).toEqual({ project: "591К.3", version: 3, carrier: "Деловые линии", terms: "ДОСТАВКА ТК" });
@@ -139,8 +142,8 @@ describe("Данные отправки", () => {
 
   it("у ранней карточки (В ожидании) способ доставки виден, УПД скрыта", async () => {
     render(<DispatchCard project="591К.3" stage="waiting" canEdit close={() => undefined} />);
-    expect(await screen.findByLabelText("Способ доставки")).toHaveValue("СДЭК");
-    expect(screen.queryByLabelText("УПД")).not.toBeInTheDocument();
+    expect(await screen.findByLabelText("Перевозчик")).toHaveValue("СДЭК");
+    expect(screen.queryByLabelText("Тип УПД")).not.toBeInTheDocument();
   });
 
   it("не шлёт скрытые поля: в PUT только версия и изменённое", async () => {
@@ -154,9 +157,9 @@ describe("Данные отправки", () => {
   it("файл УПД доступен для ЭДО и бумаги, но не для «Без УПД»", async () => {
     await open();
     expect(screen.getByLabelText("Приложить УПД")).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("УПД"), { target: { value: "БЕЗ УПД" } });
+    fireEvent.change(screen.getByLabelText("Тип УПД"), { target: { value: "БЕЗ УПД" } });
     expect(screen.queryByLabelText("Приложить УПД")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText("УПД"), { target: { value: "БУМАГА" } });
+    fireEvent.change(screen.getByLabelText("Тип УПД"), { target: { value: "БУМАГА" } });
     expect(screen.getByText("Файл бумажной УПД не приложен")).toBeInTheDocument();
     const input = screen.getByLabelText("Приложить УПД") as HTMLInputElement;
     expect(input.accept).toContain(".pdf");
@@ -196,7 +199,7 @@ describe("Данные отправки", () => {
       await waitFor(() => expect(screen.getByLabelText("Организация")).toHaveValue("ООО Заказчик"));
       expect(screen.getByLabelText("Адрес доставки")).toBeInTheDocument();
       expect(screen.getByLabelText("Телефон")).toBeInTheDocument();
-      expect(screen.queryByLabelText("УПД")).not.toBeInTheDocument();
+      expect(screen.queryByLabelText("Тип УПД")).not.toBeInTheDocument();
       expect(screen.queryByLabelText("Упаковывать 591К.3")).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Разрешить упаковку по КБ" })).not.toBeInTheDocument();
       view.unmount();
@@ -204,7 +207,7 @@ describe("Данные отправки", () => {
     for (const stage of ["ready", "accepted"] as const) {
       const view = render(<DispatchCard project="591К.3" stage={stage} canEdit close={() => undefined} />);
       await waitFor(() => expect(screen.getByLabelText("Организация")).toHaveValue("ООО Заказчик"));
-      expect(screen.getByLabelText("УПД")).toBeInTheDocument();
+      expect(screen.getByLabelText("Тип УПД")).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Разрешить упаковку по КБ" })).toBeEnabled();
       view.unmount();
     }
@@ -235,7 +238,7 @@ describe("Данные отправки", () => {
     });
     render(<DispatchCard project="591К.3" stage="accepted" canEdit onSaved={onSaved} close={() => undefined} />);
     await waitFor(() => expect(screen.getByLabelText("Организация")).toHaveValue(card.receiver));
-    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 набрано" } });
+    fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 123-45-67" } });
     fireEvent.click(screen.getByRole("button", { name: "Разрешить упаковку по КБ" }));
     const permissions = within(await screen.findByRole("dialog", { name: "Разрешения упаковки 591К.3" }));
     fireEvent.change(await permissions.findByLabelText("Разрешить ещё КБ1"), { target: { value: "6" } });
@@ -244,10 +247,10 @@ describe("Данные отправки", () => {
     expect(permissions.getByLabelText("Разрешить ещё КБ1")).toHaveValue("6");
     expect(onSaved).not.toHaveBeenCalled();
     fireEvent.click(permissions.getByRole("button", { name: "Закрыть" }));
-    expect(screen.getByLabelText("Телефон")).toHaveValue("+7 набрано");
+    expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 123-45-67");
     expect(screen.getByLabelText("Адрес доставки")).toHaveValue("Москва");
     fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
     await screen.findByText("Данные отправки сохранены");
-    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 набрано" });
+    expect(calls.find((call) => call.method === "PUT")!.body).toEqual({ project: "591К.3", version: 2, phone: "+7 900 123-45-67" });
   });
 });

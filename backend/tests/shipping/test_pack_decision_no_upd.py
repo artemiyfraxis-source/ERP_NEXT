@@ -252,7 +252,7 @@ def test_decision_can_be_withdrawn_before_anything_is_picked_and_then_picking_st
     granted = _decision(client, True, 0)
     assert granted.status_code == 200
     made = client.post("/api/shipping/shipments", json={
-        "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "lines": [{"good_id": queued["id"], "quantity": "3"}],
+        "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО", "lines": [{"good_id": queued["id"], "quantity": "3"}],
     }).json()["shipment"]
     card = client.get("/api/shipping/project-addressee", params={"project": PROJECT}).json()["addressee"]
     withdrawn = _decision(client, False, granted.json()["permissions"][0]["version"])
@@ -271,7 +271,7 @@ def test_card_upd_number_goes_to_one_new_shipment(shipping_api):
     client = shipping_api
     stocked = _good(client, accepted="6")
     card = client.put("/api/shipping/project-addressee", json={
-        "project": PROJECT, "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
+        "project": PROJECT, "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
         "upd_number": "125", "upd_date": "2026-09-21",
     }).json()["addressee"]
     decide_pack(client)
@@ -292,7 +292,7 @@ def test_track_through_the_api_is_refused_until_the_upd_is_there(shipping_api):
     stocked = _good(client, accepted="6")
     decide_pack(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "ДОСТАВКА ТК", "carrier": "ПЭК",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "ДОСТАВКА ТК", "carrier": "ПЭК",
         "upd_type": "ЭДО", "lines": [{"good_id": stocked["id"], "quantity": "6"}],
     }).json()["shipment"]
     _as(STOREKEEPER)

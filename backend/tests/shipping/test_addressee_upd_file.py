@@ -36,7 +36,7 @@ def _card(client, **fields) -> dict:
 
 def _paper_card(client) -> dict:
     url = _upload(client).json()["file"]["url"]
-    return _card(client, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900", terms="САМОВЫВОЗ", upd_type="БУМАГА", upd_url=url)
+    return _card(client, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900 000-00-00", terms="САМОВЫВОЗ", upd_type="БУМАГА", upd_url=url)
 
 
 def test_card_upd_file_round_trips_and_an_empty_value_removes_it(shipping_api):
@@ -48,7 +48,7 @@ def test_card_upd_file_round_trips_and_an_empty_value_removes_it(shipping_api):
     every = client.get("/api/shipping/project-addressees").json()["addressees"]
     downloaded = client.get(file["url"])
     # Неприсланное поле не меняется: правка телефона файл не трогает.
-    phoned = _card(client, phone="+7 900")
+    phoned = _card(client, phone="+7 900 000-00-00")
     removed = _card(client, upd_url="")
     with app.state.shipping_uow_factory() as uow:
         stored = uow.session.execute(select(ShippingFileRow.shipment_id, ShippingFileRow.project)).one()

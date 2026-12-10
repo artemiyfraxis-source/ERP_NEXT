@@ -31,7 +31,7 @@ def historical(status=ShipmentStatus.SHIPPED, item=None):
 
 def current_card():
     return ProjectAddressee(project="591К.3", receiver="Сегодняшний получатель", shipping_point="Новый адрес",
-                            phone="Новый телефон", contact="Новый контакт", carrier="Новая ТК", upd_type=UpdType.PAPER)
+                            phone="+7 900 777-00-02", contact="Новый контакт", carrier="Новая ТК", upd_type=UpdType.PAPER)
 
 
 @pytest.mark.parametrize("status", [ShipmentStatus.SHIPPED, ShipmentStatus.CLOSED, ShipmentStatus.CANCELLED])
@@ -92,7 +92,7 @@ def database(tmp_path):
 def correct(sessions, before, **overrides):
     values = dict(shipment_id=before.id, expected_version=before.version,
                   actor=Actor(name="Администратор", department="ERP"), now=datetime(2026, 11, 2, 10), allowed=True,
-                  reason="Ошибка переноса", source="Архив накладной 42", fields={"phone": "Исправленный телефон"})
+                  reason="Ошибка переноса", source="Архив накладной 42", fields={"phone": "+7 900 777-00-01"})
     values.update(overrides)
     return application.correct_shipment_history(application.HistoryCorrectionCommand(**values),
                                                 SqlAlchemyShippingUnitOfWork(sessions))
@@ -108,7 +108,7 @@ def test_correction_has_exact_audit_and_changes_no_other_data(database):
     old = snapshot(sessions)
     actor = Actor(name="Администратор", department="ERP")
     after = correct(sessions, before, actor=actor)
-    assert after == replace(before, phone="Исправленный телефон", inherited=before.inherited - {"phone"}, version=2)
+    assert after == replace(before, phone="+7 900 777-00-01", inherited=before.inherited - {"phone"}, version=2)
     with sessions() as session:
         [audit] = list(session.scalars(select(AuditEventRow)))
         assert audit.event_type == "shipping.history_corrected"
@@ -160,14 +160,14 @@ def test_two_sessions_cannot_overwrite_a_committed_shipment_snapshot(database):
         second_repo = SqlAlchemyShipmentRepository(second)
         stale = first_repo.get(before.id)
         fresh = second_repo.get(before.id)
-        second_repo.add(replace(fresh, phone="winner", version=fresh.version + 1))
+        second_repo.add(replace(fresh, phone="+7 900 777-00-04", version=fresh.version + 1))
         second.commit()
         with pytest.raises(StaleDataError):
-            first_repo.add(replace(stale, phone="loser", version=stale.version + 1))
+            first_repo.add(replace(stale, phone="+7 900 777-00-05", version=stale.version + 1))
             first.commit()
         first.rollback()
     with sessions() as session:
-        assert SqlAlchemyShipmentRepository(session).get(before.id).phone == "winner"
+        assert SqlAlchemyShipmentRepository(session).get(before.id).phone == "+7 900 777-00-04"
 
 
 @pytest.mark.parametrize("overrides", [
@@ -198,7 +198,7 @@ def test_only_shipped_and_closed_accept_corrections(status):
 
 @pytest.mark.parametrize("track", ["", "new"])
 def test_shipped_documents_cannot_change_historical_track(track):
-    before = replace(historical(), track_number="old")
+    before = replace(historical(), track_number="OLD-1")
     with pytest.raises(ShippingValidationError):
         before.update_documents(upd_type=None, upd_number="УПД-2", upd_date=None,
                                 upd_url="/upd.pdf", track_number=track, card=current_card())
@@ -225,11 +225,11 @@ def test_history_api_permissions(shipping_api, role, service, status):
         actor=actor, email="editor@example.test", roles=frozenset({role}),
         permissions={"shipping": "edit", "shipping_goods": "edit"}, service=service,
     )
-    response = shipping_api.post(f"/api/shipping/shipments/{before.id}/history-correction", json=body(before, phone="new"))
+    response = shipping_api.post(f"/api/shipping/shipments/{before.id}/history-correction", json=body(before, phone="+7 900 777-00-06"))
     assert response.status_code == status, response.text
     with app.state.shipping_uow_factory() as uow:
         current = uow.shipments.get(before.id)
-        assert current.phone == ("new" if status == 200 else before.phone)
+        assert current.phone == ("+7 900 777-00-06" if status == 200 else before.phone)
         assert len(list(uow.session.scalars(select(AuditEventRow)))) == (1 if status == 200 else 0)
 
 
@@ -252,7 +252,7 @@ def test_history_api_rejects_invalid_payload_without_writes(shipping_api, fields
 @pytest.mark.parametrize("field", ["version", "reason", "source"])
 def test_history_api_requires_version_and_correction_evidence(shipping_api, field):
     before = stored_history()
-    payload = body(before, phone="new")
+    payload = body(before, phone="+7 900 777-00-06")
     del payload[field]
     response = shipping_api.post(f"/api/shipping/shipments/{before.id}/history-correction", json=payload)
     assert response.status_code == 422, response.text
@@ -265,7 +265,7 @@ def test_history_api_clear_omission_noop_stale_and_documents(shipping_api):
     assert cleared.status_code == 200, cleared.text
     data = cleared.json()["shipment"]
     assert data["phone"] == "" and data["receiver"] == before.receiver
-    stale = shipping_api.post(url + "/history-correction", json=body(before, phone="stale"))
+    stale = shipping_api.post(url + "/history-correction", json=body(before, phone="+7 900 777-00-07"))
     assert stale.status_code == 409
     noop = shipping_api.post(url + "/history-correction", json={**body(before, phone=""), "version": data["version"]})
     assert noop.status_code == 200 and noop.json()["shipment"]["version"] == data["version"]
@@ -278,7 +278,7 @@ def test_history_api_clear_omission_noop_stale_and_documents(shipping_api):
     assert docs.status_code == 200, docs.text
     updated = docs.json()["shipment"]
     assert updated["phone"] == "" and updated["receiver"] == before.receiver and updated["upd_type"] == before.upd_type.value
-    refused = shipping_api.put(url + "/head", json={"version": updated["version"], "phone": "ordinary"})
+    refused = shipping_api.put(url + "/head", json={"version": updated["version"], "phone": "+7 900 777-00-08"})
     assert refused.status_code == 422
 
 
@@ -333,7 +333,7 @@ def test_project_card_update_leaves_historical_rows_and_audit_unchanged(shipping
         uow.commit()
     response = shipping_api.put("/api/shipping/project-addressee", json={
         "project": "591К.3", "receiver": "Сегодняшний получатель", "shipping_point": "Сегодняшний адрес",
-        "phone": "Сегодняшний телефон", "contact": "Сегодняшний контакт", "carrier": "Сегодняшняя ТК", "upd_type": "БУМАГА",
+        "phone": "+7 900 777-00-03", "contact": "Сегодняшний контакт", "carrier": "Сегодняшняя ТК", "upd_type": "БУМАГА",
     })
     assert response.status_code == 200, response.text
     with app.state.shipping_uow_factory() as uow:
@@ -354,12 +354,12 @@ def test_competing_command_wins_once_and_loser_leaves_no_audit(database, monkeyp
         nonlocal interleaved
         if not interleaved:
             interleaved = True
-            correct(sessions, before, fields={"phone": "winner"})
+            correct(sessions, before, fields={"phone": "+7 900 777-00-04"})
         original(repo, updated)
     monkeypatch.setattr(SqlAlchemyShipmentRepository, "add", competing)
     with pytest.raises(StaleDataError):
-        correct(sessions, before, fields={"phone": "loser"})
+        correct(sessions, before, fields={"phone": "+7 900 777-00-05"})
     with sessions() as session:
-        assert SqlAlchemyShipmentRepository(session).get(before.id).phone == "winner"
+        assert SqlAlchemyShipmentRepository(session).get(before.id).phone == "+7 900 777-00-04"
         [audit] = list(session.scalars(select(AuditEventRow)))
-        assert audit.details["after_phone"] == "winner"
+        assert audit.details["after_phone"] == "+7 900 777-00-04"

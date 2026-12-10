@@ -82,7 +82,7 @@ def test_without_upd_shipment_waits_for_the_permit_through_the_api(shipping_api)
     stocked = _stocked(client)
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД",
         "lines": [{"good_id": stocked["id"], "quantity": "6"}],
     }).json()["shipment"]
     refused = client.post(f"/api/shipping/shipments/{made['id']}/ship", json={"version": made["version"]})
@@ -95,7 +95,7 @@ def test_without_upd_shipment_waits_for_the_permit_through_the_api(shipping_api)
 def test_card_upd_type_without_upd_is_snapshotted_by_the_shipment(shipping_api):
     client = shipping_api
     stocked = _stocked(client)
-    card = client.put("/api/shipping/project-addressee", json={"project": PROJECT, "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД"})
+    card = client.put("/api/shipping/project-addressee", json={"project": PROJECT, "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД"})
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={"lines": [{"good_id": stocked["id"], "quantity": "6"}]}).json()["shipment"]
 

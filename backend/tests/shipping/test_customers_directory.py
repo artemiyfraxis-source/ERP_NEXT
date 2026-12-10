@@ -127,7 +127,8 @@ def test_normalizer_dry_run_writes_nothing_and_reports_counts(env, tmp_path):  #
     assert summary[("shipments", "carrier")]["применить"] == 1
     assert summary[("shipments", "receiver")]["применить"] == 1
     assert summary[("shipments", "contact")]["применить"] == 1  # «иванов иван»
-    assert summary[("shipments", "phone")]["применить"] == 1
+    # Телефон при записи уже приводится к «+7 XXX XXX-XX-XX» (INT-2): чинить в нормализаторе нечего.
+    assert ("shipments", "phone") not in summary or summary[("shipments", "phone")]["применить"] == 0
     assert summary[("shipping_project_addressees", "shipping_point")]["применить"] == 1
     report = tmp_path / "report.csv"
     summary_path = address_normalize.write_reports(changes, scanned, report)

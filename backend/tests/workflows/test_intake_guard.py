@@ -230,7 +230,7 @@ def test_rollback_refuses_an_act_whose_pieces_are_packed_or_shipped(two_acts):
     assert _rollback(client, second.grn).status_code == 200
     permit_fixture_goods(client)
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
+        "receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "ЭДО",
         "upd_number": "1", "lines": [{"good_id": str(good.id), "quantity": "5"}],
     })
     assert made.status_code == 200, made.text

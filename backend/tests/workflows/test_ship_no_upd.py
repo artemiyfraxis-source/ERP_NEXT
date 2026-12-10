@@ -104,7 +104,7 @@ def _without_upd(client) -> dict:
     })
     assert permission.status_code == 200, permission.text
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "phone": "+7 900", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД",
+        "receiver": "Получатель", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", "upd_type": "БЕЗ УПД",
         "lines": [{"good_id": good["id"], "quantity": "6"}],
     })
     assert made.status_code == 200, made.text
@@ -273,7 +273,7 @@ def _pickup(client, upd_type, *, carrier: bool = False) -> dict:
     })
     delivery = ({"terms": "ДОСТАВКА ТК", "carrier": "СДЭК", "shipping_point": "Москва"} if carrier else {"terms": "САМОВЫВОЗ"})
     made = client.post("/api/shipping/shipments", json={
-        "receiver": "Получатель", "phone": "+7 900", **delivery, "upd_type": upd_type, "upd_number": "", "no_docs": True,
+        "receiver": "Получатель", "phone": "+7 900 000-00-00", **delivery, "upd_type": upd_type, "upd_number": "", "no_docs": True,
         "lines": [{"good_id": good["id"], "quantity": "6"}],
     })
     assert made.status_code == 200, made.text

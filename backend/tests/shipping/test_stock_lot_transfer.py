@@ -40,7 +40,7 @@ PROJECT = "394К.8"
 ARTICLE = "ФРКС.685611.001"
 COUNTS = ("finished_goods_acts_mismatch", "stock_lots_assigned_mismatch", "finished_goods_transferred_mismatch",
           "lot_transfers_move_mismatch", "lot_transfers_over_taken", "shipment_line_lots_mismatch")
-HEAD = {"receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900", "terms": "САМОВЫВОЗ",
+HEAD = {"receiver": "Получатель", "shipping_point": "Москва", "phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ",
         "upd_type": "ЭДО", "upd_number": "УПД-1"}
 
 

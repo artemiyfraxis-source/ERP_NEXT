@@ -3,13 +3,14 @@ import { useMemo, useRef, useState } from "react";
 import { ApiError, failureText, shippingApi, type Shipment, type ShipmentHistoryField, type UpdType, type WarehouseReceiptScan } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { PageWindow } from "./PageWindow";
-import { CARRIERS, PICKUP_CARRIER, isPickup, needsTrack } from "./carriers";
+import { PICKUP_CARRIER, isPickup, needsTrack } from "./carriers";
 import { StatusChip } from "./StatusChip";
 import { isEdoFile, useUpdScan } from "./useUpdScan";
 import { ScanDeviceLine } from "./ScanAgent";
 import { useCanPrint, useCanScan } from "./rights";
 import { openShippingForms } from "./shippingPrint";
 import { formatDate } from "./format";
+import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { normalizePhone } from "./phone";
 import { shipmentDispatchStage, type DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
@@ -178,7 +179,6 @@ export function Readiness({ source, gaps, withTrack = false }: { source: Readine
   </span>;
 }
 
-const CARRIER_CHOICES =CARRIERS.filter((name) => name !== PICKUP_CARRIER);
 
 /** Окно с данными одной отправки — только поля, которые вносит менеджер. Сохранение — через правку шапки и документов
  *  отправки (проверка версии на сервере): сначала шапка, потом документы, потом файл УПД. */
@@ -264,6 +264,8 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
 
   const save = async () => {
     if (!canEdit) return;
+    const summary = canEditHead ? problemSummary(deliveryProblems({ phone }, { phone: shipment.phone })) : "";
+    if (summary) { setError(summary); return; }
     setSaving(true); setError("");
     try {
       let current = shipment;
@@ -311,23 +313,23 @@ export function ShipmentDataWindow({ shipment: opened, close, onSaved, stage: gi
         {gaps.length > 0 && <span className="tone-warn"> · не хватает: {gaps.join(", ")}</span>}</p>
       {deciding && <div className="ship-block"><h3>Упаковка</h3>
         {[...new Set(shipment.lines.map((line) => line.project))].map((name) => <PackDecision key={name} project={name} editable={canEdit} />)}</div>}
-      {!shipped && <div className="ship-block"><h3>Адрес</h3><div className="ship-form">
-        <label>Организация<span className="ship-with-dash"><input aria-label="Организация" placeholder="как в документах" value={receiver} readOnly={!canEditHead} onChange={canEditHead ? (event) => setReceiver(event.target.value) : undefined} />{canEditHead && <DashButton label="организация" onClick={() => setReceiver(DASH)} />}</span></label>
-        <label>Получатель<span className="ship-with-dash"><input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} readOnly={!canEditHead} onChange={canEditHead ? (event) => setContact(event.target.value) : undefined} />{canEditHead && <DashButton label="получатель" onClick={() => setContact(DASH)} />}</span></label>
-        <label>Телефон<span className="ship-with-dash"><input aria-label="Телефон" type="tel" value={phone} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPhone(event.target.value) : undefined} onBlur={canEditHead ? (event) => setPhone(normalizePhone(event.target.value)) : undefined} />{canEditHead && <DashButton label="телефон" onClick={() => setPhone(DASH)} />}</span></label>
-        {!pickup && <label className="ship-span2">Адрес доставки<span className="ship-with-dash"><input aria-label="Адрес доставки" value={point} readOnly={!canEditHead} onChange={canEditHead ? (event) => setPoint(event.target.value) : undefined} />{canEditHead && <DashButton label="адрес доставки" onClick={() => setPoint(DASH)} />}</span></label>}
-        <label className="ship-span2">Комментарий для склада<textarea aria-label="Комментарий для склада" maxLength={5000} value={warehouseNote} readOnly={!canEditHead} onChange={canEditHead ? (event) => setWarehouseNote(event.target.value) : undefined} /></label>
-      </div></div>}
-      <div className="ship-block"><h3>ТК и УПД</h3><div className="ship-form">
-        <label className={packed && !delivery ? "ship-required" : undefined}>Тип доставки<select aria-label="Тип доставки" value={delivery} disabled={!canEditHead} onChange={canEditHead ? (event) => setDelivery(event.target.value) : undefined}>
-          <option value="">не выбран</option><option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select></label>
-        {carrierTrip && <label className={packed && !carrier ? "ship-required" : undefined}>Перевозчик<select aria-label="Перевозчик" value={carrier} disabled={!canEditHead} onChange={canEditHead ? (event) => setCarrier(event.target.value) : undefined}>
-          <option value="">не выбран</option>{CARRIER_CHOICES.map((name) => <option key={name} value={name}>{name}</option>)}
-          {carrier && !(CARRIER_CHOICES as readonly string[]).includes(carrier) && <option value={carrier}>{carrier} (прежнее)</option>}</select></label>}
-        <label className={packed && !updType ? "ship-required" : undefined}>УПД<span className="ship-with-dash"><select aria-label="Тип УПД" value={updType} disabled={!canEdit} onChange={canEdit ? (event) => setUpdType(event.target.value) : undefined}>
-          <option value="">не выбран</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
-          {noUpd && <option value="БЕЗ УПД">Без УПД</option>}</select>
-          {canEdit && <DashButton label="тип УПД" on={noUpd} title="УПД нет — отправляем без него" onClick={() => setUpdType("БЕЗ УПД")} />}</span></label>
+      <div className="ship-block"><h3>{shipped ? "Доставка и УПД" : "Адрес и доставка"}</h3>
+        <DeliveryFields values={{ receiver, contact, phone, shipping_point: point, terms: delivery, carrier, upd_type: updType }}
+          stored={{ phone: shipment.phone }} readOnly={!canEditHead} updLocked={!canEdit} showDash={canEditHead} noUpd={noUpd}
+          hide={shipped ? ["receiver", "contact", "phone", "shipping_point"] : []}
+          required={{ terms: packed && !delivery, carrier: packed && carrierTrip && !carrier, upd_type: packed && !updType }}
+          onChange={(patch) => {
+            if (patch.receiver !== undefined) setReceiver(patch.receiver);
+            if (patch.contact !== undefined) setContact(patch.contact);
+            if (patch.phone !== undefined) setPhone(patch.phone);
+            if (patch.shipping_point !== undefined) setPoint(patch.shipping_point);
+            if (patch.terms !== undefined) setDelivery(patch.terms);
+            if (patch.carrier !== undefined) setCarrier(patch.carrier === PICKUP_CARRIER ? "" : patch.carrier);
+            if (patch.upd_type !== undefined) setUpdType(patch.upd_type);
+          }} />
+        {!shipped && <label className="ship-comment">Комментарий для склада<textarea aria-label="Комментарий для склада" maxLength={5000} value={warehouseNote} readOnly={!canEditHead} onChange={canEditHead ? (event) => setWarehouseNote(event.target.value) : undefined} /></label>}
+      </div>
+      <div className="ship-block"><h3>УПД</h3><div className="ship-form">
         {!noUpd && (canEdit || fileShown) && <div className="ship-span2 ship-upd-scan">
           {canEdit && <span className="ship-upd-buttons">
             {!edoType && canScan && (scan.pages.length > 0

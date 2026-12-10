@@ -20,11 +20,11 @@ function Host() {
 
 it("a card without a shipment: «Закрыть» over an unsaved edit shows the question once, and leaving closes the card", async () => {
   render(<Host />);
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
   expect(await screen.findAllByRole("button", { name: "Уйти без сохранения" })).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Вернуться к правкам" }));
   expect(screen.queryByText("закрыто")).toBeNull();
-  fireEvent.click(screen.getAllByRole("button", { name: "Закрыть" })[0]);
+  fireEvent.click(screen.getAllByRole("button", { name: "Закрыть окно" })[0]);
   fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
   await waitFor(() => expect(screen.getByText("закрыто")).toBeInTheDocument());
 });

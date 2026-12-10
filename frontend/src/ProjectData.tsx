@@ -1,22 +1,27 @@
 import { useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
+import { Fragment, type ReactNode } from "react";
 import { PageWindow } from "./PageWindow";
-import { CARRIERS, PICKUP_CARRIER, isPickup } from "./carriers";
-import { UPD_TYPES } from "./ShipmentData";
-import { normalizePhone } from "./phone";
+import { PICKUP_CARRIER, isPickup } from "./carriers";
+import { DELIVERY_FIELD_LABELS, DeliveryFields, deliveryProblems, problemSummary, type DeliveryDraft, type DeliveryKey } from "./deliveryFields";
 
 /* Данные отправки проекта — карточка, которую наследуют новые отправки (владелец 14.10 и 28.10). Те же поля и тот же вид,
    что в окне данных отправки; реквизиты проекта, плановая дата и комментарий — в свёрнутом блоке, не на панели упаковки.
    Открывается из панели упаковки по «Изменить…». */
 
-const CARRIER_CHOICES = CARRIERS.filter((name) => name !== PICKUP_CARRIER);
 const REQUISITES: Array<[keyof ProjectAddressee, string, string]> = [
   ["po", "Заказ № (PO)", "пусто — № проекта"], ["contract", "№ договора", "если есть"], ["spec", "№ спецификации", "если есть"],
   ["invoice", "№ счёта (из УПД)", "подставится из УПД"], ["hours", "Время работы", "пн–пт 9:00–18:00"],
 ];
 
-export function ProjectDataWindow({ project, customer, stored, canManage, close, onSaved }: {
+/** В окне поверх (по умолчанию) или на месте: форма заменяет тело окна карточки доски, «Отмена» возвращает к ней. */
+function Shell({ embedded, label, width, close, children }: { embedded?: boolean; label: string; width: number; close: () => void; children: ReactNode }) {
+  return embedded ? <Fragment>{children}</Fragment> : <PageWindow label={label} width={width} close={close}>{children}</PageWindow>;
+}
+
+export function ProjectDataWindow({ project, customer, stored, canManage, close, onSaved, embedded = false }: {
   project: string; customer: string; stored: ProjectAddressee | undefined; canManage: boolean; close: () => void; onSaved: () => Promise<void> | void;
+  embedded?: boolean;
 }) {
   const [delivery, setDelivery] = useState<string>(stored?.terms ?? (isPickup(stored?.carrier ?? "") ? "САМОВЫВОЗ" : ""));
   const [carrier, setCarrier] = useState(isPickup(stored?.carrier ?? "") ? "" : stored?.carrier ?? "");
@@ -33,6 +38,8 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
   const carrierTrip = delivery === "ДОСТАВКА ТК";
 
   const save = async () => {
+    const summary = problemSummary(deliveryProblems({ phone }, { phone: stored?.phone ?? "" }));
+    if (summary) { setError(summary); return; }
     setSaving(true); setError("");
     try {
       const changed: Record<string, unknown> = {};
@@ -55,29 +62,29 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
     } finally { setSaving(false); }
   };
 
-  return <PageWindow label={`Данные отправки проекта ${project}`} width={760} close={close}>
+  return <Shell embedded={embedded} label={`Данные отправки проекта ${project}`} width={760} close={close}>
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <h2>Данные отправки · {project}</h2>
       <p className="ship-data-sub">{customer || "Заказчик не указан"} · доставка по умолчанию для КБ проекта</p>
-      <div className="ship-form">
-        <label>Тип доставки<select aria-label="Тип доставки" value={delivery} onChange={(event) => setDelivery(event.target.value)}>
-          <option value="">не выбран</option><option value="САМОВЫВОЗ">Самовывоз</option><option value="ДОСТАВКА ТК">Доставка ТК</option></select></label>
-        {carrierTrip && <label>Перевозчик<select aria-label="Перевозчик" value={carrier} onChange={(event) => setCarrier(event.target.value)}>
-          <option value="">не выбран</option>{CARRIER_CHOICES.map((name) => <option key={name} value={name}>{name}</option>)}
-          {carrier && !(CARRIER_CHOICES as readonly string[]).includes(carrier) && <option value={carrier}>{carrier} (прежнее)</option>}</select></label>}
-        <label className={pickup || !delivery ? "ship-span2" : undefined}>Организация<input aria-label="Организация" placeholder="как в документах" value={receiver} onChange={(event) => setReceiver(event.target.value)} /></label>
-        <label>Получатель<input aria-label="Получатель" placeholder="ФИО, кому передать груз" value={contact} onChange={(event) => setContact(event.target.value)} /></label>
-        <label>Телефон<input aria-label="Телефон" type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} onBlur={(event) => setPhone(normalizePhone(event.target.value))} /></label>
-        {carrierTrip && <label className="ship-span2">Адрес доставки<input aria-label="Адрес доставки" value={point} onChange={(event) => setPoint(event.target.value)} /></label>}
-        <label>УПД<select aria-label="Тип УПД" value={updType} onChange={(event) => setUpdType(event.target.value)}>
-          <option value="">не выбран</option>{UPD_TYPES.map(([value, text]) => <option key={value} value={value}>{text}</option>)}</select></label>
+      <div>
+        <DeliveryFields className="delivery-wide" values={{ receiver, contact, phone, shipping_point: point, terms: delivery, carrier, upd_type: updType }}
+          stored={{ phone: stored?.phone ?? "" }}
+          onChange={(patch) => {
+            if (patch.receiver !== undefined) setReceiver(patch.receiver);
+            if (patch.contact !== undefined) setContact(patch.contact);
+            if (patch.phone !== undefined) setPhone(patch.phone);
+            if (patch.shipping_point !== undefined) setPoint(patch.shipping_point);
+            if (patch.terms !== undefined) setDelivery(patch.terms);
+            if (patch.carrier !== undefined) setCarrier(patch.carrier === PICKUP_CARRIER ? "" : patch.carrier);
+            if (patch.upd_type !== undefined) setUpdType(patch.upd_type);
+          }} />
       </div>
-      <details className="ship-more"><summary>Реквизиты проекта</summary>
+      <details className="ship-more" open={embedded || undefined}><summary>Реквизиты проекта</summary>
         <div className="ship-form">
           {canManage && REQUISITES.map(([key, label, placeholder]) => <label key={key}>{label}
             <input aria-label={label} placeholder={placeholder} value={requisites[key]} onChange={(event) => setRequisites({ ...requisites, [key]: event.target.value })} /></label>)}
-          <label>Плановая дата проекта<input type="date" className="ship-narrow" aria-label="Плановая дата проекта" value={plan.plan_date} onChange={(event) => setPlan({ ...plan, plan_date: event.target.value })} /></label>
-          <label className="ship-span2">Комментарий проекта<input aria-label="Комментарий проекта" placeholder="попадёт в новые отправки" value={plan.note} onChange={(event) => setPlan({ ...plan, note: event.target.value })} /></label>
+          <label>Срок<input type="date" className="ship-narrow" aria-label="Срок" value={plan.plan_date} onChange={(event) => setPlan({ ...plan, plan_date: event.target.value })} /></label>
+          <label className="ship-span2">Комментарий для склада<input aria-label="Комментарий для склада" placeholder="попадёт в новые отправки" value={plan.note} onChange={(event) => setPlan({ ...plan, note: event.target.value })} /></label>
         </div>
       </details>
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -86,17 +93,12 @@ export function ProjectDataWindow({ project, customer, stored, canManage, close,
         <button className="primary" disabled={saving}>{saving ? "Сохраняем…" : "Сохранить"}</button>
       </span></div>
     </form>
-  </PageWindow>;
+  </Shell>;
 }
 
-const DELIVERY_LABELS: Record<DeliveryField, string> = {
-  receiver: "Организация", contact: "Получатель", phone: "Телефон", shipping_point: "Адрес доставки",
-  terms: "Способ доставки", carrier: "Перевозчик", upd_type: "Тип УПД",
-};
-
 /** One project per atomic batch; receipt rows are deduplicated by catalog KB identity. */
-export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: {
-  project: string; items: ItemAddressee[]; close: () => void; onSaved: () => Promise<void> | void;
+export function ItemDeliveryWindow({ project, items: initial, close, onSaved, embedded = false }: {
+  project: string; items: ItemAddressee[]; close: () => void; onSaved: () => Promise<void> | void; embedded?: boolean;
 }) {
   const [items, setItems] = useState(() => [...new Map(initial.map((item) => [item.item_index, item])).values()]);
   const [draft, setDraft] = useState<Record<DeliveryField, string>>(() => Object.fromEntries(DELIVERY_FIELDS.map((key) => [
@@ -112,6 +114,8 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: 
     (draft[key] || "").trim() !== (item.effective[key] ?? "").trim()));
   const save = async () => {
     if (saving || conflict || !changed.length) return;
+    const summary = problemSummary(deliveryProblems(draft, { phone: items[0].effective.phone ?? "" }));
+    if (summary && changed.includes("phone")) { setError(summary); return; }
     setSaving(true); setError("");
     const fields = Object.fromEntries(changed.map((key) => [
       key, key === "terms" || key === "upd_type" ? draft[key] || null : draft[key].trim(),
@@ -141,30 +145,18 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: 
     } catch (reason) { setError(failureText(reason, "Не удалось обновить данные")); }
     finally { setSaving(false); }
   };
-  return <PageWindow label={`Доставка КБ · ${project}`} width={800} close={close}>
+  return <Shell embedded={embedded} label={`Доставка КБ · ${project}`} width={800} close={close}>
     <form className="panel ship-data item-delivery-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
       <h2>Доставка · {project} · {single ? items[0].item_index : `${items.length} КБ`}</h2>
       <p className="ship-data-sub">{items.map((item) => item.item_index).join(", ")}</p>
-      <div className="ship-form">
-        {DELIVERY_FIELDS.map((key) => {
-          const different = items.some((item) => item.effective[key] !== items[0].effective[key]);
-          const set = (value: string) => { setDraft({ ...draft, [key]: value }); setEdited({ ...edited, [key]: true }); };
-          const choices = key === "terms" ? [["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]] : key === "upd_type" ? UPD_TYPES
-            : key === "carrier" ? CARRIERS.map((name) => [name, name]) : null;
-          return <div key={key}>
-            <label>{DELIVERY_LABELS[key]}
-              {choices ? <select name={key} autoComplete="off" aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]} onChange={(event) => set(event.target.value)}>
-                <option value="">{different && !edited[key] ? "разные" : "Не задано"}</option>
-                {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                {draft[key] && !choices.some(([value]) => value === draft[key]) && <option value={draft[key]}>{draft[key]} (прежнее)</option>}
-              </select> : <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]}
-                placeholder={different && !edited[key] ? "разные" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : undefined} onChange={(event) => set(event.target.value)}
-                onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== event.target.value) set(next); } : undefined} />}
-            </label>
-            {refreshed && <span className="muted">Сейчас: {items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}</span>}
-          </div>;
-        })}
-      </div>
+      <DeliveryFields values={draft as DeliveryDraft} stored={{ phone: items[0].effective.phone ?? "" }} disabled={saving}
+        mixed={Object.fromEntries(DELIVERY_FIELDS.filter((key) => !edited[key] && items.some((item) => item.effective[key] !== items[0].effective[key])).map((key) => [key, true]))}
+        onChange={(patch) => {
+          const moved = (Object.keys(patch) as DeliveryKey[]).filter((key) => patch[key] !== draft[key]);
+          if (!moved.length) return;
+          setDraft({ ...draft, ...patch }); setEdited({ ...edited, ...Object.fromEntries(moved.map((key) => [key, true])) });
+        }} />
+      {refreshed && <p className="muted">{DELIVERY_FIELDS.map((key) => `${DELIVERY_FIELD_LABELS[key]}: ${items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}`).join(" · ")}</p>}
       {error && <div className="error-banner" role="alert">{error}</div>}
       <div className="ship-actions">
         {conflict && <button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button>}
@@ -172,5 +164,5 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: 
           <button className="primary" disabled={saving || conflict || !changed.length}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
       </div>
     </form>
-  </PageWindow>;
+  </Shell>;
 }

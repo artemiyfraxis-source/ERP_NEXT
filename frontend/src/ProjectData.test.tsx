@@ -39,21 +39,21 @@ it("bulk saves explicit overrides and keeps drafts after an atomic version confl
   const save = vi.spyOn(shippingApi, "saveItemAddressees")
     .mockRejectedValueOnce(new ApiError("Доставка КБ2 изменилась", 409))
     .mockResolvedValue({ project: "591К.3", items: [] });
-  vi.spyOn(shippingApi, "itemAddressees").mockResolvedValue({ project: "591К.3", items: [item("КБ1", 4), { ...item("КБ2", 8), effective: { ...item("КБ2").effective, phone: "999" } }] });
+  vi.spyOn(shippingApi, "itemAddressees").mockResolvedValue({ project: "591К.3", items: [item("КБ1", 4), { ...item("КБ2", 8), effective: { ...item("КБ2").effective, phone: "+7 900 999-00-00" } }] });
   const close = vi.fn();
   render(<ItemDeliveryWindow project="591К.3" items={[item("КБ1", 4), item("КБ2", 7)]} onSaved={vi.fn()} close={close} />);
-  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "456" } });
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 456-00-00" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await screen.findByText("Доставка КБ2 изменилась");
   expect(close).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("Телефон")).toHaveValue("456");
+  expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 456-00-00");
   fireEvent.click(screen.getByRole("button", { name: "Обновить данные" }));
-  await screen.findByText("Сейчас: 123; 999");
+  await screen.findByText(/Телефон: 123; \+7 900 999-00-00/);
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(save).toHaveBeenLastCalledWith("591К.3", [
-    { item_index: "КБ1", version: 4, fields: { phone: "456" } },
-    { item_index: "КБ2", version: 8, fields: { phone: "456" } },
+    { item_index: "КБ1", version: 4, fields: { phone: "+7 900 456-00-00" } },
+    { item_index: "КБ2", version: 8, fields: { phone: "+7 900 456-00-00" } },
   ]);
 });
 
@@ -65,11 +65,11 @@ it("shows mixed addresses and saves only an edited phone to every selected KB", 
   expect(screen.getByLabelText("Адрес доставки")).toHaveAttribute("placeholder", "разные");
   expect(screen.getByLabelText("Телефон")).toHaveValue("123");
   expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "456" } });
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 456-00-00" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith("591К.3", [
-    { item_index: "КБ1", version: 2, fields: { phone: "456" } },
-    { item_index: "КБ2", version: 5, fields: { phone: "456" } },
+    { item_index: "КБ1", version: 2, fields: { phone: "+7 900 456-00-00" } },
+    { item_index: "КБ2", version: 5, fields: { phone: "+7 900 456-00-00" } },
   ]));
 });
 
@@ -86,11 +86,11 @@ it("refreshes a reverted edit after conflict without overwriting another employe
     .mockRejectedValueOnce(new ApiError("Доставка изменилась", 409))
     .mockResolvedValue({ project: "591К.3", items: [] });
   vi.spyOn(shippingApi, "itemAddressees").mockResolvedValue({ project: "591К.3", items: [
-    { ...item("КБ1", 3), effective: { ...item("КБ1").effective, phone: "999" } },
+    { ...item("КБ1", 3), effective: { ...item("КБ1").effective, phone: "+7 900 999-00-00" } },
   ] });
   const close = vi.fn();
   render(<ItemDeliveryWindow project="591К.3" items={[item("КБ1", 2)]} onSaved={vi.fn()} close={close} />);
-  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "456" } });
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "+7 900 456-00-00" } });
   fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "123" } });
   fireEvent.change(screen.getByLabelText("Получатель"), { target: { value: "Петров" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
@@ -98,9 +98,24 @@ it("refreshes a reverted edit after conflict without overwriting another employe
   expect(save).toHaveBeenLastCalledWith("591К.3", { item_index: "КБ1", version: 2, fields: { contact: "Петров" } });
   expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Обновить данные" }));
-  await waitFor(() => expect(screen.getByLabelText("Телефон")).toHaveValue("999"));
+  await waitFor(() => expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 999-00-00"));
   expect(screen.getByLabelText("Получатель")).toHaveValue("Петров");
   fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(save).toHaveBeenLastCalledWith("591К.3", { item_index: "КБ1", version: 3, fields: { contact: "Петров" } });
+});
+
+it("телефон-мусор отклоняется под полем, а сохранённый старый номер не трогается", async () => {
+  const save = vi.spyOn(shippingApi, "saveItemAddressee").mockResolvedValue({ project: "591К.3", items: [] });
+  render(<ItemDeliveryWindow project="591К.3" items={[item("КБ1", 2)]} onSaved={vi.fn()} close={vi.fn()} />);
+  expect(screen.getByLabelText("Телефон")).toHaveValue("123");
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "Самовывоз" } });
+  expect(screen.getByText(/10 цифр после \+7/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByText(/Не сохранено: исправьте 1 поле/)).toBeInTheDocument();
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("Телефон"), { target: { value: "8 (900) 555 01 91" } });
+  fireEvent.blur(screen.getByLabelText("Телефон"));
+  expect(screen.getByLabelText("Телефон")).toHaveValue("+7 900 555-01-91");
 });

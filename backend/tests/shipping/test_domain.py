@@ -257,12 +257,12 @@ def test_goods_with_movement_outlive_the_project_card():
 def test_project_addressee_remember_keeps_stored_value_when_new_one_is_empty():
     from app.modules.shipping.domain import ProjectAddressee
 
-    stored = ProjectAddressee(project="591К.3", version=1, shipping_point="Москва", contact="Иванов", phone="+7 900")
-    same = stored.remember(shipping_point="  ", contact="", phone="+7 900")
+    stored = ProjectAddressee(project="591К.3", version=1, shipping_point="Москва", contact="Иванов", phone="+7 900 000-00-00")
+    same = stored.remember(shipping_point="  ", contact="", phone="+7 900 000-00-00")
     moved = stored.remember(shipping_point="Тверь", contact="", phone="")
 
     assert same is stored
-    assert (moved.shipping_point, moved.contact, moved.phone) == ("Тверь", "Иванов", "+7 900")
+    assert (moved.shipping_point, moved.contact, moved.phone) == ("Тверь", "Иванов", "+7 900 000-00-00")
 
 
 def test_project_addressee_card_edit_changes_only_sent_fields_and_empty_erases():
@@ -309,7 +309,7 @@ def test_effective_address_own_non_empty_wins_and_empty_inherits_project_card():
     from app.modules.shipping.domain import ProjectAddressee, effective_address
 
     card = ProjectAddressee(project="591К.3", receiver="АО Получатель", shipping_point="Москва", contact="Иванов",
-                            phone="+7 900", terms=DeliveryTerms.CARRIER, carrier="ПЭК", upd_type=UpdType.PAPER)
+                            phone="+7 900 000-00-00", terms=DeliveryTerms.CARRIER, carrier="ПЭК", upd_type=UpdType.PAPER)
     address = effective_address(receiver="", shipping_point="Тверь", contact=" ", phone="", terms=None,
                                 carrier="", upd_type=UpdType.EDO, project=card)
     typed = effective_address(receiver="ООО Другой", shipping_point="", contact="", phone="", terms=None,
@@ -318,7 +318,7 @@ def test_effective_address_own_non_empty_wins_and_empty_inherits_project_card():
     assert address.shipping_point == "Тверь"
     assert address.upd_type == UpdType.EDO
     assert (address.receiver, address.contact, address.phone, address.terms, address.carrier) == (
-        "АО Получатель", "Иванов", "+7 900", DeliveryTerms.CARRIER, "ПЭК")
+        "АО Получатель", "Иванов", "+7 900 000-00-00", DeliveryTerms.CARRIER, "ПЭК")
     assert address.inherited == {"receiver", "contact", "phone", "terms", "carrier"}
     assert typed.receiver == "ООО Другой"
 

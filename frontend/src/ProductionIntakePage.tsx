@@ -310,9 +310,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     return ready.length > 1 ? <div className="board-column-tools"><button type="button" className="secondary small" disabled={Boolean(busy)}
       onClick={() => void shipShipments(ready)}>Отгрузить все готовые · {ready.length}</button></div> : null;
   };
-  const deliveryFor = (target: BoardCard) => {
+  const deliveryFor = (target: BoardCard, only?: string[]) => {
     const project = target.shipment ? target.shipment.lines[0]?.project ?? target.project : target.project;
-    const wanted = target.shipment ? new Set(target.shipment.lines.filter((line) => num(line.picked) > 0).map((line) => line.item_index)) : new Set(target.kbs.map((kb) => kb.item_index));
+    const wanted = only ? new Set(only) : target.shipment ? new Set(target.shipment.lines.filter((line) => num(line.picked) > 0).map((line) => line.item_index)) : new Set(target.kbs.map((kb) => kb.item_index));
     const items = (itemAddressees[project] ?? []).filter((item) => wanted.has(item.item_index));
     if (items.length) setDeliveryEdit({ project, items });
   };
@@ -353,7 +353,9 @@ export function ProductionIntakePage({ principal }: { principal: Principal }) {
     {open && <IntakeCardWindow key={open.id} card={open} focus={card?.focus ?? null} busy={Boolean(busy)} docLink={docLink}
       rights={{ canEdit: canDispatch, canHistory: rights.canUnship, canWarehouse, canRollback }}
       shares={(kb) => actShares(kb, shipments)} piecesReady={piecesReady} onAccept={acceptKbs} onAction={act} onShipment={replaceShipment} onHistory={(shipment) => setShipmentData(shipment.id)} onConflict={reload}
-      onDelivery={deliveryFor} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
+      onDelivery={deliveryFor} deliveryItems={open.shipment ? undefined : itemAddressees[open.project]} onReload={reload}
+      groups={open.shipment ? undefined : deliveryGroups((itemAddressees[open.project] ?? []).filter((item) => open.kbs.some((kb) => kb.item_index === item.item_index)))}
+      projectCard={addressees.find((item) => item.project === open.project)} onRollback={(row, rolledAct, onStock) => setRollingBack({ row, act: rolledAct, onStock })} onPrintLabel={(grn) => void printLabel(grn)} close={() => setCard(null)} />}
     {accepting && <IntakeWindow rows={accepting.rows} quantities={accepting.quantities} blank={accepting.blank} close={() => setAccepting(null)} onDone={accepted} />}
     {rollingBack && <RollbackActWindow row={rollingBack.row} act={rollingBack.act} onStock={rollingBack.onStock} close={() => setRollingBack(null)} onDone={rolledBack} />}
     {opened?.kind === "pack" && <PackWindow project={opened.project} rows={projectRows(opened.project)} shipments={projectShips(opened.project)} rights={rights} reload={reload} onPrintLabel={canWarehouse ? (grn) => void printLabel(grn) : undefined} close={() => setOpened(null)} />}

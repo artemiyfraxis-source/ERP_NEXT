@@ -49,7 +49,7 @@ def test_accept_with_an_empty_card_tells_every_project_manager_once_per_batch(fl
 
 def test_full_card_sends_nothing(flow_api):
     client, sessions = flow_api
-    _card(sessions, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900", terms=DeliveryTerms.CARRIER,
+    _card(sessions, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900 000-00-00", terms=DeliveryTerms.CARRIER,
           carrier="ПЭК", upd_type=UpdType.EDO, upd_number="77")
 
     assert _accept(client, [(PROJECT, "КБ1", "5")]).status_code == 200
@@ -58,7 +58,7 @@ def test_full_card_sends_nothing(flow_api):
 
 def test_paper_without_file_is_listed_and_goes_to_the_shipment_manager(flow_api):
     client, sessions = flow_api
-    _card(sessions, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900", terms=DeliveryTerms.CARRIER,
+    _card(sessions, receiver="ООО Заказчик", shipping_point="Москва", phone="+7 900 000-00-00", terms=DeliveryTerms.CARRIER,
           carrier="ПЭК", upd_type=UpdType.PAPER, upd_number="77")
     with SqlAlchemyShippingUnitOfWork(sessions) as uow:
         good = uow.goods.by_key(PROJECT, "КБ1")

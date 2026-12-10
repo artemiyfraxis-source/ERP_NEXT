@@ -68,7 +68,7 @@ def _stock(client, item_index="КБ1", quantity="6") -> dict:
 
 def _card(client, **fields) -> dict:
     # Карточка проекта со всем, что нужно для отгрузки (владелец 28.10.2026): телефон и условия доставки.
-    fields = {"phone": "+7 900", "terms": "САМОВЫВОЗ", **fields}
+    fields = {"phone": "+7 900 000-00-00", "terms": "САМОВЫВОЗ", **fields}
     return client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": 0, **fields}).json()["addressee"]
 
 
@@ -161,7 +161,7 @@ def test_manager_alias_uses_one_card_for_cas_and_freezes_the_copy(env):
     _decide(client)
     alias = "591K.3"
     card = client.put("/api/shipping/project-addressee", json={
-        "project": alias, "version": 0, "shipping_point": "Верный адрес", "phone": "+7 900",
+        "project": alias, "version": 0, "shipping_point": "Верный адрес", "phone": "+7 900 000-00-00",
         "terms": "САМОВЫВОЗ",
     }).json()["addressee"]
     loaded = client.get("/api/shipping/project-addressee", params={"project": PROJECT})
@@ -180,7 +180,7 @@ def test_manager_alias_uses_one_card_for_cas_and_freezes_the_copy(env):
     assert response.status_code == 200, response.text
     shipment = response.json()["shipment"]
     assert shipment["lines"][0]["project"] == PROJECT
-    assert (shipment["shipping_point"], shipment["phone"], shipment["contact"]) == ("Верный адрес", "+7 900", "Иванов")
+    assert (shipment["shipping_point"], shipment["phone"], shipment["contact"]) == ("Верный адрес", "+7 900 000-00-00", "Иванов")
     updated = client.put("/api/shipping/project-addressee", json={
         "project": PROJECT, "version": card["version"] + 1, "shipping_point": "Новый адрес",
     })
@@ -209,10 +209,10 @@ def test_card_alias_creation_locks_before_read_and_rejects_stale_creation(env, m
 
     monkeypatch.setattr(SqlAlchemyShippingUnitOfWork, "lock_projects", locked)
     monkeypatch.setattr(application, "_set_project_addressee", edited)
-    first = client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": 0, "phone": "+7"})
+    first = client.put("/api/shipping/project-addressee", json={"project": PROJECT, "version": 0, "phone": "+7 900 000-00-01"})
     assert first.status_code == 200
     before = _snapshot(sessions)
-    second = client.put("/api/shipping/project-addressee", json={"project": "591K.3", "version": 0, "phone": "Другой"})
+    second = client.put("/api/shipping/project-addressee", json={"project": "591K.3", "version": 0, "phone": "+7 900 000-00-03"})
     assert second.status_code == 409
     assert events == ["lock", "read", "lock", "read"]
     assert _snapshot(sessions) == before
@@ -249,7 +249,7 @@ def test_manager_with_warehouse_ships_card_change_documents_and_file_in_one_requ
     card = _card(client, shipping_point="Москва", terms="САМОВЫВОЗ", upd_type="БУМАГА")
     _decide(client)
     response = _ship(client, _body([(good, "6")], addressee_version=card["version"],
-        addressee={"contact": "Иванов", "phone": "+7 900"},
+        addressee={"contact": "Иванов", "phone": "+7 900 000-00-00"},
         documents={"upd_number": "77", "upd_date": "2026-09-22", "deadline": "2026-09-30"},
         upd_file={"file_name": "upd.pdf", "content_type": "application/pdf", "content_base64": PDF}, ship=True))
 
@@ -265,7 +265,7 @@ def test_manager_with_warehouse_ships_card_change_documents_and_file_in_one_requ
     assert (goods[good["id"]]["sent"], goods[good["id"]]["remaining"]) == ("6", "0")
     stored = client.get("/api/shipping/project-addressee", params={"project": PROJECT}).json()["addressee"]
     # Only the explicit card edit changes its version.
-    assert (stored["version"], stored["contact"], stored["phone"]) == (card["version"] + 1, "Иванов", "+7 900")
+    assert (stored["version"], stored["contact"], stored["phone"]) == (card["version"] + 1, "Иванов", "+7 900 000-00-00")
     assert stored["pack_decided"] is False
     with sessions() as session:
         events = list(session.scalars(select(AuditEventRow.event_type).order_by(AuditEventRow.occurred_at)))

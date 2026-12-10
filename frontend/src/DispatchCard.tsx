@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState, type ChangeEvent } from "react";
 import { ApiError, failureText, shippingApi, type ProjectAddressee } from "./api";
 import { AddresseeSuggestion } from "./AddresseeSuggestion";
-import { CarrierSelect, PICKUP_CARRIER, termsFor } from "./carriers";
+import { PICKUP_CARRIER, termsFor } from "./carriers";
+import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
 import { PageWindow } from "./PageWindow";
 import { intakeApi, type DispatchData } from "./productionIntakeApi";
 import type { DispatchStage } from "./dispatchStage";
 import { PackDecision } from "./shippingCells";
-import { normalizePhone } from "./phone";
 import "./dispatch.css";
 
 /* «Данные отправки» проекта (владелец 14.10): «надо только получатель, адрес, телефон, вариант УПД; если УПД бумага —
@@ -14,17 +14,17 @@ import "./dispatch.css";
    Окно проекта — адрес, получатель, телефон, способ доставки (владелец 20.11.2026: на любом этапе) и (с «Готово») УПД (владелец 29.10):
    комментарий для склада вносится в окне самой отправки (`ShipmentData.tsx`); план и реквизиты карточки сохраняются как были. */
 
-const UPD: Array<[string, string]> = [["ЭДО", "ЭДО"], ["БУМАГА", "Бумага"], ["БЕЗ УПД", "Без УПД"]];
 const CONFLICT = "Данные отправки уже изменил другой сотрудник. Закройте окно и откройте его заново.";
 
-export type DispatchKey = "receiver" | "contact" | "shipping_point" | "phone" | "carrier" | "upd_type" | "upd_number" | "upd_date";
+export type DispatchKey = "receiver" | "contact" | "shipping_point" | "phone" | "terms" | "carrier" | "upd_type" | "upd_number" | "upd_date";
 export type DispatchDraft = Record<DispatchKey, string>;
-const KEYS: DispatchKey[] = ["receiver", "contact", "phone", "shipping_point", "carrier", "upd_type", "upd_number", "upd_date"];
+const KEYS: DispatchKey[] = ["receiver", "contact", "phone", "shipping_point", "terms", "carrier", "upd_type", "upd_number", "upd_date"];
 
 export const dispatchDraft = (card?: Partial<ProjectAddressee> | Partial<DispatchData> | null): DispatchDraft => ({
   receiver: card?.receiver ?? "", contact: card?.contact ?? "", shipping_point: card?.shipping_point ?? "", phone: card?.phone ?? "",
   // Способ доставки — одно поле «ТК»; карточка с одними условиями САМОВЫВОЗ показывает «Самовывоз».
   carrier: card?.carrier?.trim() || (card?.terms === "САМОВЫВОЗ" ? PICKUP_CARRIER : ""), upd_type: card?.upd_type ?? "",
+  terms: card?.terms || termsFor(card?.carrier?.trim() ?? "") || "",
   upd_number: card?.upd_number ?? "", upd_date: card?.upd_date ?? "",
 });
 
@@ -32,9 +32,7 @@ export const dispatchDraft = (card?: Partial<ProjectAddressee> | Partial<Dispatc
 export function changedDispatch(draft: DispatchDraft, card?: Partial<ProjectAddressee> | Partial<DispatchData> | null): Record<string, string | null> {
   const before = dispatchDraft(card);
   const changed = KEYS.filter((key) => draft[key].trim() !== before[key])
-    .map((key): [string, string | null] => [key, key === "upd_type" || key === "upd_date" ? draft[key] || null : draft[key].trim()]);
-  // Способ доставки задаёт и условия: самовывоз — САМОВЫВОЗ, любая ТК — ДОСТАВКА ТК.
-  if (draft.carrier.trim() !== before.carrier) changed.push(["terms", termsFor(draft.carrier)]);
+    .map((key): [string, string | null] => [key, key === "upd_type" || key === "upd_date" || key === "terms" ? draft[key] || null : draft[key].trim()]);
   return Object.fromEntries(changed);
 }
 
@@ -46,10 +44,6 @@ export function readFile(file: File) {
     reader.readAsDataURL(file);
   });
 }
-
-const FIELDS: Array<["receiver" | "contact" | "shipping_point" | "phone", string, string]> = [
-  ["receiver", "Организация", "как в документах"], ["contact", "Получатель", "ФИО, кому передать груз"], ["phone", "Телефон", ""], ["shipping_point", "Адрес доставки", "куда везём"],
-];
 
 /** Получатель, адрес, телефон, тип, номер, дата и файл УПД. Файл прикладывается сразу (загрузка + правка
  *  карточки), поля сохраняет тот, кто встроил форму. `suffix` — к подписям для чтения с экрана, когда форм несколько. */
@@ -92,20 +86,13 @@ export function DispatchFields({ project, draft, onChange, editable, card, onCar
     aria-label={`Приложить УПД${suffix}`} disabled={busy} onChange={pick} />;
 
   return <>
-    <div className="form-grid dispatch-grid">
-      {FIELDS.filter(([key]) => !(hideAddress && key === "shipping_point")).map(([key, label, placeholder]) => <label key={key}>{label}
-        <input aria-label={`${label}${suffix}`} value={draft[key]} disabled={!editable} placeholder={editable ? placeholder : ""}
-          inputMode={key === "phone" ? "tel" : undefined} onChange={(event) => onChange({ ...draft, [key]: event.target.value })}
-          onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== draft.phone) onChange({ ...draft, phone: next }); } : undefined} /></label>)}
-      <label className={hideUpd ? "dispatch-carrier-wide" : undefined}>Способ доставки<CarrierSelect label={`Способ доставки${suffix}`} value={draft.carrier} disabled={!editable}
-        onChange={(carrier) => onChange({ ...draft, carrier })} /></label>
-      {!hideUpd && <label>УПД<select aria-label={`УПД${suffix}`} value={draft.upd_type} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_type: event.target.value })}>
-        <option value="">не выбрано</option>{UPD.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>}
-      {!hideUpd && draft.upd_type && draft.upd_type !== "БЕЗ УПД" && <>
-        <label>№ УПД<input aria-label={`№ УПД${suffix}`} maxLength={255} value={draft.upd_number} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_number: event.target.value })} /></label>
-        <label>Дата УПД<input aria-label={`Дата УПД${suffix}`} type="date" value={draft.upd_date} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_date: event.target.value })} /></label>
-      </>}
-    </div>
+    <DeliveryFields className="wide-grid" values={draft} stored={{ phone: card?.phone ?? "" }} disabled={!editable} suffix={suffix} noUpd
+      hide={[...(hideAddress ? ["shipping_point" as const] : []), ...(hideUpd ? ["upd_type" as const] : [])]}
+      onChange={(patch) => onChange({ ...draft, ...patch })} />
+    {!hideUpd && draft.upd_type && draft.upd_type !== "БЕЗ УПД" && <div className="delivery-fields wide-grid dispatch-upd-fields">
+      <div className="delivery-field"><label><span className="delivery-label">№ УПД</span><input aria-label={`№ УПД${suffix}`} maxLength={255} value={draft.upd_number} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_number: event.target.value })} /></label></div>
+      <div className="delivery-field"><label><span className="delivery-label">Дата УПД</span><input aria-label={`Дата УПД${suffix}`} type="date" value={draft.upd_date} disabled={!editable} onChange={(event) => onChange({ ...draft, upd_date: event.target.value })} /></label></div>
+    </div>}
     {!hideUpd && (draft.upd_type === "БУМАГА" || draft.upd_type === "ЭДО") && <div className="dispatch-upd">
       {url
         ? <>УПД: <a href={url} target="_blank" rel="noreferrer">{fileName}</a></>
@@ -147,6 +134,8 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
 
   async function save() {
     if (busy) return;
+    const summary = problemSummary(deliveryProblems(draft, { phone: data?.phone ?? "" }));
+    if (summary) { setError(summary); return; }
     setBusy(true); setError(""); setSaved("");
     try {
       const result = await intakeApi.saveDispatch({ project, version: data?.version ?? 0, ...changedDispatch(draft, data) });
@@ -178,7 +167,7 @@ export function DispatchCard({ project, customer, canEdit, close, onSaved, stage
   return <PageWindow label={`Данные отправки ${project}`} close={close} width={900}>
     <section className="panel dispatch-card">
       <header className="page-head"><h2>Данные отправки · {project}{customer ? ` · ${customer}` : ""}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="win-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Доставка по умолчанию для КБ проекта</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {saved && <div className="success-banner" role="status">{saved}</div>}

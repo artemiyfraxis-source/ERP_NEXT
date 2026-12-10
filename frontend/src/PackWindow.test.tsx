@@ -78,7 +78,7 @@ it("packs in order: ship → boxes → head data → (PL/DN come with the boxes)
   fireEvent.click(screen.getByRole("button", { name: "Нет данных: адрес доставки" }));
   fireEvent.click(screen.getByRole("button", { name: "Нет данных: тип УПД" }));
   expect(screen.getByLabelText("Адрес доставки")).toHaveValue("—");
-  expect(within(screen.getByLabelText("Тип УПД")).getAllByRole("option").map((option) => option.textContent)).toEqual(["не выбран", "ЭДО", "Бумажный", "— нет УПД —"]);
+  expect(within(screen.getByLabelText("Тип УПД")).getAllByRole("option").map((option) => option.textContent)).toEqual(["не выбран", "ЭДО", "Бумажный", "Без УПД"]);
   fireEvent.change(screen.getByLabelText("Габариты, место 1"), { target: { value: "40х30х20" } });
   fireEvent.click(screen.getByRole("button", { name: "Упаковать 5 шт · 1 место" }));
   await screen.findByText("Упаковано: П · PLП-1");
