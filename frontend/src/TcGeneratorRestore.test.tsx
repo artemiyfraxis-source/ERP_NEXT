@@ -8,9 +8,9 @@ import { addEndpoint, complexByHand, initState, switchGenTab, toggleLengthMode, 
 /* TC-N01: выданная карта без снимка формы открывается формой из своей сборки и говорит об этом строкой на «Исходных
    данных»; карта со снимком — как раньше, без строки. Демо-данные (КБ6-подобная: провод с наконечниками НВИ, разделка 6/6). */
 const kit: KitsetBom = { project: "P-1", index: "КБ6", name: "Кабельная сборка демо", run: "60", part_qty: "1", calc_source: "", calc_ops: [], components: [
-  { id: "kit-0", type: "Провод", name: "НВ4 1,5 красный", art: "НВ4 1,5 красный", qty: 0.42 },
-  { id: "kit-1", type: "Терминал", name: "НВИ 1,5-4", art: "НВИ 1,5-4", qty: 2 },
-] } as KitsetBom;
+  { id: "kit-0", type: "Провод", name: "НВ4 1,5 красный", art: "НВ4 1,5 красный", kd: "", qty: 0.42 },
+  { id: "kit-1", type: "Терминал", name: "НВИ 1,5-4", art: "НВИ 1,5-4", kd: "", qty: 2 },
+] };
 const data: GenData = {
   components: kit.components.map((c) => ({ id: c.id, type: c.type || "", name: c.name || "", art: c.art || "", kd: "", qty: c.qty })),
   assemblyInfo: { "Индекс": "КБ6", "Наименование": "Кабельная сборка демо", "Кол-во": "60" }, projectNo: "P-1", itemIndex: "КБ6", partQty: 1,

@@ -197,6 +197,40 @@ def test_rebuild_with_a_route_change_issues_one_revision_that_says_what_changed(
     assert [item["field"] for item in latest["diff"]["changes"]] == ["Схема ПФ"]
 
 
+def test_a_card_issued_without_a_form_snapshot_rebuilt_from_its_restored_form(drafts_api):  # noqa: F811
+    """TC-N01: the generator restores the form of an old card (no `gen_state`) from its build_config and sends that
+    config back with a fresh snapshot — no change, no revision; one edited length is one named change, and the revision
+    it issues keeps the snapshot, so the next rebuild takes the normal path."""
+    sessions, _clock, admin = drafts_api
+    keyed = deepcopy(GENERATOR)
+    for op, key in zip(keyed["ops"], ["cutWire", "cutTut", "insTut", "prsTermA1"]):
+        op["opKey"] = key
+    issued, accepted = _issued(admin, keyed)
+    stored = admin.get(f"/api/techcards/projects/{issued['id']}").json()["document"]["build_config"]
+    assert "gen_state" not in stored
+    restored = {**deepcopy(stored), "gen_state": {"v": 1, "kit": [], "S": {"wires": [], "endpoints": []}, "terEdits": {}, "coaxAdd": {}}}
+
+    same = admin.post(f"/api/techcards/projects/{issued['id']}/build/preview", headers=_csrf(admin), json={
+        "version": issued["version"], "config": restored, "accepted_warnings": accepted,
+    })
+    assert same.status_code == 200, same.text
+    assert same.json()["changes"] == []
+    before = _counts(sessions)
+    assert _rebuild(admin, issued, restored, accepted).json()["revision"] == 1
+    assert _counts(sessions) == before
+
+    longer = deepcopy(restored)
+    longer["wires"][0]["length"] = longer["wires"][0]["length"] + 100
+    for op in longer["ops"]:
+        for wire in op.get("wires", []):
+            wire["length"] = longer["wires"][0]["length"]
+    rebuilt = _rebuild(admin, issued, longer, accepted)
+    assert rebuilt.status_code == 200, rebuilt.text
+    assert rebuilt.json()["revision"] == 2
+    assert _latest(admin, issued)["diff"]["changes"]
+    assert admin.get(f"/api/techcards/projects/{issued['id']}").json()["document"]["build_config"]["gen_state"]["v"] == 1
+
+
 def test_a_difference_without_a_name_of_its_own_is_still_named():
     old = {"operations": [], "build_config": {"partQty": 10, "fancy": 1}, "extra": 1}
     new = {"operations": [], "build_config": {"partQty": 10, "fancy": 2}, "extra": 2}
