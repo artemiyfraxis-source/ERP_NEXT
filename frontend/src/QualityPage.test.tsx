@@ -480,6 +480,20 @@ it("accepts a box with only the good count typed and reports the result in the p
   expect(await within(project).findByText("Коробка 000003-4 принята: 5 шт")).toHaveClass("success-banner");
 });
 
+it("drops the result line of the accepted box when the next box is opened", async () => {
+  qualityFetch({ boxes: [box("000003-4", 3, assembly), box("000004-2", 4, assembly)] }, (path) => (path.endsWith("/qc") ? json({ warnings: ["Паспорт в очереди печати"] }) : null));
+  render(<QualityPage principal={qc} />);
+  const dialog = await openBox("000003-4");
+  fireEvent.change(within(dialog).getByLabelText("Годные ОТК 000003-4"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Принять 5 шт" }));
+  const project = screen.getByRole("dialog", { name: "ОТК · проект 591K.3" });
+  expect((await within(project).findAllByText(/^Коробка 000003-4 принята: 5 шт/))[0]).toHaveTextContent("Паспорт в очереди печати");
+  const next = (await within(project).findByText("000004-2")).closest("tr") as HTMLElement;
+  fireEvent.click(within(next).getByRole("button", { name: "Принять партию" }));
+  await screen.findByRole("dialog", { name: "Коробка 000004-2" });
+  expect(screen.queryByText(/^Коробка 000003-4 принята/)).not.toBeInTheDocument();
+});
+
 it("keeps a server refusal of the box acceptance in words above the action row", async () => {
   qualityFetch({ boxes: [box("000003-4", 3, assembly)] }, (path) => path.endsWith("/qc")
     ? new Response(JSON.stringify({ detail: "Изделие FRX.591К.3.КБ1.2: КСВН не измерен — коробку принять нельзя" }), { status: 409 }) : null);

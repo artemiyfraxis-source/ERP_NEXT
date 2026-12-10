@@ -70,6 +70,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
   });
   /** Изделие (владелец 08.12, макет окна проверки) — окно изделия с переходом по изделиям задания; без изделия — карточка задания. */
   function openSerialOrTask(taskId: string, serialId?: string) {
+    setNotice("");   // итог прошлой коробки относится к ней, не к следующему делу
     if (serialId) { setItemTask(taskId); setOpenItem(serialId); } else setOpenTask({ taskId, serialId: "" });
   }
   // Задание открытого изделия: после решения в окне изделия таблица изделий карточки проекта перезапрашивается.
@@ -177,7 +178,7 @@ export function QualityPage({ principal }: { principal: Principal }) {
       onDecide={(group, item) => setDeciding({ group, item })} />}
     {board && projectData && <QcProjectWindow project={projectData} board={board} canQuality={canQuality} highlight={openProject?.serial ?? ""} refreshed={touched}
       notice={notice} close={() => setOpenProject(null)} onOpenTask={openSerialOrTask}
-      onOpenBatch={(group) => setBatch(group)} onChanged={() => void reload()} />}
+      onOpenBatch={(group) => { setNotice(""); setBatch(group); }} onChanged={() => void reload()} />}
     {openTask && <QcTaskWindow key={`${openTask.taskId}:${openTask.serialId}`} taskId={openTask.taskId} initialSerial={openTask.serialId}
       canQuality={canQuality} canDecide={canEdit} instruments={instruments} instrumentsError={instrumentsError}
       batches={(board?.groups ?? []).filter((group) => group.kind === "batch" && group.task?.id === openTask.taskId)}
