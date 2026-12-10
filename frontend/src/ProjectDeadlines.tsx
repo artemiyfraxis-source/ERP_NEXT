@@ -96,7 +96,8 @@ export function ProjectDeadlines({ principal, openPlan }: ProjectDeadlinesProps)
       project: () => openPlace("projects", { project: row.project }),
     };
     const section = row.place === "plan" ? "production" : row.place === "project" ? "projects" : row.place;
-    if (!row.can || !run[row.place] || (row.place !== "plan" && !open.has(section))) {
+    // Пустое место («») — шага с переходом нет: дальше не идём, чтобы не спрашивать у набора разделов пустую строку.
+    if (!row.can || !section || !run[row.place] || (row.place !== "plan" && !open.has(section))) {
       return row.owner ? <span className="muted" title={`Этот шаг делает ${row.owner}`}>делает {row.owner}</span> : null;
     }
     return <button type="button" className="secondary small" onClick={run[row.place]}>{stepLabel(row)}</button>;
