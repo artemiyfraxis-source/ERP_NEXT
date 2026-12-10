@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
-import { pressBuild } from "./test/pressBuild";
+import { pressBuild, pressIssue, toCheck } from "./test/pressBuild";
 
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000001", version: 1, project: "P-100", item_index: "КБ1", product_name: "Жгут XHP 150мм",
@@ -235,15 +235,110 @@ it("resets hand-typed times to БД.ОП on the next form change, as renderOpsCa
   expect(prep()).toHaveValue("30");
 });
 
-it("has one main button: «Создать» before the first issue, «Пересобрать» after", async () => {
+it("RD9: «Проверить ЭТК» → «Проверка» → «Сохранить черновик ЭТК» / «Выпустить ЭТК»; у выданной — «Выпустить ревизию N»", async () => {
   mockApi();
-  const { unmount } = render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
-  expect(await screen.findByRole("button", { name: "Создать" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Удалить созданные" })).not.toBeInTheDocument();
+  const onBuild = vi.fn();
+  const { unmount } = render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  expect(await screen.findByRole("button", { name: "Проверить ЭТК" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Шаги генератора" })).toHaveTextContent("ЭТК ещё не собрана");
+  toCheck();
+  expect(screen.getByRole("button", { name: "Сохранить черновик ЭТК" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить черновик ЭТК" }));
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
+  expect(onBuild.mock.calls[0][3]).toBe("draft");
+  pressIssue();
+  await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(2));
+  expect(onBuild.mock.calls[1][3]).toBe("issue");
   unmount();
   render(<TcGenerator card={{ ...card, status: "Выдана", revision: 1 }} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("Жгут XHP 150мм", XH)} />);
-  expect(await screen.findByRole("button", { name: "Пересобрать" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Создать" })).not.toBeInTheDocument();
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  expect(await screen.findByRole("button", { name: "Выпустить ревизию 2" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Сохранить черновик ЭТК" })).not.toBeInTheDocument();
+});
+
+it("RD9: без права выпуска — только «Сохранить черновик ЭТК» с причиной", async () => {
+  mockApi();
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} canIssue={false} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  expect(screen.queryByRole("button", { name: "Выпустить ЭТК" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сохранить черновик ЭТК" })).toHaveClass("primary");
+  expect(screen.getByText(/Выпускает технолог с правом «Техкарты проектов»/)).toBeInTheDocument();
+});
+
+it("RD9: выданная ЭТК без права выпуска — ни «сохраните черновик», ни кнопок записи: ревизию выпускает другой", async () => {
+  mockApi();
+  render(<TcGenerator card={{ ...card, status: "Выдана", revision: 1 }} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} canIssue={false} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  expect(screen.getByText("Ревизию выпускает сотрудник с правом выпуска ЭТК")).toBeInTheDocument();
+  expect(screen.queryByText(/сохраните черновик/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Выпустить|Сохранить черновик ЭТК/ })).not.toBeInTheDocument();
+});
+
+it("RD9: принятое в выданной ЭТК — «Принято: причина — кто, когда»; принятие уходит в предпросмотр (у выданной это изменение)", async () => {
+  mockApi();
+  const accepted = { key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "старая", by: "Анна Петрова", at: "2026-12-10T14:30:00+03:00" };
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: unknown) => ({
+    ...card, status: "Выдана", revision: 1, changes: [], document: { operations: [{ code: "X" }], warnings: [], build_config: config, accepted_warnings: [accepted] },
+  }) as unknown as ProjectTechcard);
+  render(<TcGenerator card={{ ...card, status: "Выдана", revision: 1, document: { ...(card.document ?? {}), accepted_warnings: [accepted] } as ProjectTechcard["document"] }}
+    busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  // Принятое уходит, когда его строка есть в «Проверке» — так же, как при выпуске (подпись — из строки).
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)?.[1]).toEqual([
+    { key: "Нет схемы ПФ", text: expect.stringMatching(/^Нет схемы ПФ\. Собранная ЭТК без схемы/), reason: "старая" }]));
+  const row = (await screen.findByText("Нет схемы ПФ.")).closest("li")!;
+  expect(row).toHaveTextContent(/Принято: старая — Анна Петрова, 10\.12 \d\d:\d\d/);
+  fireEvent.click(within(row).getByRole("button", { name: "Вернуть" }));
+  fireEvent.click(within(row).getByRole("button", { name: "Принять как есть…" }));
+  fireEvent.change(within(row).getByLabelText("Причина: Нет схемы ПФ"), { target: { value: "одна операция" } });
+  fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toContainEqual(expect.objectContaining({ key: "Нет схемы ПФ", reason: "одна операция" })));
+});
+
+it("RD9: предпросмотр шлёт принятое как выпуск — по строкам «Проверки»; исчезло предупреждение — принятое по нему не уходит", async () => {
+  mockApi();
+  const norm = "Операция 2 (PRS_TERM): нет нормы терминала XHP-T 0.5 для 0,5 мм² (20 AWG)";
+  let calls = 0;
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: Array<{ key: string }>) => {
+    calls += 1;
+    // Первый ответ — без нормы терминала; дальше норму добавили, предупреждения нет.
+    return { ...card, changes: null, document: { operations: [{ code: "X" }], route: { blocks: [], edges: [] }, build_config: config,
+      warnings: calls === 1 ? [norm] : [] } } as unknown as ProjectTechcard;
+  });
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  const row = (await screen.findByText("Нет нормы обжима.")).closest("li")!;
+  fireEvent.click(within(row).getByRole("button", { name: "Принять как есть…" }));
+  fireEvent.change(within(row).getByLabelText("Причина: Нет нормы обжима"), { target: { value: "норма будет" } });
+  fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
+  await waitFor(() => expect(buildPreview.mock.calls.some((call) => (call[1] ?? []).some((item) => item.key === norm))).toBe(true));
+  // Ответ без предупреждения: строки нет — следующий предпросмотр принятое по ней не шлёт.
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toEqual([]));
+  expect(screen.queryByText("Нет нормы обжима.")).toBeNull();
+});
+
+it("RD9: «Нет нормы обжима» — «Открыть терминал…» в строке открывает «Базу данных» → «Терминалы» в новой вкладке", async () => {
+  mockApi();
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: unknown) => ({
+    ...card, changes: null, document: { operations: [{ code: "X" }], route: { blocks: [], edges: [] }, build_config: config,
+      warnings: ["Операция 2 (PRS_TERM): нет нормы терминала XHP-T 0.5 для 0,5 мм² (20 AWG)"] },
+  }) as unknown as ProjectTechcard);
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  const row = (await screen.findByText("Нет нормы обжима.")).closest("li")!;
+  expect(row).toHaveTextContent("высота обжима будет «не задано»");
+  expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Открыть терминал…", "Принять как есть…"]);
+  fireEvent.click(within(row).getByRole("button", { name: "Открыть терминал…" }));
+  expect(open).toHaveBeenCalledWith(expect.stringContaining("?section=references&tab=ter&q=XHP-T%200.5"), "_blank", "noopener");
+  open.mockRestore();
 });
 
 it("«Маркировка по КД»: fills marks by connectors and from the harness drawing and sends them to the build", async () => {
@@ -390,4 +485,42 @@ it("coax shield is a select per side: one «обе стороны» while A and 
   fireEvent.change(screen.getByRole("combobox", { name: "Экран, сторона В" }), { target: { value: "пайка" } });
   fireEvent.click(screen.getByRole("button", { name: "как у А" }));
   expect(screen.getByRole("combobox", { name: "Экран, обе стороны" })).toHaveValue("пайка");
+});
+
+it("RD9: у выданной ЭТК «Проверка» показывает, что изменит ревизия; без изменений — ревизия не выпускается", async () => {
+  mockApi();
+  const issued = { ...card, status: "Выдана" as const, revision: 3 };
+  const preview = (changes: unknown[]) => vi.fn().mockResolvedValue({ ...issued, document: { operations: [], warnings: [] }, changes });
+  const same = preview([]);
+  const { unmount } = render(<TcGenerator card={issued} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={same} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  expect(await screen.findByText("Изменений нет — новая ревизия не нужна", {}, { timeout: 4000 })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Выпустить ревизию 4" })).toBeDisabled();
+  expect(screen.getByRole("region", { name: "Что изменится в ревизии 4" })).toHaveTextContent("Собранная ЭТК совпадает с выданной");
+  unmount();
+
+  const changed = preview([{ operation_key: "k", label: "Резка — МГТФ 0,12", field: "Шаг 2", old: "Зачистить 5 мм", new: "Зачистить 6 мм" }]);
+  render(<TcGenerator card={issued} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={changed} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  const table = await screen.findByRole("region", { name: "Что изменится в ревизии 4" }, { timeout: 4000 });
+  await waitFor(() => expect(table).toHaveTextContent("Зачистить 6 мм"));
+  expect(screen.getByRole("button", { name: "Выпустить ревизию 4" })).toBeEnabled();
+});
+
+it("RD9: отказ «ЭТК изменилась…» — блокирующая строка «Проверки» с «Открыть свежую ЭТК», форма остаётся", async () => {
+  mockApi();
+  const text = "ЭТК 621К.2 КБ1 изменилась после того, как вы открыли форму: сейчас черновик от 10.12.2026 13:30. Ваши правки не сохранены — перенесите их в свежую ЭТК.";
+  const onBuild = vi.fn().mockRejectedValue(new Error(text));
+  const onReload = vi.fn();
+  render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} onReload={onReload} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  pressBuild();
+  const row = (await screen.findByText("ЭТК изменили, пока вы проверяли.")).closest("li")!;
+  expect(row).toHaveTextContent("сейчас черновик от 10.12.2026 13:30");
+  expect(screen.getByRole("button", { name: "Выпустить ЭТК" })).toBeDisabled();
+  fireEvent.click(within(row).getByRole("button", { name: "Открыть свежую ЭТК" }));
+  await waitFor(() => expect(onReload).toHaveBeenCalled());
+  expect(screen.queryByText("ЭТК изменили, пока вы проверяли.")).not.toBeInTheDocument();
 });

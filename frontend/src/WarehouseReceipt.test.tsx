@@ -1014,7 +1014,7 @@ async function lostRow(handlers: Record<string, (call: Call) => Response | undef
 
 it("closing with a row of unknown outcome asks the server first and names what is still unknown", async () => {
   const calls = await lostRow();
-  expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toContain("ART-1");
+  await waitFor(() => expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1") ?? "").toContain("ART-1"));
   const unload = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(unload);
   expect(unload.defaultPrevented).toBe(true);

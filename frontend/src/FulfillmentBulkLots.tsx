@@ -20,7 +20,7 @@ export type ReservedLot = FulfillmentLot & { reserved: string; held_by: string }
 export const bulkApi = {
   /** available = free for this project + its own reserve, so a re-pick sees what the project already holds. */
   lots: (project: string) => api<{ lots: FulfillmentLot[]; reserved_lots?: ReservedLot[] }>(`/api/issues/lots?project=${encodeURIComponent(project)}`),
-  bind: (project: string, body: { article: string; name: string; lot_ids: string[]; off_book: boolean; off_book_quantity?: string | null; versions: Record<string, number> }) =>
+  bind: (project: string, body: { article: string; name: string; unit?: string; lot_ids: string[]; off_book: boolean; off_book_quantity?: string | null; versions: Record<string, number> }) =>
     api<BulkResult>(`/api/issues/projects/${encodeURIComponent(project)}/bind-lots`, { method: "POST", body: JSON.stringify(body) }),
   /** quantity — «сколько есть» below the line's need (the server splits the line); null — the whole need. */
   offBook: (requestId: string, lineId: string, version: number, on: boolean, quantity: string | null = null) =>
@@ -110,9 +110,10 @@ export async function absentPosition(position: BulkPosition) {
 export async function bindPosition(project: string, position: BulkPosition, lotIds: string[], offBook: boolean, offBookQuantity: string | null = null) {
   const versions = Object.fromEntries(position.kbs.map((kb) => [kb.request.id, kb.request.version]));
   try {
+    // Единица позиции: строка «Весь заказ» — одна единица, строки той же позиции в другой единице не трогаются.
     const body = offBook
-      ? { article: position.article, name: position.name, lot_ids: [], off_book: true, off_book_quantity: offBookQuantity, versions }
-      : { article: position.article, name: position.name, lot_ids: lotIds, off_book: false, versions };
+      ? { article: position.article, name: position.name, unit: position.unit, lot_ids: [], off_book: true, off_book_quantity: offBookQuantity, versions }
+      : { article: position.article, name: position.name, unit: position.unit, lot_ids: lotIds, off_book: false, versions };
     const result = await bulkApi.bind(project, body);
     return { message: bulkBanner(result, position.unit, offBook) };
   } catch (reason) {

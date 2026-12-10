@@ -413,6 +413,11 @@ export interface WarehouseDestination {
 export interface WarehouseLot extends GrnPassport {
   id: string;
   version: number;
+  /** The day the lot was accepted (Moscow, «2026-12-10»), as the label's «поступило»; null — the data has none. The stock
+   *  list reads it for every lot; an answer of a single operation does not carry it. */
+  received_on?: string | null;
+  /** The lot came from the old system: it was accepted before the transfer, the day is not known. */
+  received_legacy?: boolean;
   warehouse: string;
   grn: string;
   package: string;
@@ -982,9 +987,33 @@ export interface FulfillmentTakeLine {
 export interface FulfillmentTakeResult { message: string; taken: number; partly?: number; lines: FulfillmentTakeLine[]; requests: FulfillmentRequest[] }
 /** Строка для «Взять отмеченные»; `lots` — партии, закреплённые сканом (сервер берёт их первыми, если они точные для строки). */
 export interface FulfillmentTakeRequestLine { request_id: string; line_id: string; lots?: Array<{ lot_id: string; quantity?: string }> }
+/** Позиция «на весь заказ» (владелец 10.12.2026): одинаковые артикул, наименование и единица во всех КБ одной строкой.
+    `take` — сколько резервирует одно «Взять», КБ по порядку (`kbs[].take` — кому); `short` — взять можно, но не всем. */
+export interface FulfillmentFoundItem {
+  key: string; article: string; name: string; unit: string;
+  need: string; taken: string; waiting: string; take: string;
+  group: "found" | "short" | "similar" | "absent" | "picked";
+  /** similar — почему «похоже»; short — «не хватает: КБ4 — 50 м, КБ5 — 120 м». */
+  note: string; match: string;
+  kbs: Array<{ request_id: string; kb: string; need: string; taken: string; waiting: string; take: string }>;
+  lots: FulfillmentFoundLot[];
+  /** Ждущие строки КБ по порядку и взятые строки (для «Снять резерв» по КБ и ГРН). */
+  line_ids: string[]; picked_ids?: string[];
+}
+/** «Взять» позиции на весь заказ: `lot_id` — выбранная («Выбрать…», `only_lot`) или отсканированная партия — первой. */
+export interface FulfillmentTakeItem { article: string; name: string; unit: string; lot_id?: string; only_lot?: boolean }
+export interface FulfillmentTakeItemsResult {
+  message: string;
+  /** Повтор с тем же ключом: первый результат, ничего не записано. */
+  replayed?: boolean;
+  items: Array<{ name: string; unit: string; taken: string; short: Array<{ kb: string; quantity: string }> }>;
+  requests: FulfillmentRequest[];
+}
 export interface FulfillmentFound {
   project: string;
   positions: FulfillmentFoundPosition[];
+  /** Окно проекта: позиции одной строкой по всем КБ. */
+  items?: FulfillmentFoundItem[];
   counts: { found: number; similar: number; absent: number; picked: number; total: number };
 }
 /** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
@@ -4571,6 +4600,17 @@ export const fulfillmentApi = {
   /** «Взять отмеченные»: всё или с отчётом — сервер берёт найденные строки и называет остальные с причиной. */
   takeLines: (lines: FulfillmentTakeRequestLine[], versions: Record<string, number>) =>
     api<FulfillmentTakeResult>("/api/issues/take-lines", { method: "POST", body: JSON.stringify({ lines, versions }) }),
+  /** «Взять» на весь заказ: всё или ничего — партии раскладываются всем КБ позиции по порядку, каждой своей строкой.
+      `idempotencyKey` — один на нажатие: повтор с ним (ответ потерян) отдаёт первый результат и ничего не пишет. */
+  takeItems: (project: string, items: FulfillmentTakeItem[], versions: Record<string, number>, idempotencyKey?: string) =>
+    api<FulfillmentTakeItemsResult>(`/api/issues/projects/${encodeURIComponent(project)}/take-items`, {
+      method: "POST", body: JSON.stringify({ items, versions }), ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
+    }),
+  /** «Нет на складе» / снять отметку на весь заказ: все ждущие строки позиций во всех КБ, всё или ничего. */
+  absentItems: (project: string, items: FulfillmentTakeItem[], absent: boolean, versions: Record<string, number>) =>
+    api<{ message: string; changed: number; requests: FulfillmentRequest[] }>(`/api/issues/projects/${encodeURIComponent(project)}/absent-items`, {
+      method: "POST", body: JSON.stringify({ items, absent, versions }),
+    }),
   /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
   foundMany: (projects: string[], signal?: AbortSignal) =>
     api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),
@@ -5521,21 +5561,28 @@ export const techcardsApi = {
       body: JSON.stringify({ version, document }),
     }),
   /** generatorOrigin — типовая сборка, из которой «Поправить вручную» сделало ручную (`generator_origin`, та же форма). */
-  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>) =>
+  /** accepted — принятое как есть на «Проверке» генератора (`accepted_warnings`; кто и когда ставит сервер); без него
+   *  у ЭТК остаётся принятое в её документе. */
+  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>,
+    accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build`, {
       method: "POST",
-      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}) }),
+      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}),
+        ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  /** Схема ПФ генератора: та же сборка, что «Создать», без записи — техкарта, какой она станет (ревизии нет). */
-  buildPreview: (cardId: string, version: number, config: Record<string, unknown>) =>
+  /** Схема ПФ и «Проверка» генератора: та же сборка без записи — техкарта, какой она станет (ревизии нет); у выданной —
+   *  `changes`, что изменит «Выпустить ревизию N». */
+  buildPreview: (cardId: string, version: number, config: Record<string, unknown>, accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build/preview`, {
       method: "POST",
-      body: JSON.stringify({ version, config }),
+      body: JSON.stringify({ version, config, ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  issue: (cardId: string, version: number) =>
+  /** accepted — «Выпустить с N предупреждениями» листа ЭТК: непринятые предупреждения с одной причиной (кто и когда —
+   *  ставит сервер). */
+  issue: (cardId: string, version: number, accepted: Array<{ key: string; text: string; reason: string }> = []) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/issue`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, ...(accepted.length ? { accepted_warnings: accepted } : {}) }),
     }),
   revisions: (cardId: string) =>
     api<{ items: TechcardRevision[] }>(`/api/techcards/projects/${cardId}/revisions`),

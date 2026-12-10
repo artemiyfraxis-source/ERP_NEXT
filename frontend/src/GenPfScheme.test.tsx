@@ -222,6 +222,6 @@ describe("TcGenerator with the build preview", () => {
     await waitFor(() => expect(preview.mock.calls.length).toBeGreaterThan(calls), { timeout: 3000 });
     expect(preview.mock.calls.at(-1)![0]).toHaveProperty("route");
     expect(screen.getByRole("button", { name: "Свернуть схему" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Создать" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Проверить ЭТК" })).toBeInTheDocument();
   });
 });

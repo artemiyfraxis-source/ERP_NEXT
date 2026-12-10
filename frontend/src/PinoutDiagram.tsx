@@ -87,36 +87,6 @@ export function PinoutEditor({ end, open, hint, onOpen, onPins, onConfirm }: {
   </div>;
 }
 
-/** «Создать», а распиновка не проверена: какие разъёмы, перейти к ним или создать всё равно. */
-export function PinoutAsk({ ends, onCheck, onCreate, onCancel }: {
-  ends: PinoutEnd[];
-  onCheck: (id: string) => void;
-  onCreate: () => void;
-  onCancel: () => void;
-}) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onCancel(); };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-  return createPortal(<div className="dialog-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) onCancel(); }}>
-    <div className="panel move-dialog pin-ask" role="dialog" aria-modal="true" aria-label="Распиновка не проверена">
-      <h2>Распиновка не проверена</h2>
-      <p className="muted">Проверьте контакты разъёмов на схеме соединений — даже если порядок прямой (1→1, 2→2).</p>
-      <ul className="pin-ask-list">{ends.map((end) => <li key={end.id}>
-        <b className="ep-badge">{end.key}</b>
-        <span className="pin-ask-conn">{end.conn || "разъём не выбран"}</span>
-        <span className="pin-ask-sum">{end.summary}</span>
-        <button type="button" className="secondary small" onClick={() => onCheck(end.id)}>Проверить</button>
-      </li>)}</ul>
-      <div className="move-actions">
-        <button type="button" className="secondary" onClick={onCancel}>Отмена</button>
-        <button type="button" className="primary" onClick={onCreate}>Создать всё равно</button>
-      </div>
-    </div>
-  </div>, document.body);
-}
-
 // ── Схема соединений ───────────────────────────────────────────────────────────
 /** Пикселей на шаг контактов: гнездо не меньше 28 px под курсор и палец; круглые разъёмы крупнее — контакты стоят по кругу. */
 const MIN_STEP = 28, MAX_STEP = 44, FACE_WIDTH = 420, ROUND_STEP = 40, PAD = 10;

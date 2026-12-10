@@ -80,3 +80,17 @@ it("a card with a review note shows the banner; without it there is none", async
   await screen.findByText(/Журнал ревизий/);
   expect(screen.queryByText("Нужна проверка технолога:")).toBeNull();
 });
+
+it("RD9: принятое как есть ревизией — в её строке журнала: что, причина, кто и когда (от сервера)", async () => {
+  const accepted = [{ key: "Нет схемы ПФ", text: "Нет схемы ПФ. Собранная ЭТК без схемы", reason: "одна операция", by: "Анна Петрова", at: "2026-12-10T14:30:00" }];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const body = String(input).includes("/revisions")
+      ? { items: [{ ...REVISIONS[0], reason: "Первая выдача", diff: { accepted } }] } : { items: [] };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  render(<EtkSheet card={card(null)} principal={principal} onChange={() => undefined} />);
+  fireEvent.click(await screen.findByText(/Журнал ревизий · 1/));
+  const list = await screen.findByRole("list", { name: "Принято как есть в ревизии 1" });
+  expect(list).toHaveTextContent(/^Принято как есть: Нет схемы ПФ\. Собранная ЭТК без схемы — одна операция — Анна Петрова, /);
+  expect(screen.queryByRole("button", { name: "Что изменилось" })).toBeNull();
+});

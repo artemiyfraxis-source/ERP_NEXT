@@ -6,7 +6,7 @@ import { genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromCo
 import { initState, makeGen, coaxFromFields, type GenData } from "./tcGenLogic";
 import * as genLogic from "./tcGenLogic";
 import { buildMark, draftKey } from "./useGeneratorDraft";
-import { pressBuild } from "./test/pressBuild";
+import { backToInput, checkList, pressBuild } from "./test/pressBuild";
 import configs from "./__fixtures__/fakra1116Configs.json";
 import library from "../../backend/data/techcard-library-erp.json";
 
@@ -228,6 +228,7 @@ it.each(["confirm", "edit"])("blocks calculated L across reopening until %s", as
   expect(screen.getAllByText(warning).length).toBeGreaterThan(0);
   pressBuild();
   expect(second.onBuild).not.toHaveBeenCalled();
+  backToInput();
   if (action === "edit") change("L по КД, мм", "4800");
   else fireEvent.click(screen.getByRole("button", { name: "Подтвердить L" }));
   expect(screen.queryByText(warning)).not.toBeInTheDocument();
@@ -360,7 +361,8 @@ it("offers every dictionary colour and requires an explicit conflict choice", as
   vi.spyOn(window, "confirm").mockReturnValue(true);
   pressBuild();
   expect(onBuild).not.toHaveBeenCalled();
-  expect(screen.getByText("В составе несколько цветов маркера-краски — выберите цвет.", { selector: ".gen-error" })).toBeInTheDocument();
+  expect(checkList()).toHaveTextContent("В составе несколько цветов маркера-краски — выберите цвет.");
+  backToInput();
   change("Цвет", "WH");
   expect(latest().coax.connColor).toMatchObject({ color: "белый", code: "WH", art: "white-marker" });
   expect(screen.queryByText("В составе несколько цветов маркера-краски — выберите цвет.")).not.toBeInTheDocument();

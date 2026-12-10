@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
-import { createWithoutContacts } from "./test/pressBuild";
+import { pressBuild, pressIssue, toCheck } from "./test/pressBuild";
 import { resetPinoutHousings } from "./PinoutDiagram";
 import type { KitsetBom, ProjectTechcard } from "./api";
 
@@ -89,7 +89,7 @@ it("draws each connector's face: wire colour in the cavity, hover «контак
   expect(screen.getByText(/Контакт 3 занят двумя проводами/)).toBeInTheDocument();
 });
 
-it("warns at the connector and at «Соединения», and «Создать» asks about unchecked connectors first", async () => {
+it("warns at the connector and at «Соединения»; «Проверка» lists unchecked connectors with «Проверить распиновку» in the row", async () => {
   const scrolled = vi.fn();
   const original = Element.prototype.scrollIntoView;
   Element.prototype.scrollIntoView = scrolled;
@@ -99,47 +99,65 @@ it("warns at the connector and at «Соединения», and «Создать
   expect(within(sideA).getAllByText("Распиновка не задана").length).toBeGreaterThan(0);
   expect(within(screen.getByRole("region", { name: "Соединения по распиновке" })).getByText("Распиновка не задана: А1, В1")).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  let ask = screen.getByRole("dialog", { name: "Распиновка не проверена" });
-  expect(within(ask).getAllByRole("listitem").map((item) => item.textContent)).toEqual([
-    expect.stringContaining("А1PHR-8контакты не заданы"), expect.stringContaining("В1XHP-4контакты не заданы"),
-  ]);
-  expect(onBuild).not.toHaveBeenCalled();
-  // «Проверить» — к панели контактов разъёма.
-  fireEvent.click(within(within(ask).getAllByRole("listitem")[1]).getByRole("button", { name: "Проверить" }));
+  toCheck();
+  const check = screen.getByRole("region", { name: "Проверка перед выпуском" });
+  const row = within(check).getByText("Распиновка не проверена.").closest("li")!;
+  expect(row).toHaveTextContent("А1 PHR-8, В1 XHP-4");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(onBuild).not.toHaveBeenCalled();
+  // «Проверить распиновку» в строке — к панели контактов первого разъёма.
+  fireEvent.click(within(row).getByRole("button", { name: "Проверить распиновку" }));
   await waitFor(() => expect(scrolled).toHaveBeenCalled());
-  expect(scrolled.mock.contexts.at(-1)).toHaveAttribute("id", expect.stringMatching(/^pinout-/));
-  expect(document.activeElement).toHaveAccessibleName("Контакты В1: НВ4 0,2 белый");
+  expect(scrolled.mock.contexts.some((element) => /^pinout-/.test((element as Element).id))).toBe(true);
+  expect(document.activeElement).toHaveAccessibleName(/^Контакты А1: /);
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  ask = screen.getByRole("dialog", { name: "Распиновка не проверена" });
-  fireEvent.click(within(ask).getByRole("button", { name: "Создать всё равно" }));
-  // У теста нет карт опрессовки: контакты состава ни в одной операции — второй вопрос, «Создать без них».
-  createWithoutContacts();
+  // Непроверенная распиновка — предупреждение: выпуск она не держит.
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][0]).not.toHaveProperty("pinout");
 });
 
-it("kit contacts in no operation: the dialog names them, «Вернуться к форме» builds nothing, «Создать без них» keeps the list in build_config", async () => {
+it("kit contacts in no operation: «Проверка» names them, «Принять как есть» needs a reason, the build keeps the list and the reason", async () => {
   // У теста только карта резки: опрессовки нет, оба контакта состава ни в одной операции (обход 08.12, 713К.4).
   const onBuild = mount();
   await fillUsb();
   for (const button of screen.getAllByRole("button", { name: "Подтвердить распиновку" })) fireEvent.click(button);
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  let ask = screen.getByRole("dialog", { name: "Состав КБ не вошёл в операции" });
-  expect(within(ask).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["SPH-002T-P0.5S × 4 — контакт", "SXH-001T-P0.6 × 4 — контакт"]);
-  expect(within(ask).getByRole("button", { name: "Вернуться к форме" })).toHaveFocus();
-  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к форме" }));
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  toCheck();
+  const check = screen.getByRole("region", { name: "Проверка перед выпуском" });
+  const rows = within(check).getAllByText("Состав не вошёл в операции.").map((title) => title.closest("li")!);
+  expect(rows.map((row) => row.textContent)).toEqual([
+    expect.stringContaining("SPH-002T-P0.5S × 4 — контакт"), expect.stringContaining("SXH-001T-P0.6 × 4 — контакт")]);
   expect(onBuild).not.toHaveBeenCalled();
+  // «Принять как есть…»: причина обязательна, принятое — строкой «Принято: …», «осталось» уменьшается.
+  const left = () => within(check).getByRole("status").textContent;
+  const before = left();
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "Принять как есть…" }));
+  expect(within(rows[0]).getByRole("button", { name: "Принять" })).toBeDisabled();
+  fireEvent.change(within(rows[0]).getByLabelText("Причина: Состав не вошёл в операции"), { target: { value: "контакт выдаёт склад отдельно" } });
+  fireEvent.click(within(rows[0]).getByRole("button", { name: "Принять" }));
+  expect(rows[0]).toHaveTextContent("Принято: контакт выдаёт склад отдельно");
+  expect(left()).not.toBe(before);
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  ask = screen.getByRole("dialog", { name: "Состав КБ не вошёл в операции" });
-  fireEvent.click(within(ask).getByRole("button", { name: "Создать без них" }));
+  // «Выпустить ЭТК» с непринятой второй строкой: окно со списком и одной обязательной причиной, × и «Отмена» слева.
+  fireEvent.click(screen.getByRole("button", { name: "Выпустить ЭТК" }));
+  const ask = screen.getByRole("dialog", { name: /непринятые предупреждения/ });
+  expect(within(ask).getByText(/SXH-001T-P0\.6 × 4 — контакт/)).toBeInTheDocument();
+  expect(within(ask).queryByText(/SPH-002T-P0\.5S/)).not.toBeInTheDocument();
+  expect(within(ask).getByRole("button", { name: "Закрыть" })).toBeInTheDocument();
+  const listed = within(ask).getAllByRole("listitem").length;
+  const go = within(ask).getByRole("button", { name: `Выпустить с ${listed} предупреждениями` });
+  expect(go).toBeDisabled();
+  expect(within(ask).getAllByRole("button").map((button) => button.textContent)).toEqual(["×", "Отмена", `Выпустить с ${listed} предупреждениями`]);
+  fireEvent.change(within(ask).getByPlaceholderText("Почему так можно"), { target: { value: "выдаёт склад" } });
+  fireEvent.click(go);
   await waitFor(() => expect(onBuild).toHaveBeenCalledTimes(1));
   expect(onBuild.mock.calls[0][0].kitNotInOperations).toEqual(["SPH-002T-P0.5S × 4 — контакт", "SXH-001T-P0.6 × 4 — контакт"]);
+  // Принятое уходит отдельно (не в снимок формы): причина своя у каждой строки; кто и когда — ставит сервер.
+  expect(onBuild.mock.calls[0][0].gen_state).not.toHaveProperty("accepted");
+  const sent = onBuild.mock.calls[0][4] as Array<{ key: string; reason: string }>;
+  expect(sent.filter((entry) => entry.key.startsWith("Состав вне операций")).map((entry) => entry.reason))
+    .toEqual(["контакт выдаёт склад отдельно", "выдаёт склад"]);
+  expect(sent.every((entry) => !("by" in entry) && !("at" in entry))).toBe(true);
 });
 
 it("confirmed pinout collapses to a summary, builds without asking, survives a reload and resets on a change", async () => {
@@ -152,9 +170,9 @@ it("confirmed pinout collapses to a summary, builds without asking, survives a r
   // Текстовой сводки «провод · А1 → В1: 3→2» под схемой больше нет (14.10): соединения — в схеме связей.
   expect(screen.getByRole("region", { name: "Соединения по распиновке" })).not.toHaveTextContent("А1 → В1: 3→2");
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(screen.queryByRole("dialog", { name: "Распиновка не проверена" })).not.toBeInTheDocument();
-  createWithoutContacts();
+  toCheck();
+  expect(screen.queryByText("Распиновка не проверена.")).not.toBeInTheDocument();
+  pressIssue();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const config = onBuild.mock.calls[0][0];
   expect(config.pinout.ends.map((end: { end: string; checked: boolean }) => [end.end, end.checked])).toEqual([["А1", true], ["В1", true]]);

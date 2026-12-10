@@ -149,7 +149,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
     { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
     { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
     {
-      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 115 }),
+      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 230 }),
       render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
       hint: "Активный блокер; причина — рядом и в подсказке",
     },

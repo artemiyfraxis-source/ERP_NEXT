@@ -18,3 +18,9 @@
 .tc-retry, .tc-missing { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 /* Строка «Сохранить» правки (TcCardEditForm, параметры операции) липнет к низу окна, а не к отступу .workspace. */
 .tc-window .tc-bar, .tc-op-window .tc-bar { bottom: 0; }
+
+/* Окно ЭТК: лист или генератор (RD9) — переключатель под шапкой, рядом — несохранённый в ЭТК черновик пересборки. */
+.tc-window-views { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 0 0 12px; }
+.tc-window-views .seg-tabs { margin: 0; }
+.tc-window-pending { color: var(--tone-warn); font-size: 13px; font-weight: 600; }
+.tc-window-pending .link-button { padding: 0; font-size: inherit; }

@@ -277,7 +277,7 @@ describe("ProjectsPage", () => {
     expect(screen.getByLabelText("Количества КБ2", { selector: ".t-sub" })).toHaveTextContent("Начато: 4 · Готово: 4На ОТК: — · ОТК прошло: —");
     expect(vi.mocked(fetch).mock.calls.some(([input]) => decodeURIComponent(String(input)).includes("/progress/КБ1"))).toBe(false);
     expect(vi.mocked(fetch).mock.calls.filter(([input]) => decodeURIComponent(String(input)) === "/api/techcards/kitsets/708К.4")).toHaveLength(2);
-    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть окно" }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
@@ -421,7 +421,7 @@ describe("ProjectsPage", () => {
     const closing = await screen.findByRole("dialog", { name: "Отменить проект 708К.4" });
     expect(calls).toHaveLength(2);
     fireEvent.change(within(closing).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
-    fireEvent.click(within(closing).getByRole("button", { name: "Отменить проект" }));
+    fireEvent.click(within(closing).getByRole("button", { name: /^Отменить проект / }));
     await waitFor(() => expect(calls).toHaveLength(3));
     expect(calls[2].body).toEqual({ action: "status", value: "Отменён", text: "заказчик отказался" });
     expect(screen.queryByText("Жгут питания")).toBeNull();
@@ -777,10 +777,10 @@ describe("ProjectsPage", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Ссылка на папку проекта…" }));
     const input = await screen.findByLabelText("Ссылка на папку");
     fireEvent.change(input, { target: { value: "drive.google.com/x" } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ссылку" }));
     expect((await screen.findByRole("alert")).textContent).toContain("http://");
     fireEvent.change(input, { target: { value: folder } });
-    fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+    fireEvent.click(screen.getByRole("button", { name: "Сохранить ссылку" }));
     await waitFor(() => expect(screen.queryByLabelText("Ссылка на папку")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: "Ещё действия с проектом 708К.4" }));
     const link = screen.getByRole("menuitem", { name: "Открыть папку проекта" });
@@ -880,10 +880,10 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByText("Жгут питания"));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "КБ1", selected: true })).toBeTruthy();
-    // Одна кнопка: ТК ещё нет — «Создать»; блока «Ещё» в генераторе нет.
-    expect(await screen.findByRole("button", { name: "Создать" })).toBeTruthy();
+    // RD9: «Проверить ЭТК» → «Проверка» → «Выпуск»; сборка сама ничего не выпускает, блока «Ещё» в генераторе нет.
+    expect(await screen.findByRole("button", { name: "Проверить ЭТК" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Создать техкарты" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Выдать ЭТК" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Выпустить ЭТК" })).toBeNull();
     expect(screen.queryByText("Ещё")).toBeNull();
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen");
   });
@@ -935,7 +935,7 @@ describe("ProjectsPage", () => {
     expect(await screen.findByText("Отрезать")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Пересобрать" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Проверить ЭТК" })).toBeTruthy();
   });
 
   it("deletes a project only from «Ещё» through the confirm window and reports back in the list (ПР-2)", async () => {
@@ -1097,8 +1097,22 @@ describe("ProjectsPage", () => {
       expect(await screen.findByText("Партия изменилась — обновите список ГРН")).toBeTruthy();
       await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).startsWith("/api/techcards/kitsets/lots")).length).toBeGreaterThan(1));
       expect(screen.getByRole("dialog", { name: "Выбор ГРН" })).toBeTruthy();
-      fireEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+      fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
       expect(screen.getAllByRole("button", { name: "выбрать со склада" })).toHaveLength(2);
+    });
+
+    it("opens the lot picker as a window: search focused, × and Esc close it, no «Закрыть» button", async () => {
+      await openSpec();
+      fireEvent.click(screen.getAllByRole("button", { name: "выбрать со склада" })[1]);
+      const dialog = await screen.findByRole("dialog", { name: "Выбор ГРН" });
+      expect(dialog.className).toContain("page-window");
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Поиск по складу")));
+      expect(screen.queryByRole("button", { name: "Закрыть" })).toBeNull();
+      fireEvent.keyDown(screen.getByLabelText("Поиск по складу"), { key: "Escape" });
+      expect(screen.queryByRole("dialog", { name: "Выбор ГРН" })).toBeNull();
+      fireEvent.click(screen.getAllByRole("button", { name: "выбрать со склада" })[1]);
+      fireEvent.click(await screen.findByRole("button", { name: "Закрыть окно" }));
+      expect(screen.queryByRole("dialog", { name: "Выбор ГРН" })).toBeNull();
     });
 
     it("shows a non-empty reserve_error of the issue as a warning", async () => {

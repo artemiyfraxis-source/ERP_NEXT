@@ -31,3 +31,51 @@
 .pw-body label.pw-check { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 8px; font-weight: 500; }
 .pw-body label.pw-check input { width: auto; margin: 0; }
 .pw-refusal { margin: -4px 0 0; font-size: 13px; }
+/* Телефон-проход 10.12.2026: окна карточки проекта. Тело не растягивается таблицей, строка действий всегда на экране. */
+.pw-body > * { min-width: 0; }
+.pw-body .stage-dialog-body { max-height: none; overflow: visible; padding-right: 0; }
+.pw-body .stage-dialog-kbs { table-layout: auto; }
+.pw-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 8px;
+  /* Тень у правого края — подсказка, что таблица прокручивается вбок (design-critique: обрезанное «На па…» читалось как ошибка). */
+  background: linear-gradient(to right, var(--card) 30%, transparent) 0 0 / 24px 100% no-repeat local, linear-gradient(to left, var(--card) 30%, transparent) 100% 0 / 24px 100% no-repeat local,
+    linear-gradient(to left, rgba(0, 26, 24, .16), transparent) 100% 0 / 10px 100% no-repeat scroll; }
+.pw-table-scroll .pw-table th, .pw-table-scroll .pw-table td { white-space: nowrap; }
+.pw-table-scroll .pw-table tbody tr:last-child td { border-bottom: 0; }
+.pw-field-error { display: block; }
+.pw-delivery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.pw-delivery > div { min-width: 0; }
+.pw-delivery .pw-delivery-wide { grid-column: 1 / -1; }
+.pw-delivery label { display: grid; gap: 4px; }
+.pw-delivery input, .pw-delivery select { width: 100%; min-width: 0; }
+@media (max-width: 720px) {
+  .pw-delivery { grid-template-columns: minmax(0, 1fr); }
+  .pw-foot { flex-wrap: wrap; }
+  .pw-foot-end { flex-wrap: wrap; justify-content: flex-end; }
+}
+@media (pointer: coarse) {
+  /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз. */
+  .page-window:has(> .pw-form) { max-height: calc(100dvh - 32px); }
+  .pw-form { max-height: calc(100dvh - 32px); }
+  .pw-body input, .pw-body select, .pw-body textarea { min-height: 44px; }
+  .pw-body .link-button, .pw-body .secondary.small { min-height: 44px; }
+}
+
+/* Телефон: лот в окне ГРН — карточка без боковой прокрутки (как «Мои дела» на главной): ГРН и «Доступно» в первой строке,
+   Склад · Место · Пакет и название ниже, «Выбрать» на всю ширину (≥44 px) — действие остаётся в строке. */
+@media (max-width: 640px) {
+  .page-window .table-wrap:has(.lot-table) { overflow-x: visible; }
+  .lot-table, .lot-table tbody, .lot-table tr, .lot-table td { display: block; }
+  .lot-table thead { display: none; }
+  .lot-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 10px 12px; }
+  .lot-table tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .lot-table td { padding: 0; border: 0; min-width: 0; white-space: normal; }
+  .lot-table .lot-grn { order: 1; flex: 1 1 0; font-weight: 600; overflow-wrap: anywhere; }
+  .lot-table .lot-avail { order: 2; flex: 0 0 auto; text-align: right; }
+  .lot-table .lot-wh { order: 4; }
+  .lot-table .lot-loc { order: 5; }
+  .lot-table .lot-pkg { order: 6; }
+  .lot-table .lot-loc::before, .lot-table .lot-pkg:not(:empty)::before { content: "· "; color: var(--muted-foreground); }
+  .lot-table .lot-name { order: 7; flex-basis: 100%; overflow-wrap: anywhere; }
+  .lot-table .lot-act { order: 8; flex-basis: 100%; margin-top: 8px; }
+  .lot-table .lot-act button { width: 100%; min-height: 44px; }
+}

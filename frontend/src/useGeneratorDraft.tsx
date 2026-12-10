@@ -417,7 +417,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
 }
 
 /** Строка у кнопки «Создать»: восстановленный черновик с «Отбросить» и состояние автосохранения. */
-export function GeneratorDraftNote({ draft }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard"> }) {
+export function GeneratorDraftNote({ draft, label }: { draft: Pick<ReturnType<typeof useGeneratorDraft>, "status" | "restored" | "discard">;
+  /** «Черновик пересборки» (выданная ЭТК) / «Черновик формы»: восстановленное называется так, с датой и «не выпущен». */
+  label?: string }) {
   const { status, restored } = draft;
   const text = status.kind === "pending" ? "Сохраняю черновик…"
     : status.kind === "saved" ? `Черновик сохранён ${clockText(status.at)}`
@@ -425,7 +427,33 @@ export function GeneratorDraftNote({ draft }: { draft: Pick<ReturnType<typeof us
   if (!restored && !text) return null;
   const tone = status.kind === "error" ? "tone-danger" : status.kind === "local" ? "tone-warn" : undefined;
   return <div className="gen-draft" role="status">
-    {restored && <span>Восстановлен несохранённый черновик от {stampText(restored.savedAt)} · <button type="button" className="link-button" onClick={draft.discard}>Отбросить</button></span>}
+    {restored && <span>{label ? <><strong className="gen-draft-state">{label} от {stampText(restored.savedAt)}, не выпущен</strong> · </> : <>Восстановлен несохранённый черновик от {stampText(restored.savedAt)} · </>}<button type="button" className="link-button" onClick={draft.discard}>Отбросить</button></span>}
     {text && <span className={tone}>{text}</span>}
   </div>;
+}
+
+/** Несохранённая в ЭТК форма генератора за этим человеком и КБ (браузер или сервер), сделанная поверх текущей сборки:
+ *  время последней правки или null. Окно ЭТК говорит о ней, не открывая генератор («Черновик пересборки от …, не выпущен»). */
+export function usePendingGeneratorDraft({ user, project, index, document, server = generatorDraftApi }: {
+  user?: string; project: string; index: string; document: Record<string, unknown> | null | undefined; server?: DraftServer | null;
+}): string | null {
+  const mark = buildMark(document);
+  const [found, setFound] = useState<{ key: string; at: string | null }>({ key: "", at: null });
+  const key = user && project && index ? `${draftKey(user, project, index)}|${mark}` : "";
+  useEffect(() => {
+    if (!user || !key) return undefined;
+    const local = read<unknown>(draftKey(user, project, index));
+    const localAt = local && local.built === mark ? local.savedAt : null;
+    setFound({ key, at: localAt });
+    if (!server) return undefined;
+    let live = true;
+    server.get(project, index).then((answer) => {
+      const draft = isRecord(answer?.draft) && answer.draft.build_fingerprint === mark ? answer.draft : null;
+      if (!live || !draft) return;
+      setFound((current) => (current.key !== key ? current
+        : { key, at: !current.at || Date.parse(draft.updated_at) > Date.parse(current.at) ? draft.updated_at : current.at }));
+    }).catch(() => undefined);
+    return () => { live = false; };
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  return found.key === key ? found.at : null;
 }

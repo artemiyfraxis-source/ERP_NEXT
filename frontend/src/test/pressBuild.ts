@@ -1,16 +1,38 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 
-/** «Создать» / «Пересобрать» генератора: если распиновка не проверена (pinoutCheck.ts), в вопросе — «Создать всё равно»;
- *  если контакты или провода состава не вошли в операции (у теста нет карт опрессовки), — «Создать без них». */
-export function pressBuild(name: "Создать" | "Пересобрать" = "Создать") {
-  fireEvent.click(screen.getByRole("button", { name }));
-  const ask = screen.queryByRole("dialog", { name: "Распиновка не проверена" });
-  if (ask) fireEvent.click(within(ask).getByRole("button", { name: "Создать всё равно" }));
-  createWithoutContacts();
+/** Сборка в генераторе (RD9): «Проверить ЭТК» → шаг «Проверка» → «Выпустить ЭТК» (черновик) / «Выпустить ревизию N»
+ *  (выданная). Предупреждения (распиновка, состав вне операций) выпуск не держат; блокирующее — кнопка недоступна.
+ *  `name` — для старых вызовов («Создать» / «Пересобрать»): выбирает ту же главную кнопку шага. */
+export function pressBuild(_name: "Создать" | "Пересобрать" = "Создать") {
+  if (!screen.queryByRole("button", { name: "Проверить ЭТК" }) && screen.queryByRole("button", { name: "← Исходные данные" })) backToInput();
+  toCheck();
+  pressIssue();
 }
 
-/** Вопрос «Состав КБ не вошёл в операции» — «Создать без них». */
-export function createWithoutContacts() {
-  const contacts = screen.queryByRole("dialog", { name: "Состав КБ не вошёл в операции" });
-  if (contacts) fireEvent.click(within(contacts).getByRole("button", { name: "Создать без них" }));
+/** Список шага «Проверка». */
+export function checkList() {
+  return screen.getByRole("region", { name: "Проверка перед выпуском" });
 }
+
+/** «Проверить ЭТК»: шаг «Проверка». */
+export function toCheck() {
+  fireEvent.click(screen.getByRole("button", { name: "Проверить ЭТК" }));
+}
+
+/** «← Исходные данные»: снова форма. */
+export function backToInput() {
+  fireEvent.click(screen.getByRole("button", { name: "← Исходные данные" }));
+}
+
+/** Главная кнопка шага «Проверка». Непринятые предупреждения открывают окно с одной причиной — она вводится
+ *  (`reason`) и выпуск идёт «Выпустить с N предупреждениями». */
+export function pressIssue(reason = "Проверено технологом") {
+  fireEvent.click(screen.getByRole("button", { name: /^(Выпустить ЭТК|Выпустить ревизию \d+)$/ }));
+  const confirm = screen.queryByRole("button", { name: /^Выпустить с \d+ предупреждени/ });
+  if (!confirm) return;
+  fireEvent.change(screen.getByPlaceholderText("Почему так можно"), { target: { value: reason } });
+  fireEvent.click(screen.getByRole("button", { name: /^Выпустить с \d+ предупреждени/ }));
+}
+
+/** Бывший вопрос «Состав КБ не вошёл в операции»: теперь строка «Проверки», выпуск не держит. */
+export function createWithoutContacts() { /* строка «Проверки» — ничего нажимать не нужно */ }

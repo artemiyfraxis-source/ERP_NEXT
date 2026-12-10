@@ -109,7 +109,46 @@ it("a draft whose project is gone cannot be issued and says why at the top", asy
   });
   render(<EtkSheet card={draft} principal={technologist} onChange={vi.fn()} />);
   expect(await screen.findByText(/Проект 614К\.1 удалён — черновик ЭТК КБ2 можно только посмотреть/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Выдать ЭТК" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Выпустить ЭТК" })).toBeDisabled();
+});
+
+const NORM = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SXH-001T-P0.6 для провода 0.5";
+const TIME = "Операция 1 (Резка): не задана норма времени";
+
+it("«Выпустить ЭТК» of a draft with open warnings asks in the generator's window and issues with one reason", async () => {
+  const draft: ProjectTechcard = { ...issued, status: "Черновик", revision: 0, issued_at: null, document: {
+    ...issued.document, warnings: [NORM, TIME], accepted_warnings: [{ key: TIME, text: TIME, reason: "так", by: "Анна", at: "" }],
+  } };
+  let sent: Record<string, unknown> | null = null;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/issue")) { sent = JSON.parse(String(init?.body)); return json({ ...draft, status: "Выдана", revision: 1 }); }
+    return json({ items: [] });
+  });
+  const onChange = vi.fn();
+  render(<EtkSheet card={draft} principal={technologist} onChange={onChange} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Выпустить ЭТК" }));
+
+  const win = screen.getByRole("dialog");
+  expect(within(win).getByRole("heading", { name: "Выпустить ЭТК с 1 предупреждением?" })).toBeInTheDocument();
+  expect(within(win).getByText(/Нет нормы обжима\./)).toBeInTheDocument();
+  expect(within(win).queryByText(/не задана норма времени/)).toBeNull();  // принято раньше — не спрашивается
+  const go = within(win).getByRole("button", { name: "Выпустить с 1 предупреждением" });
+  expect(go).toBeDisabled();
+  expect(sent).toBeNull();
+  fireEvent.change(within(win).getByRole("textbox"), { target: { value: "норма будет позже" } });
+  fireEvent.click(go);
+
+  await waitFor(() => expect(onChange).toHaveBeenCalled());
+  expect(sent).toEqual({ version: draft.version, accepted_warnings: [{ key: NORM.replace(/\s+/g, " "), text: expect.stringContaining("Нет нормы обжима"), reason: "норма будет позже" }] });
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("an issued card with a warning nobody accepted says so on the sheet", async () => {
+  mockApi();
+  render(<EtkSheet card={{ ...issued, document: { ...issued.document, warnings: [NORM] } }} principal={technologist} onChange={vi.fn()} />);
+  const note = await screen.findByText("Есть непринятые предупреждения: 1.");
+  expect(note.closest(".etk-open-warnings")).toHaveTextContent("Нет нормы обжима");
 });
 
 it("reports typed-but-unsaved input to the page that holds the sheet (onDirtyChange) and clears it on cancel", async () => {
