@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from enum import Enum
 from functools import cached_property
 from math import ceil
@@ -682,11 +682,12 @@ class ProductionTask:
 
     def required_units(self, operation_id: UUID) -> Decimal:
         """Сколько штук операция сдаёт по заданию (`operation_units` всего тиража), у штучной — целое с допуском долей
-        (0,333333 × 3 × 10 → 10): «больше, чем в задании» и «выполнена» сверяются с ним."""
+        (0,333333 × 3 × 10 → 10), а дробь — вверх до целой штуки (0,5 на изделие × 15 → 8: монтажник сдаёт целые
+        штуки, 7 не хватило бы на тираж; ревью #1344): «больше, чем в задании» и «выполнена» сверяются с ним."""
         units = self.operation_units(operation_id)
         if self.operation(operation_id).output_unit != PIECES:
             return units
-        return snap_whole(units, share_tolerance(self.quantity, self.operations))
+        return snap_whole(units, share_tolerance(self.quantity, self.operations)).to_integral_value(rounding=ROUND_CEILING)
 
     def operation(self, operation_id: UUID) -> ProductionOperation:
         operation = next((item for item in self.operations if item.id == operation_id), None)

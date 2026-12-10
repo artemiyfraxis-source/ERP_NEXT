@@ -3,7 +3,9 @@
 .short-window .short-facts dt { color: var(--muted-foreground); }
 .short-window .short-facts dd { margin: 0; text-align: right; }
 .short-window .short-number { font-weight: 700; }
-.short-window .short-field { display: grid; gap: 4px; max-width: 220px; }
+.short-window .short-field { max-width: 260px; }
+.short-window .short-why { margin: 4px 0 8px; }
+.short-window .short-consequence { margin: 8px 0 12px; }
 .short-window .short-problem { display: block; margin-top: 4px; color: var(--tone-danger); font-size: 12px; }
 .short-rework { margin: 12px 0; }
 .short-rework h3 { margin: 0 0 6px; font-size: 14px; }

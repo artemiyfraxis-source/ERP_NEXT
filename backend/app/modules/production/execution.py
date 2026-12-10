@@ -92,6 +92,7 @@ class OutputRepository(Protocol):
     def list_for_task(self, task_id: UUID) -> Sequence[ProductionOutput]: ...
     def total_for_operation(self, operation_id: UUID) -> Decimal: ...
     def reworked(self, defect_id: UUID) -> Decimal: ...
+    def reworked_along(self, output_ids: tuple[UUID, ...]) -> Decimal: ...
     def active_for_tasks(self, task_ids: tuple[UUID, ...]) -> Sequence[ProductionOutput]: ...
 
 
@@ -252,6 +253,9 @@ class ReworkHandInCommand:
     performer: Actor | None = field(default=None, kw_only=True)
     # Нажал мастер (правка «Ресурсного планирования»): может записать и без назначения на этап, как «Уже сделано».
     master: bool = field(default=False, kw_only=True)
+    # Ключ повтора (Idempotency-Key, как у сдачи #1318/#1334): повтор после потерянного ответа с теми же числами отдаёт
+    # ту же сдачу, другие числа — отказ.
+    idempotency_key: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -888,6 +892,7 @@ def _enter_output(
 ) -> tuple[ProductionBox, ProductionOutput]:
     if getattr(uow, "cutting", None) is not None:
         uow.cutting.assert_standalone(operation.id)
+    check_pieces(operation, good)  # и отбитый вход: у штучной операции — только целые штуки
     done = uow.outputs.total_for_operation(operation.id)
     required = operation_quantity(task, operation)
     label = f"Этап {operation.position} «{stage_name(operation.stage)}»"
@@ -908,13 +913,13 @@ def _enter_output(
         if not command.fill_inputs:
             short.append(f"{stage.label} — есть {_count(have)}, нужно {_count(need)}")
             continue
-        # Отбиваются целые штуки (обход 08.12, F06): «на одну» 0,5 давало «этап 1 — 1.5 шт». Недостача вверх до целого,
-        # но не больше остатка этапа-входа по заданию.
+        # Отбиваются целые штуки (обход 08.12, F06): «на одну» 0,5 давало «этап 1 — 1.5 шт». Недостача — вверх до целого:
+        # нужное этапа-входа тоже целое вверх (`required_units`), поэтому целая штука помещается в его остаток, а не
+        # поместилась — отказ «уже сдано N из M» (ревью #1344: дробь больше не пишется).
         source = task.operation(stage.operation_id)
         fill = need - have
         if source.output_unit == PIECES:
-            room = operation_quantity(task, source) - uow.outputs.total_for_operation(source.id)
-            fill = min(fill.to_integral_value(rounding=ROUND_CEILING), max(room, fill))
+            fill = fill.to_integral_value(rounding=ROUND_CEILING)
         box, _ = _enter_output(task, source, command.actor, fill, command, uow, filled, closed)
         filled.append(box)
         sources.append(box)
@@ -1057,7 +1062,8 @@ def correct_box(command: CorrectBoxCommand, uow: ExecutionUnitOfWork) -> tuple[P
             _check_rework_correction(rework_of, replaced.good_quantity, good, defect, uow)
             replaced_total = Decimal(0)  # сдача после доработки — штуки из брака, в «сделано» операции не входила
         else:
-            _check_reworked_defect(lineage, replaced.defect_quantity, defect, uow)
+            if defect != replaced.defect_quantity:
+                _refuse_reworked_defect(lineage, uow)
             replaced_total = replaced.good_quantity + replaced.defect_quantity
         done = uow.outputs.total_for_operation(operation.id) - replaced_total
         required = operation_quantity(task, operation)
@@ -1198,18 +1204,20 @@ def _check_rework_correction(defect_id: UUID, replaced_good: Decimal, good: Deci
             f"По браку {record.number} доработать можно {_count(max(left, Decimal(0)))} шт — {_count(good)} больше")
 
 
-def _check_reworked_defect(lineage: tuple[UUID, ...], replaced_defect: Decimal, defect: Decimal, uow) -> None:
-    """Брак сдачи, по которому уже сдали после доработки, не уменьшается ниже доработанного: иначе доработанные штуки
-    оказались бы новыми и «сделано» операции превысило бы тираж."""
-    if defect >= replaced_defect:
+def _refuse_reworked_defect(lineage: tuple[UUID, ...], uow) -> None:
+    """Брак сдачи, по которому уже сдавали после доработки, не меняется ни вниз, ни вверх (ревью #1344, блокер):
+    исправление заменило бы запись брака новой, доработанное по старой осталось бы годными, а по новой можно было бы
+    доработать всё заново — годных этапа стало бы больше тиража. Доработанное считается по всей цепочке записей брака
+    этой сдачи (`reworked_along`). Сдачу после доработки до нуля не исправить (CHECK 0263: годных больше нуля),
+    поэтому путь один: годные этой сдачи исправляются, новый брак сдаётся отдельной сдачей."""
+    reworked = uow.outputs.reworked_along(lineage)
+    if reworked <= 0:
         return
     record = uow.defects.active_for_outputs(lineage)
-    reworked = uow.outputs.reworked(record.id) if record is not None else Decimal(0)
-    if reworked > defect:
-        raise ProductionValidationError(
-            f"По браку {record.number} уже сдано после доработки {_count(reworked)} шт — брака не меньше этого; "
-            "сначала исправьте сдачу после доработки",
-        )
+    raise ProductionValidationError(
+        f"По браку {record.number if record is not None else 'этой сдачи'} уже сдано после доработки {_count(reworked)} шт"
+        " — брак этой сдачи не изменить: исправьте только годные, новый брак сдайте отдельной сдачей",
+    )
 
 
 def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tuple[ProductionBox, ProductionOutput, DefectRecord]:
@@ -1217,12 +1225,20 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
     же операции — новая коробка сданных, входы не берутся (штуки уже взяты той сдачей, где случился брак). Не больше
     «брак − уже доработано» (`DefectRecord.rework_handed`); «сделано» операции не растёт (`total_for_operation` вычитает
     доработанное), поэтому тираж не превысить. Под замком проекта, как сдача; версия записи брака — защита от двух
-    сдач по одной форме."""
+    сдач по одной форме.
+
+    Ключ повтора (ревью #1344): id сдачи выводится из записи брака и ключа (uuid5), поэтому повтор после потерянного
+    ответа находит уже записанную сдачу под тем же замком — с теми же числами отдаёт её (та же коробка, новый номер не
+    берётся), с другими — отказ; две записи с одним ключом не даст и первичный ключ сдачи."""
     with uow:
         record = uow.defects.get(command.defect_id)
         if record is None:
             raise KeyError(f"Production defect not found: {command.defect_id}")
         lock_reflow_projects(uow, (record.task_id,), command.now)
+        key = str(command.idempotency_key or "").strip()
+        output_id = uuid5(record.id, f"rework:{key}") if key else uuid4()
+        if key and (replayed := _rework_replayed(command, output_id, record, uow)) is not None:
+            return replayed
         if record.version != command.expected_version:
             raise ConcurrentProductionUpdate("Запись брака изменилась после загрузки формы — обновите страницу")
         worker = _worker(command)
@@ -1247,7 +1263,7 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
             code=uow.boxes.reserve_code(project=task.project, item=task.item, operator_id=worker.id, day=_shop_day(command.now)),
         )
         output = ProductionOutput(
-            id=uuid4(), session_id=None, task_id=task.id, operation_id=operation.id, operator_id=worker.id,
+            id=output_id, session_id=None, task_id=task.id, operation_id=operation.id, operator_id=worker.id,
             started_at=command.now, finished_at=command.now, pause_seconds=0,
             good_quantity=quantity, defect_quantity=Decimal(0), output_box_id=box.id, rework_of_defect_id=record.id,
         )
@@ -1260,6 +1276,24 @@ def hand_in_rework(command: ReworkHandInCommand, uow: ExecutionUnitOfWork) -> tu
         }, uow, worker)
         uow.commit()
         return box, output, updated
+
+
+def _rework_replayed(command: ReworkHandInCommand, output_id: UUID, record: DefectRecord, uow,
+                     ) -> tuple[ProductionBox, ProductionOutput, DefectRecord] | None:
+    """Сдача после доработки с этим ключом уже записана: те же штуки — она же (коробка, запись брака сейчас), другие —
+    отказ «Уже сдано после доработки: N шт в коробке …». Нет такой — None, сдаётся заново."""
+    output = uow.outputs.get(output_id)
+    if output is None:
+        return None
+    box = uow.boxes.get(output.output_box_id)
+    if box is None:
+        raise ProductionValidationError("Сдача после доработки уже записана без коробки — обновите страницу")
+    if Decimal(command.quantity) != output.good_quantity:
+        raise ProductionValidationError(
+            f"Уже сдано после доработки: {_count(output.good_quantity)} шт в коробке {box.code or box.number}"
+            f" по браку {record.number} — обновите страницу",
+        )
+    return box, output, record
 
 
 def decide_defect(command: DecideDefectCommand, uow: ExecutionUnitOfWork) -> tuple[DefectRecord, DefectDecision]:

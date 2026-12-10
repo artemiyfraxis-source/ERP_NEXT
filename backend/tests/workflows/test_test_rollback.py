@@ -24,10 +24,14 @@ from app.modules.production.domain import ProductionOperation
 from app.modules.production.downtime_infrastructure import ProductionDowntimeRow
 from app.modules.production.execution import (
     BoxCommand,
+    DecideDefectCommand,
+    ReworkHandInCommand,
     SessionCommand,
     StartWorkCommand,
     SubmitWorkCommand,
     confirm_box,
+    decide_defect,
+    hand_in_rework,
     pause_work,
     resume_work,
     start_work,
@@ -45,7 +49,7 @@ from app.modules.production.infrastructure import (
     ProductionWorkTimeLogRow,
     SqlAlchemyProductionUnitOfWork,
 )
-from app.modules.production.traceability import BoxStatus, MaterialInput
+from app.modules.production.traceability import BoxStatus, DefectDisposition, MaterialInput
 from app.shared.clock import MOSCOW
 from app.shared.identity import Actor
 from app.shared.persistence import AuditEventRow, create_schema
@@ -475,3 +479,40 @@ def test_a_machine_downtime_is_not_reopened_while_the_machine_has_another_open(s
     assert code == 1, text
     assert "Простой станка ОБ.027.1 EW-50A · Оборудование: снова открыть нельзя — у станка уже открыт другой простой" in text
     assert shop.rows(ProductionDowntimeRow, ProductionDowntimeRow.id == ended.id)[0].ended_at is not None
+
+
+# --- сдача после доработки (0263, ревью #1344) ---------------------------------------------------------------------------
+
+
+def _rework_after_test_defect(shop, by, worker=None):
+    """Тест: владелец за Элину сдал 3 + 2 брака, сам решил «Доработка»; потом `by` сдаёт 1 шт после доработки."""
+    work = shop.start(shop.cut, OWNER, ELINA, when=at(10, 5))
+    shop.submit(work, OWNER, ELINA, when=at(10, 30), good="3", defect="2")
+    defect = shop.rows(ProductionDefectRow)[0]
+    decided, _ = decide_defect(DecideDefectCommand(
+        defect.id, defect.version, DefectDisposition.REWORK, "Акт 1", OWNER, at(10, 35)), shop.factory())
+    return hand_in_rework(ReworkHandInCommand(
+        defect.id, decided.version, Decimal(1), by, at(10, 40), performer=worker), shop.factory())
+
+
+def test_a_tester_rework_hand_in_is_rolled_back_before_its_defect(shop):
+    box, _output, _defect = _rework_after_test_defect(shop, OWNER, ELINA)
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 0, text
+    assert "Сдача после доработки по браку" in text and f"коробка {box.number}" in text
+    assert shop.rows(ProductionOutputRow) == [] and shop.rows(ProductionBoxRow) == []
+    assert shop.rows(ProductionDefectRow) == []
+    assert shop.rows(AuditEventRow, AuditEventRow.event_type == "production.rework_handed_in")[0].id in {
+        UUID(value) for value in shop.rows(AuditEventRow, AuditEventRow.event_type == "test_rollback")[0].details["audit_ids"]}
+
+
+def test_a_rework_hand_in_by_someone_else_refuses_the_rollback(shop):
+    _rework_after_test_defect(shop, MATE)
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 1
+    assert "ОТКАЗ" in text and "По тестовому браку" in text and "сдал(а) после доработки Напарник" in text
+    assert len(shop.rows(ProductionOutputRow)) == 2 and len(shop.rows(ProductionDefectRow)) == 1

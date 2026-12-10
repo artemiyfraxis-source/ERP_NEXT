@@ -39,6 +39,20 @@ export function taskShortfall(task: ShortTask): { good: number; short: number; u
   return { good, short: Math.max(0, Math.ceil(task.quantity - good)), undecided };
 }
 
+/** Решение по браку словами окна недостачи: «не принято» / «списание» / «на доработке» / «использовать как есть». */
+export function decisionWord(defect: StageDefect): string {
+  if (!defect.disposition) return "не принято";
+  if (defect.disposition === "Доработка") return "на доработке";
+  return defect.disposition.toLowerCase();
+}
+
+/** Брак за недостачей: записи брака задания с недоработанными штуками (брак − доработано), по порядку этапов. */
+export function shortfallDefects(task: ShortTask): Array<{ defect: StageDefect; operation: ShortOperation; pieces: number }> {
+  return [...task.operations].sort((a, b) => a.position - b.position).flatMap((operation) => (operation.defects ?? [])
+    .map((defect) => ({ defect, operation, pieces: Number(defect.quantity) - Number(defect.reworked) }))
+    .filter((row) => row.pieces > 0));
+}
+
 /** Брак с решением «Доработка», который ещё можно сдать после доработки: запись и её этап. */
 export function reworkRows(task: ShortTask): Array<{ defect: StageDefect; operation: ShortOperation }> {
   return [...task.operations].sort((a, b) => a.position - b.position).flatMap((operation) => (operation.defects ?? [])
@@ -51,9 +65,11 @@ export const productionShortApi = {
     api<{ task: ShortTask }>(`/api/production/tasks/${taskId}/status`, {
       method: "POST", body: JSON.stringify({ version, done: true, confirm_short: short }),
     }),
-  /** «Сдать после доработки»: quantity штук по записи брака; operatorId — за монтажника (мастер). */
-  rework: (defectId: string, version: number, quantity: number, operatorId?: string) =>
+  /** «Сдать после доработки»: quantity штук по записи брака; operatorId — за монтажника (мастер). key — ключ повтора:
+   *  тот же до определённого ответа сервера, повтор после потерянного ответа отдаёт ту же сдачу. */
+  rework: (defectId: string, version: number, quantity: number, key: string, operatorId?: string) =>
     api<{ warnings: string[] }>(`/api/production/defects/${defectId}/rework`, {
-      method: "POST", body: JSON.stringify({ version, quantity, ...(operatorId ? { operator_id: operatorId } : {}) }),
+      method: "POST", headers: { "Idempotency-Key": key },
+      body: JSON.stringify({ version, quantity, ...(operatorId ? { operator_id: operatorId } : {}) }),
     }),
 };

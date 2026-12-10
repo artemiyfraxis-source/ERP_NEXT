@@ -2136,10 +2136,49 @@ class SqlAlchemyOutputRepository:
         return Decimal(value or 0)
 
     def reworked(self, defect_id: UUID) -> Decimal:
-        """Сдано после доработки по записи брака (действующие сдачи)."""
+        """Сдано после доработки по записи брака — по всей цепочке записей брака её сдачи (действующие сдачи): запись,
+        заменённая исправлением, и заменившая её — один брак (ревью #1344, блокер)."""
+        row = self.session.get(ProductionDefectRow, defect_id)
+        if row is None:
+            return Decimal(0)
+        chains = defect_chains(self.session, (row.task_id,))
+        own = chains.get(defect_id)
+        return self._reworked_of([item for item, chain in chains.items() if chain == own] or [defect_id])
+
+    def reworked_along(self, output_ids: tuple[UUID, ...]) -> Decimal:
+        """Сдано после доработки по всем записям брака этих выработок (цепочка исправлений одной сдачи)."""
+        if not output_ids:
+            return Decimal(0)
+        return self._reworked_of(list(self.session.scalars(select(ProductionDefectRow.id).where(
+            ProductionDefectRow.output_id.in_(output_ids)))))
+
+    def _reworked_of(self, defect_ids: list[UUID]) -> Decimal:
+        if not defect_ids:
+            return Decimal(0)
         value = self.session.scalar(select(func.coalesce(func.sum(ProductionOutputRow.good_quantity), 0)).where(
-            ProductionOutputRow.rework_of_defect_id == defect_id, self._active()))
+            ProductionOutputRow.rework_of_defect_id.in_(defect_ids), self._active()))
         return Decimal(value or 0)
+
+
+def defect_chains(session: Session, task_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    """Цепочки записей брака заданий: id записи → первая выработка её сдачи (корень цепочки исправлений). Записи с одним
+    корнем — один брак одной сдачи: исправление заменяет запись новой (`mark_replaced`), доработанное по старой
+    считается и за новую (ревью #1344)."""
+    ids = list(dict.fromkeys(task_ids))
+    if not ids:
+        return {}
+    parent = dict(session.execute(select(ProductionOutputRow.id, ProductionOutputRow.correction_of_id).where(
+        ProductionOutputRow.task_id.in_(ids))).all())
+
+    def root(output_id: UUID) -> UUID:
+        seen = set()
+        while parent.get(output_id) is not None and output_id not in seen:
+            seen.add(output_id)
+            output_id = parent[output_id]
+        return output_id
+
+    return {defect_id: root(output_id) for defect_id, output_id in session.execute(
+        select(ProductionDefectRow.id, ProductionDefectRow.output_id).where(ProductionDefectRow.task_id.in_(ids)))}
 
 
 class SqlAlchemyWorkLogRepository:
@@ -2402,6 +2441,16 @@ class SqlAlchemyDefectRepository:
             ProductionDefectRow.task_id.in_(ids), ProductionDefectRow.replaced_by_output_id.is_(None),
         ).order_by(ProductionDefectRow.created_at, ProductionDefectRow.number))
         return [self._domain(row) for row in rows]
+
+    def chain_heads(self, task_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+        """Каждая запись брака заданий → действующая (не заменённая) запись её цепочки (`defect_chains`); у цепочки без
+        действующей записи (исправили до нуля брака) ключей нет. Доработанное по заменённой записи — за действующую."""
+        chains = defect_chains(self.session, task_ids)
+        if not chains:
+            return {}
+        active = {chains[defect_id]: defect_id for defect_id in self.session.scalars(select(ProductionDefectRow.id).where(
+            ProductionDefectRow.id.in_(list(chains)), ProductionDefectRow.replaced_by_output_id.is_(None)))}
+        return {defect_id: active[chain] for defect_id, chain in chains.items() if chain in active}
 
     def dispositions(self, defect_ids: Sequence[UUID]) -> dict[UUID, DefectDisposition]:
         """Решения по записям брака: id → «Доработка» / «Списание» / «Использовать как есть» (нет решения — нет ключа)."""
