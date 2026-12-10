@@ -6113,6 +6113,8 @@ export interface KitsetJournalEvent {
   /** Для смены этапа: что было и почему (назад — причина обязательна). */
   from_value?: string;
   reason?: string;
+  /** «run» — запись смены тиража КБ (`value` — новый тираж, `reason` — причина). */
+  field?: string;
 }
 
 /** Смена статуса проекта в один клик (POST …/status): этап на все КБ, «авто», закрытие, блокер. */
@@ -6294,9 +6296,6 @@ export const kitsetsApi = {
     ship?: { shipping_point: string; contact: string; phone: string } | null;
     requests?: { purpose: string; delivery_point: string; procurement_deadline: string } | null;
   }) => api<{ res: KitsetLoadResult }>("/api/techcards/kitsets/load", { method: "POST", body: JSON.stringify(payload) }),
-  /** Тираж КБ вручную; `version` — версия карточки, с которой открыт экран (изменённая с тех пор — 409). */
-  setRun: (project: string, index: string, run: number, version: number) =>
-    api<{ res: KitsetRunResult }>(`${kitsetPath(project)}/run`, { method: "PUT", body: JSON.stringify({ index, run, version }) }),
   saveLines: (project: string, edits: KitsetLineEdit[]) =>
     api<{ res: { updated: number } }>(`${kitsetPath(project)}/lines`, { method: "PUT", body: JSON.stringify({ edits }) }),
   supply: (project: string) => api<{ lines: KitsetSupplyLine[] }>(`${kitsetPath(project)}/supply`),

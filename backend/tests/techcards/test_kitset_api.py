@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -16,7 +16,7 @@ from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWo
 from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.requests.infrastructure import SqlAlchemyUnitOfWork
-from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
+from app.modules.shipping.infrastructure import FinishedGoodRow, SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards import kitsets
 from app.modules.warehouse.domain import StockLot
@@ -1324,8 +1324,10 @@ def test_load_refuses_invalid_nonempty_number_with_its_own_text(kitset_api, cell
     assert "не заполнен" not in response.text
 
 
-def _run(client, run, version, index="КБ1"):
-    return client.put("/api/techcards/kitsets/708К.4/run", json={"index": index, "run": run, "version": version})
+def _run(client, run, version, index="КБ1", reason="заказчик изменил тираж", **extra):
+    return client.put("/api/techcards/kitsets/708К.4/run", json={
+        "index": index, "run": run, "version": version, "reason": reason, **extra,
+    })
 
 
 def test_a_run_typed_in_erp_reaches_finished_goods_the_kit_request_and_survives_the_refresh(kitset_api):
@@ -1395,7 +1397,13 @@ def test_a_kit_already_issued_keeps_the_new_run_and_says_why_its_request_did_not
         uow.fulfillment.add(replace(kb1, status=FulfillmentStatus.ISSUED))
         uow.commit()
 
-    changed = _run(client, "90", client.get("/api/techcards/kitsets/708К.4").json()["version"])
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    # Выданный комплект — предупреждение (N1): без подтверждения тираж не меняется, с ним — меняется.
+    refused = _run(client, "90", version)
+    assert refused.status_code == 409 and refused.json()["detail"]["confirm"] is True
+    assert "уже выдан" in refused.json()["detail"]["warnings"][0]
+    assert client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["run"] == "10"
+    changed = _run(client, "90", version, confirm=True)
 
     assert changed.status_code == 200, changed.text
     res = changed.json()["res"]
@@ -1649,20 +1657,149 @@ def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statemen
         event.remove(Engine, "before_cursor_execute", count)
 
 
-def test_a_run_change_with_a_reason_lands_in_the_project_journal(kitset_api):
-    """Окно «Изменить тираж» (UX 09.12.2026): было → стало и причина — записью в журнал проекта («История»)."""
+def _rows(table_names=None):
+    """Every row of every table (or of the named ones) — «nothing left behind» after a preview."""
+    with app.state.techcards_uow_factory() as uow:
+        return {
+            table.name: uow.session.execute(select(table).order_by(*table.primary_key.columns)).all()
+            for table in Base.metadata.sorted_tables if table_names is None or table.name in table_names
+        }
+
+
+def test_a_run_change_needs_a_reason_and_writes_it_to_the_journal_in_the_same_transaction(kitset_api, monkeypatch):
+    """Ревью #1343 B2: причина обязательна на сервере; запись «Тираж КБ1: 10 → 12 · причина: …» пишет сам
+    `change_kitset_run` в одной транзакции с тиражом: сбой записи журнала — тираж не меняется."""
     client, _lot = kitset_api
     _load(client)
-    card = client.get("/api/techcards/kitsets/708К.4").json()
-    changed = client.put("/api/techcards/kitsets/708К.4/run", json={
-        "index": "КБ1", "run": 12, "version": card["version"], "reason": "заказчик  добавил 2 шт",
-    })
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    missing = _run(client, 12, version, reason="  ")
+    assert missing.status_code == 422 and missing.json()["detail"]["field"] == "reason"
+
+    changed = _run(client, 12, version, reason="заказчик  добавил 2 шт")
     assert changed.status_code == 200, changed.text
-    assert changed.json()["res"]["journal_error"] == ""
-    journal = client.get("/api/techcards/kitsets/708К.4").json()["journal"]
-    assert [event["text"] for event in journal if event["text"].startswith("Тираж")] == ["Тираж КБ1: 10 → 12 · причина: заказчик добавил 2 шт"]
-    # Без причины (старый экран) — как раньше, без записи.
+    assert changed.json()["res"]["journal"] == "Тираж КБ1: 10 → 12 · причина: заказчик добавил 2 шт"
     card = client.get("/api/techcards/kitsets/708К.4").json()
-    assert client.put("/api/techcards/kitsets/708К.4/run", json={"index": "КБ1", "run": 13, "version": card["version"]}).status_code == 200
+    runs = [event for event in card["journal"] if event["text"].startswith("Тираж")]
+    assert [(event["text"], event["item_index"], event["value"], event["reason"], event["field"]) for event in runs] == [
+        ("Тираж КБ1: 10 → 12 · причина: заказчик добавил 2 шт", "КБ1", "12", "заказчик добавил 2 шт", "run"),
+    ]
+
+    from app.modules.production.infrastructure import SqlAlchemyPlanEventRepository
+
+    def broken(self, event):
+        raise RuntimeError("журнал недоступен")
+
+    monkeypatch.setattr(SqlAlchemyPlanEventRepository, "add", broken)
+    with pytest.raises(RuntimeError):
+        _run(client, 15, card["version"])
+    assert client.get("/api/techcards/kitsets/708К.4").json()["assemblies"][0]["run"] == "12"
+
+
+def test_a_calc_refresh_that_changes_a_run_writes_the_journal_record_itself(kitset_api):
+    """«Обновить из расчёта» меняет тираж (не введённый вручную) — тоже записью с причиной «из расчёта»."""
+    client, _lot = kitset_api
+    _load(client)
+    sheets = calc_sheets()
+    sheets["ЗКЗ"] = [["14" if row[:2] == ["1", "кб1"] and index == 3 else cell for index, cell in enumerate(row)]
+                    for row in sheets["ЗКЗ"]]
+    app.state.kitset_sheets_reader = FakeSheets(sheets)
+    assert _load(client, number="708К.4").status_code == 200
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert card["assemblies"][0]["run"] == "14"
+    assert [event["text"] for event in card["journal"] if event["text"].startswith("Тираж")] == [
+        "Тираж КБ1: 10 → 14 · причина: из расчёта",
+    ]
+
+
+def test_the_run_preview_shows_what_the_save_will_do_and_leaves_nothing_behind(kitset_api):
+    """Ревью #1343 B1: предпросмотр — тот же `change_kitset_run`, откатанный: строки, «Заказано», заявка, запись
+    «Истории» — и после него в базе ни одной изменённой строки, ни записи журнала, аудита или исходящего события."""
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    before = _rows()
+
+    preview = client.post("/api/techcards/kitsets/708К.4/run/preview", json={
+        "index": "КБ1", "run": 90, "version": version, "reason": "по письму",
+    })
+
+    assert preview.status_code == 200, preview.text
+    body = preview.json()
+    assert (body["run_from"], body["run_to"], body["refusals"], body["warnings"]) == ("10", "90", [], [])
+    wire = next(line for line in body["lines"] if line["art"] == "UL1007 22AWG")
+    assert (wire["before"], wire["after"], wire["unit"]) == ("15", "135", "м")
+    assert body["ordered"] == {"from": "10", "to": "90"} and body["ship_error"] == ""
+    assert body["kit"]["no"] == "REQ.26.0000001" and body["kit"]["items"]["UL1007 22AWG"] == "15 → 135"
+    assert body["journal"] == "Тираж КБ1: 10 → 90 · причина: по письму"
+    assert _rows() == before
+    # Сохранение делает ровно то, что показал предпросмотр.
+    res = _run(client, 90, version, reason="по письму").json()["res"]
+    assert (res["kit"]["items"], res["journal"]) == (body["kit"]["items"], body["journal"])
+
+
+def test_the_preview_tells_a_shipped_kb_keeps_its_ordered_and_refuses_below_accepted(kitset_api):
+    """Расхождение из ревью: КБ уже отгружалась — окно говорило «Ожидаемая отгрузка 20 → 25», а сервер оставлял
+    «Заказано». Предпросмотр говорит то же, что сделает сохранение; тираж меньше принятого на ГП — отказ (N1)."""
+    client, _lot = kitset_api
+    _load(client)
+    with app.state.shipping_uow_factory() as uow:
+        good = next(item for item in uow.goods.by_project("708К.4") if item.item_index == "КБ1")
+        uow.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.id == good.id).values(
+            accepted=Decimal("8"), shipped=Decimal("5"), sent=Decimal("5")))
+        uow.commit()
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    body = client.post("/api/techcards/kitsets/708К.4/run/preview", json={"index": "КБ1", "run": 25, "version": version}).json()
+    assert body["ordered"] == {"from": "10", "to": "10"}
+    assert body["ship_error"] == "КБ1 уже отгружалась — «Заказано» в готовой продукции осталось 10."
+
+    low = client.post("/api/techcards/kitsets/708К.4/run/preview", json={"index": "КБ1", "run": 6, "version": version}).json()
+    assert low["refusals"] == ["Тираж КБ1 не может быть меньше 8: столько уже принято на склад ГП (8 шт, отгружено 5 шт)."]
+    refused = _run(client, 6, version)
+    assert refused.status_code == 422 and "не может быть меньше 8" in refused.json()["detail"]
+    assert _run(client, 8, version).status_code == 200
+
+
+def test_a_lost_answer_is_explained_and_the_follow_ups_can_be_sent_again(kitset_api, monkeypatch):
+    """Ревью #1343 B3 / N2: ответ на сохранение потерялся — повтор с той же версией объясняет «тираж уже изменён»
+    (а не голый 409); тот же тираж с новой версией пересчитывает «Заказано» и заявку снова, без второй записи журнала."""
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    real, calls = flow.resize_to_run, []
+
+    def failing_once(command, uow):
+        calls.append(command.run_to)
+        if len(calls) == 1:
+            raise RuntimeError("склад занят")
+        return real(command, uow)
+
+    monkeypatch.setattr(flow, "resize_to_run", failing_once)
+    first = _run(client, 30, version).json()["res"]
+    assert first["run"] == "30" and first["kit_error"] == "склад занят"
+
+    again = _run(client, 30, version)  # the window repeats the save it never saw the answer to
+    assert again.status_code == 409
+    detail = again.json()["detail"]
+    assert detail["already"] is True and detail["run"] == "30" and "уже изменён на 30" in detail["message"]
+
+    retry = _run(client, 30, detail["version"], reason="")
+    assert retry.status_code == 200, retry.text
+    res = retry.json()["res"]
+    assert not res["kit_error"] and res["kit"]["status"] == "Новая" and res["journal"] == ""
+    with app.state.fulfillment_uow_factory() as uow:
+        kb1 = next(request for request in uow.fulfillment.list(limit=10) if "КБ1" in request.purpose)
+    assert sum(line.requirement for line in kb1.lines if line.name == "UL1007 22AWG") == Decimal("45")
     journal = client.get("/api/techcards/kitsets/708К.4").json()["journal"]
     assert len([event for event in journal if event["text"].startswith("Тираж")]) == 1
+
+
+def test_run_preview_and_change_need_the_projects_edit_right(kitset_api):
+    client, _lot = kitset_api
+    _load(client)
+    version = client.get("/api/techcards/kitsets/708К.4").json()["version"]
+    app.dependency_overrides[authenticated_principal] = _principal({"projects": "view"})
+    payload = {"index": "КБ1", "run": 12, "version": version, "reason": "x"}
+    assert client.post("/api/techcards/kitsets/708К.4/run/preview", json=payload).status_code == 403
+    assert client.put("/api/techcards/kitsets/708К.4/run", json=payload).status_code == 403

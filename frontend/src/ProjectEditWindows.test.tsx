@@ -16,9 +16,13 @@ describe("project edit windows", () => {
     const saved = vi.fn();
     const close = vi.fn();
     render(<DeadlineWindow project="614К.1" current="2027-01-02" close={close} saved={saved} />);
-    expect((screen.getByLabelText("Было") as HTMLInputElement).value).toBe("02.01.2027");
+    expect(screen.getByText("02.01.2027")).toBeTruthy(); // «Было» — текст, не поле
     expect(screen.getByRole("button", { name: "Поставить дедлайн" })).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Станет"), { target: { value: "2027-01-15" } });
+    // Причина обязательна: ошибка — под полем.
+    fireEvent.click(screen.getByRole("button", { name: "Поставить 15.01.2027" }));
+    expect(document.getElementById("deadline-reason-error")?.textContent).toMatch(/почему сдвинули срок/);
+    expect(fetch).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Почему сдвинули"), { target: { value: "заказчик перенёс приёмку" } });
     expect(screen.getByText(/«Дедлайн 02\.01\.2027 → 15\.01\.2027 · заказчик перенёс приёмку»/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));

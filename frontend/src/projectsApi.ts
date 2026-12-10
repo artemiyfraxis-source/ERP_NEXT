@@ -73,10 +73,42 @@ export const projectNowApi = {
   now: (project: string) => api<ProjectNow>(`/api/techcards/kitsets/${encodeURIComponent(project)}/now`),
 };
 
-/** Тираж КБ с причиной (окно «Изменить тираж»): причина уходит записью «было → стало» в журнал проекта. */
+/** Что сделает смена тиража КБ — предпросмотр сервера (`POST …/run/preview`, ревью #1343 B1): тот же `change_kitset_run`,
+ *  откатанный. Окно показывает только это — своих расчётов у окна нет. */
+export interface RunPreview {
+  project: string;
+  index: string;
+  run_from: string;
+  run_to: string;
+  /** Версия карточки, с которой считан предпросмотр. */
+  version: number;
+  /** Отказ: такой тираж сервер не примет (меньше принятого на склад ГП, не целое число). */
+  refusals: string[];
+  /** Сохранение только с подтверждением (`confirm`): работа по КБ начата, комплект выдан. */
+  warnings: string[];
+  lines: Array<{ art: string; name: string; unit: string; before: string; after: string; short: string | null }>;
+  tasks?: number;
+  /** «Заказано» готовой продукции КБ; null — строки ГП нет. */
+  ordered?: { from: string; to: string } | null;
+  ship_error?: string;
+  kit?: { no: string; status: string; changed: boolean; note?: string; items?: Record<string, string> } | null;
+  kit_error?: string;
+  /** Запись, которую сохранение положит в «Историю»; пусто — тираж тот же (только пересчёт следом). */
+  journal?: string;
+  reserve?: boolean;
+}
+
+export type RunSaved = KitsetRunResult & { journal?: string };
+
+/** Тираж КБ: причина обязательна для смены (сервер пишет её в журнал в одной транзакции с тиражом); тот же тираж ещё
+ *  раз — только пересчёт «Заказано» и заявки следом; `confirm` — человек видел предупреждения предпросмотра. */
 export const projectEditApi = {
-  setRun: (project: string, index: string, run: number, version: number, reason: string) =>
-    api<{ res: KitsetRunResult & { journal_error?: string } }>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run`, {
-      method: "PUT", body: JSON.stringify({ index, run, version, reason }),
+  previewRun: (project: string, index: string, run: string, version: number, reason: string) =>
+    api<RunPreview>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run/preview`, {
+      method: "POST", body: JSON.stringify({ index, run, version, reason }),
+    }),
+  setRun: (project: string, index: string, run: string, version: number, reason: string, confirm = false) =>
+    api<{ res: RunSaved }>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run`, {
+      method: "PUT", body: JSON.stringify({ index, run, version, reason, confirm }),
     }),
 };

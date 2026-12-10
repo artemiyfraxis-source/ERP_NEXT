@@ -334,7 +334,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     </div>
     {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
       : <div className="empty">Загрузка…</div>)}
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} nowKbs={now?.kbs} />}
+    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {tab === "spec" && <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />}
@@ -504,7 +504,8 @@ function JournalTab({ card, canEdit, changed }: { card: KitsetCard; canEdit: boo
     <ul className="kit-journal-list">
       {events.map((event) => <li key={event.id}>
         <time>{formatMoment(event.occurred_at)}</time>
-        <b>{event.kind}{event.blocker ? ` · ${event.blocker}` : ""}{event.item_index ? ` · ${event.item_index}` : ""}{event.kind === "stage" ? "" : event.value ? ` · ${event.value}` : ""}</b>
+        {/* Смена тиража — запись «Комментарий» с `field = "run"` (сервер `run_journal`): заголовок «Тираж · КБ1». */}
+        <b>{event.field === "run" ? `Тираж · ${event.item_index}` : <>{event.kind}{event.blocker ? ` · ${event.blocker}` : ""}{event.item_index ? ` · ${event.item_index}` : ""}{event.kind === "stage" ? "" : event.value ? ` · ${event.value}` : ""}</>}</b>
         <span>{journalText(event)}</span><small>{event.who}</small>
       </li>)}
       {!events.length && <li className="empty">Записей пока нет.</li>}

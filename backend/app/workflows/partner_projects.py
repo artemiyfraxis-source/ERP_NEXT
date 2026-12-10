@@ -40,6 +40,7 @@ from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.plan import normalize_project_number
+from app.workflows.run_journal import record_run_changes
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.infrastructure import SqlAlchemyShippingUnitOfWork
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
@@ -436,6 +437,9 @@ def _apply(uow, project: PartnerProject, ours: str, now: datetime, launched: set
         # Only over the version the merge was computed from: a ГРН a person bound meanwhile is never overwritten
         # (`KitsetVersionConflict` — the project is retried on the next poll).
         uow.kitsets.save(merge.kitset, expected_version=current.version)
+        # Тираж из ленты партнёра — запись «было → стало» в журнале проекта, в этой же транзакции (ревью #1343, B2).
+        record_run_changes(uow, current, merge.kitset, reason=f"из ERP партнёра, проект {project.number}",
+                           who=PARTNER_WHO, now=now)
     if not merge.changed:
         return merge, [], saved
     kbs = _changed_kbs(merge)

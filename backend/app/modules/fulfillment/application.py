@@ -2398,6 +2398,19 @@ class ResizeToRunCommand(VersionedFulfillmentCommand):
     kb_quantity: int | None | object = KEEP_KB
 
 
+def need_changes(request: FulfillmentRequest, updated: FulfillmentRequest) -> dict[str, str]:
+    """{позиция: «было → стало»} потребности заявки — что пересчитал новый тираж КБ (аудит и окно «Изменить тираж»)."""
+    before, after = _needs_by_item(request), _needs_by_item(updated)
+    return {
+        after.get(key, before.get(key))[0]: (
+            f"{_display_number(before[key][1]) if key in before else '0'} → "
+            f"{_display_number(after[key][1]) if key in after else '0'}"
+        )
+        for key in {*before, *after}
+        if before.get(key, ("", Decimal("0")))[1] != after.get(key, ("", Decimal("0")))[1]
+    }
+
+
 def _needs_by_item(request: FulfillmentRequest) -> dict[tuple[str, str], tuple[str, Decimal]]:
     found: dict[tuple[str, str], tuple[str, Decimal]] = {}
     for line in request.lines:
@@ -2436,15 +2449,7 @@ def resize_to_run(command: ResizeToRunCommand, uow: UnitOfWork) -> FulfillmentRe
             return request
         updated = resized.stamped(command.now)
         uow.fulfillment.add(updated)
-        before, after = _needs_by_item(request), _needs_by_item(updated)
-        items = {
-            after.get(key, before.get(key))[0]: (
-                f"{_display_number(before[key][1]) if key in before else '0'} → "
-                f"{_display_number(after[key][1]) if key in after else '0'}"
-            )
-            for key in {*before, *after}
-            if before.get(key, ("", Decimal("0")))[1] != after.get(key, ("", Decimal("0")))[1]
-        }
+        items = need_changes(request, updated)
         _audit(updated, "fulfillment.resized_to_run", command.actor, command.now, {
             "run": f"{command.run_from} → {command.run_to}", "status": updated.status.value, "items": items,
             **({"kb_quantity": f"{request.kb_quantity} → {updated.kb_quantity}"}

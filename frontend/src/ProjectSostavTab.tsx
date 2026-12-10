@@ -8,18 +8,16 @@ import {
 } from "./api";
 import { formatDate } from "./format";
 import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
-import { projectEditApi, type ProjectNowKb } from "./projectsApi";
+import type { RunSaved } from "./projectsApi";
 import { StageChangeDialog, STAGE_AUTO } from "./StageChangeDialog";
 import { message, readFileBase64 } from "./projectsShared";
 
 const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
 
-export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing, nowKbs }: {
+export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
   card: KitsetCard; canEdit: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
   setError: (text: string) => void; setWarning: (text: string) => void;
   openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
-  /** Строки «Где сейчас»: задания и заявка на комплект КБ — для «что изменится» в окне тиража. */
-  nowKbs?: ProjectNowKb[];
 }) {
   const [runPick, setRunPick] = useState<KitsetAssembly | null>(null);
   const [defectsPick, setDefectsPick] = useState<KitsetAssembly | null>(null);
@@ -34,26 +32,19 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     await reload();
   }
 
-  /** Тираж КБ вручную (владелец 02.12.2026, 115К.5) — окном «Изменить тираж» с причиной (UX 09.12.2026): следом идут
-      «Заказано», заявка на комплектацию и резерв ГРН — что не пошло, показывается предупреждением, тираж при этом
-      сохранён; причина уходит записью «было → стало» в журнал проекта. Возвращает текст ошибки или null. */
-  async function saveRun(assembly: KitsetAssembly, run: number, reason: string): Promise<string | null> {
-    setError(""); setWarning(""); setNote("");
-    let failed: string | null = null;
-    try {
-      const { res } = await projectEditApi.setRun(card.project, assembly.index, run, card.version, reason);
-      const kit = res.kit?.changed ? `; заявка на комплектацию ${res.kit.no} — ${res.kit.status}` : "";
-      setNote(`${assembly.index}: тираж ${res.run_from} → ${res.run}${kit}`);
-      setWarning([
-        res.ship_error && `«Заказано» не обновлено: ${res.ship_error}`,
-        res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
-        res.kit?.note && `Заявка на комплектацию ${res.kit.no}: ${res.kit.note}`,
-        res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
-        res.journal_error && `Запись в «Историю» не добавлена: ${res.journal_error}`,
-      ].filter(Boolean).join(" "));
-    } catch (reason) { failed = message(reason, "Тираж не сохранён"); }
+  /** Тираж КБ вручную (владелец 02.12.2026, 115К.5) — окном «Изменить тираж» (ревью #1343): окно показывает
+      предпросмотр сервера, сохраняет и при сбое «следом» предлагает пересчёт тем же тиражом; карточка пишет итог. */
+  async function runSaved(res: RunSaved) {
+    setError(""); setWarning("");
+    const kit = res.kit?.changed ? `; заявка на комплектацию ${res.kit.no} — ${res.kit.status}` : "";
+    setNote(res.run_from === res.run ? `${res.index}: пересчёт по тиражу ${res.run}${kit}` : `${res.index}: тираж ${res.run_from} → ${res.run}${kit}`);
+    setWarning([
+      res.ship_error && `«Заказано» не обновлено: ${res.ship_error}`,
+      res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
+      res.kit?.note && `Заявка на комплектацию ${res.kit.no}: ${res.kit.note}`,
+      res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
+    ].filter(Boolean).join(" "));
     await reload();
-    return failed;
   }
 
   async function markKb(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string) {
@@ -194,8 +185,8 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
       current={stagePick.assembly.stage?.status || "—"} value={stagePick.value}
       loadPreview={() => kitsetsApi.stagePreview(card.project, stagePick.value, stagePick.assembly.index)}
       apply={(reason, token, confirmCancel, confirmNotReady) => applyKbStage(stagePick.assembly, stagePick.value, reason, token, confirmCancel, confirmNotReady)} onClose={() => setStagePick(null)} />}
-    {runPick && <RunChangeWindow project={card.project} assembly={runPick} kb={nowKbs?.find((kb) => kb.index === runPick.index)}
-      close={() => setRunPick(null)} save={(run, reason) => saveRun(runPick, run, reason)} />}
+    {runPick && <RunChangeWindow project={card.project} assembly={runPick} version={card.version}
+      close={() => setRunPick(null)} saved={runSaved} />}
     {defectsPick && <ReviewDefectsWindow index={defectsPick.index} close={() => setDefectsPick(null)}
       save={async (text) => {
         await kitsetsApi.mark(card.project, { kb: defectsPick.index, kind: "tcReview", value: "с погрешностями", text });
