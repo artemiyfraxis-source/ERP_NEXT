@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader, placeCode, labelCount, ruleWords, placeProblem, refusalCells, rowState, withGrn,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -430,4 +430,20 @@ it("a typed row equal to an accepted one (article, quantity, unit — spelling a
   expect(duplicateOf(accepted, [accepted])).toBeUndefined();
   // two typed rows alike are no twins until one of them is on stock
   expect(duplicateOf(typed, [typed, filled({ article: "XHP-4", quantity: "50", unit: "шт" })])).toBeUndefined();
+});
+
+it("joining an open delivery keeps its header, names each differing field and fills only its empty ones", () => {
+  const saved = { id: "r1", version: 2, warehouse: "ЦАР", supplier: "ООО «Ромашка»", supplier_inn: "", invoice_number: "15", invoice_date: "2026-12-01",
+    upd_number: "7", upd_date: "2026-12-09", purpose: "", scan_file: "/api/stock/receipts/files/a", created_at: "2026-12-08T10:00:00", created_by: "М.", lots_count: 1,
+    prd_number: "", prd_date: null } as WarehouseReceipt;
+  const typed = { ...emptyHeader(), supplier: "ооо \"Ромашка\"", supplier_inn: "7707083893", invoice_number: "16", invoice_date: "2026-12-02",
+    upd_number: "7", upd_date: "2026-12-09", purpose: "591К.3" };
+  const joined = joinHeader(saved, typed, "/api/stock/receipts/files/b");
+  expect(joined.header).toMatchObject({ supplier: "ООО «Ромашка»", supplier_inn: "7707083893", invoice_number: "15", invoice_date: "2026-12-01", purpose: "591К.3" });
+  expect(joined.scan).toBe("/api/stock/receipts/files/a");
+  expect(joined.differences).toEqual([
+    "счёт №: в начатой поставке 15, вы ввели 16 — оставлено 15",
+    "дата счёта: в начатой поставке 01.12.2026, вы ввели 02.12.2026 — оставлено 01.12.2026",
+    "скан УПД: оставлен скан начатой поставки",
+  ]);
 });

@@ -783,6 +783,34 @@ export function headerFromReceipt(receipt: WarehouseReceipt): ReceiptHeader {
   };
 }
 
+const JOIN_FIELDS: Array<[HeaderKey, string, boolean]> = [
+  ["supplier", "поставщик", false], ["supplier_inn", "ИНН", false], ["invoice_number", "счёт №", false], ["invoice_date", "дата счёта", true],
+  ["prd_number", "ПРД №", false], ["prd_date", "дата ПРД", true], ["purpose", "назначение", false],
+];
+const sameText = (a: string, b: string) => a.replace(/[«»"'“”„]/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("ru")
+  === b.replace(/[«»"'“”„]/g, "").replace(/\s+/g, " ").trim().toLocaleLowerCase("ru");
+
+/** The window joins an open delivery of the typed УПД: the delivery's header is kept, a typed value fills only a field
+ *  the delivery has empty; `differences` names each field where both have a value and they differ («счёт № 15, вы ввели
+ *  № 16 — оставлен 15»), the scan too. */
+export function joinHeader(saved: WarehouseReceipt, typed: ReceiptHeader, typedScan: string): { header: ReceiptHeader; scan: string; differences: string[] } {
+  const kept = headerFromReceipt(saved);
+  const header = { ...kept };
+  const differences: string[] = [];
+  for (const [key, label, isDate] of JOIN_FIELDS) {
+    const theirs = kept[key].trim();
+    const mine = typed[key].trim();
+    if (!theirs) { header[key] = typed[key]; continue; }
+    if (mine && !sameText(theirs, mine)) {
+      const show = (value: string) => (isDate ? shortDate(value) : value);
+      differences.push(`${label}: в начатой поставке ${show(theirs)}, вы ввели ${show(mine)} — оставлено ${show(theirs)}`);
+    }
+  }
+  const savedScan = text(saved.scan_file);
+  if (savedScan && typedScan && savedScan !== typedScan) differences.push("скан УПД: оставлен скан начатой поставки");
+  return { header, scan: savedScan || typedScan, differences };
+}
+
 /** One row in words: артикул · наименование · кол-во ед. */
 export function lineSummary(line: ReceiptLine): string {
   return [line.article.trim(), line.name.trim(), `${line.quantity.trim()} ${line.unit.trim() || "шт"}`].filter(Boolean).join(" · ");

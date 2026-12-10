@@ -269,6 +269,7 @@ it("a row is accepted by its own «Принять» in «Место» when it is
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/label"))).toHaveLength(2));
   const [first, second] = calls.filter((call) => call.path.endsWith("/label"));
   expect(second.body!.idempotency_key).not.toEqual(first.body!.idempotency_key);
+  expect([first.body!.repeat, second.body!.repeat]).toEqual([undefined, true]); // journaled as a reprint
 });
 
 it("a print whose answer was lost is retried with the same key: the server answers its job, no second print", async () => {
@@ -1074,17 +1075,26 @@ it("a second «Принять» before the delivery is created joins the same de
 });
 
 it("the server returns an open delivery of this УПД: the window says who started it, loads its rows and accepts nothing yet", async () => {
-  const started = { ...receipt, supplier: "ООО Ромашка", upd_number: "—", created_by: "Сидорова М.", created_at: "2026-12-10T09:15:00", lots_count: 1 };
+  const started = { ...receipt, supplier: "ООО Ромашка", upd_number: "—", created_by: "Сидорова М.", created_at: "2026-12-10T09:15:00", lots_count: 1,
+    invoice_number: "15", purpose: "" };
   const calls = mockApi({
     "POST /api/stock/receipts": () => json({ ...started, found: true }),
     "GET /api/stock/receipts/r1": () => json({ receipt: started, lots: [{ ...lot, article: "XHP-4", inbound: "50", unit: "шт", grn: "PPM.26.000050" }] }),
+    // the typed «Назначение» fills the found delivery's empty one: the header goes up with its version
+    "PUT /api/stock/receipts/r1": (call) => json({ ...started, ...call.body, version: 2 }),
   });
   await openSupply();
   fireEvent.change(screen.getByLabelText("Поставщик"), { target: { value: "ООО Ромашка" } });
+  fireEvent.change(screen.getByLabelText("№ счёта"), { target: { value: "16" } });
+  fireEvent.change(screen.getByLabelText("Назначение"), { target: { value: "591К.3" } });
   for (const row of [1, 2]) { type("Артикул", row === 1 ? "XHP-4" : "A-2", row); type("Кол-во", "50", row); }
   chooseCategories();
   fireEvent.click(rowAccept(2));
   expect(await screen.findByText(/^Поставка по этому УПД уже начата Сидорова М\., 10\.12 09:15 — продолжаем её: принято позиций — 1/)).toBeInTheDocument();
+  // the delivery's header is kept, the differing field is named; a typed value fills only an empty field
+  expect(screen.getByText(/Шапка — начатой поставки: счёт №: в начатой поставке 15, вы ввели 16 — оставлено 15\./)).toBeInTheDocument();
+  expect(screen.getByLabelText("№ счёта")).toHaveValue("15");
+  expect(screen.getAllByLabelText("Назначение")[0]).toHaveValue("591К.3");
   expect(screen.getByText("PPM.26.000050", { selector: ".wr-grn" })).toBeInTheDocument();
   expect(calls.some((call) => call.path.endsWith("/accept"))).toBe(false); // the storekeeper looks first
   // the typed XHP-4 (now row 2) repeats the accepted row
@@ -1092,6 +1102,7 @@ it("the server returns an open delivery of this УПД: the window says who star
   fireEvent.click(rowAccept(3));
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(1));
   expect(calls.filter((call) => call.method === "POST" && call.path === "/api/stock/receipts")).toHaveLength(1); // the delivery is kept
+  expect(calls.find((call) => call.method === "PUT")!.body).toMatchObject({ invoice_number: "15", purpose: "591К.3", version: 1 });
 });
 
 it("a row equal to one already accepted asks «Принять ещё раз?»; «Принять все» stops there", async () => {

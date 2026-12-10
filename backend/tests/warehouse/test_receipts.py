@@ -30,7 +30,8 @@ from app.modules.warehouse.label_jobs import LabelJobRow
 from app.modules.warehouse.receipt_scan import NO_TEXT, parse_upd_text
 from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
-from app.shared.persistence import create_schema
+from app.modules.warehouse.journal import EVENT_KIND_LABELS, event_text
+from app.shared.persistence import AuditEventRow, create_schema
 from tests.factories import Actor
 from tests.pdf_samples import identity_pdf
 
@@ -257,14 +258,74 @@ def test_the_same_upd_opens_the_open_delivery_instead_of_a_second_one(stand):
     assert len(listed) == 6
 
 
-def test_a_delivery_older_than_a_day_is_not_open_any_more(stand):
-    client, _ = stand
-    first = _receipt(client)
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 11, 59)
-    assert _receipt(client)["id"] == first["id"]
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 12, 1)
-    later = _receipt(client)
+def _read_scan(sessions, articles) -> str:
+    """A stored УПД scan whose kept reading lists `articles` (one line each)."""
+    from dataclasses import replace
+
+    from app.modules.warehouse.infrastructure import WarehouseReceiptFileRow
+    from app.modules.warehouse.receipt_scan import RecognisedUpd
+    from app.modules.warehouse.scan_reading import ScanReading, reading_json
+    from app.modules.warehouse.upd_lines import UpdLine
+
+    line = UpdLine(article="", name="Разъём", quantity=Decimal("10"), unit="шт", invoice_quantity=Decimal("10"),
+                   invoice_unit="шт")
+    file_id = uuid4()
+    with sessions() as session:
+        session.add(WarehouseReceiptFileRow(id=file_id, file_name="УПД.pdf", content_type="application/pdf", size=1,
+            content=b"%", uploaded_by="Кладовщик", uploaded_at=NOW,
+            recognition=reading_json(ScanReading(RecognisedUpd(), tuple(replace(line, article=a) for a in articles)))))
+        session.commit()
+    return f"/api/stock/receipts/files/{file_id}"
+
+
+def _at(moment):
+    app.dependency_overrides[moscow_now] = lambda: moment
+
+
+def test_an_unfinished_delivery_stays_open_however_old_a_finished_one_does_not(stand):
+    """Follow-up of #1346: yesterday's (or last week's) delivery is finished in it, never in a second one of the same
+    УПД; a scanned delivery whose every line is on stock is finished — the same УПД again is a new delivery."""
+    client, sessions = stand
+    scanned = _receipt(client, scan_file=_read_scan(sessions, ["CON-001", "CON-2"]))
+    assert _accept(client, scanned["id"], labels=0).status_code == 200  # 1 of 2 lines
+    _at(datetime(2026, 10, 26, 12, 0))  # three days later
+    again = _receipt(client)
+    assert (again["id"], again["found"], again["lots_count"]) == (scanned["id"], True, 1)
+    assert {row["id"]: row["continuable"] for row in client.get("/api/stock/receipts").json()["receipts"]}[scanned["id"]]
+    assert _accept(client, scanned["id"], labels=0, article="CON-2").status_code == 200  # 2 of 2: finished
+    fresh = _receipt(client)
+    assert fresh["id"] != scanned["id"] and fresh["found"] is False
+
+
+def test_a_delivery_without_a_read_scan_is_open_for_a_week_after_its_last_row(stand):
+    client, sessions = stand
+    unread = _read_scan(sessions, [])  # a scan the model read no lines from: nothing says when the delivery is done
+    first = _receipt(client, scan_file=unread)
+    _at(datetime(2026, 10, 26, 12, 0))
+    assert _accept(client, first["id"], labels=0).status_code == 200  # its last row three days after the start
+    _at(datetime(2026, 11, 2, 11, 59))  # 7 days after that row, not after the start
+    assert _receipt(client, scan_file=unread)["id"] == first["id"]
+    _at(datetime(2026, 11, 2, 12, 1))
+    later = _receipt(client, scan_file=unread)
     assert later["id"] != first["id"] and later["found"] is False
+
+
+def test_the_open_window_compares_aware_moments_never_a_naive_aware_mix():
+    """PostgreSQL gives timestamptz back (aware, UTC); a naive moment is the Moscow wall time ERP writes. Stripping the
+    zone off the aware one would shift the week by the 3 h offset."""
+    from datetime import UTC
+
+    from app.modules.warehouse.receipts_application import delivery_open
+
+    created = datetime(2026, 10, 22, 9, 30, tzinfo=UTC)  # 12:30 in Moscow
+    assert delivery_open(upd_lines=0, accepted=0, created_at=created, last_accepted_at=None,
+                         now=datetime(2026, 10, 29, 12, 0))  # naive Moscow: 30 min before the week ends
+    assert not delivery_open(upd_lines=0, accepted=0, created_at=created, last_accepted_at=None,
+                             now=datetime(2026, 10, 29, 12, 31))
+    assert delivery_open(upd_lines=0, accepted=0, created_at=datetime(2026, 10, 22, 12, 30), last_accepted_at=None,
+                         now=datetime(2026, 10, 29, 9, 0, tzinfo=UTC))  # the other way round
+    assert delivery_open(upd_lines=2, accepted=1, created_at=datetime(2020, 1, 1), last_accepted_at=None,
+                         now=datetime(2026, 10, 29, 9, 0, tzinfo=UTC))  # unfinished scan: open however old
 
 
 def test_continue_offers_open_deliveries_that_are_not_finished(stand):
@@ -293,8 +354,8 @@ def test_continue_offers_open_deliveries_that_are_not_finished(stand):
     assert listed() == {scanned["id"]: True, typed["id"]: True}  # 1 of 2 УПД lines on stock
     assert _accept(client, scanned["id"], labels=0, article="CON-2").status_code == 200
     assert listed() == {scanned["id"]: False, typed["id"]: True}  # every line of the УПД is on stock
-    app.dependency_overrides[moscow_now] = lambda: datetime(2026, 10, 24, 12, 1)
-    assert listed() == {scanned["id"]: False, typed["id"]: False}  # a day later neither is open
+    _at(datetime(2026, 10, 30, 12, 1))  # past a week: the one without a read scan is not offered any more
+    assert listed() == {scanned["id"]: False, typed["id"]: False}
 
 
 def test_a_lot_label_request_with_a_key_prints_once_on_a_retry(stand):
@@ -311,10 +372,48 @@ def test_a_lot_label_request_with_a_key_prints_once_on_a_retry(stand):
     other = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 3, "idempotency_key": key})
     assert other.status_code == 422 and "другие данные" in other.json()["detail"]
     # «Ещё раз…» is a new request: a new key, a second job
-    more = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": str(uuid4())})
+    more = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": str(uuid4()),
+                                                                   "repeat": True})
     assert more.status_code == 200 and more.json()["job_id"] != first.json()["job_id"]
+    third = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 8, "idempotency_key": str(uuid4()),
+                                                                    "repeat": True})
+    assert third.status_code == 200
     with sessions() as session:
-        assert len(session.scalars(select(LabelJobRow)).all()) == 2
+        assert len(session.scalars(select(LabelJobRow)).all()) == 3
+        events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "warehouse.lot_label_requested")
+                                 .order_by(AuditEventRow.occurred_at)).all()
+    assert sorted((event.details["repeat"], event.details["ordinal"]) for event in events) == [
+        (False, 1), (True, 2), (True, 3)]
+    # the lot's history says it (the owner watches label reprints)
+    texts = {event_text("warehouse.lot_label_requested", event.details) for event in events}
+    assert texts == {"Этикетки напечатаны: 8 шт", "Этикетки напечатаны повторно: 8 шт · 2-й раз",
+                     "Этикетки напечатаны повторно: 8 шт · 3-й раз"}
+    assert EVENT_KIND_LABELS["warehouse.lot_label_requested"] == "Этикетки"
+
+
+def test_two_parallel_prints_with_one_key_answer_the_winners_job_never_a_500(stand, monkeypatch):
+    """The loser's journal record collides with the winner's; however the unit of work wraps that error, the loser
+    gets the winner's job."""
+    from app.modules.warehouse import labels_api
+
+    client, sessions = stand
+    lot_id = _accept(client, _receipt(client)["id"], labels=0).json()["lot"]["id"]
+    real, calls = labels_api.print_label, []
+
+    def racing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            real(*args, **kwargs)  # the parallel request with the same key wins and commits first
+            raise RuntimeError("wrapped: UNIQUE constraint failed: audit_events.id")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(labels_api, "print_label", racing)
+    key = str(uuid4())
+    answer = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 2, "idempotency_key": key})
+    assert answer.status_code == 200, answer.text
+    with sessions() as session:
+        [job] = session.scalars(select(LabelJobRow)).all()
+    assert answer.json()["job_id"] == str(job.id)
 
 
 def test_a_label_that_cannot_be_made_never_costs_the_lot(stand, monkeypatch):
