@@ -561,7 +561,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // «Исходных данных». Читается список карт и сама карта-источник; ничего не пишется, пока технолог не соберёт ЭТК.
   const emptyCard = !card.document?.build_config;
   const [copySource, setCopySource] = useState<{ card: string; from: ProjectTechcard; snap: GenSnapshot } | null>(null);
-  const [copyTaken, setCopyTaken] = useState("");
+  const [copyTaken, setCopyTaken] = useState<{ card: string; text: string } | null>(null);
   useEffect(() => {
     setCopySource(null);
     if (!emptyCard) return;
@@ -591,8 +591,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const form = withOtkFromConfig(copyOffer.snap.S.coax?.vswrMode ? back.S : withCoaxVswrFromConfig(back.S, config), config);
     setManual(emptyManual()); setComplexTopology(undefined); setAccepted({}); setFailure(null);
     setS(ensureSeparateLengths(form)); setTerEdits(back.terEdits); setCoaxAdd(back.coaxAdd); setStep("input");
-    setStatus({ text: `Настройки взяты из ${copyName}.${back.note ? ` ${back.note}.` : ""} Проверьте тираж и длины, затем «Проверить ЭТК».`, error: false });
-    setCopyTaken(card.id);
+    setStatus({ text: "", error: false });
+    // Строка над формой, а не в подвале: там ей узко, и её затирает следующее сообщение формы.
+    setCopyTaken({ card: card.id, text: `Настройки взяты из ${copyName}.${back.note ? ` ${back.note}.` : ""} Проверьте тираж и длины, затем «Проверить ЭТК».` });
   }
 
   // Правка формы снимает прошлый отказ сервера (он был о прежней форме); отказ «ЭТК изменилась» — только «Открыть свежую ЭТК».
@@ -2252,7 +2253,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     {step === "input" && restoreLine && <div className={restoreLine.warn ? "warning-inline gen-restored" : "gen-restored"} role="status">{restoreLine.text}
       {restoreLine.items.length > 0 && <details className="gen-restored-list"><summary>Не восстановлено — {restoreLine.items.length} {plural(restoreLine.items.length, "пункт", "пункта", "пунктов")}</summary>
         <ul>{restoreLine.items.map((item) => <li key={item}>{item}</li>)}</ul></details>}</div>}
-    {step === "input" && copyOffer && copyTaken !== card.id && <div className="gen-copy-offer" role="status">
+    {step === "input" && copyTaken?.card === card.id && emptyCard && <div className="gen-restored" role="status">{copyTaken.text}</div>}
+    {step === "input" && copyOffer && copyTaken?.card !== card.id && <div className="gen-copy-offer" role="status">
       <span>Это изделие уже выпускалось: <b>{copyOffer.from.project} {copyOffer.from.item_index}</b>, ревизия {copyOffer.from.revision} — {copyMatchText(snapshotKitMatch(components, copyOffer.snap))}.
         Настройки заполнят форму заново; тираж останется из этого проекта.</span>
       <button type="button" className="secondary small" onClick={takeCopy}>Взять настройки из {copyOffer.from.project} {copyOffer.from.item_index}</button>

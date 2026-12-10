@@ -84,7 +84,7 @@ it("an empty card of a repeat order offers the issued card of the same product a
   const before = connectors();
   expect(before).toBeLessThan(6);
   fireEvent.click(screen.getByRole("button", { name: "Взять настройки из 713К.4 КБ1" }));
-  expect(await screen.findAllByText(/Настройки взяты из 713К\.4 КБ1, ревизия 35\./)).not.toHaveLength(0);
+  expect(await screen.findByText(/^Настройки взяты из 713К\.4 КБ1, ревизия 35\. Проверьте тираж и длины/)).toHaveAttribute("role", "status");
   expect(connectors()).toBe(6);
   expect(screen.queryByText(/Это изделие уже выпускалось/)).toBeNull();
 });
