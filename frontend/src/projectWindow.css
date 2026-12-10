@@ -31,3 +31,28 @@
 .pw-body label.pw-check { display: flex; align-items: center; justify-content: flex-start; gap: 8px; margin-top: 8px; font-weight: 500; }
 .pw-body label.pw-check input { width: auto; margin: 0; }
 .pw-refusal { margin: -4px 0 0; font-size: 13px; }
+/* Телефон-проход 10.12.2026: окна карточки проекта. Тело не растягивается таблицей, строка действий всегда на экране. */
+.pw-body > * { min-width: 0; }
+.pw-body .stage-dialog-body { max-height: none; overflow: visible; padding-right: 0; }
+.pw-body .stage-dialog-kbs { table-layout: auto; }
+.pw-table-scroll { overflow-x: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 8px; }
+.pw-table-scroll .pw-table th, .pw-table-scroll .pw-table td { white-space: nowrap; }
+.pw-table-scroll .pw-table tbody tr:last-child td { border-bottom: 0; }
+.pw-field-error { display: block; }
+.pw-delivery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
+.pw-delivery > div { min-width: 0; }
+.pw-delivery .pw-delivery-wide { grid-column: 1 / -1; }
+.pw-delivery label { display: grid; gap: 4px; }
+.pw-delivery input, .pw-delivery select { width: 100%; min-width: 0; }
+@media (max-width: 720px) {
+  .pw-delivery { grid-template-columns: minmax(0, 1fr); }
+  .pw-foot { flex-wrap: wrap; }
+  .pw-foot-end { flex-wrap: wrap; justify-content: flex-end; }
+}
+@media (pointer: coarse) {
+  /* 100vh на телефоне включает панель браузера: окно не выше видимой части, строка действий не уезжает вниз. */
+  .page-window { max-height: calc(100dvh - 32px); }
+  .pw-form { max-height: calc(100dvh - 32px); }
+  .pw-body input, .pw-body select, .pw-body textarea { min-height: 44px; }
+  .pw-body .link-button, .pw-body .secondary.small { min-height: 44px; }
+}
