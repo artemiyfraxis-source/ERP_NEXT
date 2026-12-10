@@ -9,7 +9,9 @@ it("judges a typed value at once: one word, comma decimals; an empty value where
   expect(judge(length, "")).toBe("не записано");
   expect(judge(length, "abc")).toBe("");
   expect(judge({ kind: "number", norm: parseNorm("4855")! }, "4800")).toBe("");  // nominal only — not judged
-  expect(judge({ kind: "number", norm: parseNorm("4855")! }, "")).toBe("не записано");
+  // A nominal without tolerance (layer Ø, wire strip) is optional when empty; the press's crimp height stays required (server rule).
+  expect(judge({ kind: "number", norm: parseNorm("1,95")! }, "", "shield_od_mm")).toBe("");
+  expect(judge({ kind: "number", norm: parseNorm("2,50")! }, "", "crimp_height_mm")).toBe("не записано");
   expect(judge(null, "1")).toBe("");
   expect(judge(null, "")).toBe("");
 });

@@ -47,13 +47,18 @@ export function sourceNeeds(line: QueueLine | null, keys: ReadonlySet<string>, e
 
 export type Verdict = "в допуске" | "вне допуска" | "совпадает" | "не совпадает" | "не записано" | "";
 
+/** Параметр, у которого сервер считает пустое при номинале без допуска отличием (`press_setup_check`: высота обжима). */
+const REQUIRED_NOMINAL = new Set(["crimp_height_mm"]);
+
 /** Итог одного поля по набранному: число — по границам (без границ не судится), имя — по списку ЭТК (аппликатор — любой
- *  код «S5/M5/A2», кириллица = латиница). Пусто там, где норма есть, — «не записано»; не число — без итога. */
-export function judge(need: Need | null, typed: string): Verdict {
+ *  код «S5/M5/A2», кириллица = латиница). Пусто там, где у этой работы есть норма (допуск или имя), — «не записано»;
+ *  пусто при одном номинале (диаметры слоёв и т. п.) — не обязательно, кроме высоты обжима пресса (как на сервере);
+ *  не число — без итога. `key` — параметр модели. */
+export function judge(need: Need | null, typed: string, key = ""): Verdict {
   const text = (typed ?? "").trim();
   if (!need) return "";
   if (need.kind === "name" && (!need.text || need.text.includes(":"))) return "";
-  if (!text) return "не записано";
+  if (!text) return need.kind === "number" && need.norm.min === null && need.norm.max === null && !REQUIRED_NOMINAL.has(key) ? "" : "не записано";
   if (need.kind === "name") {
     const fits = need.applicator ? applicatorCodes(need.text).has(applicatorKey(text)) : nameCodes(need.text).has(plainKey(text));
     return fits ? "совпадает" : "не совпадает";

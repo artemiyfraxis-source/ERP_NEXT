@@ -152,8 +152,8 @@ it("ETK not readable: said in the window, the length is not carried from «ст�
   const length = screen.getByRole("row", { name: /Длина реза/ });
   const field = within(length).getByRole("textbox", { name: "Длина реза, настроено" }) as HTMLInputElement;
   expect(field.value).toBe("");
-  // The row's nominal stays the need (no tolerance known): an empty value is «не записано».
-  expect(within(length).getByText("не записано")).toBeTruthy();
+  // The row's nominal stays the need, but without a tolerance known it is not judged and an empty value is optional.
+  expect(within(length).queryByText("не записано")).toBeNull();
   fireEvent.change(field, { target: { value: "4856" } });
   fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
   await waitFor(() => expect(posts).toHaveLength(1));
@@ -180,22 +180,22 @@ it("«Нужно» comes from the chosen row: wire and strips fill the column; t
   expect(within(wire).getByText("не совпадает")).toBeTruthy();
 });
 
-it("an empty required value is «не записано» under the field and in the deviations, so «как есть» names it (the server counts it too)", async () => {
+it("an empty value with a norm for this row is «не записано» and in the deviations; an empty nominal-only value is optional", async () => {
   const posts: Post[] = [];
   const setup: UnitSetup = { ...SETUP, parameters: [...SETUP.parameters, { key: "strip_front_mm", label: "Зачистка начала", unit: "мм", source: "ЭТК", source_field: "", register: "" }] };
   mock(posts, setup, { cuts: [{ ...CUT, strip_a: "6", strip_b: null }] });
   open();
   const length = await screen.findByRole("row", { name: /Длина реза/ });
   await waitFor(() => expect(within(length).getByText(/^4.855–4.860 мм$/)).toBeTruthy());
-  fireEvent.change(within(length).getByRole("textbox"), { target: { value: "4856" } });
   const strip = screen.getByRole("row", { name: /Зачистка начала/ });
-  expect(within(strip).getByText("не записано")).toBeTruthy();
-  expect(screen.getByText("1 не записано: зачистка начала — впишите")).toBeTruthy();
+  expect(within(strip).queryByText("не записано")).toBeNull();  // 6 мм without a tolerance — optional
+  expect(within(length).getByText("не записано")).toBeTruthy();
+  expect(screen.getByText("1 не записано: длина реза — впишите")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть…" }));
-  fireEvent.change(screen.getByRole("textbox", { name: "Почему принимаете" }), { target: { value: "зачистку ставит другой станок" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Почему принимаете" }), { target: { value: "длину проверит ОТК" } });
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть" }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0].body).toMatchObject({ as_is: true, deviations: [{ parameter: "Зачистка начала", required: "6 мм", recorded: "" }] });
+  expect(posts[0].body).toMatchObject({ as_is: true, deviations: [{ parameter: "Длина реза", required: "4\u202f855 мм (0…+5), 4\u202f855–4\u202f860 мм", recorded: "" }] });
 });
 
 it("«Для чего» lists every row that can be taken, the card's «следующая» first; a blocked row is not offered", async () => {

@@ -129,14 +129,14 @@ export function MachineSetupWindow({ row, canWrite, close, saved }: { row: Machi
     const need = needs[item.key];
     const now = shown(nowOf(item));
     if (need?.kind === "number") return "";
-    if (need?.kind === "name") return judge(need, now) === "совпадает" ? now : need.applicator ? "" : need.text;
+    if (need?.kind === "name") return judge(need, now, item.key) === "совпадает" ? now : need.applicator ? "" : need.text;
     if (!item.identity && (etkError || etkLoading) && MEASURED.has(item.source)) return "";
     return now;
   };
   const typedOf = (item: Row) => values[item.key] ?? initialOf(item);
   /** «Стоит сейчас» для глаз: числа с разделителем тысяч и запятой («4 855»), имена как есть. */
   const nowShown = (item: Row) => { const now = nowOf(item); return item.unit && /^-?\d+(\.\d+)?$/.test(now) ? formatNumber(now, { digits: 3 }) : shown(now); };
-  const verdicts: Record<string, Verdict> = Object.fromEntries(rows.map((item) => [item.key, judge(needs[item.key] ?? null, typedOf(item))]));
+  const verdicts: Record<string, Verdict> = Object.fromEntries(rows.map((item) => [item.key, judge(needs[item.key] ?? null, typedOf(item), item.key)]));
   const wrongNumber = (item: Row) => Boolean(item.unit) && Boolean(typedOf(item).trim()) && !/^-?\d+([.,]\d+)?$/.test(typedOf(item).trim().replace(/\s/g, ""));
   const bad = rows.filter((item) => isBad(verdicts[item.key]));
   const { shown: mainRows, more } = orderRows(rows, (item) => Boolean(needs[item.key]), (item) => Boolean(nowOf(item)) || item.key === "wire");
