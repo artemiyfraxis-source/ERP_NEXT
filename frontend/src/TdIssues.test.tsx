@@ -23,7 +23,7 @@ function issue(over: Partial<TdIssue> = {}): TdIssue {
 }
 
 type Calls = { path: string; method: string; body: Record<string, unknown> | null }[];
-function mount(issues: TdIssue[], findings: TdFinding[] = [], extra?: (path: string, method: string) => Response | undefined) {
+function mount(issues: TdIssue[], findings: TdFinding[] = [], extra?: (path: string, method: string) => Response | undefined, etkIssued = true) {
   const calls: Calls = [];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
@@ -35,7 +35,7 @@ function mount(issues: TdIssue[], findings: TdFinding[] = [], extra?: (path: str
     if (path.endsWith("/print")) return json({ issue: issues[0], card: {}, sto_sections: {}, changes: [], sto: { designation: "СТО", revision: "1" } });
     if (path.endsWith("/api/techcards/sto?doc=003")) return json({ designation: "СТО-003" });
     if (path.endsWith("/api/techcards/sto")) return json({ designation: "СТО" });
-    if (path.endsWith("/td-issues") && method === "GET") return json(issues);
+    if (path.endsWith("/td-kit") && method === "GET") return json({ etk_issued: etkIssued, etk_revision: etkIssued ? 3 : 0, issues });
     return json(issues[0], 201);
   });
   render(<TdIssuesPanel cardId="c1" canEdit />);
@@ -56,6 +56,154 @@ it("lists issues with the column labels and dates as dd.mm.yyyy", async () => {
 it("offers «Новый выпуск» only when the card has no issues", async () => {
   mount([]);
   expect(await screen.findByRole("button", { name: "Новый выпуск" })).toBeInTheDocument();
+});
+
+it("a draft ETK gets no «Новый выпуск»: the kit is issued from an issued ETK", async () => {
+  mount([], [], undefined, false);
+  expect(await screen.findByText(/Комплект ТД выпускается с выданной ЭТК/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Новый выпуск" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Оформить извещение" })).toBeNull();
+});
+
+it("after annulling the only issue the panel offers a notice to issue the kit again", async () => {
+  mount([issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+03:00" })]);
+  expect(await screen.findByText(/Действующего комплекта ТД нет/)).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Оформить извещение" }));
+  const dialog = await screen.findByRole("dialog", { name: "Извещение об изменении" });
+  expect(within(dialog).getByLabelText("№ извещения")).toBeInTheDocument();
+});
+
+it("an issue taken from a draft ETK says to issue the ETK and offers no signing or refresh that the server refuses", async () => {
+  mount([issue({ etk_revision: 0, current_etk_revision: 0 })], [], undefined, false);
+  expect(await screen.findByText("Выпуск снят с черновика ЭТК: выдайте ЭТК — снимок обновится сам.")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Аннулировать" })).toBeInTheDocument();
+  for (const name of ["Отправить на подпись", "Обновить снимок ЭТК"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.queryByText(/сначала «Выдать ЭТК»/)).toBeNull();
+});
+
+it("after the ETK is issued such an issue asks for a snapshot refresh, signing stays hidden until then", async () => {
+  mount([issue({ etk_revision: 0, current_etk_revision: 1 })]);
+  expect(await screen.findByText(/Выпуск в работе снят с ревизии ЭТК 0, ЭТК — ревизия 1: обновите снимок ЭТК/)).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Обновить снимок ЭТК" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Отправить на подпись" })).toBeNull();
+  expect(screen.queryByText(/выдайте ЭТК — снимок обновится сам/)).toBeNull();
+});
+
+it("a signing issue from a draft ETK can only go back to draft", async () => {
+  mount([issue({ status: "signing", status_label: "на подписи", etk_revision: 0, current_etk_revision: 0 })], [], undefined, false);
+  expect(await screen.findByRole("button", { name: "Вернуть в проект" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Утвердить" })).toBeNull();
+});
+
+it("when no issue was ever approved the panel says the next issue is still numbered as a change", async () => {
+  mount([issue({ status: "annulled", status_label: "аннулирован", approved_at: null })]);
+  expect(await screen.findByText("Действующего выпуска ещё не было. Следующий выпуск будет оформлен как изменение № 1 с извещением — так устроена нумерация.")).toBeInTheDocument();
+  expect(screen.queryByText(/Выпустите комплект заново/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Оформить извещение" })).toBeInTheDocument();
+});
+
+it("annulling a never-approved draft tells which change number comes next; an approved history keeps the plain text", async () => {
+  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: null })]);
+  fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
+  const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
+  expect(within(dialog).getByText(/будет оформлен как изменение № 2 с извещением/)).toBeInTheDocument();
+});
+
+it("annulling a draft after an approved issue does not speak of a never-released kit", async () => {
+  mount([issue({ id: "i2", change_no: 1 }), issue({ status: "annulled", status_label: "аннулирован", approved_at: "2026-10-05T12:00:00+03:00" })]);
+  fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
+  const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
+  expect(within(dialog).getByText(/в лист регистрации изменений не попадёт/)).toBeInTheDocument();
+  expect(within(dialog).queryByText(/Действующего выпуска ещё не было/)).toBeNull();
+});
+
+it("no second issue is offered while one is in work, even after an annulled one", async () => {
+  mount([
+    issue({ id: "i2", change_no: 1, status: "draft" }),
+    issue({ status: "annulled", status_label: "аннулирован" }),
+  ]);
+  expect(await screen.findByRole("button", { name: "Отправить на подпись" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Оформить извещение" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Новый выпуск" })).toBeNull();
+});
+
+const annulledRun = (count: number) => Array.from({ length: count }, (_, index) => issue({
+  id: `a${index}`, change_no: count - 1 - index, status: "annulled", status_label: "аннулирован",
+  designations: { vtd: `ЮТНВ.40185.0000${index}`, mk: "", ke: "", ok: "", ok_tk: "", vm: "", vo: "" },
+}));
+
+it("history folds after 3 rows: the current issue first, annulled ones behind «История выпусков · N»", async () => {
+  mount([issue({ id: "cur", change_no: 6, status: "active", status_label: "действует" }), ...annulledRun(6)]);
+  const toggle = await screen.findByRole("button", { name: "История выпусков · 6" });
+  expect(toggle).toHaveClass("secondary"); // кнопка, а не серый текст
+  expect(toggle.querySelector(".td-chevron")).toHaveTextContent("▸");
+  expect(screen.getAllByRole("row")).toHaveLength(2); // шапка + действующий
+  expect(screen.getByRole("row", { selected: true })).toHaveTextContent("действует");
+  fireEvent.click(toggle);
+  expect(screen.getAllByRole("row")).toHaveLength(8);
+  fireEvent.click(screen.getByText("ЮТНВ.40185.00003"));
+  fireEvent.click(screen.getByRole("button", { name: "Свернуть историю выпусков" }));
+  expect(screen.getAllByRole("row")).toHaveLength(2);
+  expect(screen.getByRole("row", { selected: true })).toHaveTextContent("действует");
+});
+
+it("three issues or fewer are listed in full", async () => {
+  mount([issue({ id: "cur", change_no: 2, status: "active", status_label: "действует" }), ...annulledRun(2)]);
+  expect(await screen.findByText("ЮТНВ.40185.00001")).toBeInTheDocument();
+  expect(screen.getAllByRole("row")).toHaveLength(4);
+  expect(screen.queryByRole("button", { name: /История выпусков/ })).toBeNull();
+});
+
+it("annulment asks in an ERP window, not a browser dialog", async () => {
+  const confirm = vi.spyOn(window, "confirm");
+  const calls = mount([issue({ status: "active", status_label: "действует", version: 5 })]);
+  fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
+  const dialog = await screen.findByRole("dialog", { name: "Аннулировать выпуск" });
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Аннулировать выпуск" }));
+  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/status"))?.body).toEqual({ version: 5, to: "annulled" }));
+});
+
+it("a late answer for the previous card does not overwrite the current one", async () => {
+  let release: (value: Response) => void = () => undefined;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.includes("/projects/old/td-kit")) return new Promise<Response>((resolve) => { release = resolve; });
+    if (path.endsWith("/td-kit")) return json({ etk_issued: true, etk_revision: 3, issues: [issue({ id: "new", status: "active", status_label: "действует" })] });
+    return json({ findings: [] });
+  });
+  const view = render(<TdIssuesPanel cardId="old" canEdit />);
+  view.rerender(<TdIssuesPanel cardId="new" canEdit />);
+  expect(await screen.findByText("действует")).toBeInTheDocument();
+  release(json({ etk_issued: false, etk_revision: 0, issues: [] }));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.getByText("действует")).toBeInTheDocument();
+  expect(screen.queryByText(/выдать ЭТК/i)).toBeNull();
+});
+
+it("a new ETK revision from the screen reloads the block", async () => {
+  let issued = false;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (String(input).endsWith("/td-kit")) return json({ etk_issued: issued, etk_revision: issued ? 1 : 0,
+      issues: issued ? [issue({ status: "active", status_label: "действует", created_by: "система" })] : [] });
+    return json({ findings: [] });
+  });
+  const view = render(<TdIssuesPanel cardId="c1" canEdit revision={0} />);
+  expect(await screen.findByText(/сначала «Выдать ЭТК»/)).toBeInTheDocument();
+  issued = true;
+  view.rerender(<TdIssuesPanel cardId="c1" canEdit revision={1} />);
+  expect(await screen.findByText("действует")).toBeInTheDocument();
+  expect(screen.queryByText(/сначала «Выдать ЭТК»/)).toBeNull();
+});
+
+it("a normcontrol finding shows the operation code as a grey suffix, not inside the text", async () => {
+  mount([issue()], [
+    { code: "no_sto_section", severity: "warning", operation_key: "CTRL_VSWR_coax::A::", text: "Операция 19 «Контроль КСВН»: нет раздела СТО типовых дефектов" },
+    { code: "no_time_norm", severity: "warning", operation_key: "CTRL_VSWR_coax::A::", text: "Операция 19 «Контроль КСВН»: не задана норма времени" },
+  ]);
+  const item = await screen.findByText(/нет раздела СТО/);
+  expect(item.querySelector(".td-finding-op-code")).toHaveTextContent("CTRL_VSWR_coax");
+  expect(screen.getByText(/не задана норма времени/).querySelector(".td-finding-op-code")).toBeNull(); // код — только где правят по коду
 });
 
 it("warns when the active kit lags behind the ETK and opens the notice form", async () => {

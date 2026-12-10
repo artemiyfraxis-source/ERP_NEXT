@@ -2,6 +2,7 @@
 
 import csv
 import json
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -191,6 +192,52 @@ def test_change_needs_notice_and_reason():
         snapshot=first.snapshot, existing=[first.moved("annulled", NOW)], next_sequence=7, actor="И", now=NOW,
     )
     assert (second.change_no, second.sequence_no) == (1, first.sequence_no)
+
+
+def test_draft_etk_snapshot_cannot_be_issued_signed_or_resnapshotted():
+    """Черновик ЭТК (ревизия 0) — не основание для комплекта ТД: открыть, подписать и пересъёмкой сделать снимок
+    черновика нельзя; аннулировать выпуск, снятый с черновика до этого правила, можно — тупика нет."""
+    issued = _issue()
+    draft_snapshot = {**issued.snapshot, "revision": 0}
+    value = parse_input({"method_code": "85", "signatories": _people(), "workshop": "Цех", "site": "ЦАР"})
+    with pytest.raises(TdIssueInvalid, match="Сначала выдайте ЭТК"):
+        TdIssue.open(card_id=uuid4(), value=value, snapshot=draft_snapshot, existing=[], next_sequence=1, actor="И", now=NOW)
+    with pytest.raises(TdIssueInvalid, match="Сначала выдайте ЭТК"):
+        issued.resnapshot(draft_snapshot)
+    legacy = replace(issued, etk_revision=0, snapshot=draft_snapshot)  # выпуск с черновика, открытый до правила
+    with pytest.raises(TdIssueInvalid, match="ревизия 0"):
+        legacy.moved("signing", NOW)
+    with pytest.raises(TdIssueInvalid):
+        replace(legacy, status="signing").moved("active", NOW)
+    assert legacy.moved("annulled", NOW).status == "annulled"
+    assert replace(legacy, status="signing").moved("draft", NOW).status == "draft"
+    refreshed = legacy.resnapshot(issued.snapshot)  # ЭТК выдана — снимок обновлён, выпуск идёт на подпись
+    assert refreshed.etk_revision == 3 and refreshed.moved("signing", NOW).status == "signing"
+
+
+def test_new_change_opens_after_every_issue_is_annulled():
+    first = _issue()
+    annulled = first.moved("signing", NOW).moved("active", NOW).moved("annulled", NOW)
+    value = parse_input({"method_code": "85", "signatories": _people(), "notice_no": "ИИ-2", "reason": "Перевыпуск",
+                         "workshop": "Цех", "site": "ЦАР"})
+
+    reopened = TdIssue.open(card_id=first.project_card_id, value=value, snapshot=first.snapshot,
+                            existing=[annulled], next_sequence=9, actor="И", now=NOW)
+
+    assert (reopened.status, reopened.change_no, reopened.sequence_no) == ("draft", 1, first.sequence_no)
+
+
+def test_normcontrol_names_operations_in_russian_without_template_codes():
+    operations = [
+        _operation(position=19, code="CTRL_VSWR_coax", title="CTRL_VSWR_coax | Контроль КСВН", times={"operation_seconds": ""}),
+        _operation(position=20, code="MARK_CONN_PAINT", title="MARK_CONN_PAINT | Цветовая маркировка", connector="B"),
+    ]
+    texts = [item["text"] for item in normcontrol(_issue(operations, reference={}))]
+
+    assert "Операция 19 «Контроль КСВН»: не задана норма времени" in texts
+    assert "Операция 19 «Контроль КСВН»: нет раздела СТО типовых дефектов" in texts
+    assert "Операция 20 «Цветовая маркировка»: нет раздела СТО типовых дефектов" in texts
+    assert not [text for text in texts if "CTRL_VSWR" in text or "MARK_CONN" in text or "|" in text]
 
 
 def test_every_known_operation_family_has_an_sto_section():

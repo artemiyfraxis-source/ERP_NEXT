@@ -69,10 +69,12 @@ SYSTEM_ACTOR = "система"
 # Внутренний код латиницей с подчёркиванием (cutWireStrip не ловится — у него нет «_»; INS_гофра — кириллица).
 # Коды операций БД.ОП. Только эти семейства: слово с «_» в наименовании по КД заказчика («…100mm LED_STRIP», 719К.2
 # КБ11) — часть наименования изделия, не наш код. Префикс шаблона — «КОД | название», в коде бывают запятые
-# («INS_terminal_2,54-6,3 | Монтаж терминалов»).
+# («INS_terminal_2,54-6,3 | Монтаж терминалов»). Префиксом считается и любое слово без пробелов с латиницей или «_»
+# перед « | » («CTRL_VSWR_coax | Контроль КСВН», «MARK_CONN_PAINT | Цветовая маркировка»): в замечаниях и печати —
+# только русское название.
 _OP_FAMILY = r"(?:CUT|STRIP|PRS|SDR|HEAT|INS|MOLD|OTK|TWIST|TWST|US|PREP|LASER|PRINT|BOX|BUY)"
 _LATIN_CODE = re.compile(rf"\b{_OP_FAMILY}_[A-Za-z0-9_]+")
-_CODE_PREFIX = re.compile(rf"^\s*{_OP_FAMILY}(?:_[^|]*|\+[^|]*)?\s*\|\s*")
+_CODE_PREFIX = re.compile(rf"^\s*(?:{_OP_FAMILY}(?:_[^|]*|\+[^|]*)?|(?=[^|\s]*[A-Za-z_])[^|\s]+)\s*\|\s*")
 
 
 class TdIssueError(Exception):
@@ -176,6 +178,17 @@ def with_signers(
     return result
 
 
+NOT_ISSUED = "Сначала выдайте ЭТК: комплект ТД выпускается только с выданной ревизии ЭТК"
+
+
+def _require_issued_snapshot(snapshot: dict[str, Any]) -> None:
+    """Снимок — карта с документом и выданной ревизией (≥ 1): у черновика ЭТК ревизия 0, комплект с него не выпускается."""
+    if not isinstance(snapshot.get("document"), dict):
+        raise TdIssueConflict("У карты нет электронной техкарты: выпускать нечего")
+    if int(snapshot.get("revision") or 0) < 1:
+        raise TdIssueInvalid(NOT_ISSUED)
+
+
 def _require_notice(change_no: int, value: TdIssueInput) -> None:
     if change_no > 0 and not (value.notice_no and value.reason):
         raise TdIssueInvalid(f"Изменение {change_no}: укажите номер извещения и причину изменения")
@@ -217,9 +230,10 @@ class TdIssue:
         next_sequence: int, actor: str, now: datetime,
     ) -> "TdIssue":
         """Новый выпуск карты (draft): номер изменения — следующий после последнего выпуска карты, порядковый номер —
-        карты, а у первого выпуска — следующий свободный. Пока у карты есть выпуск в работе, второй не открывается."""
-        if not isinstance(snapshot.get("document"), dict):
-            raise TdIssueConflict("У карты нет электронной техкарты: выпускать нечего")
+        карты, а у первого выпуска — следующий свободный. Пока у карты есть выпуск в работе, второй не открывается.
+        Черновик ЭТК (ревизия 0) не выпускается. Все выпуски карты аннулированы — открывается следующее изменение
+        (по извещению), карта не остаётся без пути к действующему комплекту."""
+        _require_issued_snapshot(snapshot)
         open_issue = next((issue for issue in existing if issue.status in {"draft", "signing"}), None)
         if open_issue is not None:
             raise TdIssueConflict(
@@ -259,8 +273,7 @@ class TdIssue:
 
     def resnapshot(self, snapshot: dict[str, Any]) -> "TdIssue":
         self._draft_only("Обновить снимок ЭТК")
-        if not isinstance(snapshot.get("document"), dict):
-            raise TdIssueConflict("У карты нет электронной техкарты: выпускать нечего")
+        _require_issued_snapshot(snapshot)
         return replace(
             self, version=self.version + 1, snapshot=snapshot, etk_revision=int(snapshot.get("revision") or 0),
         )
@@ -270,6 +283,10 @@ class TdIssue:
             raise TdIssueInvalid(f"Неизвестный статус выпуска «{to}»")
         if (self.status, to) not in TRANSITIONS:
             raise TdIssueConflict(f"Выпуск «{STATUS_LABELS[self.status]}» нельзя перевести в «{STATUS_LABELS[to]}»")
+        if to in {"signing", "active"} and self.etk_revision < 1:
+            # Выпуск, снятый с черновика ЭТК до этого правила: аннулировать можно, подписать — только после выдачи ЭТК
+            # и «Обновить снимок ЭТК».
+            raise TdIssueInvalid(f"{NOT_ISSUED}. Выпуск снят с черновика (ревизия 0): выдайте ЭТК и обновите снимок")
         if to == "signing":
             blocking = [item for item in normcontrol(self) if item["severity"] == "blocking"]
             if blocking:
@@ -406,7 +423,7 @@ def normcontrol(issue: TdIssue) -> list[dict[str, Any]]:
         if sto_section(code) is None and not outside_sto(code):
             found.append(_finding(
                 "no_sto_section", "warning", key,
-                f"{label}: для операции {code or 'без кода'} нет раздела СТО типовых дефектов",
+                f"{label}: нет раздела СТО типовых дефектов",
             ))
     if defaulted:
         found.append(_finding(

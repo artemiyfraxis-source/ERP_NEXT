@@ -21,6 +21,7 @@ from app.workflows.td_auto import default_signers
 
 from .api import EtkCards, etk_cards, operation_grade_reference, techcards_uow_factory
 from .application import UnitOfWork
+from .project_cards import TechcardStatus
 from .td_issues import (
     TdIssue, TdIssueError, TdIssueNotFound, change_rows, create_issue, edit_issue, move_issue, normcontrol,
     parse_input, print_card, resnapshot_issue, sto_reference_of, sto_sections, with_signers, with_td_ops,
@@ -119,6 +120,25 @@ def td_issues(
             raise HTTPException(status_code=404, detail="Карточка проекта не найдена")
         issues = uow.td_issues.for_card(card_id)
     return [issue.view(card.revision) for issue in issues]
+
+
+@router.get("/techcards/projects/{card_id}/td-kit", dependencies=[Depends(techcards_view_principal)])
+def td_kit(
+    card_id: UUID,
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict[str, Any]:
+    """Блок «Комплект ТД» одним запросом (frontend/src/tdKitApi.ts TdKit): выдана ли ЭТК и её ревизия — без них блок не
+    отличит черновик (выпуск нельзя) от выданной карты без выпусков (выпуск можно) — и выпуски карты, новые сверху."""
+    with uow_factory() as uow:
+        card = uow.techcards.get(card_id)
+        if card is None:
+            raise HTTPException(status_code=404, detail="Карточка проекта не найдена")
+        issues = uow.td_issues.for_card(card_id)
+    return {
+        "etk_issued": card.status is TechcardStatus.ISSUED and card.revision >= 1,
+        "etk_revision": card.revision,
+        "issues": [issue.view(card.revision) for issue in issues],
+    }
 
 
 @router.post("/techcards/projects/{card_id}/td-issues", status_code=201)

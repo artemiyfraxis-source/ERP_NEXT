@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { createTdIssue, failureText, updateTdIssue } from "./api";
 import { PageWindow } from "./PageWindow";
 import type { TdIssue, TdIssueInput, TdSignatories, TdSignatory } from "./tdTypes";
+import "./TdIssuesPanel.css";
 
 export const TD_LITERAS: ReadonlyArray<{ value: string; label: string }> = [
   { value: "", label: "без литеры" },
@@ -83,9 +84,10 @@ export function TdIssueWindow({ cardId, issue, previous, isFirst, close, onSaved
   }
 
   const title = issue ? `Правка выпуска ${issue.designations.vtd}` : needsNotice ? "Извещение об изменении" : "Новый выпуск комплекта ТД";
-  return <PageWindow label={title} width={860} close={close}>
+  return <PageWindow label={title} width={960} close={close}>
     <form className="panel td-form" onSubmit={(event) => void save(event)}>
-      <div className="td-head"><h2>{title}</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></div>
+      <div className="td-head"><h2>{title}</h2>
+        <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></div>
       <div className="td-form-top">
         <label>Литера
           <select value={litera} onChange={(event) => setLitera(event.target.value)}>
@@ -117,9 +119,9 @@ export function TdIssueWindow({ cardId, issue, previous, isFirst, close, onSaved
       </table>
       {problems.length > 0 && <div className="error-banner" role="alert">{problems.map((text) => <div key={text}>{text}</div>)}</div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="td-actions">
-        <button type="submit" className="primary" disabled={busy}>{issue ? "Сохранить" : needsNotice ? "Оформить извещение" : "Создать выпуск"}</button>
+      <div className="td-window-actions">
         <button type="button" className="secondary" onClick={close}>Отмена</button>
+        <button type="submit" className="primary" disabled={busy}>{issue ? "Сохранить" : needsNotice ? "Оформить извещение" : "Создать выпуск"}</button>
       </div>
     </form>
   </PageWindow>;
