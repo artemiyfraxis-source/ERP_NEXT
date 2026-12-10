@@ -115,7 +115,7 @@ class Shop:
         app.dependency_overrides[moscow_now] = lambda: moment
         app.dependency_overrides[moscow_today] = lambda: moment.date()
 
-    def issue(self, index: str, *, project: str = "708К.1") -> ProjectTechcard:
+    def issue(self, index: str, *, project: str = "708К.1", run: str = "10") -> ProjectTechcard:
         config = {"ops": [
             {"type": "prsTerm", "stage": "Опрессовка терминалов", "opNumber": "PRS", "tOp": 30, "tPrep": 1800,
              "ep": {"termArt": "T-1"}},
@@ -128,7 +128,7 @@ class Shop:
                 {"code": "PRS", "connector": "1", "side": "", "type": "prsTerm", "fields": {"applicator": "A19"}},
                 {"code": "ASM", "connector": "2", "side": "", "type": "insHousing", "connector_article": "XP-6"},
             ],
-            "build_config": config, "kit": {"part_quantity": "10"},
+            "build_config": config, "kit": {"part_quantity": run},
         }, at(7)).issue(at(7))
         with app.state.techcards_uow_factory() as uow:
             uow.techcards.save(card)
@@ -136,7 +136,7 @@ class Shop:
         return card
 
     def launch(self, index: str) -> dict:
-        card = self.issue(index)
+        card = self.issue(index, run="20")  # запуск сверх тиража КБ — 409 (PB-2a-B2 п. 4)
         response = self.http.post(
             "/api/production/tasks", headers={"Idempotency-Key": f"launch-{index.encode().hex()}"},
             json={"techcard_id": str(card.id), "quantity": 20, "deadline": "2026-10-02"},

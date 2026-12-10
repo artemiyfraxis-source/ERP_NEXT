@@ -63,7 +63,7 @@ def test_task_keeps_the_document_of_its_launch_revision_and_shows_the_notice(pro
 
 def test_a_new_launch_takes_the_latest_revision(production_api):  # noqa: F811
     client, _ = production_api
-    first = _launch(client)
+    first = _launch(client, quantity=5)  # тираж КБ 10: второй запуск на 5 — в пределах тиража
     _journal_current(first["techcard_id"])
     _new_revision(first["techcard_id"], "rev-2")
 

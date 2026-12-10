@@ -97,7 +97,7 @@ def _staff():
 
 
 def _launch(client, key, project, index, quantity, **extra):
-    card = issue_card(project, index, OPS)
+    card = issue_card(project, index, OPS, run=str(max(10, quantity)))  # запуск сверх тиража КБ — 409
     response = client.post("/api/production/tasks", headers={"Idempotency-Key": key},
                            json={"techcard_id": str(card.id), "quantity": quantity, **extra})
     assert response.status_code == 200, response.text

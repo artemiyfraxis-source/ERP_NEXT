@@ -9,6 +9,7 @@ import { BoxLabelPanel, BoxName, boxTitle } from "./BoxLabel";
 import { feedsText, isFirst, previousStage, taskItemLabel } from "./productionGraph";
 import { stepKey } from "./productionShared";
 import { parseDecimal } from "./decimalInput";
+import { CountStepper, wholePieces } from "./CountStepper";
 import { requirementsOf } from "./PfTaskBlocks";
 import { PageWindow } from "./PageWindow";
 import { canSee } from "./navigation";
@@ -123,12 +124,6 @@ const pcs = (value: number) => String(value).replace(".", ",");
 /** Больше миллиона штук за одну сдачу не бывает (как у ручной выработки на сервере) — и число не уйдёт как «1e+21». */
 const MAX_PIECES = 1_000_000;
 
-/** Целые штуки ≥ 0 из поля («12», «1 000»); пусто — `empty`, иначе null, если это не целое неотрицательное число. */
-function wholePieces(text: string, empty: number | null): number | null {
-  if (!text.trim()) return empty;
-  const value = parseDecimal(text);
-  return value !== null && Number.isInteger(value) && value >= 0 ? value : null;
-}
 
 /** Проверка сдачи до запроса (сервер проверяет то же сам): `block` — «Сдать» серая с причиной, `warn` — сдать можно.
  *  `limit` — сколько можно сдать из взятых коробок, `left` — сколько осталось по этапу, `share` — сколько осталось от доли. */
@@ -193,19 +188,6 @@ function useFormError(mutate: (key: string, operation: () => Promise<unknown>) =
     }
   });
   return { error, setError, run };
-}
-
-/** Число штук крупным полем с «−» / «+» (палец в перчатке, клавиатура не нужна для ±1): «Сдать работу», «Исправить коробку». */
-function CountField({ label, aria, value, onChange, floor, busy }: { label: string; aria: string; value: string; onChange: (value: string) => void; floor: number; busy: boolean }) {
-  const step = (delta: number) => onChange(String(Math.max(floor, (wholePieces(value, 0) ?? 0) + delta)));
-  return <div className="mw-count">
-    <span className="mw-count-label">{label}</span>
-    <div className="mw-count-row">
-      <button type="button" className="secondary mw-step" aria-label={`${label}: меньше на 1`} disabled={busy || (wholePieces(value, 0) ?? 0) <= floor} onClick={() => step(-1)}>−</button>
-      <input className="mw-num" aria-label={aria} type="text" inputMode="numeric" autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
-      <button type="button" className="secondary mw-step" aria-label={`${label}: больше на 1`} disabled={busy} onClick={() => step(1)}>+</button>
-    </div>
-  </div>;
 }
 
 // Сдача начатой работы (редизайн 10.12, макет «Сдать работу»): годные и брак — крупные поля с «−» / «+» (палец в перчатке,
@@ -276,7 +258,7 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     return result;
   });
   const counter = (label: string, aria: string, value: string, set: (value: string) => void, floor: number) =>
-    <CountField label={label} aria={aria} value={value} floor={floor} busy={busy} onChange={edit(set)} />;
+    <CountStepper label={label} aria={aria} value={value} floor={floor} busy={busy} onChange={edit(set)} />;
   const boxes = session.input_boxes ?? [];
   const where = boxes.length ? ` в ${boxes.length > 1 ? "коробках" : "коробке"} ${boxes.join(", ")}` : "";
   const facts = <>
@@ -501,7 +483,7 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
     if (closeAsk === openedAsk.current) return;
     if (dirty && !busy) setAskClose(true); else if (!busy) onCancel();
   }, [closeAsk]); // eslint-disable-line react-hooks/exhaustive-deps
-  const counter = (label: string, aria: string, value: string, set: (value: string) => void) => <CountField label={label} aria={aria} value={value} floor={0} busy={busy} onChange={edit(set)} />;
+  const counter = (label: string, aria: string, value: string, set: (value: string) => void) => <CountStepper label={label} aria={aria} value={value} floor={0} busy={busy} onChange={edit(set)} />;
   return <div className="panel mo-submit-window mw-correct">
     <div className="manual-stock-head"><div><h2>Исправить коробку {boxTitle(box)}</h2><small>{box.item} · {stage}{selected ? ` · было: ${shown(selected.good_quantity)} годных, ${shown(selected.defect_quantity)} брак` : ""}</small></div>
       <button type="button" className="win-x" aria-label="Закрыть" onClick={() => { if (!busy) { if (dirty) setAskClose(true); else onCancel(); } }}>×</button></div>

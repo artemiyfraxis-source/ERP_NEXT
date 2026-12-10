@@ -95,7 +95,7 @@ def issue(index: str, *, project: str = "708К", terminal: str = "T-1", height: 
 def launch(client: TestClient, index: str, *, project: str = "708К", terminal: str = "T-1",
            height: str = "1,14 - 1,24", deadline: str = "2026-10-02", quantity: int = 50) -> dict:
     """Выданная техкарта и запущенное по ней задание."""
-    card = issue(index, project=project, terminal=terminal, height=height)
+    card = issue(index, project=project, terminal=terminal, height=height, part_quantity=str(quantity))
     response = client.post(
         "/api/production/tasks", headers={"Idempotency-Key": f"autoplan-{(project + index).encode().hex()}"},
         json={"techcard_id": str(card.id), "quantity": quantity, "deadline": deadline},

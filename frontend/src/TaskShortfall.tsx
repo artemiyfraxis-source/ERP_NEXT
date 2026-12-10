@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
+import { CountStepper } from "./CountStepper";
 import { parseDecimal } from "./decimalInput";
 import { formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
@@ -66,7 +67,7 @@ export function ShortCloseWindow({ task, close, refresh }: { task: ShortTask; cl
 }
 
 /** «Сдать после доработки»: брак с решением «Доработка» — снова годные того же этапа, не больше оставшегося. Число —
- *  тем же счётчиком «−» / «+», что в окне «Сдать работу» (текстовое поле, `parseDecimal`, целые штуки). Ключ повтора
+ *  общим счётчиком «−» / «+» окна «Сдать работу» (`CountStepper`: текстовое поле, целые штуки). Ключ повтора
  *  живёт до определённого ответа сервера: потерянный ответ и повторное «Сдать» не сдают второй раз. */
 function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
   defect: StageDefect; operation: ShortOperation; operatorId?: string; close: () => void; refresh: Refresh;
@@ -79,11 +80,6 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
   const value = parseDecimal(quantity);
   const problem = value === null || !Number.isInteger(value) || value < 1 ? "Целое число штук, не меньше 1"
     : value > left ? `Доработать можно не больше ${pieces(left)}` : "";
-  const step = (delta: number) => {
-    const current = value !== null && Number.isInteger(value) ? value : 0;
-    setQuantity(String(Math.min(left, Math.max(1, current + delta))));
-    setError("");
-  };
   async function submit() {
     if (value === null || problem) return;
     setBusy(true);
@@ -110,17 +106,10 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
         <dt>Брак</dt><dd className="tabular">{pieces(defect.quantity)}</dd>
         <dt>Уже доработано</dt><dd className="tabular">{pieces(defect.reworked)}</dd>
       </dl>
-      <div className="mw-count short-field">
-        <span className="mw-count-label" id="rework-label">Доработано, шт</span>
-        <div className="mw-count-row">
-          <button type="button" className="secondary mw-step" aria-label="Доработано: меньше на 1"
-            disabled={busy || value === null || value <= 1} onClick={() => step(-1)}>−</button>
-          <input className="mw-num" name="rework-quantity" type="text" inputMode="numeric" autoComplete="off"
-            aria-labelledby="rework-label" value={quantity} aria-invalid={Boolean(problem)} aria-describedby={problem ? "rework-problem" : undefined}
-            onChange={(event) => { setQuantity(event.target.value); setError(""); }} />
-          <button type="button" className="secondary mw-step" aria-label="Доработано: больше на 1"
-            disabled={busy || (value !== null && value >= left)} onClick={() => step(1)}>+</button>
-        </div>
+      <div className="short-field">
+        <CountStepper label="Доработано, шт" aria="Доработано, шт" stepLabel="Доработано" name="rework-quantity" value={quantity}
+          floor={1} max={left} busy={busy} invalid={Boolean(problem)} describedBy={problem ? "rework-problem" : undefined}
+          onChange={(next) => { setQuantity(next); setError(""); }} />
       </div>
       {problem && <small id="rework-problem" className="short-problem">{problem}</small>}
       {error && <div className="error-banner" role="alert">{error}</div>}

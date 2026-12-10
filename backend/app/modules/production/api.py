@@ -67,7 +67,7 @@ from .domain import (
 )
 from .flow import EARLY_LIMIT, EARLY_NOTICE
 from .launchable import (
-    item_id, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
+    item_id, kb_runs, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
     norms_outdated, route_from_document, semifinished_steps, stage_name,
 )
 from .plan import kit_stage_key
@@ -2111,6 +2111,14 @@ def launchable(
     return {"items": items}
 
 
+def _kb_run(techcards_factory: Callable[[], TechcardsUnitOfWork], project: str, index: str) -> int | None:
+    """Тираж КБ для запуска (`launchable.kb_runs`: набор, нет — партия последней выданной ЭТК); None — не задан."""
+    with techcards_factory() as techcards:
+        cards = [card for card in techcards.techcards.for_project(project) if card.status is TechcardStatus.ISSUED]
+        kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
+    return kb_runs(cards, kitsets).get(kit_stage_key(project, index))
+
+
 def _ready(techcards_factory: Callable[[], TechcardsUnitOfWork], closed: frozenset[str] = frozenset()):
     """КБ с выданной техкартой, тиражом из набора и маршрутом (ready_cards); closed — КБ после склада, не к запуску."""
     with techcards_factory() as techcards:
@@ -2178,6 +2186,7 @@ def launch(
         operations = launch_operations(route, payload.quantity)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    run = _kb_run(techcards_factory, card.project, card.item_index)
     # Решено агентом: ERP хранит в задании изделие индексом КБ (как план и приёмка ГП), а не «проект+индекс».
     response = _run(lambda: launch_production(LaunchProductionCommand(
         idempotency_key=idempotency_key, project=card.project, item=card.item_index,
@@ -2186,10 +2195,12 @@ def launch(
         operations=operations, actor=principal.actor, now=now,
         techcard_id=card.id, techcard_revision=card.revision if card.revision >= 1 else None,
         cutting_document=card.document, issue_separately=payload.issue_separately,
-        cutting_card_version=card.version,
+        cutting_card_version=card.version, kb_run=run,
     ), uow_factory()))
     # Схема полуфабрикатов не подошла — задание идёт цепочкой; экран заданий показывает warnings мастеру.
     response["warnings"] = list(planned.warnings)
+    if run is None:
+        response["warnings"].append(f"Тираж КБ {card.project} {card.item_index} не задан — запуск не сверен с тиражом")
     from .cutting import cutting_recipes
     from .cutting_batch import machine_rows
     with uow_factory() as uow:

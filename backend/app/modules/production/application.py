@@ -216,6 +216,14 @@ class LaunchProductionCommand:
     cutting_site: str | None = None
     cutting_card_version: int | None = None
     issue_separately: bool = False
+    # Тираж КБ (набор, нет — партия выданной ЭТК; `launchable.kb_runs` / `ReadyCard.quantity`): жёсткий предел запуска
+    # (владелец 29.10: «больше тиража нет»). None — тираж не известен, запуск без проверки (вызывающий предупреждает).
+    kb_run: int | None = None
+
+
+class KbRunExceeded(ConcurrentProductionUpdate):
+    """Новое задание вывело бы запущенное по КБ за её тираж (409): «по КБ уже запущено N из M — можно запустить не
+    больше K». Уже запущенное сверх тиража (старые данные) не трогается — отказывает только новый запуск."""
 
 
 @dataclass(frozen=True)
@@ -395,6 +403,7 @@ def launch_task(command: LaunchProductionCommand, uow: UnitOfWork) -> tuple[Prod
             seen = uow.production.last_launch_seqs((command.techcard_id,)).get(command.techcard_id, 0)
         launch_seq = seen + 1
     uow.production.lock_projects(projects=(command.project,))
+    check_kb_run(command.project, command.item, command.quantity, command.kb_run, uow)
     task = ProductionTask.create(
         number=uow.production.reserve_number(),
         source_idempotency_key=key,
@@ -427,6 +436,24 @@ def launch_task(command: LaunchProductionCommand, uow: UnitOfWork) -> tuple[Prod
             uow.cutting.attach(task, recipe, command.now, uow.production, separate=command.issue_separately,
                                document=command.cutting_document, card_version=command.cutting_card_version)
     return task, True
+
+
+def check_kb_run(project: str, item: str, quantity: int, run: int | None, uow: UnitOfWork) -> None:
+    """Тираж КБ — жёсткий предел запуска (владелец 29.10): запущенное по КБ (не отменённые задания; «Выполнено» с
+    недостачей — без неё, `launched_quantity`) + новое ≤ тиража, иначе 409. Один путь для «Создать задание», доски,
+    «Записать готовыми», «Запустить готовые» и автоплана — под замком проекта (`launch_task`), поэтому два запуска
+    подряд не проскочат оба. run None — тираж не известен: не проверяется."""
+    if run is None:
+        return
+    key = kit_stage_key(project, item)
+    launched = launched_quantity(uow.production.for_project(project)).get(key, 0)
+    if launched + quantity <= run:
+        return
+    left = max(run - launched, 0)
+    raise KbRunExceeded(
+        f"По КБ {project} {item} уже запущено {launched} из {run} шт — "
+        + (f"можно запустить не больше {left} шт" if left else "запускать больше нечего")
+    )
 
 
 def _task(command_task_id: UUID, expected_version: int, uow: UnitOfWork) -> ProductionTask:
