@@ -3,7 +3,7 @@ import { failureText, type Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { downtimeApi } from "./downtimeApi";
 import { EMPTY, formatDayMonth, formatNumber, formatWallMoment, formatWallTime, kbLabel } from "./format";
-import { openPlace, visibleNav } from "./navigation";
+import { openPlace, setUrlParam, urlParam, visibleNav } from "./navigation";
 import { shopNowApi, type ShopMachine, type ShopNow as ShopNowData, type ShopNowPerson, type ShopWaiting } from "./shopNowApi";
 import "./shopNow.css";
 
@@ -12,7 +12,9 @@ import "./shopNow.css";
    Действие строки — в самой строке; новых команд нет: «Закончить простой» — та же команда, что у карточки задания,
    остальное ведёт туда, где это делают (карточка задания, план, «Компетенции», проект, комплектация, станок). */
 
-/** Как часто открытый экран перечитывается сам — только пока вкладка видна. */
+/** Как часто открытый экран перечитывает людей и станки — только пока вкладка браузера видна и выбрана «Цех сейчас»
+    (вкладка «Ресурсного планирования» снимается с экрана при переходе на другую). «Ждёт и стоит» — при открытии и по
+    «Обновить». */
 export const SHOP_REFRESH_MS = 60_000;
 
 export interface ShopNowProps {
@@ -28,7 +30,7 @@ export interface ShopNowProps {
 const STATE_TONE: Record<string, string> = {
   работает: "ok", пауза: "warn", простой: "danger", отсутствует: "neutral", свободен: "info",
   просрочено: "danger", стоит: "warn",
-  наладка: "info", авария: "danger", "нет связи": "warn",
+  наладка: "info", "нет связи": "neutral",
 };
 
 function StateWord({ word }: { word: string }) {
@@ -44,8 +46,9 @@ export function waitingWord(item: ShopWaiting): string {
 
 /** Что сейчас занимает человека — одним значением: операция, причина простоя или отсутствие. */
 export function personNow(person: ShopNowPerson): string {
+  // Простой сильнее работы (как полоса «Сейчас» монтажника): причина простоя, а работа — в «КБ».
+  if (person.state === "простой" && person.downtime) return `Простой: ${person.downtime.reason_name}`;
   if (person.work) return person.work.stage;
-  if (person.downtime) return person.downtime.reason_name;
   if (person.absence) return `${person.absence.kind.toLowerCase()} до ${formatDayMonth(person.absence.to)}`;
   return EMPTY;
 }
@@ -57,8 +60,8 @@ function personKb(person: ShopNowPerson): { label: string; taskId: string | null
 }
 
 function personSince(person: ShopNowPerson): string {
+  if (person.state === "простой" && person.downtime) return formatWallTime(person.downtime.since);
   if (person.work) return formatWallTime(person.work.paused_since ?? person.work.since);
-  if (person.downtime) return formatWallTime(person.downtime.since);
   return "";
 }
 
@@ -67,7 +70,9 @@ const narrowScreen = () => typeof window !== "undefined" && window.innerWidth < 
 
 export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowProps) {
   const [data, setData] = useState<ShopNowData | null>(null);
-  const [site, setSite] = useState("");
+  // Участок и чипы переживают переход между вкладками: участок — в адресе (?site=), чипы — в памяти таблицы.
+  const [site, setSiteState] = useState(() => urlParam("site"));
+  const setSite = (name: string) => { setSiteState(name); setUrlParam("site", name); };
   const [loadError, setLoadError] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -90,19 +95,32 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
     }
   }, []);
 
+  // Люди и станки — лёгкое чтение: ответ кладётся поверх открытого, «Ждёт и стоит» не трогается.
+  const poll = useCallback(async (wanted: string) => {
+    const mine = ++seq.current;
+    try {
+      const live = await shopNowApi.people(wanted);
+      if (mine !== seq.current) return;
+      setData((current) => (current ? { ...current, ...live } : current));
+      setLoadError("");
+    } catch (reason) {
+      if (mine === seq.current) setLoadError(failureText(reason, "Не удалось обновить «Цех сейчас»"));
+    }
+  }, []);
+
   useEffect(() => { void load(site); }, [load, site]);
-  // Открыт весь день на ПК мастера: перечитывается раз в минуту и при возврате на вкладку, но не в скрытой вкладке и не
-  // посреди действия.
+  // Открыт весь день на ПК мастера: люди и станки перечитываются раз в минуту и при возврате на вкладку, но не в скрытой
+  // вкладке и не посреди действия.
   useEffect(() => {
     const refresh = () => {
       if (document.visibilityState !== "visible" || busyRef.current) return;
-      void load(site);
+      void poll(site);
     };
     const timer = window.setInterval(refresh, SHOP_REFRESH_MS);
     const back = () => { if (document.visibilityState === "visible") refresh(); };
     document.addEventListener("visibilitychange", back);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", back); };
-  }, [load, site]);
+  }, [poll, site]);
 
   async function endDowntime(id: string, who: string) {
     if (busy) return;
@@ -134,7 +152,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
 
   function personAction(person: ShopNowPerson) {
     const downtime = person.downtime;
-    if (person.state === "простой" && downtime?.can_end) {
+    if (downtime?.can_end) {
       return <button type="button" className="secondary small" disabled={Boolean(busy)}
         onClick={() => void endDowntime(downtime.id, person.name)}>{busy === downtime.id ? "Заканчиваю…" : "Закончить простой"}</button>;
     }
@@ -161,12 +179,12 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
           ? <button type="button" className="link-button" title="Карточка задания" onClick={() => openTask(kb.taskId!, kb.operationId)}>{kb.label}</button>
           : kb.label;
       } },
-    { key: "since", title: "С", value: personSince, hint: "С какого времени (по Москве): начал работу, пауза или простой" },
+    { key: "since", title: "С", value: personSince, hint: "С какого времени (по Москве): простой, пауза или начало работы" },
     { key: "done", title: "Сдано, шт", numeric: true,
       value: (row) => (row.work?.quantity ? `${formatNumber(row.work.done ?? 0)} из ${formatNumber(row.work.quantity)}` : null),
       hint: "Сдано по текущей работе из доли монтажника в этой операции" },
-    { key: "day", title: "План дня", numeric: true, value: (row) => (row.planned ? `${row.done} из ${row.planned}` : null),
-      hint: "Сколько долей на сегодня сделано из запланированных" },
+    { key: "day", title: "План дня, операций", numeric: true, value: (row) => (row.planned ? `${row.done} из ${row.planned}` : null),
+      hint: "Операций монтажника на сегодня: сделано из запланированных" },
     { key: "next", title: "Следующая", value: (row) => row.next?.stage ?? null, wrap: true, maxWidth: 180, hidden: narrow,
       render: (row) => row.next
         ? <span title={[kbLabel(row.next.project, row.next.item), row.next.planned_start ? `начало ${formatWallMoment(row.next.planned_start)}` : ""].filter(Boolean).join(" · ")}>{row.next.stage}</span>
@@ -188,9 +206,16 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
     }
     if (item.kind === "skill" && openSkills && can.assign) return <button type="button" className="secondary small" onClick={openSkills}>Компетенции…</button>;
     if (item.task_id && (item.fix === "task" || item.kind === "skill")) return taskButton(item.task_id, item.operation_id);
-    if (item.fix === "techcards" && open.has("projects")) return <button type="button" className="secondary small" onClick={() => openPlace("projects", { project: item.project })}>Открыть проект</button>;
-    if (item.fix === "issues" && open.has("kitting")) return <button type="button" className="secondary small" onClick={() => openPlace("kitting", { q: item.project })}>Открыть комплектацию</button>;
-    if (item.fix === "prodplan" && open.has("prodplan")) return <button type="button" className="secondary small" onClick={() => openPlace("prodplan")}>Открыть план</button>;
+    // Кнопка — шаг, который исправляет причину, и только тому, кто может его сделать; остальным — кто его делает.
+    if (item.fix === "techcards") return can.issue_etk && open.has("techcards")
+      ? <button type="button" className="secondary small" onClick={() => openPlace("techcards", { project: item.project })}>Выдать ЭТК…</button>
+      : <span className="muted" title="ЭТК выдаёт технолог в «Техкартах проектов»">выдаёт технолог</span>;
+    if (item.fix === "issues") return can.pick_kit && open.has("kitting")
+      ? <button type="button" className="secondary small" onClick={() => openPlace("kitting", { q: item.project })}>Набрать комплект…</button>
+      : <span className="muted" title="Комплект набирает склад в «Комплектации и выдаче»">набирает склад</span>;
+    if (item.fix === "prodplan") return can.assign && open.has("prodplan")
+      ? <button type="button" className="secondary small" onClick={() => openPlace("prodplan")}>Снять блокер…</button>
+      : <span className="muted" title="Блокер снимает менеджер в «Производственном плане»">снимает менеджер</span>;
     if (item.task_id) return taskButton(item.task_id, item.operation_id);
     return null;
   }
@@ -203,8 +228,10 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
         : kbLabel(row.project, row.item) },
     { key: "stage", title: "Этап", value: (row) => (row.stage ? `${row.position ?? ""}. ${row.stage}`.replace(/^\. /, "") : null), wrap: true, maxWidth: narrow ? 150 : 220 },
     { key: "who", title: "Кто", value: (row) => row.operator_name || null, wrap: true, maxWidth: 140 },
-    { key: "since", title: "С / до", value: (row) => (row.since ? (row.since.length > 10 ? formatWallMoment(row.since) : formatDayMonth(row.since)) : null),
-      hint: "Просрочено — плановый конец или срок задания; простой и блокер — с какого времени" },
+    { key: "since", title: "С", value: (row) => (row.since ? formatWallMoment(row.since) : null),
+      hint: "С какого времени стоит (по Москве): простой, блокер" },
+    { key: "due", title: "Срок", value: (row) => (row.due ? (row.due.length > 10 ? formatWallMoment(row.due) : formatDayMonth(row.due)) : null),
+      hint: "Какой срок прошёл: плановый конец операции или срок задания" },
     { key: "reason", title: "Причина", value: (row) => row.reason, wrap: true, maxWidth: narrow ? 220 : 360 },
     { key: "action", title: "Действие", value: () => null, export: false, render: (row) => waitingAction(row) },
   ];
@@ -217,8 +244,10 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
   const machineColumns: DataColumn<ShopMachine>[] = [
     { key: "inventory", title: "Станок", value: (row) => row.inventory },
     { key: "name", title: "Название", value: (row) => row.name, wrap: true, maxWidth: 280 },
-    { key: "state", title: "Состояние", value: (row) => row.state, render: (row) => <StateWord word={row.state} /> },
-    { key: "reported", title: "Станок сообщает", value: (row) => (row.downtime ? `Простой: ${row.downtime.reason}` : row.reported), wrap: true },
+    { key: "state", title: "Состояние", value: (row) => row.state,
+      render: (row) => <span title={`Станок сообщает: ${row.reported}`}><StateWord word={row.state} /></span> },
+    { key: "reported", title: "Станок сообщает", value: (row) => (row.downtime ? `Простой: ${row.downtime.reason}` : row.reported), wrap: true,
+      render: (row) => (row.downtime ? `Простой: ${row.downtime.reason}` : row.alarm ? <span className="tone-danger">{row.reported}</span> : row.reported) },
     { key: "job", title: "Задание станка", value: (row) => row.job || null, wrap: true },
     { key: "done", title: "Сделано, шт", numeric: true, value: (row) => row.done,
       hint: "Маркиратор — этикеток за сегодня; станок — счётчик текущего задания" },
@@ -247,7 +276,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
     <section className="shop-block">
       <h2>Люди <span className="muted">{people.length}</span></h2>
       <DataTable label="Люди участка" rows={people} columns={peopleColumns} rowKey={(row) => row.id}
-        presets={peoplePresets} exportName={`Цех сейчас ${data.site} ${formatDayMonth(data.today)}`} renderAll phoneCards={false}
+        presets={peoplePresets} storageKey="shop-now-people" exportName={`Цех сейчас ${data.site} ${formatDayMonth(data.today)}`} renderAll phoneCards={false}
         rowClassName={(row) => `shop-row-${row.state}`}
         emptyText={`На участке ${data.site} нет монтажников — отметьте «Монтажник» в карточке сотрудника.`} />
     </section>
@@ -257,7 +286,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
       {data.waiting.length
         ? <DataTable label="Ждёт и стоит" rows={data.waiting} columns={waitingColumns} phoneCards={false} renderAll
           rowKey={(row) => `${row.kind}:${row.task_id ?? row.project}:${row.item}:${row.operation_id ?? ""}:${row.operator_name}:${row.downtime_id ?? ""}`}
-          presets={waitingPresets} compactBelow={8} />
+          presets={waitingPresets} storageKey="shop-now-waiting" compactBelow={8} />
         : <div className="empty">Ничего не стоит: просроченных операций и причин, мешающих начать работу, нет.</div>}
     </section>
 

@@ -5,8 +5,10 @@
 
 * **Участок** — мастер (у сотрудника площадка ЦАР/ЖУК и нет полного доступа) видит свою, как доска мастера; полный доступ
   и сотрудник без площадки выбирают (по умолчанию ЦАР). Монтажник без площадки — ЦАР (`workload.DEFAULT_SITE`).
-* **Сейчас** — у монтажника участка открытая работа (в работе / пауза) — операция, задание, с какого времени; иначе
-  открытый простой; иначе отсутствие по календарю цеха (отпуск, больничный…); иначе «свободен». Факт сильнее календаря.
+* **Сейчас** (`person_state`) — открытый простой монтажника сильнее его открытой работы, как в полосе «Сейчас» его
+  очереди («Простой…» работу на паузу не ставит, а полоса говорит «Простой · причина · с …»); иначе открытая работа (в
+  работе / пауза) — операция, задание, с какого времени; иначе отсутствие по календарю цеха (отпуск, больничный…);
+  иначе «свободен». Факт сильнее календаря.
 * **План на сегодня** — доли монтажников участка в живых заданиях (запущено, не отдано площадке), чьё плановое окно
   задевает сегодняшний день, плюс начатые и не сданные доли со вчерашним окном (тянутся). Сделано — сданное по доле
   (бригада — по операции), в штуках операции; готово — доля закончена или сдано всё.
@@ -143,7 +145,7 @@ def share_lines(
         if not live(task):
             continue
         for operation in task.operations:
-            whole = task.operation_units(operation.id)
+            whole = task.required_units(operation.id)  # целые штуки, как «выполнена» у задания (#1344)
             total = by_operation.get(operation.id, ZERO)
             for share in operation.shares:
                 if share.operator_id not in wanted or share.planned_start is None or share.planned_finish is None:
@@ -313,5 +315,36 @@ def stuck_order(item: Stuck) -> tuple:
 
 
 def plan_counts(lines: Sequence[ShareLine]) -> tuple[int, int]:
-    """Сколько долей на сегодня и сколько из них сделано."""
+    """Сколько операций (долей монтажника) на сегодня и сколько из них сделано."""
     return len(lines), sum(1 for line in lines if line.finished)
+
+
+STATE_IDLE = "простой"
+
+
+def person_state(*, working: bool, paused: bool, downtime: bool, absent: bool) -> str:
+    """Состояние монтажника одним словом — одно правило для «Сегодня» участка, «Цеха сейчас» и доски: открытый простой
+    сильнее открытой работы (полоса «Сейчас» его очереди говорит «Простой», пока простой не закончен), работа — сильнее
+    календаря."""
+    if downtime:
+        return STATE_IDLE
+    if working:
+        return "пауза" if paused else "работает"
+    if absent:
+        return "отсутствует"
+    return "свободен"
+
+
+def made_by(outputs: Iterable) -> tuple[dict[UUID, Decimal], dict[tuple[UUID, UUID], Decimal]]:
+    """Сделано по операциям и по (операция, монтажник): годные + брак; сдача после доработки — 0 (те же штуки из брака,
+    `execution._made`, #1344)."""
+    by_operation: dict[UUID, Decimal] = {}
+    by_operator: dict[tuple[UUID, UUID], Decimal] = {}
+    for output in outputs:
+        if getattr(output, "rework_of_defect_id", None) is not None:
+            continue
+        amount = output.good_quantity + output.defect_quantity
+        by_operation[output.operation_id] = by_operation.get(output.operation_id, ZERO) + amount
+        key = (output.operation_id, output.operator_id)
+        by_operator[key] = by_operator.get(key, ZERO) + amount
+    return by_operation, by_operator

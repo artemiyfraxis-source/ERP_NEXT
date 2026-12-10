@@ -46,8 +46,10 @@ export interface ShopWaiting {
   position: number | null;
   stage: string;
   operator_name: string;
-  /** Плановый конец (просрочено), срок задания или начало простоя / блокера. */
+  /** С какого времени стоит (простой, блокер); null — у просроченного. */
   since: string | null;
+  /** Какой срок прошёл: плановый конец доли или срок задания; null — у причин. */
+  due: string | null;
   reason: string;
   remaining: number | null;
   fix: ShopFix;
@@ -55,7 +57,8 @@ export interface ShopWaiting {
   can_end: boolean;
 }
 
-export type MachineWord = "работает" | "стоит" | "наладка" | "простой" | "авария" | "нет связи";
+/** Одно из четырёх слов: каждое состояние станка каждого вида сведено к ним на сервере (`shop_now_api.MACHINE_WORDS`). */
+export type MachineWord = "работает" | "стоит" | "наладка" | "нет связи";
 
 export interface ShopMachine {
   inventory: string;
@@ -64,6 +67,8 @@ export interface ShopMachine {
   state: MachineWord;
   /** Что сообщает станок своими словами. */
   reported: string;
+  /** Станок сообщает аварию. */
+  alarm: boolean;
   job: string;
   done: number | null;
   of: number | null;
@@ -81,7 +86,7 @@ export interface ShopNow {
   site: string;
   sites: string[];
   can_switch: boolean;
-  can: { assign: boolean; end_downtime: boolean };
+  can: { assign: boolean; end_downtime: boolean; pick_kit: boolean; issue_etk: boolean };
   people: ShopNowPerson[];
   waiting: ShopWaiting[];
   handed: Array<{ task_id: string; task_number: string; project: string; item: string; name: string; quantity: number; delivered: number; remaining: number; deadline: string | null }>;
@@ -89,6 +94,12 @@ export interface ShopNow {
   machines_offline: number;
 }
 
+/** То, что экран перечитывает раз в минуту: шапка, люди, станки (без «Ждёт и стоит»). */
+export type ShopNowLive = Omit<ShopNow, "waiting" | "handed">;
+
+const query = (site: string) => (site ? `?site=${encodeURIComponent(site)}` : "");
+
 export const shopNowApi = {
-  load: (site = "") => api<ShopNow>(`/api/production/shop-now${site ? `?site=${encodeURIComponent(site)}` : ""}`),
+  load: (site = "") => api<ShopNow>(`/api/production/shop-now${query(site)}`),
+  people: (site = "") => api<ShopNowLive>(`/api/production/shop-now/people${query(site)}`),
 };

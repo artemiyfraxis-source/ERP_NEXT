@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Principal } from "./api";
-import { ShopNow, personNow, waitingWord } from "./ShopNow";
+import { SHOP_REFRESH_MS, ShopNow, personNow, waitingWord } from "./ShopNow";
 import type { ShopNow as ShopNowData, ShopNowPerson, ShopWaiting } from "./shopNowApi";
 
 function json(body: unknown, status = 200) {
@@ -20,7 +20,7 @@ function serve(answer: (call: Call) => Response) {
   return calls;
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); window.history.replaceState(null, "", "/"); });
 
 const master: Principal = {
   user: { id: "m1", name: "Мастер", email: "m@example.test", department: "Производство" },
@@ -36,14 +36,14 @@ function person(overrides: Partial<ShopNowPerson>): ShopNowPerson {
 
 function waiting(overrides: Partial<ShopWaiting>): ShopWaiting {
   return { kind: "input", project: "614К.1", item: "КБ1", task_id: "t1", task_number: "ПЗ-0001", operation_id: "o4", position: 4,
-    stage: "Монтаж", operator_name: "Смирнова Елена", since: null, reason: "Ждёт этап 3", remaining: null, fix: "task",
+    stage: "Монтаж", operator_name: "Смирнова Елена", since: null, due: null, reason: "Ждёт этап 3", remaining: null, fix: "task",
     downtime_id: null, can_end: false, ...overrides };
 }
 
 function shop(overrides: Partial<ShopNowData> = {}): ShopNowData {
   return {
     today: "2026-12-10", now: "2026-12-10T15:24:00+03:00", working_day: true, shift: { start: "09:00", finish: "17:30" },
-    site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: false, can: { assign: true, end_downtime: true },
+    site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: false, can: { assign: true, end_downtime: true, pick_kit: true, issue_etk: false },
     people: [
       person({ id: "v", name: "Волков Дмитрий", state: "работает", planned: 9, done: 6,
         work: { ...ref, since: "2026-12-10T15:11:00+03:00", paused_since: null, quantity: 60, done: 21, remaining: 39 } }),
@@ -54,9 +54,11 @@ function shop(overrides: Partial<ShopNowData> = {}): ShopNowData {
       person({ id: "a", name: "Яковлева", state: "отсутствует", absence: { kind: "Отпуск", from: "2026-12-08", to: "2026-12-24" } }),
     ],
     waiting: [
-      waiting({ kind: "late", reason: "Плановый конец прошёл, осталось 39 шт", since: "2026-12-10T14:00:00+03:00", operation_id: "o3", position: 3 }),
+      waiting({ kind: "late", reason: "Плановый конец прошёл, осталось 39 шт", due: "2026-12-10T14:00:00+03:00", operation_id: "o3", position: 3 }),
       waiting({ kind: "kit", project: "716К.1", task_id: null, operation_id: null, position: null, stage: "", operator_name: "",
         reason: "Комплект КБ не набран: запроса на комплектацию нет", fix: "issues" }),
+      waiting({ kind: "etk", project: "717К.1", task_id: null, operation_id: null, position: null, stage: "", operator_name: "",
+        reason: "ЭТК не выдана — задание не запустить", fix: "techcards" }),
     ],
     handed: [], machines: [], machines_offline: 4,
     ...overrides,
@@ -106,7 +108,7 @@ it("ends a downtime from its row with the existing command and reads the shop ag
 });
 
 it("offers no row commands the server did not allow", async () => {
-  const data = shop({ can: { assign: false, end_downtime: false } });
+  const data = shop({ can: { assign: false, end_downtime: false, pick_kit: false, issue_etk: false } });
   data.people[1].downtime!.can_end = false;
   serve(() => json(data));
   render(<ShopNow principal={{ ...master, permissions: { production: "view" } } as Principal} openTask={vi.fn()} openPlan={vi.fn()} />);
@@ -126,7 +128,44 @@ it("lists late work first and sends each blocker where it is fixed", async () =>
   const table = await screen.findByRole("region", { name: "Ждёт и стоит" });
   const rows = within(table).getAllByRole("row").slice(1);
   expect(within(rows[0]).getByText("просрочено")).toBeInTheDocument();
-  expect(within(rows[1]).getByRole("button", { name: "Открыть комплектацию" })).toBeInTheDocument();
+  expect(within(rows[0]).getByText("10.12 14:00")).toBeInTheDocument();  // «Срок», не «С»
+  // Кнопка — шаг, который исправляет причину, и только тому, кто может; иначе — кто его делает.
+  expect(within(rows[1]).getByRole("button", { name: "Набрать комплект…" })).toBeInTheDocument();
+  expect(within(rows[2]).queryByRole("button")).toBeNull();
+  expect(within(rows[2]).getByText("выдаёт технолог")).toBeInTheDocument();
+});
+
+it("shows a person's own downtime over his open work, with the end command", async () => {
+  const data = shop({ people: [person({ id: "v", name: "Волков Дмитрий", state: "простой",
+    work: { ...ref, since: "2026-12-10T15:11:00+03:00", paused_since: null, quantity: 60, done: 21, remaining: 39 },
+    downtime: { id: "d2", reason_name: "Нет материала", reason: "Простой: Нет материала", since: "2026-12-10T15:20:00+03:00",
+      task_number: "ПЗ-0001", project: "614К.1", item: "КБ1", task_id: "t1", can_end: true } })] });
+  serve(() => json(data));
+  render(<ShopNow principal={master} openTask={vi.fn()} openPlan={vi.fn()} />);
+
+  const table = await screen.findByRole("region", { name: "Люди участка" });
+  const row = within(table).getByText("Волков Дмитрий").closest("tr")!;
+  expect(within(row).getByText("простой")).toBeInTheDocument();
+  expect(within(row).getByText("Простой: Нет материала")).toBeInTheDocument();
+  expect(within(row).getByText("15:20")).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Закончить простой" })).toBeInTheDocument();
+});
+
+it("polls only people and machines every minute and keeps the chosen site in the address", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const calls = serve((call) => json(call.path.includes("/people")
+    ? { ...shop({ site: "ЖУК", can_switch: true }), waiting: undefined, handed: undefined }
+    : shop({ site: call.path.includes("ЖУК") ? "ЖУК" : "ЦАР", can_switch: true })));
+  render(<ShopNow principal={master} openTask={vi.fn()} openPlan={vi.fn()} />);
+
+  fireEvent.click(await screen.findByRole("radio", { name: "ЖУК" }));
+  await waitFor(() => expect(window.location.search).toContain("site="));
+  await vi.advanceTimersByTimeAsync(SHOP_REFRESH_MS);
+  await waitFor(() => expect(calls.some((call) => call.path.includes("/shop-now/people"))).toBe(true));
+  const polled = calls.filter((call) => call.path.includes("/shop-now/people"));
+  expect(polled.every((call) => call.path.includes(encodeURIComponent("ЖУК")))).toBe(true);
+  // «Ждёт и стоит» опрос не трогает.
+  expect(within(screen.getByRole("region", { name: "Ждёт и стоит" })).getAllByRole("row").length).toBeGreaterThan(1);
 });
 
 it("says so when the shop cannot be read and retries", async () => {
