@@ -610,11 +610,27 @@ _LAN_COLUMNS = (
     "Поставщик", "Артикул поставщика", "Цена поставщика, ₽/м", "Ссылка на datasheet",
 )
 CABLE_DROPPED: dict[str, frozenset[str]] = {kind: frozenset(names) for kind, names in _PROV_DROPPED.items()}
+# «Цвета жил» of a многожильный cable (owner 10.12.2026: «цвета многожильного провода не могу настроить»): the colours of
+# its cores in core order, comma separated — «белый, коричневый, зелёный, жёлтый»; a two-colour core is «белый/синий»
+# (base / stripe), a numbered black core «чёрный №3». The ETK generator fills the cores of the cable from it (frontend
+# `coreSchemes.parseCoreList`); a card may still set its own colours on top. Only the многожильные have it: «Цвета» there
+# was the jacket colour (removed 25.10.2026), a монтажный wire has one «Цвет» per row, a coax cable one core. The value
+# lives in the record's JSON fields like every cell — a list column, no schema change.
+CORE_COLORS_ORDER_FIELD = "Цвета жил"
+_CORE_COLORS_AFTER = "Число жил"
+
+
+def _with_core_colors(columns: tuple[str, ...]) -> tuple[str, ...]:
+    at = columns.index(_CORE_COLORS_AFTER) + 1
+    return (*columns[:at], CORE_COLORS_ORDER_FIELD, *columns[at:])
+
+
 CABLE_COLUMNS: dict[str, tuple[str, ...]] = {
     **{kind: tuple(name for name in _PROV_COLUMNS if name not in _PROV_NEVER[kind] and name not in CABLE_DROPPED[kind])
        for kind in CABLE_KIND_VALUES if kind != "lan"},
     "lan": _LAN_COLUMNS,
 }
+CABLE_COLUMNS["multi"] = _with_core_colors(CABLE_COLUMNS["multi"])
 # What a row of the list takes a write to: its columns and the removed ones (an existing row — edit, load, file).
 CABLE_WRITABLE: dict[str, tuple[str, ...]] = {
     kind: (*CABLE_COLUMNS[kind], *_PROV_DROPPED[kind]) for kind in CABLE_KIND_VALUES

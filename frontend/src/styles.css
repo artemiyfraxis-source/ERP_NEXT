@@ -4839,6 +4839,8 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .rc-cable-art { display: block; width: 128px; height: 32px; }
 .rc-jacket { fill: var(--rc-jacket); stroke: var(--rc-outline); stroke-width: 1; }
 .rc-core { fill: none; stroke-width: 2.4; stroke-linecap: round; }
+/* Двухцветная жила («белый/синий»): полоса пунктиром поверх основного цвета. */
+.rc-core-stripe { fill: none; stroke-width: 2.4; stroke-dasharray: 3 3; }
 .rc-core-edge { fill: none; stroke: var(--rc-outline); stroke-width: 3.6; stroke-linecap: round; }
 .rc-core-cu { stroke: var(--rc-copper); stroke-width: 3; stroke-linecap: round; }
 .rc-core-tin { stroke: var(--rc-tin); stroke-width: 3; stroke-linecap: round; }

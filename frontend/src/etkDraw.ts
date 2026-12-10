@@ -7,7 +7,7 @@ import { coaxOpState, contactKind, contactName, wrapSvgText } from "./etkPfCoaxA
 import { coaxEndNames, coaxEndTitle, coaxKindTitle } from "./coaxNames";
 import { connectorFace, connectorFaceUnits, connectorSummary, wireColor, type HousingBody, type Mate, type Roof } from "./connectorArt";
 import { connectorTopView } from "./connectorTopView";
-import { pinCoreColor, pinCoreName } from "./etkCoreColors";
+import { pinCoreColor, pinCoreName, pinCoreStripe } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
@@ -882,7 +882,9 @@ export function etkDrawHousingOp(operation: Row): string {
   let ly = top + Math.max(g.h + 6, right) + 22;
   const pins = Object.keys(byPin).map(Number).sort((a, b) => a - b);
   if (pins.length) {
-    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin]);
+    const stripes: Record<number, string> = {};
+    ws.forEach((w) => (Array.isArray(w.pins) ? w.pins as number[] : []).forEach((p) => { const own = pinCoreStripe(w, p); if (own) stripes[p] = own; }));
+    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "");
     body += legend.body;
     ly += legend.h;
   } else {
@@ -912,13 +914,14 @@ export function etkDrawPinout(operation: Row): string {
   for (let p = 1; p <= max; p++) {
     const x = x0 + (p - 1) * cw, w = byPin[p];
     body += `<rect x="${x}" y="${y0}" width="${cw}" height="${cw}" fill="#fff" stroke="#17272b" stroke-width="1.2"/>` +
-      (w ? `<rect x="${x + cw * 0.22}" y="${y0 + cw * 0.22}" width="${cw * 0.56}" height="${cw * 0.56}" fill="${pinCoreColor(w, p) || etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".8"/>` : "") +
+      (w ? `<rect x="${x + cw * 0.22}" y="${y0 + cw * 0.22}" width="${cw * 0.56}" height="${cw * 0.56}" fill="${pinCoreColor(w, p) || etkWireColor(w.art || w.name)}" stroke="#17272b" stroke-width=".8"/>`
+        + stripeMark(pinCoreStripe(w, p), x + cw * 0.22, y0 + cw * 0.22, cw * 0.56) : "") +
       `<text x="${x + cw / 2}" y="${y0 - 5}" text-anchor="middle" font-size="${cw < 22 ? 9 : 11}" fill="#17272b">${p}</text>`;
   }
   const used = Object.keys(byPin).map(Number).sort((a, b) => a - b);
   const ly = y0 + cw + 20;
   const legend = pinLegend(used, (pin) => [str(byPin[pin].art || byPin[pin].name), pinCoreName(byPin[pin], pin)].filter(Boolean).join(", "), pinPeers(f), ly,
-    (pin) => pinCoreColor(byPin[pin], pin) || str(byPin[pin].art || byPin[pin].name));
+    (pin) => pinCoreColor(byPin[pin], pin) || str(byPin[pin].art || byPin[pin].name), (pin) => pinCoreStripe(byPin[pin], pin));
   return svg(W, ly + legend.h + 6, body + legend.body);
 }
 
@@ -934,12 +937,17 @@ function pinPeers(fields: Row): Record<number, string[]> {
 }
 
 /** Легенда «конт. — провод» под торцом разъёма; с соединениями — в одну колонку, другой конец провода жирным. */
+/** Полоса двухцветной жилы на квадрате цвета: нижний правый треугольник вторым цветом («белый/синий»). */
+function stripeMark(stripe: string, x: number, y: number, size: number): string {
+  return stripe ? `<path d="M${x + size} ${y} L${x + size} ${y + size} L${x} ${y + size} Z" fill="${stripe}" stroke="#17272b" stroke-width=".6"/>` : "";
+}
+
 function pinLegend(pins: number[], wireOf: (pin: number) => string, peers: Record<number, string[]>, y: number,
-  paintOf: (pin: number) => string = wireOf): { body: string; h: number } {
+  paintOf: (pin: number) => string = wireOf, stripeOf: (pin: number) => string = () => ""): { body: string; h: number } {
   const cols = pins.some((pin) => peers[pin]) ? 1 : 2;
   const body = pins.map((pin, i) => {
     const cx = 40 + (i % cols) * 300, cy = y + Math.floor(i / cols) * 17, wire = wireOf(pin);
-    return `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(paintOf(pin))}" stroke="#17272b" stroke-width=".6"/>` +
+    return `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(paintOf(pin))}" stroke="#17272b" stroke-width=".6"/>` + stripeMark(stripeOf(pin), cx, cy - 9, 12) +
       `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">конт. ${pin} — ${esc(wire)}` +
       (peers[pin] ? ` <tspan font-weight="700" fill="#00554f">${esc(peers[pin].join(", "))}</tspan>` : "") + "</text>";
   }).join("");

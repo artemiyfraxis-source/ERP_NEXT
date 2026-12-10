@@ -29,8 +29,8 @@ it("a core colour: one colour and two colours get canonical names, hex and strip
   expect(units(one)[1]).toMatchObject({ color: "#d93a32", stripe: null, baseName: "красный" });
   // Двухцветная: основной белый, полоса синяя; написание алиасом приводится к названию палитры.
   const two = setCoreColor(D, one, idx, 2, "белый-синий");
-  expect(units(two)[2]).toMatchObject({ colorName: "бело-синий", color: "#ffffff", stripe: "#2b5fd9", baseName: "белый" });
-  expect(two.wires[0].coreColors).toEqual(["", "красный", "бело-синий", ""]);
+  expect(units(two)[2]).toMatchObject({ colorName: "белый/синий", color: "#ffffff", stripe: "#2b5fd9", baseName: "белый" });
+  expect(two.wires[0].coreColors).toEqual(["", "красный", "белый/синий", ""]);
   expect(coreColor("ж/з")).toMatchObject({ name: "жёлто-зелёный", baseName: "жёлтый", stripe: "#2e9e4f" });
   // Не из палитры — игнорируется; сброс.
   expect(setCoreColor(D, two, idx, 0, "лазурный")).toBe(two);
@@ -43,11 +43,11 @@ it("core colours go to build_config wires and survive a reload with the pinout r
   const S = setCoreColor(D, setCoreColor(D, cable(), cable().wires[0].idx, 0, "синий"), cable().wires[0].idx, 3, "бело-синий");
   const filled = autoFillPinout(D, S, { a1: 8, b1: 8 }).state;
   const config = makeGen(D, filled).buildConfig() as { wires: Array<{ coreColors?: string[] }> };
-  expect(config.wires[0].coreColors).toEqual(["синий", "", "", "бело-синий"]);
+  expect(config.wires[0].coreColors).toEqual(["синий", "", "", "белый/синий"]);
   const record = pinoutRecord(makeGen(D, filled), filled)!;
-  expect(record.cores).toEqual([{ pos: 0, unit: 0, color: "синий" }, { pos: 0, unit: 3, color: "бело-синий" }]);
+  expect(record.cores).toEqual([{ pos: 0, unit: 0, color: "синий" }, { pos: 0, unit: 3, color: "белый/синий" }]);
   const back = restorePinout(D, cable(), JSON.parse(JSON.stringify({ pinout: record })));
-  expect(back.wires[0].coreColors).toEqual(["синий", "", "", "бело-синий"]);
+  expect(back.wires[0].coreColors).toEqual(["синий", "", "", "белый/синий"]);
 });
 
 it("a custom colour (15.10) goes to build_config with its hex, survives a reload and is painted on the unit", () => {
@@ -79,5 +79,5 @@ it("a branch keeps the colour of the core it was taken from", () => {
   const filled = autoFillPinout(D, switched, { a1: 8, b1: 8 }).state;
   const branched = addBranch(D, filled, { epId: "a1", idx, pin: 3 }, "b1", 7, "double");
   const extra = branched.branches![0].extra;
-  expect(branched.wires.find((w) => w.idx === extra)!.coreColors).toEqual(["красно-чёрный"]);
+  expect(branched.wires.find((w) => w.idx === extra)!.coreColors).toEqual(["красный/чёрный"]);
 });

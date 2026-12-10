@@ -331,7 +331,7 @@ type PaletteAt = { key: string; place: "chip" | "hand" | "scheme"; at?: ColorAnc
 /** Палитра проводов, рука и схема: щелчок по проводу берёт его, щелчок по контакту ставит; щелчок по занятому
  *  контакту берёт его провод — следующий щелчок по контакту того же разъёма меняет их местами (свободный — перенос).
  *  Перетаскивание провода или занятого контакта делает то же. Esc или повторный щелчок — отпустить. */
-export function PinoutBoard({ ends, links, units, housings, free, wireOptions, warnings, branches = [], complex = false, joins = {}, scheme, drawing, onJoin, onAssign, onUnassign, onSwap, onRecolor, onAutoFill, onBranch, onBranchMode, onRemoveBranch, onCoreColor, customColors, onCustomColor, onCoreNet, onDouble, onUndouble }: {
+export function PinoutBoard({ ends, links, units, housings, free, wireOptions, warnings, branches = [], complex = false, joins = {}, scheme, drawing, onJoin, onAssign, onUnassign, onSwap, onRecolor, onAutoFill, onBranch, onBranchMode, onRemoveBranch, onCoreColor, customColors, onCustomColor, onCoreNet, onShieldTo, onDouble, onUndouble }: {
   ends: PinoutEnd[];
   links: Connection[];
   units: PinUnit[];
@@ -361,6 +361,8 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
   onCustomColor?: (name: string, hex: string) => void;
   /** Цепь жилы или экрана: кабель, жила, имя ("" — снять). */
   onCoreNet?: (idx: number, unit: number, net: string) => void;
+  /** Экран без контакта (10.12, B05): «case» — на корпус, null — скрутить и изолировать. */
+  onShieldTo?: (idx: number, to: "case" | null) => void;
   /** Двойной обжим в контакте: второй провод в занятый контакт; «Убрать второй провод» — в контакте остаётся `keep`. */
   onDouble?: (epId: string, idx: number, unit: number, pin: number) => void;
   onUndouble?: (epId: string, pin: number, keep: { idx: number; unit: number }) => void;
@@ -501,6 +503,8 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
     });
     return [at_(u).join(" → "), ...extra, ...joined].filter(Boolean).join(" + ");
   };
+  /** Экран: на контакте, на корпус или изолировать. */
+  const shieldMode = (u: PinUnit) => (Object.values(u.at).some((p) => p != null) ? "pin" : u.shieldTo === "case" ? "case" : "insulate");
   // Сторона с несколькими разъёмами, а у провода там нет контакта — «не назначен» (янтарём).
   const unassigned = (u: PinUnit) => (["A", "B"] as const).filter((side) => {
     const sideEnds = ends.filter((e) => e.side === side);
@@ -518,8 +522,20 @@ export function PinoutBoard({ ends, links, units, housings, free, wireOptions, w
             onClick={() => { if (!suppress.current) { setFill(null); setHand(held && !hand?.epId ? null : { key: u.key }); } }}
             onPointerDown={(event) => grab({ key: u.key }, event)}>
             <span className="pin-swatch is-spacer" aria-hidden="true" /><span className="pin-num">{u.num}</span><span className="pin-chip-name">{u.name || "провод"}{u.colorName ? ` · ${u.colorName}` : ""}</span>
-            <small>{[place_(u) || (u.shield ? "скрутить и изолировать" : free_.length ? "" : "без разъёма"), free_.length && !u.shield ? `не назначен: сторона ${free_.join(", ")}` : "", u.net?.trim() ? `цепь ${u.net.trim()}` : ""].filter(Boolean).join(" · ")}</small>
+            <small>{[place_(u) || (u.shield ? (u.shieldTo === "case" ? "на корпус" : "скрутить и изолировать") : free_.length ? "" : "без разъёма"), free_.length && !u.shield ? `не назначен: сторона ${free_.join(", ")}` : "", u.net?.trim() ? `цепь ${u.net.trim()}` : ""].filter(Boolean).join(" · ")}</small>
           </button>
+          {u.shield && onShieldTo && <select className="pin-shield-to" aria-label={`Экран ${u.num}`} value={shieldMode(u)}
+            onChange={(event) => {
+              const to = event.target.value;
+              setFill(null);
+              if (to === "pin") { setHand({ key: u.key }); return; }
+              Object.entries(u.at).forEach(([epId, pin]) => { if (pin != null) onUnassign(epId, u.idx, u.unit); });
+              onShieldTo(u.idx, to === "case" ? "case" : null);
+            }}>
+            <option value="insulate">изолировать</option>
+            <option value="case">на корпус</option>
+            <option value="pin">{shieldMode(u) === "pin" ? `на контакт ${at_(u).filter((x) => !x.endsWith("—")).join(", ")}` : "на контакт…"}</option>
+          </select>}
           {u.shield ? <span className="pin-color-dot is-static" aria-hidden="true"><Swatch color={u.color} /></span>
             : <button type="button" className="pin-color-dot" data-color-opener aria-label={`Цвет жилы ${u.num}`} aria-expanded={palette?.key === u.key && palette.place === "chip"}
               title={u.colorName || "выбрать цвет жилы"} onClick={() => toggleColor(u.key, "chip")}><Swatch color={u.color} stripe={u.stripe} ask /></button>}

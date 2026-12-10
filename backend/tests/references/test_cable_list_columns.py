@@ -17,7 +17,7 @@ SUPPLY = ("Поставщик",)  # the base supply column; the others are the o
 # The group order of every list (identification → construction → electrical → mechanics → supply → service).
 GROUPS = [
     ["Марка", "Цвет", "Цвета", "Тип провода", "Категория", "Стандарт", "Производители"],
-    ["AWG", "Сечение, мм2", "Число жил", "Число пар", "Жила: проволок × диаметр, мм", "Материал жилы",
+    ["AWG", "Сечение, мм2", "Число жил", "Цвета жил", "Число пар", "Жила: проволок × диаметр, мм", "Материал жилы",
      "Материал изоляции жилы", "Экран", "Материал оболочки", "Прокладка", "Наружный диаметр, мм"],
     ["Волновое сопротивление, Ом", "Частота до, ГГц", "Напряжение, В"],
     ["Масса, г/м", "Темп. от, °C", "Темп. до, °C"],
@@ -35,7 +35,7 @@ def test_each_list_has_its_cleaned_set_of_columns():
         "Темп. до, °C", "Поставщик", "Ссылка на datasheet",
     )
     assert CABLE_COLUMNS["multi"] == (
-        "Марка", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил",
+        "Марка", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил", "Цвета жил",
         "Жила: проволок × диаметр, мм", "Экран",
         "Наружный диаметр, мм", "Напряжение, В", "Масса, г/м", "Темп. от, °C", "Темп. до, °C", "Поставщик",
         "Ссылка на datasheet",
@@ -182,6 +182,24 @@ def test_an_existing_row_still_takes_a_write_to_a_removed_column(references_api)
     assert fields["МГТФ 0,35"]["Стандарт"] == "ГОСТ 22483" and fields["МГТФ 0,35"]["Закупок"] == "3"
     assert fields["МГТФ 0,35"]["Источник данных"] == "Склад ЦАР; паспорт 25.10"
     assert fields["КСПВГ 4x0,20"]["Материал жилы"] == "медь" and fields["КСПВГ 4x0,20"]["Дата цены"] == "25.10.2026"
+
+
+def test_multicore_core_colours_are_a_column_of_the_multicore_list_only(references_api):
+    # 10.12.2026 (owner: «цвета многожильного провода не могу настроить»): «Цвета жил» — by core order, a two-colour
+    # core «белый/синий»; the generator fills the cable's cores from it. No column of the other lists.
+    assert "Цвета жил" in CABLE_COLUMNS["multi"]
+    assert not any("Цвета жил" in CABLE_COLUMNS[kind] for kind in ("wire", "coax", "lan"))
+    records = _seed_prov(references_api)
+    multi = records["КСПВГ 4x0,20"]
+    response = references_api.patch(f"/api/references/tech-operations/{multi['id']}", json={"edits": [
+        {"field": "Цвета жил", "old": "", "value": "белый, коричневый, зелёный, белый/синий"}]})
+    assert response.status_code == 200, response.text
+    body = references_api.get("/api/references/cables").json()
+    assert "Цвета жил" in body["columns_by_kind"]["multi"]
+    assert "Цвета жил" not in body["columns_by_kind"]["wire"]
+    fields = _prov_records(references_api)["КСПВГ 4x0,20"]["fields"]
+    assert fields["Цвета жил"] == "белый, коричневый, зелёный, белый/синий"
+    assert fields["Цвета"] == "белый, синий"  # the old jacket colours stay untouched
 
 
 def _load_prov(client, rows: list[dict]) -> dict:

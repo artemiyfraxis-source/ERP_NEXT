@@ -54,3 +54,5 @@
   .tc-edit-win-foot button, .tc-ask-foot button { min-height: 44px; }
   .tc-edit-x { min-width: 44px; min-height: 44px; }
 }
+/* Цвет жилы в «Куда какой провод» (10.12): квадрат цвета, двухцветная — пополам по диагонали. */
+.etk-core-swatch { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 1px solid #17272b; border-radius: 2px; vertical-align: -2px; }

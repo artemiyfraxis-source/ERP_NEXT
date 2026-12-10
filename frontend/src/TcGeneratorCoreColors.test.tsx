@@ -56,7 +56,7 @@ it("UL2575 26AWG without a БД.ПРОВ record: 1 cable × 4 cores, uncoloured 
   await waitFor(() => expect(within(palette()).getAllByRole("button", { name: /Цвет жилы/ })).toHaveLength(4));
   expect(dot("1.3")).toHaveAttribute("title", "выбрать цвет жилы");
   expect(dot("1.3")).toHaveTextContent("?");
-  expect(screen.getByRole("button", { name: "Цвета жил: кабель 1" })).toHaveTextContent(/Цвета жил1\?2\?3\?4\?/);
+  expect(screen.getByRole("button", { name: "Цвета жил: кабель 1" })).toHaveTextContent(/Цвета жил:0 из 41\?2\?3\?4\?/);
 });
 
 it("НВ4 0,2 stays a single wire ×4: no «Цвета жил»", async () => {
@@ -79,7 +79,7 @@ it("«Цвета жил»: core 3 white shows on the chip and in the scheme row;
   expect(fill(3)).toBe("#ffffff");
   expect(within(pop).getByRole("group", { name: "Жила 3" })).toHaveTextContent("белый");
   // Типовой порядок — по щелчку, все четыре.
-  fireEvent.click(within(pop).getByRole("button", { name: "Типовой порядок: красный, чёрный, белый, зелёный" }));
+  fireEvent.click(within(pop).getByRole("button", { name: "Схема Типовой порядок цеха: красный, чёрный, белый, зелёный" }));
   expect(["1.1", "1.2", "1.3", "1.4"].map((n) => dot(n).getAttribute("title"))).toEqual(["красный", "чёрный", "белый", "зелёный"]);
   expect(open).toHaveTextContent(/1красный2чёрный3белый4зелёный/);
   // Сбросить жилу — снова «?».
@@ -125,4 +125,62 @@ it("15.10 more colours: «тёмно-синий» from the palette and a custom 
   fireEvent.click(within(pop).getByRole("button", { name: "Выбрать жилу 4" }));
   fireEvent.click(within(pop).getByRole("button", { name: "Жила 4: болотный" }));
   expect(fill(4)).toBe("#6b7a3b");
+});
+
+// 10.12 (713К.4, «цвета многожильного провода не могу настроить»): цвета жил — из «Цвета жил» записи многожильного
+// кабеля, типовые схемы одним щелчком, двухцветная жила полосой, «Вернуть из справочника».
+const LIYCY = (colors: string, cores = "4") => [{ id: "m1", tab: "cab_multi", cable_kind: "multi", display_text: "LiYCY 4x0,5", source_sheet: "БД.ПРОВ",
+  fields: { "Марка": "LiYCY 4x0,5", "Число жил": cores, "Цвета": "серый (RAL 7032)", "Цвета жил": colors, "Экран": "оплётка луж. медь" } }];
+
+it("the cable's reference «Цвета жил» fill the cores; a per-card change shows «изменено» and «Вернуть из справочника» returns them", async () => {
+  prov = LIYCY("белый, коричневый, зелёный, жёлтый");
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
+  const open = await screen.findByRole("button", { name: "Цвета жил: кабель 1" });
+  await waitFor(() => expect(open).toHaveTextContent(/4 из 4 · DIN 47100/));
+  expect(open).not.toHaveClass("is-warn");
+  fireEvent.click(open);
+  const pop = screen.getByRole("dialog", { name: "Цвета жил кабель 1" });
+  expect(pop).toHaveTextContent("из справочника");
+  expect(within(pop).queryByRole("button", { name: "Вернуть из справочника" })).toBeNull();
+  fireEvent.click(within(pop).getByRole("button", { name: "Схема Типовой порядок цеха: красный, чёрный, белый, зелёный" }));
+  expect(pop).toHaveTextContent("изменено для этой КБ");
+  expect(open).toHaveTextContent(/4 из 4 · Типовой порядок цеха/);
+  fireEvent.click(within(pop).getByRole("button", { name: "Вернуть из справочника" }));
+  expect(open).toHaveTextContent(/4 из 4 · DIN 47100/);
+  expect(dot("1.2")).toHaveAttribute("title", "коричневый");
+});
+
+it("a two-colour core: base, then «Полоса» — «белый/синий» on the chip and in the pinout", async () => {
+  prov = LIYCY("");
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
+  const open = await screen.findByRole("button", { name: "Цвета жил: кабель 1" });
+  expect(open).toHaveClass("is-warn");
+  expect(open).toHaveTextContent(/0 из 4/);
+  fireEvent.click(open);
+  const pop = screen.getByRole("dialog", { name: "Цвета жил кабель 1" });
+  expect(pop).toHaveTextContent("в справочнике цветов нет");
+  fireEvent.click(within(pop).getByRole("button", { name: "Выбрать жилу 4" }));
+  expect(within(pop).getByRole("radio", { name: "Полоса" })).toBeDisabled();
+  fireEvent.click(within(pop).getByRole("button", { name: "Жила 4: белый" }));
+  fireEvent.click(within(pop).getByRole("radio", { name: "Полоса" }));
+  fireEvent.click(within(pop).getByRole("button", { name: "Полоса жилы 4: синий" }));
+  expect(dot("1.4")).toHaveAttribute("title", "белый/синий");
+  expect(within(pop).getByRole("group", { name: "Жила 4" })).toHaveTextContent("белый/синий");
+  fireEvent.click(within(pop).getByRole("button", { name: "Без полосы" }));
+  expect(dot("1.4")).toHaveAttribute("title", "белый");
+});
+
+it("the shield of a screened cable: a choice in the pinout — insulate, to the case, or to a contact", async () => {
+  prov = LIYCY("белый, коричневый, зелёный, жёлтый");
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
+  const choice = await screen.findByRole("combobox", { name: "Экран 1.Э" });
+  await waitFor(() => expect(palette()).toHaveTextContent("А1·4 → В1·4"));
+  expect(choice).toHaveValue("insulate");
+  expect(palette()).toHaveTextContent("скрутить и изолировать");
+  fireEvent.change(choice, { target: { value: "case" } });
+  expect(screen.getByRole("combobox", { name: "Экран 1.Э" })).toHaveValue("case");
+  expect(palette()).toHaveTextContent("на корпус");
+  // «на контакт…» — экран в руку, дальше щелчок по контакту.
+  fireEvent.change(screen.getByRole("combobox", { name: "Экран 1.Э" }), { target: { value: "pin" } });
+  expect(screen.getByRole("status")).toHaveTextContent("щёлкните контакт");
 });
