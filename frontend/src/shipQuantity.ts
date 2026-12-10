@@ -5,6 +5,14 @@ import { parseDecimal } from "./decimalInput";
    (`inputMode="decimal"`), число берётся только через `parseDecimal`. Штуки — целые; последнее слово — за сервером,
    его отказ показывается под полем. */
 
+/** Текст поля → обычная десятичная строка для сервера («1 000,50» → «1000.5», «0,0000001» → «0.0000001»): из набранного, а не из float. */
+export function plainDecimal(raw: string): string {
+  let text = raw.trim().replace(/[ \u00a0\u202f]/g, "").replace(",", ".").replace(/^\+/, "");
+  if (text.startsWith(".")) text = `0${text}`;
+  if (text.includes(".")) text = text.replace(/0+$/, "").replace(/\.$/, "");
+  return text.replace(/^0+(?=\d)/, "") || "0";
+}
+
 export type Quantity = { value: number; text: string } | { error: string };
 
 const PIECES = new Set(["шт", "pcs"]);
@@ -18,7 +26,7 @@ export function checkQuantity(text: string | null | undefined, options: { unit?:
   if (value < 0 || (value === 0 && !options.allowZero)) return { error: "количество должно быть больше 0" };
   if (options.unit && PIECES.has(unitKey(options.unit)) && !Number.isInteger(value)) return { error: "штуки — только целым числом" };
   if (options.max != null && value > options.max) return { error: `больше допустимого: не более ${formatNumber(options.max)}` };
-  return { value, text: String(value) };
+  return { value, text: plainDecimal(raw) };
 }
 
 export const isQuantityError = (result: Quantity): result is { error: string } => "error" in result;

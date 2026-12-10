@@ -74,7 +74,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
   };
   async function save() {
     if (busy || !editable || !chosen.length) return;
-    const invalid = chosen.find((row) => totalCap(row) === null);
+    const invalid = chosen.find((row) => rowProblem(row) !== "" || totalCap(row) === null);
     if (invalid) { setError(`Не сохранено: ${invalid.item_index} — ${rowProblem(invalid) || "укажите количество"}`); return; }
     setBusy(true); setError(""); setNotice("");
     try {
@@ -105,7 +105,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
           <td className="num">{editable ? <><input className={rowProblem(row) ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" aria-invalid={rowProblem(row) ? true : undefined} name={`pack-remaining-${row.item_index}`} autoComplete="off" aria-label={`Разрешить ещё ${row.item_index}`} disabled={busy} value={draft[row.item_index] ?? ""} onChange={(event) => { setDraft({ ...draft, [row.item_index]: event.target.value }); setEdited({ ...edited, [row.item_index]: true }); setMarked({ ...marked, [row.item_index]: true }); setNotice(""); }} />{rowProblem(row) ? <small className="tone-danger ship-row-error" role="alert">{rowProblem(row)}</small> : <small className="muted">Общий лимит: {totalCap(row) ?? "—"}</small>}</> : row.remaining}</td>
         </tr>)}</tbody>
       </table>}
-      <div className="intake-window-actions">{editable ? <button className="primary" disabled={busy || !chosen.length} onClick={() => void save()}>{busy ? "Сохраняем…" : `Сохранить разрешения · ${chosen.length} КБ`}</button> : <span className="muted">Только просмотр</span>}</div>
+      <div className="intake-window-actions">{editable ? <button className="primary" disabled={busy || !chosen.length || chosen.some((row) => rowProblem(row) !== "")} onClick={() => void save()}>{busy ? "Сохраняем…" : `Сохранить разрешения · ${chosen.length} КБ`}</button> : <span className="muted">Только просмотр</span>}</div>
     </section>
   </PageWindow>;
 }

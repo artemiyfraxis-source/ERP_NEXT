@@ -893,6 +893,17 @@ class SqlAlchemyShipmentRepository:
         return {act_id: Decimal(total or 0) for act_id, total in self.session.execute(select(
             ShipmentLineLotRow.act_id, func.sum(ShipmentLineLotRow.quantity),
         ).where(ShipmentLineLotRow.act_id.in_(ids)).group_by(ShipmentLineLotRow.act_id))}
+    def shipped_from_acts(self, act_ids) -> dict[UUID, Decimal]:
+        """Σ штук каждого акта в отправках «Отгружена» / «Закрыта» — отгруженное не вернуть на склад."""
+        ids = list(act_ids)
+        if not ids:
+            return {}
+        return {act_id: Decimal(total or 0) for act_id, total in self.session.execute(select(
+            ShipmentLineLotRow.act_id, func.sum(ShipmentLineLotRow.quantity),
+        ).join(ShipmentLineRow, ShipmentLineRow.id == ShipmentLineLotRow.line_id)
+            .join(ShipmentRow, ShipmentRow.id == ShipmentLineRow.shipment_id)
+            .where(ShipmentLineLotRow.act_id.in_(ids), ShipmentRow.status.in_((ShipmentStatus.SHIPPED.value, ShipmentStatus.CLOSED.value)))
+            .group_by(ShipmentLineLotRow.act_id))}
     def taken_from_transfers(self, transfer_ids) -> dict[UUID, Decimal]:
         """Σ штук, взятых строками отправок из каждой передачи запаса в КБ (пока строку не вернули)."""
         ids = list(transfer_ids)

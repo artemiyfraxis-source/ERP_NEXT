@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -41,6 +42,20 @@ def _act_sources(request: Request, act_ids: list) -> dict:
         return SqlAlchemyFinishedGoodsRepository(session).misreceipt_sources(act_ids)
 
 
+def _act_takes(request: Request, act_ids: list) -> dict:
+    """По акту: сколько штук взято в отправки и сколько из них уже отгружено (откат акта невозможен, пока они не вернутся)."""
+    factory = getattr(request.app.state, "shipping_uow_factory", None)
+    sessions = getattr(factory() if callable(factory) else None, "session_factory", None)
+    if not callable(sessions) or not act_ids:
+        return {}
+    from app.modules.shipping.infrastructure import SqlAlchemyShipmentRepository
+    with sessions() as session:
+        repository = SqlAlchemyShipmentRepository(session)
+        taken = repository.taken_from_acts(act_ids)
+        shipped = repository.shipped_from_acts(act_ids)
+    return {act_id: (taken.get(act_id, Decimal(0)), shipped.get(act_id, Decimal(0))) for act_id in act_ids}
+
+
 @router.get("/intake")
 def list_intake(
     request: Request,
@@ -52,6 +67,7 @@ def list_intake(
     from .receiving_stock import GRN_FIELDS, json_value
     rows = production_intake(intake)
     sources = _act_sources(request, [act.id for row in rows for act in row.acts])
+    takes = _act_takes(request, [act.id for row in rows for act in row.acts])
     return {"rows": [{
         "project": row.project, "customer": row.customer,
         "deadline": row.deadline.isoformat() if row.deadline else None,
@@ -72,6 +88,7 @@ def list_intake(
             **{name: json_value(getattr(act, name)) for name in GRN_FIELDS},
             "grn": act.grn, "quantity": _number(act.net), "received_at": act.received_at.isoformat(), "location": act.location,
             "actor": act.actor,
+            "taken": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[0]), "shipped": _number(takes.get(act.id, (Decimal(0), Decimal(0)))[1]),
             **({"sources": [{"grn": item["grn"], "series": item["series"], "quantity": _number(item["quantity"])}
                             for item in sources[act.id]]} if act.id in sources else {}),
         } for act in row.acts],

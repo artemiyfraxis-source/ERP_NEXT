@@ -7,7 +7,7 @@ right — the manager (`pm`) has no warehouse right. Every route is scoped to a 
   `GET|DELETE …/jobs/{job_id}`, `POST …/file` (multipart `file`: PDF / photo / ЭДО XML / ZIP),
   `POST …/merge` `{files}` («+ Страница»);
 - `POST …/apply` `{version, scan_file, upd_number, upd_date, invoice_number, number?}` — the answer lands in the
-  shipment: the stored scan becomes its УПД file, `upd_type` is ЭДО for an XML / ZIP; for a scan the type already chosen on the shipment stays (БУМАГА when none), the
+  shipment: the stored scan becomes its УПД file, `upd_type` is ЭДО for an XML / ZIP; for a scan the ЭДО / БУМАГА already chosen on the shipment stays (БУМАГА for «БЕЗ УПД» or none), the
   document's own № and date are set (shipment version checked: 409 when stale), and the invoice № of «Основание»
   goes to the project card's «№ счёта» when it is empty. A different № already on the shipment is never overwritten
   silently: the answer is `{status: "conflict", current, found}` and nothing changed — repeat with `number:
@@ -122,10 +122,11 @@ def _apply(shipment_id: UUID, payload: ApplyInput, principal: Principal, now: da
     take = payload.number != "keep" and bool(found)
     number = found if take else current
     day = (payload.upd_date or shipment.upd_date) if take else shipment.upd_date
-    # Тип, уже выбранный на отправке, файл не переписывает: PDF из ЭДО по байтам — скан, но отправка остаётся «ЭДО»
-    # (и «БУМАГА» / «БЕЗ УПД» тоже). Меняет тип только сам файл ЭДО (XML / ZIP) или отправка без выбранного типа.
-    chosen = shipment.upd_type
-    kind = UpdType.EDO if payload.edo or is_edo_upload(file_name, content) else (chosen or UpdType.PAPER)
+    # Выбранный на отправке тип ЭДО / БУМАГА файл не переписывает: PDF из ЭДО по байтам — скан, но отправка остаётся «ЭДО».
+    # «БЕЗ УПД» или тип не выбран — файл УПД делает отправку бумажной (настоящий файл ЭДО — ЭДО): «БЕЗ УПД» с номером
+    # и файлом противоречит сам себе.
+    chosen = shipment.upd_type if shipment.upd_type in (UpdType.EDO, UpdType.PAPER) else UpdType.PAPER
+    kind = UpdType.EDO if payload.edo or is_edo_upload(file_name, content) else chosen
     actor = principal.actor
 
     def attach():

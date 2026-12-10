@@ -188,3 +188,17 @@ it("окно «Отгрузить без УПД» не предлагает че
   expect(await screen.findByText(/ни у одного уполномоченного не задан разрешительный ПИН/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Разрешить отгрузку без УПД" })).toBeDisabled();
 });
+
+it("окно коробов: количество в месте читается через parseDecimal, «abc» — отказ под полем, «Сформировать» недоступна", async () => {
+  const { BoxesEditor } = await import("./ShipmentCard");
+  const value = { ...gappy, boxes: [] } as unknown as Shipment;
+  render(<BoxesEditor shipment={value} busy="" mutate={vi.fn()} onDone={vi.fn()} />);
+  const input = screen.getByLabelText("КБ1 в BXN 1") as HTMLInputElement;
+  fireEvent.change(input, { target: { value: "abc" } });
+  expect(screen.getByText("введите число, например 12 или 12,5")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сформировать" })).toBeDisabled();
+  fireEvent.change(input, { target: { value: "1 000" } });
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.change(input, { target: { value: "1,5" } });
+  expect(screen.getByText("штуки — только целым числом")).toBeInTheDocument();
+});

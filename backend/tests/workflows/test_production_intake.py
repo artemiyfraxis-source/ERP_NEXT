@@ -189,6 +189,8 @@ def test_intake_lists_every_kb_of_open_projects_until_everything_is_sent(intake_
     }
     assert partly_accepted["tasks"] == [{"number": "ПЗ-1", "status": "Запущено", "site": "", "quantity": 50, "delivered": "30"}]
 
+    assert [(act["quantity"], act["taken"], act["shipped"]) for act in partly_accepted["acts"]] == [("12", "0", "0")]
+
     partly_handed = by_kb[("708К.4", "КБ2")]
     assert (partly_handed["needed"], partly_handed["launched"], partly_handed["delivered"], partly_handed["remaining"]) == (
         "10", "10", "4", "10",
@@ -440,3 +442,16 @@ def test_project_stage_counts_a_shipped_kb_that_left_the_rows():
     )
     rows = intake_rows(facts)
     assert [(row.item_index, row.project_stage) for row in rows] == [("КБ2", "ОТК")]
+
+
+def test_acts_report_what_is_taken_into_shipments_and_what_is_already_shipped(intake_api):
+    """КБ4 уехала целиком: её акт — 6 штук взято и 6 отгружено (откат такого акта невозможен); по другим актам 0."""
+    from sqlalchemy import select
+    from app.modules.shipping.infrastructure import ShipmentLineLotRow, SqlAlchemyShipmentRepository
+    _, engine = intake_api
+    with Session(engine) as session:
+        ids = list(session.scalars(select(ShipmentLineLotRow.act_id).where(ShipmentLineLotRow.act_id.is_not(None))))
+        assert ids, "the fixture ships КБ4 from its act"
+        repository = SqlAlchemyShipmentRepository(session)
+        assert repository.shipped_from_acts(ids) == repository.taken_from_acts(ids)
+        assert sum(repository.shipped_from_acts(ids).values()) == Decimal(6)

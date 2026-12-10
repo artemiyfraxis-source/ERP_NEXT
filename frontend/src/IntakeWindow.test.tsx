@@ -54,7 +54,35 @@ it("a metre quantity with a comma is 2.5, not 25", async () => {
   expect(posts[0].body.lines[0].quantity).toBe("2.5");
 });
 
-it("after a refusal the retry reuses the Idempotency-Key; another quantity gets a new one; the reason stays under the field", async () => {
+it("the Idempotency-Key lives until success: a lost answer then another quantity gets the server's 409, never a second acceptance", async () => {
+  const seen = new Map<string, string>();
+  let accepted = 0;
+  vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+    const body = String(init?.body);
+    posts.push({ headers: new Headers(init?.headers), body: JSON.parse(body) });
+    const json = (data: unknown, status: number) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    if (seen.has(key) && seen.get(key) !== body) return json({ detail: "Этот ключ повтора уже использован для другой приёмки — обновите страницу" }, 409);
+    if (!seen.has(key)) { seen.set(key, body); accepted += 1; throw new TypeError("network lost"); }
+    return json({ replayed: true }, 200);
+  }));
+  render(<IntakeWindow rows={[row()]} blank close={vi.fn()} onDone={vi.fn()} />);
+  type("10");
+  accept();
+  await screen.findByRole("alert");
+  type("5");
+  accept();
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].headers.get("Idempotency-Key")).toBe(posts[0].headers.get("Idempotency-Key"));
+  await screen.findByText(/ключ повтора уже использован/);
+  expect(accepted).toBe(1);
+  type("10");
+  accept();
+  await waitFor(() => expect(posts).toHaveLength(3));
+  expect(posts[2].headers.get("Idempotency-Key")).toBe(posts[0].headers.get("Idempotency-Key"));
+});
+
+it("a refusal keeps the key too and shows the server's reason under the field", async () => {
   refuse = true;
   render(<IntakeWindow rows={[row()]} blank close={vi.fn()} onDone={vi.fn()} />);
   type("5");
@@ -64,10 +92,6 @@ it("after a refusal the retry reuses the Idempotency-Key; another quantity gets 
   accept();
   await waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1].headers.get("Idempotency-Key")).toBe(posts[0].headers.get("Idempotency-Key"));
-  type("6");
-  accept();
-  await waitFor(() => expect(posts).toHaveLength(3));
-  expect(posts[2].headers.get("Idempotency-Key")).not.toBe(posts[0].headers.get("Idempotency-Key"));
 });
 
 it("the rollback reason separates what is shipped (cannot come back) from what is in shipments (can)", () => {

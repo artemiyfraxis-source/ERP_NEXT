@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { failureText, shippingApi, type FinishedGood, type StockLot } from "./api";
 import { CarrierSelect, termsFor, termsText } from "./carriers";
 import { parseDecimal } from "./decimalInput";
-import { formatDayMonth } from "./format";
+import { formatDayMonth, unitKey } from "./format";
 import { PageWindow } from "./PageWindow";
 import { Banners, useMutate } from "./ShipmentCard";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
@@ -20,6 +20,7 @@ const typed = (value: string | null | undefined) => parseDecimal(value) ?? 0;
 const r6 = (value: number) => Math.round(value * 1e6) / 1e6;
 const show = (value: number) => String(r6(value)).replace(".", ",");
 const newKey = () => (typeof crypto !== "undefined" && "randomUUID" in crypto ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+const wholeOnly = (unit: string | null | undefined) => unitKey(unit) === "шт";
 const freeOf = (lot: StockLot) => num(lot.free ?? lot.quantity);
 /** Артикул партий КБ: как `kb_lot_article` на сервере — артикул КД, а без него «проект КБ». */
 const lotArticle = (good: FinishedGood) => good.article.trim() || `${good.project.trim()} ${good.item_index.trim()}`.trim();
@@ -117,7 +118,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         const amount = on ? r6(typed(pick.qty ?? show(defaultQty).replace(",", "."))) : 0;
         left = r6(Math.max(0, left - amount));
         used.set(lot.id, r6((used.get(lot.id) ?? 0) + amount));
-        const hint = !on ? "" : pick.qty?.trim() && parseDecimal(pick.qty) === null ? "введите число, например 12 или 12,5" : amount <= 0 ? "впишите количество или снимите галочку" : amount > avail ? `свободно только ${show(avail)}` : "";
+        const hint = !on ? "" : pick.qty?.trim() && parseDecimal(pick.qty) === null ? "введите число, например 12 или 12,5" : wholeOnly(lot.unit) && !Number.isInteger(amount) ? "штуки — только целым числом" : amount <= 0 ? "впишите количество или снимите галочку" : amount > avail ? `свободно только ${show(avail)}` : "";
         return { lot, key, free, avail, qty: amount, on, defaultQty, over: hint !== "", hint };
       });
       const sum = r6(taken.reduce((total, item) => total + item.qty, 0));
@@ -133,6 +134,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
     const checked = checkQuantity(text, { unit: good.unit });
     return isQuantityError(checked) ? checked.error : "";
   };
+  const counted = selected.filter((plan) => !rowProblem(plan.good)).length;
   const invalid = rows.some((good) => rowProblem(good) !== "") || selected.some((plan) => plan.lots.some((item) => item.over) || plan.taken > plan.qty);
   const body = () => {
     const out: Record<string, unknown> = { ...draft, customer, no_docs: noDocs,
@@ -155,7 +157,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   };
 
   const summary = [
-    ...selected.map((plan) => {
+    ...selected.filter((plan) => !rowProblem(plan.good)).map((plan) => {
       const unit = plan.good.unit || "шт";
       const lots = plan.taken;
       const short = r6(plan.qty - plan.covered);
@@ -189,7 +191,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
   const leave = () => { if (filled) setAsking(true); else close(); };
   return <PageWindow label="Заявка на отгрузку" close={leave} width={1200}>
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); submit(); }}>
-      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="secondary small" onClick={leave}>Закрыть</button></header>
+      <header className="page-head"><h2>Заявка на отгрузку</h2><button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={leave}>×</button></header>
       <p className="muted">Менеджер: что отгрузить, кому и к какому сроку. Склад увидит её на доске в «Принято» или «Упаковано». Разрешение упаковки по КБ для заявки не нужно: что есть на складе, набирается сразу.</p>
       <Banners error={error || cardError} notice={notice} />
       <div className="ship-form">
@@ -239,7 +241,7 @@ export function ShipmentRequestWindow({ close, reload, onPrintLabel }: {
         <label className="check-inline"><input type="checkbox" checked={noDocs} onChange={(event) => setNoDocs(event.target.checked)} />Без отгрузочных документов (только набрать)</label>
         <span className="ship-actions-end">
           <button type="button" className="secondary" onClick={leave}>Отмена</button>
-          <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>Создать заявку</button>
+          <button className="primary" disabled={!selected.length || invalid || Boolean(busy)}>{counted ? `Создать заявку на ${counted} поз.` : "Создать заявку"}</button>
         </span>
       </div>
     </form>

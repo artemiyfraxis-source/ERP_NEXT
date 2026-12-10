@@ -43,3 +43,20 @@ it("«Разрешить ещё»: «1,5» читается как 1,5, а не 
   await waitFor(() => expect(bodies).toHaveLength(1));
   expect(JSON.stringify(bodies[0])).toContain("11.5");
 });
+
+it("КБ в штуках: «1,5» — отказ под полем, «Сохранить» недоступна и запрос не уходит", async () => {
+  setRightsPrincipal(person({ shipping_goods: "edit", shipping: "view" }));
+  const permission = { item_index: "КБ1", name: "Жгут", unit: "шт", quantity: "10", consumed: "10", remaining: "0", physical_remaining: "4", version: 2, updated_by: null, updated_at: null };
+  const writes: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method && init.method !== "GET") writes.push(init.body);
+    return new Response(JSON.stringify({ permissions: [permission] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  }));
+  render(<PackingPermissionWindow project="П1" editable close={vi.fn()} />);
+  const input = await screen.findByLabelText("Разрешить ещё КБ1");
+  fireEvent.change(input, { target: { value: "1,5" } });
+  expect(screen.getByText("штуки — только целым числом")).toBeTruthy();
+  expect((screen.getByRole("button", { name: /Сохранить разрешения/ }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /Сохранить разрешения/ }));
+  expect(writes).toHaveLength(0);
+});

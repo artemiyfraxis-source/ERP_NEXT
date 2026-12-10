@@ -44,12 +44,10 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
   const [confirming, setConfirming] = useState<Beyond[] | null>(null);
   // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже сделанную приёмку, а не примет второй раз.
   // Отказ «подтвердите сверх сданного» ничего не записал — повтор с подтверждением идёт с новым ключом.
-  // Ключ привязан к тому, что отправляем: те же строки после обрыва — тот же ключ (вернётся сделанное), другое количество — новый.
-  const idempotencyKey = useRef<{ key: string; body: string }>({ key: crypto.randomUUID(), body: "" });
-  const keyFor = (body: string) => {
-    if (idempotencyKey.current.body !== body) idempotencyKey.current = { key: crypto.randomUUID(), body };
-    return idempotencyKey.current.key;
-  };
+  // Ключ повтора живёт до успеха: повтор после обрыва связи вернёт уже сделанную приёмку, а не примет второй раз; если ответ
+  // потерян, а количество правят, сервер ответит 409 «ключ уже использован для другой приёмки» — второй приёмки не будет.
+  // Отказ «подтвердите сверх сданного» ничего не записал — повтор с подтверждением идёт с новым ключом.
+  const idempotencyKey = useRef<string>(crypto.randomUUID());
   const confirmedKeys = useRef<Set<string>>(new Set());
   const total = round2(rows.reduce((sum, row) => sum + (parseDecimal(qty[keyOf(row)]) ?? 0), 0));
   const single = rows.length === 1;
@@ -79,7 +77,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
     });
     setBusy(true); setError("");
     try {
-      await intakeApi.accept(lines, day || null, "", keyFor(JSON.stringify([lines, day])));
+      await intakeApi.accept(lines, day || null, "", idempotencyKey.current);
       await onDone(total);
     } catch (reason) {
       // Сервер насчитал сданного меньше, чем видел экран: спросить о его строках с его N и повторить с новым ключом.
@@ -89,6 +87,7 @@ export function IntakeWindow({ rows, quantities, blank = false, close, onDone }:
         return row ? [{ row, handed: num(item.handed_over), quantity: num(item.quantity), hasTasks: item.has_tasks }] : [];
       }) : [];
       if (asked.length) {
+        idempotencyKey.current = crypto.randomUUID();
         setError(""); setProblems({});
         setConfirming(asked);
         return;
@@ -163,7 +162,8 @@ function BeyondConfirm({ items, total, cancel, confirm }: { items: Beyond[]; tot
   </PageWindow>;
 }
 
-/** Что мешает откату, когда часть штук акта уже не на складе: отгруженное не вернуть, набранное в отправки — можно. */
+/** Что мешает откату, когда часть штук акта уже не на складе: отгруженное не вернуть, набранное в отправки — можно.
+ *  `taken` / `shipped` — по самому акту (сервер, `act.taken` / `act.shipped`). */
 export function takenReason(taken: number, sent: number, unit: string): string {
   const shipped = round2(Math.min(taken, Math.max(sent, 0)));
   const packed = round2(taken - shipped);
@@ -188,7 +188,7 @@ export function RollbackActWindow({ row, act, onStock, close, onDone }: {
   const sources = act.sources ?? [];
   const blocked = sources.length ? "Это акт перевода ошибочного прихода в ГП — его отменяют в карточке партии на складе (списанная целиком — с отметкой «показывать нулевые»): «В готовую продукцию…» → «Отменить перевод»"
     : later ? `После этого акта есть приёмка ${later.grn} — сначала откатите её`
-    : taken > 0 ? takenReason(taken, num(row.sent), row.unit) : "";
+    : taken > 0 ? takenReason(act.taken !== undefined ? num(act.taken) : taken, num(act.shipped), row.unit) : "";
 
   async function submit() {
     if (busy || blocked || !reason.trim()) return;

@@ -71,17 +71,17 @@ it("sends lines with stock_lots under one Idempotency-Key, reuses it for a retry
   await open();
   fill("Отгрузить КБ2", "80");
   await screen.findByText("FRX.26.000032");
-  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   await screen.findByText("Свободно меньше, чем запрошено");
   expect(posts[0].body.lines).toEqual([{ good_id: "g2", quantity: "80" }]);
   expect(posts[0].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }, { lot_id: "l2", good_id: "g2", quantity: "20" }]);
   const key = posts[0].headers.get("Idempotency-Key");
   expect(key).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   await waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1].headers.get("Idempotency-Key")).toBe(key);
   fill("Взять в КБ2 из FRX.26.000031", "10");
-  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   await waitFor(() => expect(posts).toHaveLength(3));
   expect(posts[2].headers.get("Idempotency-Key")).not.toBe(key);
   expect(posts[2].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }, { lot_id: "l2", good_id: "g2", quantity: "10" }]);
@@ -93,12 +93,12 @@ it("blocks taking more than free and unchecked lots are not sent; the label link
   fill("Отгрузить КБ2", "80");
   await screen.findByText("FRX.26.000032");
   fill("Взять в КБ2 из FRX.26.000032", "60");
-  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement).disabled).toBe(true);
   fill("Взять в КБ2 из FRX.26.000032", "50");
   fireEvent.click(screen.getByLabelText("Взять FRX.26.000031"));
   fireEvent.click(screen.getByRole("button", { name: "FRX.26.000032" }));
   expect(print).toHaveBeenCalledWith("FRX.26.000032");
-  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body.stock_lots).toEqual([{ lot_id: "l1", good_id: "g2", quantity: "50" }]);
 });
@@ -115,7 +115,7 @@ it("shares each lot's free pieces across KB rows: the second KB with the same ar
   fireEvent.click(second);
   fill("Взять в КБ2 из FRX.26.000009", "3");
   expect(screen.getByText("свободно только 0")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("treats an emptied lot input as zero with a visible hint", async () => {
@@ -124,7 +124,7 @@ it("treats an emptied lot input as zero with a visible hint", async () => {
   await screen.findByText("FRX.26.000032");
   fill("Взять в КБ2 из FRX.26.000032", "");
   expect(screen.getByText("впишите количество или снимите галочку")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it("does not overwrite a header field edited before the project card arrived", async () => {
@@ -141,7 +141,7 @@ it("refuses «Доставка ТК» without a carrier inline and sends nothing
   await waitFor(() => expect((screen.getByLabelText("ТК заявки") as HTMLSelectElement).value).toBe("СДЭК"));
   fireEvent.change(screen.getByLabelText("ТК заявки"), { target: { value: "" } });
   fill("Отгрузить КБ1", "10");
-  fireEvent.click(screen.getByRole("button", { name: "Создать заявку" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Создать заявку/ }));
   expect(await screen.findByText("выберите ТК")).toBeTruthy();
   expect(posts).toHaveLength(0);
 });
@@ -157,7 +157,7 @@ it("asks before closing a filled request on Esc and keeps it on «Вернуть
   expect(screen.getByRole("dialog", { name: "Заявка на отгрузку" })).toBeTruthy();
 });
 
-const create = () => screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement;
+const create = () => screen.getByRole("button", { name: /^Создать заявку/ }) as HTMLButtonElement;
 
 it("reads a typed quantity through parseDecimal: «1,5» is never 15; pieces must be whole, bad text and «0» are refused under the field", async () => {
   await open();
@@ -184,4 +184,19 @@ it("a quantity in metres with a comma is sent as a decimal, not as ten times mor
   fireEvent.click(create());
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body.lines).toEqual([{ good_id: "g7", quantity: "2.5" }]);
+});
+
+it("«1,5» шт из запаса без заказа — отказ под полем и в заявку не уходит; сводка не включает строку с отказом; шапка закрывается крестиком", async () => {
+  await open();
+  fill("Отгрузить КБ2", "80");
+  await screen.findByText("FRX.26.000032");
+  fill("Взять в КБ2 из FRX.26.000032", "1,5");
+  expect(screen.getAllByText("штуки — только целым числом").length).toBeGreaterThan(0);
+  expect(create().disabled).toBe(true);
+  fill("Отгрузить КБ1", "1,5");
+  expect(screen.getByText(/КБ2 /, { selector: ".ship-req-summary" })).toBeTruthy();
+  expect(screen.getByLabelText("Отгрузить КБ1")).toHaveProperty("value", "1,5");
+  expect(document.querySelector(".ship-req-summary")?.textContent).not.toContain("КБ1 1,5");
+  expect(screen.getByRole("button", { name: "Закрыть окно" })).toBeTruthy();
+  expect(create().textContent).toBe("Создать заявку на 1 поз.");
 });

@@ -15,6 +15,7 @@ from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
 from app.shared.project_number import normalize_project_number
+from app.shared.units import unit_key
 from app.shared.notifications import (
     PROJECT_MANAGER_AUDIENCE,
     STOREKEEPER_AUDIENCE,
@@ -929,6 +930,8 @@ def set_pack_permissions(
         for line in command.lines:
             if line.item_index not in known:
                 raise ShippingValidationError(f"{line.item_index}: КБ не найдена в проекте")
+            if any(unit_key(good.unit) == "шт" for good in goods if good.item_index == line.item_index) and line.quantity != line.quantity.to_integral_value():
+                raise ShippingValidationError(f"{line.item_index}: штуки — только целым числом")
             consumed = sum((good.shipped for good in goods if good.item_index == line.item_index), Decimal("0"))
             current = uow.pack_permissions.get(project, line.item_index) or PackPermission(
                 project, line.item_index, quantity=consumed,

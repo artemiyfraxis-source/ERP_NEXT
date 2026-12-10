@@ -11,6 +11,7 @@ import { PageWindow } from "./PageWindow";
 import { daysUntil } from "./productionGraph";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
+import { parseDecimal } from "./decimalInput";
 import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { DataChip, Readiness, UPD_TYPES, updLabel } from "./ShipmentData";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
@@ -373,7 +374,7 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
   return <PageWindow label={`Отгрузка без УПД · ${shipmentTitle(shipment)}`} close={close} width={520}>
     <form className="panel intake-pin" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Отгрузка без УПД · {shipmentTitle(shipment)}</h2>
-        <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+        <button type="button" className="td-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {approvers && !approvers.length && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
@@ -445,11 +446,11 @@ interface BoxDraft { kind: string; dims: string; net: string; gross: string; sea
 /** Сетка «КБ × BXN», характеристики каждого места и примечания для ТК: «Сформировать» — PL и DN, «Перевыпустить» — заново. */
 export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Shipment; busy: string; mutate: Mutate; onDone: () => void }) {
   const packed = useMemo(() => {
-    const order: Array<{ index: string; name: string; qty: number }> = [];
+    const order: Array<{ index: string; name: string; qty: number; unit: string }> = [];
     for (const line of shipment.lines) {
       if (!(num(line.picked) > 0)) continue;
       const found = order.find((item) => item.index === line.item_index);
-      if (found) found.qty = round2(found.qty + num(line.picked)); else order.push({ index: line.item_index, name: line.name, qty: num(line.picked) });
+      if (found) found.qty = round2(found.qty + num(line.picked)); else order.push({ index: line.item_index, name: line.name, qty: num(line.picked), unit: line.unit });
     }
     return order;
   }, [shipment]);
@@ -472,24 +473,33 @@ export function BoxesEditor({ shipment, busy, mutate, onDone }: { shipment: Ship
     });
   };
   const change = (index: number, patch: Partial<BoxDraft>) => setBoxes((current) => current.map((box, position) => position === index ? { ...box, ...patch } : box));
+  /** Количество в месте — через `parseDecimal`: «1 000» — тысяча, «abc» — отказ под полем (раньше молча 0). */
+  const boxProblem = (box: BoxDraft, item: { index: string; unit: string }): string => {
+    const text = box.q[item.index];
+    if (text === undefined || text.trim() === "") return "";
+    const checked = checkQuantity(text, { unit: item.unit, allowZero: true });
+    return isQuantityError(checked) ? checked.error : "";
+  };
+  const hasBoxProblem = boxes.some((box) => packed.some((item) => boxProblem(box, item)));
   const submit = () => {
+    if (hasBoxProblem) return;
     if (shipment.pl_number && !window.confirm(`Перевыпустить ${[shipment.pl_number, shipment.dn_number].filter(Boolean).join(" и ")}? Прежние документы и этикетки станут недействительны — их придётся перепечатать.`)) return;
     send();
   };
   const send = () => void mutate(`boxes:${shipment.id}`, () => shippingApi.boxes(shipment.id, {
     version: shipment.version, tk_note: tkNote,
     boxes: boxes.map((box) => ({ kind: box.kind, dims: box.dims, net: box.net, gross: box.gross, seal: box.seal,
-      items: packed.map((item) => ({ item_index: item.index, quantity: String(num(box.q[item.index])) })).filter((item) => num(item.quantity) > 0) })),
+      items: packed.map((item) => ({ item_index: item.index, quantity: String(parseDecimal(box.q[item.index]) ?? 0) })).filter((item) => num(item.quantity) > 0) })),
   }), shipment.pl_number ? `Перевыпущены: ${shipment.pl_number} и ${shipment.dn_number}` : "Отгрузочные документы сформированы").then((saved) => { if (saved) onDone(); });
   const fields: Array<[keyof BoxDraft, string, string]> = [["kind", "Вид упаковки", "Короб"], ["dims", "Габариты ШхДхВ, см", "30х30х30"], ["net", "Вес нетто, кг", "13,6"], ["gross", "Вес брутто, кг", "14,2"], ["seal", "Пломба №", ""]];
   return <div className="ship-boxes">
     <div className="ship-boxes-head"><strong>{shipment.pl_number ? "Перевыпустить документы" : "Отгрузочные документы"} · {shipmentTitle(shipment)}</strong>
       <label className="ship-inline">Коробов<input aria-label="Коробов" type="number" min="1" max="30" value={boxes.length} onChange={(event) => resize(Number(event.target.value))} /></label></div>
     <div className="table-scroll"><table className="ship-lines"><thead><tr><th>КБ</th><th className="num">Упак.</th>{boxes.map((_, index) => <th key={index}>BXN {index + 1}</th>)}</tr></thead><tbody>
-      {packed.map((item) => <tr key={item.index}><td><strong>{item.index}</strong><small>{item.name}</small></td><td className="num">{item.qty}</td>{boxes.map((box, index) => <td key={index}><input className="ship-qty" aria-label={`${item.index} в BXN ${index + 1}`} value={box.q[item.index] ?? ""} onChange={(event) => change(index, { q: { ...box.q, [item.index]: event.target.value } })} /></td>)}</tr>)}
+      {packed.map((item) => <tr key={item.index}><td><strong>{item.index}</strong><small>{item.name}</small></td><td className="num">{item.qty}</td>{boxes.map((box, index) => <td key={index}><input className={boxProblem(box, item) ? "ship-qty invalid" : "ship-qty"} aria-invalid={boxProblem(box, item) ? true : undefined} type="text" inputMode="decimal" autoComplete="off" aria-label={`${item.index} в BXN ${index + 1}`} value={box.q[item.index] ?? ""} onChange={(event) => change(index, { q: { ...box.q, [item.index]: event.target.value } })} />{boxProblem(box, item) && <small className="tone-danger ship-row-error" role="alert">{boxProblem(box, item)}</small>}</td>)}</tr>)}
       {fields.map(([key, label, placeholder]) => <tr key={key}><td colSpan={2}>{label}</td>{boxes.map((box, index) => <td key={index}><input aria-label={`${label} BXN ${index + 1}`} placeholder={placeholder} value={String(box[key] ?? "")} onChange={(event) => change(index, { [key]: event.target.value })} /></td>)}</tr>)}
     </tbody></table></div>
     <label>Примечания для ТК<textarea rows={2} value={tkNote} onChange={(event) => setTkNote(event.target.value)} /></label>
-    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy)} onClick={submit}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
+    <div className="ship-actions"><button type="button" className="primary" disabled={Boolean(busy) || hasBoxProblem} onClick={submit}>{shipment.pl_number ? "Перевыпустить" : "Сформировать"}</button><button type="button" className="secondary" onClick={onDone}>Отмена</button></div>
   </div>;
 }
