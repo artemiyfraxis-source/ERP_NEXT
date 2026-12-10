@@ -1224,7 +1224,7 @@ def describe_group(group, uow):
         boxes = [box for box in uow.boxes.list(task_id=task.id, limit=10000) if box.operation_id == operation.id]
         good = sum(item.good_quantity for item in own)
         defects = sum(item.defect_quantity for item in own)
-        target = task.operation_units(operation.id)
+        target = task.required_units(operation.id)
         state = (member.state if member.state != "active" else "done" if good + defects >= target else
                  "started" if own or any(s.started_at for s in operation.shares) else
                  "assigned" if operation.operator_ids else "waiting")

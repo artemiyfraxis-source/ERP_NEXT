@@ -97,7 +97,8 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
       }}>Вернуть в работу</button>}
       {!done && <button className="secondary small" disabled={Boolean(busy)} onClick={toggleCancel}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
     </div>}
-    {!cancelled && !task.handed_to && <ReworkList task={task as ShortTask} canAct={edit} refresh={refresh} />}
+    {!cancelled && !task.handed_to && <ReworkList task={task as ShortTask} canAct={edit} refresh={refresh}
+      names={Object.fromEntries(operators.map((operator) => [operator.id, operator.name]))} />}
     {closingShort && <ShortCloseWindow task={task as ShortTask} close={() => setClosingShort(false)} refresh={refresh} />}
     {!cancelled && <JobPanel task={task} operators={operators} canEdit={canEdit} busy={Boolean(busy)} mutate={mutate} />}
     <Gantt rows={rows} labelHead="Операция" week={week} onWeekChange={setWeek} holidays={holidays} />

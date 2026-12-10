@@ -68,7 +68,7 @@ def _input(
     for task in scope.eligible:
         for operation in task.operations:
             done = progress.by_operation.get(operation.id, Decimal(0))
-            if done >= task.operation_units(operation.id):
+            if task.stage_done(operation.id, done):
                 done_ops.add(operation.id)
                 continue
             if not operation.shares:

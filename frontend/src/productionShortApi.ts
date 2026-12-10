@@ -15,6 +15,21 @@ export interface StageDefect {
   reworked: string;
   /** Сколько ещё можно сдать после доработки (у решения «Доработка»), иначе "0". */
   rework_left: string;
+  /** Сдачи после доработки по записи (PB-2a-B2): нет поля — сервер старый, сдач не показываем. */
+  hand_ins?: ReworkHandIn[];
+}
+
+/** Сдача после доработки по записи брака: коробка, штуки, кто и когда; cancellable — подсказка сервера (коробку никто не
+ *  брал и не проверял, решение «Доработка»), окончательно решает «Отменить сдачу…». */
+export interface ReworkHandIn {
+  output_id: string;
+  box_id: string;
+  box: string;
+  good: string;
+  operator_id: string;
+  at: string;
+  box_status: string;
+  cancellable: boolean;
 }
 
 export type ShortOperation = ProductionOperation & {
@@ -59,6 +74,20 @@ export function reworkRows(task: ShortTask): Array<{ defect: StageDefect; operat
     .filter((defect) => Number(defect.rework_left) > 0).map((defect) => ({ defect, operation })));
 }
 
+/** Сдачи после доработки по заданию (по порядку этапов и времени): запись брака, её этап и сдача. */
+export function handInRows(task: ShortTask): Array<{ defect: StageDefect; operation: ShortOperation; handIn: ReworkHandIn }> {
+  return [...task.operations].sort((a, b) => a.position - b.position).flatMap((operation) => (operation.defects ?? [])
+    .flatMap((defect) => (defect.hand_ins ?? []).map((handIn) => ({ defect, operation, handIn }))));
+}
+
+/** Почему сдачу после доработки уже не отменить — словом в строке (кнопки нет). */
+export function handInState(defect: StageDefect, handIn: ReworkHandIn): string {
+  if (handIn.cancellable) return "";
+  if (defect.disposition !== "Доработка") return "остаток списан";
+  if (handIn.box_status === "Подтверждена") return "принята ОТК";
+  return "взята дальше";
+}
+
 export const productionShortApi = {
   /** «Выполнено» с подтверждённой недостачей: число должно совпасть с недостачей на сервере (иначе 409). */
   closeShort: (taskId: string, version: number, short: number) =>
@@ -71,5 +100,16 @@ export const productionShortApi = {
     api<{ warnings: string[] }>(`/api/production/defects/${defectId}/rework`, {
       method: "POST", headers: { "Idempotency-Key": key },
       body: JSON.stringify({ version, quantity, ...(operatorId ? { operator_id: operatorId } : {}) }),
+    }),
+  /** «Отменить сдачу после доработки…»: сдача и её коробка удаляются, штуки снова «осталось доработать»; version —
+   *  версия записи брака из формы, reason — почему (в журнал). */
+  cancelRework: (outputId: string, version: number, reason: string) =>
+    api<{ warnings: string[] }>(`/api/production/rework-outputs/${outputId}/cancel`, {
+      method: "POST", body: JSON.stringify({ version, reason }),
+    }),
+  /** «Списать остаток доработки…»: остаток брака «Доработка» — «Списание». */
+  scrapRest: (defectId: string, version: number, reason: string) =>
+    api<{ warnings: string[]; scrapped: string }>(`/api/production/defects/${defectId}/scrap-rest`, {
+      method: "POST", body: JSON.stringify({ version, reason }),
     }),
 };

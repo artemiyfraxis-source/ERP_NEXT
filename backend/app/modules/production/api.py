@@ -67,7 +67,7 @@ from .domain import (
 )
 from .flow import EARLY_LIMIT, EARLY_NOTICE
 from .launchable import (
-    item_id, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
+    item_id, kb_runs, launch_operations, launch_route, launched_quantity, operation_code, operation_codes, ready_cards,
     norms_outdated, route_from_document, semifinished_steps, stage_name,
 )
 from .plan import kit_stage_key
@@ -79,6 +79,8 @@ from .execution import (
     ManualOutputCommand,
     ReturnBoxCommand,
     ReworkHandInCommand,
+    CancelReworkCommand,
+    ScrapReworkRestCommand,
     SessionCommand,
     StartWorkCommand,
     SubmitWorkCommand,
@@ -86,6 +88,9 @@ from .execution import (
     correct_box,
     decide_defect,
     hand_in_rework,
+    cancel_rework_hand_in,
+    scrap_rework_rest,
+    _CANCELLABLE_BOX,
     input_stages,
     material_operation,
     operation_quantity,
@@ -165,6 +170,12 @@ class ReworkHandInPayload(BaseModel):
     quantity: Decimal = Field(gt=0, le=1_000_000)
     # Монтажник, чьи штуки (мастер сдаёт за него); без него — тот, кто нажал.
     operator_id: UUID | None = None
+
+
+class ReworkReasonPayload(BaseModel):
+    """«Отменить сдачу после доработки…» / «Списать остаток доработки…»: версия записи брака из формы и причина."""
+    version: int = Field(ge=1)
+    reason: str = Field(min_length=1, max_length=2000)
 
 
 class MachineBindingPayload(BaseModel):
@@ -473,6 +484,7 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
             continue
     facts: dict[UUID, dict] = {}
     reworked: dict[UUID, Decimal] = {}
+    hand_ins: dict[UUID, list] = {}  # запись брака → её сдачи после доработки (PB-2a-B2: «Отменить сдачу…»)
     for output in (outputs if outputs is not None else uow.outputs.active_for_tasks(tuple(task_ids))):
         fact = facts.setdefault(output.operation_id, _empty_fact())
         fact["good"] += output.good_quantity
@@ -481,6 +493,7 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
         if again:
             fact["reworked"] = fact.get("reworked", Decimal(0)) + again
             reworked[output.rework_of_defect_id] = reworked.get(output.rework_of_defect_id, Decimal(0)) + again
+            hand_ins.setdefault(output.rework_of_defect_id, []).append(output)
         # Сдано каждым монтажником (годные + брак, в штуках операции) — для остатка его доли на доске мастера.
         by = fact.setdefault("by", {})
         by[output.operator_id] = by.get(output.operator_id, Decimal(0)) + output.good_quantity + output.defect_quantity - again
@@ -496,16 +509,36 @@ def _facts(uow, tasks, boxes=None, outputs=None) -> dict:
     for defect_id, quantity in reworked.items():
         head = heads.get(defect_id, defect_id)
         by_head[head] = by_head.get(head, Decimal(0)) + quantity
+    rows_of: dict[UUID, list] = {}
+    for defect_id, items in hand_ins.items():
+        rows_of.setdefault(heads.get(defect_id, defect_id), []).extend(items)
+    # Коробка сдачи после доработки → (строка «hand_ins», решение всё ещё «Доработка»); коробка дозаполняет строку ниже.
+    rework_boxes: dict[UUID, tuple[dict, bool]] = {}
     for record in records:
         done = by_head.get(record.id, Decimal(0))
+        rows = []
+        for output in sorted(rows_of.get(record.id, ()), key=lambda item: (item.finished_at, str(item.id))):
+            row = {"output_id": str(output.id), "box_id": str(output.output_box_id), "box": "", "good": _number(output.good_quantity),
+                   "operator_id": str(output.operator_id), "at": output.finished_at.isoformat(), "box_status": "",
+                   "cancellable": False}
+            rework_boxes[output.output_box_id] = (row, decided.get(record.id) is DefectDisposition.REWORK)
+            rows.append(row)
         facts.setdefault(record.operation_id, _empty_fact()).setdefault("defects", []).append({
             "id": str(record.id), "number": record.number, "version": record.version,
             "quantity": _number(record.quantity), "status": record.status.value, "operator_id": str(record.operator_id),
             "disposition": decided[record.id].value if record.id in decided else None,
             "reworked": _number(done), "rework_left": _number(max(Decimal(0), record.quantity - done))
             if decided.get(record.id) is DefectDisposition.REWORK else "0",
+            # Сдачи после доработки по записи; cancellable — подсказка экрану (коробку никто не брал и не проверял,
+            # решение всё ещё «Доработка»), окончательно решает сервер при «Отменить сдачу…» (`holds`).
+            "hand_ins": rows,
         })
     for box in (boxes if boxes is not None else uow.boxes.list(limit=100_000)):
+        if box.id in rework_boxes:
+            row, rework = rework_boxes[box.id]
+            row["box"], row["box_status"] = box.code or box.number, box.status.value
+            # Списанный остаток назад в доработку не вернуть — отмена только при решении «Доработка».
+            row["cancellable"] = rework and box.status in _CANCELLABLE_BOX and not (box.consumed or box.reserved or box.rejected)
         if box.task_id not in task_ids or box.available <= 0:
             continue
         fact = facts.setdefault(box.operation_id, _empty_fact())
@@ -1807,6 +1840,41 @@ def hand_in_rework_defect(
                          f"коробка {box.code or box.number}."]}
 
 
+@router.post("/rework-outputs/{output_id}/cancel")
+def cancel_rework_output(
+    output_id: UUID,
+    payload: ReworkReasonPayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Отменить сдачу после доработки…» (PB-2a-B2 п. 1): сдача по ошибке уходит с коробкой, штуки — снова «осталось
+    доработать». Мастер (правка производства), причина обязательна, в журнал действий."""
+    defect, box, output = _execution(lambda: cancel_rework_hand_in(CancelReworkCommand(
+        output_id=output_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"defect": _defect_result(defect),
+            "warnings": [f"Сдача после доработки {_number(output.good_quantity)} шт по браку {defect.number} отменена, "
+                         f"коробка {box.code or box.number} удалена."]}
+
+
+@router.post("/defects/{defect_id}/scrap-rest")
+def scrap_defect_rework_rest(
+    defect_id: UUID,
+    payload: ReworkReasonPayload,
+    principal: Annotated[Principal, Depends(production_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(production_uow_factory)],
+) -> dict:
+    """«Списать остаток доработки…» (PB-2a-B2 п. 3): остаток «Доработки» — «Списание». Право — как у решения по браку
+    (`/defects/{id}/decide`: правка производства); причина обязательна, прежнее решение — в журнале действий."""
+    defect, left = _execution(lambda: scrap_rework_rest(ScrapReworkRestCommand(
+        defect_id=defect_id, expected_version=payload.version, reason=payload.reason, actor=principal.actor, now=now,
+    ), uow_factory()))
+    return {"defect": _defect_result(defect), "scrapped": _number(left),
+            "warnings": [f"Остаток доработки по браку {defect.number} списан: {_number(left)} шт."]}
+
+
 def instrument_file_result(item) -> dict:
     return {"id": str(item.id), "kind": item.kind.value, "file_name": item.file_name, "size": item.size,
             "uploaded_at": item.uploaded_at.isoformat(), "uploaded_by_name": item.uploaded_by_name,
@@ -2111,6 +2179,23 @@ def launchable(
     return {"items": items}
 
 
+def _kb_run(techcards_factory: Callable[[], TechcardsUnitOfWork], project: str, index: str) -> int | None:
+    """Тираж КБ для запуска (`launchable.kb_runs`: набор, нет — партия последней выданной ЭТК); None — не задан."""
+    with techcards_factory() as techcards:
+        cards = [card for card in techcards.techcards.for_project(project) if card.status is TechcardStatus.ISSUED]
+        kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
+    return kb_runs(cards, kitsets).get(kit_stage_key(project, index))
+
+
+def _all_kb_runs(techcards_factory: Callable[[], TechcardsUnitOfWork]) -> dict[str, int]:
+    """Тиражи всех КБ (`launchable.kb_runs`) для «Вернуть в работу»: без фильтра «закрыто» и без маршрута — КБ после
+    склада или закрытого проекта тоже сверяется с тиражом (ревью #1359 п. 7)."""
+    with techcards_factory() as techcards:
+        cards = [card for card in techcards.techcards.list() if card.status is TechcardStatus.ISSUED]
+        kitsets = tuple(techcards.kitsets.list()) if hasattr(techcards, "kitsets") else ()
+    return kb_runs(cards, kitsets)
+
+
 def _ready(techcards_factory: Callable[[], TechcardsUnitOfWork], closed: frozenset[str] = frozenset()):
     """КБ с выданной техкартой, тиражом из набора и маршрутом (ready_cards); closed — КБ после склада, не к запуску."""
     with techcards_factory() as techcards:
@@ -2178,6 +2263,7 @@ def launch(
         operations = launch_operations(route, payload.quantity)
     except ProductionValidationError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+    run = _kb_run(techcards_factory, card.project, card.item_index)
     # Решено агентом: ERP хранит в задании изделие индексом КБ (как план и приёмка ГП), а не «проект+индекс».
     response = _run(lambda: launch_production(LaunchProductionCommand(
         idempotency_key=idempotency_key, project=card.project, item=card.item_index,
@@ -2186,10 +2272,12 @@ def launch(
         operations=operations, actor=principal.actor, now=now,
         techcard_id=card.id, techcard_revision=card.revision if card.revision >= 1 else None,
         cutting_document=card.document, issue_separately=payload.issue_separately,
-        cutting_card_version=card.version,
+        cutting_card_version=card.version, kb_run=run,
     ), uow_factory()))
     # Схема полуфабрикатов не подошла — задание идёт цепочкой; экран заданий показывает warnings мастеру.
     response["warnings"] = list(planned.warnings)
+    if run is None:
+        response["warnings"].append(f"Тираж КБ {card.project} {card.item_index} не задан — запуск не сверен с тиражом")
     from .cutting import cutting_recipes
     from .cutting_batch import machine_rows
     with uow_factory() as uow:
@@ -2286,7 +2374,7 @@ def cancel(
     # «Вернуть в работу» — снова запуск по КБ: не больше её тиража вместе с другими заданиями (тиражи — из наборов).
     runs = None
     if not payload.cancelled and techcards_factory is not None:
-        runs = {card.key: card.quantity for card in _ready(techcards_factory) if card.quantity is not None}
+        runs = _all_kb_runs(techcards_factory)
     return _run(lambda: set_production_cancelled(SetProductionCancelledCommand(
         task_id=task_id, expected_version=payload.version, cancelled=payload.cancelled,
         actor=principal.actor, now=now, kb_runs=runs,
@@ -2694,7 +2782,7 @@ def set_task_status(
     # «Вернуть в работу» задания с недостачей — снова запуск недостачи по КБ: не больше её тиража (как у отмены).
     runs = None
     if not payload.done and techcards_factory is not None:
-        runs = {card.key: card.quantity for card in _ready(techcards_factory) if card.quantity is not None}
+        runs = _all_kb_runs(techcards_factory)
     return _run(lambda: set_task_done(SetTaskDoneCommand(
         task_id=task_id, expected_version=payload.version, done=payload.done,
         actor=principal.actor, now=now, confirm_short=payload.confirm_short, kb_runs=runs,

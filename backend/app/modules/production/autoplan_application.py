@@ -326,8 +326,9 @@ def _prepare(
     for task in scope.eligible:
         for operation in task.operations:
             done = progress.by_operation.get(operation.id, Decimal(0))
-            # Сдано в штуках операции: ветка «2 на изделие» сделана, когда сдано вдвое больше тиража.
-            if done >= task.operation_units(operation.id):
+            # Сдано в штуках операции против нужного по заданию (`stage_done`): ветка «2 на изделие» сделана, когда
+            # сдано вдвое больше тиража.
+            if task.stage_done(operation.id, done):
                 continue
             if not operation.shares:
                 if done > 0:

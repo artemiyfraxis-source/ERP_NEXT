@@ -85,3 +85,69 @@ it("keeps the replay key after a lost answer and sends the same key again", asyn
   expect(keys[0]).toBeTruthy();
   expect(keys[1]).toBe(keys[0]);
 });
+
+// --- PB-2a-B2: «Отменить сдачу после доработки…» и «Списать остаток доработки…» в строке ---------------------------------
+
+function withHandIns(): ShortTask {
+  const value = task();
+  value.operations[0].defects![0].hand_ins = [
+    { output_id: "out1", box_id: "b1", box: "000123-4", good: "1", operator_id: "u1", at: "2026-09-22T10:00:00", box_status: "Закрыта оператором", cancellable: true },
+    { output_id: "out2", box_id: "b2", box: "000124-2", good: "1", operator_id: "u1", at: "2026-09-22T11:00:00", box_status: "Израсходована", cancellable: false },
+  ];
+  return value;
+}
+
+function rowsOf(name: string): string[][] {
+  return Array.from(screen.getByRole("table", { name }).querySelectorAll("tbody tr"))
+    .map((row) => Array.from(row.children).map((cell) => cell.textContent ?? ""));
+}
+
+it("lists rework hand-ins with the cancel action in the row or the reason it is gone", () => {
+  render(<ReworkList task={withHandIns()} canAct refresh={async () => undefined} names={{ u1: "Оператор" }} />);
+  const rows = rowsOf("Сдано после доработки");
+  expect(rows.map((row) => row.slice(0, 5))).toEqual([
+    ["Б-000012", "1 «Резка»", "000123-4", "1", "Оператор"], ["Б-000012", "1 «Резка»", "000124-2", "1", "Оператор"]]);
+  expect(rows[0][6]).toBe("Отменить сдачу…");
+  expect(rows[1][6]).toBe("взята дальше");
+  expect(screen.getAllByRole("button", { name: "Отменить сдачу…" })).toHaveLength(1);
+  expect(rowsOf("Брак на доработке")[0][5]).toBe("Сдать после доработки…Списать остаток доработки…");
+});
+
+it("cancels a hand-in only with a reason and names the numbers", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ warnings: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  render(<ReworkList task={withHandIns()} canAct refresh={async () => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Отменить сдачу…" }));
+  expect(screen.getByText("Коробка 000123-4 удаляется, 1 шт снова ждут доработки по браку Б-000012.")).toBeTruthy();
+  expect(screen.getByText("После отмены осталось доработать").nextElementSibling?.textContent).toBe("3 шт");
+  const submit = screen.getByRole("button", { name: "Отменить сдачу 1 шт" });
+  fireEvent.click(submit);
+  expect(screen.getByText("Укажите причину — она останется в журнале действий")).toBeTruthy();
+  expect((submit as HTMLButtonElement).disabled).toBe(true);
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "сдали 1, а доработано 0" } });
+  fireEvent.click(screen.getByRole("button", { name: "Отменить сдачу 1 шт" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  const [path, init] = fetch.mock.calls[0];
+  expect(String(path)).toBe("/api/production/rework-outputs/out1/cancel");
+  expect(JSON.parse(String(init?.body))).toEqual({ version: 2, reason: "сдали 1, а доработано 0" });
+});
+
+it("scraps the rework rest with a reason", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ warnings: [], scrapped: "2" }), { status: 200, headers: { "Content-Type": "application/json" } }));
+  render(<ReworkList task={task()} canAct refresh={async () => undefined} />);
+  fireEvent.click(screen.getByRole("button", { name: "Списать остаток доработки…" }));
+  expect(screen.getByText("Списать").nextElementSibling?.textContent).toBe("2 шт");
+  fireEvent.change(screen.getByRole("textbox", { name: "Причина" }), { target: { value: "порвали жилу" } });
+  fireEvent.click(screen.getByRole("button", { name: "Списать 2 шт" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalled());
+  const [path, init] = fetch.mock.calls[0];
+  expect(String(path)).toBe("/api/production/defects/d1/scrap-rest");
+  expect(JSON.parse(String(init?.body))).toEqual({ version: 2, reason: "порвали жилу" });
+});
+
+it("shows hand-ins without actions to a viewer", () => {
+  render(<ReworkList task={withHandIns()} canAct={false} refresh={async () => undefined} />);
+  expect(screen.queryByRole("button", { name: "Отменить сдачу…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Списать остаток доработки…" })).toBeNull();
+  expect(rowsOf("Сдано после доработки")[1][6]).toBe("взята дальше");
+});

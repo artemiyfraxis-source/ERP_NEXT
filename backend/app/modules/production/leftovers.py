@@ -78,7 +78,7 @@ def needed(task: ProductionTask, operation_id: UUID, processed: Mapping[UUID, De
         for edge in consumer.inputs:
             if edge.input_operation_id != operation_id:
                 continue
-            left = task.operation_units(consumer.id) - processed.get(consumer.id, Decimal(0))
+            left = task.required_units(consumer.id) - processed.get(consumer.id, Decimal(0))
             total += max(Decimal(0), left) * edge.per_unit
     return total
 

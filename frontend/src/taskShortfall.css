@@ -13,3 +13,8 @@
 .short-rework-table th, .short-rework-table td { padding: 4px 12px 4px 0; text-align: left; border-bottom: 1px solid var(--border); }
 .short-rework-table .num { text-align: right; }
 .short-window .tabular, .short-rework-table .tabular { font-variant-numeric: tabular-nums; }
+.short-rework .short-rework-table + h3 { margin-top: 14px; }
+.short-rework-table .short-actions { display: flex; gap: 8px; white-space: nowrap; }
+.short-rework-table .short-muted { color: var(--muted-foreground); }
+.short-window .short-reason { display: grid; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.short-window .short-reason textarea { width: 100%; box-sizing: border-box; font: inherit; color: var(--foreground); resize: vertical; }

@@ -158,6 +158,7 @@ def launch_command(
         techcard_revision=card.revision if card.revision >= 1 else None, seen_launch_seq=seen_launch_seq,
         cutting_document=card.document,
         cutting_card_version=card.version,
+        kb_run=card.quantity,  # тираж КБ — жёсткий предел и под замком проекта (`check_kb_run`)
     )
 
 

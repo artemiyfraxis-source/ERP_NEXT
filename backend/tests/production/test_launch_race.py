@@ -125,11 +125,12 @@ def test_two_manual_launches_of_one_card_create_one_task_and_a_later_launch_is_s
 def test_losing_manual_launch_over_http_gets_409(race, monkeypatch):
     http, sessions, factory = race
     card = issue("КБ2")
-    interleave(monkeypatch, "last_launch_seqs", lambda: launch_production(by_hand(card.id, "rival"), factory()))
+    # Тираж КБ 10: соперник 6 + этот 4 — в пределах тиража, отказ — от номера запуска КБ, а не от тиража.
+    interleave(monkeypatch, "last_launch_seqs", lambda: launch_production(by_hand(card.id, "rival", 6), factory()))
 
     response = http.post(
         "/api/production/tasks", headers={"Idempotency-Key": "by-hand"},
-        json={"techcard_id": str(card.id), "quantity": 10},
+        json={"techcard_id": str(card.id), "quantity": 4},
     )
 
     assert response.status_code == 409, response.text

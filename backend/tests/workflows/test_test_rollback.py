@@ -516,3 +516,62 @@ def test_a_rework_hand_in_by_someone_else_refuses_the_rollback(shop):
     assert code == 1
     assert "ОТКАЗ" in text and "По тестовому браку" in text and "сдал(а) после доработки Напарник" in text
     assert len(shop.rows(ProductionOutputRow)) == 2 and len(shop.rows(ProductionDefectRow)) == 1
+
+
+def test_a_rework_rest_scrapped_by_someone_else_refuses_the_rollback(shop):
+    """PB-2a-B2: «Списать остаток доработки» меняет решение по тестовому браку — опора, отказ (как чужое решение)."""
+    from app.modules.production.execution import ScrapReworkRestCommand, scrap_rework_rest
+
+    _box, _output, defect = _rework_after_test_defect(shop, OWNER, ELINA)
+    scrap_rework_rest(ScrapReworkRestCommand(defect.id, defect.version, "порвали жилу", MASTER, at(10, 50)), shop.factory())
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 1, text
+    assert "По тестовому браку" in text and "остаток доработки списал(а) Мастер" in text
+    assert len(shop.rows(ProductionDefectRow)) == 1
+
+
+def test_a_tester_own_rest_scrap_rolls_back_with_the_defect(shop):
+    from app.modules.production.execution import ScrapReworkRestCommand, scrap_rework_rest
+
+    _box, _output, defect = _rework_after_test_defect(shop, OWNER, ELINA)
+    scrap_rework_rest(ScrapReworkRestCommand(defect.id, defect.version, "порвали жилу", OWNER, at(10, 50)), shop.factory())
+
+    text, code = shop.rollback(apply=True)
+
+    assert code == 0, text
+    assert shop.rows(ProductionDefectRow) == [] and "остаток доработки" not in text.split("Не откатывается")[-1]
+
+
+def test_a_cancelled_rework_hand_in_is_listed_as_not_rolled_back(shop):
+    """Ревью #1362 п. 4: «Отменить сдачу после доработки» удалила сдачу и коробку — откат её не восстанавливает, а
+    показывает в «Не откатывается автоматически»."""
+    from app.modules.production.execution import CancelReworkCommand, cancel_rework_hand_in
+
+    box, output, defect = _rework_after_test_defect(shop, OWNER, ELINA)
+    cancel_rework_hand_in(CancelReworkCommand(output.id, defect.version, "сдал по ошибке", OWNER, at(10, 45)), shop.factory())
+
+    text, _code = shop.rollback(apply=False)
+
+    kept = text.split("Не откатывается автоматически:")[-1]
+    assert (f"отмена сдачи после доработки по браку {defect.number} (1 шт, коробка {box.code or box.number})"
+            " — не откатывается автоматически") in kept, text
+
+
+def test_a_rest_scrap_on_a_defect_before_the_test_is_listed_as_not_rolled_back(shop):
+    """Брак сдан и решён до теста — откат его не трогает; «Списать остаток доработки» тестирующего в периоде теста —
+    в «Не откатывается автоматически»."""
+    from app.modules.production.execution import ScrapReworkRestCommand, scrap_rework_rest
+
+    work = shop.start(shop.cut, OWNER, ELINA, when=at(9, 5))
+    shop.submit(work, OWNER, ELINA, when=at(9, 30), good="3", defect="2")
+    defect = shop.rows(ProductionDefectRow)[0]
+    decided, _ = decide_defect(DecideDefectCommand(
+        defect.id, defect.version, DefectDisposition.REWORK, "Акт 1", OWNER, at(9, 35)), shop.factory())
+    scrap_rework_rest(ScrapReworkRestCommand(defect.id, decided.version, "порвали жилу", OWNER, at(10, 50)), shop.factory())
+
+    text, _code = shop.rollback(apply=False)
+
+    kept = text.split("Не откатывается автоматически:")[-1]
+    assert (f"списание остатка доработки по браку {defect.number} (2 шт) — не откатывается автоматически") in kept, text

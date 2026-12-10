@@ -65,7 +65,7 @@ def production_api():
     engine.dispose()
 
 
-def issue_card(project, index, ops, name="Жгут"):
+def issue_card(project, index, ops, name="Жгут", run="10"):
     now = datetime(2026, 9, 22, 9, 0)
     config = {"ops": [
         {"type": "assembly", "stage": stage, "opNumber": code, "tOp": t_op, "tPrep": t_prep}
@@ -76,7 +76,7 @@ def issue_card(project, index, ops, name="Жгут"):
         source_calculation="", deadline=None, now=now,
     ).rebuild({
         "operations": [{"code": code or f"OP-{i}", "connector": str(i), "side": ""} for i, (code, *_rest) in enumerate(ops, 1)],
-        "build_config": config, "kit": {"part_quantity": "10"},
+        "build_config": config, "kit": {"part_quantity": run},
     }, now).issue(now)
     with app.state.techcards_uow_factory() as uow:
         uow.techcards.save(card)
@@ -85,7 +85,8 @@ def issue_card(project, index, ops, name="Жгут"):
 
 
 def launch_from_card(client, key, project, index, quantity, ops, **extra):
-    card = issue_card(project, index, ops)
+    # Тираж КБ (партия ЭТК) — не меньше запускаемого: запуск сверх тиража КБ — 409 (PB-2a-B2 п. 4).
+    card = issue_card(project, index, ops, run=str(max(10, int(quantity))))
     return client.post(
         "/api/production/tasks", headers={"Idempotency-Key": key},
         json={"techcard_id": str(card.id), "quantity": quantity, **extra},

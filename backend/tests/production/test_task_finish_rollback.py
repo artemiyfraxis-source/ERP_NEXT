@@ -77,3 +77,39 @@ def test_rolling_back_a_tester_short_close_clears_the_shortfall(shop):
     assert code == 0, text
     row = shop.rows(ProductionTaskRow)[0]
     assert (_closure(row), row.finished_short) == ((ProductionStatus.RUNNING.value, None, None, None), 0)
+
+
+def _top_up(shop, quantity: int, when, key: str = "pz-topup"):
+    """Задание-добор по той же КБ (как «Запустить» мастера на недостачу)."""
+    from app.modules.production.application import LaunchProductionCommand, launch_production
+    from app.modules.production.domain import ProductionOperation
+
+    operations = (ProductionOperation.create(position=1, code="ASSEMBLY", stage="Сборка", description="",
+                                             seconds_per_unit=Decimal(10), setup_seconds=Decimal(0), quantity=quantity),)
+    return launch_production(LaunchProductionCommand(
+        idempotency_key=key, project="180К.11", item="КБ1", name="Жгут", quantity=quantity,
+        fulfillment_request_id=None, deadline=None, operations=operations, actor=MASTER, now=when, kb_run=10,
+    ), shop.factory())
+
+
+def test_rolling_back_a_tester_short_close_refuses_while_its_top_up_is_launched(shop):
+    """PB-2a-B2 п. 5: снятое «Выполнено» с недостачей снова заняло бы тираж КБ, а недостачу уже запустили добором."""
+    from app.modules.production.application import SetProductionCancelledCommand, set_production_cancelled
+
+    _close_short(shop, OWNER, at(10, 30), 3)
+    top_up = _top_up(shop, 3, at(10, 40))
+
+    text, code = shop.rollback(apply=True, employee=None)
+
+    assert code == 1, text
+    assert (f"после него по 180К.11 КБ1 запущено {top_up.number} — вместе они заняли бы ещё 3 шт тиража КБ; "
+            "сначала отмените задание-добор") in text
+    row = next(item for item in shop.rows(ProductionTaskRow) if item.id == shop.task.id)
+    assert (row.status, row.finished_short) == (ProductionStatus.DONE.value, 3)  # ничего не тронуто
+
+    # Добор отменён (мастером, не тестом) — откат проходит: запущено снова 10 из 10.
+    set_production_cancelled(SetProductionCancelledCommand(top_up.id, top_up.version, True, MASTER, at(11)), shop.factory())
+    text, code = shop.rollback(apply=True, employee=None)
+    assert code == 0, text
+    row = next(item for item in shop.rows(ProductionTaskRow) if item.id == shop.task.id)
+    assert (row.status, row.finished_short) == (ProductionStatus.RUNNING.value, 0)

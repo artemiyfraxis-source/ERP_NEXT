@@ -1,10 +1,12 @@
-import { useRef, useState } from "react";
+import { Fragment, useRef, useState } from "react";
 import { ApiError, failureText } from "./api";
+import { CountStepper } from "./CountStepper";
 import { parseDecimal } from "./decimalInput";
-import { formatNumber } from "./format";
+import { formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import {
-  decisionWord, productionShortApi, reworkRows, shortfallDefects, taskShortfall, type ShortOperation, type ShortTask, type StageDefect,
+  decisionWord, handInRows, handInState, productionShortApi, reworkRows, shortfallDefects, taskShortfall,
+  type ReworkHandIn, type ShortOperation, type ShortTask, type StageDefect,
 } from "./productionShortApi";
 import "./productionQueue.css";
 import "./taskShortfall.css";
@@ -66,7 +68,7 @@ export function ShortCloseWindow({ task, close, refresh }: { task: ShortTask; cl
 }
 
 /** «Сдать после доработки»: брак с решением «Доработка» — снова годные того же этапа, не больше оставшегося. Число —
- *  тем же счётчиком «−» / «+», что в окне «Сдать работу» (текстовое поле, `parseDecimal`, целые штуки). Ключ повтора
+ *  общим счётчиком «−» / «+» окна «Сдать работу» (`CountStepper`: текстовое поле, целые штуки). Ключ повтора
  *  живёт до определённого ответа сервера: потерянный ответ и повторное «Сдать» не сдают второй раз. */
 function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
   defect: StageDefect; operation: ShortOperation; operatorId?: string; close: () => void; refresh: Refresh;
@@ -79,11 +81,6 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
   const value = parseDecimal(quantity);
   const problem = value === null || !Number.isInteger(value) || value < 1 ? "Целое число штук, не меньше 1"
     : value > left ? `Доработать можно не больше ${pieces(left)}` : "";
-  const step = (delta: number) => {
-    const current = value !== null && Number.isInteger(value) ? value : 0;
-    setQuantity(String(Math.min(left, Math.max(1, current + delta))));
-    setError("");
-  };
   async function submit() {
     if (value === null || problem) return;
     setBusy(true);
@@ -110,17 +107,10 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
         <dt>Брак</dt><dd className="tabular">{pieces(defect.quantity)}</dd>
         <dt>Уже доработано</dt><dd className="tabular">{pieces(defect.reworked)}</dd>
       </dl>
-      <div className="mw-count short-field">
-        <span className="mw-count-label" id="rework-label">Доработано, шт</span>
-        <div className="mw-count-row">
-          <button type="button" className="secondary mw-step" aria-label="Доработано: меньше на 1"
-            disabled={busy || value === null || value <= 1} onClick={() => step(-1)}>−</button>
-          <input className="mw-num" name="rework-quantity" type="text" inputMode="numeric" autoComplete="off"
-            aria-labelledby="rework-label" value={quantity} aria-invalid={Boolean(problem)} aria-describedby={problem ? "rework-problem" : undefined}
-            onChange={(event) => { setQuantity(event.target.value); setError(""); }} />
-          <button type="button" className="secondary mw-step" aria-label="Доработано: больше на 1"
-            disabled={busy || (value !== null && value >= left)} onClick={() => step(1)}>+</button>
-        </div>
+      <div className="short-field">
+        <CountStepper label="Доработано, шт" aria="Доработано, шт" stepLabel="Доработано" name="rework-quantity" value={quantity}
+          floor={1} max={left} busy={busy} invalid={Boolean(problem)} describedBy={problem ? "rework-problem" : undefined}
+          onChange={(next) => { setQuantity(next); setError(""); }} />
       </div>
       {problem && <small id="rework-problem" className="short-problem">{problem}</small>}
       {error && <div className="error-banner" role="alert">{error}</div>}
@@ -134,26 +124,126 @@ function ReworkWindow({ defect, operation, operatorId, close, refresh }: {
   </PageWindow>;
 }
 
-/** Брак на доработке по заданию: строка на запись с её действием. Пусто — ничего не показывается. */
-export function ReworkList({ task, canAct, refresh }: { task: ShortTask; canAct: boolean; refresh: Refresh }) {
+/** Окно действия по браку с обязательной причиной (в журнал действий): «Отменить сдачу после доработки» и «Списать
+ *  остаток доработки». Числа — в шапке окна; причина пустая — ошибка под полем, главная кнопка неактивна. */
+function ReasonWindow({ title, subtitle, facts, consequence, action, busyText, placeholder, submit, close, refresh }: {
+  title: string; subtitle: string; facts: Array<[string, string]>; consequence: string; action: string; busyText: string;
+  placeholder: string; submit: (reason: string) => Promise<unknown>; close: () => void; refresh: Refresh;
+}) {
+  const [reason, setReason] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const problem = reason.trim() ? "" : "Укажите причину — она останется в журнале действий";
+  async function run() {
+    setTouched(true);
+    if (problem) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await submit(reason.trim());
+      close();
+      await refresh(result);
+    } catch (reason) {
+      setError(failureText(reason, "Не сохранилось"));
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <PageWindow label={title} width={520} close={() => { if (!busy) close(); }}>
+    <div className="panel short-window">
+      <div className="manual-stock-head"><div><h2>{title}</h2><small>{subtitle}</small></div>
+        <button type="button" className="win-x" aria-label="Закрыть окно" onClick={close}>×</button></div>
+      <dl className="short-facts">
+        {facts.map(([name, value]) => <Fragment key={name}><dt>{name}</dt><dd className="tabular">{value}</dd></Fragment>)}
+      </dl>
+      <p className="short-consequence">{consequence}</p>
+      <label className="short-reason">Причина
+        <textarea name="reason" rows={2} maxLength={2000} value={reason} placeholder={placeholder}
+          aria-invalid={touched && Boolean(problem)} aria-describedby={touched && problem ? "reason-problem" : undefined}
+          onChange={(event) => { setReason(event.target.value); setError(""); }} />
+      </label>
+      {touched && problem && <small id="reason-problem" className="short-problem">{problem}</small>}
+      {error && <div className="error-banner" role="alert">{error}</div>}
+      <div className="win-foot">
+        <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
+        <button type="button" className="primary" disabled={busy || (touched && Boolean(problem))} onClick={() => void run()}>
+          {busy ? busyText : action}
+        </button>
+      </div>
+    </div>
+  </PageWindow>;
+}
+
+type Opened =
+  | { kind: "rework"; defect: StageDefect; operation: ShortOperation }
+  | { kind: "scrap"; defect: StageDefect; operation: ShortOperation }
+  | { kind: "cancel"; defect: StageDefect; operation: ShortOperation; handIn: ReworkHandIn };
+
+/** Брак на доработке по заданию: строка на запись с её действиями («Сдать после доработки…», «Списать остаток
+ *  доработки…»), ниже — сдачи после доработки, у каждой в строке «Отменить сдачу…» (пока коробку никто не взял и не
+ *  проверял) или почему уже нельзя. Пусто — ничего не показывается. */
+export function ReworkList({ task, canAct, refresh, names = {} }: {
+  task: ShortTask; canAct: boolean; refresh: Refresh; names?: Record<string, string>;
+}) {
   const rows = reworkRows(task);
-  const [open, setOpen] = useState<{ defect: StageDefect; operation: ShortOperation } | null>(null);
-  if (!rows.length) return null;
+  const handIns = handInRows(task);
+  const [open, setOpen] = useState<Opened | null>(null);
+  if (!rows.length && !handIns.length) return null;
+  const stage = (operation: ShortOperation) => `${operation.position} «${operation.stage}»`;
   return <section className="short-rework" aria-label="Брак на доработке">
-    <h3>Брак на доработке</h3>
-    <table className="short-rework-table">
-      <thead><tr><th>Брак</th><th>Этап</th><th className="num">Брак, шт</th><th className="num">Доработано</th><th className="num">Осталось</th><th /></tr></thead>
-      <tbody>{rows.map(({ defect, operation }) => <tr key={defect.id}>
-        <td><b>{defect.number}</b></td>
-        <td>{operation.position} «{operation.stage}»</td>
-        <td className="num tabular">{formatNumber(defect.quantity)}</td>
-        <td className="num tabular">{formatNumber(defect.reworked)}</td>
-        <td className="num tabular">{formatNumber(defect.rework_left)}</td>
-        <td>{canAct && <button type="button" className="secondary small" onClick={() => setOpen({ defect, operation })}>Сдать после доработки…</button>}</td>
-      </tr>)}</tbody>
-    </table>
-    {open && <ReworkWindow defect={open.defect} operation={open.operation}
+    {rows.length > 0 && <>
+      <h3>Брак на доработке</h3>
+      <table className="short-rework-table" aria-label="Брак на доработке">
+        <thead><tr><th>Брак</th><th>Этап</th><th className="num">Брак, шт</th><th className="num">Доработано</th><th className="num">Осталось</th><th>Действия</th></tr></thead>
+        <tbody>{rows.map(({ defect, operation }) => <tr key={defect.id}>
+          <td><b>{defect.number}</b></td>
+          <td>{stage(operation)}</td>
+          <td className="num tabular">{formatNumber(defect.quantity)}</td>
+          <td className="num tabular">{formatNumber(defect.reworked)}</td>
+          <td className="num tabular">{formatNumber(defect.rework_left)}</td>
+          <td>{canAct && <div className="short-actions">
+            <button type="button" className="secondary small" onClick={() => setOpen({ kind: "rework", defect, operation })}>Сдать после доработки…</button>
+            <button type="button" className="secondary small" onClick={() => setOpen({ kind: "scrap", defect, operation })}>Списать остаток доработки…</button>
+          </div>}</td>
+        </tr>)}</tbody>
+      </table>
+    </>}
+    {handIns.length > 0 && <>
+      <h3>Сдано после доработки</h3>
+      <table className="short-rework-table" aria-label="Сдано после доработки">
+        <thead><tr><th>Брак</th><th>Этап</th><th>Коробка</th><th className="num">Шт</th><th>Сдал</th><th>Когда</th><th>Действия</th></tr></thead>
+        <tbody>{handIns.map(({ defect, operation, handIn }) => <tr key={handIn.output_id}>
+          <td><b>{defect.number}</b></td>
+          <td>{stage(operation)}</td>
+          <td className="tabular">{handIn.box}</td>
+          <td className="num tabular">{formatNumber(handIn.good)}</td>
+          <td>{names[handIn.operator_id] ?? "—"}</td>
+          <td className="tabular">{formatMoment(handIn.at)}</td>
+          <td>{handIn.cancellable
+            ? canAct && <button type="button" className="secondary small" onClick={() => setOpen({ kind: "cancel", defect, operation, handIn })}>Отменить сдачу…</button>
+            : <span className="short-muted">{handInState(defect, handIn)}</span>}</td>
+        </tr>)}</tbody>
+      </table>
+    </>}
+    {open?.kind === "rework" && <ReworkWindow defect={open.defect} operation={open.operation}
       operatorId={open.operation.operator_ids.includes(open.defect.operator_id) ? open.defect.operator_id : undefined}
+      close={() => setOpen(null)} refresh={refresh} />}
+    {open?.kind === "scrap" && <ReasonWindow
+      title="Списать остаток доработки" subtitle={`Брак ${open.defect.number} · этап ${stage(open.operation)}`}
+      facts={[["Брак", pieces(open.defect.quantity)], ["Доработано", pieces(open.defect.reworked)], ["Списать", pieces(open.defect.rework_left)]]}
+      consequence={`Остаток ${pieces(open.defect.rework_left)} по браку ${open.defect.number} станет «Списание»: этапы дальше перестанут его ждать.`}
+      action={`Списать ${pieces(open.defect.rework_left)}`} busyText="Списываю…" placeholder="Например: при доработке порвали жилу"
+      submit={(reason) => productionShortApi.scrapRest(open.defect.id, open.defect.version, reason)}
+      close={() => setOpen(null)} refresh={refresh} />}
+    {open?.kind === "cancel" && <ReasonWindow
+      title="Отменить сдачу после доработки" subtitle={`Брак ${open.defect.number} · этап ${stage(open.operation)} · коробка ${open.handIn.box}`}
+      facts={[["Сдано после доработки", pieces(open.handIn.good)], ["Осталось доработать сейчас", pieces(open.defect.rework_left)],
+        ["После отмены осталось доработать", pieces(Number(open.defect.rework_left) + Number(open.handIn.good))]]}
+      consequence={`Коробка ${open.handIn.box} удаляется, ${pieces(open.handIn.good)} снова ждут доработки по браку ${open.defect.number}.`}
+      action={`Отменить сдачу ${pieces(open.handIn.good)}`} busyText="Отменяю…" placeholder="Например: сдали 1 шт, а доработано 0"
+      submit={(reason) => productionShortApi.cancelRework(open.handIn.output_id, open.defect.version, reason)}
       close={() => setOpen(null)} refresh={refresh} />}
   </section>;
 }

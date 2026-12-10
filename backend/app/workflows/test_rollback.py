@@ -29,7 +29,9 @@
 
 Отказ (ничего не пишется), если от отката зависит чужое более позднее действие: другой человек нажал в тестовой
 работе, сдал по той же операции после теста, взял тестовую коробку на вход, подтвердил/вернул/принял в ОТК её, решил по
-тестовому браку, сменил статус задания или этап КБ после теста. Повторный запуск ничего не откатывает дважды.
+тестовому браку, сменил статус задания или этап КБ после теста; откат статуса снова занял бы тираж КБ (снятое
+«Выполнено» с недостачей, снятая отмена), а по КБ после него запущено другое задание (добор) — его отменяют сначала.
+Повторный запуск ничего не откатывает дважды.
 """
 
 from __future__ import annotations
@@ -71,7 +73,7 @@ from app.modules.production.infrastructure import (
     ProductionWorkTimeLogRow,
 )
 from app.modules.production.launchable import stage_name
-from app.modules.production.plan import PLAN_KINDS
+from app.modules.production.plan import PLAN_KINDS, kit_stage_key
 from app.modules.production.traceability import BoxStatus, WorkStatus
 from app.shared.advisory_lock import lock_project_run
 from app.shared.clock import MOSCOW, moscow_now
@@ -110,6 +112,8 @@ EVENT_NAMES = {
     "production.box_returned": "вернул(а)",
     "production.box_corrected": "исправил(а)",
     "production.rework_handed_in": "сдал(а) после доработки",
+    "production.rework_cancelled": "отменил(а) сдачу после доработки",
+    "production.defect_rest_scrapped": "списал(а) остаток доработки",
     "production.qc_accepted": "принял(а) в ОТК",
     "production.box_handed_to_finished_goods": "сдал(а) на склад ГП",
     "production.done": "отметил(а) «Выполнено»",
@@ -482,6 +486,12 @@ def _collect_box_dependents(session, scope: Scope, plan: Plan, read: _Reader, ev
     for defect in session.scalars(select(ProductionDefectRow).where(ProductionDefectRow.output_id.in_(outputs))):
         plan.defect_ids.add(defect.id)
         plan.lines.append(f"Брак {defect.number}: {_count(defect.quantity)} шт «{defect.character}» — удаляется")
+        # «Списать остаток доработки» (PB-2a-B2) меняет решение по браку: не тестирующим — опора, отказ.
+        for row in session.scalars(select(AuditEventRow).where(
+            AuditEventRow.aggregate_id == defect.id, AuditEventRow.event_type == "production.defect_rest_scrapped",
+            AuditEventRow.actor_id.notin_(scope.actor_ids),
+        )):
+            plan.conflicts.append(f"По тестовому браку {defect.number} остаток доработки списал(а) {row.actor_name} {_at(row.occurred_at)}")
         decision = session.scalar(select(ProductionDefectDecisionRow).where(ProductionDefectDecisionRow.defect_id == defect.id))
         if decision is None:
             continue
@@ -673,7 +683,22 @@ def _collect_events(session, scope: Scope, plan: Plan, read: _Reader, events) ->
                 plan.kept.append(f"{_at(row.occurred_at)} сдача после доработки по браку {details.get('defect_number', '')}"
                                  " — не откатывается автоматически")
             continue
-        if kind == "production.defect_decided":
+        if kind == "production.rework_cancelled":
+            # Отмена удалила сдачу и коробку — откат её не восстанавливает (ревью #1362 п. 4): в плане с пометкой.
+            if not employee or str(details.get("operator_id") or "") == employee:
+                plan.kept.append(
+                    f"{_at(row.occurred_at)} отмена сдачи после доработки по браку {details.get('defect_number', '')}"
+                    f" ({details.get('good', '')} шт, коробка {details.get('box', '')}) — не откатывается автоматически:"
+                    " если штуки доработаны, сдайте их заново")
+            continue
+        if kind == "production.defect_rest_scrapped" and row.aggregate_id not in plan.defect_ids:
+            defect = session.get(ProductionDefectRow, row.aggregate_id)
+            if not employee or (defect is not None and defect.operator_id == scope.employee_id):
+                plan.kept.append(
+                    f"{_at(row.occurred_at)} списание остатка доработки по браку {details.get('number', '')}"
+                    f" ({details.get('scrapped', '')} шт) — не откатывается автоматически: решение по браку меняет мастер")
+            continue
+        if kind in ("production.defect_decided", "production.defect_rest_scrapped"):
             if row.aggregate_id in plan.defect_ids:
                 plan.audit_ids.add(row.id)
             elif not employee:
@@ -791,18 +816,49 @@ def _plan_status_revert(session, scope: Scope, plan: Plan, read: _Reader, row, s
     reasons = [f"{item.actor_name} {EVENT_NAMES.get(item.event_type, item.event_type)} {_at(item.occurred_at)}" for item in later]
     if current != after:
         reasons.append(f"сейчас оно «{current}»")
+    closure = _closure(session, task, row.occurred_at, row.id) if before == ProductionStatus.DONE.value else None
+    reasons.extend(_launched_after(session, read, task, row, after, before, closure))
     if reasons:
         plan.conflicts.append(f"{label}: откатить нельзя — {'; '.join(reasons)}")
         return
     state[task.id] = before
     plan.task_status[task.id] = before
-    if before == ProductionStatus.DONE.value:
-        plan.task_closure[task.id] = _closure(session, task, row.occurred_at, row.id)
+    if closure is not None:
+        plan.task_closure[task.id] = closure
     else:
         plan.task_closure.pop(task.id, None)
     plan.tasks.add(task.id)
     plan.audit_ids.add(row.id)
     plan.lines.append(f"{label}: «{after}» → снова «{before}»")
+
+
+def _launched_share(status: str, quantity: int, short: int) -> int:
+    """Сколько задание занимает в «запущено» по КБ (`launchable.launched_quantity`): отменённое — 0, «Выполнено» с
+    недостачей — без неё, иначе тираж задания."""
+    if status == ProductionStatus.CANCELLED.value:
+        return 0
+    return quantity - short if status == ProductionStatus.DONE.value else quantity
+
+
+def _launched_after(session, read: _Reader, task: ProductionTaskRow, row, after: str, before: str, closure) -> list[str]:
+    """Откат статуса, который снова занимает тираж КБ (снятое «Выполнено» с недостачей, снятая отмена), — отказ, если
+    после события по этой КБ запустили другое задание (добор): вместе они могли бы выйти за тираж КБ, а тиража откат
+    теста не знает (PB-2a-B2, п. 5). Сначала отменяют задание-добор, потом откатывают."""
+    now_share = _launched_share(after, task.quantity, task.finished_short or 0)
+    then_share = _launched_share(before, task.quantity, closure[3] if closure is not None else 0)
+    if then_share <= now_share:
+        return []
+    key = kit_stage_key(task.project, task.item)
+    later = sorted(
+        other.number for other in session.scalars(select(ProductionTaskRow).where(
+            ProductionTaskRow.id != task.id, ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
+        ))
+        if kit_stage_key(other.project, other.item) == key and moscow(other.created_at) > moscow(row.occurred_at)
+    )
+    if not later:
+        return []
+    return [f"после него по {task.project} {task.item} запущено {', '.join(later)} — вместе они заняли бы ещё "
+            f"{then_share - now_share} шт тиража КБ; сначала отмените задание-добор"]
 
 
 def _plan_stage_revert(session, plan: Plan, row) -> None:

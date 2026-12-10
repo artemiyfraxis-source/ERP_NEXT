@@ -404,6 +404,54 @@ def share_tolerance(quantity: int | Decimal, operations: tuple[ProductionOperati
     return Decimal(quantity) * SHARE_STEP * max(1, edges)
 
 
+def need_top_down(operations: tuple[ProductionOperation, ...], quantity: int) -> dict[UUID, Decimal]:
+    """Нужное операций СВЕРХУ ВНИЗ (ревью #1344, PB-2a-B2): от финальной вверх по графу входов (без потребителей —
+    тираж), нужное = Σ по потребителям (нужное потребителя × штук на одну), у штучной — целое с допуском долей, дробь —
+    вверх. Допуск — от большего из тиража и нужного потребителям (ошибка доли растёт со штуками, которые она делит)."""
+    consumers: dict[UUID, list[tuple[UUID, Decimal]]] = {}
+    for item in operations:
+        for edge in item.inputs:
+            consumers.setdefault(edge.input_operation_id, []).append((item.id, edge.per_unit))
+    by_id = {item.id: item for item in operations}
+    need: dict[UUID, Decimal] = {}
+
+    def visit(operation_id: UUID, path: frozenset[UUID]) -> Decimal:
+        if operation_id in need:
+            return need[operation_id]
+        targets = [(visit(target, path | {operation_id}), per_unit)
+                   for target, per_unit in consumers.get(operation_id, ()) if target in by_id and target not in path]
+        units = sum((wanted * per_unit for wanted, per_unit in targets), Decimal(0)) if targets else Decimal(quantity)
+        if by_id[operation_id].output_unit == PIECES:
+            scale = max([Decimal(quantity), *(wanted for wanted, _ in targets)])
+            units = snap_whole(units, share_tolerance(scale, operations)).to_integral_value(rounding=ROUND_CEILING)
+        need[operation_id] = units
+        return units
+
+    for item in operations:
+        visit(item.id, frozenset())
+    return need
+
+
+def need_by_run(operations: tuple[ProductionOperation, ...], quantity: int) -> dict[UUID, Decimal]:
+    """Прежнее нужное (до PB-2a-B2): тираж × штук на изделие (`unit_factors`), у штучной — целое с допуском долей и
+    дробь вверх. В цепочке A →(2 на одну) B →(0,5 на одну) C, тираж 15, A нужно 15, хотя восьмому B нужно 16."""
+    factors = unit_factors(operations)
+    tolerance = share_tolerance(quantity, operations)
+    need: dict[UUID, Decimal] = {}
+    for item in operations:
+        units = Decimal(quantity) * factors.get(item.id, Decimal(1))
+        if item.output_unit == PIECES:
+            units = snap_whole(units, tolerance).to_integral_value(rounding=ROUND_CEILING)
+        need[item.id] = units
+    return need
+
+
+# Правило «нужно» этапа — один переключатель (ревью #1359 п. 9): `need_top_down` (по умолчанию) или `need_by_run`
+# (прежнее). Новое нужное не меньше прежнего; при дробной доле в графе этап, «выполненный» по прежнему, может снова стать
+# «в работе» — перед выпуском координатор смотрит такие этапы скриптом pb2a-b2-flip-count.py по снимку прода.
+NEED_RULE = need_top_down
+
+
 @dataclass(frozen=True)
 class OperationFlow:
     """Факт операции для расчёта достижимого (`reachable_units`), в её штуках: годные, сделано (годные + брак −
@@ -681,13 +729,25 @@ class ProductionTask:
         return Decimal(self.quantity if products is None else products) * self.unit_factors.get(operation_id, Decimal(1))
 
     def required_units(self, operation_id: UUID) -> Decimal:
-        """Сколько штук операция сдаёт по заданию (`operation_units` всего тиража), у штучной — целое с допуском долей
-        (0,333333 × 3 × 10 → 10), а дробь — вверх до целой штуки (0,5 на изделие × 15 → 8: монтажник сдаёт целые
-        штуки, 7 не хватило бы на тираж; ревью #1344): «больше, чем в задании» и «выполнена» сверяются с ним."""
-        units = self.operation_units(operation_id)
-        if self.operation(operation_id).output_unit != PIECES:
-            return units
-        return snap_whole(units, share_tolerance(self.quantity, self.operations)).to_integral_value(rounding=ROUND_CEILING)
+        """Сколько штук операция сдаёт по заданию: «больше, чем в задании» и «выполнена» сверяются с ним.
+
+        Считается СВЕРХУ ВНИЗ от финальной операции (ревью #1344, PB-2a-B2): нужное операции = Σ по её потребителям
+        (нужное потребителя × штук на одну), у штучной — целое с допуском долей (0,333333 × 3 × 10 → 10), а дробь — вверх
+        до целой штуки. Не тираж × произведение долей: в цепочке A →(2 на одну) B →(0,5 на одну) C, тираж 15, B сдаёт
+        целыми 8 (7,5 вверх), и восьмой B нужно 16 A, а не 15. Метры (не штучная операция) остаются дробью."""
+        if operation_id not in self.required_by_operation:
+            self.operation(operation_id)  # «Операция задания не найдена»
+        return self.required_by_operation[operation_id]
+
+    @cached_property
+    def required_by_operation(self) -> dict[UUID, Decimal]:
+        """`required_units` всех операций задания по правилу `NEED_RULE` (сейчас — сверху вниз, `need_top_down`)."""
+        return NEED_RULE(self.operations, self.quantity)
+
+    def stage_done(self, operation_id: UUID, processed: Decimal | int) -> bool:
+        """Этап сделан по заданию: сдано (годные + брак) не меньше нужного (`required_units`). Одно правило для карточки,
+        доски, автоплана, плана отгрузки, хода проекта и остатков (ревью #1359 п. 5)."""
+        return Decimal(processed) >= self.required_units(operation_id)
 
     def operation(self, operation_id: UUID) -> ProductionOperation:
         operation = next((item for item in self.operations if item.id == operation_id), None)

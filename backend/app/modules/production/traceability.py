@@ -885,6 +885,28 @@ class DefectRecord:
             )
         return replace(self, version=self.version + 1)
 
+    def rest_scrapped(self, disposition: DefectDisposition | None, reworked: Decimal) -> tuple[DefectRecord, Decimal]:
+        """«Списать остаток доработки» (PB-2a-B2 п. 3): остаток «Доработки», который оказался браком, — «Списание».
+        Только у действующей записи с решением «Доработка» и остатком больше нуля; версия +1 (форма устарела).
+        Возвращает запись и списанный остаток."""
+        if self.replaced_by_output_id is not None:
+            raise ProductionValidationError(f"Запись брака {self.number} заменена исправлением — решение по новой записи")
+        if self.status is not DefectStatus.DECIDED or disposition is not DefectDisposition.REWORK:
+            raise ProductionValidationError(f"По браку {self.number} нет решения «Доработка» — списывать остаток нечего")
+        left = self.quantity - Decimal(reworked)
+        if left <= 0:
+            raise ProductionValidationError(f"По браку {self.number} доработано всё — списывать нечего")
+        return replace(self, version=self.version + 1), left
+
+    def rework_cancelled(self, disposition: DefectDisposition | None) -> DefectRecord:
+        """«Отменить сдачу после доработки» (PB-2a-B2 п. 1): штуки сдачи снова «осталось доработать» — только пока
+        решение по записи «Доработка» (списанный остаток назад в доработку не возвращается). Версия +1."""
+        if disposition is not DefectDisposition.REWORK:
+            raise ProductionValidationError(
+                f"По браку {self.number} решение уже «{disposition.value if disposition else 'нет'}» — "
+                "сдачу после доработки не отменить")
+        return replace(self, version=self.version + 1)
+
     def mark_replaced(self, output_id: UUID) -> DefectRecord:
         """Quantity, status and decision stay as recorded; only the replacement is noted."""
         if self.replaced_by_output_id is not None:
