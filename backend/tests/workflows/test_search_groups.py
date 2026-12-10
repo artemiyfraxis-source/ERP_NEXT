@@ -136,7 +136,7 @@ def test_finished_goods_open_the_warehouse_list_or_the_shipping_screen(env):
     seed_world(seed)
     as_person({"shipping": "view", "warehouse": "view"})
     hit = results(client, "сигнальный 591", "Готовая продукция")[0]
-    assert hit["title"] == "Жгут сигнальный · CB-77" and "КБ 2" in hit["subtitle"] and "6 шт" in hit["subtitle"]
+    assert hit["title"] == "Жгут сигнальный · CB-77" and "КБ 2" in hit["subtitle"] and "6 шт" in hit["subtitle"]
     assert (hit["section"], hit["params"]) == ("stock", {"view": "goods", "q": "591К.3"})
     as_person({"shipping_goods": "view"})
     hit = results(client, "CB-77", "Готовая продукция")[0]
@@ -328,3 +328,26 @@ def test_postgresql_search_compiles_without_sqlite_functions():
     sql = str(expression.compile(dialect=postgresql.dialect()))
     assert "ILIKE" in sql and "regexp_replace" in sql
     assert "erp_search_fold" not in sql and "erp_casefold" not in sql
+
+
+def test_records_of_one_name_are_one_row_that_says_how_they_differ(env):
+    """SHELL-09: six «ПВАМ 0,35» (one per colour) and eight «Molex … Nano-Fit» (one per article) were six and eight
+    identical rows; two units of one model differ by the inventory number."""
+    client, seed = env
+    seed(*[record("prov", "ПВАМ 0,35", cable_kind="wire", fields={"Цвет": colour})
+           for colour in ("красный", "чёрный", "зелёный", "белый", "жёлтый", "оранжевый")],
+         *[record("ter", "Molex | 105307 | Nano-Fit", ter_kind="contact", fields={"terArticle": f"10530{n}"}) for n in range(3)],
+         record("ter", "Molex | 105307 | Nano-Fit", ter_kind="contact", fields={"terArticle": "105300"}))
+    model = fill(EquipmentModelRow, name="Машина разрывная", article="EW-2510", maker="Eastontech")
+    seed_equipment(seed, "EW-2510/Машина", model=model, fields={"Инв. номер": "ОБ.033.1"})
+    seed_equipment(seed, "EW-2510/Машина", model=model, fields={"Инв. номер": "ОБ.033.2"})
+    as_person({"erpref": "view"})
+    wires = results(client, "ПВАМ", "База данных")
+    assert [(item["title"], item["subtitle"]) for item in wires] == [
+        ("ПВАМ 0,35", "База данных → Монтажные провода · красный, чёрный, зелёный, белый и ещё 2")]
+    assert wires[0]["params"] == {"tab": "cab_wire", "q": "ПВАМ 0,35"}
+    contacts = results(client, "molex", "База данных")
+    assert [item["subtitle"] for item in contacts] == ["База данных → Терминалы · 105300, 105301, 105302"]
+    units = results(client, "EW-2510", "Оборудование")
+    assert sorted(item["title"] for item in units) == ["Машина разрывная · EW-2510 · инв. ОБ.033.1",
+                                                 "Машина разрывная · EW-2510 · инв. ОБ.033.2"]

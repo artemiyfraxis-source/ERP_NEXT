@@ -5,8 +5,10 @@ import { REFERENCE_TAB_GROUPS, referenceTabKey } from "./referenceTabs";
 
 /** Глобальный поиск: Ctrl+K или «/» вне поля ввода. Результаты приходят из /api/search уже
  *  отфильтрованными по правам; «Команды» — переходы по разделам, открытым этому человеку. */
-export type SearchResult = { group: string; title: string; subtitle: string; section: string; params: Record<string, string> };
-type SearchPayload = { query: string; results: SearchResult[]; ms: number };
+/** `rank`: 0 — the name is what was typed, 1 — starts with it, 2 — contains it (the server orders by it). */
+export type SearchResult = { group: string; title: string; subtitle: string; section: string; params: Record<string, string>; rank?: number };
+/** `variants` — the query as typed on the other layout / in Latin letters; `shown_for` — the one the results are for. */
+type SearchPayload = { query: string; results: SearchResult[]; ms: number; variants?: string[]; shown_for?: string | null };
 
 // `search`: offered only once something is typed (the short list on an empty field stays the daily jumps).
 type Command = { label: string; section: Section; params?: Record<string, string>; words?: string; search?: boolean; permission?: string };
@@ -66,7 +68,7 @@ function allCommands(): Command[] {
 
 // A GRN as the label prints it: «PPM.26.0000001», with a package «FRX.26.0000003-П2».
 const GRN_LIKE = /^[a-zа-яё]{2,6}\.\d{2}\.\d{3,}(?:[-\s]\S{1,6})?$/i;
-const COMMAND_GROUP = "Команды";
+const COMMAND_GROUP = "Разделы";
 const DEBOUNCE_MS = 120;
 
 const OPEN_EVENT = "erp:open-search";
@@ -90,17 +92,42 @@ function fold(text: string): string {
   return text.toLowerCase().replace(/ё/g, "е");
 }
 
+const WORD_SPLIT = /[^0-9a-zа-я]+/;
+
+/** How well a section answers the typed words (lower is better), null — not at all. One scale with the data rows
+ *  (`resultScore`): a section named so leads, one whose name starts so beats a row that merely contains the words;
+ *  a section found by its extra words comes after rows named so, a bare substring after everything (SHELL-06). */
+export function commandScore(label: string, words: string, query: string[]): number | null {
+  if (!query.length) return null;
+  const name = fold(label);
+  const haystack = `${name} ${fold(words)}`;
+  if (!query.every((word) => haystack.includes(word))) return null;
+  const typed = query.join(" ");
+  if (name === typed || name.split(WORD_SPLIT).filter(Boolean).join(" ") === typed) return 0;
+  const starts = (text: string) => query.every((word) => text.split(WORD_SPLIT).some((part) => part.startsWith(word)));
+  if (name.startsWith(typed) || starts(name)) return 2;
+  if (starts(haystack)) return 4;
+  return 6;
+}
+
+/** A data row on the same scale: its name is the query 1, starts with it 3, contains it 5. */
+function resultScore(result: SearchResult): number {
+  return 1 + 2 * Math.min(Math.max(result.rank ?? 2, 0), 2);
+}
+
 function typing(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
 }
 
-type Entry = { key: string; group: string; title: string; subtitle: string; go: () => void };
+type Entry = { key: string; group: string; title: string; subtitle: string; go: () => void; score: number };
 
 export function CommandPalette({ principal, capabilities = {} }: { principal: Principal; capabilities?: NavCapabilities }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
+  const [variants, setVariants] = useState<string[]>([]);
+  const [answeredAs, setAnsweredAs] = useState<string | null>(null);
   const [settled, setSettled] = useState("");
   const [error, setError] = useState("");
   const [active, setActive] = useState(0);
@@ -131,6 +158,8 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     if (open) {
       setQuery("");
       setResults([]);
+      setVariants([]);
+      setAnsweredAs(null);
       setSettled("");
       setError("");
       setActive(0);
@@ -144,6 +173,8 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     const text = query.trim();
     if (!text) {
       setResults([]);
+      setVariants([]);
+      setAnsweredAs(null);
       setSettled("");
       setError("");
       return;
@@ -151,10 +182,18 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
       api<SearchPayload>(`/api/search?q=${encodeURIComponent(text)}`, { signal: controller.signal })
-        .then((payload) => { setResults(payload.results); setSettled(text); setError(""); })
+        .then((payload) => {
+          setResults(payload.results);
+          setVariants(payload.variants ?? []);
+          setAnsweredAs(payload.shown_for ?? null);
+          setSettled(text);
+          setError("");
+        })
         .catch((reason) => {
           if (controller.signal.aborted) return;
           setResults([]);
+          setVariants([]);
+          setAnsweredAs(null);
           setSettled(text);
           setError(reason instanceof Error ? reason.message : "Поиск не ответил");
         });
@@ -167,22 +206,31 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
     const text = query.trim();
     const list: Entry[] = results.map((result, index) => ({
       key: `r${index}`, group: result.group, title: result.title, subtitle: result.subtitle, go: finish(result.section, result.params),
+      score: resultScore(result),
     }));
     // A typed or scanned GRN opens the warehouse on that lot even before (or without) the server's answer.
     const sees = (section: Section) => NAV.some((item) => item.id === section && hasNavAccess(principal, item, capabilities));
     if (GRN_LIKE.test(text) && sees("stock") && !list.some((entry) => entry.group === "Склад")) {
-      list.unshift({ key: "grn", group: "Склад", title: text.toUpperCase(), subtitle: "Открыть склад с этой партией", go: finish("stock", { q: text }) });
+      list.push({ key: "grn", group: "Склад", title: text.toUpperCase(), subtitle: "Открыть склад с этой партией", go: finish("stock", { q: text }), score: -1 });
     }
-    const words = fold(text).split(/\s+/).filter(Boolean);
+    // The text as typed and its other readings from the server («crkfl» → «склад»): a section matches by any of them.
+    const readings = [text, ...(settled === text ? variants : [])].map((reading) => fold(reading).split(/\s+/).filter(Boolean));
+    const typed = readings[0].length > 0;
     for (const command of allCommands()) {
-      if (!sees(command.section) || (command.permission && !canSee(principal, command.permission)) || (command.search && !words.length)) continue;
-      const haystack = fold(`${command.label} ${command.words ?? ""}`);
-      if (words.every((word) => haystack.includes(word))) {
-        list.push({ key: `c${command.label}`, group: COMMAND_GROUP, title: command.label, subtitle: "Перейти", go: finish(command.section, command.params) });
-      }
+      if (!sees(command.section) || (command.permission && !canSee(principal, command.permission)) || (command.search && !typed)) continue;
+      const scores = readings.map((words) => commandScore(command.label, command.words ?? "", words)).filter((score): score is number => score !== null);
+      if (typed && !scores.length) continue;
+      list.push({
+        key: `c${command.label}`, group: COMMAND_GROUP, title: command.label, subtitle: "Перейти", go: finish(command.section, command.params),
+        score: typed ? Math.min(...scores) : 0,
+      });
     }
-    return list;
-  }, [results, query, principal, capabilities]);
+    // Best first; the rows of one group stay together, the group placed by its best row — so the first row is the
+    // best match and Enter opens it.
+    const ranked = list.map((entry, order) => ({ entry, order })).sort((a, b) => a.entry.score - b.entry.score || a.order - b.order);
+    const groupOrder = [...new Set(ranked.map(({ entry }) => entry.group))];
+    return groupOrder.flatMap((group) => ranked.filter(({ entry }) => entry.group === group).map(({ entry }) => entry));
+  }, [results, variants, settled, query, principal, capabilities]);
 
   // Выбор встаёт на первую строку при новом ответе или тексте — при рендере, а не эффектом: эффект после показа ответа
   // мог сбросить уже нажатую стрелку.
@@ -223,6 +271,7 @@ export function CommandPalette({ principal, capabilities = {} }: { principal: Pr
           value={query} onChange={(event) => setQuery(event.target.value)}
         />
         <div className="palette-list" id="palette-list" role="listbox" aria-label="Результаты">
+          {answeredAs && settled === text && <div className="palette-note" role="status">По «{text}» ничего нет — показано по «{answeredAs}»</div>}
           {groups.map((group) => (
             <div key={group} role="group" aria-label={group}>
               <div className="command-palette-group">{group}</div>

@@ -2,6 +2,10 @@
 
 New SQL groups match all words before LIMIT; specialized legacy ranking streams a bounded candidate set.
 A result names its place and carries the section and query parameters that the destination consumes.
+
+SHELL-06…09 (walk 08.12.2026): every result carries `rank` (0 — its name is the query, 1 — starts with it, 2 — contains
+it) and the list is ordered by it, so Enter opens what was typed; identical rows are merged; a query that finds nothing
+is retried as typed on the other keyboard layout and as Latin transliteration («crkfl» → «склад», «Молекс» → «molex»).
 """
 
 from __future__ import annotations
@@ -10,6 +14,7 @@ import re
 import sqlite3
 import time
 from datetime import date
+from decimal import Decimal
 from functools import lru_cache
 from collections.abc import Callable, Iterable, Iterator
 from typing import Annotated, Any
@@ -28,13 +33,18 @@ from app.modules.references.infrastructure import CoaxCableRow, EquipmentModelRo
 from app.modules.shipping.infrastructure import FinishedGoodRow, ShipmentLineRow, ShipmentRow
 from app.modules.techcards.infrastructure import OperationCardTemplateRow, ProjectTechcardRow
 from app.modules.techcards.connector_series import connector_series
+from app.modules.techcards.kitset_infrastructure import KitsetRow
 from app.modules.purchasing.deps import purchasing_uow_factory
 from app.modules.purchasing.infrastructure import (
     InternalProjectRow, InvoiceRow, ItemAliasRow, ItemRow, RfqRow, SupplierRow, UpdDocumentRow,
 )
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.warehouse.infrastructure import StockLotRow
+# The scan's wrong-layout reading: `keyboard_twin` for codes, its layout table (ЙЦУКЕН key → QWERTY key) for words —
+# not a second copy.
+from app.modules.warehouse.scan import RUSSIAN_LAYOUT_KEYS, keyboard_twin
 from app.modules.warehouse.word_search import _FOLD, fold, matches_words
+from app.shared.project_number import normalize_project_number
 from app.shared import sqlite_casefold  # noqa: F401 — erp_casefold() on SQLite connections
 from app.shared.http_auth import Principal, authenticated_principal, section_allowed
 
@@ -151,6 +161,70 @@ def _dot(*parts: object) -> str:
     return " · ".join(str(part) for part in parts if part)
 
 
+def _kb(index: object) -> str:
+    """«КБ 2» — once, also when the stored index already says «КБ2»."""
+    text = str(index or "").strip()
+    return "" if not text else text if text.casefold().startswith("кб") else f"КБ {text}"
+
+
+_UNITS = {"м2": "м²", "пм": "п. м", "п.м": "п. м"}
+
+
+def _qty(value: object, unit: str | None) -> str:
+    """«400.000000», «м» → «400 м» like `formatQty` of the screens: up to 3 decimals, comma, grouped thousands."""
+    number = Decimal(str(value or 0)).quantize(Decimal("0.001")).normalize()
+    text = f"{number:,f}".replace(",", " ").replace(".", ",")
+    name = str(unit or "").strip().casefold().rstrip(".")
+    name = _UNITS.get(name, name)
+    return f"{text} {name}" if name else text
+
+
+def _plural(count: int, forms: tuple[str, str, str]) -> str:
+    tail = count % 100
+    form = forms[2] if 10 < tail < 20 else forms[0] if tail % 10 == 1 else forms[1] if 2 <= tail % 10 <= 4 else forms[2]
+    return f"{count} {form}"
+
+
+# ── Wrong keyboard layout and transliteration (SHELL-07) ─────────────────────────────────────────────────────────
+_LATIN_KEYS = {latin: cyrillic for cyrillic, latin in RUSSIAN_LAYOUT_KEYS.items()}
+_HAS_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
+_HAS_LATIN = re.compile(r"[a-z]", re.IGNORECASE)
+# Maker names typed in Russian («Молекс», «Тайко»): «кс» first, then letter by letter.
+_TRANSLIT = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "y",
+    "к": "k", "л": "l", "м": "m", "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f",
+    "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+})
+
+
+def query_variants(query: str) -> list[str]:
+    """Other readings of a query: as if typed on the other layout («crkfl» → «склад», «ЗЗЬю26» → «ppm.26»), and a
+    Cyrillic word in Latin letters («Молекс» → «molex»). Mixed-script text has no twin."""
+    text = " ".join(str(query or "").split())
+    cyrillic, latin = bool(_HAS_CYRILLIC.search(text)), bool(_HAS_LATIN.search(text))
+    found: list[str] = []
+    code = keyboard_twin(text)  # a ГРН or a place typed with the Russian layout on — read exactly as the scan reads it
+    if code:
+        found.append(code.casefold())
+    if latin and not cyrillic:
+        found.append(text.upper().translate(_LATIN_KEYS).casefold())
+    if cyrillic and not latin:
+        found.append(text.upper().translate(RUSSIAN_LAYOUT_KEYS).casefold())
+        found.append(text.casefold().replace("кс", "x").translate(_TRANSLIT))
+    own = fold(text)
+    return [variant for variant in dict.fromkeys(found) if variant.strip() and fold(variant) != own]
+
+
+def _rank(result: dict, query: str) -> int:
+    """0 — the result's name is the query («614К.1» → the project, not a line of it), 1 — starts with it, 2 — else."""
+    key = fold(query).replace(" ", "")
+    title = result["title"]
+    names = {fold(title).replace(" ", ""), fold(title.split(" · ")[0]).replace(" ", "")}
+    if key in names:
+        return 0
+    return 1 if any(name.startswith(key) for name in names) else 2
+
+
 def _lines(session: Session, words: list[str], patterns: list[str]) -> list[dict]:
     row = ProcurementLineRow
     columns = [row.legacy_id, row.calculated_name, row.design_article, row.order_number, row.supplier,
@@ -171,16 +245,32 @@ def _lines(session: Session, words: list[str], patterns: list[str]) -> list[dict
 
 
 def _projects(session: Session, request: Request, words: list[str], patterns: list[str]) -> list[dict]:
+    """The projects of the «Проекты» screen (its kitsets, SHELL-08: 713К.4 is there without a plan row), then the open
+    ones of the plan that have no kitset yet, then the internal ones."""
     found: list[dict] = []
+    seen: set[str] = set()
+
+    def add(number: str, subtitle: str) -> None:
+        key = normalize_project_number(number)
+        if key not in seen:
+            seen.add(key)
+            found.append(_result(G_PROJECTS, number, subtitle, "projects", project=number))
+
+    row = KitsetRow
+    for project, customer in _scan(session, [row.project, row.customer], [], [row.project, row.customer],
+                                   order=row.project, words=words):
+        add(project, _dot("Проект", customer))
     registry = getattr(request.app.state, "project_registry", None)
     numbers = (registry.open_projects() if registry is not None else None) or []
     for number in numbers:
+        if len(found) >= PER_GROUP:
+            return found
         if number.startswith("ВП-"):
             continue  # internal projects come from their own table, with names
         if _hit(words, _text(number)):
-            found.append(_result(G_PROJECTS, number, "Проект", "projects", project=number))
-            if len(found) >= PER_GROUP:
-                return found
+            add(number, "Проект")
+    if len(found) >= PER_GROUP:
+        return found
     row = InternalProjectRow
     columns = [row.number, row.name, row.purpose, row.closed_at]
     for number, name, purpose, closed in _scan(session, columns, patterns, [row.number, row.name],
@@ -247,7 +337,7 @@ def _stock(session: Session, query: str, patterns: list[str]) -> list[dict]:
         free = lot.inbound - lot.written_off - lot.reserved
         rank = 0 if exact in {fold(grn), fold(lot.grn)} else 1
         ranked.append((rank, _result(
-            G_STOCK, grn, _dot(lot.article, lot.name, lot.storage_location, f"{free:g} {lot.unit}"),
+            G_STOCK, grn, _dot(lot.article, lot.name, lot.storage_location, _qty(free, lot.unit)),
             "stock", q=grn,
         )))
     ranked.sort(key=lambda pair: pair[0])
@@ -295,12 +385,34 @@ def _db_place(tab: str, fields: dict) -> tuple[str, str, str] | None:
     return None
 
 
+def _record_variant(fields: dict | None) -> str:
+    """What tells apart records of one name: the colour of a wire, else the article of a contact."""
+    fields = fields or {}
+    colour = str(fields.get("Цвет") or "").strip()
+    if colour:
+        return colour
+    return next((str(value).strip() for key, value in fields.items()
+                 if value and (key.endswith("Article") or key.casefold().startswith("артикул"))), "")
+
+
+def _variants_text(entry: dict) -> str:
+    variants, count = entry["variants"], entry["count"]
+    if count < 2:
+        return ""
+    if len(variants) < 2:
+        return _plural(count, ("запись", "записи", "записей"))
+    shown = ", ".join(variants[:4])
+    return f"{shown} и ещё {len(variants) - 4}" if len(variants) > 4 else shown
+
+
 def _database(session: Session, words: list[str], patterns: list[str], keys: set[str]) -> list[dict]:
     row = _record_union().c
     stored = [tab for tab in _DB_STORED_TABS if tab != "ob_measuring" and (tab != "op" or "erptctpl" in keys)]
     if "erpref" not in keys:
         stored = [tab for tab in stored if tab == "op"]
-    found: list[dict] = []
+    # SHELL-09: records with one name (a wire mark in six colours, a contact series in eight articles) are one row that
+    # says how they differ; the screen opens filtered by the name and shows them all.
+    same: dict[tuple[str, str], dict] = {}
     columns = [row.tab, row.display_text, row.fields, row.normalized_search]
     for tab, text, fields, haystack in _scan(
         session, columns, patterns, [row.display_text, row.normalized_search], order=row.sort_key, base=row.tab.in_(stored),
@@ -310,9 +422,17 @@ def _database(session: Session, words: list[str], patterns: list[str], keys: set
         place = _db_place(tab, fields)
         if place is None or place[2] not in keys:
             continue
-        found.append(_result(G_DB, text[:140], f"База данных → {place[1]}", "references", tab=place[0], q=text[:80]))
-        if len(found) >= PER_GROUP:
-            break
+        entry = same.get((place[0], text[:140]))
+        if entry is None:
+            if len(same) >= PER_GROUP:
+                break
+            entry = same[(place[0], text[:140])] = {"place": place, "text": text, "count": 0, "variants": []}
+        entry["count"] += 1
+        variant = _record_variant(fields)
+        if variant and variant not in entry["variants"]:
+            entry["variants"].append(variant)
+    found = [_result(G_DB, entry["text"][:140], _dot(f"База данных → {entry['place'][1]}", _variants_text(entry)),
+                     "references", tab=entry["place"][0], q=entry["text"][:80]) for entry in same.values()]
     if "erpref" in keys and len(found) < PER_GROUP:
         from app.workflows.instrument_catalog import InstrumentReferenceRepository
         for item in InstrumentReferenceRepository(session).list(
@@ -368,14 +488,19 @@ def _reference_cards(session: Session, words: list[str], keys: set[str]) -> list
 
 def _equipment(session: Session, words: list[str]) -> list[dict]:
     model, unit = EquipmentModelRow, EquipmentRecordRow
-    columns = [unit.id, unit.tab, unit.display_text, model.name, model.article, model.maker]
+    columns = [unit.id, unit.tab, unit.display_text, unit.fields, model.name, model.article, model.maker]
     statement = (select(*columns).join(model, unit.equipment_model_id == model.id)
                  .where(unit.tab != "ob_measuring",
                         _contains([unit.display_text, unit.normalized_search, model.name, model.article, model.maker], words, session))
                  .order_by(model.name, unit.sort_key, unit.id).limit(PER_GROUP))
-    return [_result(G_EQUIPMENT, _dot(name, article, text), _dot(f"База данных → {_PLAIN_TABS[tab][1]}", maker),
-                    "references", tab=tab, equipment=str(unit_id))
-            for unit_id, tab, text, name, article, maker in session.execute(statement)]
+    # Two units of one model differ by the inventory number (SHELL-09: two identical «EW-2510» rows).
+    def inventory(fields: dict | None) -> str:
+        number = str((fields or {}).get("Инв. номер") or "").strip()
+        return f"инв. {number}" if number else ""
+
+    return [_result(G_EQUIPMENT, _dot(name or text, article, inventory(fields)),
+                    _dot(f"База данных → {_PLAIN_TABS[tab][1]}", maker), "references", tab=tab, equipment=str(unit_id))
+            for unit_id, tab, text, fields, name, article, maker in session.execute(statement)]
 
 
 def _shipments(session: Session, words: list[str], patterns: list[str]) -> list[dict]:
@@ -407,8 +532,8 @@ def _goods(session: Session, words: list[str], patterns: list[str], warehouse: b
         order=row.project, words=words,
     ):
         if _hit(words, _text(project, index, customer, article, name, grn)):
-            left = float(accepted - shipped)
-            subtitle = _dot("Готовая продукция → " + project, f"КБ {index}" if index else "", customer, location, f"на складе ГП {left:g} {unit}")
+            subtitle = _dot("Готовая продукция → " + project, _kb(index), customer, location,
+                            f"на складе ГП {_qty(accepted - shipped, unit)}")
             # The warehouse screen takes the list and the word; a shipper without «Склад» gets the shipping screen.
             section, params = ("stock", {"view": "goods", "q": project}) if warehouse else ("intake", {"tab": "all", "q": project})
             found.append(_result(G_GOODS, _dot(name, article), subtitle, section, **params))
@@ -425,7 +550,7 @@ def _techcards(session: Session, words: list[str], patterns: list[str]) -> list[
         [row.project, row.item_index, row.product_name], order=row.updated_at.desc(), words=words,
     ):
         if _hit(words, _text(project, index, name)):
-            found.append(_result(G_TECHCARDS, _dot(project, f"КБ {index}" if index else "", name),
+            found.append(_result(G_TECHCARDS, _dot(project, _kb(index), name),
                                  _dot(f"Техкарты → {project}", status, f"ред. {revision}"), "techcards", project=project, card=str(card_id)))
             if len(found) >= PER_GROUP:
                 break
@@ -441,7 +566,7 @@ def _tasks(session: Session, words: list[str], patterns: list[str]) -> list[dict
     ):
         if _hit(words, _text(number, project, item, name)):
             found.append(_result(G_TASKS, _dot(number, name),
-                                 _dot(f"Задания цеха → {number}", project, f"КБ {item}" if item else "", f"{quantity} шт", status), "production", task=str(task_id)))
+                                 _dot(f"Задания цеха → {number}", project, _kb(item), f"{quantity} шт", status), "production", task=str(task_id)))
             if len(found) >= PER_GROUP:
                 break
     return found
@@ -542,24 +667,15 @@ def _may(principal: Principal, *sections: str) -> bool:
     return section_allowed(principal, sections, "view")
 
 
-@router.get("")
-def search(
-    request: Request,
-    principal: Annotated[Principal, Depends(authenticated_principal)],
-    factory: Annotated[Callable, Depends(purchasing_uow_factory)],
-    q: Annotated[str, Query(max_length=MAX_QUERY)] = "",
-) -> dict:
-    started = time.perf_counter()
+def _groups(request: Request, principal: Principal, q: str) -> list[tuple[str, Callable[[Session], list[dict]]]]:
     words = fold(q).split()
-    if not words:
-        return {"query": q, "results": [], "ms": 0}
     patterns = _prefilter(q)
     procurement = _may(principal, "procurement")
     groups: list[tuple[str, Callable[[Session], list[dict]]]] = []
+    if _may(principal, "projects"):  # a project number leads: its lines, kits and cards name it too
+        groups.append((G_PROJECTS, lambda s: _projects(s, request, words, patterns)))
     if procurement:
         groups.append((G_LINES, lambda s: _lines(s, words, patterns)))
-    if _may(principal, "projects"):
-        groups.append((G_PROJECTS, lambda s: _projects(s, request, words, patterns)))
     if procurement:
         groups.append((G_ITEMS, lambda s: _items(s, words, patterns)))
     if procurement:
@@ -570,9 +686,9 @@ def search(
         groups.append((G_RFQ, lambda s: _rfqs(s, words, patterns)))
     keys = {key for key in ("erpref", "erptctpl") if _may(principal, key)}
     if keys:
-        groups.append((G_DB, lambda s: (_database(s, words, patterns, keys) +
-                                        (_reference_maps(s, words) if "erpref" in keys else []) +
-                                        _reference_cards(s, words, keys))[:PER_GROUP]))
+        groups.append((G_DB, lambda s: _merged(_database(s, words, patterns, keys) +
+                                               (_reference_maps(s, words) if "erpref" in keys else []) +
+                                               _reference_cards(s, words, keys))[:PER_GROUP]))
     if "erpref" in keys:
         groups.append((G_EQUIPMENT, lambda s: _equipment(s, words)))
     if _may(principal, "shipping", "shipping_goods"):
@@ -593,9 +709,55 @@ def search(
     # A scanned / typed GRN: the lot first.
     if GRN_LIKE.match(q.strip()):
         groups.sort(key=lambda pair: pair[0] != G_STOCK)
+    return groups
+
+
+def _merged(results: list[dict]) -> list[dict]:
+    """One row per place: the same name opening the same screen twice (a wire from its base and from its card) is
+    shown once — the first, which says the most."""
+    seen: set[tuple] = set()
+    kept: list[dict] = []
+    for result in results:
+        key = (result["group"], result["title"], result["section"], tuple(sorted(result["params"].items())))
+        if key not in seen:
+            seen.add(key)
+            kept.append(result)
+    return kept
+
+
+def _found(request: Request, principal: Principal, factory: Callable, q: str) -> list[dict]:
+    groups = _groups(request, principal, q)
     results: list[dict] = []
     if groups:
         with factory() as uow:
             for _name, run in groups:
                 results.extend(run(uow.session))
-    return {"query": q, "results": results, "ms": round((time.perf_counter() - started) * 1000)}
+    results = _merged(results)
+    for result in results:
+        result["rank"] = _rank(result, q)
+    # Stable: within one rank the groups keep their order, a group its own.
+    results.sort(key=lambda result: result["rank"])
+    return results
+
+
+@router.get("")
+def search(
+    request: Request,
+    principal: Annotated[Principal, Depends(authenticated_principal)],
+    factory: Annotated[Callable, Depends(purchasing_uow_factory)],
+    q: Annotated[str, Query(max_length=MAX_QUERY)] = "",
+) -> dict:
+    """`variants` — the other readings of the query (the palette matches its sections by them too); `shown_for` — the
+    reading the results are for, when the query as typed found nothing."""
+    started = time.perf_counter()
+    if not fold(q).split():
+        return {"query": q, "results": [], "variants": [], "shown_for": None, "ms": 0}
+    variants = query_variants(q)
+    results, shown_for = _found(request, principal, factory, q), None
+    for variant in variants if not results else ():
+        results = _found(request, principal, factory, variant)
+        if results:
+            shown_for = variant
+            break
+    return {"query": q, "results": results, "variants": variants, "shown_for": shown_for,
+            "ms": round((time.perf_counter() - started) * 1000)}
