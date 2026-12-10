@@ -1,9 +1,9 @@
 // Сдача работы монтажником (lane OP-1): окно «Сдать работу» открывается только нажатием «Сдать…» этой сессии, форма
 // старта не открывается сама, отказ — внутри окна, штуки только целые, скрытые поля брака не уходят на сервер.
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProductionPage } from "./ProductionPage";
-import { handInCheck } from "./ProductionWorkForms";
+import { handInCheck, inputNeeds } from "./ProductionWorkForms";
 import type { Principal, ProductionOperation, ProductionTask } from "./api";
 
 const fitter: Principal = {
@@ -575,4 +575,31 @@ it("полоса «Сейчас» с браком: сдано годных, бр
   expect(await screen.findByText(/^28\sшт$/, { selector: ".mo-now-big" })).toBeInTheDocument();
   expect(screen.getByText("10 из 40")).toBeInTheDocument();
   expect(screen.getByText("2 шт", { selector: ".mo-now-mid" })).toBeInTheDocument();
+});
+
+// «Начать» с несколькими коробками: заранее отмечены коробки лишь на остаток этого монтажника — лишняя отмеченная коробка
+// становится входом работы и потом не даёт сдать, если её успел забрать другой.
+describe("inputNeeds: какие коробки отмечены заранее", () => {
+  const chip = (number: string, quantity: string, position = 1, stage = "Разделка") => ({ number, quantity, stage, position });
+  const op = (extra: Partial<ProductionOperation>) => ({ ...task.operations[0], ...extra }) as ProductionOperation;
+  const boxes = [chip("1", "20"), chip("2", "20"), chip("3", "20")];
+
+  it("нужно 30 из трёх коробок по 20 — первые две", () => {
+    expect(inputNeeds(boxes, op({ remaining: "30" })).ticked).toEqual(["1", "2"]);
+  });
+  it("нужно 15 — только первая", () => {
+    expect(inputNeeds(boxes, op({ remaining: "15" })).ticked).toEqual(["1"]);
+  });
+  it("без своего остатка берётся остаток этапа", () => {
+    expect(inputNeeds(boxes, op({ remaining: undefined, required_quantity: "50", fact: { good: "10", defect: "0", processed: "10" } })).ticked).toEqual(["1", "2"]);
+  });
+  it("два этапа-входа покрываются каждый отдельно", () => {
+    const chips = [chip("1", "20", 1, "Резка"), chip("2", "20", 1, "Резка"), chip("3", "10", 2, "Зачистка"), chip("4", "10", 2, "Зачистка")];
+    const result = inputNeeds(chips, op({ remaining: "15", inputs: [
+      { operation_id: "a", position: 1, stage: "Резка", per_unit: "1", transfer_batch: null },
+      { operation_id: "b", position: 2, stage: "Зачистка", per_unit: "2", transfer_batch: null },
+    ] as ProductionOperation["inputs"] }));
+    expect(result.ticked).toEqual(["1", "3", "4"]);
+    expect(result.needs.map((line) => line.need)).toEqual([15, 30]);
+  });
 });

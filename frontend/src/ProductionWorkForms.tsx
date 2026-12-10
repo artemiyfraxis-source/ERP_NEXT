@@ -540,6 +540,29 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, closeAsk = 
   </div>;
 }
 
+/** Сколько штук с каждого этапа-входа нужно этому монтажнику (остаток × штук на изделие) и какие коробки отметить заранее:
+ *  по порядку чипов, пока сумма не покроет нужное; остальные — по желанию. Нет остатка — отмечена первая коробка этапа. */
+export function inputNeeds(chips: Array<{ number: string; quantity: string; stage: string; position: number }>, operation: ProductionOperation): { ticked: string[]; needs: Array<{ position: number; label: string; need: number }> } {
+  const remaining = Number(operation.remaining);
+  const left = operation.remaining !== undefined && Number.isFinite(remaining) ? remaining
+    : Math.max(0, (Number(operation.required_quantity) || 0) - (Number(operation.fact?.processed) || 0));
+  const ticked: string[] = [];
+  const needs: Array<{ position: number; label: string; need: number }> = [];
+  for (const position of [...new Set(chips.map((chip) => chip.position))]) {
+    const group = chips.filter((chip) => chip.position === position);
+    const perUnit = Number(operation.inputs?.find((input) => input.position === position)?.per_unit);
+    const need = left > 0 ? Math.ceil(left * (Number.isFinite(perUnit) && perUnit > 0 ? perUnit : 1) - 1e-9) : 0;
+    let sum = 0;
+    for (const chip of group) {
+      if (sum > 0 && sum >= need) break;
+      ticked.push(chip.number);
+      sum += Number(chip.quantity) || 0;
+    }
+    needs.push({ position, label: group[0].stage || `этап ${position}`, need });
+  }
+  return { ticked, needs };
+}
+
 // prodWorkStart_: первая операция начинается сразу (складские партии — по желанию), дальше оператор вводит номера
 // входных коробок с предыдущего этапа — сданных (подтверждения мастером нет с 13.10); штуки из них берутся при сдаче.
 // Владелец 20.10 («как-то сложно»): заголовок говорит, что это шаг перед началом; без «×0,142857» и «сданные» — этап
@@ -573,10 +596,12 @@ export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", 
   }, [task.id, operation.id, operation.position]);
   const chips = operation.readiness?.boxes.map((box) => ({ id: box.id, number: box.number ?? "", code: box.code ?? null, quantity: box.quantity, stage: box.stage, position: box.operation_position }))
     ?? boxes.map((box) => ({ id: box.id, number: box.number ?? "", code: box.code, quantity: box.available, stage: "", position: box.operation_position }));
-  // Все готовые коробки отмечены сразу (общий случай: берут всё), `chosen` = null, пока монтажник не щёлкнул сам:
-  // «Начать» в окне выбора — ещё одно нажатие. Между заданиями выбор не помнится (форма своя у каждого окна).
+  // Отмечены сразу коробки лишь на то, что этот монтажник ещё должен сделать (его остаток, иначе остаток этапа): сервер
+  // записывает каждую отмеченную коробку входом работы, и лишняя, которую успел выбрать другой, потом не даст сдать.
+  // `chosen` = null, пока монтажник не щёлкнул сам; между заданиями выбор не помнится.
   const [chosen, setChosen] = useState<string[] | null>(null);
-  const picked = chosen ?? chips.map((chip) => chip.number);
+  const need = inputNeeds(chips, operation);
+  const picked = chosen ?? need.ticked;
   // Готовых коробок нет — с каких этапов их ждать: номер и название этапа, без штук на изделие.
   const awaited = (operation.inputs ?? []).map((input) => `${input.position ?? "?"}${input.stage ? ` «${input.stage}»` : ""}`);
   const typed = numbers.split(/[,;\n]+/).map((item) => item.trim()).filter(Boolean);
@@ -598,6 +623,10 @@ export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", 
       {chips.length > 0 && <div className="box-chips" role="group" aria-label="Готовые коробки">{chips.map((chip) => <button key={chip.id} type="button" className={`box-chip${picked.includes(chip.number) ? " on" : ""}`} aria-pressed={picked.includes(chip.number)}
         onClick={() => setChosen(picked.includes(chip.number) ? picked.filter((item) => item !== chip.number) : [...picked, chip.number])}>
         <b>{boxTitle(chip)}</b><span>{chip.quantity} шт{source ? ` · ${chip.stage || `этап ${chip.position}`}` : ""}</span></button>)}</div>}
+      {chips.length > 0 && need.needs.some((line) => line.need > 0) && <div className="sw-covered" role="status">{need.needs.map((line) => {
+        const sum = chips.filter((chip) => chip.position === line.position && picked.includes(chip.number)).reduce((total, chip) => total + (Number(chip.quantity) || 0), 0);
+        return <span key={line.position} className={sum < line.need ? "short" : undefined}>отмечено {sum}{"\u00a0"}шт из {line.need}{"\u00a0"}нужно{need.needs.length > 1 ? ` · ${line.label}` : ""}</span>;
+      })}</div>}
       {chips.length > 0 && !manual && !typed.length
         ? <button type="button" className="link-button sw-manual-toggle" onClick={() => setManual(true)}>Ввести код вручную</button>
         : <label className="sw-manual">Ввести код вручную<textarea aria-label="Номера коробок" rows={2} placeholder="код с коробки или номер 000001-8; несколько — через запятую" value={numbers} onChange={(event) => setNumbers(event.target.value)} /></label>}

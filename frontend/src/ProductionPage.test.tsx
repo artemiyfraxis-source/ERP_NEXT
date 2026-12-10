@@ -1000,7 +1000,7 @@ it("shows the input readiness line on the fitter's card", async () => {
 
 it("starts by tapping ready box chips and keeps typed numbers as a fallback", async () => {
   let payload: unknown;
-  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }), (path, init) => {
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }, { remaining: "10" }), (path, init) => {
     if (path.endsWith("/work/start") && init?.method === "POST") { payload = JSON.parse(String(init.body)); return json({ session: {} }); }
     return null;
   });
@@ -1284,8 +1284,20 @@ it("says once that the work was started earlier than planned", async () => {
   expect(screen.getByText(/^взял 22.09/)).toBeInTheDocument();
 });
 
+it("«Начать» с тремя коробками по 20 и остатком 30: отмечены две, строка «отмечено 40 шт из 30 нужно», третью можно добавить", async () => {
+  const three = [...readyBoxes.slice(0, 1), readyBoxes[1], { ...readyBoxes[1], id: "74000000-0000-0000-0000-000000000013", number: "000013-5" }].map((box) => ({ ...box, quantity: "20" }));
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: three }, { remaining: "30" }));
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
+  await screen.findByRole("button", { name: "Начать работу" });
+  expect(screen.getByRole("button", { name: /000011-1/ })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /000012-9/ })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: /000013-5/ })).toHaveAttribute("aria-pressed", "false");
+  expect(document.querySelector(".sw-covered")?.textContent?.replace(/\u00a0/g, " ")).toContain("отмечено 40 шт из 30 нужно");
+});
+
 it("keeps «Начать» disabled with a reason once every box is unticked, then lets it go", async () => {
-  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }));
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }, { remaining: "10" }));
   render(<ProductionPage principal={fitter} mine />);
   fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
   const go = await screen.findByRole("button", { name: "Начать работу" });
