@@ -20,10 +20,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
 
 from app.modules.fulfillment.application import (
-    ConcurrentFulfillmentUpdate, free_for_project, kit_requests_by_kb, project_reserve_by_lot,
+    ConcurrentFulfillmentUpdate, free_for_project, kit_requests_of, project_reserve_by_lot,
 )
-from app.modules.fulfillment.domain import item_index_key
-from app.modules.fulfillment.domain import DuplicateKitRequest, FulfillmentValidationError
+from app.modules.fulfillment.domain import DuplicateKitRequest, FulfillmentValidationError, item_index_key
 from app.modules.production.domain import ProductionValidationError
 from app.modules.requests.application import CalcSheetError
 from app.modules.requests.domain import ValidationError as RequestValidationError
@@ -161,6 +160,14 @@ def _number(value: Decimal) -> str:
 def _facts(request: Request) -> flow.KitsetFacts:
     return flow.kitset_facts(
         techcards_factory(request), production_factory(request),
+        fulfillment_factory(request), shipping_factory(request),
+    )
+
+
+def _project_facts(request: Request, kitset: Kitset) -> flow.KitsetFacts:
+    """Факты ОДНОГО проекта (карточка, «Где сейчас»): читатели модулей отбирают по ключу проекта, а не всю базу."""
+    return flow.project_kitset_facts(
+        kitset, techcards_factory(request), production_factory(request),
         fulfillment_factory(request), shipping_factory(request),
     )
 
@@ -359,7 +366,7 @@ def _kitset(request: Request, project: str) -> Kitset:
 
 
 def _card(request: Request, kitset: Kitset) -> dict:
-    facts = _facts(request)
+    facts = _project_facts(request, kitset)
     stage, blocker = flow.kitset_stages([kitset], facts)[kitset.project]
     stage_of = {item.item_index: item for item in stage.kits}
     cards = flow.cards_state(kitset.project, facts.cards)
@@ -532,7 +539,7 @@ def project_now(
         shipping=section_allowed(principal, ("shipping", "shipping_goods"), "view"),
         kitting=section_allowed(principal, ("fulfillment", "handout"), "view"),
     )
-    facts = _facts(request)
+    facts = _project_facts(request, kitset)
     canon = normalize_project_number(kitset.project)
     tasks = [task for task in facts.tasks if normalize_project_number(task.project) == canon]
     goods = [good for good in facts.goods if normalize_project_number(good.project) == canon]
@@ -542,23 +549,24 @@ def project_now(
         with production() as uow:
             delivered = read_delivered(uow, tasks)
     defects = now_flow.read_defects(production, tasks) if rights.quality else {}
-    kit_requests = {}
-    fulfillment = fulfillment_factory(request)
-    if rights.kitting and fulfillment is not None:
-        with fulfillment() as uow:
-            kit_requests = kit_requests_by_kb(uow, kitset.project)
+    kit_requests = kit_requests_of(facts.fulfillment, kitset.project) if rights.kitting else {}
     holidays, weekdays = shop_calendar(production)
     header = now_flow.project_facts(
         [kitset], events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
         holidays=holidays, weekdays=weekdays,
         supply=now_flow.read_supply(requests_factory(request), procurement_factory(request), kitset.project),
     )[kitset.project]
+    stage, _blocker = flow.kitset_stages([kitset], facts)[kitset.project]
+    markers = project_markers(stage, summarize_plan_marks(facts.events).get(canon))
     rows = now_flow.kb_rows(
         kitset, rights=rights, tasks=tasks, delivered=delivered, defects=defects, goods=goods,
         kit_requests={item_index_key(key): value for key, value in kit_requests.items()},
+        # «Комплектация» строки — слово лестницы этапов, как чип «КБ набрана» шапки (ручная отметка проекта — для всех КБ).
+        kit_picked={
+            item_index_key(item.item_index): item.kit if markers.kit_manual is None else markers.kit_picked
+            for item in stage.kits
+        },
     )
-    stage, _blocker = flow.kitset_stages([kitset], facts)[kitset.project]
-    markers = project_markers(stage, summarize_plan_marks(facts.events).get(canon))
     return {
         "project": kitset.project, "customer": kitset.customer, **header.payload(),
         # Тот же «Дальше», что в строке списка: одна функция по лестнице этапов.

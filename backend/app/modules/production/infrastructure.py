@@ -3081,6 +3081,26 @@ class SqlAlchemyQcReviewRepository:
                                     .order_by(ProductionQcReviewRow.attempt))
         return [self._domain(row) for row in rows]
 
+    def rejected_by_task(self, task_ids) -> dict[UUID, int]:
+        """Изделия заданий, чья последняя проверка ОТК — «Брак» (колонка «Брак» карточки проекта), одним запросом."""
+        ids = list(task_ids)
+        if not ids:
+            return {}
+        rows = self.session.execute(select(
+            ProductionSerialRow.task_id, ProductionQcReviewRow.serial_id, ProductionQcReviewRow.attempt,
+            ProductionQcReviewRow.state,
+        ).join(ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id)
+            .where(ProductionSerialRow.task_id.in_(ids)))
+        latest: dict[UUID, tuple[UUID, int, str]] = {}
+        for task_id, serial_id, attempt, state in rows:
+            if serial_id not in latest or attempt > latest[serial_id][1]:
+                latest[serial_id] = (task_id, attempt, state)
+        result: dict[UUID, int] = {}
+        for task_id, _attempt, state in latest.values():
+            if state == ReviewState.REJECTED.value:
+                result[task_id] = result.get(task_id, 0) + 1
+        return result
+
     def for_task(self, task_id: UUID) -> list[QcReview]:
         rows = self.session.scalars(self._select().join(
             ProductionSerialRow, ProductionSerialRow.id == ProductionQcReviewRow.serial_id,

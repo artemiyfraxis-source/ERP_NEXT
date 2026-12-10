@@ -15,6 +15,17 @@ import { StatusChip } from "./StatusChip";
    читателю не открыт, сервер не считает и экран не показывает. Действия отправки — те же, что на доске (`buildBoard`). */
 
 const num = (value: string | null | undefined) => toNumber(value ?? "") ?? 0;
+
+/** Слово колонки «Комплектация» — от сервера (`project_now.kit_word`, слово лестницы этапов); здесь только цвет. */
+const KIT_TONE: Record<string, "success" | "warning" | "info" | "danger"> = {
+  "набрана": "success", "не отправлена": "warning", "остаток закрыт": "danger",
+};
+
+function kitTitle(kb: ProjectNowKb): string | undefined {
+  const request = kb.kit_request ? `Заявка ${kb.kit_request}` : "";
+  if (kb.kit === "остаток закрыт") return [`Комплект выдан не полностью — остаток закрыт`, request].filter(Boolean).join(" · ");
+  return request || undefined;
+}
 const SENT = new Set(["Отгружена", "Закрыта"]);
 
 /** Число-ссылка: ноль и пусто — просто текст, без перехода. */
@@ -67,29 +78,34 @@ export function ProjectNowTab({ now, canManage, permitPacking, refreshKey }: {
   const toShipment = (index: string, sent: boolean) => () => {
     const one = shipmentOf(index, sent);
     if (one) openSection("intake", { shipment: one.id });
-    else openSection("intake", sent ? { tab: "journal" } : {});
+    else openSection("intake", sent ? { tab: "journal" } : { q: now.project });
   };
   // «Разрешить упаковку…» в строке КБ: принято на склад, а упаковывать нельзя — как плашка карточки «Принято» доски.
   const permitOf = (index: string) => board?.cards.some((card) => card.column === "accepted" && !card.shipment && card.action?.id === "permit"
     && card.kbRows.some((row) => row.index === index && row.pill?.text === "нет разрешения")) ?? false;
 
   const rights = now.rights ?? { work: false, quality: false, shipping: false, kitting: false };
+  const toIntake = () => openSection("intake", { q: now.project });
+  // Заголовки короткие (полное имя — в подсказке), чтобы строка с действием помещалась на 1366 без прокрутки вбок.
   const columns: Array<{ key: string; title: string; show: boolean; cell: (kb: ProjectNowKb) => ReactNode; numeric?: boolean; hint?: string }> = [
-    { key: "kit", title: "Комплект", show: rights.kitting, cell: (kb) => kb.kit ? <StatusChip status={kb.kit} tone={kb.kit === "не отправлен" ? "warning" : kb.kit === "выдан" || kb.kit === "набран" ? "success" : "info"} title={kb.kit_request || undefined} /> : <span className="muted">—</span> },
+    { key: "kit", title: "Комплектация", show: rights.kitting, hint: "Набрана ли КБ — то же слово, что у этапа проекта «КБ набрана»",
+      cell: (kb) => kb.kit ? <StatusChip status={kb.kit} tone={KIT_TONE[kb.kit] ?? "info"} title={kitTitle(kb)} /> : <span className="muted">—</span> },
     { key: "in_work", title: "В работе", show: rights.work, numeric: true, hint: "Запущено в цех и ещё не принято на склад ГП (в цеху, в ОТК, ждёт приёмки) — открывает задание цеха",
       cell: (kb) => <NumberLink value={kb.in_work} title={kb.tasks > 1 ? `Заданий: ${kb.tasks} — откроется первое` : "Открыть задание цеха"} go={kb.task_id ? () => openSection("production", { task: kb.task_id! }) : undefined} /> },
-    { key: "accepted", title: "Сдано на ГП", show: rights.shipping, numeric: true, hint: "Принято на склад готовой продукции — открывает доску приёмки",
-      cell: (kb) => <NumberLink value={kb.accepted} title="Открыть доску приёмки с производства" go={() => openSection("intake")} /> },
+    { key: "accepted", title: "На ГП", show: rights.shipping, numeric: true, hint: "Сдано на склад готовой продукции — открывает доску приёмки",
+      cell: (kb) => <NumberLink value={kb.accepted} title="Открыть доску приёмки с производства" go={toIntake} /> },
     { key: "defects", title: "Брак", show: rights.quality, numeric: true, hint: "Забраковано ОТК — открывает проект в ОТК",
       cell: (kb) => <NumberLink value={kb.defects} title="Открыть проект в ОТК" go={() => openSection("quality", { project: now.project })} /> },
-    { key: "waiting_pack", title: "Ждёт упаковки", show: rights.shipping, numeric: true,
-      cell: (kb) => <NumberLink value={kb.waiting_pack} title="Открыть доску приёмки с производства" go={() => openSection("intake")} /> },
+    // Действие строки — в ячейке, к которой оно относится (§3): «Разрешить упаковку…» стоит у числа «Ждёт упаковки».
+    { key: "waiting_pack", title: "Ждёт упаковки", show: rights.shipping, numeric: true, hint: "Принято на склад ГП и ещё не упаковано",
+      cell: (kb) => <span className="now-cell-act">
+        {permitOf(kb.index) && canManage && <button type="button" className="secondary small" onClick={permitPacking}>Разрешить упаковку…</button>}
+        <NumberLink value={kb.waiting_pack} title="Открыть доску приёмки с производства" go={toIntake} />
+      </span> },
     { key: "packed", title: "Упаковано", show: rights.shipping, numeric: true, hint: "В отправках, ещё не уехало",
       cell: (kb) => <NumberLink value={kb.packed} title="Открыть отправку" go={toShipment(kb.index, false)} /> },
     { key: "sent", title: "Отгружено", show: rights.shipping, numeric: true,
       cell: (kb) => <NumberLink value={kb.sent} title="Открыть отправку" go={toShipment(kb.index, true)} /> },
-    { key: "todo", title: "Что сделать менеджеру", show: rights.shipping,
-      cell: (kb) => permitOf(kb.index) && canManage ? <button type="button" className="secondary small" onClick={permitPacking}>Разрешить упаковку…</button> : <span className="muted">—</span> },
   ];
   const shown = columns.filter((column) => column.show);
 
@@ -117,7 +133,7 @@ export function ProjectNowTab({ now, canManage, permitPacking, refreshKey }: {
     {rights.shipping && <section className="now-shipments" aria-label="Отгрузки проекта">
       <header className="now-shipments-head">
         <h2>Отгрузки <span className="page-count">{shipments.length}</span></h2>
-        <button type="button" className="link-button" onClick={() => openSection("intake")}>Все на доске отгрузки →</button>
+        <button type="button" className="link-button" onClick={toIntake}>Все на доске отгрузки →</button>
       </header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {!board && !error && <div className="empty">Загрузка…</div>}

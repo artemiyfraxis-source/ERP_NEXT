@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.modules.production.plan import KIT_STAGES, PROJECT_TERMINALS, SupplySummary
+from app.modules.fulfillment.domain import item_index_key
 from app.workflows import project_now
 
 
@@ -105,3 +106,29 @@ def test_a_new_project_with_the_techcard_goes_to_kitting_then_to_the_shop():
     def action(kit):
         return project_now.next_action("Новый", terminal=False, tc_ready=True, kit_picked=kit, ordered=Decimal("10"), made=Decimal("0"), shipped=Decimal("0"))
     assert (action(False), action(True)) == (("Набрать комплект", "kit"), ("Запустить в цех", "shop"))
+
+
+def _request(status, closed=None):
+    return SimpleNamespace(status=SimpleNamespace(value=status), remainder_closed=closed, number="REQ.26.0000001")
+
+
+def test_the_kit_column_speaks_the_ladder_word_and_a_closed_remainder_is_not_issued():
+    """Одно состояние — одно слово (§5): набрана ли КБ, решает лестница этапов (чип шапки «КБ набрана»); комплект,
+    у которого закрыли остаток, выдан не весь — не «выдан» и не «набран» (лестница считает его КБ не набранной)."""
+    closed = SimpleNamespace(kb_quantity=20, by="Кладовщик", at=None, reason="нет на складе")
+    assert project_now.kit_word(None, picked=False) == "не отправлена"
+    assert project_now.kit_word(None, picked=True) == "набрана"
+    assert project_now.kit_word(_request("Новая"), picked=False) == "отправлена"
+    assert project_now.kit_word(_request("Недоукомплектован"), picked=False) == "набирается"
+    assert project_now.kit_word(_request("КБ Выдана"), picked=True) == "набрана"
+    for status in ("КБ Выдана", "Готово", "Выдана частично"):
+        assert project_now.kit_word(_request(status, closed), picked=True) == "остаток закрыт"
+
+
+def test_kb_rows_take_the_kit_word_from_the_ladder():
+    kitset = SimpleNamespace(project="614К.1", assemblies=[
+        SimpleNamespace(index="КБ1", name="Жгут", run=Decimal("100")),
+        SimpleNamespace(index="КБ2", name="Жгут", run=Decimal("40")),
+    ])
+    rows = project_now.kb_rows(kitset, rights=project_now.NowRights(kitting=True), kit_picked={item_index_key("КБ1"): True})
+    assert [row.kit for row in rows] == ["набрана", "не отправлена"]

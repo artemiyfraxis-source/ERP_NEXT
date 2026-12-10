@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
-import type { DeliveryValues, ItemAddressee } from "./api";
+import type { DeliveryValues, ItemAddressee, Principal } from "./api";
 import { isPickup } from "./carriers";
 import { formatDay, formatNumber, toNumber } from "./format";
+import { NextStep } from "./ProjectNextStep";
 import type { ProjectNow } from "./projectsApi";
 
 /* Строка фактов карточки проекта (UX-проход 09.12.2026, макет manager 02): заказчик, срок, сколько осталось, приход
@@ -29,8 +30,10 @@ function Fact({ label, children, tone, wide }: { label: string; children: ReactN
 
 const dash = <span className="muted">—</span>;
 
-export function ProjectFactsStrip({ now, customer, delivery, editDeadline, editDelivery }: {
-  now: ProjectNow | null; customer: string; delivery: ItemAddressee[] | null;
+export function ProjectFactsStrip({ now, customer, delivery, principal, openGenerator, editDeadline, editDelivery }: {
+  now: ProjectNow | null; customer: string; delivery: ItemAddressee[] | null; principal: Principal;
+  /** «Дальше» = «Выпустить ТК»: генератор — вкладка этой же карточки. */
+  openGenerator?: () => void;
   /** Есть — срок правится из строки фактов (окно «Дедлайн»). */
   editDeadline?: () => void;
   /** Есть — доставка правится из строки фактов (окно «Доставка»). */
@@ -59,10 +62,14 @@ export function ProjectFactsStrip({ now, customer, delivery, editDeadline, editD
     <Fact label="Приход комплектующих">{now?.kit_eta ? formatDay(now.kit_eta) : dash}</Fact>
     <Fact label="Изготовлено">{now && of(now.made, now.ordered) ? of(now.made, now.ordered) : dash}</Fact>
     <Fact label="Отгружено">{now && of(now.shipped, now.ordered) ? of(now.shipped, now.ordered) : dash}</Fact>
-    <Fact label="Дальше">{now?.next_step || dash}</Fact>
+    {/* То же действие, что в строке списка: серверный шаг и место, то же правило доступа (`ProjectNextStep`). */}
+    <Fact label="Дальше">{now?.next_step
+      ? <NextStep project={now.project} step={now.next_step} place={now.next_place} principal={principal} className="pf-edit"
+        here={openGenerator ? { tc: openGenerator } : undefined} />
+      : dash}</Fact>
     {delivery !== null && <>
       {pickup ? <Fact label="Доставка">{editDelivery ? <button type="button" className="link-button pf-edit" onClick={editDelivery}>Самовывоз</button> : "Самовывоз"}</Fact>
-        : deliveryCell("ТК", "carrier")}
+        : deliveryCell("Перевозчик", "carrier")}
       {!pickup && deliveryCell("Адрес", "shipping_point", true)}
       {deliveryCell("Получатель", "contact")}
       {deliveryCell("Телефон", "phone")}

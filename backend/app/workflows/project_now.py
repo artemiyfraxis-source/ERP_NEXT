@@ -230,20 +230,38 @@ class KbNow:
         }
 
 
-# Слова заявки на комплектацию в строке КБ — как на экране «Комплектация и выдача».
-KIT_WORDS = {
-    "Новая": "отправлен", "Недоукомплектован": "набирается", "Укомплектован": "набран", "Готов к выдаче": "готов к выдаче",
-    "Выдана частично": "выдан частично", "КБ Выдана": "выдан", "КБ Возвращена": "возвращён", "Готово": "выдан",
-}
+# Слова колонки «Комплектация» строки КБ — слово лестницы этапов (чип шапки «КБ набрана»): одно состояние — одно слово
+# (UX 09.12, §5). Набрана ли КБ, решает лестница (`KitStageNow.kit`: заявка набрана, ручная отметка или этап «В работе»
+# и дальше); до набора — где заявка. Комплект с закрытым остатком («Закрыть остаток») выдан не весь: лестница его КБ
+# набранной не считает, и строка говорит это прямо, а не «выдана».
+KIT_PICKED = "набрана"
+KIT_NOT_SENT = "не отправлена"
+KIT_REMAINDER_CLOSED = "остаток закрыт"  # слово доски «Комплектация и выдача»
+KIT_WORDS = {"Новая": "отправлена", "Недоукомплектован": "набирается"}
+
+
+def kit_word(request: Any, *, picked: bool) -> str:
+    """Слово колонки «Комплектация» для КБ: заявка на комплектацию (или None) и набрана ли КБ по лестнице этапов."""
+    if request is not None and getattr(request, "remainder_closed", None) is not None:
+        return KIT_REMAINDER_CLOSED
+    if picked:
+        return KIT_PICKED
+    if request is None:
+        return KIT_NOT_SENT
+    status = str(getattr(getattr(request, "status", None), "value", "") or "")
+    return KIT_WORDS.get(status, "набирается")
 
 
 def kb_rows(
     kitset: Kitset, *, rights: NowRights, tasks: Iterable = (), delivered: Mapping[str, Any] | None = None,
     defects: Mapping[str, int] | None = None, goods: Iterable = (), kit_requests: Mapping[str, Any] | None = None,
+    kit_picked: Mapping[str, bool] | None = None,
 ) -> list[KbNow]:
     """Строка на каждую КБ набора. «В работе» — запущено в цех и ещё не принято на склад ГП (в цеху, в ОТК, ждёт
     приёмки); «Сдано на ГП» — принято на склад; из него «Ждёт упаковки» / «Упаковано» / «Отгружено» (уехало).
-    Без права на раздел число не считается (None): карточка не раскрывает того, что человек не откроет сам."""
+    Без права на раздел число не считается (None): карточка не раскрывает того, что человек не откроет сам.
+    ``kit_picked`` — набрана ли КБ по лестнице этапов (ключ `_kb_key`): то же слово, что у чипа «КБ набрана» шапки."""
+    kit_picked = kit_picked or {}
     delivered = delivered or {}
     defects = defects or {}
     kit_requests = kit_requests or {}
@@ -266,10 +284,9 @@ def kb_rows(
         launched = next((item.run for item in delivered.values() if _kb_key(item.item_index) == key), ZERO)
         running = [task for task in live if getattr(task.status, "value", task.status) == "Запущено"]
         request = kit_requests.get(key)
-        status = getattr(getattr(request, "status", None), "value", "") if request is not None else ""
         rows.append(KbNow(
             index=assembly.index, name=assembly.name, run=assembly.run,
-            kit=(KIT_WORDS.get(status, status.lower()) if request is not None else "не отправлен") if rights.kitting else "",
+            kit=kit_word(request, picked=bool(kit_picked.get(key))) if rights.kitting else "",
             kit_request=str(getattr(request, "number", "") or "") if rights.kitting and request is not None else "",
             in_work=max(launched - accepted, ZERO) if rights.work else None,
             task_id=str((running or live)[0].id) if rights.work and (running or live) else "",
@@ -284,7 +301,8 @@ def kb_rows(
 
 
 def read_defects(production_uow: Callable[[], Any] | None, tasks: Iterable) -> dict[str, int]:
-    """Брак ОТК по КБ: штуки, забракованные при приёмке коробок, плюс изделия, чья последняя проверка — «Брак»."""
+    """Брак ОТК по КБ: штуки, забракованные при приёмке коробок, плюс изделия, чья последняя проверка — «Брак».
+    Два запроса на весь проект (приёмки коробок и проверки изделий), а не запрос на каждое задание."""
     live = [task for task in tasks if getattr(task.status, "value", task.status) != "Отменено"]
     if production_uow is None or not live:
         return {}
@@ -293,12 +311,7 @@ def read_defects(production_uow: Callable[[], Any] | None, tasks: Iterable) -> d
         kb_of_task = {task.id: _kb_key(task.item) for task in live}
         for record in uow.qc.box_inspections(task_ids=list(kb_of_task)):
             result[kb_of_task[record.task_id]] = result.get(kb_of_task[record.task_id], 0) + int(record.rejected or 0)
-        for task in live:
-            latest: dict[Any, Any] = {}
-            for review in uow.qc_reviews.for_task(task.id):
-                if review.serial_id not in latest or review.attempt > latest[review.serial_id].attempt:
-                    latest[review.serial_id] = review
-            rejected = sum(1 for review in latest.values() if getattr(review.state, "value", review.state) == "rejected")
+        for task_id, rejected in uow.qc_reviews.rejected_by_task(list(kb_of_task)).items():
             if rejected:
-                result[kb_of_task[task.id]] = result.get(kb_of_task[task.id], 0) + rejected
+                result[kb_of_task[task_id]] = result.get(kb_of_task[task_id], 0) + rejected
     return result

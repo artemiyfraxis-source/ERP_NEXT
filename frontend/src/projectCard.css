@@ -15,8 +15,14 @@
 .now-table tbody tr:last-child td { border-bottom: 0; }
 .now-table tbody tr:nth-child(even) td { background: var(--accent); }
 .now-table .num { text-align: right; }
-.now-table .now-name { max-width: 320px; overflow: hidden; text-overflow: ellipsis; }
+.now-table .now-name { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
 .now-table .now-action { text-align: right; }
+.now-cell-act { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }
+/* 16" и уже: строка с действием помещается без прокрутки вбок — уже отступы и короче наименование (полное — в подсказке). */
+@media (max-width: 1500px) {
+  .now-table th, .now-table td { padding-left: 8px; padding-right: 8px; }
+  .now-table .now-name { max-width: 200px; }
+}
 .now-table .now-link { padding: 0; min-height: 0; height: auto; line-height: inherit; vertical-align: baseline; font-size: inherit; font-variant-numeric: tabular-nums; font-weight: 600; }
 .now-note { margin: -8px 0 0; font-size: 12px; }
 .now-shipments { background: var(--card); border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; }

@@ -134,6 +134,14 @@ describe("ProjectsPage", () => {
     expect(window.location.search).toBe(`?section=kitting&q=${encodeURIComponent("708К.4")}`);
   });
 
+  it("makes «Дальше» of the card's facts strip the same link as in the list", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, fulfillment: "view" as const } }} />);
+    const strip = await screen.findByLabelText("Факты проекта");
+    fireEvent.click(await within(strip).findByRole("button", { name: "Набрать комплект" }));
+    expect(window.location.search).toBe(`?section=kitting&q=${encodeURIComponent("708К.4")}`);
+  });
+
   it("shows the techcard check as one chip: with defects in red, then unchecked (signal of the old tile)", async () => {
     const stage = (index: string, review: string | null) => ({ index, status: "Новый", manual: false, tc: true, kit: false, review: review ? { value: review, text: "", who: "" } : null });
     const checked = [
@@ -740,7 +748,9 @@ describe("ProjectsPage", () => {
     expect(strip).toHaveTextContent("ООО Заказчик");
     expect(strip).toHaveTextContent("3 раб. дн.");
     expect(strip).toHaveTextContent("4 из 10");
-    expect(strip).toHaveTextContent("Набрать комплект"); // тот же «Дальше», что в строке списка
+    // Тот же «Дальше», что в строке списка, и то же правило: без права на комплектацию — текст и кто делает шаг.
+    expect(within(strip).queryByRole("button", { name: "Набрать комплект" })).toBeNull();
+    expect(within(strip).getByText("Набрать комплект").getAttribute("title")).toMatch(/набирает склад/);
     expect(screen.getByRole("tab", { name: "Где сейчас", selected: true })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Генератор" })).toBeNull(); // без права на генератор вкладки нет (PRJ-03)
     expect(await screen.findByRole("button", { name: "Отправить на комплектацию" })).toHaveClass("primary");

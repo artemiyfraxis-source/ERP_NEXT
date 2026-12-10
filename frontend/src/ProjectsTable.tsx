@@ -1,7 +1,6 @@
 import type { Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
-import { canSee } from "./navigation";
-import { goToSection, openProjectInUrl } from "./projectsShared";
+import { NextStep } from "./ProjectNextStep";
 import { formatDay, formatNumber, toNumber } from "./format";
 import { ProjectStatus } from "./ProjectStatus";
 import { StatusChip } from "./StatusChip";
@@ -82,25 +81,6 @@ function leftTone(row: ProjectRow): string {
   return burning(row) ? "danger" : left <= SOON_DAYS ? "warn" : "";
 }
 
-/** Где делается шаг «Дальше» (сервер `next_place`), кто его делает и куда ведёт ссылка — по праву читателя. */
-const PLACES: Record<string, { who: string; can: (principal: Principal) => boolean; go: (row: ProjectRow) => void }> = {
-  tc: { who: "выпускает технолог («Генератор техкарт»)", can: (p) => canSee(p, "tcgen"), go: (row) => openProjectInUrl(row.project, "gen") },
-  kit: { who: "набирает склад («Комплектация и выдача»)", can: (p) => canSee(p, "fulfillment") || canSee(p, "handout"), go: (row) => goToSection("kitting", { q: row.project }) },
-  shop: { who: "ведёт мастер цеха («Ресурсное планирование»)", can: (p) => canSee(p, "production"), go: () => goToSection("production") },
-  qc: { who: "проверяет ОТК", can: (p) => canSee(p, "quality"), go: (row) => goToSection("quality", { project: row.project }) },
-  stock: { who: "делает склад ГП («Приёмка с производства»)", can: (p) => canSee(p, "shipping") || canSee(p, "shipping_goods"), go: () => goToSection("intake") },
-};
-
-/** «Дальше» — действие строки (UX: действие живёт в строке): ссылка туда, где шаг делается; без права — текст и кто делает. */
-function NextStep({ row, principal }: { row: ProjectRow; principal: Principal }) {
-  if (!row.next_step) return <span className="muted">—</span>;
-  const place = PLACES[row.next_place ?? ""];
-  if (!place) return <>{row.next_step}</>;
-  if (!place.can(principal)) return <span title={`Шаг ${place.who}; раздел вам не открыт`}>{row.next_step}</span>;
-  return <button type="button" className="link-button projects-next" title={`Открыть, где это делается: ${place.who}`}
-    onClick={(event) => { event.stopPropagation(); place.go(row); }} onKeyDown={(event) => event.stopPropagation()}>{row.next_step}</button>;
-}
-
 function kitChip(row: ProjectRow) {
   const ready = kitPicked(row);
   const { total, done } = share(row, "kit");
@@ -150,7 +130,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
       hint: "Активный блокер; причина — рядом и в подсказке",
     },
     { key: "blocker_text", title: "Причина блокера", value: (row) => row.blocker_text ?? "", hidden: true },
-    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep row={row} principal={principal} />, wrap: true, maxWidth: 130,
+    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep project={row.project} step={row.next_step} place={row.next_place} principal={principal} className="projects-next" />, wrap: true, maxWidth: 130,
       hint: "Чего проект ждёт следующим шагом — по этапу проекта" },
     { key: "updated", title: "Обновлён", value: (row) => row.updated_at, render: (row) => formatDay(row.updated_at), hidden: true, align: "right" },
   ];

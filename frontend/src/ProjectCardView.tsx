@@ -303,7 +303,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
         {primary && <button type="button" className="primary" onClick={primary.run}>{primary.label}</button>}
       </span>
     </header>
-    <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} />
+    <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
+      openGenerator={canGen ? () => setTab("gen") : undefined} />
     {blockerInfo && <p className="kit-blocker"><StatusChip status={blockerInfo.type} /> <span>с {formatDay(blockerInfo.since)} · {blockerInfo.text} — {blockerInfo.who}</span></p>}
     {note && <div className="kit-actions"><span className="muted" role="status">{note}</span></div>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}

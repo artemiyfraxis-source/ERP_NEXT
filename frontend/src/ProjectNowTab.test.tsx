@@ -8,7 +8,7 @@ function json(body: unknown, status = 200) {
 }
 
 const kb = (over: Record<string, unknown> = {}) => ({
-  index: "КБ2", name: "Жгут питания блока Molex 12P", run: "40", kit: "выдан", kit_request: "REQ.26.0000004",
+  index: "КБ2", name: "Жгут питания блока Molex 12P", run: "40", kit: "набрана", kit_request: "REQ.26.0000004",
   in_work: "0", task_id: "t2", tasks: 1, defects: 1, accepted: "40", waiting_pack: "5", packed: "15", sent: "20", ...over,
 });
 
@@ -44,7 +44,7 @@ describe("ProjectNowTab", () => {
     render(<ProjectNowTab now={now()} canManage permitPacking={vi.fn()} refreshKey={0} />);
     const table = screen.getByRole("table", { name: "Где сейчас по КБ" });
     const row = within(table).getByText("КБ2").closest("tr")!;
-    expect(row).toHaveTextContent("выдан");
+    expect(row).toHaveTextContent("набрана");
     fireEvent.click(within(row).getByRole("button", { name: "1" }));
     expect(window.location.search).toBe(`?section=quality&project=${encodeURIComponent("614К.1")}`);
     const first = within(table).getByText("КБ1").closest("tr")!;
@@ -56,6 +56,15 @@ describe("ProjectNowTab", () => {
     expect(window.location.search).toBe("?section=intake&shipment=1");
     // Ноль — не ссылка.
     expect(within(first).queryByRole("button", { name: "0" })).toBeNull();
+    // «На ГП» — доска приёмки, суженная до проекта.
+    fireEvent.click(within(row).getByRole("button", { name: "40" }));
+    expect(window.location.search).toBe(`?section=intake&q=${encodeURIComponent("614К.1")}`);
+  });
+
+  it("says a kit with a closed remainder is not issued, with the board's word", () => {
+    render(<ProjectNowTab now={now({ kbs: [kb({ kit: "остаток закрыт" })] })} canManage permitPacking={vi.fn()} refreshKey={0} />);
+    const chip = screen.getByText("остаток закрыт");
+    expect(chip.closest("[title]")?.getAttribute("title")).toBe("Комплект выдан не полностью — остаток закрыт · Заявка REQ.26.0000004");
   });
 
   it("lists the project's shipments with track and УПД", async () => {
@@ -77,7 +86,7 @@ describe("ProjectNowTab", () => {
     const table = screen.getByRole("table", { name: "Где сейчас по КБ" });
     expect(within(table).queryByRole("columnheader", { name: "Брак" })).toBeNull();
     expect(within(table).queryByRole("columnheader", { name: "Отгружено" })).toBeNull();
-    expect(within(table).getByRole("columnheader", { name: "Комплект" })).toBeTruthy();
+    expect(within(table).getByRole("columnheader", { name: "Комплектация" })).toBeTruthy();
     expect(screen.getByText(/«ОТК», «Приёмка с производства» вам не открыты/)).toBeTruthy();
     expect(screen.queryByRole("region", { name: "Отгрузки проекта" })).toBeNull();
     expect(fetch).not.toHaveBeenCalled();

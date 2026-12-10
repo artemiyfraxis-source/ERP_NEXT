@@ -10,7 +10,7 @@ from decimal import Decimal
 from hashlib import sha256
 import json
 import re
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Iterable, Protocol, Sequence
 from uuid import UUID, uuid4, uuid5
 
 from app.modules.procurement.domain import StockCover, project_key
@@ -503,23 +503,34 @@ def _row_reserves(uow, project: str, item_index: str, article: str) -> list[KitR
 def kit_requests_by_kb(uow, project: str) -> dict[str, FulfillmentRequest]:
     """`item_index_key` → the kit request of that КБ of the project (any status but «Отменена»; the first one created
     if an old duplicate is still there)."""
-    key = project_key(project)
     found: dict[str, FulfillmentRequest] = {}
-    if not key:
+    if not project_key(project):
         return found
     after, size = None, 500
     while True:
         page = list(uow.fulfillment.list(limit=size, after_id=after))
-        for request in page:
-            kb = kb_of(request.purpose)
-            if (
-                request.kind is FulfillmentKind.MAIN and request.status is not FulfillmentStatus.CANCELLED and kb
-                and project_key(project_of(request.purpose)) == key
-            ):
-                found.setdefault(item_index_key(kb), request)
+        for kb, request in kit_requests_of(page, project).items():
+            found.setdefault(kb, request)
         if len(page) < size:
             return found
         after = page[-1].id
+
+
+def kit_requests_of(requests: Iterable[FulfillmentRequest], project: str) -> dict[str, FulfillmentRequest]:
+    """The `kit_requests_by_kb` rule over requests already read (in creation order) — e.g. the project's own
+    `fulfillment.for_project`, without paging the whole base."""
+    key = project_key(project)
+    found: dict[str, FulfillmentRequest] = {}
+    if not key:
+        return found
+    for request in requests:
+        kb = kb_of(request.purpose)
+        if (
+            request.kind is FulfillmentKind.MAIN and request.status is not FulfillmentStatus.CANCELLED and kb
+            and project_key(project_of(request.purpose)) == key
+        ):
+            found.setdefault(item_index_key(kb), request)
+    return found
 
 
 def kit_requested_kbs(uow, project: str) -> set[str]:
