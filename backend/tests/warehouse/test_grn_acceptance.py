@@ -68,7 +68,7 @@ def test_manual_retry_is_one_identity_lot_job_and_changed_body_conflicts(stand, 
     assert first.status_code == 200, first.text
     assert _accept(client, receipt["id"], acceptance_id=key).json() == first.json()
     assert _accept(client, receipt["id"], acceptance_id=key, **changes).status_code == 409
-    other = _receipt(client)
+    other = _receipt(client, upd_number="124")  # another УПД: the same header reopens the same delivery (#1346)
     assert _accept(client, other["id"], acceptance_id=key).status_code == 409
     with sessions() as session:
         assert session.query(StockLotRow).count() == session.query(GrnRegistryRow).count() == 1
