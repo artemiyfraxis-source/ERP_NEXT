@@ -6,6 +6,9 @@ import type { FulfillmentRequest, Principal } from "./api";
 import { capturePrintFrames } from "./testPrintFrames";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
 
+/** Чип КБ по видимому тексту; имя вкладки кончается словом состояния («КБ1 ✓ — можно выдать»). */
+const chip = (text: string) => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} — `);
+
 const principal: Principal = {
   user: {
     id: "10000000-0000-0000-0000-000000000001",
@@ -473,10 +476,10 @@ it("opens a project with every request of it and a whole-order view", async () =
   fireEvent.click((await screen.findAllByRole("button", { name: /^728К\.2/ }))[0]);
 
   const tabs = screen.getByRole("tablist", { name: "Заявки проекта" });
-  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toBeInTheDocument();
-  expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("tab", { name: chip("КБ1 ✓") })).toBeInTheDocument();
+  expect(within(tabs).getByRole("tab", { name: chip("КБ2 · ждут 1") })).toBeInTheDocument();
   expect(screen.getByText(/набрано 0 из 1 поз\. по заказу/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "КБ2 · ждут 1" }));
+  fireEvent.click(screen.getByRole("tab", { name: chip("КБ2 · ждут 1") }));
   expect(await screen.findByText("REQ.26.0000002")).toBeInTheDocument();
   expect(screen.queryByText("REQ.26.0000003")).not.toBeInTheDocument();
 });
@@ -834,8 +837,8 @@ it("shows the purchased name in bold and unique read-only links across КБ and 
   }
   expect(within(row).getByText("8 шт")).toBeInTheDocument();
   expect(within(row).queryByRole("textbox")).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "КБ1 · ждут 1" })).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "КБ2 · ждут 1" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: chip("КБ1 · ждут 1") })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: chip("КБ2 · ждут 1") })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "КБ2 0 / 4" }));
   const kbRow = screen.getByText("CON-001").closest("tr")!;
   expect(within(kbRow).getByText("Разъём").tagName).toBe("STRONG");
@@ -897,13 +900,19 @@ it("counts a line «нет на складе» as waiting on its КБ chip and n
 
   await openWholeOrder();
   const tabs = await screen.findByRole("tablist", { name: "Заявки проекта" });
-  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓" })).toBeInTheDocument();
-  expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1)" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("tab", { name: chip("КБ1 ✓") })).toBeInTheDocument();
+  expect(within(tabs).getByRole("tab", { name: chip("КБ2 · ждут 1 (нет 1)") })).toBeInTheDocument();
   const rows = screen.getAllByRole("row").filter((row) => row.hasAttribute("data-kit-item"));
-  // «Весь заказ» — одна строка на позицию: КБ1 взята («есть, не заведено»), КБ2 ждёт с отметкой — «нет на складе», не «есть».
-  expect(rows.map((row) => [within(row).getAllByRole("cell")[4].textContent, row.querySelector(".status-chip")?.textContent])).toEqual([
-    ["КБ1, КБ2", "нет на складе"],
+  // «Весь заказ» — одна строка на позицию, КБ столбцами: КБ1 взята («есть, не заведено») — можно выдать, КБ2 ждёт с отметкой —
+  // «нет», не «есть»; примечание строки называет и то, и другое не цветом.
+  expect(rows).toHaveLength(1);
+  const cells = [...rows[0].querySelectorAll("td.kit-kb")];
+  expect(cells.map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")])).toEqual([
+    ["ready", "КБ1: нужно 4 шт — можно выдать (есть, не заведено)"],
+    ["none", "КБ2: нужно 4 шт — нет на складе (отмечено)"],
   ]);
+  expect(within(tabs).getByRole("tab", { name: "КБ1 ✓ — можно выдать" })).toHaveAttribute("data-kb", "ready");
+  expect(within(tabs).getByRole("tab", { name: "КБ2 · ждут 1 (нет 1) — нет" })).toHaveAttribute("data-kb", "none");
   expect(screen.getByRole("button", { name: "Взять отмеченные (0)" })).toBeDisabled();
 });
 
@@ -1233,7 +1242,7 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
 
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
-  fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
+  fireEvent.click(screen.getByRole("tab", { name: chip("КБ1 ✓") }));
   fireEvent.click(screen.getByRole("button", { name: "Выдать в цех…" }));
 
   const dialog = await screen.findByRole("dialog", { name: /Выдать в цех/ });
@@ -1306,7 +1315,7 @@ it("keeps the issue button visible but disabled, with the reason, when no КБ i
 
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
-  expect(screen.getByRole("tab", { name: "КБ1 · закрыто" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: chip("КБ1 · закрыто") })).toBeInTheDocument();
   const issue = screen.getByRole("button", { name: "Выдать комплекты" });
   expect(issue).toBeDisabled();
   expect(issue).toHaveAttribute("title", expect.stringContaining("нечего выдавать"));
@@ -1319,7 +1328,7 @@ it("gives no issue action without the handout right", async () => {
   render(<FulfillmentPage principal={picker} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   expect(screen.queryByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
+  fireEvent.click(screen.getByRole("tab", { name: chip("КБ1 ✓") }));
   expect(screen.queryByRole("button", { name: "Выдать в цех" })).not.toBeInTheDocument();
 });
 

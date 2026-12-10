@@ -198,6 +198,16 @@
   --chip-danger-fg: #a8231a;
   --chip-neutral-bg: #eef1f2;
   --chip-neutral-fg: #4b5563;
+  /* Набор: состояние позиции по КБ (владелец 10.12.2026) — нет · не полностью · можно выдать · выдано. Метка (точка легенды,
+     чипа КБ) — насыщенная, фон ячейки — тот же тон, разбавленный фоном карточки; текст ячейки — --chip-*-fg. */
+  --kb-none: var(--tone-danger);
+  --kb-part: #ca8a04;
+  --kb-ready: var(--tone-info);
+  --kb-issued: var(--tone-ok);
+  --kb-none-bg: color-mix(in srgb, var(--kb-none) 20%, var(--card));
+  --kb-part-bg: color-mix(in srgb, #eab308 30%, var(--card));
+  --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 18%, var(--card));
+  --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 22%, var(--card));
   /* Элементы управления одной высоты: поля, списки и кнопки — 32 px, под палец — 40 px. */
   --control-h: 32px;
   --control-h-cell: 28px;
@@ -409,6 +419,11 @@
   --chip-danger-bg: #3d1a18; --chip-danger-fg: #f4a59d;
   --chip-neutral-bg: #22272d; --chip-neutral-fg: #c3c9cf;
   --danger-soft: #3d1a18; --disabled-bg: #262b31; --disabled-fg: #8b939b;
+  --kb-part: var(--tone-warn);
+  --kb-none-bg: color-mix(in srgb, var(--kb-none) 30%, var(--card));
+  --kb-part-bg: color-mix(in srgb, var(--kb-part) 32%, var(--card));
+  --kb-ready-bg: color-mix(in srgb, var(--kb-ready) 30%, var(--card));
+  --kb-issued-bg: color-mix(in srgb, var(--kb-issued) 28%, var(--card));
 }
 @media (pointer: coarse) { :root { --control-h: 40px; --control-h-cell: 40px; } }
 

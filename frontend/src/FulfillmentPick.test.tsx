@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { FulfillmentPage } from "./FulfillmentPage";
 import type { FulfillmentFound, FulfillmentLine, FulfillmentRequest, Principal } from "./api";
 import { STAFF_PATH, staffResponse } from "./fulfillmentTestStaff";
+import { kbCell, kbChipState, kitRows } from "./FulfillmentKitTable";
 
 /* Набор по найденному: «цех с», «на складе найдено», «Набрать найденное», «Скан ГРН» с «отменить» и разделы окна проекта.
    Сервер подменён по контракту /api/issues/found?project=…&project=… | /api/issues/projects/{проект}/found | scan-grn | scan-grn/undo |
@@ -238,24 +239,41 @@ const openProject = async () => {
   return screen.findByRole("dialog", { name: "663К.1" });
 };
 
-it("«Весь заказ»: one row per position over all КБ — sums, КБ list, found ticked; «Взять отмеченные (N)» counts rows and sends positions, «в резерв» per unit", async () => {
+it("«Весь заказ»: one row per position over all КБ — sums, a coloured column per КБ, found ticked; «Взять отмеченные (N)» counts rows and sends positions, «в резерв» per unit", async () => {
   serve();
   const dialog = await openProject();
   await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
   const rows = itemRows(dialog);
   // По местам хранения — как идти по складу; ждущее без места — после.
   expect(rows.map((row) => row.getAttribute("data-kit-item"))).toEqual(["sma", "rg", "nsh", "mgtf"]);
-  // «Розетка SMA» нужна в КБ1 и КБ2 — одна строка: КБ списком, «Нужно» суммой, одна кнопка на 8 шт.
+  // «Розетка SMA» нужна в КБ1 и КБ2 — одна строка: по столбцу на КБ (сколько ей нужно), «Нужно» суммой, одна кнопка на 8 шт.
   const cells = within(rows[0]).getAllByRole("cell").map((cell) => cell.textContent);
-  expect(cells.slice(1, 9)).toEqual(["1·А·2 · ЦАР", "Розетка SMA", "SMA-1", "КБ1, КБ2", "8 шт", "—", "8", "Взять 8"]);
+  expect(cells.slice(1, 7)).toEqual(["1·А·2 · ЦАР", "Розетка SMA", "SMA-1", "4", "4", "8 шт"]);
+  expect(within(rows[0]).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" })).toHaveTextContent("Взять 8");
   expect(within(rows[0]).getByRole("checkbox")).toBeChecked();
-  expect(rows[0]).toHaveTextContent("по наименованию");
-  expect(rows[1]).toHaveTextContent("тот же артикул");
-  // Не хватает: «Взять» берёт сколько есть, без галочки по умолчанию; состояние называет КБ и сколько не хватит.
+  // Цвет КБ никогда не единственный сигнал: у каждой ячейки слова.
+  const kbCells = (row: HTMLElement) => [...row.querySelectorAll("td.kit-kb")].map((cell) => [cell.getAttribute("data-kb"), cell.getAttribute("aria-label")]);
+  expect(kbCells(rows[0])).toEqual([
+    ["ready", "КБ1: нужно 4 шт — можно выдать (на складе есть, «Взять» возьмёт 4)"],
+    ["ready", "КБ2: нужно 4 шт — можно выдать (на складе есть, «Взять» возьмёт 4)"],
+  ]);
+  // Совпало по наименованию — примечание просит проверить; тот же артикул — примечания нет.
+  expect(rows[0].querySelector(".kit-note")).toHaveTextContent("найдено по наименованию — проверьте");
+  expect(rows[1].querySelector(".kit-note")).toHaveTextContent(/^$/);
+  // Позиции нет в КБ — пустая ячейка со словами.
+  expect(kbCells(rows[1])).toEqual([[null, "КБ1: позиции нет"], ["ready", "КБ2: нужно 49 м — можно выдать (на складе есть, «Взять» возьмёт 49)"]]);
+  // Не хватает: «Взять» берёт сколько есть, без галочки по умолчанию; ячейка КБ — «не полностью» и сколько есть.
   expect(within(rows[2]).getByRole("checkbox")).not.toBeChecked();
-  expect(rows[2].querySelector(".status-chip")).toHaveTextContent("не хватает: КБ1 — 15 шт");
+  expect(kbCells(rows[2])[0]).toEqual(["part", "КБ1: нужно 20 шт — есть не полностью (на складе ещё 5, не хватает 15 шт)"]);
+  expect(rows[2].querySelector(".kit-note")).toHaveTextContent("не хватает 15 шт");
+  // Телефон: та же раскладка по КБ строкой меток в карточке позиции.
+  expect([...rows[0].querySelectorAll(".kit-kb-mark")].map((mark) => [mark.textContent, mark.getAttribute("data-kb")])).toEqual([["КБ1 4", "ready"], ["КБ2 4", "ready"]]);
   expect(within(rows[2]).getByRole("button", { name: "Взять 5 шт: Наконечник НШВИ (КБ1)" })).toBeInTheDocument();
-  expect(rows[3]).toHaveTextContent("ждёт поставки");
+  expect(kbCells(rows[3])[1]).toEqual(["none", "КБ2: нужно 6 м — нет на складе"]);
+  // Легенда цветов — у таблицы; чипы КБ — того же цвета по худшей позиции.
+  expect(within(dialog).getByRole("list", { name: "Цвета КБ" })).toHaveTextContent("нетне полностьюможно выдатьвыдано");
+  expect(within(dialog).getByRole("tab", { name: /^КБ1/ })).toHaveAttribute("data-kb", "part");
+  expect(within(dialog).getByRole("tab", { name: /^КБ2/ })).toHaveAttribute("data-kb", "none");
   // Метры и штуки не складываются.
   expect(within(dialog).getByText("Отмечено", { exact: false })).toHaveTextContent("Отмечено 2 из 4 · в резерв: 8 шт · 49 м");
   fireEvent.click(within(dialog).getByRole("checkbox", { name: "Взять: Наконечник НШВИ (КБ1)" }));
@@ -270,15 +288,17 @@ it("«Весь заказ»: one row per position over all КБ — sums, КБ l
   expect(await within(dialog).findByText("«Розетка SMA»: взято 8 шт — КБ1 4, КБ2 4.")).toBeInTheDocument();
 });
 
-it("«Весь заказ»: the row's split by КБ shows under the table for the focused row — no sub-rows in the table", async () => {
+it("«Весь заказ»: every КБ of the order is a column header that opens its tab — no split line, no sub-rows", async () => {
   serve();
   const dialog = await openProject();
   await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
-  // Пока строку не выбрали — первая строка таблицы (строка под таблицей есть всегда: окно не прыгает под курсором).
-  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Розетка SMA: КБ1 нужно 4, берём 4 · КБ2 нужно 4, берём 4 шт");
-  fireEvent.click(itemRows(dialog)[2]);
-  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Наконечник НШВИ: КБ1 нужно 20, берём 5 шт");
+  const heads = within(dialog).getAllByRole("columnheader").filter((head) => head.classList.contains("kit-kb"));
+  expect(heads.map((head) => [head.textContent, head.getAttribute("title")])).toEqual([["КБ1", "КБ1: не полностью"], ["КБ2", "КБ2: нет"]]);
+  expect(dialog.querySelector(".kit-split")).toBeNull();
   expect(itemRows(dialog)).toHaveLength(4);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Открыть КБ2" }));
+  expect(within(dialog).getByRole("tab", { name: /^КБ2/ })).toHaveAttribute("aria-selected", "true");
+  await waitFor(() => expect(itemRows(dialog)).toHaveLength(0));
 });
 
 it("«Весь заказ»: a scanned ГРН of a row (any layout) ticks it and pins that lot; other codes go to the server scan, words stay a filter", async () => {
@@ -329,7 +349,8 @@ it("«Весь заказ»: «Выбрать…» on a lookalike opens the pick
   spy.mockImplementation(async (input, init) => String(input).includes("/projects/") && String(input).endsWith("/found") ? json(lookalike) : base(input, init));
   const dialog = await openProject();
   const row = await waitFor(() => { const rows = itemRows(dialog); expect(rows).toHaveLength(1); return rows[0]; });
-  expect(row.querySelector(".status-chip")).toHaveTextContent("похоже — проверьте");
+  expect(row.querySelector(".kit-note")).toHaveTextContent("похожий артикул — проверьте");
+  expect(row.querySelector("td.kit-kb")).toHaveAttribute("aria-label", "КБ1: нужно 20 шт — есть не полностью (на складе похожая партия — проверьте)");
   expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
   fireEvent.click(within(row).getByRole("button", { name: "Выбрать партию: Наконечник НШВИ (КБ1)" }));
   const picker = within(dialog).getByRole("searchbox", { name: "Поиск партии для Деталь 1-2" }).closest(".lot-picker") as HTMLElement;
@@ -412,14 +433,14 @@ it("«Весь заказ»: «Взять» in the row's «Берём» cell tak
   const dialog = await openProject();
   await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
   const row = itemRows(dialog)[0];
-  expect(row.querySelector(".status-chip")).toHaveTextContent("найдено · по наименованию");
+  expect(row.querySelector(".kit-note")).toHaveTextContent("найдено по наименованию — проверьте");
   const issue = within(dialog).getByRole("button", { name: "Выдать комплекты" });
   expect(issue).toBeDisabled();
   expect(document.getElementById(issue.getAttribute("aria-describedby")!)).toHaveTextContent("нечего выдавать");
   fireEvent.click(within(row).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" }));
   await waitFor(() => expect(takes()).toHaveLength(1));
   expect(takes()[0].body).toEqual({ items: [{ article: "SMA-1", name: "Розетка SMA", unit: "шт" }], versions: { "1": 3, "2": 3 } });
-  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Розетка SMA");
+  expect(row).toHaveClass("is-focus");
 });
 
 const issueReads = () => gets.filter((path) => path === "/api/issues" || path === "/api/issues?starts=1").length;
@@ -482,4 +503,109 @@ it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the 
   fireEvent.click(within(dialog).getByRole("menuitem", { name: "Снять резерв: КБ2 · FRX.26.0000044 · 49 м" }));
   await waitFor(() => expect(deletes).toHaveLength(1));
   expect(deletes[0]).toEqual({ path: "/api/issues/2/lines/2-3/bind", body: { version: 3 } });
+});
+
+it("project window keeps an issued («Готово») КБ: its chip and column stay, green, КБ in number order", async () => {
+  serve();
+  const done = { ...requests[0], status: "Готово", lines: requests[0].lines.map((item) => ({ ...item, issued: item.requirement })) };
+  requests = [requests[1], done];
+  const spy = vi.mocked(globalThis.fetch);
+  const base = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/issues" || path === "/api/issues?starts=1") return json({ requests, next_cursor: null });
+    return base(input, init);
+  });
+  const dialog = await openProject();
+  const tabs = await within(dialog).findByRole("tablist", { name: "Заявки проекта" });
+  expect(within(tabs).getAllByRole("tab").map((tab) => [tab.textContent, tab.getAttribute("data-kb")])).toEqual([
+    ["Весь заказ", null], ["КБ1 · закрыто", "issued"], ["КБ2 · ждут 3", "none"],
+  ]);
+  await within(dialog).findByRole("button", { name: /^Взять отмеченные/ });
+  expect(within(dialog).getAllByRole("columnheader").filter((head) => head.classList.contains("kit-kb")).map((head) => head.textContent)).toEqual(["КБ1", "КБ2"]);
+  // Серая «Выдать комплекты» называет первую незакрытую КБ, а не выданную КБ1, что стоит первой по номеру.
+  const issue = within(dialog).getByRole("button", { name: "Выдать комплекты" });
+  expect(document.getElementById(issue.getAttribute("aria-describedby")!)).toHaveTextContent(/^нечего выдавать: КБ2 — набрано/);
+});
+
+/* КБ столбцами с цветом (владелец 10.12.2026): правила ячейки и чипа без окна. */
+it("kbCell: выдано, можно выдать и нет — по ответу «найдено» и по строкам КБ, которых сервер набора уже не читает", () => {
+  const sma = { ...line("9-1"), article: "SMA-1", name: "Розетка SMA", unit: "шт" };
+  const bound = { id: "l", grn: "FRX.26.0000037" } as unknown as FulfillmentLine["lot"];
+  // КБ1 выдана целиком (сервер набора её не читает), КБ2 — к выдаче (взято), КБ3 ждёт и ничего не нашлось, в КБ4 позиции нет.
+  const issued = kit("663К.1", "КБ1", "9", { status: "КБ Выдана", lines: [{ ...sma, issued: "4", lot: bound }] });
+  const ready = kit("663К.1", "КБ2", "10", { status: "Готов к выдаче", lines: [{ ...sma, id: "10-1", reserved: "4", lot: bound }] });
+  const waiting = kit("663К.1", "КБ3", "11", { lines: [{ ...sma, id: "11-1" }] });
+  const other = kit("663К.1", "КБ4", "12");
+  const body: FulfillmentFound = { ...found, items: [{ key: "sma", article: "SMA-1", name: "Розетка SMA", unit: "шт", need: "4", taken: "0", waiting: "4", take: "0",
+    group: "absent", note: "", match: "", kbs: [{ request_id: "11", kb: "КБ3", need: "4", taken: "0", waiting: "4", take: "0" }], lots: [], line_ids: ["11-1"], picked_ids: [] }] };
+  const all = [issued, ready, waiting, other];
+  const [row] = kitRows(body, all);
+  expect(all.map((request) => kbCell(row, request)?.state ?? null)).toEqual(["issued", "ready", "none", null]);
+  expect(kbCell(row, issued)!.text).toBe("КБ1: нужно 4 шт — выдано");
+  // Чип — по худшей позиции; закрытая заявка — «выдано»; без своих позиций в ответе — по строкам заявки.
+  expect(all.map((request) => kbChipState(request, [row]))).toEqual(["issued", "ready", "none", "none"]);
+  // Часть взята, на складе больше нет — «не полностью».
+  const partly: FulfillmentFound = { ...body, items: [{ ...body.items![0], kbs: [{ ...body.items![0].kbs[0], need: "8", taken: "4" }] }] };
+  expect(kbCell(kitRows(partly, all)[0], waiting)!.state).toBe("part");
+});
+
+it("kbCell: «Выдана частично» — жёлтый «выдано N из M», пока остаток не выдан; закрытый остаток — зелёный", () => {
+  const sma = { ...line("20-1"), article: "SMA-1", name: "Розетка SMA", unit: "шт" };
+  const bound = { id: "l", grn: "FRX.26.0000037" } as unknown as FulfillmentLine["lot"];
+  // Выдача частями: выданная часть — своя строка (выдано целиком), остаток — строка с резервом.
+  const partly = kit("663К.1", "КБ1", "20", { status: "Выдана частично", lines: [
+    { ...sma, requirement: "5", issued: "5", lot: bound }, { ...sma, id: "20-2", requirement: "15", reserved: "15", lot: bound }] });
+  const viaFound: FulfillmentFound = { ...found, items: [{ key: "sma", article: "SMA-1", name: "Розетка SMA", unit: "шт", need: "20", taken: "20", waiting: "0", take: "0",
+    group: "picked", note: "", match: "", kbs: [{ request_id: "20", kb: "КБ1", need: "20", taken: "20", waiting: "0", take: "0" }], lots: [], line_ids: [], picked_ids: ["20-1", "20-2"] }] };
+  const [row] = kitRows(viaFound, [partly]);
+  expect(kbCell(row, partly)).toEqual({ state: "part", need: 20, text: "КБ1: нужно 20 шт — есть не полностью (выдано 5 из 20)" });
+  expect(kbChipState(partly, [row])).toBe("part");
+  // Та же заявка без ответа «найдено» (по строкам) — так же.
+  // Та же заявка, которую сервер набора не читает (по строкам заявки и ключу позиции), — так же.
+  expect(kbCell({ ...row, item: { ...row.item, kbs: [] } }, partly)!.text).toBe("КБ1: нужно 20 шт — есть не полностью (выдано 5 из 20)");
+  // Остаток закрыт — КБ выдана.
+  const closed = { ...partly, remainder_closed: { kb_quantity: 5, by: "Мастер", at: null, reason: "хватит" } };
+  expect(kbCell(row, closed)!.state).toBe("issued");
+  expect(kbChipState(closed, [row])).toBe("issued");
+});
+
+it("kbCell: общий склад на две КБ — КБ1 можно выдать, КБ2 не полностью; похожая партия с отметкой «нет на складе»", () => {
+  const body: FulfillmentFound = { ...found, items: [
+    { key: "nsh", article: "NSH", name: "Наконечник НШВИ", unit: "шт", need: "40", taken: "0", waiting: "40", take: "25", group: "short", note: "не хватает: КБ2 — 15 шт", match: "exact",
+      kbs: [{ request_id: "1", kb: "КБ1", need: "20", taken: "0", waiting: "20", take: "20" }, { request_id: "2", kb: "КБ2", need: "20", taken: "0", waiting: "20", take: "5" }],
+      lots: [{ ...lot("FRX.26.0000012", "3·А·5", "25"), take: "25" }], line_ids: ["1-1", "2-1"], picked_ids: [] },
+    { key: "mgtf", article: "MGTF", name: "Провод МГТФ", unit: "м", need: "6", taken: "0", waiting: "6", take: "0", group: "similar", note: "похожий артикул", match: "fuzzy-x",
+      kbs: [{ request_id: "2", kb: "КБ2", need: "6", taken: "0", waiting: "6", take: "0" }], lots: [lot("FRX.26.0000044", "2·Б·2", "60")], line_ids: ["2-2"], picked_ids: [] },
+  ] };
+  const reqs = initial();
+  reqs[1] = { ...reqs[1], lines: reqs[1].lines.map((item) => item.id === "2-2" ? { ...item, absent_at: "2026-12-09T10:00:00", absent_by: "Кладовщик" } as FulfillmentLine : item) };
+  const rows = kitRows(body, reqs);
+  const nsh = rows.find((row) => row.item.key === "nsh")!;
+  expect(reqs.map((request) => kbCell(nsh, request)!.state)).toEqual(["ready", "part"]);
+  expect(kbCell(nsh, reqs[1])!.text).toBe("КБ2: нужно 20 шт — есть не полностью (на складе ещё 5, не хватает 15 шт)");
+  expect(nsh.note).toBe("не хватает 15 шт");
+  const mgtf = rows.find((row) => row.item.key === "mgtf")!;
+  expect(mgtf.note).toBe("похожий артикул — проверьте · отмечено «нет на складе»");
+  expect(kbCell(mgtf, reqs[1])).toMatchObject({ state: "part", text: "КБ2: нужно 6 м — есть не полностью (на складе похожая партия — проверьте, отмечено «нет на складе»)" });
+  expect(kbCell(mgtf, reqs[0])).toBeNull();
+});
+
+it("a repeat request («Довыдача») of a КБ has the same name in its column header and on its chip", async () => {
+  serve();
+  requests = [...requests, kit("663К.1", "КБ1", "3", { kind: "extra", number: "REQ.26.3", lines: [line("3-1")] })];
+  const spy = vi.mocked(globalThis.fetch);
+  const base = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/issues" || path === "/api/issues?starts=1") return json({ requests, next_cursor: null });
+    return base(input, init);
+  });
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click((await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ }))[0]);
+  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
+  await within(dialog).findByRole("button", { name: /^Взять отмеченные/ });
+  expect(within(dialog).getAllByRole("columnheader").filter((head) => head.classList.contains("kit-kb")).map((head) => head.textContent))
+    .toEqual(["КБ1", "КБ1 довыд.", "КБ2"]);
+  expect(within(dialog).getByRole("tab", { name: /^КБ1 довыд\. · ждут 1 — / })).toBeInTheDocument();
 });
