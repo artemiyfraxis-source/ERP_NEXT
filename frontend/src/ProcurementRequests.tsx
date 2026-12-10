@@ -461,7 +461,7 @@ function CancelDialog({ lines, busy, act, close, onDone, refusal = false }: {
   const locked = busy || submitting;
   const dismiss = () => { if (!pending.current && !busy) close(); };
   return (
-    <PageWindow label={title} close={dismiss} width={560}>
+    <PageWindow label={title} close={dismiss} size="s">
       <section className="panel">
         <h2>{title}</h2>
         <p>{lines.length === 1 ? `${lines[0].name} · ${lines[0].legacy_id}` : `Выбрано строк: ${lines.length}`}</p>

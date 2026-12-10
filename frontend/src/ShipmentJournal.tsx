@@ -192,7 +192,7 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     if (!shown.has("shipment") && !shown.has("name") && visible.length) result[visible[0].key] = shipmentLink(row);
     return result;
   };
-  return <PageWindow label="Журнал отгрузок" close={close} width="min(1760px, 100%)" dismissable>
+  return <PageWindow label="Журнал отгрузок" close={close} size="table" dismissable>
     <section className="panel intake-journal">
       <header className="page-head ship-window-head"><h2>Журнал отгрузок</h2>
         <button type="button" className="ship-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
@@ -221,7 +221,7 @@ export function RegisterGoodWindow({ close, reload }: { close: () => void; reloa
   const [draft, setDraft] = useState(blank);
   const { busy, error, notice, mutate } = useMutate(reload);
   const labels = { project: "Проект", item_index: "КБ", customer: "Заказчик", article: "Артикул КД", name: "Наименование", ordered: "В заказе", unit: "Ед. изм." };
-  return <PageWindow label="Позиция готовой продукции" close={close} width={880}>
+  return <PageWindow label="Позиция готовой продукции" close={close} size="m">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); void mutate("good:new", () => shippingApi.registerGood(draft), "КБ добавлена в готовую продукцию").then((saved) => { if (saved) close(); }); }}>
       <header className="page-head"><h2>КБ проекта в готовую продукцию</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <Banners error={error} notice={notice} />

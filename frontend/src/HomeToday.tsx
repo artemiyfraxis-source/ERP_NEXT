@@ -234,7 +234,7 @@ function MyOperations({ principal, own, serverDay }: { principal: Principal; own
       {today.done ? `Выполнено: ${today.done} · ` : ""}
       <button type="button" className="link-button" onClick={() => openPlace("myops")}>все мои операции — в «Задания» →</button>
     </p>}
-    {etk && <PageWindow label={`ЭТК: ${etk.operation.stage}`} width={1280} dismissable close={() => setEtk(null)}>
+    {etk && <PageWindow label={`ЭТК: ${etk.operation.stage}`} size="table" dismissable close={() => setEtk(null)}>
       <OperationEtk principal={principal} allowMachineLoad={false} task={etk.task} operation={etk.operation}
         title={`${etk.task.project} · ${etk.operation.stage}`} close={() => setEtk(null)} />
     </PageWindow>}

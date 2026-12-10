@@ -213,7 +213,7 @@ export function ManualJobWindow({ job, equipmentId, inventory, canEdit, canIssue
   const saved = (next: ManualJob) => { setCurrent(next); onSaved?.(next); };
   if (current && materialOpen) return <ManualJobMaterial job={current} close={() => setMaterialOpen(false)} onSaved={saved} />;
   const title = current ? `Работа ${current.number}` : "Новая работа";
-  return <PageWindow label={title} close={close} width={920}>
+  return <PageWindow label={title} close={close} size="l">
     <section className="panel mj-window">
       <header className="mj-window-head">
         <h2>{title}</h2>

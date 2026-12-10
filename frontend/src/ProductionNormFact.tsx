@@ -221,7 +221,7 @@ function FactsWindow({ drill, facts, slow, fast, label, close }: {
       render: (row) => row.ratio == null ? <span className="nf-muted">без нормы</span> : <Ratio value={row.ratio} slow={slow} fast={fast} /> },
     { key: "submissions", title: "Сдач", numeric: true, width: 70, value: (row) => row.submissions },
   ];
-  return <PageWindow label={`Факты: ${title}`} width={1280} dismissable close={close}>
+  return <PageWindow label={`Факты: ${title}`} size="table" dismissable close={close}>
     <section className="panel nf-report" aria-label={`Факты: ${title}`}>
       <div className="nf-head">
         <h2>{title}<span className="page-count">{rows.length}</span></h2>

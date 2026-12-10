@@ -170,7 +170,7 @@ export function CuttingAssignWindow({ group, summary, close, onAssigned }: {
   }
   const chip = (value: string, label: string) => <button type="button" className={`cutting-chip${date === value ? " on" : ""}`}
     aria-pressed={date === value} disabled={busy} onClick={() => setDate(value)}>{label}, {short(value)}</button>;
-  return <PageWindow label="Назначить группу" width={580} close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Назначить группу" size="m" close={() => { if (!busy) close(); }}>
     <div className="panel cutting-assign">
       <h2>Назначить: {group.number}</h2>
       <p className="cutting-assign-sum">{summary}</p>

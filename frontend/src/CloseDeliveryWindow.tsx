@@ -47,7 +47,7 @@ export function CloseDeliveryWindow({ id, title, warning = "", onClose, onDone }
     }
   }
 
-  return <PageWindow label="Закрыть поставку" width={560} close={onClose}>
+  return <PageWindow label="Закрыть поставку" size="s" close={onClose}>
     <div className="panel wr-ask">
       <h2>Закрыть поставку?</h2>
       <p className="wr-close-what">{title}</p>

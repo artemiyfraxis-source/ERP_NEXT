@@ -356,7 +356,7 @@ function KbItems({ group, loadKb, openItem, openCard }: { group: RegistryGroup; 
 export function KbCardWindow({ group, loadKb, close, openItem }: { group: RegistryGroup; loadKb: KbLoader; close: () => void; openItem: OpenItem }) {
   const { card, error, more } = useKb(group, loadKb);
   const plan = card?.plan ?? null;
-  return <PageWindow label={`КБ ${group.item} · ${group.project}`} width={1280} dismissable close={close}>
+  return <PageWindow label={`КБ ${group.item} · ${group.project}`} size="table" dismissable close={close}>
     <section className="panel reg-card">
       <div className="reg-card-head">
         <h2>{group.project} · {group.item}{group.name && <span className="muted"> · {group.name}</span>}</h2>

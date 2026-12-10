@@ -66,7 +66,7 @@ export function InstrumentLabelPrint({ instruments, bulk = false, close }: {
   }
 
   const requestClose = () => { if (!busy) close(); };
-  return <PageWindow label="Печать этикеток" width={760} close={requestClose}>
+  return <PageWindow label="Печать этикеток" size="m" close={requestClose}>
     <div className="panel instrument-window">
       <header className="page-head"><h2>Печать этикеток</h2><button type="button" className="secondary small" disabled={busy} onClick={requestClose}>Закрыть</button></header>
       <p>{bulk ? `Записей: ${formatNumber(instruments.length)}` : `${first?.inventory_number ?? ""} · ${first?.name ?? ""}`}</p>

@@ -146,7 +146,7 @@ function CreateFromCalc({ canRequest, close, done }: {
   }
 
   const dirty = Boolean(url.trim() || form.number || form.deadline || form.shipping_point || form.contact || form.phone || withRequests);
-  return <ProjectWindow title="Создать проект из расчёта" label="Создать проект из расчёта" width="wide" dirty={dirty} busy={busy} close={close}
+  return <ProjectWindow title="Создать проект из расчёта" label="Создать проект из расчёта" size="m" dirty={dirty} busy={busy} close={close}
     onSubmit={() => void submit()} primary={{ label: busy ? "Читаю расчёт…" : withRequests ? "Создать проект и заявки" : "Создать проект" }}>
     <fieldset className="pw-group"><legend>Заказ</legend>
       <div className="form-grid">

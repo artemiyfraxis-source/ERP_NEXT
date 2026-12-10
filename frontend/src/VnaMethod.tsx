@@ -75,7 +75,7 @@ const STO_002 = METHOD_DOCS.find((doc) => doc.id === "sto-002")!;
 /** Окно «Методика проверки»: полный текст СТО ФРАК-002-2026, как в «ОТК → Методики»; кратко — шаги на стенде. */
 export function VnaMethodWindow({ close }: { close: () => void }) {
   const [full, setFull] = useState(true);
-  return <PageWindow label={full ? STO_TITLE : METHOD_TITLE} close={close} width={1120} dismissable>
+  return <PageWindow label={full ? STO_TITLE : METHOD_TITLE} close={close} size="table" dismissable>
     {full
       ? <MethodDocument doc={STO_002} extra={<>
         <button type="button" className="secondary" onClick={() => setFull(false)}>Кратко: шаги на стенде</button>

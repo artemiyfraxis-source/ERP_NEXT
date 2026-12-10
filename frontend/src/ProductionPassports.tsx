@@ -56,7 +56,7 @@ export function ProductionPassports() {
     {projects !== null && projects.length > 0 && <DataTable rows={projects} columns={projectColumns} rowKey={(row) => row.project} label="Паспорта по проектам"
       searchText={(row) => row.numbers ?? []} storageKey="production-passports" exportName="Паспорта по проектам" phoneCards={false}
       onRowClick={(row) => setOpen(row.project)} rowTitle={(row) => `Карточка проекта ${row.project}`} />}
-    {open && <PageWindow label={`Паспорта — проект ${open}`} width={1100} dismissable close={() => { setOpen(""); void load(); }}>
+    {open && <PageWindow label={`Паспорта — проект ${open}`} size="table" dismissable close={() => { setOpen(""); void load(); }}>
       <PassportProjectView project={open} close={() => { setOpen(""); void load(); }} />
     </PageWindow>}
   </section>;
@@ -108,7 +108,7 @@ function ReissueWindow({ target, close, done }: { target: { pdf_url: string; nam
     catch (failure) { setError(failureText(failure, "Паспорт не перевыпущен")); setBusy(false); }
   }
 
-  return <PageWindow label={`Перевыпуск паспорта ${target.name}`} width={520} close={close}>
+  return <PageWindow label={`Перевыпуск паспорта ${target.name}`} size="s" close={close}>
     <form className="panel" onSubmit={(event) => { event.preventDefault(); if (reason.trim() && !busy) void submit(); }}>
       <h2>Перевыпуск паспорта {target.name}</h2>
       <p className="muted">Новая версия по тому же замеру, PDF строится заново. Прежняя версия остаётся в архиве.</p>

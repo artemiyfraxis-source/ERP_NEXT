@@ -204,7 +204,7 @@ function RunsWindow({ row, scope, label, close }: { row: MachineSpeedRow; scope:
     { key: "fact", title: "Факт, с/шт", numeric: true, width: 100, value: (run) => Number(run.fact_seconds_per_piece ?? -1), render: (run) => perPiece(run.fact_seconds_per_piece) },
     { key: "setup", title: "Наладка факт", numeric: true, width: 120, value: (run) => Number(run.setup_fact_seconds ?? -1), render: (run) => secondsText(run.setup_fact_seconds) },
   ];
-  return <PageWindow label={`Прогоны: ${row.inventory_number}`} width={860} dismissable close={close}>
+  return <PageWindow label={`Прогоны: ${row.inventory_number}`} size="table" dismissable close={close}>
     <section className="panel nf-report" aria-label={`Прогоны: ${row.inventory_number}`}>
       <div className="nf-head">
         <h2>{row.inventory_number}<span className="page-count">{runs?.length ?? 0}</span></h2>
@@ -242,7 +242,7 @@ function AcceptWindow({ row, scope, close, refresh, done }: {
     }
   }
 
-  return <PageWindow label={`Принять скорость: ${row.inventory_number}`} width={720} close={close}>
+  return <PageWindow label={`Принять скорость: ${row.inventory_number}`} size="m" close={close}>
     <section className="panel nf-report" aria-label={`Принять скорость: ${row.inventory_number}`}>
       <div className="nf-head">
         <h2>Принять скорость · {row.inventory_number}</h2>

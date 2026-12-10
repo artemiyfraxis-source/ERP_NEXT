@@ -1,22 +1,21 @@
 import { useState, type ReactNode } from "react";
-import { PageWindow } from "./PageWindow";
+import { PageWindow, type PageWindowSize } from "./PageWindow";
 import "./projectWindow.css";
 
 /* Окно правки по стандарту прохода 09.12.2026 (PRINCIPLES.md §3, макет manager 06 «Изменить тираж»): шапка с названием и ×,
    тело, закреплённая строка действий — опасное слева красным, «Отмена» и одна главная кнопка справа. Esc и × закрывают;
    если что-то введено — сначала спрашивают в самом окне (окна поверх окна нет). */
 
-/** `table` — окно, где вносят строки таблицей («Поставка», выбор ГРН): до 96 % экрана, не шире 1760 px (владелец 10.12). */
-export const WINDOW_WIDTHS = { narrow: 560, wide: 960, full: 1280, table: "min(1760px, 96%)" } as const;
 
 /** Один текст вопроса «закрыть без сохранения?» для всех окон правки (и меню статуса). */
 export const UNSAVED_QUESTION = "Закрыть без сохранения? Введённое пропадёт.";
 
-export function ProjectWindow({ title, label, width = "narrow", dirty = false, busy = false, close, primary, danger, confirming, children, onSubmit }: {
+export function ProjectWindow({ title, label, size = "s", dirty = false, busy = false, close, primary, danger, confirming, children, onSubmit }: {
   title: ReactNode;
   /** Имя окна для чтения с экрана (без разметки). */
   label: string;
-  width?: keyof typeof WINDOW_WIDTHS;
+  /** Вид окна (PageWindow): s — одна колонка, m — две, l — три или форма с небольшой таблицей, table — выбор строк таблицей (ГРН). */
+  size?: PageWindowSize;
   /** Введено и не сохранено: закрытие спрашивает. */
   dirty?: boolean;
   busy?: boolean;
@@ -40,7 +39,7 @@ export function ProjectWindow({ title, label, width = "narrow", dirty = false, b
     if (dirty) { setAsking(true); return; }
     close();
   };
-  return <PageWindow label={label} width={WINDOW_WIDTHS[width]} close={requestClose}>
+  return <PageWindow label={label} size={size} close={requestClose}>
     <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && !confirming && !asking && primary && !primary.disabled) onSubmit(); }}>
       <header className="pw-head">
         <h2>{title}</h2>

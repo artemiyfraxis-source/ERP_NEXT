@@ -31,7 +31,7 @@ export function EquipmentRecipeEditor({ machine, initial, saved, close }: {
       <button type="button" className="secondary small" disabled={busy || values.length >= 100} onClick={() => { setDirty(true); update([...values, { label: "", value: "", unit: "" }]); }}>Добавить параметр</button>
     </section>;
   }
-  return <PageWindow label="Ручной рецепт наладки" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
+  return <PageWindow size="l" label="Ручной рецепт наладки" close={dismiss}><form className="panel equipment-setup" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault(); event.stopPropagation(); if (busy) return; setBusy(true); setError("");
     try {
       const recipe = await equipmentSetupApi.publish(recipeId.current, { machine_id: machine.id, title: title.trim(), source: source.trim(), geometry, panel_settings: panel, expected_version: initial?.version ?? 0 });

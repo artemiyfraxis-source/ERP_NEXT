@@ -848,7 +848,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];
   const pinTable = pinRows.length ? <EtkPfPins rows={pinRows} /> : null;
   const docBlock = pfDoc ? route?.blocks.find((block) => block.key === pfDoc) : undefined;
-  const document = docBlock && docBlock.ops.length && principal ? <PageWindow label={`ЭТК ПФ ${docBlock.label ?? ""} ${docBlock.name}`.replace(/\s+/g, " ").trim()} width={1180} dismissable close={() => setPfDoc(null)}>
+  const document = docBlock && docBlock.ops.length && principal ? <PageWindow label={`ЭТК ПФ ${docBlock.label ?? ""} ${docBlock.name}`.replace(/\s+/g, " ").trim()} size="table" dismissable close={() => setPfDoc(null)}>
     <div className="panel etk-pf-doc">
       <div className="manual-stock-head"><h2>{`ПФ ${docBlock.label ?? ""} · ${docBlock.name}`.replace(/\s+/g, " ")}</h2><button type="button" className="tc-edit-x" aria-label="Закрыть окно" onClick={() => setPfDoc(null)}>×</button></div>
       <EtkSheet card={card} principal={{ ...principal, permissions: { myops: "view" } }} onChange={() => undefined} task

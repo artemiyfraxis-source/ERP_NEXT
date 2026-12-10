@@ -233,7 +233,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
 
   let panel: ReactNode = null;
   if (editor) {
-    panel = <PageWindow label="Правка оборудования" width={860} close={() => onCancelEdit?.()}>
+    panel = <PageWindow label="Правка оборудования" size="m" close={() => onCancelEdit?.()}>
       <article className="panel eq-card eq-editor">{editor}</article>
     </PageWindow>;
   } else if (open) {
@@ -266,7 +266,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
 
     // Коды терминалов есть только у обжимного инструмента, матриц и аппликаторов (owner 12.10, 29.10.2026).
     const withCodes = CRIMP_TYPES.includes(open.type);
-    panel = <PageWindow label="Карточка оборудования" width={760} dismissable close={() => select("")}>
+    panel = <PageWindow label="Карточка оборудования" size="l" dismissable close={() => select("")}>
       <article className="panel eq-card">
         <header className="eq-head">
           <div className="eq-title"><b>{open.name || "—"}</b>{subtitle && <span className="muted">{subtitle}</span>}</div>
@@ -451,7 +451,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
     {panel}
     {markingUnits.length > 0 && <MarkingProfilesWindow equipmentIds={markingUnits} canEdit={canEdit} close={() => setMarkingUnits([])} />}
     {removal.dialog}
-    {deleteId && <PageWindow label="Удалить экземпляр" width={460} close={() => setDeleteId("")}>
+    {deleteId && <PageWindow label="Удалить экземпляр" size="confirm" close={() => setDeleteId("")}>
       <div className="panel"><p>Удалить {invOf(familyRecords.find((item) => item.id === deleteId) ?? records.find((item) => item.id === deleteId)!)}? Связанный с заданиями или оснасткой экземпляр удалить нельзя.</p>
         <div className="form-actions"><button type="button" className="primary" disabled={busy} onClick={() => void guarded(async () => {
           await referencesApi.deleteEquipment(deleteId); setDeleteId(""); select("");

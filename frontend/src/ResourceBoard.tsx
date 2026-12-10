@@ -539,7 +539,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
       <button type="button" className="rb-toast-x" aria-label="Скрыть" onClick={() => setToast(null)}>×</button>
     </div>}
 
-    {machineRequest && <PageWindow label="Станки для назначения" width={900} close={() => { machineSequence.current++; setMachineRequest(null); }}>
+    {machineRequest && <PageWindow label="Станки для назначения" size="m" close={() => { machineSequence.current++; setMachineRequest(null); }}>
       <div className="panel"><h2>Станки для назначения</h2>
         <p>{operators.find((person) => person.id === machineRequest.operator)?.name ?? "Монтажник"} · {windowText(machineRequest.start, machineRequest.start)}</p>
         {machineStale && <div role="alert" className="error-banner">Задание или монтажник изменились. Закройте окно и повторите назначение.</div>}
@@ -561,7 +561,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           }}>Назначить с выбранными станками</button>
       </div>
     </PageWindow>}
-    {applyMachines && draft && <PageWindow label="Станки для автораспределения" width={900} close={() => setApplyMachines(false)}>
+    {applyMachines && draft && <PageWindow label="Станки для автораспределения" size="m" close={() => setApplyMachines(false)}>
       <div className="panel"><h2>Станки для автораспределения</h2>
         <p>Выберите станки по выданной ЭТК для операций, где они нужны: без них автораспределение не применится.</p>
         {draft.machines.map((item) => <div key={item.operationId}><h3>{item.label}</h3>
@@ -574,7 +574,7 @@ export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills,
           })))}>Применить с выбранными станками</button>
       </div>
     </PageWindow>}
-    {removing && removingTask && removingOp && <PageWindow label={`Снять ${removingName} с этапа`} width={560} dismissable close={() => setRemoving(null)}>
+    {removing && removingTask && removingOp && <PageWindow label={`Снять ${removingName} с этапа`} size="confirm" dismissable close={() => setRemoving(null)}>
       <div className="panel mb-remove">
         <div className="manual-stock-head"><h2>Снять {removingName} с этапа?</h2></div>
         <p><b>{removingTask.number} · {taskItemLabel(removingTask)}</b> · {operationName(removingOp)}</p>

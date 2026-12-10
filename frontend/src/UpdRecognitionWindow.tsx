@@ -50,7 +50,7 @@ export function UpdRecognitionWindow({ close }: { close: () => void }) {
   );
   const keyState = settings ? (fromEnv("api_key") ? `${ENV_NOTE}, ${settings.key_hint}` : settings.key_set ? `задан: ${settings.key_hint}` : "не задан") : "";
 
-  return <PageWindow label="Распознавание УПД" width={720} close={close}>
+  return <PageWindow label="Распознавание УПД" size="m" close={close}>
     <form className="panel" onSubmit={(event) => void save(event)}>
       <header className="page-head"><h2>Распознавание УПД</h2></header>
       {settings === null && !error ? <p className="empty">Загрузка…</p> : null}

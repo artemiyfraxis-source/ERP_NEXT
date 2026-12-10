@@ -1161,7 +1161,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
 
   return (
     // the wide table window (owner 10.12: «и пошире») — the exception to 560/960/1280: up to 96vw / 1760 px
-    <PageWindow label="Поставка" width="min(96vw, 1760px)" close={() => void requestClose()}>
+    <PageWindow label="Поставка" size="table" close={() => void requestClose()}>
       <div className="panel wr-window" ref={root}>
         <header className="wr-top">
           <h2>Поставка</h2>
@@ -1358,7 +1358,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
             </button>}
         </footer>
       </div>
-      {ask && <PageWindow label={ask.title} width={560} close={() => setAsk(null)}>
+      {ask && <PageWindow label={ask.title} size="confirm" close={() => setAsk(null)}>
         <div className="panel wr-ask">
           <h2>{ask.title}</h2>
           <p>{ask.text}</p>

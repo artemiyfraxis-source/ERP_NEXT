@@ -127,7 +127,7 @@ export function Ob019ZeroCounters({ card, live, control }: { card: MachineCard; 
       onClick={() => { setRefused(""); setAsking(true); }}>Обнулить</button>}
     {note && <span className={`machine-cmd-note${refused || (row && row.status !== "done" && row.status !== "queued" && row.status !== "taken") ? " tone-danger" : ""}`}
       role="status"> {note}</span>}
-    {asking && total !== null && batch !== null && <PageWindow label="Обнулить счётчик" close={() => { if (!busy) setAsking(false); }} width={520}>
+    {asking && total !== null && batch !== null && <PageWindow label="Обнулить счётчик" close={() => { if (!busy) setAsking(false); }} size="confirm">
       <section className="panel machine-card">
         <h2>Обнулить счётчик</h2>
         <p><strong className="tnum">{resetCountersText(total, batch)}</strong></p>
@@ -233,7 +233,7 @@ export function Ob019CardView({ card, controls = false, header, incoming }: {
 export function Ob019Card({ equipmentId, title, close, actions, incoming, canWrite = false }: { equipmentId: string; title: string; close: () => void; actions?: ReactNode; incoming?: import("./machinesApi").MachineTaskContext; openJournal?: () => void; canWrite?: boolean }) {
   const load = useCallback((signal: AbortSignal) => machinesApi.card(equipmentId, signal), [equipmentId]);
   const { data, error } = usePolled(load, undefined, "Не удалось загрузить станок");
-  return <PageWindow label={title} close={close} width={1100} dismissable>
+  return <PageWindow label={title} close={close} size="table" dismissable>
     <section className="panel machine-card">
       {!data && <header className="machine-card-head">
         <h2>{title}</h2>

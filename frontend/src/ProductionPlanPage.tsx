@@ -163,6 +163,6 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
         <span className="muted">по причинам и по сотрудникам, доля от работы — за выбранный период</span>
         <button type="button" className="secondary small plan-section-act" onClick={() => setShowDowntime(true)}>Открыть отчёт о простоях</button></div>
     </section>}
-    {showDowntime && canSee(principal, "production") && <PageWindow label="Простои" dismissable close={() => setShowDowntime(false)}><DowntimeReport close={() => setShowDowntime(false)} /></PageWindow>}
+    {showDowntime && canSee(principal, "production") && <PageWindow size="table" label="Простои" dismissable close={() => setShowDowntime(false)}><DowntimeReport close={() => setShowDowntime(false)} /></PageWindow>}
   </section>;
 }

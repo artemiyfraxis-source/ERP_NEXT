@@ -115,7 +115,7 @@ function DraftEditor({ draft, catalog, onClose, onSaved, onReplaced }: {
       </>}
       <button className="secondary" disabled={busy} onClick={onClose}>Закрыть</button>
     </div>
-    {reopen && <PageWindow label="Открыть лист заново" width={520} close={() => { if (!busy) setReopen(false); }}><div className="panel">
+    {reopen && <PageWindow label="Открыть лист заново" size="confirm" close={() => { if (!busy) setReopen(false); }}><div className="panel">
       <h2>Открыть лист заново?</h2>
       <p>Этот черновик будет удалён, лист откроется из шаблона, каким он действует сейчас. Набранное в черновике пропадёт — перенесите нужное, пока он открыт.</p>
       <div className="form-actions">
@@ -155,7 +155,7 @@ function DeleteSheetWindow({ item, onClose, onDeleted }: { item: TemplateSheet; 
   }
   const used = usage?.cards ?? [];
   const close = () => { if (!busy) onClose(); };
-  return <PageWindow label="Удалить шаблон" width={560} close={close}><div className="panel">
+  return <PageWindow label="Удалить шаблон" size="confirm" close={close}><div className="panel">
     <h2>Удалить шаблон «{item.title}»?</h2>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!usage && !error && <div className="empty">Загрузка…</div>}

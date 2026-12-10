@@ -181,7 +181,7 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   const hint = needReason && !reason.trim() ? "нужна причина" : worked.length > 0 && !confirmed ? "подтвердите отмену заданий"
     : notReady.length > 0 && !readyConfirmed ? "подтвердите перевод в ОТК" : !preview ? "считаю, что изменится" : preview.direction === "none" && !reopening ? "этап не меняется" : undefined;
   const verb = forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}` : reopening ? "Вернуть в работу" : "Сменить этап";
-  return <ProjectWindow title={`${heading} · ${project}${kb ? ` · ${kb}` : ""}`} label={heading} width="wide" busy={busy} close={onClose}
+  return <ProjectWindow title={`${heading} · ${project}${kb ? ` · ${kb}` : ""}`} label={heading} size="m" busy={busy} close={onClose}
     dirty={Boolean(reason.trim()) || confirmed || readyConfirmed} onSubmit={() => void submit()} primary={{ label: verb, disabled: blocked, hint }}>
       <div className="stage-dialog-change" aria-label="Что меняется">{title}</div>
       {!preview && !loadError && <div className="empty">Загрузка…</div>}

@@ -192,7 +192,7 @@ export function IntakePositionsWindow({ shipments, intake, addressees, itemAddre
   const columns = ALL.map((column) => ({ ...column, hidden: HIDDEN.has(column.key), export: column.key !== "action",
     render: column.render ?? ((row: DataRow) => cellContent(column, column.value(row))) }));
 
-  return <PageWindow label="Все позиции" close={close} width="min(1760px, 100%)" dismissable>
+  return <PageWindow label="Все позиции" close={close} size="table" dismissable>
     <section className="panel intake-journal intake-positions">
       <header className="page-head"><h2>Все позиции</h2>
         <label className="inline-check"><input type="checkbox" checked={onlyGaps} onChange={(event) => setOnlyGaps(event.target.checked)} /> Только с пробелами</label>

@@ -57,7 +57,7 @@ export function MarkingProfilesWindow({ equipmentIds, canEdit, close }: { equipm
     } catch (problem) { setError(failureText(problem, "Принтер не привязан")); }
     finally { setBusy(false); }
   }
-  return <PageWindow label="Профили маркировки" width={1180} close={() => { if (!locked) close(); }}>
+  return <PageWindow label="Профили маркировки" size="table" close={() => { if (!locked) close(); }}>
     <div className="panel marking-window">
       <div className="marking-head"><h2>Профили маркировки</h2><div className="form-actions">
         {canEdit && catalog && <button type="button" className="secondary" disabled={locked} onClick={() => { setCatalog(null); setProfileId(""); setTarget(""); setReload(reload + 1); }}>Обновить профили</button>}

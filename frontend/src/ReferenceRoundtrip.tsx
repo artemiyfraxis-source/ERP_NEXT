@@ -228,7 +228,7 @@ export function RoundtripWindow({ table, fileName, content, close, onApplied }: 
     { key: "reason", title: "Подробно", value: (row) => row.reason },
   ];
 
-  return <PageWindow label={`Загрузка исправленной таблицы: ${report?.label ?? fileName}`} close={close} width={1280}>
+  return <PageWindow label={`Загрузка исправленной таблицы: ${report?.label ?? fileName}`} close={close} size="table">
     <section className="panel roundtrip-window">
       <div className="manual-stock-head">
         <h2>{applied ? "Записано из файла" : "Проверка файла"}{report ? ` · ${report.label}` : ""}</h2>

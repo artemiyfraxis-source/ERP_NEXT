@@ -122,7 +122,7 @@ export function QcItemWindow(props: Omit<Parameters<typeof QcItemPanel>[0], "onL
   const [label, setLabel] = useState("ОТК · изделие");
   const [serialId, setSerialId] = useState(props.serialId);
   useEffect(() => setSerialId(props.serialId), [props.serialId]);
-  return <PageWindow label={label} width={1280} close={props.close}>
+  return <PageWindow label={label} size="table" close={props.close}>
     <QcItemPanel {...props} regRow={serialId === props.serialId ? props.regRow : undefined} serialId={serialId} onLabel={setLabel} onNavigate={setSerialId} />
   </PageWindow>;
 }

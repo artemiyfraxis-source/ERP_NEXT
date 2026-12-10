@@ -120,7 +120,7 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
   const close = () => { if (busy) return; if (reason || comment.trim()) setAsking(true); else drop(); };
   if (windowed) return <>
     {!controlled && <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setForm(true)}>{wholeTask ? "Простой задания…" : "Простой…"}</button>}
-    {form && <PageWindow label="Простой" width={560} close={close}>
+    {form && <PageWindow label="Простой" size="s" close={close}>
       <div className="panel dwn-window">
         <div className="manual-stock-head"><div><h2>Простой</h2>{title && <small>{title}</small>}</div>
           <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>

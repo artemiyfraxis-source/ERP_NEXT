@@ -139,7 +139,7 @@ function LotDialog({ title, lot, dirty = false, onClose, children }: {
       </div>
       {children}
     </div>
-    {asking && <PageWindow label="Несохранённые правки" width={560} close={() => setAsking(false)}><div className="panel">
+    {asking && <PageWindow label="Несохранённые правки" size="confirm" close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2>
       <p>Набранное в окне «{title}» будет потеряно.</p>
       <div className="form-actions">
@@ -551,7 +551,7 @@ export function LotEditWindow({ lot, disabled, mutate, typeChoices = [], onClose
 
   const fieldErrors = Object.values(errors).filter(Boolean).length;
   return <>
-    <PageWindow label={`Правка партии ${base.grn}`} width={960} close={close}>
+    <PageWindow label={`Правка партии ${base.grn}`} size="l" close={close}>
       <form className="panel lot-window lot-edit" aria-label="Правка партии" noValidate onSubmit={(event) => void submit(event)}>
         <header className="lot-window-head">
           <div className="lot-window-title">
@@ -677,7 +677,7 @@ export function LotWindow({ lot, busy, disabled, mutate, onMove, history, readOn
   const empty = !(Number(lot.balance) > 0);
   const unit = lot.unit ? ` ${lot.unit}` : "";
   const passport = passportLine(lot);
-  return <PageWindow label={`Партия ${lot.grn}`} width={960} close={close} dismissable>
+  return <PageWindow label={`Партия ${lot.grn}`} size="table" close={close} dismissable>
     <article className={busy ? "panel lot-window busy" : "panel lot-window"} aria-label={`Партия ${lot.grn}`}>
       <header className="lot-window-head">
         <div className="lot-window-title">
