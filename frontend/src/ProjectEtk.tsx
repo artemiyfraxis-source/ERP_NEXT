@@ -46,6 +46,7 @@ import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPfList } from "./EtkPfList";
 import "./etkEdit.css";
+import { coreBackground } from "./CableCoreColors";
 import { ETK_TO_TEMPLATE_CONFIRM, etkCardSourceNote } from "./etkCardSource";
 
 /* Электронная ТК сборки проекта и её генератор — вкладки «Генератор» и «ТК КБn» карточки проекта (SUPPLYMAP
@@ -162,6 +163,12 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
 
 export { harnessPins };
 
+/** Цвет жилы в таблице «Куда какой провод»: квадрат цвета (двухцветная — пополам) и название «белый/синий». */
+function CoreColorCell({ name }: { name: string }) {
+  const bg = name ? coreBackground(name) : null;
+  return <>{bg && <span className="etk-core-swatch" style={{ background: bg }} aria-hidden="true" />}{name}</>;
+}
+
 /** Куда какой провод встаёт в разъём этого ПФ: провод · цвет · сечение → разъём и № контакта. Данные — те же, что в
  *  таблице соединений и на эскизе монтажа (операции монтажа контактов), только по разъёмам и сторонам этого ПФ. */
 function EtkPfPins({ rows }: { rows: ReturnType<typeof etkPfPinRows> }) {
@@ -170,7 +177,7 @@ function EtkPfPins({ rows }: { rows: ReturnType<typeof etkPfPinRows> }) {
     <div className="table-wrap"><table className="etk-result-table" style={{ width: "100%", minWidth: 0 }} aria-label="Провод и контакт разъёма">
       <thead><tr><th scope="col">Провод</th><th scope="col">Цвет</th><th scope="col" style={{ textAlign: "right" }}>Сечение, мм²</th><th scope="col">Разъём</th><th scope="col" style={{ textAlign: "right" }}>Контакт</th></tr></thead>
       <tbody>{rows.map((row, at) => <tr key={`${row.connector}:${row.pin}:${at}`}>
-        <td>{row.wire}</td><td>{row.color}</td><td className="num">{row.section}</td><td>{row.connector}</td><td className="num"><b>{row.pin}</b></td></tr>)}</tbody>
+        <td>{row.wire}</td><td><CoreColorCell name={row.color} /></td><td className="num">{row.section}</td><td>{row.connector}</td><td className="num"><b>{row.pin}</b></td></tr>)}</tbody>
     </table></div>
   </section>;
 }

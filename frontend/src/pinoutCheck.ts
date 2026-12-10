@@ -6,20 +6,25 @@
  * следующем открытии.
  */
 import { wireColorKnown } from "./connectorArt";
-import { PALETTE, canonicalColor, customHex, setCustomColors, splitPair } from "./wireColors";
+import { coreName, coreParts } from "./coreSchemes";
+import { EARTH, PALETTE, canonicalColor, customHex, setCustomColors, splitPair } from "./wireColors";
 import { doubledPinsOf_, endJoined, formatCorePins_, makeGen, NO_WIRES, parseCorePins_, parsePinList_, sameWireEnd, sideRu_, updateWire, type Branch, type Connection, type Endpoint, type Gen, type GenData, type GenState, type Side, type WireEnd } from "./tcGenLogic";
 
-/** Цвет жилы по названию палитры: одноцветная или двухцветная («бело-синий» — основной белый, полоса синяя). */
-export function coreColor(text: string | undefined): { name: string; baseName: string; hex: string; stripe: string | null } | null {
-  const name = text ? canonicalColor(text) : null;
-  if (!name) {
+/** Цвет жилы по названию палитры: одноцветная, двухцветная («белый/синий» — основной белый, полоса синяя; старое
+ *  «бело-синий» — то же) или чёрная с номером («чёрный №3», `label` — номер). `name` — название как записано: выданная
+ *  карта со старым «бело-синий» показывает «бело-синий» (новое имя получает только жила, которую задают сейчас). */
+export function coreColor(text: string | undefined): { name: string; baseName: string; hex: string; stripe: string | null; label?: string } | null {
+  const parts = coreParts(text);
+  if (!parts) {
     const own = text ? customHex(text) : null;
     return own ? { name: text!.trim(), baseName: text!.trim(), hex: own, stripe: null } : null;
   }
-  const single = PALETTE.find((color) => color.name === name);
-  if (single) return { name, baseName: single.name, hex: single.hex, stripe: null };
-  const both = splitPair(name);
-  return both ? { name, baseName: both[0].name, hex: both[0].hex, stripe: both[1].hex } : null;
+  const hexOf = (name: string) => PALETTE.find((color) => color.name === name)?.hex ?? null;
+  const earth = parts.base === EARTH ? splitPair(EARTH) : null;
+  const hex = earth ? earth[0].hex : hexOf(parts.base);
+  if (!hex) return null;
+  const stripe = earth ? earth[1].hex : parts.stripe ? hexOf(parts.stripe) : null;
+  return { name: text!.trim(), baseName: earth ? earth[0].name : parts.base, hex, stripe, ...(parts.label ? { label: parts.label } : {}) };
 }
 
 /** Свой цвет жилы («болотный» #6b7a3a): имя и hex запоминаются в карте (`GenState.colorHex`) и в рисовальщиках. Имя палитры
@@ -38,7 +43,8 @@ export const coreCount = (gen: Gen, w: { qty: number | string; cores?: number })
 
 /** Цвет жилы `unit` кабеля `idx` с палитры (одно название или двухцветное); null — вернуть цвет из наименования. */
 export function setCoreColor(D: GenData, S: GenState, idx: number, unit: number, color: string | null): GenState {
-  const canon = color ? coreColor(color)?.name ?? null : null;
+  // Жила, которую задают сейчас, — новым названием (coreName); свой цвет карты — как набран.
+  const canon = color && coreColor(color) ? coreName(color) ?? color.trim() : null;
   if (color && !canon) return S;
   const gen = makeGen(D, S);
   return { ...S, wires: S.wires.map((w) => {
@@ -66,6 +72,24 @@ export function setCableCoreColors(D: GenData, S: GenState, idx: number, patch: 
     for (let c = 0; c < cables; c += 1) next = setCoreColor(D, next, idx, c * per + core, color);
   }
   return next;
+}
+
+/** «Вернуть из справочника»: цвета жил этой КБ снимаются — кабель снова берёт «Цвета жил» своей записи. */
+export function resetCableCoreColors(S: GenState, idx: number): GenState {
+  return { ...S, wires: S.wires.map((w) => {
+    if (w.idx !== idx || !w.coreColors) return w;
+    const { coreColors: _old, ...rest } = w;
+    return rest;
+  }) };
+}
+
+/** Экран без контакта: «case» — на корпус, null — скрутить и изолировать (как было). Экран с контактом — распиновка. */
+export function setShieldTo(S: GenState, idx: number, to: "case" | null): GenState {
+  return { ...S, wires: S.wires.map((w) => {
+    if (w.idx !== idx) return w;
+    const { shieldTo: _old, ...rest } = w;
+    return to ? { ...rest, shieldTo: to } : rest;
+  }) };
 }
 
 /** Цепь жилы `unit` (или экрана) кабеля `idx`: имя, которое «Построить чертёж» ставит у провода и в колонку «Цепь»
@@ -241,6 +265,8 @@ export type PinoutRecord = {
   /** Сростки и хвосты (tcGenSplices.ts): концы проводов — кабель (позиция), жила, сторона. */
   splices?: Array<Array<{ pos: number; unit: number; side: Side }>>;
   tails?: Array<{ pos: number; unit: number; side: Side }>;
+  /** Экраны без контакта, выведенные на корпус: кабель (позиция). */
+  shieldsToCase?: number[];
 };
 
 /** build_config.pinout: контакты по разъёмам и флаг проверки — чтобы пережить перезагрузку формы. Ни контактов, ни
@@ -253,11 +279,12 @@ export function pinoutRecord(gen: Gen, S: GenState): PinoutRecord | null {
   const endOf = (e: { idx: number; unit: number; side: Side }) => (pos.has(e.idx) ? [{ pos: pos.get(e.idx)!, unit: e.unit, side: e.side }] : []);
   const splices = (S.splices || []).map((sp) => sp.ends.flatMap(endOf)).filter((list) => list.length);
   const tails = (S.tails || []).flatMap(endOf);
-  if (!colored.length && !named.length && !splices.length && !tails.length && !ends.some((end) => end.checked || end.wires.some((w) => w.text))) return null;
+  const toCase = gen.activeWires_().flatMap((w, i) => (w.shieldTo === "case" && gen.shieldCount_(w) ? [i] : []));
+  if (!colored.length && !named.length && !splices.length && !tails.length && !toCase.length && !ends.some((end) => end.checked || end.wires.some((w) => w.text))) return null;
   const keyOf = new Map(S.endpoints.map((ep) => [ep.id, endKey(gen, ep)]));
   const branches = (S.branches || []).filter((b) => pos.has(b.main) && pos.has(b.extra) && keyOf.has(b.from) && keyOf.has(b.to))
     .map((b) => ({ pos: pos.get(b.main)!, mode: b.mode, from: keyOf.get(b.from)!, pin: b.pin, to: keyOf.get(b.to)!, toPin: b.toPin }));
-  return { ...(branches.length ? { branches } : {}), ...(splices.length ? { splices } : {}), ...(tails.length ? { tails } : {}), ...(colored.length ? { cores: colored } : {}), ...(named.length ? { nets: named } : {}), ends: ends.map((end) => ({
+  return { ...(branches.length ? { branches } : {}), ...(splices.length ? { splices } : {}), ...(tails.length ? { tails } : {}), ...(colored.length ? { cores: colored } : {}), ...(named.length ? { nets: named } : {}), ...(toCase.length ? { shieldsToCase: toCase } : {}), ends: ends.map((end) => ({
     end: end.key, conn: end.conn, checked: end.checked, sig: end.sig,
     wires: end.wires.filter((w) => w.text).map((w) => ({ pos: pos.get(w.idx) ?? -1, art: w.name, pins: w.text })),
     ...(end.doubled.length ? { double: end.doubled } : {}),
@@ -283,6 +310,10 @@ export function restorePinout(D: GenData, S: GenState, config: unknown): GenStat
   (Array.isArray(saved.cores) ? saved.cores : []).forEach((item) => {
     const wire = makeGen(D, next).activeWires_()[item.pos];
     if (wire && typeof item.color === "string") next = setCoreColor(D, next, wire.idx, item.unit, item.color);
+  });
+  (Array.isArray(saved.shieldsToCase) ? saved.shieldsToCase : []).forEach((pos) => {
+    const wire = makeGen(D, next).activeWires_()[pos];
+    if (wire) next = setShieldTo(next, wire.idx, "case");
   });
   (Array.isArray(saved.nets) ? saved.nets : []).forEach((item) => {
     const wire = makeGen(D, next).activeWires_()[item.pos];
@@ -342,6 +373,10 @@ export type PinUnit = {
   endPins?: Array<{ end: WireEnd; epId: string; pin: number }>;
   /** Экран (дренаж) экранированного кабеля: на контакт — по желанию, без контакта его скручивают и изолируют. */
   shield?: boolean;
+  /** Экран без контакта — на корпус (WireEntry.shieldTo). */
+  shieldTo?: "case";
+  /** Экран на корпус: разъёмы (`PinoutEnd.id`), на корпус которых он выведен — строка «корп.» в таблице разъёма схемы. */
+  cased?: string[];
   /** Цепь жилы («GND», «CAN_H») как набрана; "" или нет — не задана. */
   net?: string;
 };
@@ -391,10 +426,15 @@ export function pinUnits(gen: Gen, S: GenState): PinUnit[] {
         color: own ? own.hex : wireColorKnown(name), stripe: own?.stripe ?? null, colorName: own?.name ?? "", baseName: own?.baseName ?? null, length,
         at: atOf(k, false), ...physical(k), shield: false, net: net(k) };
     });
+    // Экран «на корпус» — корпуса разъёмов, где он без контакта (те же концы, что у операции скрутки экрана).
+    const cased = [...new Set(gen.shieldCaseLinks_().filter((link) => link.wirePos === pos).map((link) => link.to.end))]
+      .flatMap((key) => ends.filter((end) => end.key === key).map((end) => end.id));
     // Экраны — после жил: «1.Э» (у кабеля ×N — «1.Э2»).
     const screens = Array.from({ length: shields }, (_, c): PinUnit => ({
+      ...(cased.length ? { cased } : {}),
       key: `${w.idx}.${qty + c}`, idx: w.idx, unit: qty + c, num: `${pos + 1}.Э${shields > 1 ? c + 1 : ""}`, compId: w.compId, name: `экран ${name}`.trim(),
       color: SHIELD_COLOR, stripe: null, colorName: "", baseName: null, length, at: atOf(qty + c, true), ...physical(qty + c), shield: true, net: net(qty + c),
+      ...(w.shieldTo === "case" ? { shieldTo: "case" as const } : {}),
     }));
     return [...cores, ...screens];
   });

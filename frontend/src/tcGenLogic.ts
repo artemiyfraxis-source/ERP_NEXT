@@ -8,6 +8,7 @@
  * `POST /api/techcards/projects/{id}/build` (etk_builder.py читает ровно эти ключи).
  */
 import { matchCableRec } from "./cableMatch";
+import { CORE_COLORS_FIELD, coreColorKnown, parseCoreList } from "./coreSchemes";
 import { coaxCardChoice } from "./coaxCableCard";
 import type { CoaxCardChoice } from "./api";
 import { COAX_PROTECTIVE_TUT_LENGTHS, COAX_SERIAL_TUBE_MM, CLEAR_TUBE_RE, coaxCoverLengths, coaxSerialProduct, coaxSerialProductFromName, coaxSerialText, type CoaxLabelProfile, coaxMarkDefaults, coaxMarksFromName, sumCoaxMaterial, type CoaxMark, type ConnColor, KD_MARK_TUBE_SIZES_MM, KD_PRINT_KEY, kdMarkTubeMm, markIsTp80e, markIsTube, markLabel, markRowActive, markSpecs, markTubeShrinks, markTubeSplit, type MarkMat, type MarkRow, type MarkSpec, type MarkTube, WHOLE_HARNESS } from "./tcGenMarks";
@@ -129,7 +130,13 @@ export type Endpoint = {
 };
 /** Один провод «разъём · контакт → разъём · контакт» (end — «А1»/«В1» как на карточке разъёма). */
 export type ConnectionEnd = { end: string; conn: string; label: string; pin: number };
-export type Connection = { wire: string; from: ConnectionEnd; to: ConnectionEnd; /** Экран кабеля с контакта на контакт. */ shield?: true };
+/** `wirePos` — позиция строки «Кабели» в `config.wires`, `unit` — жила в ней (после жил — экраны): по ним «Построить
+ *  чертёж» находит провод, не разбирая подпись `wire` («LiYCY 4x0,5 · белый»). Только у связей цветного кабеля в оболочке
+ *  (у двух одинаковых кабелей подпись одна); у проводов, кабелей без цветов, «Сложной сборки» и связей до 10.12 — нет. */
+export type Connection = { wire: string; from: ConnectionEnd; to: ConnectionEnd; /** Экран кабеля с контакта на контакт. */ shield?: true;
+  wirePos?: number; unit?: number };
+/** Экран кабеля на корпус разъёма (контакта нет): строка «экран → корпус А1» таблицы соединений. */
+export type CaseLink = { wire: string; wirePos: number; unit: number; to: { end: string; conn: string; label: string } };
 /** `coreColors[k]` — цвет k-й жилы кабеля (канонические названия палитры wireColors.ts: «красный», «бело-синий»); пусто — как в наименовании. */
 export type WireEntry = { idx: number; compId: string; length: number; qty: number; cores?: number; jacket?: string; coreColors?: string[];
   /** `nets[k]` — цепь k-й жилы (после жил — экраны), как её подписывают на чертеже («GND», «CAN_H»); пусто — без имени. */
@@ -137,7 +144,10 @@ export type WireEntry = { idx: number; compId: string; length: number; qty: numb
   /** «Термоусадка на срез оболочки» кабеля в оболочке (владелец 15.10: «это настройка провода, а не разъёма»): стороны,
    *  трубка из состава (пусто — первая ТУТ, иначе ТТК) и длина (пусто — 25 мм). Нет поля — по сторонам формы
    *  `GenState.jacketShrink` (формы, сохранённые до переноса в строку «Кабели»), иначе выключена. */
-  jacketShrink?: CableJacketShrink };
+  jacketShrink?: CableJacketShrink;
+  /** Экран (дренаж) без контакта (10.12): «case» — скрутить в вывод и на корпус, иначе скрутить и изолировать. Экран
+   *  на контакте задаёт распиновка, это поле его не касается. */
+  shieldTo?: "case" };
 export type CableJacketShrink = { A?: boolean; B?: boolean; mat: string; len: string };
 /** Термоусадка на место разделки оболочки (владелец 15.10: «опционально с опциональной длиной, если длина не указывается —
  *  25 мм, тут можно выбрать из состава»): трубка на срез оболочки кабеля стороны. `mat` пуст — первая ТУТ состава (иначе
@@ -636,6 +646,8 @@ export type OpSpec = {
   tmplHint?: string; cat?: string; termArt?: string; firstTerm?: boolean; wireIdxs?: number[];
   /** Карта, которую операция хочет по правилу, когда tmplHint — замена за её отсутствием (CUT_WIRE+2crimp → +1crimp). */
   tmplWant?: string;
+  /** Скрутка экрана: куда экран — «скрутить и изолировать», «скрутить в вывод, на корпус», «на контакт А1·5 — 1, …». */
+  shieldNote?: string;
   /** «Надеть» коакса: стороны с прижимным экраном — на них гайка, шайба и уплотнитель вместо втулки экрана. */
   clampSides?: Side[];
   /** Разделка концов: lenA/lenB — зачистка конца (у кабеля в оболочке — оболочка), coreA/coreB — зачистка жил кабеля в
@@ -1103,7 +1115,9 @@ export function parsePinList_(value: unknown): number[] {
 }
 
 /** Запись провода из БД.ПРОВ, нужная генератору: марка, число жил, цвета жил по порядку и экран. */
-export type CableRec = { mark: string; cores: number; colors: string[]; screen: string; kind?: CableKind_; /** «Цвет» строки (монтажные — строка на цвет). */ color?: string; /** «Артикул поставщика» — запасное имя для поиска. */ supplierCodes?: string[];
+export type CableRec = { mark: string; cores: number; colors: string[];
+  /** «Цвета жил» записи многожильного кабеля по порядку жил («белый, коричневый, белый/синий»); нет поля — не задано. */
+  coreColors?: string[]; screen: string; kind?: CableKind_; /** «Цвет» строки (монтажные — строка на цвет). */ color?: string; /** «Артикул поставщика» — запасное имя для поиска. */ supplierCodes?: string[];
   /** «Наружный диаметр, мм» записи (первое число поля); нет — не задан. */ od?: number };
 /** Список БД.ПРОВ, в котором лежит запись (`cable_kind` API): монтажный, многожильный, LAN, коаксиал. */
 export type CableKind_ = "wire" | "multi" | "lan" | "coax";
@@ -1115,10 +1129,11 @@ export function cableRecFromFields(f: Record<string, string>, kind?: string | nu
   if (!mark) return null;
   const cores = parseInt(field("Число жил"), 10);
   const colors = field("Цвета").split(/[,;]+/).map((s) => s.trim()).filter(Boolean);
+  const coreColors = parseCoreList(field(CORE_COLORS_FIELD));
   const codes = field("Артикул поставщика").split(/[;,]+/).map((x) => x.replace(/^[^:]*:\s*/, "").trim()).filter(Boolean);
   const odText = /\d+(?:[.,]\d+)?/.exec(field("Наружный диаметр, мм"));
   const od = odText ? parseDecimal_(odText[0]) : 0;
-  return { mark, cores: cores > 0 ? cores : 0, colors, screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}), ...(od > 0 ? { od } : {}) };
+  return { mark, cores: cores > 0 ? cores : 0, colors, ...(coreColors.length ? { coreColors } : {}), screen: field("Экран"), ...(field("Цвет") ? { color: field("Цвет") } : {}), ...(codes.length ? { supplierCodes: codes } : {}), ...(kind && CABLE_KINDS_.includes(kind) ? { kind: kind as CableKind_ } : {}), ...(od > 0 ? { od } : {}) };
 }
 /** Экранирован ли кабель по записи БД.ПРОВ: «Экран» заполнен и не «нет»/«—». */
 export const cableScreened_ = (rec: CableRec | null) => !!rec && !!rec.screen && !/^(?:нет|без|-|—|–|0)$/i.test(rec.screen.trim());
@@ -1276,6 +1291,7 @@ export function makeGen(D: GenData, S: GenState) {
    *  на двух разъёмах одной стороны — ветвь «Y». Перекрёст задаётся порядком: А «1-6», В «3, 1, 2, 4, 5, 6» → 1→3, 2→1,
    *  3→2… Жилы с контактом только на одном разъёме — без пары, предупреждение. */
   function connections_(): { list: Connection[]; warnings: string[] } {
+    const posOf = new Map(activeWires_().map((w, pos) => [w.idx, pos]));
     if (topologyOn_()) {
       const pinEnd = (at: Extract<PhysicalConnectionEnd, { kind: "pin" }>): ConnectionEnd =>
         ({ end: endKey_(epById_(at.epId)!), conn: at.conn, label: at.label, pin: at.pin });
@@ -1295,6 +1311,12 @@ export function makeGen(D: GenData, S: GenState) {
       const comp = getCompById(w.compId);
       const wire = comp ? (comp.art || comp.name || "") : "";
       const n = Math.max(...ends.map((x) => x.cores.length));
+      // Жила кабеля в оболочке — с цветом в таблице соединений: «LiYCY 4x0,5 · белый/синий» (10.12).
+      const colors = wireCores_(w) > 1 ? coreColors_(w) : [];
+      // Строка и жила (`wirePos`, `unit`) — только у связей цветного кабеля в оболочке: по подписи с цветом «Построить
+      // чертёж» строку не найдёт. У проводов и кабелей без цветов связь записывается как до 10.12 — конфигурация выданных
+      // карт не меняется и «Пересобрать» без правок не выпускает ревизию (#1364).
+      const located = colors.some(Boolean);
       let paired = 0, shared = 0;
       for (let k = 0; k < n; k++) {
         const at = ends.filter((x) => x.cores[k] != null);
@@ -1303,8 +1325,11 @@ export function makeGen(D: GenData, S: GenState) {
         // Экран на контактах двух разъёмов — тоже соединение; на одном (заземлён с одного конца) — не ошибка.
         const shield = isShieldPos_(w, k);
         if (!shield) paired++;
-        const name = shield ? `${wire || "Кабель"} · экран` : wire;
-        at.slice(1).forEach((x) => list.push({ wire: name, from: end(at[0].ep, at[0].cores[k]!), to: end(x.ep, x.cores[k]!), ...(shield ? { shield: true as const } : {}) }));
+        // Цвет — как записан у жилы (выданные карты со старым «бело-синий» — тем же текстом).
+        const color = colors[k] || "";
+        const name = shield ? `${wire || "Кабель"} · экран` : color ? `${wire} · ${color}` : wire;
+        at.slice(1).forEach((x) => list.push({ wire: name, from: end(at[0].ep, at[0].cores[k]!), to: end(x.ep, x.cores[k]!), ...(shield ? { shield: true as const } : {}),
+          ...(located ? { wirePos: posOf.get(w.idx) ?? -1, unit: k } : {}) }));
       }
       // Ни одна жила не стоит на двух разъёмах: кабель расходится по разъёмам, у каждой жилы свой контакт — пар нет и
       // сравнивать нечего (по порядку здесь ничего не связывается).
@@ -1381,13 +1406,39 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Жил в строке «Кабели» всего: кабелей × жил (провод без оболочки — одна жила на штуку). */
   const unitCount_ = (w: WireEntry) => Math.max(1, Math.round(Number(w.qty) || 1)) * Math.max(1, wireCores_(w) || 1);
-  /** Цвета жил по порядку: выбранный на палитре, иначе из «Цвета» записи БД.ПРОВ — когда их столько же, сколько жил
-   *  в кабеле (у монтажного провода «Цвета» — какие бывают, а не по жилам). "" — цвет из наименования. */
+  /** Цвета жил одного кабеля из справочника: «Цвета жил» записи (по порядку, сколько задано), иначе старое «Цвета» —
+   *  когда их столько же, сколько жил (у монтажного провода «Цвета» — какие бывают, у многожильного — цвет оболочки).
+   *  Длина — жил в кабеле, "" — в справочнике нет. */
+  function refCoreColors_(w: WireEntry): string[] {
+    const per = Math.max(1, wireCores_(w));
+    const rec = per > 1 ? wireRec_(w) : null;
+    const own = rec?.coreColors?.length ? rec.coreColors : rec && rec.colors.length === per ? rec.colors : [];
+    return Array.from({ length: per }, (_, k) => own[k] || "");
+  }
+  /** Цвета жил по порядку: выбранный для этой КБ (на палитре или схемой), иначе из справочника (refCoreColors_).
+   *  "" — цвет из наименования. */
   function coreColors_(w: WireEntry): string[] {
     const n = unitCount_(w), per = Math.max(1, wireCores_(w));
-    const rec = per > 1 ? wireRec_(w) : null;
-    const fromRec = rec && rec.colors.length === per ? rec.colors : [];
+    const fromRec = refCoreColors_(w);
     return Array.from({ length: n }, (_, k) => w.coreColors?.[k] || fromRec[k % per] || "");
+  }
+  /** Жилы кабелей в оболочке без цвета: «кабель 2 (LiYCY 4x0,5): цвета жил заданы 2 из 4». ЭТК с «?» молча не строится.
+   *  Название, которого нет в палитре и среди своих цветов карты (опечатка «белй»), — цвет НЕ задан: такую жилу не
+   *  нарисовать. Цветов в «Цвета жил» справочника больше, чем жил, — лишние не взяты, об этом тоже предупреждение. */
+  function coreColorWarnings_(): string[] {
+    return activeWires_().flatMap((w, n) => {
+      const per = wireCores_(w);
+      if (per <= 1 || allRjEndpoints_()) return [];
+      const colors = coreColors_(w).slice(0, per), set = colors.filter(coreColorKnown).length;
+      const c = getCompById(w.compId);
+      const head = `Кабель ${n + 1}${c ? ` (${c.art || c.name})` : ""}`;
+      const unknown = [...new Set(colors.filter((color) => color && !coreColorKnown(color)))];
+      const extra = (wireRec_(w)?.coreColors?.length ?? 0) - per;
+      return [
+        ...(set < per ? [`${head}: цвета жил заданы ${set} из ${per}${unknown.length ? ` (нет такого цвета: ${unknown.map((x) => `«${x}»`).join(", ")})` : ""} — задайте их в строке «Кабели» («Цвета жил»).`] : []),
+        ...(extra > 0 ? [`${head}: в справочнике «Цвета жил» ${per + extra} цв., а жил ${per} — лишние ${extra} не взяты; поправьте запись кабеля в «База данных».`] : []),
+      ];
+    });
   }
   /** Контакты жил провода `idx` у разъёма: k-я — контакт k-й жилы или null (после жил — экраны, shieldCount_). */
   const corePinsOf_ = (ep: Endpoint, idx: number) => parseCorePins_(ep.pins?.[idx]);
@@ -1425,6 +1476,21 @@ export function makeGen(D: GenData, S: GenState) {
         : shieldPinsAt_(ep, w)).map((pin) => ({ ep, pin })));
       return [{ w, eps, screened: wireScreened_(w), unused, shields: shieldCount_(w), shieldPins }];
     });
+  }
+  /** Экраны «на корпус» (WireEntry.shieldTo, выбор в распиновке): на каждой стороне — корпус первого разъёма, куда идут
+   *  жилы кабеля, если экран там не заведён на контакт. Те же концы, что у операции «Скрутка экрана в вывод на корпус».
+   *  Кабель ×N — строка на каждый кабель. В физической топологии «Сложной сборки» не строится (там свои отрезки). */
+  function shieldCaseLinks_(): CaseLink[] {
+    if (topologyOn_()) return [];
+    const posOf = new Map(activeWires_().map((w, pos) => [w.idx, pos]));
+    return (["A", "B"] as Side[]).flatMap((side) => cableEnds_(side)
+      .filter((x) => x.screened && x.w.shieldTo === "case" && !x.shieldPins.length && x.shields > 0)
+      .flatMap((x) => {
+        const ep = x.eps[0], comp = getCompById(x.w.compId), conn = ep.connId ? getCompById(ep.connId) : null;
+        const wire = `${comp ? comp.art || comp.name || "Кабель" : "Кабель"} · экран`;
+        const to = { end: endKey_(ep), conn: conn ? conn.art || conn.name || "" : "", label: isComplex_() ? (ep.label || "").trim() : "" };
+        return Array.from({ length: x.shields }, (_, c) => ({ wire, wirePos: posOf.get(x.w.idx) ?? -1, unit: unitCount_(x.w) + c, to }));
+      }));
   }
   const isRjEndpoint_ = (e: Endpoint) => { const c = e.connId ? getCompById(e.connId) : null; return !!c && isRjConn_(c); };
   const allRjEndpoints_ = () => S.endpoints.length > 0 && S.endpoints.every(isRjEndpoint_);
@@ -3391,8 +3457,12 @@ export function makeGen(D: GenData, S: GenState) {
         } else {
           // Ротор — только оболочка: её длина в названии (жилы зачищает своя операция у разъёма).
           const sizes = g.rot ? `: ${jacketCoreText_({ a: g.a, b: g.b }, { a: "", b: "" })}` : "";
+          // Многожильный кабель на роторе (713К.4, 10.12): своя карта «Резка с разделкой многожильного кабеля»
+          // (CUT_CABLE+Nstrip); пока её нет в библиотеке — коаксиальная карта ротора с пометкой «вместо … — нет карты».
+          const cableCard = g.rot && ws.some((w) => wireCores_(w) > 1) ? `CUT_CABLE+${n}strip` : "";
           ops.push({ type: "cutWireStrip", opKey: key, label: cutLabel(ws, `Резка с разделкой${g.rot ? " на роторе" : ""} (${n} ст.${sizes})`),
-            ...own, tmplHint: `${g.rot ? "CUT_COAX" : "CUT_WIRE"}+${n}strip`, strip, ...laser,
+            ...own, tmplHint: cableCard && hasTemplateCode_(cableCard) ? cableCard : `${g.rot ? "CUT_COAX" : "CUT_WIRE"}+${n}strip`,
+            ...(cableCard ? { tmplWant: cableCard } : {}), strip, ...laser,
             ...(g.rot && g.machine ? { machine: COAX_MACHINES[g.machine].model } : {}) });
         }
       });
@@ -3440,12 +3510,20 @@ export function makeGen(D: GenData, S: GenState) {
           const total = count(shielded);
           const onPin = Math.min(total, shielded.reduce((s, x) => s + x.shieldPins.length, 0));
           const where = [...new Set(shielded.flatMap((x) => x.shieldPins.map((p) => `${endKey_(p.ep)}·${p.pin}`)))].join(", ");
-          const label = !onPin ? `Скрутка и изоляция экрана ${tags} — ${total} шт`
-            : onPin === total ? `Скрутка экрана в вывод на контакт ${where} — ${total} шт`
-              : `Скрутка экрана ${tags} — ${total} шт: на контакт ${where} — ${onPin}, изолировать — ${total - onPin}`;
+          // Без контакта: «на корпус» (WireEntry.shieldTo) — вывод на корпус, иначе изолировать.
+          const free = total - onPin;
+          const toCase = Math.min(free, count(shielded.filter((x) => x.w.shieldTo === "case" && !x.shieldPins.length)));
+          const rest = [onPin ? `на контакт ${where} — ${onPin}` : "", toCase ? `на корпус — ${toCase}` : "", free - toCase ? `изолировать — ${free - toCase}` : ""].filter(Boolean);
+          const label = toCase === total ? `Скрутка экрана в вывод на корпус ${tags} — ${total} шт`
+            : !onPin && !toCase ? `Скрутка и изоляция экрана ${tags} — ${total} шт`
+              : onPin === total ? `Скрутка экрана в вывод на контакт ${where} — ${total} шт`
+                : `Скрутка экрана ${tags} — ${total} шт: ${rest.join(", ")}`;
           // Карты «Скрутка экрана» (БД.ОП TWST_SHILED) в библиотеке может не быть — тогда разделка экранированного кабеля.
+          // Куда экран — в ЭТК строкой «Экран» в параметрах операции (fields.shield.note): карта операции общая.
+          const shieldNote = toCase === total ? "скрутить в вывод, на корпус" : !onPin && !toCase ? "скрутить и изолировать"
+            : onPin === total ? `скрутить в вывод, на контакт ${where}` : rest.join(", ");
           out.push({ type: "stripCable", opKey: "shield" + side + ord, side, ord, cat: "Разделка", tutCount: total,
-            tmplHint: hasTemplateCode_(SHIELD_CODE_) ? SHIELD_CODE_ : "STRIP_CABLE_sheld", tmplWant: SHIELD_CODE_, label });
+            tmplHint: hasTemplateCode_(SHIELD_CODE_) ? SHIELD_CODE_ : "STRIP_CABLE_sheld", tmplWant: SHIELD_CODE_, label, shieldNote });
         }
         const idle = mine.reduce((s, x) => s + x.unused.length, 0);
         if (idle) {
@@ -3758,8 +3836,30 @@ export function makeGen(D: GenData, S: GenState) {
   }
   /** Резка с разделкой на роторе без станка: Ø кабеля нет в БД.ПРОВ — в ЭТК остаются оба станка карты. */
   function rotaryMachineWarnings_(): string[] {
-    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_COAX\+/.test(op.tmplHint || "") && !op.machine)
+    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_(?:COAX|CABLE)\+/.test(op.tmplHint || "") && !op.machine)
       .map((op) => `${op.label}: Ø кабеля неизвестен — станок резки выберет мастер`);
+  }
+  /** B06 (713К.4): резка с разделкой многожильного кабеля на роторе просит свою карту CUT_CABLE+Nstrip; пока её нет в
+   *  библиотеке, в ЭТК стоит коаксиальная карта ротора — сказать об этом в документе (предупреждение сборки хранится в ЭТК,
+   *  видно на листе и в печати), а не только пометкой в схеме ПФ генератора.
+   *  Правило одно с сервером (etk_builder `_cable_cut_card_warnings`), «Проверка» показывает то, что он запишет:
+   *  операция просит CUT_CABLE+… (`cardWant`), её карта — коаксиальная карта ротора CUT_COAX+… (карту не коакса технолог
+   *  выбрал сам — молчим); кабели — строки «Кабели» с той же маркой и наименованием, что режет операция. */
+  function cableCardWarnings_(): string[] {
+    const active = activeWires_();
+    const key = (w: WireEntry) => { const c = getCompById(w.compId); return `${c ? c.art : ""}\u0000${c ? c.name : ""}`; };
+    return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_CABLE\+/i.test((op.tmplWant || "").trim()))
+      .flatMap((op) => {
+        const row = opRow(op);
+        const tmpl = (D.templates || []).find((t) => t.id === row.templateId);
+        const code = tmpl ? String(tmpl.title || "").split("|")[0].trim() : (row.matched?.opNumber || "").trim();
+        if (!/^CUT_COAX\+/i.test(code)) return [];
+        const set = new Set(op.wireIdxs || []);
+        const own = new Set(active.filter((w) => set.has(w.idx)).map(key));
+        const nums = active.flatMap((w, n) => (own.has(key(w)) ? [n + 1] : []));
+        if (!nums.length) return [];
+        return [`${nums.length > 1 ? "Кабели" : "Кабель"} ${nums.join(", ")}: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля`];
+      });
   }
   /** Метки TP80E, у которых Ø под меткой неизвестен (07.12): трубка взята самая большая — предупредить, а не молча. */
   function kdMarkDiaWarnings_(): string[] {
@@ -4782,6 +4882,7 @@ export function makeGen(D: GenData, S: GenState) {
     applyTwistAllowance_(wires, twist);
     const welded = spliceWelded_();
     const links = connections_().list;
+    const caseLinks = shieldCaseLinks_();
     const specs = getActiveOps();
     // «Сложная сборка»: схема ПФ генератора — по операциям, что уйдут в сборку (с шаблоном), номерами после своего порядка.
     const route = isComplex_() ? complexRoute_(specs.filter((spec) => templateIdFor(spec))) : null;
@@ -4816,9 +4917,12 @@ export function makeGen(D: GenData, S: GenState) {
         // Резка с разделкой на роторе: станок по Ø кабеля (etk_builder оставляет в карте только его).
         const machine = spec.type === "cutWireStrip" && spec.machine ? Object.values(COAX_MACHINES).find((m) => m.model === spec.machine) : null;
         if (machine) op.machine = { model: machine.model, inventory: machine.inventory, name: machine.name };
+        // B06: какую карту просило правило (CUT_CABLE+Nstrip) — etk_builder пишет в документ, если стоит другая.
+        if (spec.type === "cutWireStrip" && spec.tmplWant) op.cardWant = spec.tmplWant;
       }
       if (["cutTut", "insTut", "heatTut", "endCap", "foldCore", "stripCable"].includes(spec.type)) {
         op.tutArt = spec.tutArt || ""; op.tutName = spec.tutName || ""; op.tutCount = spec.tutCount || 0;
+        if (spec.shieldNote) op.shieldNote = spec.shieldNote;
         if (spec.harness) op.harness = true;
         if (/^(?:insSpl|heatSpl)\d*$/.test(spec.opKey) && welded) op.spliceWeld = true;
         if (spec.tutSegs) op.tutSegs = spec.tutSegs;
@@ -4921,6 +5025,8 @@ export function makeGen(D: GenData, S: GenState) {
     return {
       tab: S.tab, assemblyIndex: findKey(/индекс/i), assemblyName: findKey(/наименование/i), partQty: partQtyFromInfo_(),
       bigAssembly, wires, twist, tin, strip, ops, ...(links.length ? { connections: links } : {}),
+      // Экран на корпус (10.12): etk_builder добавляет строки «экран → корпус А1» в таблицу соединений ЭТК.
+      ...(caseLinks.length ? { caseLinks } : {}),
       ...(topologyOn_() ? { topologyVersion: 1, physicalConnections: physicalConnections_() } : {}),
       ...(topologyOn_() && S.topology?.tubes ? { tubePlacements: S.topology.tubes.map((t) => ({ ...t, material: topologyMaterial_(t.material) })) } : {}),
       ...(route ? { route } : {}),
@@ -5142,13 +5248,13 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_()) };
   }
 
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
-    getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, endpointsOnSide_,
-    cableRecOf_, isUlMulticore_, wireScreened_, unitCount_, coreColors_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
+    getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, endpointsOnSide_,
+    cableRecOf_, isUlMulticore_, wireScreened_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,
     cutLengthInfo, sharedLength, getLengthAdjustment_, twistWireIndices_, tinWireIndices_, getTwistPairs, twistProblems_, autoDetectTwistPairs,
@@ -5697,6 +5803,23 @@ export function setWireCores(S: GenState, idx: number, cores: number, per: numbe
   const n = Math.max(1, Math.round(cores) || 1), qty = Math.max(1, Math.round(Number(w.qty) || 1));
   const regroup = per <= 1 && n > 1 && qty % n === 0;
   return updateWire(S, idx, { cores: n, ...(regroup ? { qty: qty / n } : {}) });
+}
+
+/** Другой кабель в строке «Кабели» (713К.4, 10.12: провод ×4 сменили на 4-жильный кабель — осталось «Кол-во 4», вышло
+ *  16 жил молча). Число жил меняется — кол-во пересчитывается так, чтобы жил хватило на прежние: 4 провода → 1 кабель
+ *  на 4 жилы, 6 проводов → 2 кабеля; кабель на 4 жилы → 4 провода. Цвета жил прежнего кабеля к новому не относятся —
+ *  снимаются (новый берёт свои из справочника); контакты остаются. Число жил то же — только смена позиции, как раньше. */
+export function changeWireComp(D: GenData, S: GenState, idx: number, compId: string): GenState {
+  const w = S.wires.find((x) => x.idx === idx);
+  if (!w || w.compId === compId) return S;
+  const before = makeGen(D, S).wireCores_(w);
+  const moved = updateWire(S, idx, { compId });
+  const next = moved.wires.find((x) => x.idx === idx)!;
+  const after = makeGen(D, moved).wireCores_(next);
+  if (after === before) return moved;
+  const units = Math.max(1, Math.round(Number(w.qty) || 1)) * Math.max(1, before);
+  const { coreColors: _colors, shieldTo: _shield, ...plain } = next;
+  return { ...moved, wires: moved.wires.map((x) => (x.idx === idx ? { ...plain, qty: Math.max(1, Math.ceil(units / Math.max(1, after))) } : x)) };
 }
 
 /** Строку «Термоусадки на жгут» правит владелец: с этого момента она его — считается, даже если трубка занята ещё где-то. */

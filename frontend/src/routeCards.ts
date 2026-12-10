@@ -245,8 +245,8 @@ const SIDE_STRIP_KEY = "coaxSideStrip";
 const isCableStrip = (op: RouteOp) => COAX_STRIPS.has(op.type) && !op.key.startsWith(SIDE_STRIP_KEY);
 /** Стороны, чья разделка — часть сборки стороны: центральный контакт такого конца собирается там же (не «Кабель с контактом»). */
 const sideOwnedSides = (ops: readonly RouteOp[]) => new Set(ops.filter((op) => op.key.startsWith(SIDE_STRIP_KEY)).map((op) => op.side));
-/** Резка коаксиала с разделкой на роторном станке (CUT_COAX+1strip / +2strip). */
-const COAX_CUT_STRIP = /^CUT_COAX\+\d*STRIP/;
+/** Резка с разделкой на роторном станке: коаксиала (CUT_COAX+1strip / +2strip) и многожильного кабеля (CUT_CABLE+…). */
+const COAX_CUT_STRIP = /^CUT_(?:COAX|CABLE)\+\d*STRIP/;
 /** Обжим концов руками: терминалы и наконечники (и двойной обжим — та же операция), сростки. */
 const END_CRIMPS = new Set(["prsTerm", "splice"]);
 /** Пайка центрального контакта коаксиала — двойник обжима терминала: перед монтажом корпуса своей стороны это подготовка
@@ -480,7 +480,7 @@ export function opsMinutes(ops: readonly RouteOp[], quantity: number): number | 
 export type WireThumb = { key: string; label: string; title: string; color: string; left: WireBlankEnd; right: WireBlankEnd;
   /** Кабель в оболочке (владелец 15.10: «визуал полуфабриката неправильный» — четыре провода вместо кабеля): один кабель,
    *  жилы веером из оболочки с концами `left`/`right`; `label` — марка, `sub` — «4 жилы · А1 → В1». */
-  cable?: { cores: Array<{ color: string; label: string }>; sub: string } };
+  cable?: { cores: Array<{ color: string; label: string; /** Полоса двухцветной жилы. */ stripe?: string }>; sub: string } };
 /** Торец разъёма стороны: корпус из базы разъёмов (нет — подпись), цвета проводов по контактам. */
 export type FaceThumb = { key: string; label: string; housing: ConnectorHousing | null; byPin: Record<number, string> | null };
 export type TubeThumb = { key: string; label: string; count: number };
@@ -574,7 +574,7 @@ export function schemeArt(specs: readonly OpSpec[], ends: readonly PinoutEnd[], 
     const cable = cableOf.get(unit.idx);
     if (!cable) { items.push({ thumb: single[index], units: [unit] }); return; }
     const piece = `${unit.idx}:${Math.floor(unit.unit / cable.cores)}`;
-    const core = { color: unit.color ?? "#6b7c86", label: `${unit.num}${unit.colorName ? ` ${unit.colorName}` : ""} · ${single[index].label}` };
+    const core = { color: unit.color ?? "#6b7c86", label: `${unit.num}${unit.colorName ? ` ${unit.colorName}` : ""} · ${single[index].label}`, ...(unit.stripe ? { stripe: unit.stripe } : {}) };
     const have = pieces.get(piece);
     if (have) { have.units.push(unit); have.thumb.cable!.cores.push(core); return; }
     const item = { thumb: { ...single[index], key: `cable-${piece}`, label: cable.mark || unit.name || "кабель", cable: { cores: [core], sub: "" } }, units: [unit] };

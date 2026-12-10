@@ -37,7 +37,11 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
       const colors = pos == null ? [] : colorsOf(pos);
       if (!colors.some(Boolean) || !Array.isArray(wire.pins)) return wire;
       changed = true;
-      return { ...wire, coreColors: colors, coreHex: colors.map((color) => coreColor(color || undefined)?.hex ?? "") };
+      // Название — как записано в документе: выданная карта со старым «бело-синий» без ревизии не меняет текст; двухцветная
+      // жила рисуется с полосой (`coreStripe`) — цвет тот же, картинка яснее.
+      const own = colors.map((color) => (color ? coreColor(color) : null));
+      return { ...wire, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
+        ...(own.some((item) => item?.stripe) ? { coreStripe: own.map((item) => item?.stripe ?? "") } : {}) };
     });
     return changed ? { ...operation, fields: { ...fields, wires: next } } : operation;
   });
@@ -46,6 +50,13 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
 /** Цвет жилы в контакте `pin` провода `wire` — hex; жилы без своего цвета и провода без цветов — "" (красят по наименованию). */
 export function pinCoreColor(wire: Row, pin: number): string {
   const pins = Array.isArray(wire.pins) ? wire.pins as number[] : [], hex = Array.isArray(wire.coreHex) ? wire.coreHex as unknown[] : [];
+  const at = pins.indexOf(pin);
+  return at >= 0 ? text(hex[at]) : "";
+}
+
+/** Полоса двухцветной жилы в контакте `pin` — hex; одноцветная и провод без цветов — "". */
+export function pinCoreStripe(wire: Row, pin: number): string {
+  const pins = Array.isArray(wire.pins) ? wire.pins as number[] : [], hex = Array.isArray(wire.coreStripe) ? wire.coreStripe as unknown[] : [];
   const at = pins.indexOf(pin);
   return at >= 0 ? text(hex[at]) : "";
 }

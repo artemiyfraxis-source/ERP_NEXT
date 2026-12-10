@@ -152,6 +152,38 @@ def test_another_pinout_issues_a_revision_that_names_it(drafts_api):  # noqa: F8
     assert PINOUT_FIELD in fields
 
 
+def _hookup_links() -> list[dict]:
+    """Links of a hookup-wire КБ exactly as the generator writes them (tcGenLogic connections_): wire, from, to only."""
+    end = lambda key, conn, pin: {"end": key, "conn": conn, "label": "", "pin": pin}  # noqa: E731
+    return [{"wire": "ПВ3", "from": end("А1", "PHR-2", pin), "to": end("В1", "XHP-2", pin)} for pin in (1, 2)]
+
+
+def test_rebuilding_an_issued_hookup_wire_card_with_no_edits_is_no_change(drafts_api):  # noqa: F811
+    # Ревью #1369: «Пересобрать» без правок у выданной КБ из монтажных проводов — ни изменений, ни ревизии. Связь хранит
+    # строку и жилу (`wirePos`, `unit`) только у цветного кабеля в оболочке; запиши генератор их и у проводов — та же
+    # сборка дала бы «Изменены параметры сборки: connections» и ревизию 2 (так было на a0485e054).
+    sessions, _clock, admin = drafts_api
+    config = {**deepcopy(GENERATOR), "connections": _hookup_links()}
+    issued, accepted = _issued(admin, config)
+    before = _counts(sessions)
+
+    preview = admin.post(f"/api/techcards/projects/{issued['id']}/build/preview", headers=_csrf(admin), json={
+        "version": issued["version"], "config": deepcopy(config), "accepted_warnings": accepted,
+    })
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["changes"] == []
+    again = _rebuild(admin, issued, config, accepted)
+    assert again.status_code == 200, again.text
+    assert again.json()["revision"] == 1 and _counts(sessions) == before
+
+    located = [{**link, "wirePos": 0, "unit": unit} for unit, link in enumerate(_hookup_links())]
+    changed = admin.post(f"/api/techcards/projects/{issued['id']}/build/preview", headers=_csrf(admin), json={
+        "version": issued["version"], "config": {**deepcopy(config), "connections": located}, "accepted_warnings": accepted,
+    })
+    assert changed.status_code == 200, changed.text
+    assert "Изменены параметры сборки: connections" in [item["field"] for item in changed.json()["changes"]]
+
+
 def test_rebuild_with_a_route_change_issues_one_revision_that_says_what_changed(drafts_api):  # noqa: F811
     _sessions, _clock, admin = drafts_api
     issued, accepted = _issued(admin)

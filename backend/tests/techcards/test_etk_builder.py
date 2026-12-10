@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from app.modules.techcards.etk_builder import _resolve_card, _result_name, _suffix, _term_count, _topology, build_etk
+from app.modules.techcards.etk_builder import (
+    CABLE_CUT_CARD_WARNING, _resolve_card, _result_name, _suffix, _term_count, _topology, build_etk,
+)
 from app.modules.techcards.operation_cards import OperationCardStep, OperationCardTemplate, parse_operation_library
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardValidationError, operation_key
 from app.modules.references.technology import TerminalRecord
@@ -673,6 +675,67 @@ def test_usb_core_strip_of_776k_kb2_reaches_the_etk_per_end():
     assert ops[0]["fields"]["strip"] == {"a": True, "b": True, "lenA": "15", "lenB": "10"}
     assert ops[1]["fields"]["strip"] == {"a": True, "b": False, "lenA": "", "lenB": "", "coreA": "3–4"}
     assert ops[2]["fields"]["strip"] == {"a": False, "b": True, "lenA": "", "lenB": "", "coreB": "3–4"}
+
+
+def test_shield_choice_of_a_multicore_cable_reaches_its_twist_operation():
+    # 10.12.2026 (713К.4, B05): экран многожильного кабеля — изолировать, на корпус или на контакт; выбор в распиновке
+    # генератора, строка «Экран» в параметрах операции. Без выбора (старые карты) — поля нет.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4,
+            "coreColors": ["белый", "коричневый", "зелёный", "белый/синий"]}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [
+        {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}},
+        {"type": "stripCable", "opNum": "STRIP_CABLE_sheld", "side": "A", "tutCount": 1, "shieldNote": " скрутить в вывод, на корпус "},
+        {"type": "stripCable", "opNum": "STRIP_CABLE_sheld", "side": "B", "tutCount": 1},
+    ]}
+    ops = build_etk(config, CARDS, operation_library_commit="x")["operations"]
+    assert ops[1]["fields"]["shield"] == {"note": "скрутить в вывод, на корпус"}
+    assert "shield" not in ops[2]["fields"]
+    assert "shield" not in ops[0]["fields"]
+
+
+def test_multicore_rotor_cut_without_its_card_is_said_in_the_document():
+    # Review of #1369 (713К.4 B06): the generator asks for CUT_CABLE+2strip (`cardWant`); the library has none, the coax
+    # card stands in — a build warning in the ETK (sheet and print), not only a note in the generator's PF scheme.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4}
+    cut = {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [{**cut, "cardWant": "CUT_CABLE+2strip"}]}
+    warnings = build_etk(config, CARDS, operation_library_commit="x")["warnings"]
+    assert "Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля" in warnings
+    assert sum("многожильного" in item for item in warnings) == 1
+    # a card built before 10.12 (no `cardWant`) — the same document as before
+    assert not any("многожильного" in item for item in build_etk({**config, "ops": [cut]}, CARDS, operation_library_commit="x")["warnings"])
+
+
+def _cable_warnings(config: dict) -> list[str]:
+    return [item for item in build_etk(config, CARDS, operation_library_commit="x")["warnings"] if "многожильного" in item]
+
+
+def test_multicore_rotor_cut_warning_without_cores_and_with_a_card_picked_by_hand():
+    # Review of #1369, round 2: one rule with the generator's «Проверка». RJ configs carry no `cores` — the warning stays;
+    # a card the technologist picked by hand that is not a coax card — no «показана карта резки коаксиального кабеля».
+    lan = {"name": "FTP 4x2x0,5", "art": "FTP 4x2x0,5", "qty": 1, "length": 300}
+    cut = {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [lan], "cardWant": "CUT_CABLE+2strip",
+           "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [lan], "ops": [cut]}
+    assert _cable_warnings(config) == [f"Кабель 1: {CABLE_CUT_CARD_WARNING}"]
+    by_hand = {**config, "ops": [{**cut, "opNum": "CUT_WIRE+2strip"}]}
+    assert _cable_warnings(by_hand) == []
+
+
+def test_shield_to_the_case_is_a_row_of_the_connection_table():
+    # Review of #1369 (B05): «экран → корпус А1» — the fitter sees it in the connection table; the row has the case end
+    # only (no contact number is made up). Cards without `caseLinks` (all built before 10.12) keep their table.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4}
+    end = lambda key, pin: {"end": key, "conn": "XHP-4", "label": "", "pin": pin}  # noqa: E731
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [
+        {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}],
+        "connections": [{"wire": "LiYCY 4x0,5 · белый", "from": end("А1", 1), "to": end("В1", 1), "wirePos": 0, "unit": 0}]}
+    before = build_etk(config, CARDS, operation_library_commit="x")["connections"]
+    assert before == [{"wire": "LiYCY 4x0,5 · белый", "from": end("А1", 1), "to": end("В1", 1)}]
+    cased = {**config, "caseLinks": [{"wire": "LiYCY 4x0,5 · экран", "wirePos": 0, "unit": 4, "to": {"end": "А1", "conn": "XHP-4", "label": ""}},
+                                     {"wire": "", "to": {"end": " "}}]}
+    rows = build_etk(cased, CARDS, operation_library_commit="x")["connections"]
+    assert rows == [*before, {"wire": "LiYCY 4x0,5 · экран", "shield": True, "to": {"end": "А1", "conn": "XHP-4", "label": "", "case": True}}]
 
 
 def test_tinned_free_end_of_the_cut_crimp_takes_the_tin_strip_length():

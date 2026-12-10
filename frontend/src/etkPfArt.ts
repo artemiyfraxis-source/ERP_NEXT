@@ -87,12 +87,12 @@ export function etkCutCable(operation: Row, config: Row): WireThumb | null {
     const names = (Array.isArray(wire.coreColors) ? wire.coreColors : Array.isArray(source.coreColors) ? source.coreColors : []) as unknown[];
     const label = str(wire.art || wire.name) || "кабель";
     const base = wireColorKnown(wire.name || wire.art) ?? "#6b7c86";
-    const colors = Array.from({ length: cores }, (_, k) => coreColor(str(names[k]))?.hex ?? base);
+    const colors = Array.from({ length: cores }, (_, k) => coreColor(str(names[k])));
     const ends = etkCutEnds(operation);
     return {
       key: label, label, title: `${label} · ${cores} ${coresWord(cores)}`,
       color: base, left: END_ART[ends.a.kind], right: END_ART[ends.b.kind],
-      cable: { cores: colors.map((color, k) => ({ color, label: str(names[k]) })), sub: "" },
+      cable: { cores: colors.map((color, k) => ({ color: color?.hex ?? base, label: color?.name ?? str(names[k]), ...(color?.stripe ? { stripe: color.stripe } : {}) })), sub: "" },
     };
   }
   return null;

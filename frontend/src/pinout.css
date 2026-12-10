@@ -181,6 +181,21 @@
 .cable-colors-row .swatch-row { gap: 4px; }
 .cable-colors-pop .swatch { width: 20px; height: 20px; }
 .cable-colors-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+/* 10.12: подписанная кнопка «Цвета жил: 4 из 4 · DIN 47100 ▾»; не все жилы с цветом — янтарная рамка. */
+.cable-colors-sum { font-weight: 600; font-variant-numeric: tabular-nums; }
+.cable-colors-caret { margin-left: auto; color: var(--muted-foreground); }
+.cable-colors-btn.is-warn { border-color: color-mix(in srgb, var(--tone-warn) 60%, var(--border)); background: color-mix(in srgb, var(--tone-warn) 8%, var(--card)); }
+.cable-colors-btn.is-warn .cable-colors-sum { color: var(--tone-warn); }
+.cable-colors-source { display: flex; align-items: center; gap: 12px; font-size: 12.5px; }
+.cable-colors-scheme { display: grid; gap: 4px; justify-items: start; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card);
+  color: var(--foreground); font: inherit; font-size: 12.5px; cursor: pointer; text-align: left; }
+.cable-colors-scheme:hover { border-color: var(--primary); }
+.cable-colors-scheme[aria-pressed="true"] { border-color: var(--primary); background: var(--accent); }
+.cable-colors-scheme:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cable-colors-scheme-name { font-weight: 600; }
+.cable-colors-scheme-dots { display: inline-flex; align-items: center; gap: 2px; }
+.cable-colors-scheme-dots .pin-swatch { width: 10px; height: 10px; }
+.cable-colors-layer { display: flex; align-items: center; gap: 8px; font-size: 12.5px; }
 @media (pointer: coarse) { .pin-color-pop .swatch, .tcgen .pin-color-dot { width: 40px; height: 40px; } .cable-colors-btn { min-height: 40px; }
   /* Кружок под палец шире — место под него на чипе тоже, чтобы он не наезжал на номер провода. */
   .tcgen .pin-chip-wire .pin-swatch.is-spacer { width: 30px; }
@@ -208,3 +223,8 @@
 .pin-ghost { position: fixed; z-index: 60; display: inline-flex; align-items: center; gap: 6px; padding: 2px 8px; border: 1px solid var(--primary); border-radius: 8px;
   background: var(--card); font-size: 12.5px; pointer-events: none; box-shadow: 0 2px 8px rgb(0 0 0 / 18%); }
 .tcgen .pin-chip-wire .pin-num::before, .tcgen .pin-hand .pin-num::before { content: "№\00a0"; font-weight: 400; color: var(--muted-foreground); }
+/* Экран (10.12): «изолировать / на корпус / на контакт…» — рядом с чипом экрана, своей шириной. */
+.tcgen .pin-chip-wrap .pin-shield-to { flex: none; width: auto; min-width: 0; align-self: center; height: 30px; margin-left: 6px; padding: 0 6px; font-size: 12.5px; }
+.tcgen .pin-chip-wrap:has(.pin-shield-to) .pin-chip-wire { flex: 1 0 auto; }
+/* Подпись слева, кнопки — справа. */
+.cable-colors-pop .pin-color-foot > span:first-child { margin-right: auto; }
