@@ -1056,3 +1056,33 @@ it("renderAll puts every row in the table with no «Показать ещё»; t
   expect(screen.getAllByRole("row")).toHaveLength(201);
   expect(screen.getByRole("button", { name: "Показать ещё" })).toBeInTheDocument();
 });
+
+describe("server-paged lists: countText, exportValue, openRow", () => {
+  it("keeps the footer and the export as they were without the new props", () => {
+    render(<DataTable rows={rows} columns={columns} rowKey={(row) => row.id} />);
+    expect(screen.getByText("Показано 3 из 3")).toBeInTheDocument();
+    expect(tableText(rows.slice(0, 1), columns.slice(0, 3))).toBe("Наименование\tПоставщик\tКол-во\r\nРазъём JST XH\tЧип и Дип\t10\r\n");
+  });
+
+  it("words the footer by countText while no client filter narrows the rows", () => {
+    render(<DataTable rows={rows} columns={columns} rowKey={(row) => row.id} countText={(shown) => `Показано ${shown} КБ из 120`} />);
+    expect(screen.getByText("Показано 3 КБ из 120")).toBeInTheDocument();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Molex" } });
+    expect(screen.getByText("Показано 1 из 1 (всего 3)")).toBeInTheDocument();
+  });
+
+  it("exports exportValue instead of the raw value", () => {
+    const dated: DataColumn<Row>[] = [{ key: "qty", title: "Кол-во", value: (row) => row.qty, numeric: true, exportValue: (row) => `${row.qty},5` }];
+    expect(tableText(rows.slice(0, 2), dated)).toBe("Кол-во\r\n10,5\r\n2,5\r\n");
+  });
+
+  it("opens the row of openRow and opens it again on a new object after the user collapsed it", () => {
+    const detail = (row: Row) => <p>Подробно: {row.name}</p>;
+    const view = render(<DataTable rows={rows} columns={columns} rowKey={(row) => row.id} renderDetail={detail} openRow={{ key: "3" }} />);
+    expect(screen.getByText("Подробно: Разъём Molex")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Разъём Molex"));
+    expect(screen.queryByText("Подробно: Разъём Molex")).not.toBeInTheDocument();
+    view.rerender(<DataTable rows={rows} columns={columns} rowKey={(row) => row.id} renderDetail={detail} openRow={{ key: "3" }} />);
+    expect(screen.getByText("Подробно: Разъём Molex")).toBeInTheDocument();
+  });
+});

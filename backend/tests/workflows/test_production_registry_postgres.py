@@ -228,11 +228,17 @@ def test_list_without_filters_counts_every_group_in_pieces(api):
     archive = _group(body, "КБ3")
     assert archive["archive"] == 10 and archive["numbered"] == 10 and archive["items"] == 10 and archive["tasks"] == []
     assert archive["counts"]["Отгружено"] == 8 and archive["counts"]["Сдано на ГП"] == 4 and archive["unnumbered"] == 2
-    assert archive["no_qc"] == 8 and archive["date_from"] == "2026-10-02" and archive["date_to"] == "2026-10-09"
+    assert archive["no_qc"] == 0 and archive["date_from"] == "2026-10-02" and archive["date_to"] == "2026-10-09"
     bare = _group(body, "КБ7")
     assert bare["no_serials"] is True and bare["counts"]["Отгружено"] == 1500 and bare["counts"]["Сдано на ГП"] == 500
     assert body["counts"]["Отгружено"] == 3 + 8 + 1500 and body["projects"] == [BARE_PROJECT, PROJECT]
-    assert [group["last"] for group in body["groups"]] == sorted((group["last"] for group in body["groups"]), reverse=True)
+    # Заказы — свежие первыми, КБ внутри заказа — по номеру.
+    fresh = {}
+    for group in body["groups"]:
+        fresh[group["project"]] = max(fresh.get(group["project"], ""), group["last"])
+    order = [(group["project"], group["item"]) for group in body["groups"]]
+    newest = sorted(sorted(fresh), key=lambda project: fresh[project], reverse=True)
+    assert order == sorted(order, key=lambda pair: (newest.index(pair[0]), int(pair[1][2:])))
 
 
 def test_cancelled_tasks_are_shown_on_request_only(api):
@@ -264,9 +270,11 @@ def test_word_search_and_period_filter(api):
 
 def test_exact_search_by_serial_and_by_archive_number(api):
     serial = api.listing(q="frx.831k.1.кб1.1")
-    assert [group["item"] for group in serial["groups"]] == ["КБ1"]
+    assert [group["item"] for group in serial["groups"]] == ["КБ1"] and serial["items"] == 1
+    assert serial["groups"][0]["unnumbered"] == 0 and sum(serial["counts"].values()) == 1
     archived = api.listing(q="FRX.831К.1.КБ3.009")
-    assert [group["item"] for group in archived["groups"]] == ["КБ3"]
+    assert [group["item"] for group in archived["groups"]] == ["КБ3"] and archived["items"] == 1
+    assert {name: count for name, count in archived["counts"].items() if count} == {"Сдано на ГП": 1}
     assert api.listing(q="FRX.831К.1.КБ3.99")["total"] == 0
     by_serial = api.card("КБ1", q="FRX.831К.1.КБ1.1")
     assert by_serial["shown"] == 1 and by_serial["rows"][0]["factory_number"] == "FRX.831К.1.КБ1.1"
