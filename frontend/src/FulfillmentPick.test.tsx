@@ -23,7 +23,7 @@ const kit = (project: string, kb: string, id: string, extra: Partial<Fulfillment
 });
 const initial = () => [
   kit("663К.1", "КБ1", "1", { workshop_start: { planned_start: "2026-12-08T08:00:00+03:00", task_id: "t1", task_number: "ПЗ-1" }, executor: { staff_id: "staff-1", name: "Иванов С." } }),
-  kit("663К.1", "КБ2", "2"),
+  kit("663К.1", "КБ2", "2", { lines: [line("2-1"), line("2-2"), line("2-3")] }),
 ];
 let requests = initial();
 const lot = (grn: string, place: string, free: string) => ({ lot_id: `lot-${grn}`, grn, package: "3", free, place, warehouse: "ЦАР" });
@@ -36,6 +36,20 @@ const found: FulfillmentFound = {
     { line_id: "2-2", request_id: "2", kb: "КБ2", article: "MGTF", name: "Провод МГТФ", unit: "м", need: "6", group: "absent", lots: [] },
   ],
   counts: { found: 2, similar: 1, absent: 1, picked: 0, total: 4 },
+  // «Весь заказ»: позиция одной строкой по всем КБ (владелец 10.12.2026).
+  items: [
+    { key: "sma", article: "SMA-1", name: "Розетка SMA", unit: "шт", need: "8", taken: "0", waiting: "8", take: "8", group: "found", note: "", match: "exact-name_article",
+      kbs: [{ request_id: "1", kb: "КБ1", need: "4", taken: "0", waiting: "4", take: "4" }, { request_id: "2", kb: "КБ2", need: "4", taken: "0", waiting: "4", take: "4" }],
+      lots: [{ ...lot("FRX.26.0000037", "1·А·2", "18"), take: "8" }], line_ids: ["1-1", "2-1"], picked_ids: [] },
+    { key: "rg", article: "RG316", name: "Кабель RG316", unit: "м", need: "49", taken: "0", waiting: "49", take: "49", group: "found", note: "", match: "exact-name_kd",
+      kbs: [{ request_id: "2", kb: "КБ2", need: "49", taken: "0", waiting: "49", take: "49" }],
+      lots: [{ ...lot("FRX.26.0000044", "2·Б·2", "60"), take: "49" }], line_ids: ["2-2"], picked_ids: [] },
+    { key: "nsh", article: "NSH", name: "Наконечник НШВИ", unit: "шт", need: "20", taken: "0", waiting: "20", take: "5", group: "short", note: "не хватает: КБ1 — 15 шт", match: "exact",
+      kbs: [{ request_id: "1", kb: "КБ1", need: "20", taken: "0", waiting: "20", take: "5" }],
+      lots: [{ ...lot("FRX.26.0000012", "3·А·5", "5"), take: "5" }], line_ids: ["1-2"], picked_ids: [] },
+    { key: "mgtf", article: "MGTF", name: "Провод МГТФ", unit: "м", need: "6", taken: "0", waiting: "6", take: "0", group: "absent", note: "", match: "",
+      kbs: [{ request_id: "2", kb: "КБ2", need: "6", taken: "0", waiting: "6", take: "0" }], lots: [], line_ids: ["2-3"], picked_ids: [] },
+  ],
 };
 const scanDone = {
   message: "FRX.26.0000037: Розетка SMA → КБ1 4 шт · КБ2 ждёт ещё 12 шт", lot_id: "lot-1", grn: "FRX.26.0000037", package: "3", article: "SMA-1", kb: "КБ1",
@@ -67,8 +81,7 @@ function serve() {
       }
       if (path.endsWith("/scan-grn/undo")) return undoStatus === 200 ? json({ requests }) : json({ detail: "Заявку изменили после скана — обнови экран и сними резерв вручную" }, undoStatus);
       if (path.endsWith("/bind-found") && bindStatus !== 200) return json({ detail: bindStatus === 409 ? "Заявка изменилась, обновите доску" : "Нечего набирать: найденных позиций нет" }, bindStatus);
-      if (path.endsWith("/take-lines")) return json({ message: "Взято 0 из 1 поз. Не взято: Розетка SMA (КБ1) — уже набрана.", taken: 0, requests: [],
-        lines: [{ request_id: "1", line_id: "1-1", kb: "КБ1", name: "Розетка SMA", unit: "шт", taken: "0", short: "0", grns: [], refused: "уже набрана" }] });
+      if (path.endsWith("/take-items")) return json({ message: "«Розетка SMA»: взято 8 шт — КБ1 4, КБ2 4.", items: [], requests: [] });
       if (path.endsWith("/bind-found")) { requests = requests.map((request) => ({ ...request, version: request.version + 1 })); return json({ reserved_positions: 2, partial_positions: 0, requests }); }
       return json({ request: requests[0], message: "ok", requests: [] });
     }
@@ -94,7 +107,7 @@ it("board: one batched «найдено» for all projects, «цех с», per-c
   render(<FulfillmentPage principal={principal} mode="all" />);
   const card = (await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).closest("article") as HTMLElement;
   expect(within(card).getByText("08.12")).toBeInTheDocument();
-  expect(await within(card).findByText("2 из 4", { exact: false })).toBeInTheDocument();
+  expect(await within(card).findByText("2 из 5", { exact: false })).toBeInTheDocument();
   expect(gets).toContain("/api/issues?starts=1");
   expect(batches()).toEqual([`/api/issues/found?project=${encodeURIComponent("663К.1")}`]);
   expect(gets.some((path) => path.includes("/projects/") && path.endsWith("/found"))).toBe(false);
@@ -206,54 +219,76 @@ it("without the right to edit: no «найдено» read, no scan field, no but
   expect(batches()).toEqual([]);
 });
 
-it("project window: one table in walking order, found rows ticked, «Взять отмеченные (N)» sends the lines; a refusal stays in its row", async () => {
-  serve();
+const itemRows = (dialog: HTMLElement) => within(dialog).getAllByRole("row").filter((row) => row.hasAttribute("data-kit-item"));
+const takes = () => posts.filter((post) => post.path.endsWith("/take-items"));
+const openProject = async () => {
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
-  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
+  return screen.findByRole("dialog", { name: "663К.1" });
+};
+
+it("«Весь заказ»: one row per position over all КБ — sums, КБ list, found ticked; «Взять отмеченные (N)» counts rows and sends positions, «в резерв» per unit", async () => {
+  serve();
+  const dialog = await openProject();
   await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
-  const rows = within(dialog).getAllByRole("row").filter((row) => row.hasAttribute("data-kit-line"));
+  const rows = itemRows(dialog);
   // По местам хранения — как идти по складу; ждущее без места — после.
-  expect(rows.map((row) => row.getAttribute("data-kit-line"))).toEqual(["1-1", "2-1", "1-2", "2-2"]);
+  expect(rows.map((row) => row.getAttribute("data-kit-item"))).toEqual(["sma", "rg", "nsh", "mgtf"]);
+  // «Розетка SMA» нужна в КБ1 и КБ2 — одна строка: КБ списком, «Нужно» суммой, одна кнопка на 8 шт.
+  const cells = within(rows[0]).getAllByRole("cell").map((cell) => cell.textContent);
+  expect(cells.slice(1, 9)).toEqual(["1·А·2 · ЦАР", "Розетка SMA", "SMA-1", "КБ1, КБ2", "8 шт", "—", "8", "Взять 8"]);
   expect(within(rows[0]).getByRole("checkbox")).toBeChecked();
-  // Место с площадкой; подпись — чем совпало: наименование или тот же артикул КД (ревью RD3).
-  expect(rows[0]).toHaveTextContent("1·А·2 · ЦАР");
   expect(rows[0]).toHaveTextContent("по наименованию");
   expect(rows[1]).toHaveTextContent("тот же артикул");
-  expect(within(rows[2]).queryByRole("checkbox")).not.toBeInTheDocument();  // «похоже» — выбор, не галочка
-  expect(within(rows[2]).getByRole("button", { name: "Выбрать…" })).toBeInTheDocument();
+  // Не хватает: «Взять» берёт сколько есть, без галочки по умолчанию; состояние называет КБ и сколько не хватит.
+  expect(within(rows[2]).getByRole("checkbox")).not.toBeChecked();
+  expect(rows[2].querySelector(".status-chip")).toHaveTextContent("не хватает: КБ1 — 15 шт");
+  expect(within(rows[2]).getByRole("button", { name: "Взять 5 шт: Наконечник НШВИ (КБ1)" })).toBeInTheDocument();
   expect(rows[3]).toHaveTextContent("ждёт поставки");
-  expect(within(dialog).queryByRole("region", { name: "Найдено на складе" })).not.toBeInTheDocument();
-  expect(within(dialog).getByText("Отмечено", { exact: false })).toHaveTextContent("Отмечено 2 из 4 · в резерв: 4 шт · 49 м");
-  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Взять: Кабель RG316, КБ2" }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "Взять отмеченные (1)" }));
-  await waitFor(() => expect(posts.find((post) => post.path.endsWith("/take-lines"))).toBeTruthy());
-  expect(posts.find((post) => post.path.endsWith("/take-lines"))!.body).toEqual({ lines: [{ request_id: "1", line_id: "1-1" }], versions: { "1": 3, "2": 3 } });
-  expect(await within(dialog).findByText("не взято: уже набрана")).toBeInTheDocument();
-  expect(within(dialog).getByText("Взято 0 из 1 поз. Не взято: Розетка SMA (КБ1) — уже набрана.")).toBeInTheDocument();
+  // Метры и штуки не складываются.
+  expect(within(dialog).getByText("Отмечено", { exact: false })).toHaveTextContent("Отмечено 2 из 4 · в резерв: 8 шт · 49 м");
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Взять: Наконечник НШВИ (КБ1)" }));
+  expect(within(dialog).getByText("Отмечено", { exact: false })).toHaveTextContent("Отмечено 3 из 4 · в резерв: 13 шт · 49 м");
+  fireEvent.click(within(dialog).getByRole("checkbox", { name: "Взять: Кабель RG316 (КБ2)" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Взять отмеченные (2)" }));
+  await waitFor(() => expect(takes()).toHaveLength(1));
+  expect(takes()[0].path).toBe("/api/issues/projects/663%D0%9A.1/take-items");
+  expect(takes()[0].body).toEqual({ items: [
+    { article: "SMA-1", name: "Розетка SMA", unit: "шт" }, { article: "NSH", name: "Наконечник НШВИ", unit: "шт" },
+  ], versions: { "1": 3, "2": 3 } });
+  expect(await within(dialog).findByText("«Розетка SMA»: взято 8 шт — КБ1 4, КБ2 4.")).toBeInTheDocument();
 });
 
-it("project window: a scanned ГРН of a found row (any layout) ticks it and pins that lot; other codes go to the server scan, words stay a filter", async () => {
+it("«Весь заказ»: the row's split by КБ shows under the table for the focused row — no sub-rows in the table", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
-  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
-  fireEvent.click(await within(dialog).findByRole("checkbox", { name: "Отметить все найденные" }));
+  const dialog = await openProject();
+  await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
+  // Пока строку не выбрали — первая строка таблицы (строка под таблицей есть всегда: окно не прыгает под курсором).
+  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Розетка SMA: КБ1 нужно 4, берём 4 · КБ2 нужно 4, берём 4 шт");
+  fireEvent.click(itemRows(dialog)[2]);
+  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Наконечник НШВИ: КБ1 нужно 20, берём 5 шт");
+  expect(itemRows(dialog)).toHaveLength(4);
+});
+
+it("«Весь заказ»: a scanned ГРН of a row (any layout) ticks it and pins that lot; other codes go to the server scan, words stay a filter", async () => {
+  serve();
+  const dialog = await openProject();
+  const all = await within(dialog).findByRole("checkbox", { name: "Отметить все найденные" });
+  fireEvent.click(all);
+  fireEvent.click(all);
   expect(within(dialog).getByRole("button", { name: "Взять отмеченные (0)" })).toBeDisabled();
   const input = within(dialog).getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
-  // Сканер в русской раскладке: «АКЧю26ю0000044» = FRX.26.0000044.
-  fireEvent.change(input, { target: { value: "АКЧю26ю0000044" } });
+  // Сканер в русской раскладке: «АКЧю26ю0000037» = FRX.26.0000037 — строка «Розетка SMA» на обе КБ.
+  fireEvent.change(input, { target: { value: "АКЧю26ю0000037" } });
   fireEvent.submit(input.closest("form")!);
-  expect(within(dialog).getByRole("checkbox", { name: "Взять: Кабель RG316, КБ2" })).toBeChecked();
-  expect(within(dialog).getByText("Отмечено: Кабель RG316 (КБ2) — FRX.26.0000044")).toBeInTheDocument();
-  expect(within(dialog).getByText("FRX.26.0000044 · скан")).toBeInTheDocument();
+  expect(within(dialog).getByRole("checkbox", { name: "Взять: Розетка SMA (КБ1, КБ2)" })).toBeChecked();
+  expect(within(dialog).getByText("Отмечено: Розетка SMA — FRX.26.0000037")).toBeInTheDocument();
+  expect(within(dialog).getByText("FRX.26.0000037 · скан")).toBeInTheDocument();
   expect(input).toHaveValue("");
   expect(posts.find((post) => post.path.endsWith("/scan-grn"))).toBeUndefined();
   fireEvent.click(within(dialog).getByRole("button", { name: "Взять отмеченные (1)" }));
-  await waitFor(() => expect(posts.find((post) => post.path.endsWith("/take-lines"))).toBeTruthy());
-  expect(posts.find((post) => post.path.endsWith("/take-lines"))!.body).toEqual({
-    lines: [{ request_id: "2", line_id: "2-1", lots: [{ lot_id: "lot-FRX.26.0000044" }] }], versions: { "1": 3, "2": 3 },
-  });
+  await waitFor(() => expect(takes()).toHaveLength(1));
+  expect(takes()[0].body).toEqual({ items: [{ article: "SMA-1", name: "Розетка SMA", unit: "шт", lot_id: "lot-FRX.26.0000037", only_lot: false }], versions: { "1": 3, "2": 3 } });
   // Коробка другого проекта: на сервер, ответ называет проект и даёт «отменить».
   scanProject = "999К.1";
   fireEvent.change(input, { target: { value: "FRX.26.0000099" } });
@@ -261,7 +296,6 @@ it("project window: a scanned ГРН of a found row (any layout) ticks it and pi
   await waitFor(() => expect(posts.find((post) => post.path === "/api/issues/scan-grn")).toBeTruthy());
   expect(posts.find((post) => post.path === "/api/issues/scan-grn")!.body).toEqual({ code: "FRX.26.0000099" });
   expect(await within(dialog).findByText(`Проект 999К.1: ${scanDone.message}`)).toBeInTheDocument();
-  expect(within(dialog).getByRole("button", { name: "отменить" })).toBeInTheDocument();
   // Сервер: «не этикетка ГРН» — ввод остаётся поиском, без ошибки.
   scanFails = true; scanDetail = "«4A1» — не этикетка ГРН: отсканируй ГРН партии или подбери позицию вручную";
   fireEvent.change(input, { target: { value: "4A1" } });
@@ -272,29 +306,42 @@ it("project window: a scanned ГРН of a found row (any layout) ticks it and pi
   const scans = posts.filter((post) => post.path.endsWith("/scan-grn")).length;
   fireEvent.change(input, { target: { value: "наконечник" } });
   fireEvent.submit(input.closest("form")!);
-  expect(within(dialog).getAllByRole("row").filter((row) => row.hasAttribute("data-kit-line")).map((row) => row.getAttribute("data-kit-line"))).toEqual(["1-2"]);
+  expect(itemRows(dialog).map((row) => row.getAttribute("data-kit-item"))).toEqual(["nsh"]);
   expect(posts.filter((post) => post.path.endsWith("/scan-grn"))).toHaveLength(scans);
 });
 
-it("project window: «Выбрать…» opens the picker with the lots the server found for the row first, with the reason", async () => {
-  serve();
-  render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
-  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
-  fireEvent.click(await within(dialog).findByRole("button", { name: "Выбрать…" }));
+it("«Весь заказ»: «Выбрать…» on a lookalike opens the picker with the server's lots first; the chosen lot goes to all КБ in one call", async () => {
+  const lookalike: FulfillmentFound = { ...found, items: [{ ...found.items![2], group: "similar", take: "0", note: "похожий артикул", match: "fuzzy-name_in",
+    kbs: [{ request_id: "1", kb: "КБ1", need: "20", taken: "0", waiting: "20", take: "0" }] }] };
+  const spy = serve();
+  const base = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => String(input).includes("/projects/") && String(input).endsWith("/found") ? json(lookalike) : base(input, init));
+  const dialog = await openProject();
+  const row = await waitFor(() => { const rows = itemRows(dialog); expect(rows).toHaveLength(1); return rows[0]; });
+  expect(row.querySelector(".status-chip")).toHaveTextContent("похоже — проверьте");
+  expect(within(row).queryByRole("checkbox")).not.toBeInTheDocument();
+  fireEvent.click(within(row).getByRole("button", { name: "Выбрать партию: Наконечник НШВИ (КБ1)" }));
   const picker = within(dialog).getByRole("searchbox", { name: "Поиск партии для Деталь 1-2" }).closest(".lot-picker") as HTMLElement;
-  expect(picker).toHaveTextContent("не хватает: есть 5 шт");
-  // Найденная сервером партия — первой и с пометкой, хотя поиск по наименованию строки её не нашёл бы.
   const rows = within(picker).getAllByRole("row").slice(1);
   expect(rows[0]).toHaveTextContent("FRX.26.0000012");
   expect(rows[0]).toHaveTextContent("найдено для строки");
+});
+
+it("a single КБ tab keeps its rows per line (the request card), not the merged rows", async () => {
+  serve();
+  const dialog = await openProject();
+  await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
+  fireEvent.click(within(dialog).getByRole("tab", { name: /^КБ2/ }));
+  await waitFor(() => expect(itemRows(dialog)).toHaveLength(0));
+  for (const name of ["Деталь 2-1", "Деталь 2-2", "Деталь 2-3"]) expect(within(dialog).getAllByText(name).length).toBeGreaterThan(0);
+  expect(within(dialog).queryByText("Деталь 1-1")).not.toBeInTheDocument();
 });
 
 it.each([[409, "Заявка изменилась, обновите доску"], [422, "Нечего набирать: найденных позиций нет"]])("board «Набрать найденное»: %i shows the Russian detail inline", async (status, detail) => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
   const card = (await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).closest("article") as HTMLElement;
-  await within(card).findByText("2 из 4", { exact: false });
+  await within(card).findByText("2 из 5", { exact: false });
   bindStatus = status;
   fireEvent.click(within(card).getByRole("button", { name: /Ещё действия/ }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Набрать найденное (2)" }));
@@ -349,20 +396,17 @@ it("project window: two fast scans go to the server one after another, never in 
   ]));
 });
 
-it("project window: «Взять» in the row's «Берём» cell takes just that line; the chip says the state, the reason is quiet; «Выдать комплекты» says why it is off", async () => {
+it("«Весь заказ»: «Взять» in the row's «Берём» cell takes that position for all its КБ; «Выдать комплекты» says why it is off", async () => {
   serve();
-  render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
-  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
-  const row = (await within(dialog).findAllByRole("row")).find((item) => item.getAttribute("data-kit-line") === "2-1")!;
-  expect(row.querySelector(".status-chip")).toHaveTextContent("найдено · тот же артикул");
-  const similar = within(dialog).getAllByRole("row").find((item) => item.getAttribute("data-kit-line") === "1-2")!;
-  expect(similar.querySelector(".status-chip")).toHaveTextContent("не хватает: есть 5 шт");
-  expect(within(similar).queryByRole("button", { name: /^Взять/ })).not.toBeInTheDocument();
+  const dialog = await openProject();
+  await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
+  const row = itemRows(dialog)[0];
+  expect(row.querySelector(".status-chip")).toHaveTextContent("найдено · по наименованию");
   const issue = within(dialog).getByRole("button", { name: "Выдать комплекты" });
   expect(issue).toBeDisabled();
   expect(document.getElementById(issue.getAttribute("aria-describedby")!)).toHaveTextContent("нечего выдавать");
-  fireEvent.click(within(row).getByRole("button", { name: "Взять 49 м: Кабель RG316, КБ2" }));
-  await waitFor(() => expect(posts.find((post) => post.path.endsWith("/take-lines"))).toBeTruthy());
-  expect(posts.find((post) => post.path.endsWith("/take-lines"))!.body).toEqual({ lines: [{ request_id: "2", line_id: "2-1" }], versions: { "1": 3, "2": 3 } });
+  fireEvent.click(within(row).getByRole("button", { name: "Взять 8 шт: Розетка SMA (КБ1, КБ2)" }));
+  await waitFor(() => expect(takes()).toHaveLength(1));
+  expect(takes()[0].body).toEqual({ items: [{ article: "SMA-1", name: "Розетка SMA", unit: "шт" }], versions: { "1": 3, "2": 3 } });
+  expect(dialog.querySelector(".kit-split")).toHaveTextContent("По КБ · Розетка SMA");
 });

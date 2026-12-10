@@ -87,6 +87,7 @@ class FoundItem:
     match: str
     lots: tuple[FoundLot, ...]  # found/short — точные партии с `take`; similar — показанные первой ждущей строке
     line_ids: tuple[UUID, ...]  # ждущие строки, КБ по порядку
+    picked_ids: tuple[UUID, ...] = ()  # взятые строки (партия, «есть, не заведено», выдано) — для «Снять резерв» по КБ и ГРН
 
 
 def _exact_lots(matches: _Matches, line: FulfillmentLine, issuable) -> list[StockLot]:
@@ -186,11 +187,17 @@ def _items(
             group, note, match, shown = SIMILAR, similar.note, similar.match, similar.lots
         else:
             group, note, match, shown = ABSENT, "", "", ()
+        taken = sum((kb.taken for kb in item_kbs), ZERO)
+        if group in (SIMILAR, ABSENT) and taken > 0:
+            # Часть уже взята, точных партий больше нет: строка говорит, каким КБ и сколько не хватает (следующая партия
+            # продолжит с них), а не «партия занята» — её держат КБ этого же заказа.
+            note = short_note(item_kbs, first.unit)
         result.append(FoundItem(
             key=key, article=first.article, name=first.name, unit=first.unit, kbs=item_kbs,
-            need=sum((kb.need for kb in item_kbs), ZERO), taken=sum((kb.taken for kb in item_kbs), ZERO),
+            need=sum((kb.need for kb in item_kbs), ZERO), taken=taken,
             waiting=waiting, take=min(take, waiting), group=group, note=note, match=match, lots=tuple(shown),
             line_ids=tuple(line.id for _request, line in waiting_pairs),
+            picked_ids=tuple(line.id for _request, line in pairs if not line.waiting),
         ))
     return result
 

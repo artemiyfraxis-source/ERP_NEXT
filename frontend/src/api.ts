@@ -987,9 +987,31 @@ export interface FulfillmentTakeLine {
 export interface FulfillmentTakeResult { message: string; taken: number; partly?: number; lines: FulfillmentTakeLine[]; requests: FulfillmentRequest[] }
 /** Строка для «Взять отмеченные»; `lots` — партии, закреплённые сканом (сервер берёт их первыми, если они точные для строки). */
 export interface FulfillmentTakeRequestLine { request_id: string; line_id: string; lots?: Array<{ lot_id: string; quantity?: string }> }
+/** Позиция «на весь заказ» (владелец 10.12.2026): одинаковые артикул, наименование и единица во всех КБ одной строкой.
+    `take` — сколько резервирует одно «Взять», КБ по порядку (`kbs[].take` — кому); `short` — взять можно, но не всем. */
+export interface FulfillmentFoundItem {
+  key: string; article: string; name: string; unit: string;
+  need: string; taken: string; waiting: string; take: string;
+  group: "found" | "short" | "similar" | "absent" | "picked";
+  /** similar — почему «похоже»; short — «не хватает: КБ4 — 50 м, КБ5 — 120 м». */
+  note: string; match: string;
+  kbs: Array<{ request_id: string; kb: string; need: string; taken: string; waiting: string; take: string }>;
+  lots: FulfillmentFoundLot[];
+  /** Ждущие строки КБ по порядку и взятые строки (для «Снять резерв» по КБ и ГРН). */
+  line_ids: string[]; picked_ids?: string[];
+}
+/** «Взять» позиции на весь заказ: `lot_id` — выбранная («Выбрать…», `only_lot`) или отсканированная партия — первой. */
+export interface FulfillmentTakeItem { article: string; name: string; unit: string; lot_id?: string; only_lot?: boolean }
+export interface FulfillmentTakeItemsResult {
+  message: string;
+  items: Array<{ name: string; unit: string; taken: string; short: Array<{ kb: string; quantity: string }> }>;
+  requests: FulfillmentRequest[];
+}
 export interface FulfillmentFound {
   project: string;
   positions: FulfillmentFoundPosition[];
+  /** Окно проекта: позиции одной строкой по всем КБ. */
+  items?: FulfillmentFoundItem[];
   counts: { found: number; similar: number; absent: number; picked: number; total: number };
 }
 /** Результат «Скан ГРН»: что поставлено в резерв и чего КБ ещё ждёт; bindings/versions нужны для «отменить». */
@@ -4576,6 +4598,9 @@ export const fulfillmentApi = {
   /** «Взять отмеченные»: всё или с отчётом — сервер берёт найденные строки и называет остальные с причиной. */
   takeLines: (lines: FulfillmentTakeRequestLine[], versions: Record<string, number>) =>
     api<FulfillmentTakeResult>("/api/issues/take-lines", { method: "POST", body: JSON.stringify({ lines, versions }) }),
+  /** «Взять» на весь заказ: всё или ничего — партии раскладываются всем КБ позиции по порядку, каждой своей строкой. */
+  takeItems: (project: string, items: FulfillmentTakeItem[], versions: Record<string, number>) =>
+    api<FulfillmentTakeItemsResult>(`/api/issues/projects/${encodeURIComponent(project)}/take-items`, { method: "POST", body: JSON.stringify({ items, versions }) }),
   /** Доска: «найдено» для многих проектов одним запросом (склад читается один раз). */
   foundMany: (projects: string[], signal?: AbortSignal) =>
     api<{ projects: Record<string, FulfillmentFoundBrief> }>(`/api/issues/found?${projects.map((project) => `project=${encodeURIComponent(project)}`).join("&")}`, { signal }),

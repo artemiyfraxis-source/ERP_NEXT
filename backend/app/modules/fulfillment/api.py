@@ -1066,6 +1066,7 @@ def _item(item: FoundItem) -> dict:
             "place": lot.place, "warehouse": lot.warehouse, "take": _number(lot.take), "match": lot.match,
         } for lot in item.lots],
         "line_ids": [str(line_id) for line_id in item.line_ids],
+        "picked_ids": [str(line_id) for line_id in item.picked_ids],
     }
 
 
