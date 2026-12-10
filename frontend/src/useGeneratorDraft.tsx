@@ -413,7 +413,9 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
   const touch = () => { armed.current = true; };
   /** На корень формы: любое действие пользователя внутри неё — правка, которую стоит сохранять. */
   const bind = { onPointerDownCapture: touch, onClickCapture: touch, onKeyDownCapture: touch, onInputCapture: touch, onChangeCapture: touch };
-  return { open, clear, discard, bind, status, restored };
+  /** Пользователь уже трогал форму после её открытия (клик, ввод) — засев и автоподбор не в счёт. */
+  const touched = () => armed.current;
+  return { open, clear, discard, bind, status, restored, touched };
 }
 
 /** Строка у кнопки «Создать»: восстановленный черновик с «Отбросить» и состояние автосохранения. */

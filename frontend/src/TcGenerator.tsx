@@ -563,28 +563,38 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const [copySource, setCopySource] = useState<{ card: string; from: ProjectTechcard; snap: GenSnapshot } | null>(null);
   const [copyTaken, setCopyTaken] = useState<{ card: string; text: string } | null>(null);
   useEffect(() => {
-    setCopySource(null);
+    setCopySource(null); setCopyTaken(null);
     if (!emptyCard) return;
     let live = true;
     void (async () => {
       try {
         const { items } = await techcardsApi.list();
         for (const item of copySources(card, items || []).slice(0, 3)) {
-          const from = await techcardsApi.get(item.id);
+          // Не открылась одна карта-источник — пробуется следующая.
+          const from = await techcardsApi.get(item.id).catch(() => null);
           if (!live) return;
-          const config = from.document?.build_config;
-          const snap = manualFromConfig(config) ? null : snapshotFromConfig(config);
-          if (snap) { setCopySource({ card: card.id, from, snap }); return; }
+          const config = from?.document?.build_config;
+          const snap = !from || manualFromConfig(config) ? null : snapshotFromConfig(config);
+          if (from && snap) { setCopySource({ card: card.id, from, snap }); return; }
         }
       } catch { /* подсказка необязательна: без неё форма набирается, как раньше */ }
     })();
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [card.id, emptyCard]);
-  const copyOffer = copySource && copySource.card === card.id && emptyCard && refs && kit ? copySource : null;
+  const copyMatch = copySource && copySource.card === card.id && emptyCard && refs && kit ? snapshotKitMatch(components, copySource.snap) : null;
+  // Одинаковое название при другом составе — другое изделие: меньше половины состава — не предлагаем.
+  const copyOffer = copySource && copyMatch && copyMatch.same * 2 >= Math.max(copyMatch.total, 1) ? copySource : null;
+  // Форму уже правили или она открыта из черновика: перенос заменит введённое — только с подтверждением.
+  // Точка отсчёта — форма до первого действия человека (засев и автоподбор её ещё двигают).
+  const copyBase = useRef("");
+  const copyNow = copyOffer ? JSON.stringify(S) : "";
+  if (copyOffer && !draft.touched()) copyBase.current = copyNow;
+  const copyOverEdits = Boolean(copyOffer) && (Boolean(draft.restored) || (draft.touched() && copyNow !== copyBase.current));
   const copyName = copyOffer ? `${copyOffer.from.project} ${copyOffer.from.item_index}, ревизия ${copyOffer.from.revision}` : "";
   function takeCopy() {
     if (!copyOffer) return;
+    if (copyOverEdits && !window.confirm(`В форме уже есть ваши правки. Настройки из ${copyName} заменят всё введённое. Заменить?`)) return;
     const config = copyOffer.from.document?.build_config;
     const back = restoreFromSnapshot(components, initState(D), copyOffer.snap);
     // Те же шаги, что при открытии собранной карты со снимком формы: контроль КСВН и ОТК — из сборки источника.
@@ -2254,9 +2264,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
       {restoreLine.items.length > 0 && <details className="gen-restored-list"><summary>Не восстановлено — {restoreLine.items.length} {plural(restoreLine.items.length, "пункт", "пункта", "пунктов")}</summary>
         <ul>{restoreLine.items.map((item) => <li key={item}>{item}</li>)}</ul></details>}</div>}
     {step === "input" && copyTaken?.card === card.id && emptyCard && <div className="gen-restored" role="status">{copyTaken.text}</div>}
-    {step === "input" && copyOffer && copyTaken?.card !== card.id && <div className="gen-copy-offer" role="status">
-      <span>Это изделие уже выпускалось: <b>{copyOffer.from.project} {copyOffer.from.item_index}</b>, ревизия {copyOffer.from.revision} — {copyMatchText(snapshotKitMatch(components, copyOffer.snap))}.
-        Настройки заполнят форму заново; тираж останется из этого проекта.</span>
+    {step === "input" && copyOffer && copyTaken?.card !== card.id && <div className="gen-copy-offer" role="region" aria-label="Настройки из другого проекта">
+      <span>Это изделие уже выпускалось: <b>{copyOffer.from.project} {copyOffer.from.item_index}</b>, ревизия {copyOffer.from.revision} — {copyMatch ? copyMatchText(copyMatch) : ""}.
+        {copyOverEdits ? " В форме уже есть ваши правки — перенос заменит их." : " Настройки заполнят форму заново;"} {copyOverEdits ? "Тираж" : "тираж"} останется из этого проекта.</span>
       <button type="button" className="secondary small" onClick={takeCopy}>Взять настройки из {copyOffer.from.project} {copyOffer.from.item_index}</button>
     </div>}
     {step === "input" && topologyInvalid && <div className="error-banner" role="alert">{topologyProblems.map((text) => <div key={text}>{(S.topology?.tubes || []).reduce((message, tube, i) => message.replace(`Трубка ${tube.id}`, `Трубка ${i + 1}`), text)}</div>)}</div>}

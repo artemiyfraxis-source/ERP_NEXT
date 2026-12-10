@@ -97,3 +97,33 @@ it("no issued card of the same product — no offer, and the source card is not 
   expect(screen.queryByText(/Это изделие уже выпускалось/)).toBeNull();
   expect(reads).toEqual([]);
 });
+
+it("a form already edited is replaced only after the person confirms", async () => {
+  mockApi([issued, empty]);
+  render(<TcGenerator card={empty} kit={kit} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} />);
+  await screen.findByText(/Это изделие уже выпускалось/);
+  const connectors = () => document.querySelectorAll('[aria-label^="Удалить разъём"]').length;
+  // Правка формы: включён первый переключатель обработки.
+  const sw = document.querySelector<HTMLInputElement>(".gsw input:not(:checked)")!;
+  fireEvent.click(sw);
+  const edited = connectors();
+  expect(await screen.findByText(/В форме уже есть ваши правки — перенос заменит их/)).toBeInTheDocument();
+  const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "Взять настройки из 713К.4 КБ1" }));
+  expect(ask).toHaveBeenCalledWith(expect.stringContaining("заменят всё введённое"));
+  expect(connectors()).toBe(edited);
+  expect(screen.queryByText(/^Настройки взяты из/)).toBeNull();
+  ask.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "Взять настройки из 713К.4 КБ1" }));
+  expect(await screen.findByText(/^Настройки взяты из 713К\.4 КБ1, ревизия 35\./)).toBeInTheDocument();
+  expect(connectors()).toBe(6);
+});
+
+it("the same name over a different composition is another product — no offer", async () => {
+  mockApi([issued, empty]);
+  const other: KitsetBom = { ...kit, components: kit.components.slice(0, 2).map((c, i) => ({ ...c, art: `OTHER-${i}`, name: `Другое ${i}` })) };
+  render(<TcGenerator card={empty} kit={other} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} />);
+  await screen.findAllByRole("tab");
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  expect(screen.queryByText(/Это изделие уже выпускалось/)).toBeNull();
+});
