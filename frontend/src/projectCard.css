@@ -37,3 +37,24 @@
 .kit-journal-list li.empty { display: block; grid-column: 1 / -1; }
 .kit-history-head { margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
 .kit-run-edit { font-variant-numeric: tabular-nums; }
+/* Телефон-проход 10.12.2026 (PHONE-PROJ): строка фактов, «Ещё ▾», меню статуса, кнопка тиража. */
+@media (max-width: 720px) {
+  .pf-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; background: var(--border); }
+  .pf-fact { background: var(--card); border-right: 0; }
+  .pf-wide { grid-column: 1 / -1; max-width: none; }
+  .pf-value { white-space: normal; overflow-wrap: anywhere; }
+  /* Меню «Ещё ▾» привязано к шапке, а не к кнопке: список не выходит за левый край экрана. */
+  .kit-head { position: relative; }
+  .kit-head .kit-more { position: static; }
+  .kit-more .more-menu-list { left: 0; right: 0; min-width: 0; max-width: none; }
+  .kit-more .more-menu-list a, .kit-more .more-menu-list button { white-space: normal; height: auto; min-height: 40px; padding-top: 8px; padding-bottom: 8px; }
+}
+.kit-more .more-menu-list { max-width: calc(100vw - 16px); }
+.psm-ask { display: grid; gap: 8px; padding: 8px 10px; border-radius: 8px; background: var(--danger-soft); font-size: 13px; }
+.psm-ask-end { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+@media (pointer: coarse) {
+  .kit-run-edit { min-width: 44px; min-height: 44px; }
+  .kit-more .more-menu-list a, .kit-more .more-menu-list button { min-height: 44px; }
+  .proj-status-menu .psm-item, .proj-status-menu .psm-reason button, .proj-status-menu .psm-ask button { min-height: 44px; padding-left: 14px; padding-right: 14px; }
+  .proj-status-menu .psm-row { gap: 8px; }
+}

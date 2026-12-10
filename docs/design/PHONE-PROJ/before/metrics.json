@@ -1,0 +1,634 @@
+[
+ {
+  "w": "phone",
+  "name": "01-status-menu",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   14,
+   179,
+   335,
+   494
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "02-stage",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   271,
+   358,
+   303
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "03-qty",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   195,
+   358,
+   455
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "04-cancel",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   308,
+   358,
+   229
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "05-folder",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   330,
+   358,
+   185
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "07-more-menu",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   -60,
+   225,
+   206,
+   324
+  ],
+  "footBottom": null,
+  "clipped": [
+   "Открыть расчёт",
+   "Найти папку по расчёту",
+   "Подтянуть КД из папки",
+   "Обновить из расчёта",
+   "Оформить заявку из расчё",
+   "Заявка на отгрузку…",
+   "Ссылка на папку проекта…",
+   "Удалить проект…"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "09-tirazh",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   197,
+   358,
+   451
+  ],
+  "footBottom": 648,
+  "clipped": [
+   "Причина"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "12-grn",
+  "vw": 390,
+  "vh": 844,
+  "win": null,
+  "footBottom": null,
+  "clipped": [
+   "☰",
+   "Поиск",
+   "🔔\n2",
+   "Поиск по ERP\nCtrl+K",
+   "Главная",
+   "Сотрудники",
+   "Доступы",
+   "Системный журнал",
+   "▾\nПРОИЗВОДСТВО",
+   "Проекты",
+   "Ресурсное планирование",
+   "Оборудование",
+   "Задания",
+   "ОТК",
+   "Реестр изделий",
+   "▸\nСКЛАД\n· 4",
+   "▸\nСНАБЖЕНИЕ\n· 8",
+   "▸\nМЕНЕДЖМЕНТ\n· 1",
+   "▸\nСПРАВОЧНИКИ\n· 2",
+   "Моя карточка",
+   "Светлая",
+   "Тёмная",
+   "Выйти",
+   "← Проекты",
+   "Новый\n▾",
+   "Ещё ▾",
+   "Отправить на комплектаци",
+   "задать",
+   "Выпустить ТК",
+   "—",
+   "—",
+   "—",
+   "—",
+   "Где сейчас",
+   "Состав",
+   "Спецификация",
+   "Снабжение",
+   "Генератор",
+   "История",
+   "Отправить на комплектаци",
+   "Поиск по складу",
+   "Закрыть",
+   "Поиск: Спецификация КБ1",
+   "Наименование НВ4 0,5",
+   "Ссылка НВ4 0,5",
+   "На 1 шт НВ4 0,5",
+   "% брака НВ4 0,5",
+   "выбрать со склада"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "14-delivery",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   204,
+   358,
+   436
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "16-shipreq",
+  "vw": 390,
+  "vh": 844,
+  "win": [
+   16,
+   16,
+   358,
+   812
+  ],
+  "footBottom": null,
+  "clipped": [
+   "из карточки проекта\nЭДО\n",
+   "INPUT",
+   "Отмена",
+   "Создать заявку"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "card",
+  "vw": 390,
+  "vh": 844,
+  "win": null,
+  "footBottom": null,
+  "clipped": [
+   "Поиск по ERP\nCtrl+K",
+   "Главная",
+   "Сотрудники",
+   "Доступы",
+   "Системный журнал\n4",
+   "▾\nПРОИЗВОДСТВО",
+   "Проекты",
+   "Ресурсное планирование",
+   "Оборудование",
+   "Задания",
+   "ОТК",
+   "Реестр изделий",
+   "▸\nСКЛАД\n· 4",
+   "▸\nСНАБЖЕНИЕ\n· 8",
+   "▸\nМЕНЕДЖМЕНТ\n· 1",
+   "▸\nСПРАВОЧНИКИ\n· 2",
+   "Моя карточка",
+   "Светлая",
+   "Тёмная",
+   "Выйти"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "phone",
+  "name": "list",
+  "vw": 390,
+  "vh": 844,
+  "win": null,
+  "footBottom": null,
+  "clipped": [
+   "Поиск по ERP\nCtrl+K",
+   "Главная",
+   "Сотрудники",
+   "Доступы",
+   "Системный журнал\n4",
+   "▾\nПРОИЗВОДСТВО",
+   "Проекты",
+   "Ресурсное планирование",
+   "Оборудование",
+   "Задания",
+   "ОТК",
+   "Реестр изделий",
+   "▸\nСКЛАД\n· 4",
+   "▸\nСНАБЖЕНИЕ\n· 8",
+   "▸\nМЕНЕДЖМЕНТ\n· 1",
+   "▸\nСПРАВОЧНИКИ\n· 2",
+   "Моя карточка",
+   "Светлая",
+   "Тёмная",
+   "Выйти",
+   "Выпустить ТК",
+   "Новый\n▾",
+   "Выпустить ТК",
+   "Новый\n▾",
+   "Выпустить ТК"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "01-status-menu",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   449,
+   64,
+   420,
+   333
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "02-stage",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   323,
+   237,
+   720,
+   295
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "03-qty",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   323,
+   244,
+   720,
+   281
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "04-cancel",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   323,
+   282,
+   720,
+   204
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "05-folder",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   363,
+   300,
+   640,
+   169
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "07-more-menu",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   896,
+   66,
+   206,
+   282
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "09-tirazh",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   203,
+   174,
+   960,
+   420
+  ],
+  "footBottom": 594,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "12-grn",
+  "vw": 1366,
+  "vh": 768,
+  "win": null,
+  "footBottom": null,
+  "clipped": [
+   "Артикул КД",
+   "Тип",
+   "Наименование",
+   "Ссылка",
+   "На 1 шт",
+   "% брака",
+   "На партию",
+   "Ед.",
+   "ГРН склада",
+   "Наименование XHP-4",
+   "Ссылка XHP-4",
+   "На 1 шт XHP-4",
+   "% брака XHP-4",
+   "выбрать со склада",
+   "Наименование SXH-001T-P0",
+   "Ссылка SXH-001T-P0.6",
+   "На 1 шт SXH-001T-P0.6",
+   "% брака SXH-001T-P0.6",
+   "выбрать со склада",
+   "Наименование НВ4 0,5",
+   "Ссылка НВ4 0,5",
+   "На 1 шт НВ4 0,5",
+   "% брака НВ4 0,5",
+   "выбрать со склада"
+  ],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "14-delivery",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   283,
+   178,
+   800,
+   412
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "16-shipreq",
+  "vw": 1366,
+  "vh": 768,
+  "win": [
+   83,
+   100,
+   1200,
+   568
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "card",
+  "vw": 1366,
+  "vh": 768,
+  "win": null,
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "mid",
+  "name": "list",
+  "vw": 1366,
+  "vh": 768,
+  "win": null,
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "01-status-menu",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   449,
+   64,
+   420,
+   333
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "02-stage",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   920,
+   503,
+   720,
+   295
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "03-qty",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   920,
+   543,
+   720,
+   214
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "04-cancel",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   920,
+   548,
+   720,
+   204
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "05-folder",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   960,
+   566,
+   640,
+   169
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "07-more-menu",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   2090,
+   66,
+   206,
+   282
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "09-tirazh",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   800,
+   440,
+   960,
+   420
+  ],
+  "footBottom": 860,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "12-grn",
+  "vw": 2560,
+  "vh": 1300,
+  "win": null,
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "14-delivery",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   880,
+   444,
+   800,
+   412
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "16-shipreq",
+  "vw": 2560,
+  "vh": 1300,
+  "win": [
+   680,
+   366,
+   1200,
+   568
+  ],
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "card",
+  "vw": 2560,
+  "vh": 1300,
+  "win": null,
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ },
+ {
+  "w": "wide",
+  "name": "list",
+  "vw": 2560,
+  "vh": 1300,
+  "win": null,
+  "footBottom": null,
+  "clipped": [],
+  "pageScrollX": false
+ }
+]

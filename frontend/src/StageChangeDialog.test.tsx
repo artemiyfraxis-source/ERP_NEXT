@@ -354,7 +354,7 @@ describe("ProjectCloseDialog — отмена проекта с причиной
     render(<ProjectCloseDialog project="713К.4" value="Отменён" apply={apply} onClose={onClose} />);
     const dialog = screen.getByRole("dialog", { name: "Отменить проект 713К.4" });
     expect(screen.getByRole("heading", { name: "Отменить проект 713К.4?" })).toBeInTheDocument();
-    const confirm = screen.getByRole("button", { name: "Отменить проект" });
+    const confirm = screen.getByRole("button", { name: /^Отменить проект / });
     expect(confirm).toBeDisabled();
     fireEvent.change(screen.getByLabelText("Причина отмены проекта"), { target: { value: "   " } });
     expect(confirm).toBeDisabled();
@@ -364,7 +364,34 @@ describe("ProjectCloseDialog — отмена проекта с причиной
     expect(await screen.findByRole("alert")).toHaveTextContent("«Проекты» открыты на правку");
     expect(dialog).toBeInTheDocument();
     expect(onClose).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Не отменять" }));
+    // Причина набрана — «Отмена» сначала спрашивает, введённое не теряется молча (стандарт окон 09.12.2026).
+    fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText(/Закрыть без сохранения\?/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть без сохранения" }));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("is a standard window: × in the header, no «Закрыть» button, Esc asks while a reason is typed", () => {
+    const onClose = vi.fn();
+    render(<ProjectCloseDialog project="713К.4" value="Отменён" apply={vi.fn()} onClose={onClose} />);
+    expect(screen.queryByRole("button", { name: "Закрыть" })).toBeNull();
+    const footer = screen.getByRole("button", { name: /^Отменить проект / }).closest("footer")!;
+    expect(footer.querySelector("button.primary.danger")).not.toBeNull();
+    fireEvent.keyDown(screen.getByLabelText("Причина отмены проекта"), { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks before Esc and × drop a typed reason", () => {
+    const onClose = vi.fn();
+    render(<ProjectCloseDialog project="713К.4" value="Отменён" apply={vi.fn()} onClose={onClose} />);
+    fireEvent.change(screen.getByLabelText("Причина отмены проекта"), { target: { value: "дубль заказа" } });
+    fireEvent.keyDown(screen.getByLabelText("Причина отмены проекта"), { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByText(/Закрыть без сохранения\?/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Вернуться к правке" }));
+    fireEvent.click(screen.getByRole("button", { name: "Закрыть окно" }));
+    expect(screen.getByText(/Закрыть без сохранения\?/)).toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

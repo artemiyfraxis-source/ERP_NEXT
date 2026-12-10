@@ -6,9 +6,10 @@ import "./projectWindow.css";
    тело, закреплённая строка действий — опасное слева красным, «Отмена» и одна главная кнопка справа. Esc и × закрывают;
    если что-то введено — сначала спрашивают в самом окне (окна поверх окна нет). */
 
-export const WINDOW_WIDTHS = { narrow: 560, wide: 960, full: 1280 } as const;
+/** `table` — окно, где вносят строки таблицей («Поставка», выбор ГРН): до 96 % экрана, не шире 1760 px (владелец 10.12). */
+export const WINDOW_WIDTHS = { narrow: 560, wide: 960, full: 1280, table: "min(1760px, 96%)" } as const;
 
-export function ProjectWindow({ title, label, width = "narrow", dirty = false, busy = false, close, primary, danger, children, onSubmit }: {
+export function ProjectWindow({ title, label, width = "narrow", dirty = false, busy = false, close, primary, danger, confirming, children, onSubmit }: {
   title: ReactNode;
   /** Имя окна для чтения с экрана (без разметки). */
   label: string;
@@ -17,26 +18,39 @@ export function ProjectWindow({ title, label, width = "narrow", dirty = false, b
   dirty?: boolean;
   busy?: boolean;
   close: () => void;
-  /** Главная кнопка: глагол с числом; `disabled` — с причиной в `hint`. */
-  primary: { label: string; disabled?: boolean; hint?: string };
+  /** Главная кнопка: глагол с числом; `disabled` — с причиной в `hint`; `danger` — красная (необратимое: «Отменить проект 713К.4»).
+   *  Нет главной кнопки — действия живут в строках таблицы окна (выбор ГРН); внизу остаётся только «опасное» слева. */
+  primary?: { label: string; disabled?: boolean; hint?: string; danger?: boolean };
+  /** Слева в строке действий. Красная кнопка опасного действия — вместе с `confirming`: нажатие открывает подтверждение. */
   danger?: ReactNode;
+  /** Подтверждение опасного действия в самой строке действий (окна поверх окна нет): что произойдёт, «Вернуться», красный глагол. */
+  confirming?: { text: string; verb: string; run: () => void; back: () => void } | null;
   children: ReactNode;
   onSubmit: () => void;
 }) {
   const [asking, setAsking] = useState(false);
   const requestClose = () => {
     if (busy) return;
+    if (confirming) { confirming.back(); return; }
     if (dirty && !asking) { setAsking(true); return; }
     close();
   };
   return <PageWindow label={label} width={WINDOW_WIDTHS[width]} close={requestClose}>
-    <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && !primary.disabled) onSubmit(); }}>
+    <form className="pw-form" noValidate onSubmit={(event) => { event.preventDefault(); if (!busy && primary && !primary.disabled) onSubmit(); }}>
       <header className="pw-head">
         <h2>{title}</h2>
         <button type="button" className="pw-close" aria-label="Закрыть окно" disabled={busy} onClick={requestClose}>×</button>
       </header>
       <div className="pw-body">{children}</div>
-      {asking
+      {confirming
+        ? <footer className="pw-foot pw-ask" role="alert">
+          <span>{confirming.text}</span>
+          <span className="pw-foot-end">
+            <button type="button" className="secondary" autoFocus disabled={busy} onClick={confirming.back}>Вернуться</button>
+            <button type="button" className="primary danger" disabled={busy} onClick={confirming.run}>{confirming.verb}</button>
+          </span>
+        </footer>
+        : asking
         ? <footer className="pw-foot pw-ask" role="alert">
           <span>Закрыть без сохранения? Введённое пропадёт.</span>
           <span className="pw-foot-end">
@@ -44,13 +58,13 @@ export function ProjectWindow({ title, label, width = "narrow", dirty = false, b
             <button type="button" className="danger" onClick={close}>Закрыть без сохранения</button>
           </span>
         </footer>
-        : <footer className="pw-foot">
+        : (primary || danger) && <footer className="pw-foot">
           {danger && <span className="pw-foot-start">{danger}</span>}
-          <span className="pw-foot-end">
+          {primary && <span className="pw-foot-end">
             {primary.hint && primary.disabled && <span className="pw-hint">{primary.hint}</span>}
             <button type="button" className="secondary" disabled={busy} onClick={requestClose}>Отмена</button>
-            <button type="submit" className="primary" disabled={busy || primary.disabled}>{primary.label}</button>
-          </span>
+            <button type="submit" className={primary.danger ? "primary danger" : "primary"} disabled={busy || primary.disabled}>{primary.label}</button>
+          </span>}
         </footer>}
     </form>
   </PageWindow>;

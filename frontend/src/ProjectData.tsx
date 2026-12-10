@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryField, type DeliveryValues, type ItemAddressee, type ProjectAddressee } from "./api";
 import { PageWindow } from "./PageWindow";
+import { ProjectWindow } from "./ProjectWindow";
 import { CARRIERS, PICKUP_CARRIER, isPickup } from "./carriers";
 import { UPD_TYPES } from "./ShipmentData";
 import { normalizePhone } from "./phone";
@@ -141,36 +142,32 @@ export function ItemDeliveryWindow({ project, items: initial, close, onSaved }: 
     } catch (reason) { setError(failureText(reason, "Не удалось обновить данные")); }
     finally { setSaving(false); }
   };
-  return <PageWindow label={`Доставка КБ · ${project}`} width={800} close={close}>
-    <form className="panel ship-data item-delivery-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <h2>Доставка · {project} · {single ? items[0].item_index : `${items.length} КБ`}</h2>
-      <p className="ship-data-sub">{items.map((item) => item.item_index).join(", ")}</p>
-      <div className="ship-form">
-        {DELIVERY_FIELDS.map((key) => {
-          const different = items.some((item) => item.effective[key] !== items[0].effective[key]);
-          const set = (value: string) => { setDraft({ ...draft, [key]: value }); setEdited({ ...edited, [key]: true }); };
-          const choices = key === "terms" ? [["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]] : key === "upd_type" ? UPD_TYPES
-            : key === "carrier" ? CARRIERS.map((name) => [name, name]) : null;
-          return <div key={key}>
-            <label>{DELIVERY_LABELS[key]}
-              {choices ? <select name={key} autoComplete="off" aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]} onChange={(event) => set(event.target.value)}>
-                <option value="">{different && !edited[key] ? "разные" : "Не задано"}</option>
-                {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                {draft[key] && !choices.some(([value]) => value === draft[key]) && <option value={draft[key]}>{draft[key]} (прежнее)</option>}
-              </select> : <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]}
-                placeholder={different && !edited[key] ? "разные" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : undefined} onChange={(event) => set(event.target.value)}
-                onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== event.target.value) set(next); } : undefined} />}
-            </label>
-            {refreshed && <span className="muted">Сейчас: {items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}</span>}
-          </div>;
-        })}
-      </div>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="ship-actions">
-        {conflict && <button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button>}
-        <span className="ship-actions-end"><button type="button" className="secondary" onClick={close}>Отмена</button>
-          <button className="primary" disabled={saving || conflict || !changed.length}>{saving ? "Сохраняем…" : "Сохранить"}</button></span>
-      </div>
-    </form>
-  </PageWindow>;
+  const kbs = items.map((item) => item.item_index).join(", ");
+  return <ProjectWindow title={`Доставка · ${project} · ${single ? items[0].item_index : `${items.length} КБ`}`} label={`Доставка КБ · ${project}`}
+    width="wide" busy={saving} close={close} dirty={changed.length > 0} onSubmit={() => void save()}
+    primary={{ label: saving ? "Сохраняю…" : "Сохранить доставку", disabled: conflict || !changed.length, hint: conflict ? "данные изменились" : undefined }}>
+    <p className="ship-data-sub">{kbs}</p>
+    <div className="pw-delivery item-delivery-editor">
+      {DELIVERY_FIELDS.map((key) => {
+        const different = items.some((item) => item.effective[key] !== items[0].effective[key]);
+        const set = (value: string) => { setDraft({ ...draft, [key]: value }); setEdited({ ...edited, [key]: true }); };
+        const choices = key === "terms" ? [["САМОВЫВОЗ", "Самовывоз"], ["ДОСТАВКА ТК", "Доставка ТК"]] : key === "upd_type" ? UPD_TYPES
+          : key === "carrier" ? CARRIERS.map((name) => [name, name]) : null;
+        return <div key={key} className={key === "shipping_point" ? "pw-delivery-wide" : undefined}>
+          <label>{DELIVERY_LABELS[key]}
+            {choices ? <select name={key} autoComplete="off" aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]} onChange={(event) => set(event.target.value)}>
+              <option value="">{different && !edited[key] ? "разные" : "Не задано"}</option>
+              {choices.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+              {draft[key] && !choices.some(([value]) => value === draft[key]) && <option value={draft[key]}>{draft[key]} (прежнее)</option>}
+            </select> : <input name={key} autoComplete="off" type={key === "phone" ? "tel" : "text"} aria-label={DELIVERY_LABELS[key]} disabled={saving} value={draft[key]}
+              placeholder={different && !edited[key] ? "разные" : key === "receiver" ? "как в документах" : key === "contact" ? "ФИО, кому передать груз" : undefined} onChange={(event) => set(event.target.value)}
+              onBlur={key === "phone" ? (event) => { const next = normalizePhone(event.target.value); if (next !== event.target.value) set(next); } : undefined} />}
+          </label>
+          {refreshed && <span className="muted">Сейчас: {items.map((item) => item.effective[key] || "—").filter((v, i, all) => all.indexOf(v) === i).join("; ")}</span>}
+        </div>;
+      })}
+    </div>
+    {error && <div className="error-banner" role="alert">{error}</div>}
+    {conflict && <div><button type="button" className="secondary" disabled={saving} onClick={() => void refresh()}>Обновить данные</button></div>}
+  </ProjectWindow>;
 }

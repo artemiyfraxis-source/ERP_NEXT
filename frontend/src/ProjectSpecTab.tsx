@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ApiError,
   kitsetsApi,
@@ -162,6 +162,9 @@ function LotPicker({ project, component, batch, current, close, pick }: {
   const [pickError, setError] = useState("");
   const [stamp, setStamp] = useState(0);
   const [busy, setBusy] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  // Окно само берёт фокус при открытии (PageWindow) — после него фокус на поиск, чтобы можно было сразу печатать.
+  useEffect(() => { const timer = window.setTimeout(() => search.current?.focus(), 0); return () => window.clearTimeout(timer); }, []);
   // Only the answer to the current query/project is shown; «Выбрать» waits while the list belongs to an older one.
   const found = useLatestSearch(() => kitsetsApi.lots(query, project).then((result) => result.lots), [query, project, stamp], { fallback: "Склад не ответил" });
   const lots = found.data;
@@ -173,26 +176,23 @@ function LotPicker({ project, component, batch, current, close, pick }: {
     const failure = await pick(lot);
     if (failure) { setError(failure); setStamp((value) => value + 1); setBusy(false); }
   }
-  return <div className="panel kit-modal" role="dialog" aria-label="Выбор ГРН">
-    <h3>ГРН для «{component.name || component.art}»</h3>
+  const unbind = current ? <button type="button" className="danger" disabled={busy} onClick={() => void choose(null)}>Снять привязку</button> : undefined;
+  return <ProjectWindow title={`ГРН для «${component.name || component.art}»`} label="Выбор ГРН" width="table" busy={busy} close={close}
+    onSubmit={() => undefined} danger={unbind}>
     <p className="page-sub">Нужно на партию: {batch}. Выбранный ГРН резервируется сразу при выборе.</p>
-    <input aria-label="Поиск по складу" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="наименование, артикул, ГРН" />
+    <input aria-label="Поиск по складу" autoFocus ref={search} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="наименование, артикул, ГРН" />
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="table-wrap"><table>
       <thead><tr><th>Склад</th><th>ГРН</th><th>Пакет</th><th>Наименование</th><th>Место</th><th>Доступно</th><th /></tr></thead>
       <tbody>{(lots || []).map((lot) => <tr key={lot.lot_id} className={current?.grn === lot.grn && (current?.package || "") === lot.package ? "selected" : ""}>
         <td>{lot.warehouse}</td><td>{lot.grn}</td><td>{lot.package}</td><td>{lot.name}</td><td>{lot.storage_location}</td>
         <td className="num">{lot.available} {lot.unit}{lot.reserved && <div className="muted">из них резерв проекта {lot.reserved} {lot.unit}</div>}</td>
-        <td><button className="secondary small" disabled={busy || found.loading} onClick={() => void choose({ lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package, version: lot.version })}>Выбрать</button></td>
+        <td><button type="button" className="secondary small" disabled={busy || found.loading} onClick={() => void choose({ lot_id: lot.lot_id, warehouse: lot.warehouse, grn: lot.grn, package: lot.package, version: lot.version })}>Выбрать</button></td>
       </tr>)}</tbody>
     </table></div>
     {found.loading && <div className="empty" role="status">Ищу…</div>}
     {lots && !found.loading && !lots.length && <div className="empty">Ничего не нашлось — сократите запрос или ищите по артикулу.</div>}
-    <div className="page-actions">
-      {current && <button className="secondary" disabled={busy} onClick={() => void choose(null)}>Снять привязку</button>}
-      <button className="secondary" onClick={close}>Закрыть</button>
-    </div>
-  </div>;
+  </ProjectWindow>;
 }
 
 /* «Отправить на комплектацию» уходит по одной заявке на КБ; КБ с живой заявкой (не «Отменена») второй раз не уходит

@@ -33,6 +33,7 @@ import { SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
+import { ProjectWindow } from "./ProjectWindow";
 
 // Редактор чертежа жгута — отдельным куском, вкладкой карточки проекта («Чертёж КБn»).
 const HarnessPage = lazy(() => import("./HarnessPage").then((module) => ({ default: module.HarnessPage })));
@@ -413,30 +414,25 @@ function FolderDialog({ project, current, onSaved, onClose }: {
   const [value, setValue] = useState(current);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [removing, setRemoving] = useState(false);
   async function submit(url: string) {
     if (busy) return;
     const invalid = folderUrlError(url);
-    if (invalid) { setError(invalid); return; }
+    if (invalid) { setError(invalid); setRemoving(false); return; }
     setBusy(true); setError("");
     try { onSaved((await kitsetsApi.setFolder(project, url.trim())).card); }
-    catch (reason) { setError(message(reason, "Не удалось сохранить ссылку")); setBusy(false); }
+    catch (reason) { setError(message(reason, "Не удалось сохранить ссылку")); setBusy(false); setRemoving(false); }
   }
-  return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape" && !busy) { event.stopPropagation(); onClose(); } }}
-    onMouseDown={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
-    <form className="move-dialog panel" noValidate role="dialog" aria-modal="true" aria-label={`Папка проекта ${project}`}
-      onSubmit={(event) => { event.preventDefault(); void submit(value); }}>
-      <h2>Папка проекта {project}</h2>
-      <label>Ссылка на папку
-        <input type="url" autoFocus value={value} placeholder="https://…" onChange={(event) => { setValue(event.target.value); setError(""); }} />
-      </label>
-      {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="move-actions page-actions">
-        <button type="submit" className="primary" disabled={busy}>{busy ? "Сохраняю…" : "Сохранить"}</button>
-        {current && <button type="button" className="secondary" disabled={busy} onClick={() => void submit("")}>Убрать ссылку</button>}
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>Отмена</button>
-      </div>
-    </form>
-  </div>, document.body);
+  return <ProjectWindow title={`Папка проекта ${project}`} label={`Папка проекта ${project}`} busy={busy} close={onClose}
+    dirty={value.trim() !== current.trim()} onSubmit={() => void submit(value)}
+    primary={{ label: busy ? "Сохраняю…" : "Сохранить ссылку", disabled: value.trim() === current.trim() }}
+    danger={current ? <button type="button" className="danger" disabled={busy} onClick={() => setRemoving(true)}>Убрать ссылку</button> : undefined}
+    confirming={removing ? { text: "Ссылка на папку уйдёт из карточки проекта. Саму папку это не удалит.", verb: "Убрать ссылку", run: () => void submit(""), back: () => setRemoving(false) } : null}>
+    <label>Ссылка на папку
+      <input type="url" autoFocus value={value} placeholder="https://…" aria-invalid={Boolean(error)} onChange={(event) => { setValue(event.target.value); setError(""); }} />
+      {error && <span className="pw-field-error" role="alert">{error}</span>}
+    </label>
+  </ProjectWindow>;
 }
 
 /** Подтверждение удаления проекта: что уйдёт и что останется (DELETE_TEXT), красная кнопка с номером проекта; фокус —

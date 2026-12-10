@@ -92,7 +92,7 @@ it("«Отменён» opens a confirmation with a mandatory reason and writes i
   expect(api.setStatus).not.toHaveBeenCalled();
   expect(screen.queryByRole("menu")).toBeNull();
   fireEvent.change(within(dialog).getByLabelText("Причина отмены проекта"), { target: { value: "заказчик отказался" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить проект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Отменить проект / }));
   await waitFor(() => expect(api.setStatus).toHaveBeenCalledWith("713К.4", { action: "status", value: "Отменён", text: "заказчик отказался" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(onChanged).toHaveBeenCalledWith(null);
