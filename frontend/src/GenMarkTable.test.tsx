@@ -25,6 +25,28 @@ it("маркировочная позиция состава предлагае�
   expect(rows[0].material).toBe("Термотрубка");
 });
 
+it("10.12: позиция «Маркировка ‹A6› 4/2мм» не материал; ветвь ставит «От корпуса, мм»; «Чем печатаем» и строка «что будет»", () => {
+  const kit = { art: 'Маркировка "A6" 4/2мм', name: 'Маркировка "A6" 4/2мм' };
+  const mats = [{ name: "ТУТ(HF) 4/2 белая", group: "ТУТ", unit: "м" }, { name: "ТУТ 8/4 белая", group: "ТУТ", unit: "м" }];
+  let rows = [newMarkRow({ text: "A6", material: "ТУТ(HF) 4/2 белая", kit: kit.art, place: "conn" })];
+  let printer = "tube";
+  const props = { enabled: true, onEnabled: () => undefined, hint: "", targets: ["Ветвь A6 (SMR-04V-B)"], kitMarks: [kit], comps: [kit], mats,
+    onPrinter: (next: string) => { printer = next; }, plan: { line: "1 метка · печать: Портативный принтер TP80E · надеть до монтажа разъёмов · усадка", where: "задание в очереди принтера" } };
+  const { rerender } = render(<MarkTable {...props} printer="tube" rows={rows} onChange={(next) => { rows = next; }} />);
+  const material = screen.getByLabelText("Материал 1") as HTMLSelectElement;
+  expect(within(material).getAllByRole("option").map((o) => o.textContent)).toEqual(["Термотрубка", "Хлястик", "ТУТ(HF) 4/2 белая"]);
+  expect(material).toHaveAttribute("title", `ТУТ(HF) 4/2 белая — расходует позицию состава ${kit.art}`);
+  expect(screen.queryByText("нет в справочнике")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Что маркируем 1"), { target: { value: "Ветвь A6 (SMR-04V-B)" } });
+  expect(rows[0]).toMatchObject({ target: "Ветвь A6 (SMR-04V-B)", place: "body" });
+  rerender(<MarkTable {...props} printer="tube" rows={rows} onChange={(next) => { rows = next; }} />);
+  fireEvent.change(screen.getByLabelText("Расстояние от корпуса 1"), { target: { value: "20" } });
+  expect(rows[0].mm).toBe("20");
+  fireEvent.change(screen.getByLabelText("Чем печатаем метки"), { target: { value: "portable" } });
+  expect(printer).toBe("portable");
+  expect(screen.getByRole("status")).toHaveTextContent("1 метка · печать: Портативный принтер TP80E · надеть до монтажа разъёмов · усадка");
+});
+
 it("длинная надпись целиком в поле «Надпись», правка уходит в строку, Enter не ломает значение", () => {
   const long = 'Кабель USB "Сибирь" ТСЦМ.685621.012 для подключения блока питания к модулю управления, длина 1500 мм';
   let rows = [newMarkRow({ text: long })];

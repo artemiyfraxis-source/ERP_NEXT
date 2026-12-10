@@ -2,8 +2,8 @@ import { useId, useRef } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { Toggle } from "./GenControls";
 import {
-  kdMarkLen, MARK_KIND_DEFAULT, MARK_KIND_TP80E, MARK_KINDS, MARK_PLACES, markIsTp80e, markIsTube, markMaterialSource, markRowActive, newMarkRow, productMarkRow,
-  type MarkMat, type MarkPlace, type MarkRow,
+  kdMarkLen, MARK_KIND_DEFAULT, MARK_PLACES, MARK_PRINTERS, markIsTp80e, markIsTube, markItemText, markMaterialOptions, markMaterialSource, markPrinterName,
+  markRowActive, markTargetIsBranch, newMarkRow, productMarkRow, type MarkMat, type MarkPlace, type MarkPrinter, type MarkRow,
 } from "./tcGenMarks";
 import { mmRu } from "./tcGenWireMarks";
 import { expandMarkSerial, hasMarkSerial, insertMarkSerial, MARK_SERIAL_WIDTHS, markSerialWidth, withMarkSerialWidth } from "./markSerial";
@@ -15,9 +15,32 @@ export function markTotal(rows: MarkRow[]): string {
   return String(rows.filter(markRowActive).reduce((sum, row) => sum + (Number(row.qty.replace(",", ".")) || 1), 0)).replace(".", ",");
 }
 
+type PlanOp = { type: string; opKey: string; tmplHint?: string; markTube?: boolean; markPhase?: string; marks?: unknown[] };
+const MARK_PLURAL = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? "метка" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20) ? "метки" : "меток");
+/** Что сделает генератор с метками (10.12, G13): «4 метки · печать: портативный принтер TP80E · надеть до монтажа разъёмов · усадка»
+ *  — по операциям, что он уже построил; меток нет — "". `where` — где появится задание на печать. */
+export function markPlan(ops: PlanOp[], rows: MarkRow[]): { line: string; where: string } {
+  const total = Number(markTotal(rows).replace(",", "."));
+  if (!total) return { line: "", where: "" };
+  const print = ops.find((op) => op.opKey === "cutMark" || op.opKey === "cutKdMark" || (op.type === "insMark" && op.markPhase === "print"));
+  const code = String(print?.tmplHint || "").toUpperCase();
+  const printer = !print ? "" : code === "PRINT_MARK" ? markPrinterName("portable") : code === "PRINT_MARK_TUBE" || code === "INS_MARK_TUBE_AUTO" ? markPrinterName("tube")
+    : code === "INS_MARK_AUTO" ? "маркиратор флажков ZCUT-RT430" : "без печати — резка трубки";
+  const fit = ops.filter((op) => op.type === "insTut" && op.markTube && /^onMark/.test(op.opKey));
+  const shrink = ops.some((op) => op.type === "heatTut" && op.markTube && /^heatMark/.test(op.opKey));
+  const own = ops.some((op) => op.type === "insMark" && op.markPhase !== "print" && (op.marks || []).length);
+  const parts = [`${String(total).replace(".", ",")} ${MARK_PLURAL(total)}`,
+    printer ? `печать: ${printer}` : own ? "печать и монтаж — операция «Маркировка»" : "",
+    fit.length ? (fit.some((op) => op.opKey === "onMark") ? "надеть до монтажа разъёмов" : "надеть на ветви") : "",
+    shrink ? "усадка" : ""].filter(Boolean);
+  const where = printer && !printer.startsWith("без") ? `задание «Печать маркировки» появится в очереди принтера (${printer}) после запуска КБ в производство` : "";
+  return { line: parts.join(" · "), where };
+}
+
 /** «Маркировка жгута» генератора: таблица меток (что, надпись, материал, где, сколько на изделие) и быстрое
  *  заполнение — по разъёмам формы и из чертежа жгута позиции. Материал — из состава или БД.МАТ; чужой помечен. */
-export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, kitMarks, comps, mats, productDesignation, onByConnectors, onFromDrawing, drawingBusy, note, tp80eMm }: {
+export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, kitMarks, comps, mats, productDesignation, onByConnectors, onFromDrawing, drawingBusy, note, tp80eMm,
+  title = "Маркировка жгута", printer, onPrinter, plan }: {
   enabled: boolean;
   onEnabled: (on: boolean) => void;
   /** Серая подсказка под переключателем: счёт меток или бирки из состава. */
@@ -38,14 +61,23 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   /** Печать на трубке TP80E (владелец 07.12): есть — в выборе материала «Термотрубка TP80E (авто Ø)», у такой строки виден Ø
    *  трубки, подобранный по тому, что под меткой. */
   tp80eMm?: (row: MarkRow) => number;
+  /** Подпись переключателя. */
+  title?: string;
+  /** «Чем печатаем» (10.12): есть — выбор в шапке блока. */
+  printer?: MarkPrinter;
+  onPrinter?: (printer: MarkPrinter) => void;
+  /** Строка «что будет» (markPlan): под шапкой включённого блока. */
+  plan?: { line: string; where: string };
 }) {
   const id = useId();
   // Поле «Надпись» строки и где в нём стоял курсор: «№ изделия» встаёт туда, иначе в конец.
   const textBoxes = useRef(new Map<number, HTMLTextAreaElement>());
   const carets = useRef(new Map<number, number>());
   const set = (index: number, patch: Partial<MarkRow>) => onChange(rows.map((row, i) => (i === index ? { ...row, ...patch } : row)));
-  const kitNames = kitMarks.map((comp) => comp.art || comp.name || "").filter((name) => name && !(MARK_KINDS as readonly string[]).includes(name));
-  const options = [...MARK_KINDS as readonly string[], ...(tp80eMm ? [MARK_KIND_TP80E] : []), ...kitNames];
+  // Позиции состава с надписью («Маркировка "A6" 4/2мм») — не материал: их строки привязаны к позиции (`kit`).
+  const kitNames = kitMarks.filter((comp) => !markItemText(comp)).map((comp) => comp.art || comp.name || "").filter(Boolean);
+  const setTarget = (index: number, target: string) =>
+    set(index, { target, ...(markTargetIsBranch(target) && rows[index].place === "conn" ? { place: "body" as MarkPlace } : {}) });
   const hasProductRow = rows.some((row) => row.place === "item");
   function insertSerial(index: number) {
     const inserted = insertMarkSerial(rows[index].text, carets.current.get(index));
@@ -59,7 +91,11 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
   }
   return <div className="gen-marks" aria-label="Маркировка по КД">
     <div className="gen-marks-bar">
-      <Toggle checked={enabled} onChange={onEnabled} title="Маркировка жгута" hint={hint} />
+      <Toggle checked={enabled} onChange={onEnabled} title={title} hint={hint} />
+      {enabled && printer && onPrinter && <label className="gen-marks-printer"><span>Чем печатаем</span>
+        <select aria-label="Чем печатаем метки" value={printer} onChange={(event) => onPrinter(event.target.value as MarkPrinter)}>
+          {MARK_PRINTERS.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select></label>}
       {enabled && <span className="gen-marks-actions">
         {onByConnectors && <button type="button" className="secondary small" onClick={onByConnectors}>По разъёмам</button>}
         {onFromDrawing && <button type="button" className="secondary small" disabled={drawingBusy} onClick={onFromDrawing}>{drawingBusy ? "Читаю чертёж…" : "Из чертежа жгута"}</button>}
@@ -68,6 +104,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
           onClick={() => onChange([...rows, productMarkRow(productDesignation)])}>Маркировать изделие</button>}
       </span>}
     </div>
+    {enabled && plan?.line && <div className="gen-marks-plan" role="status"><b>{plan.line}</b>{plan.where && <span>{plan.where}</span>}</div>}
     {enabled && note && <div className="warning-inline">{note}</div>}
     {enabled && <>
     <datalist id={`${id}-targets`}>{targets.map((item) => <option key={item} value={item} />)}</datalist>
@@ -76,10 +113,11 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
       <thead><tr><th>№</th><th>Что маркируем</th><th>Надпись</th><th>Вид / материал</th><th>Где</th><th className="num" title="Штук на изделие">Кол-во</th><th className="num" title="Длина отрезка трубки, мм">Длина, мм</th><th aria-label="Удалить" /></tr></thead>
       <tbody>{rows.map((row, index) => {
         const n = index + 1;
-        const missing = markMaterialSource(row.material, mats, comps) === null;
+        const missing = markMaterialSource(row.material, mats, comps, row.kit) === null;
+        const options = markMaterialOptions(row, kitMarks, mats, !!tp80eMm);
         return <tr key={index}>
           <td className="num">{n}</td>
-          <td><input aria-label={`Что маркируем ${n}`} list={`${id}-targets`} value={row.target} title={row.target || undefined} placeholder="жгут, разъём, провод" onChange={(event) => set(index, { target: event.target.value })} /></td>
+          <td><input aria-label={`Что маркируем ${n}`} list={`${id}-targets`} value={row.target} title={row.target || undefined} placeholder="ветвь, разъём, провод, жгут" onChange={(event) => setTarget(index, event.target.value)} /></td>
           <td><AutoTextarea aria-label={`Надпись ${n}`} value={row.text} placeholder="как в КД" title="Флажок с разным текстом на половинах — через «|»: X1 | X2" onChange={(text) => set(index, { text })}
               ref={(node) => { if (node) textBoxes.current.set(index, node); else textBoxes.current.delete(index); }}
               onSelect={(event) => carets.current.set(index, event.currentTarget.selectionStart)} />
@@ -93,7 +131,8 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
               <button type="button" className="gen-marks-serial-add" aria-label={`Вставить № изделия в надпись ${n}`}
                 title="Номер изделия в партии: на каждом изделии задания свой — 1, 2, 3…" onClick={() => insertSerial(index)}>+ № изделия</button>
             </span>}</td>
-          <td><select aria-label={`Материал ${n}`} className={missing ? "is-warn" : undefined} value={row.material} title={missing ? "Нет в справочнике БД.МАТ и в составе" : undefined}
+          <td><select aria-label={`Материал ${n}`} className={missing ? "is-warn" : undefined} value={row.material}
+            title={missing ? "Нет в справочнике БД.МАТ и в составе" : row.kit ? `${row.material} — расходует позицию состава ${row.kit}` : row.material || undefined}
             onChange={(event) => set(index, { material: event.target.value })}>
             {options.map((name) => <option key={name} value={name}>{name}</option>)}
             {!options.includes(row.material) && <option value={row.material}>{row.material || "— не задан —"}</option>}
@@ -106,6 +145,7 @@ export function MarkTable({ enabled, onEnabled, hint, rows, onChange, targets, k
               {MARK_PLACES.map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
             {row.place === "dist" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от конца ${n}`} inputMode="decimal" value={row.mm} placeholder="—" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
+            {row.place === "body" && <span className="gunit" data-unit="мм"><input aria-label={`Расстояние от корпуса ${n}`} inputMode="decimal" value={row.mm} placeholder="по КД" onChange={(event) => set(index, { mm: event.target.value })} /></span>}
             {row.place === "free" && <AutoTextarea aria-label={`Место ${n}`} value={row.where} placeholder="где по КД" onChange={(where) => set(index, { where })} />}
           </span></td>
           <td><input aria-label={`На изделие ${n}`} title="Штук на изделие" className="num" inputMode="decimal" value={row.qty} onChange={(event) => set(index, { qty: event.target.value })} /></td>

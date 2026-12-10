@@ -58,9 +58,11 @@ it("«Сложная сборка»: печать TP80E (PRINT_MARK) с Ø по 
   const branch = ops.filter((o) => o.pf === "pf-A1" && o.markTube);
   expect(branch.map((o) => [o.opKey, o.tmplHint, o.tutCount, o.shrinkMaterials])).toEqual([
     ["onMarkA1", "INS_TUT", 1, [{ art: T6, name: T6 }]], ["heatMarkA1", "HEAT_TYT_short", 1, [{ art: T6, name: T6 }]]]);
-  const finalOn = ops.find((o) => o.pf === "pf-final" && o.opKey.startsWith("insSleeves"))!;
-  expect(finalOn.label).toContain("маркировка «SA2.OUT»");
-  expect(finalOn.label).toContain("маркировка «FRX.713К.4.КБ1.{№:3}»");
+  // Метки изделия — своей операцией «Надеть метки» с таблицей «метка → куда» (10.12, G09), а не строкой в «Надеть трубки».
+  const finalOn = ops.find((o) => o.pf === "pf-final" && o.opKey === "onMark")!;
+  expect(finalOn.label).toBe("Надеть метки — «SA2.OUT», «FRX.713К.4.КБ1.{№:3}»");
+  expect((finalOn.marks as Array<{ text: string }>).map((m) => m.text)).toEqual(["SA2.OUT", "FRX.713К.4.КБ1.{№:3}"]);
+  expect(ops.some((o) => o.pf === "pf-final" && o.opKey.startsWith("insSleeves") && /маркировка/.test(o.label))).toBe(false);
   expect(ops.find((o) => o.pf === "pf-final" && o.opKey === "heatMark")!.tutCount).toBe(2);
   // Ни одна метка TP80E не уходит в «Маркировку» (бирки) и не становится позицией состава.
   expect(ops.some((o: OpSpec) => o.type === "insMark")).toBe(false);

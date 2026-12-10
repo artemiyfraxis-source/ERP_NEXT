@@ -87,7 +87,7 @@ it("quick fills: by the form's connectors and from the harness drawing, without 
   expect(byConn.map((row) => [row.target, row.text, row.material, row.place, row.qty])).toEqual([
     ["Разъём А1 (DB-9F)", "А1", "Маркировка", "conn", "1"], ["Разъём В1 (XHP-4)", "В1", "Маркировка", "conn", "1"],
   ]);
-  expect(markTargets(connectors, ["МГТФ 0,12"])).toEqual(["Жгут целиком", "Разъём А1 (DB-9F)", "Разъём В1 (XHP-4)", "Провод МГТФ 0,12"]);
+  expect(markTargets(connectors, ["МГТФ 0,12"])).toEqual(["Жгут целиком", "Ветвь А1 (DB-9F)", "Ветвь В1 (XHP-4)", "Разъём А1 (DB-9F)", "Разъём В1 (XHP-4)", "Провод МГТФ 0,12"]);
 
   const design = { content: {
     connectors: [{ id: "x1", designation: "X1", partNumber: "DB-9F" }, { id: "x2", designation: "", partNumber: "XHP-4" }],
@@ -174,7 +174,7 @@ it("«Сложная сборка»: a branch's marking tube is put on and shrun
   const gen = makeGen(DSA, S);
   const ops = gen.getActiveOps().filter((o) => o.pf === "pf-A4");
   expect(ops.map((o) => o.label)).toEqual(["Монтаж контактов в разъём X4 «A6» — SMR-04V-B", "Надеть оплётку X4 «A6» — XP-3, 120 мм",
-    "Надеть маркировку X4 «A6» — «A6»", "Усадка маркировки X4 «A6» — «A6»"]);
+    "Надеть метки X4 «A6» — «A6»", "Усадка маркировки X4 «A6» — «A6»"]);
   expect(ops.filter((o) => o.markTube).map((o) => [o.opKey, o.tmplHint, o.tutCount])).toEqual([["onMarkA4", "INS_TUT", 1], ["heatMarkA4", "HEAT_TYT_short", 1]]);
   expect(gen.pfGraph()!.blocks.find((b) => b.key === "pf-A4")!.name).toBe("Ветвь X4 «A6», сторона А");
 });
