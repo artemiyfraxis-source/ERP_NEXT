@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask } from "./api";
-import { canAct, hasFullAccess, openPlace, type NavItem } from "./navigation";
+import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavCapabilities, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
 import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
@@ -74,6 +74,14 @@ export function myDeeds(rows: TodayRow[], principal: Principal, workItems: NavIt
   if (hasFullAccess(principal)) return rows;
   const sections = new Set<string>(workItems.map((item) => item.id));
   return rows.filter((row) => sections.has(row.section));
+}
+
+/** «Могу помочь»: дела по правам вне своей работы. Только когда «Моя работа» выбрана по отделу сотрудника — мастер всё ещё
+ *  может принять поставку, но это не его первая строка. Права те же: сервер уже отдал только то, что человеку открыто. */
+export function helpDeeds(rows: TodayRow[], principal: Principal, workItems: NavItem[], capabilities: NavCapabilities = {}): TodayRow[] {
+  if (hasFullAccess(principal) || !worksByDepartment(principal, capabilities)) return [];
+  const sections = new Set<string>(workItems.map((item) => item.id));
+  return rows.filter((row) => !sections.has(row.section));
 }
 
 /** Сколько дел ведёт в каждый раздел: цифры меню «Моя работа». */
@@ -240,8 +248,25 @@ function DeedDate({ row }: { row: TodayRow }) {
   return <span className={row.overdue ? "tone-danger" : undefined}>{row.date_label} {formatDayMonth(row.date)}</span>;
 }
 
-function Deeds({ load, pending, laterError }: { load: Load<TodayRow[]>; pending: string[]; laterError: string }) {
+function DeedRows({ groups, urgent }: { groups: DeedGroup[]; urgent?: string }) {
+  return <table className="home-deeds-table">
+    <thead><tr><th scope="col">Что сделать</th><th scope="col" className="num">Сколько</th><th scope="col">Срок</th><th scope="col">Что именно</th><th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
+    {groups.map((group) => <tbody key={group.title}>
+      <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title} · {group.count}</th></tr>
+      {group.rows.map((row) => <tr key={row.key} className="home-deed" onClick={() => openRow(row)}>
+        <td className="home-deed-label">{row.label}</td>
+        <td className="num">{countLabel(row.count, row.forms)}</td>
+        <td className="home-deed-date"><DeedDate row={row} /></td>
+        <td className="home-deed-hint" title={[row.hint, row.extra].filter(Boolean).join(" · ")}><span className="home-deed-hint-text">{[row.hint, row.extra].filter(Boolean).join(" · ") || <span className="muted">—</span>}</span></td>
+        <td className="home-deed-action"><button type="button" className={row.key === urgent ? "primary small" : "secondary small"} onClick={(event) => { event.stopPropagation(); openRow(row); }}>{row.action}</button></td>
+      </tr>)}
+    </tbody>)}
+  </table>;
+}
+
+function Deeds({ load, help, pending, laterError }: { load: Load<TodayRow[]>; help: TodayRow[]; pending: string[]; laterError: string }) {
   const view = load.state === "ready" ? deedGroups(load.data) : null;
+  const helpView = deedGroups(help).groups;
   const total = view?.groups.reduce((sum, group) => sum + group.count, 0) ?? 0;
   // Одна главная кнопка на экране — у дела, которое нужно раньше всех (первая строка первой группы).
   const urgent = view?.groups[0]?.rows[0]?.key;
@@ -252,23 +277,16 @@ function Deeds({ load, pending, laterError }: { load: Load<TodayRow[]>; pending:
     </header>
     {load.state === "loading" && <div className="empty">Загрузка…</div>}
     {load.state === "error" && <div className="error-banner" role="status">{load.error}</div>}
-    {view && !view.groups.length && !pending.length && !laterError && <div className="empty home-empty">На сегодня дел нет.</div>}
-    {view && view.groups.length > 0 && <table className="home-deeds-table">
-      <thead><tr><th scope="col">Что сделать</th><th scope="col" className="num">Сколько</th><th scope="col">Срок</th><th scope="col">Что именно</th><th scope="col"><span className="visually-hidden-text">Действие</span></th></tr></thead>
-      {view.groups.map((group) => <tbody key={group.title}>
-        <tr className="home-group"><th scope="rowgroup" colSpan={5}>{group.title} · {group.count}</th></tr>
-        {group.rows.map((row) => <tr key={row.key} className="home-deed" onClick={() => openRow(row)}>
-          <td className="home-deed-label">{row.label}</td>
-          <td className="num">{countLabel(row.count, row.forms)}</td>
-          <td className="home-deed-date"><DeedDate row={row} /></td>
-          <td className="home-deed-hint" title={[row.hint, row.extra].filter(Boolean).join(" · ")}><span className="home-deed-hint-text">{[row.hint, row.extra].filter(Boolean).join(" · ") || <span className="muted">—</span>}</span></td>
-          <td className="home-deed-action"><button type="button" className={row.key === urgent ? "primary small" : "secondary small"} onClick={(event) => { event.stopPropagation(); openRow(row); }}>{row.action}</button></td>
-        </tr>)}
-      </tbody>)}
-    </table>}
+    {view && !view.groups.length && !helpView.length && !pending.length && !laterError && <div className="empty home-empty">На сегодня дел нет.</div>}
+    {view && view.groups.length > 0 && <DeedRows groups={view.groups} urgent={urgent} />}
+    {view && !view.groups.length && helpView.length > 0 && <div className="empty home-empty">Своих дел на сегодня нет.</div>}
+    {view && view.empty.length > 0 && <p className="home-deeds-foot">Пусто: {view.empty.join(", ")}.</p>}
+    {helpView.length > 0 && <>
+      <p className="home-deeds-help muted">Могу помочь</p>
+      <DeedRows groups={helpView} />
+    </>}
     {pending.length > 0 && <p className="home-deeds-pending" role="status">{pending.join(" · ")} — считаю…</p>}
     {laterError && <p className="home-deeds-pending">Проекты и техкарты не посчитаны: {laterError}</p>}
-    {view && view.empty.length > 0 && <p className="home-deeds-foot">Пусто: {view.empty.join(", ")}.</p>}
   </section>;
 }
 
@@ -325,10 +343,12 @@ function QuickLinks({ items, open }: { items: NavItem[]; open: (item: NavItem) =
   </section>;
 }
 
-export function HomeToday({ principal, workItems, open, showNotifications, today }: {
+export function HomeToday({ principal, workItems, capabilities, open, showNotifications, today }: {
   principal: Principal;
   /** Экраны своей работы («Моя работа» меню) — «Быстрый переход». */
   workItems: NavItem[];
+  /** Те же возможности, что у меню: «Могу помочь» и меню не расходятся. */
+  capabilities?: NavCapabilities;
   open: (item: NavItem) => void;
   showNotifications: boolean;
   today: Load<TodayData>;
@@ -336,6 +356,7 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
   const operator = canAct(principal, "myops");
   const deeds = useMemo<Load<TodayRow[]>>(() => today.state === "ready" ? { state: "ready", data: myDeeds(today.data.rows, principal, workItems) } : today,
     [today, principal, workItems]);
+  const help = useMemo(() => today.state === "ready" ? helpDeeds(today.data.rows, principal, workItems, capabilities) : [], [today, principal, workItems, capabilities]);
   const serverDay = today.state === "ready" ? today.data.today : "";
   // Группы, что считаются вторым запросом, — те же, что покажет `myDeeds`: «Проекты» ведут в «Проекты»/план, «Техкарты» —
   // в «Техкарты проектов»/«Проекты».
@@ -355,7 +376,7 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
       <div className="home-main">
         {operator && <MyOperations principal={principal} own={workItems.some((item) => item.id === "myops")} serverDay={serverDay} />}
         {/* У монтажника без других дел (строк нет вовсе) — только его операции. */}
-        {!(operator && deeds.state === "ready" && !deeds.data.length && !pending.length) && <Deeds load={deeds} pending={pending} laterError={laterError} />}
+        {!(operator && deeds.state === "ready" && !deeds.data.length && !help.length && !pending.length) && <Deeds load={deeds} help={help} pending={pending} laterError={laterError} />}
       </div>
       <aside className="home-side">
         {showNotifications && <Notifications />}

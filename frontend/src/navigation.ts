@@ -311,23 +311,71 @@ const WORK_SETS: ReadonlyArray<{ when: (principal: Principal) => boolean; items:
 const MY_WORK_MIN = 3;
 const MY_WORK_MAX = 5;
 
-/** The person's own screens, in the order they are used; each is a menu item open to them. */
-export function myWork(principal: Principal, capabilities: NavCapabilities = {}): NavItem[] {
+/* Отдел сотрудника (карточка «Сотрудники»; список отделов правит администратор, потому совпадение по смыслу слова, а не
+   по точной строке): кладовщик и контролёр ОТК сидят на уровне «Бригадир», снабженец — на «Техническом руководителе»,
+   их работу уровень не выдаёт. Права не меняются: из набора отдела берутся только экраны, открытые человеку. Порядок
+   проверки важен: «Отдел технического контроля» раньше «Технического отдела». */
+const DEPARTMENT_SETS: ReadonlyArray<{ name: string; match: RegExp; items: WorkPick[] }> = [
+  { name: "ОТК", match: /(^|[^а-я])отк([^а-я]|$)|технич[а-я]*\s+контрол|качеств/i, items: [
+    { id: "quality" }, { id: "registry" },
+    { id: "references", tab: "ob_measuring", label: "Средства измерений", sub: "поверка · сроки · паспорта" },
+  ] },
+  { name: "Склад", match: /склад|кладов/i, items: [{ id: "receiving" }, { id: "stock" }, { id: "kitting" }, { id: "intake" }] },
+  { name: "Снабжение", match: /снабж|закуп/i, items: [
+    { id: "procurement", tab: "today" }, { id: "procurement", tab: "requests" }, { id: "procurement", tab: "orders" }, { id: "primarydocs" },
+  ] },
+  { name: "Технический отдел", match: /технич|технолог/i, items: [{ id: "techcards" }, { id: "projects" }, { id: "references" }] },
+  { name: "Монтаж", match: /монтаж/i, items: [{ id: "myops" }, { id: "machines" }] },
+  { name: "Производство", match: /производств|цех/i, items: [{ id: "production" }, { id: "myops" }, { id: "machines" }] },
+];
+
+/** The department's work set, or null for «Руководящий состав», full access and any department not in the table. */
+function departmentSet(principal: Principal) {
+  if (hasFullAccess(principal)) return null;
+  const name = principal.user.department ?? "";
+  return DEPARTMENT_SETS.find((set) => set.match.test(name)) ?? null;
+}
+
+function workEntry(item: NavItem, pick: WorkPick): NavItem {
+  const tab = pick.tab ? PROCUREMENT_TABS.find(([key]) => key === pick.tab) : undefined;
+  return { ...item, ...(pick.tab ? { tab: pick.tab } : {}),
+    ...(tab ? { label: tab[1], sub: tab[2] } : {}), ...(pick.label ? { label: pick.label } : {}), ...(pick.sub ? { sub: pick.sub } : {}) };
+}
+
+/** True when «Моя работа» of this person follows their department (then the home page splits «Мои дела» into own and «Могу помочь»). */
+export function worksByDepartment(principal: Principal, capabilities: NavCapabilities = {}): boolean {
+  return departmentSet(principal) !== null && myWorkParts(principal, capabilities).byDepartment > 0;
+}
+
+function myWorkParts(principal: Principal, capabilities: NavCapabilities) {
   const open = visibleNav(principal, capabilities);
   const picked: NavItem[] = [];
+  const add = (pick: WorkPick) => {
+    const item = open.find(({ id }) => id === pick.id);
+    if (!item) return;
+    // A reader of «Снабжение» has no «Сегодня» (the buyer's own list).
+    if (pick.id === "procurement" && pick.tab === "today" && isViewOnly(principal, item)) return;
+    const entry = workEntry(item, pick);
+    if (!picked.some((other) => navKey(other) === navKey(entry))) picked.push(entry);
+  };
+  const own = departmentSet(principal);
+  if (own) own.items.forEach(add);
+  const byDepartment = picked.length;
+  // Too few from the department (or an unknown one): the rights-based sets complete it, as before.
   for (const set of WORK_SETS) {
     if (picked.length >= MY_WORK_MIN) break;
     if (!set.when(principal)) continue;
     for (const pick of set.items) {
-      const item = open.find(({ id }) => id === pick.id);
-      if (!item || (pick.edit && !pick.edit.some((key) => canAct(principal, key)))) continue;
-      const tab = pick.tab ? PROCUREMENT_TABS.find(([key]) => key === pick.tab) : undefined;
-      const entry: NavItem = { ...item, ...(pick.tab ? { tab: pick.tab } : {}),
-        ...(tab ? { label: tab[1], sub: tab[2] } : {}), ...(pick.label ? { label: pick.label } : {}), ...(pick.sub ? { sub: pick.sub } : {}) };
-      if (!picked.some((other) => navKey(other) === navKey(entry))) picked.push(entry);
+      if (pick.edit && !pick.edit.some((key) => canAct(principal, key))) continue;
+      add(pick);
     }
   }
-  return picked.slice(0, MY_WORK_MAX);
+  return { items: picked.slice(0, MY_WORK_MAX), byDepartment: Math.min(byDepartment, MY_WORK_MAX) };
+}
+
+/** The person's own screens, in the order they are used; each is a menu item open to them. */
+export function myWork(principal: Principal, capabilities: NavCapabilities = {}): NavItem[] {
+  return myWorkParts(principal, capabilities).items;
 }
 
 /** The sidebar blocks a person opened (RD5a), kept per viewer as the list of OPEN blocks. `open: null` — never chosen:
