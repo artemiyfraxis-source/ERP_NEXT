@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { PaletteGroups } from "./ColorPalette";
-import { coreParts, sameCores, schemeOf, schemesFor } from "./coreSchemes";
+import { coreColorKnown, coreParts, sameCores, schemeOf, schemesFor, twoColorName } from "./coreSchemes";
 import { coreColor } from "./pinoutCheck";
+import { EARTH, PALETTE } from "./wireColors";
 
 /* «Цвета жил» в строке «Кабели» (владелец 14.10: «цвета многожильного так и не добавил»; 10.12: «цвета многожильного
    провода не могу настроить»): подписанная кнопка «Цвета жил: 4 из 4 · DIN 47100 ▾» в строке кабеля, окно рядом задаёт
@@ -51,7 +52,8 @@ export function CableCoreColors({ label, colors, refColors = [], customs, onCust
     return () => { window.removeEventListener("mousedown", down); window.removeEventListener("keydown", key); };
   }, [open]);
   const n = colors.length;
-  const set = colors.filter(Boolean).length;
+  // Название не из палитры и не свой цвет (опечатка «белй») — не задано: кнопка янтарная, «3 из 4».
+  const set = colors.filter(coreColorKnown).length;
   const scheme = schemeOf(colors);
   const schemes = schemesFor(n);
   const hasRef = refColors.some(Boolean);
@@ -59,11 +61,16 @@ export function CableCoreColors({ label, colors, refColors = [], customs, onCust
   const named = n <= 6;
   const current = colors[pick] ?? "";
   const parts = coreParts(current);
+  // Полоса бывает только у одноцветной жилы палитры: у PE («жёлто-зелёный» — уже два цвета), у чёрной с номером и у своего
+  // цвета её нет; полоса цвета основы — не полоса.
+  const striped = !!parts && !parts.label && parts.base !== EARTH;
   const choose = (name: string) => {
-    if (layer === "base") return onSet({ [pick]: parts?.stripe ? `${name}/${parts.stripe}` : name });
-    const base = parts?.base;
-    if (!base || base === name) return;
-    onSet({ [pick]: `${base}/${name}` });
+    if (layer === "base") {
+      const keep = parts?.stripe && name !== parts.stripe && name !== EARTH && PALETTE.some((color) => color.name === name);
+      return onSet({ [pick]: keep ? twoColorName(name, parts.stripe!) : name });
+    }
+    if (!striped || parts.base === name) return;
+    onSet({ [pick]: twoColorName(parts.base, name) });
   };
   const source = !hasRef ? "в справочнике цветов нет" : fromRef ? "из справочника" : "изменено для этой КБ";
   return <div className="cable-colors" ref={box}>
@@ -99,13 +106,15 @@ export function CableCoreColors({ label, colors, refColors = [], customs, onCust
         <span>Жила {pick + 1}:</span>
         <div className="gseg" role="radiogroup" aria-label="Что выбирает палитра">
           <button type="button" role="radio" aria-checked={layer === "base"} className={layer === "base" ? "on" : ""} onClick={() => setLayer("base")}>Основной цвет</button>
-          <button type="button" role="radio" aria-checked={layer === "stripe"} className={layer === "stripe" ? "on" : ""} disabled={!parts || !!parts.label}
-            title={parts ? "второй цвет — полоса или кольцо: «белый/синий»" : "сначала основной цвет"} onClick={() => setLayer("stripe")}>Полоса</button>
+          <button type="button" role="radio" aria-checked={layer === "stripe"} className={layer === "stripe" ? "on" : ""} disabled={!striped}
+            title={striped ? `второй цвет — полоса или кольцо: «${twoColorName("белый", "синий")}»` : parts?.base === EARTH ? "у жилы PE (жёлто-зелёной) полосы нет"
+              : parts?.label ? "у чёрной жилы с номером полосы нет" : "сначала основной цвет из палитры"} onClick={() => setLayer("stripe")}>Полоса</button>
         </div>
         {parts?.stripe && <button type="button" className="btn-link" onClick={() => { onSet({ [pick]: parts.base }); setLayer("base"); }}>Без полосы</button>}
       </div>
       <PaletteGroups label={layer === "base" ? `Жила ${pick + 1}` : `Полоса жилы ${pick + 1}`} value={layer === "base" ? parts?.base ?? current : parts?.stripe ?? ""}
-        customs={layer === "base" ? customs : undefined} onCustom={layer === "base" ? onCustom : undefined} withEarth={layer === "base"} onPick={choose} />
+        customs={layer === "base" ? customs : undefined} onCustom={layer === "base" ? onCustom : undefined} withEarth={layer === "base"} onPick={choose}
+        disabled={layer === "stripe" && parts ? (name) => name === parts.base : undefined} />
       <div className="pin-color-foot">
         <span className={set < n ? "tone-warn" : "muted"}>задано {set} из {n}</span>
         {!hasRef && <button type="button" className="btn-link" disabled={!set} onClick={() => onSet(Object.fromEntries(colors.map((_, k) => [k, null])))}>Сбросить все</button>}

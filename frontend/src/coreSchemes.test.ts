@@ -1,8 +1,11 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
-import { CORE_SCHEMES, DIN_47100, coreName, parseCoreList, schemeOf, schemesFor } from "./coreSchemes";
-import { withCoreColors } from "./etkCoreColors";
-import { autoFillPinout, coreColor, pinoutRecord, pinUnits, resetCableCoreColors, restorePinout, setCableCoreColors, setShieldTo } from "./pinoutCheck";
+import { CORE_SCHEMES, DIN_47100, coreColorKnown, coreName, coreParts, parseCoreList, schemeOf, schemesFor, twoColorName } from "./coreSchemes";
+import { etkConnectionRows, etkDrawPinout } from "./etkDraw";
+import { etkLinkScheme } from "./etkLinkScheme";
+import { linkLayout } from "./PinoutLinks";
+import { pinCoreName, withCoreColors } from "./etkCoreColors";
+import { autoFillPinout, coreColor, pinoutEnds, pinoutRecord, pinUnits, resetCableCoreColors, restorePinout, setCableCoreColors, setShieldTo } from "./pinoutCheck";
 import { cableRecFromFields, changeWireComp, initState, makeGen, type CableRec, type GenData, type GenState } from "./tcGenLogic";
 
 // 10.12.2026, 713К.4 (владелец: «цвета многожильного провода не могу настроить»): цвета жил из «Цвета жил» записи
@@ -96,12 +99,41 @@ it("a two-colour core reaches the pinout, the connection table and the ETK mount
   const g = makeGen(D, S);
   expect(pinUnits(g, S).slice(0, 4).map((u) => [u.colorName, u.stripe])).toEqual([["белый", null], ["коричневый", null], ["зелёный", null], ["белый/синий", "#2b5fd9"]]);
   expect(g.connections_().list.map((l) => l.wire).slice(0, 4)).toEqual(["LiYCY 4x0,5 · белый", "LiYCY 4x0,5 · коричневый", "LiYCY 4x0,5 · зелёный", "LiYCY 4x0,5 · белый/синий"]);
-  // Выданная ЭТК: старое «бело-синий» из build_config читается и называется «белый/синий», полоса — coreStripe.
+});
+
+it("an issued ETK keeps its stored «бело-синий» on screen and in print; only the picture gets the stripe", () => {
+  // Ревью #1369, п. 4: выданный документ без ревизии не меняется — текст как записан, двухцветный рисунок можно.
   const document = { build_config: { wires: [{ art: "LiYCY 4x0,5", name: "LiYCY 4x0,5", cores: 4, coreColors: ["белый", "", "", "бело-синий"] }] } };
   const [op] = withCoreColors([{ fields: { wires: [{ art: "LiYCY 4x0,5", name: "LiYCY 4x0,5", pins: [1, 2, 3, 4] }] } }], document);
   const wire = (op.fields as { wires: Array<Record<string, unknown>> }).wires[0];
-  expect(wire.coreColors).toEqual(["белый", "", "", "белый/синий"]);
+  expect(wire.coreColors).toEqual(["белый", "", "", "бело-синий"]);
   expect(wire.coreStripe).toEqual(["", "", "", "#2b5fd9"]);
+  expect(pinCoreName(wire, 4)).toBe("бело-синий");
+  expect(etkDrawPinout({ fields: { pinout: true, wires: [wire] } })).toContain("бело-синий");
+  expect(etkDrawPinout({ fields: { pinout: true, wires: [wire] } })).not.toContain("белый/синий");
+  // Сборочная форма с той же старой жилой: подпись связи и распиновка — тоже «бело-синий»; новая жила — новым именем.
+  const old = { ...cableOnly(), wires: cableOnly().wires.map((w) => ({ ...w, coreColors: ["белый", "коричневый", "зелёный", "бело-синий"] })) };
+  const S = autoFillPinout(D, old, { a1: 4, b1: 4 }).state;
+  expect(makeGen(D, S).connections_().list[3].wire).toBe("LiYCY 4x0,5 · бело-синий");
+  expect(pinUnits(makeGen(D, S), S)[3]).toMatchObject({ colorName: "бело-синий", stripe: "#2b5fd9" });
+  const set = setCableCoreColors(D, S, S.wires[0].idx, { 3: "бело-синий" });
+  expect(set.wires[0].coreColors?.[3]).toBe(twoColorName("белый", "синий"));
+});
+
+it("«зелёно-жёлтый» as ГОСТ writes it is the PE core, not a pair; a stripe of the base colour is no core", () => {
+  expect(coreName("зелёно-жёлтый")).toBe("жёлто-зелёный");
+  expect(coreParts("жёлтый/зелёный")).toEqual({ base: "жёлто-зелёный", stripe: null, label: null });
+  expect(coreParts("белый/белый")).toBeNull();
+  expect(coreColorKnown("белй")).toBe(false);
+  expect(coreColorKnown("белый/синий")).toBe(true);
+});
+
+it("a typo in the colours is NOT a set core (amber, warning), extra reference colours are reported", () => {
+  const typo = data([{ ...LIYCY, coreColors: ["белый", "белй", "зелёный", "белый/синий", "красный"] }, NV]);
+  expect(makeGen(typo, cableOnly(typo)).coreColorWarnings_()).toEqual([
+    "Кабель 1 (LiYCY 4x0,5): цвета жил заданы 3 из 4 (нет такого цвета: «белй») — задайте их в строке «Кабели» («Цвета жил»).",
+    "Кабель 1 (LiYCY 4x0,5): в справочнике «Цвета жил» 5 цв., а жил 4 — лишние 1 не взяты; поправьте запись кабеля в «База данных».",
+  ]);
 });
 
 it("the shield: «на корпус» changes the ETK operation text and survives a reload; without it — twist and insulate", () => {
@@ -146,4 +178,35 @@ it("B06: the multicore cable on the rotor asks for its own cutting card CUT_CABL
   expect(cut.tmplHint).toMatch(/^CUT_COAX\+\dstrip$/);
   const withCard = { ...D, templates: [{ id: "cc", title: `${cut.tmplWant} | Резка с разделкой многожильного кабеля`, category: "Резка" }] };
   expect(makeGen(withCard, S).getActiveOps().find((op) => op.type === "cutWireStrip")!.tmplHint).toBe(cut.tmplWant);
+  // Карты нет — предупреждение сборки (и cardWant в конфиге: etk_builder пишет его в документ ЭТК); карта есть — тихо.
+  expect(makeGen(D, S).cableCardWarnings_()).toEqual(["Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля"]);
+  expect(makeGen(withCard, S).cableCardWarnings_()).toEqual([]);
+  const ops = (makeGen(D, S).buildConfig() as { ops: Array<Record<string, unknown>> }).ops;
+  expect(ops.find((op) => op.type === "cutWireStrip")).toMatchObject({ cardWant: cut.tmplWant });
+});
+
+it("B05: the shield to the case is a «корп.» row of the connector table and a row «экран → корпус» of the ETK table", () => {
+  const S = setShieldTo(autoFillPinout(D, cableOnly(), { a1: 4, b1: 4 }).state, cableOnly().wires[0].idx, "case");
+  const g = makeGen(D, S);
+  const links = g.shieldCaseLinks_();
+  expect(links).toEqual([
+    { wire: "LiYCY 4x0,5 · экран", wirePos: 0, unit: 4, to: { end: "А1", conn: "DF1B-4DS-2.5RC", label: "" } },
+    { wire: "LiYCY 4x0,5 · экран", wirePos: 0, unit: 4, to: { end: "В1", conn: "DF1B-4EP-2.5RC", label: "" } },
+  ]);
+  expect((g.buildConfig() as { caseLinks?: unknown }).caseLinks).toEqual(links);
+  // Без «на корпус» — ни строк, ни поля в конфиге (карты до 10.12 не меняются).
+  const plain = autoFillPinout(D, cableOnly(), { a1: 4, b1: 4 }).state;
+  expect((makeGen(D, plain).buildConfig() as { caseLinks?: unknown }).caseLinks).toBeUndefined();
+  // Схема связей генератора: у экрана — разъёмы, на корпус которых он выведен; в таблице разъёма — строка «корп.».
+  const shield = pinUnits(g, S).find((u) => u.shield)!;
+  expect(shield.cased).toHaveLength(2);
+  const L = linkLayout(pinoutEnds(g, S), pinUnits(g, S), {}, S);
+  expect(L.boxes.map((b) => [b.end.key, b.pins, b.rows])).toEqual([["А1", 4, 5], ["В1", 4, 5]]);
+  // Документ ЭТК: строка таблицы соединений с концом «корпус» — номер контакта не выдумывается.
+  const rows = etkConnectionRows([{ wire: "LiYCY 4x0,5 · экран", shield: true, to: { end: "А1", conn: "DF1B-4DS-2.5RC", label: "", case: true } }]);
+  expect(rows).toEqual([["1", "LiYCY 4x0,5 · экран", "", "", "А1 · DF1B-4DS-2.5RC", "корпус"]]);
+  // Схема связей ЭТК по распиновке документа — та же строка «корп.».
+  const config = g.buildConfig() as Record<string, unknown>;
+  const scheme = etkLinkScheme({ build_config: { ...config, pinout: pinoutRecord(g, S) } })!;
+  expect(scheme.wires.find((w) => w.shield)?.cased).toEqual(["А1", "В1"]);
 });

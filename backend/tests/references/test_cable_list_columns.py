@@ -202,6 +202,48 @@ def test_multicore_core_colours_are_a_column_of_the_multicore_list_only(referenc
     assert fields["Цвета"] == "белый, синий"  # the old jacket colours stay untouched
 
 
+def test_core_colours_are_checked_on_write_and_the_refusal_names_the_bad_item(references_api):
+    # Review of #1369 (10.12.2026): a typo («белй») or a count other than «Число жил» was stored and the generator then
+    # showed «4 из 4» with an undrawable core. Now refused in words; palette names, pairs, PE and «чёрный №n» pass.
+    multi = _seed_prov(references_api)["КСПВГ 4x0,20"]
+    url = f"/api/references/tech-operations/{multi['id']}"
+
+    def write(value: str, old: str = ""):
+        return references_api.patch(url, json={"edits": [{"field": "Цвета жил", "old": old, "value": value}]})
+
+    typo = write("белый, белй, зелёный, жёлтый")
+    assert typo.status_code == 422 and "«белй»" in typo.text and "Цвета жил" in typo.text
+    short = write("белый, коричневый, зелёный")
+    assert short.status_code == 422 and "цветов 3" in short.text and "4" in short.text
+    assert write("бело-синий, зелёно-жёлтый, чёрный №3, WH").status_code == 200
+    assert write("", old="бело-синий, зелёно-жёлтый, чёрный №3, WH").status_code == 200
+    # «Число жил» changed under the colours — the pair is checked together
+    assert write("белый, коричневый, зелёный, жёлтый").status_code == 200
+    cores = references_api.patch(url, json={"edits": [{"field": "Число жил", "old": "4", "value": "5"}]})
+    assert cores.status_code == 422 and "цветов 4" in cores.text
+    # a new row and a file load are checked the same way (a load knows the column once a row has it)
+    created = references_api.post("/api/references/tech-operations", json={"tab": "cab_multi", "fields": {
+        "Марка": "LiYCY 3x0,5", "Число жил": "3", "Цвета жил": "белый, болотный, зелёный"}})
+    assert created.status_code == 422 and "«болотный»" in created.text
+    report = references_api.post("/api/references/import/prov", params={"dry_run": 0}, json={"rows": [
+        {"fields": {"Марка": "КСПВГ 4x0,20", "Цвета жил": "белый, коричневый"}}]}).json()
+    assert len(report["refused"]) == 1 and "цветов 2" in report["refused"][0]["reason"]
+
+
+def test_core_colour_names_mirror_the_generator_palette():
+    from app.modules.references.core_colors import core_colors_problem
+
+    ok = ["белый", "Бел.", "WH", "желтый", "тёмно-синий", "белый/синий", "бело-синий", "б/с", "тёмно-сине-белый",
+          "жёлто-зелёный", "зелёно-жёлтый", "чёрный №3", "красный № 12", "серый/розовый"]
+    for name in ok:
+        assert core_colors_problem({"Цвета жил": name}) is None, name
+    for name in ["белй", "болотный", "№3", "белый/белый", "синий/синий/красный"]:
+        assert core_colors_problem({"Цвета жил": name}), name
+    assert core_colors_problem({"Цвета жил": "белый; синий\nкрасный", "Число жил": "3"}) is None
+    assert core_colors_problem({"Цвета жил": "белый, синий", "Число жил": "8 (4 пары)"})  # count from the leading number
+    assert core_colors_problem({"Цвета жил": "белый, синий", "Число жил": ""}) is None  # no count — no count check
+
+
 def _load_prov(client, rows: list[dict]) -> dict:
     response = client.post("/api/references/import/prov", params={"dry_run": 0},
                            json={"rows": [{"fields": fields} for fields in rows]})

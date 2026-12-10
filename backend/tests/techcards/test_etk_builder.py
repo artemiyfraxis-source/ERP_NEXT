@@ -691,6 +691,34 @@ def test_shield_choice_of_a_multicore_cable_reaches_its_twist_operation():
     assert "shield" not in ops[0]["fields"]
 
 
+def test_multicore_rotor_cut_without_its_card_is_said_in_the_document():
+    # Review of #1369 (713К.4 B06): the generator asks for CUT_CABLE+2strip (`cardWant`); the library has none, the coax
+    # card stands in — a build warning in the ETK (sheet and print), not only a note in the generator's PF scheme.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4}
+    cut = {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [{**cut, "cardWant": "CUT_CABLE+2strip"}]}
+    warnings = build_etk(config, CARDS, operation_library_commit="x")["warnings"]
+    assert "Кабель 1: карты резки многожильного кабеля с разделкой нет — в ЭТК показана карта резки коаксиального кабеля" in warnings
+    # a card built before 10.12 (no `cardWant`) — the same document as before
+    assert not any("многожильного" in item for item in build_etk({**config, "ops": [cut]}, CARDS, operation_library_commit="x")["warnings"])
+
+
+def test_shield_to_the_case_is_a_row_of_the_connection_table():
+    # Review of #1369 (B05): «экран → корпус А1» — the fitter sees it in the connection table; the row has the case end
+    # only (no contact number is made up). Cards without `caseLinks` (all built before 10.12) keep their table.
+    wire = {"name": "LiYCY 4x0,5", "art": "LiYCY 4x0,5", "qty": 1, "length": 300, "cores": 4}
+    end = lambda key, pin: {"end": key, "conn": "XHP-4", "label": "", "pin": pin}  # noqa: E731
+    config = {"assemblyName": "Кабель", "partQty": 20, "wires": [wire], "ops": [
+        {"type": "cutWireStrip", "opNum": "CUT_COAX+2strip", "wires": [wire], "strip": {"a": True, "lenA": "20", "b": True, "lenB": "20"}}],
+        "connections": [{"wire": "LiYCY 4x0,5 · белый", "from": end("А1", 1), "to": end("В1", 1), "wirePos": 0, "unit": 0}]}
+    before = build_etk(config, CARDS, operation_library_commit="x")["connections"]
+    assert before == [{"wire": "LiYCY 4x0,5 · белый", "from": end("А1", 1), "to": end("В1", 1)}]
+    cased = {**config, "caseLinks": [{"wire": "LiYCY 4x0,5 · экран", "wirePos": 0, "unit": 4, "to": {"end": "А1", "conn": "XHP-4", "label": ""}},
+                                     {"wire": "", "to": {"end": " "}}]}
+    rows = build_etk(cased, CARDS, operation_library_commit="x")["connections"]
+    assert rows == [*before, {"wire": "LiYCY 4x0,5 · экран", "shield": True, "to": {"end": "А1", "conn": "XHP-4", "label": "", "case": True}}]
+
+
 def test_tinned_free_end_of_the_cut_crimp_takes_the_tin_strip_length():
     # 719К.2 КБ1: лужёный конец В без своей длины у операции («B ?») — длина зачистки под лужение из конфигурации.
     def strip_of(config: dict) -> dict:

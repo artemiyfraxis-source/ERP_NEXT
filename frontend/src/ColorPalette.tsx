@@ -7,7 +7,9 @@ import { COLOR_GROUPS, PALETTE, SWATCHES } from "./wireColors";
 
 const EARTH_SWATCH = SWATCHES.find((swatch) => swatch.hex2);
 
-export function PaletteGroups({ label, value, onPick, customs = {}, onCustom, withEarth = false, tag = label }: {
+export function PaletteGroups({ label, value, onPick, customs = {}, onCustom, withEarth = false, tag = label, disabled }: {
+  /** Цвет, который здесь выбрать нельзя (полоса цвета основы жилы). */
+  disabled?: (name: string) => boolean;
   /** Подпись ряда для кнопок: «Цвет», «Жила 2». */
   label: string;
   /** Выбранное название цвета. */
@@ -26,7 +28,7 @@ export function PaletteGroups({ label, value, onPick, customs = {}, onCustom, wi
   const [hex, setHex] = useState("#6b7a3a");
   const own = Object.entries(customs);
   const dot = (title: string, background: string) => <button type="button" key={title} className="swatch" aria-pressed={value.toLowerCase() === title.toLowerCase()}
-    aria-label={`${tag}: ${title}`} title={title} style={{ background }} onClick={() => onPick(title)} />;
+    aria-label={`${tag}: ${title}`} title={title} style={{ background }} disabled={disabled?.(title)} onClick={() => onPick(title)} />;
   const save = () => {
     const clean = name.trim().toLowerCase();
     if (!clean || !onCustom) return;

@@ -170,6 +170,25 @@ it("a two-colour core: base, then «Полоса» — «белый/синий»
   expect(dot("1.4")).toHaveAttribute("title", "белый");
 });
 
+it("«Полоса» is off for PE and the base colour is off as a stripe; a typo in the reference is amber, not «4 из 4»", async () => {
+  // Ревью #1369, п. 6 и п. 3.
+  prov = LIYCY("жёлто-зелёный, белй, зелёный, жёлтый");
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
+  const open = await screen.findByRole("button", { name: "Цвета жил: кабель 1" });
+  await waitFor(() => expect(open).toHaveTextContent(/3 из 4/));
+  expect(open).toHaveClass("is-warn");
+  fireEvent.click(open);
+  const pop = screen.getByRole("dialog", { name: "Цвета жил кабель 1" });
+  fireEvent.click(within(pop).getByRole("button", { name: "Выбрать жилу 1" }));
+  expect(within(pop).getByRole("radio", { name: "Полоса" })).toBeDisabled();
+  fireEvent.click(within(pop).getByRole("button", { name: "Выбрать жилу 3" }));
+  fireEvent.click(within(pop).getByRole("radio", { name: "Полоса" }));
+  expect(within(pop).getByRole("button", { name: "Полоса жилы 3: зелёный" })).toBeDisabled();
+  fireEvent.click(within(pop).getByRole("button", { name: "Полоса жилы 3: жёлтый" }));
+  // жёлтый на зелёном — это PE, а не пара «зелёный/жёлтый» (так ГОСТ пишет «зелёно-жёлтый»)
+  expect(within(pop).getByRole("group", { name: "Жила 3" })).toHaveTextContent("жёлто-зелёный");
+});
+
 it("the shield of a screened cable: a choice in the pinout — insulate, to the case, or to a contact", async () => {
   prov = LIYCY("белый, коричневый, зелёный, жёлтый");
   render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kitOf("LiYCY 4x0,5")} />);
@@ -180,6 +199,9 @@ it("the shield of a screened cable: a choice in the pinout — insulate, to the 
   fireEvent.change(choice, { target: { value: "case" } });
   expect(screen.getByRole("combobox", { name: "Экран 1.Э" })).toHaveValue("case");
   expect(palette()).toHaveTextContent("на корпус");
+  // Схема связей: у А1 и у В1 строка «корп.» — экран → корпус разъёма (ревью #1369, п. 5).
+  await waitFor(() => expect(document.querySelectorAll('.pin-links-row.is-case[data-pin="корпус"]')).toHaveLength(2));
+  expect(document.querySelector(".pin-links-row.is-case")).toHaveTextContent(/экран LiYCY 4x0,5.*на корпус/);
   // «на контакт…» — экран в руку, дальше щелчок по контакту.
   fireEvent.change(screen.getByRole("combobox", { name: "Экран 1.Э" }), { target: { value: "pin" } });
   expect(screen.getByRole("status")).toHaveTextContent("щёлкните контакт");

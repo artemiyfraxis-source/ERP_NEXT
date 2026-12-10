@@ -70,19 +70,27 @@ function connectionsPlan(config: Obj): GeneratorDrawingPlan {
   const connectors: PlanConnector[] = ordered.map(([key, end], index) => ({
     key, side: end.side, designation: end.label || `XS${index + 1}`, article: end.conn, terminal: "",
   }));
+  // Связь генератора с 10.12 знает строку «Кабели» и жилу (`wirePos`, `unit`): подпись провода у жилы кабеля в оболочке —
+  // с цветом («LiYCY 4x0,5 · белый»), по ней строку не найти. Связи, сохранённые раньше, — по марке и по порядку.
   const groupOf = (mark: string) => configWires.findIndex((wire) => str(wire.art) === mark || str(wire.name) === mark);
+  const index = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null);
   const seen = new Map<number, number>();
+  const shields = new Set<string>();
   const wires: PlanWire[] = [];
-  links.forEach((link, index) => {
-    const mark = str(link.wire);
-    const group = groupOf(mark);
-    const unit = seen.get(group) ?? 0;
-    seen.set(group, unit + 1);
+  links.forEach((link, index_) => {
+    const pos = index(link.wirePos), own = index(link.unit);
+    const group = pos !== null && pos < configWires.length ? pos : groupOf(str(link.wire));
+    const unit = pos !== null && own !== null ? own : seen.get(group) ?? 0;
+    if (pos === null || own === null) seen.set(group, unit + 1);
     const source = configWires[group] ?? {};
+    const key = `c${index_ + 1}`;
+    if (link.shield === true) shields.add(key);
+    // Марка провода чертежа — марка кабеля; экран — с подписью «· экран».
+    const mark = pos === null || link.shield === true || group < 0 ? str(link.wire) : str(source.art) || str(source.name) || str(link.wire);
     const colors = Array.isArray(source.coreColors) ? source.coreColors.map(str) : [];
     const from = obj(link.from), to = obj(link.to);
     wires.push({
-      key: `c${index + 1}`, group, unit, mark, section: wireSectionOf(mark),
+      key, group, unit, mark, section: wireSectionOf(mark),
       color: hex6(coreColor(colors[unit])?.hex) || wireColorHex(mark), lengthMm: positive(source.length), circuit: "",
       from: { connector: str(from.end), pin: Number(from.pin) || 0 }, to: { connector: str(to.end), pin: Number(to.pin) || 0 },
     });
@@ -91,11 +99,12 @@ function connectionsPlan(config: Obj): GeneratorDrawingPlan {
   configWires.forEach((source, group) => {
     const per = Math.round(Number(source.cores) || 1);
     if (per <= 1) return;
-    const mine = wires.filter((wire) => wire.group === group);
-    for (let c = 0; c * per < mine.length; c++) {
+    // Жилы кабеля по номеру жилы: кабель c — жилы c·per … c·per+per−1; экран в оболочку не собирается (как раньше).
+    const mine = wires.filter((wire) => wire.group === group && !shields.has(wire.key));
+    [...new Set(mine.map((wire) => Math.floor(wire.unit / per)))].sort((a, b) => a - b).forEach((c) => {
       const keys = mine.filter((wire) => Math.floor(wire.unit / per) === c).map((wire) => wire.key);
-      if (keys.length) cables.push({ key: `${group}#${c}`, mark: str(source.art) || str(source.name), wireKeys: keys, lengthMm: positive(source.length), stripMm: null });
-    }
+      cables.push({ key: `${group}#${c}`, mark: str(source.art) || str(source.name), wireKeys: keys, lengthMm: positive(source.length), stripMm: null });
+    });
   });
   const twistCfg = obj(config.twist);
   const mode = twistCfg.mode === "all" ? "all" : "pairs";

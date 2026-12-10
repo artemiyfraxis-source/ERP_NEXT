@@ -34,6 +34,7 @@ from .domain import WIRE_COLOR_FIELD, WIRE_ROW_OWN, check_wire_color, wire_color
 from .domain import BASE_COLUMNS, CUSTOM_COLUMN_TABS, EDITABLE_TABS, MAX_COLUMN_NAME, cable_key, MAP_KINDS, MAX_ROW_EDITS, SHEET_TABLE_TABS, _clean_cell, normalized_cable_key, pair_is_blank, ReferenceEntry, ReferenceKind, ReferenceValidationError, StaleRecordError, TechOperationRecord, TechOperationTab, validate_entries
 from .domain import StockArticle, StockLinkChange, StockLinkEntry, StockLinkEvent
 from .lugs import ter_kind_of
+from .core_colors import CORE_COLORS_FIELD, CORES_FIELD as CORES_COUNT_FIELD, core_colors_problem
 from .equipment import (
     BASE_KEY, CODE_KEY, EXTRA_KEYS, INV_KEY, NAME_KEYS, ROW_KEY, base_value as fields_base, field, next_instance_inventory,
     prepare_equipment, normalize_equipment_fields, sync_name_edits, updated_display,
@@ -356,6 +357,16 @@ def _check_numbers(tab: TechOperationTab, before: Mapping[str, str], after: Mapp
     return fields
 
 
+def _check_core_colors(cable_kind: str | None, fields: Mapping[str, str], edited: set[str] | None = None) -> None:
+    """«Цвета жил» of a многожильный cable (10.12.2026): every item a colour the ETK generator can draw, as many as
+    «Число жил» — refused in words naming the bad item (`core_colors.core_colors_problem`). Checked on a new row and on an
+    edit of either field; the other lists have no such column."""
+    if cable_kind != CableKind.MULTI.value or (edited is not None and not edited & {CORE_COLORS_FIELD, CORES_COUNT_FIELD}):
+        return
+    if problem := core_colors_problem(dict(fields)):
+        raise ReferenceValidationError(problem)
+
+
 MATERIAL_GROUP_FIELD = "Группа"
 MATERIAL_GROUP_REASON = "Группа: выберите группу расходника — без неё запись не видна во вкладке «Расходники»"
 
@@ -529,6 +540,7 @@ def _edit_in(record_id: UUID, edits: tuple[FieldEdit, ...], now: datetime, uow: 
     updated = replace(updated, fields=_check_numbers(record.tab, record.fields, updated.fields))
     updated = replace(updated, normalized_search=_search_text(updated))
     _check_material_group(updated.tab, updated.fields, edited)
+    _check_core_colors(record.cable_kind if record.tab in CABLE_TABS else None, updated.fields, edited)
     if _identities(record.tab, record.fields) != _identities(record.tab, updated.fields):
         _check_unique(record.tab, updated.fields, uow, record.id)
     if record.cable_kind == CableKind.WIRE.value and edited & {MARK_FIELD, WIRE_COLOR_FIELD}:
@@ -1090,6 +1102,7 @@ def _create_in(tab: TechOperationTab, fields: dict[str, str], uow: UnitOfWork,
     _check_terminal_card(tab, fields)
     _check_terminal_identity(tab, fields)
     fields = _check_numbers(tab, checked_against or {}, fields)
+    _check_core_colors(CABLE_KIND_BY_TAB[tab] if tab in CABLE_TABS else None, fields)
     _check_unique(tab, fields, uow)
     if tab == TechOperationTab.OPERATION:
         _check_operation_code(None, fields, uow)

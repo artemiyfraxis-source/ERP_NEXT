@@ -960,10 +960,12 @@ function connectionEnd(end: Row): string {
   return [[str(end.end), str(end.label)].filter(Boolean).join(" "), str(end.conn)].filter(Boolean).join(" · ");
 }
 
-/** Таблица соединений сборки (документ ЭТК `connections`, etk_builder._connections) строками — экран и печать. */
+/** Таблица соединений сборки (документ ЭТК `connections`, etk_builder._connections) строками — экран и печать. Экран на
+ *  корпус (etk_builder._case_rows: конца «откуда» нет, у конца «куда» `case`) — «LiYCY 4x0,5 · экран → А1 · DB9, корпус». */
 export function etkConnectionRows(value: unknown): string[][] {
   return list(value).map((item, i) => {
     const from = obj(item.from), to = obj(item.to);
+    if (to.case === true) return [String(i + 1), str(item.wire), "", "", connectionEnd(to), "корпус"];
     return [String(i + 1), str(item.wire), connectionEnd(from), str(from.pin), connectionEnd(to), str(to.pin)];
   });
 }

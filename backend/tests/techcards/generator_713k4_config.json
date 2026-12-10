@@ -1415,7 +1415,9 @@
         "conn": "I-DS1071-SCB02X3",
         "label": "",
         "pin": 5
-      }
+      },
+      "wirePos": 11,
+      "unit": 0
     },
     {
       "wire": "НВ4 0,2 зеленый",
@@ -1430,7 +1432,9 @@
         "conn": "I-DS1071-SCB02X3",
         "label": "",
         "pin": 4
-      }
+      },
+      "wirePos": 12,
+      "unit": 0
     },
     {
       "wire": "НВ4 0,2 желтый",
@@ -1445,7 +1449,9 @@
         "conn": "I-DS1071-SCB02X3",
         "label": "",
         "pin": 3
-      }
+      },
+      "wirePos": 13,
+      "unit": 0
     }
   ],
   "route": {

@@ -3,7 +3,6 @@
 // «Схема связей» (etkLinkScheme). Операция монтажа знает только провод и его контакты (`fields.wires[].pins`), поэтому при
 // чтении документа каждому проводу операции добавляется `coreColors` (названия) и `coreHex` (готовые цвета, свои — по
 // `build_config.colorHex`): жила k сидит в контакте pins[k]. Выданные карты показывают цвета без пересборки.
-import { coreName } from "./coreSchemes";
 import { coreColor } from "./pinoutCheck";
 import { setCustomColors } from "./wireColors";
 
@@ -38,9 +37,10 @@ export function withCoreColors<T>(operations: T[], document: unknown): T[] {
       const colors = pos == null ? [] : colorsOf(pos);
       if (!colors.some(Boolean) || !Array.isArray(wire.pins)) return wire;
       changed = true;
-      // Название — как в генераторе: двухцветная «белый/синий» (старые карты хранили «бело-синий»), полоса — `coreStripe`.
+      // Название — как записано в документе: выданная карта со старым «бело-синий» без ревизии не меняет текст; двухцветная
+      // жила рисуется с полосой (`coreStripe`) — цвет тот же, картинка яснее.
       const own = colors.map((color) => (color ? coreColor(color) : null));
-      return { ...wire, coreColors: colors.map((color) => (color ? coreName(color) ?? color : "")), coreHex: own.map((item) => item?.hex ?? ""),
+      return { ...wire, coreColors: colors, coreHex: own.map((item) => item?.hex ?? ""),
         ...(own.some((item) => item?.stripe) ? { coreStripe: own.map((item) => item?.stripe ?? "") } : {}) };
     });
     return changed ? { ...operation, fields: { ...fields, wires: next } } : operation;

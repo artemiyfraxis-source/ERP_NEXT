@@ -3,16 +3,19 @@
    - один цвет палитры — «белый»;
    - двухцветная (основной цвет + полоса или кольцо) — «белый/синий»: первым основной, вторым полоса;
    - чёрная жила с номером — «чёрный №3» (номер напечатан на изоляции).
-   «жёлто-зелёный» (PE) — своё имя палитры, как было. Старые карты хранили пару как «бело-синий» — читается так же. */
-import { EARTH, PALETTE, canonicalColor, splitPair } from "./wireColors";
+   «жёлто-зелёный» (PE) — своё имя палитры, как было. Старые карты хранили пару как «бело-синий» — рисуется так же
+   (основной белый, полоса синяя), а текст показывается как записан: выданный документ без ревизии не меняется. */
+import { EARTH, PALETTE, canonicalColor, customHex, splitPair } from "./wireColors";
 
 /** Столбец «Многожильные кабели» в «База данных» (бэкенд `domain.CORE_COLORS_ORDER_FIELD`). */
 export const CORE_COLORS_FIELD = "Цвета жил";
 
 const NUMBERED = /^(.*?)\s*№\s*(\d{1,3})$/;
 const fold = (text: string) => text.trim().toLowerCase().replace(/ё/g, "е");
+const EARTH_PARTS = new Set(["жёлтый", "зелёный"]);
 
-/** Разбор названия жилы: основной цвет, полоса, номер на изоляции. null — не цвет палитры. */
+/** Разбор названия жилы: основной цвет, полоса, номер на изоляции. null — не цвет палитры. «зелёно-жёлтый» (так пишет
+ *  ГОСТ) и «жёлтый/зелёный» — жила PE, а не пара. */
 export function coreParts(text: string | null | undefined): { base: string; stripe: string | null; label: string | null } | null {
   const raw = String(text ?? "").trim();
   if (!raw) return null;
@@ -24,14 +27,24 @@ export function coreParts(text: string | null | undefined): { base: string; stri
   if (fold(name) === fold(EARTH)) return { base: EARTH, stripe: null, label };
   if (PALETTE.some((color) => color.name === name)) return { base: name, stripe: null, label };
   const pair = splitPair(name);
-  return pair ? { base: pair[0].name, stripe: pair[1].name, label } : null;
+  if (!pair) return null;
+  if (EARTH_PARTS.has(pair[0].name) && EARTH_PARTS.has(pair[1].name)) return { base: EARTH, stripe: null, label };
+  return { base: pair[0].name, stripe: pair[1].name, label };
 }
 
-/** Каноническое название жилы: «белый/синий», «чёрный №3», «красный»; не цвет палитры — null. */
+/** Цвет жилы можно нарисовать: название палитры (одно, пара, с номером) или свой цвет карты («болотный»). Опечатка
+ *  («белй») — нет: такая жила считается без цвета. */
+export const coreColorKnown = (text: string | null | undefined): boolean => !!coreParts(text) || (!!text && !!customHex(text));
+
+/** Название двухцветной жилы — ОДНО место, где оно складывается (владелец выбирает между «белый/синий» и «бело-синий»;
+ *  сменить — здесь). Применяется к жилам, которые задают сейчас; выданные карты показывают то, что в них записано. */
+export const twoColorName = (base: string, stripe: string) => `${base}/${stripe}`;
+
+/** Каноническое название жилы для новой записи: «белый/синий», «чёрный №3», «красный»; не цвет палитры — null. */
 export function coreName(text: string | null | undefined): string | null {
   const parts = coreParts(text);
   if (!parts) return null;
-  return `${parts.stripe ? `${parts.base}/${parts.stripe}` : parts.base}${parts.label ? ` №${parts.label}` : ""}`;
+  return `${parts.stripe ? twoColorName(parts.base, parts.stripe) : parts.base}${parts.label ? ` №${parts.label}` : ""}`;
 }
 
 /** Ячейка «Цвета жил» записи БД.ПРОВ: «белый, коричневый; белый/синий» → цвета по порядку жил. Повторы остаются

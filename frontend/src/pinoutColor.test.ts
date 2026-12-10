@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { addBranch, autoFillPinout, coreColor, pinoutRecord, pinUnits, rememberColor, restorePinout, setCoreColor } from "./pinoutCheck";
 import { setCustomColors } from "./wireColors";
+import { coreName } from "./coreSchemes";
 import { initState, makeGen, type GenData } from "./tcGenLogic";
 
 const D: GenData = {
@@ -31,7 +32,9 @@ it("a core colour: one colour and two colours get canonical names, hex and strip
   const two = setCoreColor(D, one, idx, 2, "белый-синий");
   expect(units(two)[2]).toMatchObject({ colorName: "белый/синий", color: "#ffffff", stripe: "#2b5fd9", baseName: "белый" });
   expect(two.wires[0].coreColors).toEqual(["", "красный", "белый/синий", ""]);
-  expect(coreColor("ж/з")).toMatchObject({ name: "жёлто-зелёный", baseName: "жёлтый", stripe: "#2e9e4f" });
+  // Цвет читается из любого написания; название — как записано (выданные карты не переименовываются), новое — coreName.
+  expect(coreColor("ж/з")).toMatchObject({ name: "ж/з", baseName: "жёлтый", stripe: "#2e9e4f" });
+  expect(coreName("ж/з")).toBe("жёлто-зелёный");
   // Не из палитры — игнорируется; сброс.
   expect(setCoreColor(D, two, idx, 0, "лазурный")).toBe(two);
   const cleared = setCoreColor(D, setCoreColor(D, two, idx, 1, null), idx, 2, null);

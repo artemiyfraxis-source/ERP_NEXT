@@ -3,6 +3,8 @@ import { expect, it } from "vitest";
 import { buildConfigDrawing, planFromConfig } from "./configToHarness";
 import { configDrawingProblem } from "./GenDrawing";
 import { parseHarnessDesignDocument } from "./harness/editor/model";
+import { autoFillPinout } from "./pinoutCheck";
+import { cableRecFromFields, initState, makeGen, type GenData } from "./tcGenLogic";
 
 /* «Построить чертёж» на «Коакс» и «Ручной сборке»: план по конфигурации сборки → тот же документ чертежа. */
 
@@ -64,4 +66,36 @@ it("draws a manual assembly by the connections it was opened with, twist group i
   expect(document.drawingDocuments!.graphics![0].text).toBe("Свить вместе 3 провода: XS1:1, XS1:2, XS1:3 · шаг 20 мм");
   expect(warnings.some((w) => w.startsWith("XS1 (PHR-3): нет в библиотеке компонентов"))).toBe(true);
   expect(() => parseHarnessDesignDocument(JSON.parse(JSON.stringify(document)))).not.toThrow();
+});
+
+it("a rebuilt КБ with a coloured 4-core cable, opened by hand: «Построить чертёж» gathers the cores into one jacketed cable", () => {
+  // Ревью #1369, п. 1: подпись связи «LiYCY 4x0,5 · белый» не совпадает с маркой кабеля — провод ищется по wirePos/unit.
+  const D: GenData = {
+    components: [
+      { id: "cab", type: "Кабель", name: "LiYCY 4x0,5", art: "LiYCY 4x0,5", qty: 0.3 },
+      { id: "ca", type: "Соед", name: "DF1B-4DS-2.5RC", art: "DF1B-4DS-2.5RC", qty: 1 },
+      { id: "cb", type: "Соед", name: "DF1B-4EP-2.5RC", art: "DF1B-4EP-2.5RC", qty: 1 },
+      { id: "ta", type: "Терминал", name: "DF1B-2428SCFA", art: "DF1B-2428SCFA", qty: 4 },
+      { id: "tb", type: "Терминал", name: "DF1-PD2428SCFB", art: "DF1-PD2428SCFB", qty: 4 },
+    ],
+    assemblyInfo: { "Индекс": "КБ1", "Наименование": "Кабель LiYCY" },
+    templates: [], ops: [], terRecords: [], coaxRecords: [], wireDia: null, coaxCableDia: null, calcOps: [],
+    cableRecords: [cableRecFromFields({ "Марка": "LiYCY 4x0,5", "Число жил": "4", "Цвета жил": "белый, коричневый, зелёный, белый/синий" }, "multi")!],
+  };
+  const S0 = { ...initState(D), rotor: false, drawingLength: 300, sharedLengthText: "300" };
+  const S = autoFillPinout(D, S0, { a1: 4, b1: 4 }).state;
+  const config = { ...makeGen(D, S).buildConfig(), mode: "manual" } as Record<string, unknown>;
+  expect((config.connections as Array<{ wire: string }>)[0].wire).toBe("LiYCY 4x0,5 · белый");
+  const plan = planFromConfig(config);
+  expect(plan.cables).toHaveLength(1);
+  expect(plan.cables[0]).toMatchObject({ mark: "LiYCY 4x0,5", wireKeys: ["c1", "c2", "c3", "c4"] });
+  expect(plan.wires.map((w) => [w.mark, w.group, w.unit])).toEqual([0, 1, 2, 3].map((k) => ["LiYCY 4x0,5", 0, k]));
+  expect(plan.wires.every((w) => (w.lengthMm ?? 0) > 0)).toBe(true);
+  expect(plan.wires.map((w) => w.color)).toEqual(["#FFFFFF", "#7A4A21", "#2E9E4F", "#FFFFFF"]);
+});
+
+it("old manual links without wirePos still find their wire by the mark", () => {
+  const plan = planFromConfig({ ...manual, wires: [{ art: "LiYCY 2x0,5", name: "LiYCY 2x0,5", qty: 1, cores: 2, length: 200 }], twist: {},
+    connections: [{ wire: "LiYCY 2x0,5", from: end("А1", "PHR-2", 1), to: end("В1", "XHP-2", 1) }, { wire: "LiYCY 2x0,5", from: end("А1", "PHR-2", 2), to: end("В1", "XHP-2", 2) }] });
+  expect(plan.cables).toEqual([expect.objectContaining({ wireKeys: ["c1", "c2"], lengthMm: 200 })]);
 });

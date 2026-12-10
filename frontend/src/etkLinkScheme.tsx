@@ -106,11 +106,13 @@ function fromPinout(document: Obj, config: Obj): LinkScheme | null {
   splices.forEach((ends, i) => list(ends).forEach((end) => spliceAt.set(endKey(int(end.pos), int(end.unit), text(end.side) === "B" ? "B" : "A"), `s${i + 1}`)));
   const tails = new Set(list(pinout.tails).map((end) => endKey(int(end.pos), int(end.unit), text(end.side) === "B" ? "B" : "A")));
   const coresOf: string[][] = [];
+  const toCase = new Set((Array.isArray(pinout.shieldsToCase) ? pinout.shieldsToCase : []).map(Number));
   const wires: SchemeWire[] = cables.flatMap((cable, pos) => {
     const name = text(cable.art) || text(cable.name);
     const units = Math.max(1, int(cable.qty) || 1) * Math.max(1, int(cable.cores) || 1);
     const pins = pinsOf.get(pos) ?? {};
-    const shields = Math.max(0, ...Object.values(pins).map((cores) => cores.length - units));
+    // Экран без контакта, выведенный на корпус, в распиновке не записан — он есть по кабелю (по экрану на кабель ×N).
+    const shields = Math.max(toCase.has(pos) ? Math.max(1, int(cable.qty) || 1) : 0, ...Object.values(pins).map((cores) => cores.length - units));
     const length = Number(cable.length) || 0;
     const colors = Array.isArray(cable.coreColors) ? cable.coreColors.map(text) : [];
     const unitOf = (k: number, shield: boolean): SchemeWire => {
@@ -122,9 +124,15 @@ function fromPinout(document: Obj, config: Obj): LinkScheme | null {
       };
       const own = shield ? null : coreColor(colors[k] || pick(pinout.cores, pos, k, "color") || undefined);
       const num = shield ? `${pos + 1}.Э${shields > 1 ? k - units + 1 : ""}` : units > 1 ? `${pos + 1}.${k + 1}` : `${pos + 1}`;
+      // Экран «на корпус» (`pinout.shieldsToCase`): на каждой стороне — корпус первого разъёма, куда идут жилы кабеля, если
+      // экран там не на контакте (как операция «Скрутка экрана в вывод на корпус» генератора).
+      const cased = shield && toCase.has(pos) ? (["A", "B"] as SchemeSide[]).flatMap((side) => {
+        const mine = connectors.filter((c) => c.side === side && (pins[c.id] ?? []).slice(0, units).some((p) => p != null));
+        return mine.length && !mine.some((c) => (pins[c.id] ?? []).slice(units).some((p) => p != null)) ? [mine[0].id] : [];
+      }) : [];
       return { key: `${pos}.${k}`, num, name: shield ? `экран ${name}`.trim() : name, color: shield ? SHIELD_COLOR : own ? own.hex : wireColorKnown(name),
         stripe: own?.stripe ?? null, length, shield, net: pick(pinout.nets, pos, k, "net"), at,
-        a: anchorsOf(connectors, at, "A", joined("A")), b: anchorsOf(connectors, at, "B", joined("B")) };
+        a: anchorsOf(connectors, at, "A", joined("A")), b: anchorsOf(connectors, at, "B", joined("B")), ...(cased.length ? { cased } : {}) };
     };
     coresOf[pos] = Array.from({ length: units }, (_, k) => `${pos}.${k}`);
     return [...Array.from({ length: units }, (_, k) => unitOf(k, false)), ...Array.from({ length: shields }, (_, c) => unitOf(units + c, true))];
