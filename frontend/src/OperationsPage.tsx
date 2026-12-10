@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { failureText, operationsApi, type AuditItem, type AuditQuery, type BackgroundGroup, type BackgroundStatus, type OutboxHealth } from "./api";
-import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventTypesNamed } from "./auditLabels";
+import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
 import { DataTable, type DataColumn } from "./DataTable";
 import { countLabel, formatDate, formatMoment } from "./format";
 import "./OperationsPage.css";
@@ -17,7 +17,7 @@ const COLUMNS: DataColumn<AuditItem>[] = [
   },
   { key: "module", title: "Раздел", value: (event) => auditModule(event.event_type), filter: true },
   { key: "actor", title: "Сотрудник", value: (event) => auditActorName(event.actor), filter: true, render: (event) => <span className="audit-event">{auditActorName(event.actor)}{event.department && <small className="audit-code">{auditDepartmentName(event.department)}</small>}</span> },
-  { key: "details", title: "Подробности", value: (event) => auditDetails(event.details) || "—", wrap: true },
+  { key: "details", title: "Подробности", value: (event) => auditDetails(event.details) || "—", wrap: true, grow: true, minWidth: 220 },
   { key: "object", title: "Объект", value: (event) => event.aggregate_id, hidden: true },
 ];
 
@@ -125,7 +125,7 @@ export function OperationsPage() {
   function query(value: Filters): AuditQuery {
     const def = AUDIT_MODULES.find((item) => item.label === value.module);
     return {
-      eventTypes: def?.prefixes, actor: value.actor, q: value.q, qEvents: eventTypesNamed(value.q),
+      eventTypes: def?.prefixes, actor: value.actor, q: value.q, qEvents: eventNameSearch(value.q).types,
       dateFrom: value.from, dateTo: value.to, limit: PAGE,
     };
   }
@@ -184,6 +184,7 @@ export function OperationsPage() {
 
   useEffect(() => { void load(filters); }, []);
 
+  const nameSearch = eventNameSearch(filters.q);
   const set = (patch: Partial<Filters>) => void load({ ...filters, ...patch });
   const preset = PERIODS.find(([, days]) => days === null ? !filters.from && !filters.to : !filters.to && filters.from === daysAgo(days))?.[0];
 
@@ -223,6 +224,9 @@ export function OperationsPage() {
       exportName="Системный журнал" emptyText="Событий за этот период и отбор нет." pageSize={100000}
       searchPlaceholder="Событие, сотрудник или подробности за весь период" searchedQuery={filters.q} initialQuery={filters.q}
       onSearch={(text) => set({ q: text })} />}
+    {loaded && (nameSearch.tooShort || nameSearch.truncated) && <div className="warning-inline" role="note">
+      {nameSearch.tooShort ? "Введите от 3 символов для поиска по названию события: короткое слово ищется только в подробностях." : "Показаны не все совпадения по названию события: уточните слова поиска."}
+    </div>}
     {!loaded && <div className="empty">Загрузка…</div>}
     {loaded && <div className="operations-more">
       <span>Показано {countLabel(events.length, EVENTS)} из {total}{filters.from || filters.to ? " за период" : ""}</span>

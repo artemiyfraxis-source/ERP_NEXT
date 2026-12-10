@@ -468,6 +468,12 @@ const DETAIL_LABELS: Record<string, string> = {
 
 /* Служебное: ключи клиента и отпечатки входа — для расследований, не для чтения. */
 const NOISE_KEYS = new Set(["client_key", "identifier_hash"]);
+/* Пароль, PIN, токен, секрет, хеш: значение не показывается никогда — только «изменён» / «задан». */
+const SECRET_KEY = /(^|_)(pin|password|token|secret|hash)$/;
+function secretWord(key: string, value: unknown): string {
+  if (value === null || value === undefined || value === "") return "";
+  return /(^|_)pin$/.test(key) ? "задан" : "изменён";
+}
 /* Значения «способа» и пароля словами экрана. */
 const WORDS: Record<string, string> = { pin: "PIN", password: "пароль", "сменён": "изменён", "назначен": "назначен" };
 const MODE_WORDS: Record<string, string> = { "": "закрыт", none: "закрыт", view: "просмотр", edit: "полный" };
@@ -525,11 +531,15 @@ export function auditModule(eventType: string): string {
 }
 
 /** Коды событий, у которых русское название содержит слова поиска: сервер не знает подписей экрана, поэтому экран
-    сам переводит слова в коды (`q_event`). */
-export function eventTypesNamed(query: string): string[] {
+    сам переводит слова в коды (`q_event`): от 3 знаков и не больше 50 кодов (иначе запрос не помещается). */
+export const NAME_SEARCH_MIN = 3;
+export const NAME_SEARCH_MAX = 50;
+export function eventNameSearch(query: string): { types: string[]; truncated: boolean; tooShort: boolean } {
   const needle = query.trim().toLowerCase();
-  if (!needle) return [];
-  return Object.entries(EVENT_NAMES).filter(([, name]) => name.toLowerCase().includes(needle)).map(([type]) => type);
+  if (!needle) return { types: [], truncated: false, tooShort: false };
+  if (needle.length < NAME_SEARCH_MIN) return { types: [], truncated: false, tooShort: true };
+  const all = Object.entries(EVENT_NAMES).filter(([, name]) => name.toLowerCase().includes(needle)).map(([type]) => type);
+  return { types: all.slice(0, NAME_SEARCH_MAX), truncated: all.length > NAME_SEARCH_MAX, tooShort: false };
 }
 
 /** Сотрудник журнала по-русски: служебные «сотрудники» системы пишутся латиницей в самой записи. */
@@ -600,7 +610,8 @@ export function auditDetails(details: Record<string, unknown>): string {
       key === "changes" ? changeText(value)
         : LEVEL_KEYS.has(key) && typeof value === "string" ? LEVEL_NAMES[value] ?? shown(value)
         : key === "topic" && typeof value === "string" ? auditEventName(value)
-        : (key === "method" || key === "password" || key === "pin") && typeof value === "string" ? WORDS[value] ?? shown(value)
+        : SECRET_KEY.test(key) ? secretWord(key, value)
+        : key === "method" && typeof value === "string" ? WORDS[value] ?? shown(value)
         : shown(value),
     ] as const)
     .filter(([label, value]) => value && (label !== undefined))

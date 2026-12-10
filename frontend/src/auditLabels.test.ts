@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { AUDIT_MODULES, auditActorName, auditDetails, auditEventName, auditModule, errorSummary, eventTypesNamed } from "./auditLabels";
+import { AUDIT_MODULES, auditActorName, auditDetails, auditEventName, auditModule, errorSummary, eventNameSearch } from "./auditLabels";
 
 it("names events in Russian and falls back to the module for unknown ones", () => {
   expect(auditEventName("warehouse.written_off")).toBe("Списание со склада");
@@ -114,8 +114,11 @@ it("names system actors, extra sections and the events of the seeded journal wit
   expect(auditModule("production.launched")).toBe("Производство");
   expect(auditModule("identity.login_succeeded")).toBe("Сотрудники и вход");
   expect(AUDIT_MODULES.map((item) => item.label)).toEqual(expect.arrayContaining(["ОТК", "Оборудование", "Вход и выход"]));
-  expect(eventTypesNamed("заведён")).toContain("identity.user_created");
-  expect(eventTypesNamed("  ")).toEqual([]);
+  expect(eventNameSearch("заведён").types).toContain("identity.user_created");
+  expect(eventNameSearch("  ")).toEqual({ types: [], truncated: false, tooShort: false });
+  expect(eventNameSearch("о")).toEqual({ types: [], truncated: false, tooShort: true });
+  expect(eventNameSearch("сохранён").types.length).toBeGreaterThan(0);
+  expect(eventNameSearch("ена").truncated).toBe(true);
   // The event types and detail keys of the demo journal (stand 1, 303 events): nothing in Latin but the grey code line.
   const seeded: Array<[string, Record<string, unknown>]> = [
     ["references.coax_vswr_bands_filled", { rows: 4, kept: 1, missing: 0, dry_run: false }],
@@ -144,4 +147,10 @@ it("shortens a background job error to one Russian line", () => {
   expect(errorSummary("Traceback (most recent call last):\n  File x\nhttpx.ConnectError: connection refused")).toBe("Внешний сервис не ответил");
   expect(errorSummary("boom")).toBe("Техническая ошибка выполнения задания");
   expect(errorSummary(null)).toBe("");
+});
+
+it("never prints a value stored under pin, password, token, secret or hash", () => {
+  expect(auditDetails({ pin: "123456", password: "Hunter2!", api_token: "abc.def", client_secret: "s3", key_hash: "ff00" }))
+    .toBe("PIN: задан · пароль: изменён");
+  expect(auditDetails({ pin: "", password: null })).toBe("");
 });

@@ -127,3 +127,24 @@ it("loads the journal page by page, sends the filters to the server and names sy
 it("formats how long ago", () => {
   expect([ago(3), ago(240), ago(7500)]).toEqual(["3 с", "4 мин", "2 ч 05 мин"]);
 });
+
+it("tells that a short query searches only the details and sends no event codes", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.startsWith("/api/operations/audit")) { urls.push(path); return json({ events: [], total: 0, next_before: null, actors: [] }); }
+    if (path === "/api/operations/outbox") return json({ total: 0, published: 0, pending: 0, dead: 0, failures: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<OperationsPage />);
+  const box = await screen.findByRole("searchbox");
+  fireEvent.change(box, { target: { value: "о" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  expect(await screen.findByText(/Введите от 3 символов для поиска по названию события/)).toBeInTheDocument();
+  await waitFor(() => expect(urls.at(-1)).toContain("q=%D0%BE"));
+  expect(urls.at(-1)).not.toContain("q_event");
+  fireEvent.change(box, { target: { value: "ена" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  expect(await screen.findByText(/Показаны не все совпадения по названию события/)).toBeInTheDocument();
+  expect((urls.at(-1)!.match(/q_event=/g) ?? []).length).toBeLessThanOrEqual(50);
+});

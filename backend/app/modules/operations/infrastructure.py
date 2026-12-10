@@ -480,7 +480,8 @@ class SqlAlchemyOperationsRepository:
         row.next_attempt_at = now
 
 
-_REFERENCE_KEYS = ("number", "project", "reference", "grn", "legacy_id", "email", "recipient", "title")
+# Object references only (project, КБ, заявка, ГРН, задание №): never an address or a free title.
+_REFERENCE_KEYS = ("number", "project", "reference", "grn", "legacy_id")
 
 
 def _payload_reference(payload: object) -> str:

@@ -284,5 +284,27 @@ def test_outbox_failures_carry_time_and_object(operations_api):
         ))
         uow.session.commit()
     failure = client.get("/api/operations/outbox").json()["failures"][0]
-    assert failure["reference"] == "СМ-9"
+    assert failure["reference"] == "СМ-9"  # an object reference, never the recipient's address
     assert failure["failed_at"].startswith("2026-09-22T09:05")
+
+
+def test_outbox_failure_never_shows_an_address_as_the_object(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    from app.shared.persistence import OutboxMessageRow
+
+    with app.state.operations_uow_factory() as uow:
+        uow.session.add(OutboxMessageRow(
+            id=UUID(int=78), topic="notification.requested", idempotency_key="k-78",
+            created_at=datetime(2026, 9, 22, 9, 0), payload={"recipient": "a@b.c", "email": "x@y.z", "title": "Тема"},
+            attempt_count=5, last_error="boom", dead_lettered_at=datetime(2026, 9, 22, 9, 5),
+        ))
+        uow.session.commit()
+    assert client.get("/api/operations/outbox").json()["failures"][0]["reference"] == ""
+
+
+def test_audit_event_type_items_are_length_bounded(operations_api):
+    client, actor = operations_api
+    _admin_sees_journal(actor)
+    assert client.get("/api/operations/audit", params={"event_type": "x" * 129}).status_code == 422
+    assert client.get("/api/operations/audit", params={"q_event": "x" * 129}).status_code == 422
