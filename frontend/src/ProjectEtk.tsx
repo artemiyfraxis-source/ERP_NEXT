@@ -938,8 +938,10 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   const [sketches, setSketches] = useState<OperationSketch[]>([]);
   const [changed, setChanged] = useState<TechcardRevision | null>(null);
   useEffect(() => {
+    // Без права на «Техкарты проектов» сервер ответит 403 — журнал не запрашиваем (монтажник у стола).
+    if (!canSee(principal, "techcards")) { setRevisions([]); return; }
     void techcardsApi.revisions(card.id).then((result) => setRevisions(result.items)).catch(() => setRevisions([]));
-  }, [card.id, card.version]);
+  }, [card.id, card.version]); // eslint-disable-line react-hooks/exhaustive-deps
   const loadSketches = () => void source.list().then((result) => setSketches(result?.items ?? [])).catch(() => setSketches([]));
   useEffect(loadSketches, [card.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // Новый или убранный эскиз снимает пометку «Длина изменилась — проверьте эскиз»: карта получает новую версию.

@@ -35,5 +35,6 @@
 .dwn-entries-title { margin: 4px 0 0; font-size: 14px; }
 
 @media (pointer: coarse) {
-  .dwn-bar button, .dwn-report button { min-height: 40px; }
+  .dwn-bar button, .dwn-report button { min-height: 44px; }
+  .dwn-bar input, .dwn-comment { min-height: 44px; }
 }

@@ -353,17 +353,48 @@ it("исправление возвращённой коробки — в окн
   const good = within(dialog).getByLabelText("Годные в коробке 000002-6");
   await waitFor(() => expect(good).toHaveValue("30"));
   fireEvent.change(good, { target: { value: "28,5" } });
-  expect(within(dialog).getByRole("button", { name: "Записать исправление" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Исправить" })).toBeDisabled();
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Годные — целое число штук");
   fireEvent.change(good, { target: { value: "31" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 31 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Во входных коробках 30 шт, а сдаёте 31");
   expect(requests).toHaveLength(1);
   fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
   expect(screen.queryByRole("dialog", { name: "Исправить коробку" })).not.toBeInTheDocument();
 });
 
-it("409 на «Записать исправление»: окно остаётся с причиной, числа — свежие, повтор идёт с новой версией коробки", async () => {
+it("окно «Исправить коробку» — по стандарту: × в шапке, «−/+» у чисел, «Отмена» слева от главной кнопки с числом", async () => {
+  const returned = {
+    id: "74000000-0000-0000-0000-000000000003", number: "000003-4", code: "614К.1·КБ1·22.09·ОП01·3", version: 2,
+    task_id: task.id, operation_id: operation.id, item: "КБ1", operation_position: 2, operator_id: fitter.user.id,
+    quantity: "30", consumed: "0", reserved: "0", rejected: "0", available: "30", status: "Возвращена",
+    created_at: "2026-09-22T09:00:00+03:00", closed_at: null, closed_by: null, confirmed_at: null, confirmed_by: null, return_reason: "Пересчитать",
+  };
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/production/my") return json({ tasks: [task] });
+    if (path === "/api/production/my/execution") return json({ session: null, boxes: [returned] });
+    if (path === `/api/production/boxes/${returned.id}/outputs`) return json({ outputs: [{ id: "75000000-0000-0000-0000-000000000009", good_quantity: "30", defect_quantity: "0", finished_at: "2026-09-22T10:00:00+03:00", correction_of_id: null }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исправить" }));
+  const dialog = await screen.findByRole("dialog", { name: "Исправить коробку" });
+  const good = within(dialog).getByLabelText("Годные в коробке 000003-4");
+  await waitFor(() => expect(good).toHaveValue("30"));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Годные, шт: меньше на 1" }));
+  expect(good).toHaveValue("29");
+  expect(within(dialog).getByRole("button", { name: "Исправить на 29 шт" })).toBeEnabled();
+  const buttons = Array.from(dialog.querySelectorAll(".win-foot button")).map((item) => item.textContent);
+  expect(buttons).toEqual(["Отмена", "Исправить на 29 шт"]);
+  // Изменённое число: × спрашивает, а не теряет молча.
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  expect(within(dialog).getByRole("group", { name: "Закрыть без исправления" })).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без исправления" }));
+  expect(screen.queryByRole("dialog", { name: "Исправить коробку" })).not.toBeInTheDocument();
+});
+
+it("409 на «Исправить»: окно остаётся с причиной, числа — свежие, повтор идёт с новой версией коробки", async () => {
   let version = 4;
   let outputsRead = 0;
   const returned = () => ({
@@ -395,13 +426,13 @@ it("409 на «Записать исправление»: окно остаёт�
   const good = within(dialog).getByLabelText("Годные в коробке 000002-6");
   await waitFor(() => expect(good).toHaveValue("30"));
   fireEvent.change(good, { target: { value: "28" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 28 шт" }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Коробку изменили, пока вы правили");
   await waitFor(() => expect(outputsRead).toBe(2));
   await waitFor(() => expect(good).toHaveValue("29"));
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Коробку изменили, пока вы правили");
   fireEvent.change(good, { target: { value: "28" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Исправить на 28 шт" }));
   await waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1].body?.version).toBe(5);
 });

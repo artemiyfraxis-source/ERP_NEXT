@@ -4,6 +4,7 @@ import { ProductionPage, clock, etkRevisionNotice, goodPrefill, workedSeconds } 
 import { removalChanges } from "./masterBoardModel";
 import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction } from "./api";
 import { machineLink } from "./ProjectEtk";
+import { resetOpenDowntimes } from "./downtimeApi";
 import { captureQueueRefresh } from "./test/queueRefresh";
 
 const principal: Principal = {
@@ -54,7 +55,7 @@ function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
 
-afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, "", "/"); });
+afterEach(() => { vi.restoreAllMocks(); resetOpenDowntimes(); window.history.replaceState({}, "", "/"); });
 
 /** Редизайн 10.12: подробности работы (план, срок, «вместе с», норма) — в окне ЭТК, которое открывает название работы. */
 async function openJob(name: string | RegExp) {
@@ -515,7 +516,7 @@ it("corrects one output of a returned box and shows that it waits for the master
   const good = await screen.findByLabelText("Годные в коробке 000002-6");
   await waitFor(() => expect(good).toHaveValue("10"));
   fireEvent.change(good, { target: { value: "8" } });
-  fireEvent.click(screen.getByRole("button", { name: "Записать исправление" }));
+  fireEvent.click(screen.getByRole("button", { name: "Исправить на 8 шт" }));
   await waitFor(() => expect(requests).toEqual([
     {
       path: `/api/production/boxes/${returned.id}/correct`,
@@ -1007,9 +1008,9 @@ it("starts by tapping ready box chips and keeps typed numbers as a fallback", as
   fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
   const first = await screen.findByRole("button", { name: /000011-1/ });
   const second = screen.getByRole("button", { name: /000012-9/ });
-  fireEvent.click(first);
-  fireEvent.click(second);
+  // Все готовые коробки отмечены сразу: «Начать работу» — ещё одно нажатие.
   expect(first).toHaveAttribute("aria-pressed", "true");
+  expect(second).toHaveAttribute("aria-pressed", "true");
   fireEvent.click(second);
   expect(second).toHaveAttribute("aria-pressed", "false");
   fireEvent.click(second);
@@ -1169,6 +1170,46 @@ it("opens the fitter's ETK at the bench: contents 1–6, «Ход операци
   expect(screen.queryByRole("dialog", { name: "ЭТК: Разделка" })).not.toBeInTheDocument();
 });
 
+it("«Начать» в окне ЭТК у стола не закрывает окно: работа начинается, монтажник остаётся читать", async () => {
+  let started = 0;
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [readyBoxes[0]] }), (path, init) => {
+    if (path.endsWith("/work/start") && init?.method === "POST") { started += 1; return json({ session: {} }); }
+    if (path.endsWith("/etk")) return json({ card: { id: "80000000-0000-0000-0000-000000000003", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут", source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [], created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00", document: { operations: [] } }, focus: { position: 2, code: "OP-02" } });
+    if (path.includes("/api/techcards/projects/")) return json({ items: [] });
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "ЭТК" }));
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК: Разделка" });
+  fireEvent.click(within(dialog.querySelector(".win-foot") as HTMLElement).getByRole("button", { name: "Начать" }));
+  await waitFor(() => expect(started).toBe(1));
+  expect(screen.getByRole("dialog", { name: "ЭТК: Разделка" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Начать работу" })).not.toBeInTheDocument();
+});
+
+it("при открытом простое полоса «Сейчас» говорит «Простой», главная кнопка — «Закончить простой», «Сдать…» вторая", async () => {
+  const session = {
+    id: "76000000-0000-0000-0000-000000000009", task_id: task.id, operation_id: task.operations[0].id,
+    operator_id: fitter.user.id, status: "В работе", started_at: "2026-09-22T09:00:00+03:00",
+    paused_at: null, pause_seconds: 0, finished_at: null, version: 1,
+  };
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }), (path) => {
+    if (path === "/api/production/my/execution") return json({ session, boxes: [] });
+    if (path === "/api/production/downtime/open") return json({ downtimes: [{
+      id: "d9", task_id: task.id, operation_id: task.operations[0].id, operator_id: fitter.user.id, operator_name: "Элина", whole_task: false,
+      reason: "no_material", reason_name: "Нет материала", comment: "", started_at: "2026-09-22T09:30:00+03:00", started_by_name: "Элина",
+      ended_at: null, ended_by_name: "", open: true, seconds: 600, project: "591K.3", task_number: "ПЗ-0001", item: "КБ1", stage: "Разделка",
+    }] });
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  const strip = await screen.findByRole("region", { name: "Сейчас" });
+  await waitFor(() => expect(within(strip).getAllByRole("button", { name: "Закончить простой" })).toHaveLength(1));
+  expect(strip.querySelector(".mo-now-kicker")?.textContent).toMatch(/^Простой · Нет материала · с /);
+  expect(strip.querySelector(".mo-now-actions > .primary")?.textContent).toBe("Закончить простой");
+  expect(within(strip).getByRole("button", { name: "Сдать…" })).toHaveClass("secondary");
+});
+
 it("loads the ETK sketches of the fitter's operation through the production endpoints, not the techcards ones", async () => {
   const etk = {
     id: "80000000-0000-0000-0000-000000000001", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
@@ -1222,8 +1263,8 @@ it("shows the fitter's own share, what was handed of it and how many pieces can 
     { my_share: share, remaining: "3", fact: { good: "5", defect: "0", processed: "5" }, state: "в работе" }));
   render(<ProductionPage principal={masterFitter} mine />);
 
-  // Полоса «Сейчас»: своих осталось 3, сдано 1 из своих 4; коробки дают 10 шт — начать можно на 3.
-  expect(await screen.findByText("можно начать: 3 шт · коробок: 2")).toBeInTheDocument();
+  // Полоса «Сейчас»: своих осталось 3, сдано 1 из своих 4; на входе 10 шт, осталось сделать 3.
+  expect(await screen.findByText("можно начать · в 2 коробках на входе 10 шт")).toBeInTheDocument();
   expect(screen.getByText("1 из 4")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Начать" })).toBeEnabled();
   const details = await openJob("Разделка");
@@ -1243,11 +1284,14 @@ it("says once that the work was started earlier than planned", async () => {
   expect(screen.getByText(/^взял 22.09/)).toBeInTheDocument();
 });
 
-it("keeps «Начать» disabled with a reason until a box is chosen, then lets it go", async () => {
+it("keeps «Начать» disabled with a reason once every box is unticked, then lets it go", async () => {
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }));
   render(<ProductionPage principal={fitter} mine />);
   fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
   const go = await screen.findByRole("button", { name: "Начать работу" });
+  expect(go).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: /000011-1/ }));
+  fireEvent.click(screen.getByRole("button", { name: /000012-9/ }));
   expect(go).toBeDisabled();
   expect(screen.getByText("Выберите коробку или введите её код")).toBeInTheDocument();
   expect(screen.queryByLabelText("Номера коробок")).not.toBeInTheDocument();
