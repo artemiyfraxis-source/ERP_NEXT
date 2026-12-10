@@ -1087,30 +1087,38 @@ describe("server-paged lists: countText, exportValue, openRow", () => {
   });
 });
 
-describe("Excel: текст, похожий на формулу, остаётся текстом", () => {
-  it("апостроф перед «=», «+», «-», «@», табуляцией и CR в начале; числа, даты и одиночный «-» — как есть", () => {
-    expect(excelSafe("=1+1")).toBe("'=1+1");
-    expect(excelSafe("@SUM(A1)")).toBe("'@SUM(A1)");
+describe("Excel: текст, похожий на формулу или число, остаётся текстом", () => {
+  it("один пробел в начале перед «=», «+», «-», «@», табуляцией, CR и LF; отрицательные числа, даты и одиночный «-» — как есть", () => {
+    expect(excelSafe("=1+1")).toBe(" =1+1");
+    expect(excelSafe("@SUM(A1)")).toBe(" @SUM(A1)");
     expect(excelSafe("-5")).toBe("-5");
-    expect(excelSafe("+3")).toBe("+3");
     expect(excelSafe("-1,5")).toBe("-1,5");
-    expect(excelSafe("-5 шт")).toBe("'-5 шт");
-    expect(excelSafe("+7 900 000-00-00")).toBe("'+7 900 000-00-00");
-    expect(excelSafe("\tзаметка")).toBe("'\tзаметка");
-    expect(excelSafe("\r=1")).toBe("'\r=1");
+    expect(excelSafe("-5 шт")).toBe(" -5 шт");
+    expect(excelSafe("+7 900 555-01-91")).toBe(" +7 900 555-01-91");
+    expect(excelSafe("+79005550191")).toBe(" +79005550191");
+    expect(excelSafe("+3")).toBe(" +3");
+    expect(excelSafe("\tзаметка")).toBe(" \tзаметка");
+    expect(excelSafe("\r=1")).toBe(" \r=1");
+    expect(excelSafe("\n=1")).toBe(" \n=1");
     expect(excelSafe("08.12.2026")).toBe("08.12.2026");
     expect(excelSafe("-")).toBe("-");
     expect(excelSafe("Жгут = 2 шт")).toBe("Жгут = 2 шт");
   });
 
-  it("tableText: число остаётся числом, заметка с табуляцией в начале — текстом в одной ячейке", () => {
+  it("tableText: число остаётся числом; табуляция и перевод строки в начале становятся одним пробелом перед текстом", () => {
     type Note = { id: string; note: string; qty: number; phone: string };
     const columns: DataColumn<Note>[] = [
       { key: "note", title: "Комментарий", value: (row) => row.note },
       { key: "qty", title: "Кол-во", value: (row) => row.qty, numeric: true },
       { key: "phone", title: "Телефон", value: (row) => row.phone },
     ];
-    expect(tableText([{ id: "1", note: "\t=HYPERLINK(\"x\")", qty: -5, phone: "+7 900 000-00-00" }], columns))
-      .toBe("Комментарий\tКол-во\tТелефон\r\n' =HYPERLINK(\"x\")\t-5\t'+7 900 000-00-00\r\n");
+    expect(tableText([
+      { id: "1", note: "\t=HYPERLINK(\"x\")", qty: -5, phone: "+7 900 000-00-00" },
+      { id: "2", note: "\n=1", qty: 3, phone: "+79005550191" },
+      { id: "3", note: "@SUM(A1)", qty: 0, phone: "-5 шт" },
+    ], columns)).toBe("Комментарий\tКол-во\tТелефон\r\n"
+      + " =HYPERLINK(\"x\")\t-5\t +7 900 000-00-00\r\n"
+      + " =1\t3\t +79005550191\r\n"
+      + " @SUM(A1)\t0\t -5 шт\r\n");
   });
 });
