@@ -8,6 +8,8 @@
 - `POST /api/stock/receipts/{id}/accept` — one line → `{lot, label_job_id, label_error}`; 422 — the line's error
   (a missing «Тип» / «Наименование» / «Место» by name, a type outside the list: the dictionary, then the types already on the stock — `check_line`),
   409 — the article is awaited in «Приёмка» (re-send with `confirm_expected: true`) or the receipt is unknown 404.
+- `GET /api/stock/receipts/{id}/acceptances/{acceptance_id}` → `{lot, label_job_id, label_error}` of the row accepted with
+  that stable id, 404 — not accepted (the answer of a «Принять» did not arrive: ask before resending).
 - `GET /api/stock/receipts/files/{id}` serves a stored scan. Reading a УПД scan («Сканировать», «Файл…», «+ Страница»)
   — `scan_jobs_api.py`; the model API settings — `receipt_llm_api.py`."""
 
@@ -48,6 +50,7 @@ from .receipts_application import (
     AcceptLineCommand,
     ExpectedInReceiving,
     accept_receipt_line,
+    acceptance_of,
     create_receipt,
     receipt_with_lots,
     recent_receipts,
@@ -259,6 +262,24 @@ def accept_line(
         "lot": _lot(accepted.lot, accepted.receipt),
         "label_job_id": str(accepted.label_job_id) if accepted.label_job_id else None,
         "label_error": accepted.label_error,
+    }
+
+
+@router.get("/receipts/{receipt_id}/acceptances/{acceptance_id}")
+def receipt_acceptance(
+    receipt_id: UUID,
+    acceptance_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """Was this row accepted (its answer may have been lost)? The lot and its label job, or 404."""
+    found = acceptance_of(uow_factory(), receipt_id, acceptance_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Строка этой поставки с таким номером операции не принята")
+    return {
+        "lot": _lot(found.lot, found.receipt),
+        "label_job_id": str(found.label_job_id) if found.label_job_id else None,
+        "label_error": found.label_error,
     }
 
 

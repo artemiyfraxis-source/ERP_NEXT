@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import {
   applyHints, applyLearning, articleLooksLikeName, deactivateLearning, lineProblem, listedType, withTrailingBlank, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell, emptyHeader, emptyLine, fillEmpty,
   headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary, lineTitle, mergeHeader, normalizeMaker, receiptLine,
-  splitArticleCell, splitArticleMaker, type ReceiptLine,
+  splitArticleCell, splitArticleMaker, type ReceiptLine, copyPlaceDown, deliveryProblem, placeCode, placeProblem, refusalCells, rowState, withGrn,
 } from "./warehouseReceiptLogic";
 import type { WarehouseReceipt, WarehouseReceiptScan, WarehouseReceiptRule } from "./api";
 
@@ -167,11 +167,11 @@ it("a row can be accepted with an article and a quantity above zero", () => {
   expect(canAccept(filled({ quantity: "2" }))).toBe(false);
 });
 
-it("builds the accept body: unit and purpose fall back, labels and confirmation travel along", () => {
-  const body = buildAccept(filled({ article: " A ", quantity: "2,5", expiry_date: "" }), emptyHeader(), " 1F4 ", 3, true);
+it("builds the accept body: purpose falls back, an empty unit stays empty (#1297), labels and confirmation travel along", () => {
+  const body = buildAccept(filled({ article: " A ", quantity: "1 500,5", expiry_date: "" }), emptyHeader(), " 1F4 ", 3, true);
   expect(body).toEqual({
     acceptance_id: undefined, grn_category: undefined, grn_context: {}, expiry_required: false,
-    article: "A", quantity: "2.5", unit: "шт", item_type: "", manufacturer: "", series: "", name: "", purpose: "Склад",
+    article: "A", quantity: "1500.5", unit: "", item_type: "", manufacturer: "", series: "", name: "", purpose: "Склад",
     expiry_date: null, datasheet: "", certificate: "", storage_location: "1F4", labels: 3, confirm_expected: true, upd_name: "",
     maker_article: "", supplier_article: "",
   });
@@ -320,27 +320,60 @@ it("server nulls and numbers never reach .trim() (owner 23.10: «trim» error in
   expect(headerFields(fromReceipt, "")).toMatchObject({ supplier: "", purpose: "Склад" });
 });
 
-it("a line needs «Тип» from the list and «Наименование»; a bought material needs № УПД or «—» and the scan", () => {
+it("a line needs «Тип» from the list, «Наименование», «Ед.», «Место», a quantity and 1..50 labels", () => {
   const choices = ["Соединитель", "Кабель"];
   const problemText = (...args: Parameters<typeof lineProblem>) => lineProblem(...args)?.text ?? "";
-  const header = { ...emptyHeader(), upd_number: "123" };
-  const ok = filled({ article: "A", quantity: "1", unit: "м", item_type: "соединитель ", name: "Разъём", grn_category: "PPM" });
-  expect(problemText(ok, choices, header, "/scan")).toBe("");
-  expect(problemText(ok, choices, header, "")).toBe("Приложите скан или файл УПД поставки");
-  expect(problemText(ok, choices, { ...header, upd_number: " " }, "/scan")).toBe("Укажите № УПД поставки или «—», если УПД нет");
-  expect(problemText(ok, choices, { ...header, upd_number: "—" }, "")).toBe("");
-  expect(problemText({ ...ok, grn_category: "GOS" }, choices, emptyHeader(), "")).toBe("");
-  expect(problemText({ ...ok, item_type: "", name: "" }, choices, header, "/scan")).toBe("Укажите тип и наименование");
-  expect(problemText({ ...ok, name: "" }, choices, header, "/scan")).toBe("Укажите наименование");
-  expect(problemText({ ...ok, unit: " " }, choices, header, "/scan")).toBe("Укажите единицу");  // no silent «шт» (walk 09.12)
-  expect(problemText({ ...ok, name: "", unit: "" }, choices, header, "/scan")).toBe("Укажите наименование и единицу");
-  expect(lineProblem({ ...ok, unit: "" }, choices, header, "/scan")?.cells).toEqual(["unit"]);
-  expect(problemText({ ...ok, item_type: "Разьемчик" }, choices, header, "/scan")).toBe("Тип «Разьемчик» не из списка: выберите тип из списка");
-  expect(problemText({ ...ok, item_type: "Разьемчик" }, [], header, "/scan")).toBe("");  // no list loaded: the server checks
-  expect(lineProblem({ ...ok, name: "" }, choices, header, "/scan")?.cells).toEqual(["name"]);
-  expect(lineProblem(ok, choices, { ...header, upd_number: "" }, "/scan")?.cells).toEqual([]);
+  const ok = filled({ article: "A", quantity: "1", unit: "м", item_type: "соединитель ", name: "Разъём", place: "2B5" });
+  expect(problemText(ok, choices)).toBe("");
+  expect(problemText({ ...ok, article: " " }, choices)).toBe("Укажите артикул");
+  expect(problemText({ ...ok, item_type: "", name: "" }, choices)).toBe("Укажите тип и наименование");
+  expect(problemText({ ...ok, name: "" }, choices)).toBe("Укажите наименование");
+  expect(problemText({ ...ok, unit: " " }, choices)).toBe("Укажите единицу");  // no silent «шт» (walk 09.12)
+  expect(problemText({ ...ok, name: "", unit: "", place: "" }, choices)).toBe("Укажите наименование, единицу и место");
+  expect(lineProblem({ ...ok, unit: "", place: "" }, choices)?.cells).toEqual(["unit", "place"]);
+  expect(problemText({ ...ok, item_type: "Разьемчик" }, choices)).toBe("Тип «Разьемчик» не из списка: выберите тип из списка");
+  expect(problemText({ ...ok, item_type: "Разьемчик" }, [])).toBe("");  // no list loaded: the server checks
+  expect(lineProblem({ ...ok, name: "" }, choices)?.cells).toEqual(["name"]);
+  expect(lineProblem({ ...ok, quantity: "0" }, choices)?.cells).toEqual(["quantity"]);
+  expect(problemText({ ...ok, quantity: "12 5" }, choices)).toBe("Кол-во — число больше нуля");
+  expect(problemText({ ...ok, quantity: "2,5", unit: "Шт." }, choices)).toBe("2,5 шт — штуки только целые: проверьте кол-во или единицу");
+  expect(problemText({ ...ok, quantity: "2,5", unit: "м" }, choices)).toBe("");
+  expect(lineProblem({ ...ok, labels: "51" }, choices)?.cells).toEqual(["labels"]);
+  expect(problemText({ ...ok, labels: "1,5" }, choices)).toBe("Этикеток — от 1 до 50");
   expect(listedType("  кабель ", choices)).toBe("Кабель");
   expect(listedType("", choices)).toBeNull();
+});
+
+it("a bought material (PPM) needs the delivery's № УПД or «—» and, with a number, the scan", () => {
+  const header = { ...emptyHeader(), upd_number: "123" };
+  expect(deliveryProblem(header, "/scan")).toBeNull();
+  expect(deliveryProblem(header, "")).toEqual({ text: "Приложите скан или файл УПД поставки", field: "scan" });
+  expect(deliveryProblem({ ...header, upd_number: " " }, "/scan")).toEqual({ text: "Укажите № УПД поставки или «—», если УПД нет", field: "upd_number" });
+  expect(deliveryProblem({ ...header, upd_number: "—" }, "")).toBeNull();
+});
+
+it("a row's state: the delivery's category unless its own, the УПД wait, a server refusal, done and blank", () => {
+  const ppm = { grn_category: "PPM" as const, grn_context: {}, expiry_required: false };
+  const ok = filled({ article: "A", quantity: "1", unit: "м", item_type: "Кабель", name: "Провод", place: "2B5" });
+  const header = { ...emptyHeader(), upd_number: "123" };
+  expect(withGrn(ok, ppm).grn_category).toBe("PPM");
+  expect(withGrn({ ...ok, grn_category: "GOS" }, ppm).grn_category).toBe("GOS");
+  expect(rowState(ok, [], header, "/scan", ppm)).toEqual({ kind: "ready" });
+  expect(rowState(ok, [], header, "", ppm)).toMatchObject({ kind: "problem", header: true, problem: { text: "Приложите скан или файл УПД поставки" } });
+  expect(rowState({ ...ok, grn_category: "GOS" }, [], header, "", ppm)).toMatchObject({ kind: "problem", problem: { text: "Заполните обязательные поля категории ГРН" } });
+  expect(rowState({ ...ok, grn_category: "GOS", grn_context: { purpose: "Цех" } }, [], header, "", ppm)).toEqual({ kind: "ready" });
+  expect(rowState({ ...ok, error: "Места 9Z9 нет" }, [], header, "/scan", ppm)).toMatchObject({ kind: "problem", server: true, problem: { text: "Места 9Z9 нет", cells: [] } });
+  expect(rowState(emptyLine(), [], header, "", ppm)).toEqual({ kind: "blank" });
+  expect(rowState({ ...ok, accepted: { lotId: "l", grn: "G", place: "2B5", labels: 1, labelError: "" } }, [], header, "", ppm)).toEqual({ kind: "done" });
+});
+
+it("Enter in «Место» copies it to the following filled rows without a place, never to blank or accepted rows", () => {
+  const row = (patch: Partial<ReceiptLine>) => filled({ article: "A", quantity: "1", ...patch });
+  const lines = [row({ place: "2B5" }), row({}), row({ place: "1F6" }), row({ accepted: { lotId: "l", grn: "G", place: "", labels: 1, labelError: "" } }), row({}), emptyLine()];
+  const next = copyPlaceDown(lines, 0);
+  expect(next.map((line) => line.place)).toEqual(["2B5", "2B5", "1F6", "", "2B5", ""]);
+  expect(copyPlaceDown(next, 0)).toBe(next);
+  expect(copyPlaceDown([row({}), row({})], 0)).toHaveLength(2);
 });
 
 it("warns when the article cell holds a name, not a code", () => {
@@ -349,4 +382,32 @@ it("warns when the article cell holds a name, not a code", () => {
   expect(articleLooksLikeName(filled({ article: "SMA-KY", name: "Разъём SMA" }))).toBe(false);
   expect(articleLooksLikeName(filled({ article: "МГТФ 0,12", name: "Провод МГТФ" }))).toBe(false);
   expect(articleLooksLikeName(filled({ article: "", name: "" }))).toBe(false);
+});
+
+it("a place is checked as the server does: the form, the rack, the shelf of that rack, № up to 999", () => {
+  const layout = { racks: 5, shelves: 6, perRack: { "2": 3 } };
+  expect(placeCode(" 02b05 ")).toBe("2B5");
+  expect(placeCode("2с1")).toBe("2C1"); // Cyrillic twin
+  expect(placeCode("на полу")).toBeNull();
+  expect(placeProblem("2B5", layout)).toBe("");
+  expect(placeProblem("6A1", layout)).toBe("Места 6A1 нет в раскладке склада");
+  expect(placeProblem("2D1", layout)).toBe("Места 2D1 нет в раскладке склада");
+  expect(placeProblem("1A1000", layout)).toBe("Места 1A1000 нет в раскладке склада");
+  expect(placeProblem("99Z9", null)).toBe(""); // no layout loaded: only the form
+  expect(placeProblem("x", null)).toBe("Место — вида 1F4, 17C120 или 12C7B");
+  expect(refusalCells("Места 99Z9 нет: проверь номер стеллажа и полку.")).toEqual(["place"]);
+  expect(refusalCells("Укажите тип и место")).toEqual(["place"]);
+  expect(refusalCells("«НВ4»: укажите единицу измерения (шт, м, упак…)")).toEqual(["unit"]);
+  expect(refusalCells("Правило поставщика изменено")).toEqual([]);
+});
+
+it("an unknown unit is a cell error; a row whose answer was lost stays ready with its sent request", () => {
+  const ok = filled({ article: "A", quantity: "1", unit: "Шт.", item_type: "Кабель", name: "Провод", place: "2B5" });
+  expect(lineProblem(ok, [])).toBeNull();
+  expect(lineProblem({ ...ok, unit: "штт" }, [])).toEqual({ text: "Незнакомая единица «штт»: выберите из списка", cells: ["unit"] });
+  expect(buildAccept(ok, emptyHeader(), "2B5", 1, false).unit).toBe("шт");
+  const ppm = { grn_category: "PPM" as const };
+  const sent = buildAccept(ok, emptyHeader(), "2B5", 1, false);
+  expect(rowState({ ...ok, unit: "", unknown: true, sent }, [], emptyHeader(), "", ppm)).toEqual({ kind: "ready", resend: true });
+  expect(rowState({ ...ok, stuck: true, error: "занято" }, [], emptyHeader(), "", ppm)).toMatchObject({ kind: "problem", server: true });
 });

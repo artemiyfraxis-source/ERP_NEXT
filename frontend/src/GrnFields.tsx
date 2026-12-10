@@ -16,8 +16,9 @@ export function QualityChip({ passport, quietLegacy = false }: { passport: GrnPa
   const state = passport.quality_state ? states[passport.quality_state] : null;
   return <StatusChip tone={state?.[1] ?? 'neutral'} title={passport.quality_basis ?? undefined}>{state?.[0] ?? 'ВК не указан'}</StatusChip>;
 }
-export function GrnFields({ value, onChange, disabled = false, locked = false, quality = false }: {
-  value: GrnInput; onChange: (next: GrnInput) => void; disabled?: boolean; locked?: boolean; quality?: boolean;
+/** `hideCategory`: the category is chosen elsewhere (the delivery's «Категория ГРН для всех строк»): only its fields. */
+export function GrnFields({ value, onChange, disabled = false, locked = false, quality = false, hideCategory = false }: {
+  value: GrnInput; onChange: (next: GrnInput) => void; disabled?: boolean; locked?: boolean; quality?: boolean; hideCategory?: boolean;
 }) {
   const canQuality = useCanAct('quality');
   const [owners, setOwners] = useState<MaterialOwner[]>([]);
@@ -53,9 +54,9 @@ export function GrnFields({ value, onChange, disabled = false, locked = false, q
   }
   const input = (key: keyof GrnContext, label: string, required = true) => <label key={key}>{label}{required ? ' *' : ''}<input maxLength={512} required={required} disabled={disabled || locked} value={context[key] ?? ''} onChange={event => set(key, event.target.value)}/></label>;
   return <div className="grn-fields">
-    <label>Категория ГРН *<select aria-label="Категория ГРН" required disabled={disabled || locked} value={category} onChange={event => onChange({ grn_category: event.target.value as GrnInput['grn_category'], grn_context: {}, expiry_required: value.expiry_required })}>
+    {!hideCategory && <label>Категория ГРН *<select aria-label="Категория ГРН" required disabled={disabled || locked} value={category} onChange={event => onChange({ grn_category: event.target.value as GrnInput['grn_category'], grn_context: {}, expiry_required: value.expiry_required })}>
       <option value="">Выберите категорию</option>{GRN_CATEGORIES.map(([code,name]) => <option key={code} value={code}>{name} · {code}</option>)}
-    </select></label>
+    </select></label>}
     {category === 'PPM' && input('project', 'Проект', false)}
     {category === 'PAM' && <>{input('purpose','Назначение',false)}{input('equipment','Оборудование',false)}</>}
     {category === 'GOS' && input('purpose','Назначение / подразделение')}

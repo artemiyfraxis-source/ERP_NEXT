@@ -1,8 +1,10 @@
-import type { GrnInput } from "./grn";
-/* «Внести позиции» = поставка (шапка) + таблица позиций, каждая принимается на склад отдельно. No React here. */
+import { grnError, type GrnInput } from "./grn";
+/* «Поставка» = шапка + таблица позиций с местом; все готовые строки принимаются одной кнопкой. No React here. */
+import { isWholeNumber, parseDecimal } from "./decimalInput";
+import { knownUnit, unitKey } from "./format";
 import { appendParsedRows, applyGridPaste, dateToIso, hasHeaderRow, parseTsv, type PasteField } from "./gridPaste";
 import type {
-  WarehouseArticleHints, WarehouseLot, WarehouseReceipt, WarehouseReceiptAccept, WarehouseReceiptFields, WarehouseReceiptScan,
+  WarehouseArticleHints, WarehouseLot, WarehouseRackLayout, WarehouseReceipt, WarehouseReceiptAccept, WarehouseReceiptFields, WarehouseReceiptScan,
   WarehouseReceiptLearningChoice, WarehouseReceiptOriginal, WarehouseReceiptRule,
 } from "./api";
 
@@ -30,7 +32,7 @@ const HEADER_KEYS: HeaderKey[] = ["supplier", "supplier_inn", "invoice_number", 
 
 export type LineKey =
   | "article" | "quantity" | "unit" | "item_type" | "manufacturer" | "series" | "name" | "purpose"
-  | "expiry_date" | "datasheet" | "certificate";
+  | "expiry_date" | "datasheet" | "certificate" | "place";
 
 export type AcceptedInfo = {
   lotId: string;
@@ -74,7 +76,22 @@ export type ReceiptLine = Record<LineKey, string> & GrnInput & {
   /** «заказ №…», when the article is awaited in «Приёмка» */
   expected: string;
   accepted: AcceptedInfo | null;
+  /** the server's refusal of the last «Принять»; editing the row clears it */
   error: string;
+  /** how many labels (bags) — a whole number 1..LABELS_MAX, typed */
+  labels: string;
+  /** the storekeeper answered «Принять здесь» to «ожидается в Приёмке» (409) */
+  confirm_expected?: boolean;
+  /** the 409 «ожидается в Приёмке» came back: the row offers «Принять здесь» */
+  expected_conflict?: boolean;
+  /** «Принять» went out and its answer did not arrive (connection lost, 120 s): the lot may be on stock. The row is
+   *  locked and the main button resends `sent` — the same id, the same data — never a new line. */
+  unknown?: boolean;
+  sent?: WarehouseReceiptAccept;
+  /** the server holds this operation id with other data and its lot could not be read: locked, never resent */
+  stuck?: boolean;
+  /** a remark that does not hold the row back («не отправлено: нет связи», «правило не найдено», «уже принята ранее») */
+  notice?: string;
 };
 
 /** The grid, left to right; the same order a headerless pasted block fills. «Паспорт» is the certificate. */
@@ -90,7 +107,12 @@ export const GRID_COLUMNS: Array<{ key: LineKey; label: string; required: boolea
   { key: "expiry_date", label: "Срок годности", required: false },
   { key: "datasheet", label: "Datasheet", required: false },
   { key: "certificate", label: "Паспорт", required: false },
+  { key: "place", label: "Место", required: true },
 ];
+/** What the window shows, left to right (mockup 03): the rest is under «Ещё колонки». A headerless pasted block still
+ *  fills PASTE_ORDER (Артикул, Кол-во, Ед., Тип, Производитель, Партия, Наименование, …). */
+export const MAIN_KEYS: LineKey[] = ["article", "name", "quantity", "unit", "item_type", "place"];
+export const MORE_KEYS: LineKey[] = ["manufacturer", "series", "purpose", "datasheet", "certificate"];
 export const PASTE_ORDER: LineKey[] = GRID_COLUMNS.map((column) => column.key);
 
 type PasteKey = LineKey | HeaderKey;
@@ -109,6 +131,7 @@ export const RECEIPT_FIELDS: Array<PasteField<PasteKey>> = [
   { key: "expiry_date", label: "Срок годности", aliases: [] },
   { key: "datasheet", label: "Datasheet", aliases: [] },
   { key: "certificate", label: "Паспорт", aliases: ["Сертификат"] },
+  { key: "place", label: "Место", aliases: ["Место хранения", "Ячейка"] },
   { key: "supplier", label: "Поставщик", aliases: ["Контрагент"] },
   { key: "invoice_number", label: "№ счёта", aliases: ["№ счета", "Номер счета", "Номер счёта"] },
   { key: "invoice_date", label: "Дата счёта", aliases: ["Дата счета"] },
@@ -128,7 +151,7 @@ export function emptyHeader(): ReceiptHeader {
 }
 
 export function emptyLine(): ReceiptLine {
-  const line = { auto: [], model: [], upd_name: "", maker_article: "", supplier_article: "", source: "", scan: "", places: [], expected: "", accepted: null, error: "" } as unknown as ReceiptLine;
+  const line = { auto: [], model: [], upd_name: "", maker_article: "", supplier_article: "", source: "", scan: "", places: [], expected: "", accepted: null, error: "", labels: "1" } as unknown as ReceiptLine;
   for (const key of PASTE_ORDER) line[key] = "";
   return line;
 }
@@ -162,36 +185,167 @@ export function listedType(value: string, choices: string[]): string | null {
   return key ? choices.find((choice) => typeKey(choice) === key) ?? null : null;
 }
 
-export type LineProblem = { text: string; cells: LineKey[] };
+export type ProblemCell = LineKey | "labels";
+export type LineProblem = { text: string; cells: ProblemCell[] };
 
-const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу" } as const;
+const MISSING_WORDS = { item_type: "тип", name: "наименование", unit: "единицу", place: "место" } as const;
+const join = (words: string[]) => (words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]);
 
-/** What the server refuses on «Принять» (receipts_application.check_line), said before the dialog: a bought production
- *  material (PPM) needs the delivery's № УПД (or «—») and, with a number, its scan; every line needs «Тип» from the
- *  list (when the list is loaded) and «Наименование». Null — nothing missing. */
-export function lineProblem(line: ReceiptLine, choices: string[], header: ReceiptHeader, scanFile: string): LineProblem | null {
-  if (line.grn_category === "PPM") {
-    const upd = header.upd_number.trim();
-    if (!upd) return { text: "Укажите № УПД поставки или «—», если УПД нет", cells: [] };
-    if (!NO_UPD.has(upd) && !scanFile.trim()) return { text: "Приложите скан или файл УПД поставки", cells: [] };
-  }
-  // «Ед.» is required too: no silent «шт» — wire taken in pieces turned a «24 м» need into «24 шт» (walk 09.12).
-  const missing = (["item_type", "name", "unit"] as const).filter((key) => !line[key].trim());
-  if (missing.length) {
-    const words = missing.map((key) => MISSING_WORDS[key]);
-    return { text: `Укажите ${words.length > 1 ? `${words.slice(0, -1).join(", ")} и ${words[words.length - 1]}` : words[0]}`, cells: [...missing] };
+/** What the server refuses on «Принять» (receipts_application.check_line) for the ROW itself, said while typing: an
+ *  article, a quantity above zero (whole for «шт»), «Тип» from the list (when the list is loaded), «Наименование»,
+ *  «Ед.» (no silent «шт», walk 09.12), «Место» and 1..50 labels. Null — the row is complete. */
+export function lineProblem(line: ReceiptLine, choices: string[], layout: WarehouseRackLayout | null = null): LineProblem | null {
+  if (!line.article.trim()) return { text: "Укажите артикул", cells: ["article"] };
+  const missing = (["item_type", "name", "unit", "place"] as const).filter((key) => !line[key].trim());
+  if (missing.length) return { text: `Укажите ${join(missing.map((key) => MISSING_WORDS[key]))}`, cells: [...missing] };
+  if (!knownUnit(line.unit)) return { text: `Незнакомая единица «${line.unit.trim()}»: выберите из списка`, cells: ["unit"] };
+  const place = placeProblem(line.place, layout);
+  if (place) return { text: place, cells: ["place"] };
+  const quantity = parseDecimal(line.quantity);
+  if (quantity === null || quantity <= 0) return { text: "Кол-во — число больше нуля", cells: ["quantity"] };
+  if (unitKey(line.unit) === "шт" && !isWholeNumber(line.quantity)) {
+    return { text: `${line.quantity.trim()} шт — штуки только целые: проверьте кол-во или единицу`, cells: ["quantity", "unit"] };
   }
   // no list loaded (a failed request): the server still checks the type
   if (choices.length && !listedType(line.item_type, choices)) {
     return { text: `Тип «${line.item_type.trim()}» не из списка: выберите тип из списка`, cells: ["item_type"] };
   }
+  const labels = Number(line.labels.trim());
+  if (!Number.isInteger(labels) || labels < 1 || labels > LABELS_MAX) return { text: `Этикеток — от 1 до ${LABELS_MAX}`, cells: ["labels"] };
   return null;
 }
 
-/** A cell shows the row's error: every cell, or only the cells of the «Принять» check that set it. */
-export function cellBad(line: ReceiptLine, key: LineKey): boolean {
-  if (!line.error) return false;
-  return line.problem?.text === line.error ? line.problem.cells.includes(key) : true;
+const PLACE = /^([0-9]{1,2})([A-Z])([0-9]{1,4})([A-Z])?$/;
+const PLACE_TWINS: Record<string, string> = { А: "A", В: "B", С: "C", Е: "E", Н: "H", К: "K", М: "M", О: "O", Р: "P", Т: "T", Х: "X" };
+const SHELF_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+/** A place as the server stores it (`warehouse_location._parse`): «02b05» → «2B5», Cyrillic twins as Latin; null — not
+ *  a rack code. */
+export function placeCode(value: string): string | null {
+  const normalized = [...value.replace(/\s+/g, "").toUpperCase()].map((letter) => PLACE_TWINS[letter] ?? letter).join("");
+  const match = PLACE.exec(normalized);
+  if (!match || Number(match[1]) < 1 || Number(match[3]) < 1) return null;
+  return `${Number(match[1])}${match[2]}${Number(match[3])}${match[4] ?? ""}`;
+}
+
+/** The server's place check said while typing (`existing_storage_location` / `storage_location_fits`): a rack code, the
+ *  rack in the layout, the shelf in that rack, № up to 999. No layout loaded — only the form is checked. */
+export function placeProblem(value: string, layout: WarehouseRackLayout | null): string {
+  const code = placeCode(value);
+  if (!code) return "Место — вида 1F4, 17C120 или 12C7B";
+  if (!layout) return "";
+  const [, rack, shelf, number] = PLACE.exec(code)!;
+  const shelves = layout.perRack?.[rack] ?? layout.shelves;
+  const fits = Number(rack) <= layout.racks && SHELF_LETTERS.indexOf(shelf) < shelves && Number(number) <= 999;
+  return fits ? "" : `Места ${code} нет в раскладке склада`;
+}
+
+/** The cells a server refusal is about, when its words say it (a place, a unit); none — the row as a whole. */
+export function refusalCells(text: string): ProblemCell[] {
+  if (/(^|\s|«)Мест[аоу]?(\s|$)|место хранения|укажи стеллаж/i.test(text)) return ["place"];
+  if (/единиц/i.test(text)) return ["unit"];
+  return [];
+}
+
+export type DeliveryProblem = { text: string; field: "upd_number" | "scan" };
+
+/** A bought production material (PPM) needs the delivery's № УПД (or «—») and, with a number, its scan or ЭДО file —
+ *  said once, under the header field, for every PPM row of the delivery. */
+export function deliveryProblem(header: ReceiptHeader, scanFile: string): DeliveryProblem | null {
+  const upd = header.upd_number.trim();
+  if (!upd) return { text: "Укажите № УПД поставки или «—», если УПД нет", field: "upd_number" };
+  if (!NO_UPD.has(upd) && !scanFile.trim()) return { text: "Приложите скан или файл УПД поставки", field: "scan" };
+  return null;
+}
+
+/** The row with the delivery's «Категория ГРН для всех строк» unless it has its own. */
+export function withGrn(line: ReceiptLine, grn: GrnInput): ReceiptLine {
+  if (line.grn_category) return line;
+  return { ...line, grn_category: grn.grn_category, grn_context: grn.grn_context ?? {}, expiry_required: grn.expiry_required ?? false };
+}
+
+export type RowState =
+  | { kind: "blank" }
+  | { kind: "done" }
+  /** `resend` — the answer of the last «Принять» did not arrive: the same request goes again */
+  | { kind: "ready"; resend?: boolean }
+  /** what is wrong; `header` — the row waits for the delivery's № УПД / scan; `server` — the last «Принять» refused it */
+  | { kind: "problem"; problem: LineProblem; header?: boolean; server?: boolean };
+
+/** One row as the window shows it: accepted, ready to go with the bulk «Принять», or what keeps it back. */
+export function rowState(
+  line: ReceiptLine, choices: string[], header: ReceiptHeader, scanFile: string, grn: GrnInput, layout: WarehouseRackLayout | null = null,
+): RowState {
+  if (line.accepted) return { kind: "done" };
+  if (isBlankLine(line)) return { kind: "blank" };
+  // the lot may already be on stock: only the same request may go, it is always ready
+  if (line.stuck) return { kind: "problem", problem: { text: line.error, cells: [] }, server: true };
+  if (line.unknown && line.sent) return { kind: "ready", resend: true };
+  if (line.error) return { kind: "problem", problem: line.problem?.text === line.error ? line.problem : { text: line.error, cells: [] }, server: true };
+  const own = lineProblem(line, choices, layout);
+  if (own) return { kind: "problem", problem: own };
+  const effective = withGrn(line, grn);
+  const grnText = grnError(effective);
+  if (grnText) return { kind: "problem", problem: { text: grnText, cells: [] } };
+  if (effective.grn_category === "PPM") {
+    const delivery = deliveryProblem(header, scanFile);
+    if (delivery) return { kind: "problem", problem: { text: delivery.text, cells: [] }, header: true };
+  }
+  return { kind: "ready" };
+}
+
+/** Enter in «Место» of `row`: its place goes into every following row that is filled, not accepted and has no place yet
+ *  (rows with their own place keep it). The same array when nothing changes. */
+export function copyPlaceDown(lines: ReceiptLine[], row: number): ReceiptLine[] {
+  const place = lines[row]?.place.trim() ?? "";
+  if (!place) return lines;
+  let changed = false;
+  const next = lines.map((line, index) => {
+    if (index <= row || line.accepted || isBlankLine(line) || line.place.trim()) return line;
+    changed = true;
+    return editCell(line, "place", place);
+  });
+  return changed ? next : lines;
+}
+
+/** Rows whose «Принять» outcome is unknown (the answer did not arrive) or whose lot could not be read after a 409: the
+ *  lot may be on stock. They survive closing the window and F5 in sessionStorage, per delivery, until resolved. */
+export function unresolvedRows(lines: ReceiptLine[]): ReceiptLine[] {
+  return lines.filter((line) => !line.accepted && (line.unknown || line.stuck) && Boolean(line.acceptance_id));
+}
+
+const UNRESOLVED_KEY = "erp.receipt.unresolved.";
+
+export function saveUnresolved(receiptId: string, lines: ReceiptLine[]): void {
+  const rows = unresolvedRows(lines);
+  try {
+    if (rows.length) window.sessionStorage.setItem(UNRESOLVED_KEY + receiptId, JSON.stringify(rows));
+    else window.sessionStorage.removeItem(UNRESOLVED_KEY + receiptId);
+  } catch { /* private mode / full storage: the window still guards closing */ }
+}
+
+export function loadUnresolved(receiptId: string): ReceiptLine[] {
+  try {
+    const rows = JSON.parse(window.sessionStorage.getItem(UNRESOLVED_KEY + receiptId) ?? "[]") as ReceiptLine[];
+    return Array.isArray(rows) ? rows.map((row) => ({ ...emptyLine(), ...row, accepted: null })) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** The deliveries that still hold such rows in this browser tab. */
+export function unresolvedReceipts(): string[] {
+  try {
+    return Array.from({ length: window.sessionStorage.length }, (_, index) => window.sessionStorage.key(index) ?? "")
+      .filter((key) => key.startsWith(UNRESOLVED_KEY)).map((key) => key.slice(UNRESOLVED_KEY.length));
+  } catch {
+    return [];
+  }
+}
+
+/** A cell is marked red by the row's problem. */
+export function cellBad(state: RowState, key: ProblemCell): boolean {
+  return state.kind === "problem" && state.problem.cells.includes(key);
 }
 
 /** The article cell holds a name, not a code: it repeats «Наименование», or has a lower-case Russian word
@@ -204,14 +358,15 @@ export function articleLooksLikeName(line: ReceiptLine): boolean {
 
 /** A row can be accepted: article and a quantity above zero. */
 export function canAccept(line: ReceiptLine): boolean {
-  const quantity = Number(line.quantity.replace(",", "."));
-  return !line.accepted && Boolean(line.article.trim()) && Number.isFinite(quantity) && quantity > 0;
+  const quantity = parseDecimal(line.quantity);
+  return !line.accepted && Boolean(line.article.trim()) && quantity !== null && quantity > 0;
 }
 
 function cellValue(key: PasteKey, raw: string): string {
   const value = raw.trim();
   if (DATE_KEYS.has(key)) return dateToIso(value);
   if (key === "quantity") return value.replace(/\s/g, "").replace(",", ".");
+  if (key === "unit") return knownUnit(value) ?? value;
   return value;
 }
 
@@ -242,7 +397,7 @@ export function applyReceiptPaste(
     }
     // line columns only; a row that carries only header columns is not a line
     const rows = parsed.rows
-      .map((row) => Object.fromEntries(PASTE_ORDER.map((key) => [key, key === "quantity" ? cellValue(key, row[key] ?? "") : (row[key] ?? "")])) as Partial<Record<LineKey, string>>)
+      .map((row) => Object.fromEntries(PASTE_ORDER.map((key) => [key, key === "quantity" || key === "unit" ? cellValue(key, row[key] ?? "") : (row[key] ?? "")])) as Partial<Record<LineKey, string>>)
       .filter((row) => PASTE_ORDER.some((key) => row[key]));
     const result = appendParsedRows<LineKey, ReceiptLine>(lines, rows, lineSetup);
     const split = result.positions.map((line, index) => (line === lines[index] ? line : splitArticleCell(line)));
@@ -289,7 +444,8 @@ export function text(value: unknown): string {
   return String(value ?? "").trim();
 }
 
-function acceptanceId(): string {
+/** A stable operation id of one row's acceptance (a repeat after a lost answer is the same operation). */
+export function acceptanceId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
   // Warehouse Chrome 70 has getRandomValues, but no randomUUID (also absent on HTTP origins).
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -435,8 +591,9 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
     grn_category: line.grn_category, grn_context: line.grn_context ?? {}, expiry_required: line.expiry_required ?? false,
     ...(line.learning ? { learning: line.learning } : {}),
     article: line.article.trim(),
-    quantity: line.quantity.trim().replace(",", "."),
-    unit: line.unit.trim() || "шт",
+    quantity: String(parseDecimal(line.quantity) ?? line.quantity.trim().replace(",", ".")),
+    // one spelling of a known unit; no «шт» for an empty one (#1297): the server refuses the row by name
+    unit: knownUnit(line.unit) ?? line.unit.trim(),
     item_type: line.item_type.trim(),
     manufacturer: line.manufacturer.trim(),
     series: line.series.trim(),
@@ -459,7 +616,7 @@ export function buildAccept(line: ReceiptLine, header: ReceiptHeader, place: str
 export function fillEmpty(line: ReceiptLine, values: Partial<Record<LineKey, string | null | undefined>>, source: string): ReceiptLine {
   let next = line;
   for (const key of PASTE_ORDER) {
-    const value = values[key];
+    const value = key === "unit" && values[key] ? knownUnit(values[key]) ?? values[key] : values[key];
     const replaceable = line.model.includes(key);
     if (!value || (line[key].trim() && !replaceable) || line.accepted) continue;
     if (replaceable && line[key] === value) continue;
@@ -590,7 +747,7 @@ export function headerFromReceipt(receipt: WarehouseReceipt): ReceiptHeader {
   };
 }
 
-/** «Принять позицию» summary: артикул · наименование · кол-во ед. */
+/** One row in words: артикул · наименование · кол-во ед. */
 export function lineSummary(line: ReceiptLine): string {
   return [line.article.trim(), line.name.trim(), `${line.quantity.trim()} ${line.unit.trim() || "шт"}`].filter(Boolean).join(" · ");
 }

@@ -1,7 +1,9 @@
+import "./warehouseReceipt.css";
 import { GrnFields } from "./GrnFields";
-import { grnError } from "./grn";
+import { GRN_CATEGORIES, categoryName, type GrnCategory, type GrnInput } from "./grn";
 import { Fragment, useEffect, useMemo, useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
-import { api, ApiError, receivingApi, warehouseApi, type WarehouseLot, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
+import { api, ApiError, failureText, receivingApi, warehouseApi, type WarehouseLot, type WarehouseRackLayout, type WarehouseReceiptAccept, type WarehouseReceipt as ReceiptDoc, type WarehouseReceiptScan, type WarehouseScanJob, type WarehouseReceiptRule } from "./api";
+import { knownUnit, plural, UNIT_CHOICES } from "./format";
 import { labelsApi } from "./LabelPrint";
 import { PageWindow } from "./PageWindow";
 import { UpdDeliveryWindow, pluralLines, type UpdDelivery } from "./ReceivingDelivery";
@@ -11,10 +13,11 @@ import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import {
-  GRID_COLUMNS, LABELS_MAX, RECEIPT_LIMIT, applyHints, articleLooksLikeName, cellBad, lineProblem, listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, canAccept, editCell,
-  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot, lineSummary,
-  lineTitle, mergeHeader, shortDate, splitArticleCell, withTrailingBlank,
-  type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine,
+  GRID_COLUMNS, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem,
+  listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
+  DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
+  lineFromLot as lotLine, lineTitle, loadUnresolved, mergeHeader, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
+  type HeaderKey, type LineKey, type ReceiptHeader, type ReceiptLine, type RowState,
 } from "./warehouseReceiptLogic";
 
 const norm = (value: string) => value.trim().replace(/\s+/g, " ").toLocaleLowerCase("ru");
@@ -27,84 +30,29 @@ type Props = {
   onAccepted: (lot: WarehouseLot) => void;
 };
 
-/** «Принять позицию»: the place and the number of labels; a 409 (the article is awaited in «Приёмка») asks to confirm. */
-function AcceptDialog({ line, warehouse, onClose, onAccept }: {
-  line: ReceiptLine;
-  warehouse: string;
-  onClose: () => void;
-  onAccept: (place: string, labels: number, confirmExpected: boolean) => Promise<void>;
-}) {
-  const [place, setPlace] = useState("");
-  const [labels, setLabels] = useState("1");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const [conflict, setConflict] = useState("");
-  const placeInput = useRef<HTMLInputElement>(null);
-  const hint = usePlaceHint(warehouse, place);
-  // PageWindow focuses its own box after the children mount: «Место» takes the focus back
-  useEffect(() => { const timer = window.setTimeout(() => placeInput.current?.focus(), 0); return () => window.clearTimeout(timer); }, []);
-  const count = Math.floor(Number(labels));
-  const labelsOk = Number.isFinite(count) && count >= 1 && count <= LABELS_MAX;
-  const placeMissing = error === PLACE_MISSING && !place.trim();
-
-  async function send(confirm: boolean) {
-    if (!place.trim()) { setError(PLACE_MISSING); placeInput.current?.focus(); return; }
-    if (!labelsOk) { setError(`Этикеток от 1 до ${LABELS_MAX}`); return; }
-    setBusy(true);
-    setError("");
-    try {
-      await onAccept(place.trim(), count, confirm);
-      onClose();
-    } catch (reason) {
-      const text = reason instanceof Error ? reason.message : "Не удалось принять позицию";
-      if (reason instanceof ApiError && reason.status === 409 && text.startsWith("Позиция ожидается в Приёмке:")) { setConflict(text); setError(""); } else { setConflict(""); setError(text); }
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return <PageWindow label="Принять позицию" width={520} close={() => { if (!busy) onClose(); }}>
-    <form className="panel wr-accept" noValidate onSubmit={(event) => { event.preventDefault(); void send(false); }}>
-      <div className="manual-stock-head"><h2>Принять позицию</h2></div>
-      <p className="wr-summary">{lineSummary(line)}</p>
-      <label>Место *
-        <input ref={placeInput} autoFocus aria-label="Место хранения" placeholder="1F4" className={placeMissing ? "wr-place-bad" : hint.busy ? "place-busy" : undefined}
-          aria-invalid={placeMissing ? true : undefined} aria-describedby={placeMissing ? "wr-place-error" : undefined}          title={hint.busy ? BUSY_TITLE : undefined} value={place} onChange={(event) => { setPlace(event.target.value); setConflict(""); if (error === PLACE_MISSING) setError(""); }}
-          onKeyDown={(event) => { if (event.key === "Enter" && !conflict && !busy) { event.preventDefault(); void send(false); } }} />
-      </label>
-      {line.places.length > 0 && <p className="wr-places">уже лежит:{" "}
-        {line.places.map((code) => <button key={code} type="button" className="link-button wr-chip" onClick={() => setPlace(code)}>{code}</button>)}
-      </p>}
-      <PlaceHint {...hint} place={place} onPick={setPlace} />
-      <label>Этикеток
-        <input aria-label="Этикеток" type="number" min={1} max={LABELS_MAX} step={1} value={labels} onChange={(event) => setLabels(event.target.value)} />
-      </label>
-      <p className="page-sub">сколько пакетиков — столько этикеток</p>
-      {error && <p className="error-banner" role="alert" id={placeMissing ? "wr-place-error" : undefined}>{error}</p>}
-      {conflict && <p className="warning-inline" role="alert">{conflict}</p>}
-      <div className="manual-stock-actions">
-        {conflict
-          ? <button type="button" className="primary" disabled={busy} onClick={() => void send(true)}>Всё равно принять</button>
-          : <button type="submit" className="primary" disabled={busy}>{busy ? "Принимаем…" : "Принять"}</button>}
-        <button type="button" className="secondary" disabled={busy} onClick={onClose}>Отмена</button>
-      </div>
-    </form>
-  </PageWindow>;
-}
-
-const PLACE_MISSING = "Укажите место";
 const SCAN_POLL_MS = 1500;
 const isEdoFile = (file: File) => /\.(xml|zip)$/i.test(file.name) || /^(application|text)\/(xml|zip)$/.test(file.type);
 const SCAN_WAIT_MS = 130_000;
 /** A model reads a УПД page in 8–100 s, its fallback longer: the answer is waited for up to 4 minutes. */
 const RECOGNISE_WAIT_MS = 240_000;
+/** Almost every delivery is bought production material (walk 09.12): the category every row takes unless it has its own. */
+const DEFAULT_GRN: GrnInput = { grn_category: "PPM", grn_context: {}, expiry_required: false };
+const EXPECTED_409 = "Позиция ожидается в Приёмке:";
+const POSITIONS = ["позицию", "позиции", "позиций"] as const;
+const LABELS = ["этикетку", "этикетки", "этикеток"] as const;
+const LABEL_OF: Record<LineKey, string> = Object.fromEntries(GRID_COLUMNS.map((column) => [column.key, column.label])) as Record<LineKey, string>;
 
 /** The scan stopped before its answer: the storekeeper cancelled, or it did not come in time. */
 class ScanStopped extends Error {}
 
-/** «Внести позиции»: the supply header and a paste grid; every row is accepted on its own with «Принять». */
+type Ask = { title: string; text: string; yes: string; run: () => void };
+
+/** «Поставка» (mockup 03, walk 09.12): the delivery header, a table of lines with their place and labels, checked while
+ *  typed, and ONE «Принять N позиций и напечатать N этикеток» that accepts every ready line — one server operation per
+ *  line, each with its own result; a refused line stays in the table with the reason. */
 export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }: Props) {
   const [header, setHeader] = useState<ReceiptHeader>(emptyHeader);
+  const [grn, setGrn] = useState<GrnInput>(DEFAULT_GRN);
   const [lines, setLines] = useState<ReceiptLine[]>(() => [emptyLine()]);
   const [receipt, setReceipt] = useState<ReceiptDoc | null>(null);
   const [scanFile, setScanFile] = useState("");
@@ -116,6 +64,15 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const [scanError, setScanError] = useState("");
   const [scanPages, setScanPagesState] = useState<string[]>([]);
   const [scanEdo, setScanEdo] = useState(false);
+  const [moreFields, setMoreFields] = useState(false);
+  const [moreColumns, setMoreColumns] = useState(false);
+  const [placeRow, setPlaceRow] = useState<number | null>(null);
+  const [accepting, setAccepting] = useState<{ done: number; total: number } | null>(null);
+  const [ask, setAsk] = useState<Ask | null>(null);
+  // the rack layout: a place that is not in it is said while typing, not after «Принять» (null — not loaded: form only)
+  const [layout, setLayout] = useState<WarehouseRackLayout | null>(null);
+  // asking the server about rows with an unknown outcome (before closing / switching the delivery)
+  const [checking, setChecking] = useState(false);
   const scanPagesRef = useRef<string[]>([]);
   // How many lines of the merged answer the form already has: «+ Страница» adds only the next sheet's lines, the
   // merged answer repeats the earlier ones (26.10: the second sheet came back as 7 doubles + 1 new line).
@@ -124,20 +81,19 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   const scanAborted = useRef(false);
   const scanAgent = useScanAgent(warehouseApi.startScanJob);
   const canScan = useCanScan();
-  const [accepting, setAccepting] = useState<number | null>(null);
   const [checkingRules, setCheckingRules] = useState<Set<string>>(() => new Set());
   // The scanned УПД matches lines awaited in «Приёмка»: they are accepted there (ВК, ГРН, закрытие заказа), not here.
   const [expected, setExpected] = useState<{ delivery: UpdDelivery; text: string } | null>(null);
   const [inReceiving, setInReceiving] = useState<UpdDelivery | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
-  const scroller = useRef<HTMLDivElement>(null);
   const pendingFocus = useRef<{ row: number; key: LineKey } | null>(null);
   const timers = useRef(new Map<number, number>());
   const headerRef = useRef(header);
   headerRef.current = header;
-  const acceptedCount = lines.filter((line) => line.accepted).length;
-  const pendingCount = lines.filter((line) => !line.accepted && !isBlankLine(line)).length;
+  const linesRef = useRef(lines);
+  linesRef.current = lines;
+  const busy = accepting !== null;
   const phone = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
 
   useEffect(() => {
@@ -146,6 +102,26 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return () => { cancelled = true; };
   }, []);
   useEffect(() => () => timers.current.forEach((timer) => window.clearTimeout(timer)), []);
+  // rows whose lot may be on stock outlive the window (close, F5) until the server says what happened to them
+  useEffect(() => { if (receipt) saveUnresolved(receipt.id, lines); }, [receipt, lines]);
+  const unresolvedCount = unresolvedRows(lines).length;
+  useEffect(() => {
+    if (!unresolvedCount) return undefined;
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => window.removeEventListener("beforeunload", guard);
+  }, [unresolvedCount]);
+  // the window opens on a delivery that still has such rows: it is continued and the rows are asked about first
+  useEffect(() => {
+    const [left] = unresolvedReceipts();
+    if (left) void resume(left);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void warehouseApi.rackLayout().then(({ layout: loaded }) => { if (!cancelled) setLayout(loaded); }).catch(() => undefined);
+    return () => { cancelled = true; };
+  }, []);
 
   const knownByArticle = useMemo(() => {
     const byKey = new Map<string, WarehouseLot>();
@@ -161,6 +137,23 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     return [...new Set(names.map((name) => name.trim()).filter(Boolean))];
   }, [recent, knownLots]);
 
+  const states: RowState[] = lines.map((line) => rowState(line, typeChoices, header, scanFile, grn, layout));
+  const ready = lines.filter((_, row) => states[row].kind === "ready");
+  const readyLabels = ready.reduce((sum, line) => sum + Number(line.labels), 0);
+  const faulty = states.filter((state) => state.kind === "problem" && !state.header).length;
+  const waiting = states.filter((state) => state.kind === "problem" && state.header).length;
+  const acceptedCount = states.filter((state) => state.kind === "done").length;
+  const filledCount = states.filter((state) => state.kind !== "blank").length;
+  // the places the button sends to (ready rows) and the ones already taken (accepted rows); a refused place is not listed
+  const places = [...new Set(lines.flatMap((line, row) => (states[row].kind === "ready" && line.place.trim() ? [placeCode(line.place) ?? line.place.trim().toUpperCase()]
+    : line.accepted?.place ? [line.accepted.place] : [])))];
+  const pendingRows = lines.filter((line) => !line.accepted && !isBlankLine(line)).length;
+  // the delivery's № УПД / scan is asked for only when a bought material (PPM) row is there
+  const wantsUpd = lines.some((line, row) => states[row].kind !== "blank" && !line.accepted && withGrn(line, grn).grn_category === "PPM");
+  const delivery = wantsUpd ? deliveryProblem(header, scanFile) : null;
+  const ownGrnRows = lines.filter((line) => !line.accepted && line.grn_category).length;
+  const moreFilled = (["invoice_number", "invoice_date", "prd_number", "prd_date", "supplier_inn", "purpose"] as const).filter((key) => header[key].trim()).length;
+
   useEffect(() => {
     const target = pendingFocus.current;
     if (!target) return;
@@ -172,17 +165,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
   });
 
-  function cell(row: number, key: LineKey) {
+  function cell(row: number, key: LineKey | "labels") {
     return root.current?.querySelector<HTMLElement>(`[data-cell="${row}:${key}"]`) ?? null;
   }
 
   const setHead = (key: HeaderKey, value: string) => {
     setHeader((current) => ({ ...current, [key]: value, ...(key === "supplier" ? { supplier_inn: "" } : {}) }));
-    // the № УПД a refused line waited for is being typed: its error and the red field go
-    if (key === "upd_number") {
-      setLines((current) => current.map((line) => (line.error && line.problem?.text === line.error && !line.problem.cells.length
-        ? { ...line, error: "", problem: undefined } : line)));
-    }
     if (key === "supplier" || key === "supplier_inn") {
       setLines((current) => current.map((line) => {
         if (!line.learning || line.accepted) return line;
@@ -195,6 +183,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   };
   const patchLine = (row: number, change: (line: ReceiptLine) => ReceiptLine) =>
     setLines((current) => withTrailingBlank(current.map((line, index) => (index === row ? change(line) : line))));
+  /** A server answer goes to the row of its acceptance id — never by index: rows may leave the table meanwhile
+   *  («Принять в Приёмке», «Убрать»). */
+  const patchById = (id: string, change: (line: ReceiptLine) => ReceiptLine) =>
+    setLines((current) => withTrailingBlank(current.map((line) => (line.acceptance_id === id ? change(line) : line))));
 
   async function checkRule(row: number) {
     const line = lines[row];
@@ -202,7 +194,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const id = line.acceptance_id;
     setCheckingRules((current) => new Set(current).add(id));
     const currentHeader = headerRef.current;
-    patchLine(row, (current) => ({ ...current, error: "" }));
+    patchLine(row, (current) => ({ ...current, notice: "" }));
     try {
       const result = await api<{ learning: WarehouseReceiptRule | null }>("/api/stock/receipts/learning-preview", {
         method: "POST", body: JSON.stringify({
@@ -217,11 +209,12 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
         && current.article === line.article && current.quantity === line.quantity
         && current.unit === line.unit && current.manufacturer === line.manufacturer
         && current.learning === line.learning
-        ? { ...applyLearning(current, result.learning), error: result.learning ? "" : "Правило поставщика не найдено" }
+        // no rule is a remark, not a refusal: the row stays ready
+        ? { ...applyLearning(current, result.learning), notice: result.learning ? "" : "Правило поставщика не найдено" }
         : current);
     } catch (reason) {
       patchLine(row, (current) => current.acceptance_id === id
-        ? { ...current, error: reason instanceof Error ? reason.message : "Не удалось проверить правило" } : current);
+        ? { ...current, notice: reason instanceof Error ? reason.message : "Не удалось проверить правило" } : current);
     } finally {
       setCheckingRules((current) => { const next = new Set(current); next.delete(id); return next; });
     }
@@ -249,9 +242,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
 
   function setCell(row: number, key: LineKey, value: string) {
-    patchLine(row, (line) => editCell(line, key, value));
+    patchLine(row, (line) => ({ ...editCell(line, key, value), expected_conflict: false }));
     if (key === "article") {
-      patchLine(row, (line) => ({ ...line, places: [], expected: "" }));
+      patchLine(row, (line) => ({ ...line, places: [], expected: "", confirm_expected: false }));
       lookup(row, value);
     }
   }
@@ -266,23 +259,32 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     lookup(row, next.article);
   }
 
-  function move(row: number, key: LineKey, delta: number) {
+  function move(row: number, key: LineKey | "labels", delta: number) {
     const next = row + delta;
-    if (next < 0) return;
-    if (next >= lines.length) return;
+    if (next < 0 || next >= lines.length) return;
     const element = cell(next, key);
     element?.focus();
     if (element instanceof HTMLInputElement) element.select();
   }
 
-  function onKeyDown(event: KeyboardEvent, row: number, key: LineKey) {
+  /** Enter in «Место» (typed, or a scanned place label — the scanner ends with Enter): every following filled row without
+   *  a place takes the same one, the cursor goes one row down with its place selected — a whole shelf costs one typing,
+   *  a different place is typed or scanned over it. */
+  function placeDown(row: number) {
+    const next = copyPlaceDown(lines, row);
+    if (next !== lines) setLines(next);
+    if (row + 1 < lines.length) pendingFocus.current = { row: row + 1, key: "place" };
+  }
+
+  function onKeyDown(event: KeyboardEvent, row: number, key: LineKey | "labels") {
     const target = event.target as HTMLElement;
     const open = target.getAttribute("aria-expanded") === "true";
     if (open && (event.key === "Enter" || event.key === "Escape")) return; // the open suggestion list takes it
     const isDate = target instanceof HTMLInputElement && target.type === "date";
     if (event.key === "Enter") {
       event.preventDefault();
-      move(row, key, event.shiftKey ? -1 : 1);
+      if (key === "place" && !event.shiftKey) placeDown(row);
+      else move(row, key, event.shiftKey ? -1 : 1);
     } else if ((event.key === "ArrowDown" || event.key === "ArrowUp") && !isDate && !event.altKey && !open) {
       event.preventDefault();
       move(row, key, event.key === "ArrowDown" ? 1 : -1);
@@ -364,7 +366,8 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     const taken = new Set(accepted);
     const names = new Set(delivery.proposal.rows.filter((row) => row.lines.some((id) => taken.has(id)))
       .map((row) => norm(row.upd_name || row.name)).filter(Boolean));
-    setLines((current) => withTrailingBlank(current.filter((line) => line.accepted || !names.has(norm(line.upd_name || line.name)))));
+    // a row whose answer did not arrive may be on stock here already: it stays to be resent
+    setLines((current) => withTrailingBlank(current.filter((line) => line.accepted || line.unknown || !names.has(norm(line.upd_name || line.name)))));
     setExpected(null);
     setNote(`Принято в Приёмке: ${pluralLines(accepted.length)} — их строки убраны из таблицы`);
   }
@@ -477,68 +480,228 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   }
 
   async function resume(id: string) {
-    if (!id) return;
-    if (pendingCount > 0 && !window.confirm("Несохранённые строки таблицы будут заменены. Продолжить?")) return;
     setError("");
     try {
       const { receipt: saved, lots } = await warehouseApi.receipt(id);
+      // rows of this delivery whose lot may be on stock come back locked, as they went, and are asked about at once
+      const restored = loadUnresolved(id);
       setReceipt(saved);
       setHeader(headerFromReceipt(saved));
       setScanFile(saved.scan_file ?? "");
       setScanPages([]);
       setScanEdo(false);
-      setLines(withTrailingBlank(lots.map(lineFromLot).slice(0, RECEIPT_LIMIT)));
-      setNote(`Поставка продолжена: принято позиций — ${lots.length}`);
+      const next = withTrailingBlank([...lots.map(lineFromLot), ...restored].slice(0, RECEIPT_LIMIT));
+      linesRef.current = next;
+      setLines(next);
+      setNote(`Поставка продолжена: принято позиций — ${lots.length}`
+        + (restored.length ? `; строк с неизвестным исходом: ${restored.length} — проверяем` : ""));
+      if (restored.length) await recheck(id, restored);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Не удалось открыть поставку");
     }
   }
 
-  /** The supply is created on the first acceptance; later header edits go up with the version. */
-  async function ensureReceipt(): Promise<ReceiptDoc> {
-    const fields = headerFields(headerRef.current, scanFile);
-    try {
-      if (!receipt) {
-        const created = await warehouseApi.createReceipt(fields);
-        setReceipt(created);
-        return created;
+  /** Asks the server (by the stable acceptance id) what happened to rows with an unknown outcome: a found lot marks its
+   *  row accepted (or drops it when the lot is already a row of the table), the rest stays locked. Returns those left. */
+  async function recheck(receiptId: string, rows: ReceiptLine[]): Promise<ReceiptLine[]> {
+    const left: ReceiptLine[] = [];
+    let found = 0;
+    for (const row of rows) {
+      const id = row.acceptance_id!;
+      try {
+        const result = await warehouseApi.receiptAcceptance(receiptId, id);
+        found += 1;
+        if (linesRef.current.some((line) => line.accepted?.lotId === result.lot.id)) {
+          setLines((current) => withTrailingBlank(current.filter((line) => line.acceptance_id !== id)));
+        } else {
+          markAccepted(id, result, row.sent?.labels ?? 0, Boolean(row.stuck), "Ответ нашёлся: строка принята");
+        }
+      } catch {
+        left.push(row); // 404 — no lot under this id (yet); no connection — still unknown
       }
-      if (!headerChanged(receipt, headerRef.current, scanFile)) return receipt;
-      const updated = await warehouseApi.updateReceipt(receipt.id, { ...fields, version: receipt.version });
-      setReceipt(updated);
-      return updated;
-    } catch (reason) {
-      // not the dialog's «ожидается в Приёмке» conflict: a plain failure of the header
-      throw reason instanceof ApiError ? new Error(reason.message) : reason;
+    }
+    if (found) setNote(`Ответ нашёлся: строк принято — ${found}${left.length ? `; исход неизвестен — ${left.length}` : ""}`);
+    return left;
+  }
+
+  /** «Проверить ещё раз» of one locked row. */
+  async function recheckRow(line: ReceiptLine) {
+    if (!receipt || checking) return;
+    setChecking(true);
+    try {
+      const left = await recheck(receipt.id, [line]);
+      if (left.length) setNote(`«${line.article.trim()}»: партии с этим номером операции на складе нет — проверьте склад по артикулу`);
+    } finally {
+      setChecking(false);
     }
   }
 
-  async function accept(row: number, place: string, labels: number, confirmExpected: boolean) {
-    const line = lines[row];
-    const selectedError = grnError(line);
-    if (selectedError) throw new Error(selectedError);
-    if (!line.acceptance_id) {
-      line.acceptance_id = crypto.randomUUID();
-      patchLine(row, current => ({...current, acceptance_id: line.acceptance_id}));
+  /** «Снять строку — я проверил склад»: the only way out of a stuck row, behind an ERP confirmation naming the article. */
+  function askDrop(line: ReceiptLine) {
+    const article = line.article.trim() || "без артикула";
+    setAsk({
+      title: "Снять строку?", yes: "Снять строку",
+      text: `Строка «${article}» могла быть принята на склад. Снимите её, только если проверили склад по артикулу «${article}» и этой партии там нет.`,
+      run: () => setLines((current) => withTrailingBlank(current.filter((item) => item.acceptance_id !== line.acceptance_id))),
+    });
+  }
+
+  /** Before leaving this delivery: the rows with an unknown outcome are asked about; what is still unknown is named. */
+  async function settleUnknown(): Promise<{ left: ReceiptLine[]; found: boolean }> {
+    const open = unresolvedRows(linesRef.current);
+    if (!open.length || !receipt) return { left: open, found: false };
+    setChecking(true);
+    try {
+      const left = await recheck(receipt.id, open);
+      return { left, found: left.length < open.length };
+    } finally {
+      setChecking(false);
     }
-    const saved = await ensureReceipt();
-    const result = await warehouseApi.acceptReceiptLot(saved.id, buildAccept(line, headerRef.current, place, labels, confirmExpected));
-    patchLine(row, (current) => ({
-      ...current,
-      error: "",
+  }
+
+  const unknownText = (left: ReceiptLine[]) => `По ${left.length} ${plural(left.length, ["строке", "строкам", "строкам"])} исход неизвестен — партия могла быть принята. `
+    + `Проверьте склад по артикулу: ${left.map((line) => line.article.trim() || "без артикула").join(", ")}.`;
+
+  async function askResume(id: string) {
+    if (!id || busy || checking) return;
+    const { left, found } = await settleUnknown();
+    if (found) return; // the found rows are shown accepted first
+    const plain = linesRef.current.filter((line) => !line.accepted && !isBlankLine(line) && !line.unknown && !line.stuck).length;
+    if (!plain && !left.length) { void resume(id); return; }
+    setAsk({
+      title: "Продолжить другую поставку?", yes: left.length ? "Продолжить всё равно" : "Заменить строки",
+      text: [
+        left.length ? `${unknownText(left)} Они вернутся, когда вы снова откроете эту поставку.` : "",
+        plain ? `Непринятые строки этой поставки (${plain}) будут заменены строками выбранной.` : "",
+      ].filter(Boolean).join(" "),
+      run: () => void resume(id),
+    });
+  }
+
+  /** × / Esc / «Отмена»: rows with an unknown outcome are asked about first; typed rows that were not accepted are
+   *  asked about (nothing of them is saved); rows whose lot may be on stock are named apart — never «не сохранятся». */
+  async function requestClose() {
+    if (busy || checking) return;
+    const { left, found } = await settleUnknown();
+    if (found) return; // the found rows are shown accepted: one more × closes
+    const plain = linesRef.current.filter((line) => !line.accepted && !isBlankLine(line) && !line.unknown && !line.stuck).length;
+    if (!plain && !left.length) { onClose(); return; }
+    setAsk({
+      title: "Закрыть поставку?", yes: left.length ? "Закрыть всё равно" : "Закрыть без приёмки",
+      text: [left.length ? unknownText(left) : "", plain ? `Не принято строк: ${plain}. Они не сохранятся.` : ""].filter(Boolean).join(" "),
+      run: onClose,
+    });
+  }
+
+  /** A row's lot is on stock: the row turns read-only with its ГРН (`earlier` — accepted before with other data: the row
+   *  shows the lot's data). */
+  function markAccepted(id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false, notice = "") {
+    patchById(id, (current) => ({
+      // a lot accepted earlier with other data: the row shows what is on stock, not what was typed after
+      ...(earlier ? { ...lotLine(result.lot), acceptance_id: id } : current),
+      error: "", problem: undefined, expected_conflict: false, unknown: false, stuck: false, sent: undefined,
+      notice: earlier ? `Строка уже принята ранее с прежними данными: ГРН ${result.lot.grn}` : notice,
       // what went to the server stays on the row
-      unit: current.unit.trim() || "шт",
-      purpose: current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
+      purpose: earlier ? result.lot.purpose : current.purpose.trim() || headerRef.current.purpose.trim() || DEFAULT_PURPOSE,
       accepted: {
         lotId: result.lot.id,
         grn: result.lot.grn,
-        place: result.lot.storage_location || place,
-        labels: !result.label_error ? labels : 0,
+        place: result.lot.storage_location,
+        labels: !result.label_error && !earlier ? count : 0,
         labelError: result.label_error,
       },
     }));
-    if (scroller.current) scroller.current.scrollLeft = 0;
     onAccepted(result.lot);
+  }
+
+  /** The supply is created on the first acceptance; later header edits go up with the version. */
+  async function ensureReceipt(): Promise<ReceiptDoc> {
+    const fields = headerFields(headerRef.current, scanFile);
+    if (!receipt) {
+      const created = await warehouseApi.createReceipt(fields);
+      setReceipt(created);
+      return created;
+    }
+    if (!headerChanged(receipt, headerRef.current, scanFile)) return receipt;
+    const updated = await warehouseApi.updateReceipt(receipt.id, { ...fields, version: receipt.version });
+    setReceipt(updated);
+    return updated;
+  }
+
+  /** «Принять N позиций»: every ready row goes to the existing per-line acceptance (its own transaction under the
+   *  rack-layout lock, its own label job), one after another; each answer goes to the row of its acceptance id.
+   *  A row whose answer did not arrive is sent again exactly as it went (`sent`): the server answers a repeat of the
+   *  same id and data with the same lot, never a second one. */
+  async function acceptReady() {
+    if (busy) return;
+    const snapshot = linesRef.current;
+    const rows = snapshot.flatMap((line, row) => (rowState(line, typeChoices, headerRef.current, scanFile, grn, layout).kind === "ready" ? [row] : []));
+    if (!rows.length) return;
+    const ids = new Map(rows.map((row) => [row, snapshot[row].acceptance_id ?? acceptanceId()]));
+    setLines((current) => current.map((line, row) => (ids.has(row) && !line.acceptance_id ? { ...line, acceptance_id: ids.get(row) } : line)));
+    setAccepting({ done: 0, total: rows.length });
+    setError("");
+    setNote("");
+    let saved: ReceiptDoc;
+    try {
+      saved = await ensureReceipt();
+    } catch (reason) {
+      setError(`Поставка не сохранена: ${failureText(reason, "ошибка сервера")}`);
+      setAccepting(null);
+      return;
+    }
+    let taken = 0;
+    let labels = 0;
+    let refused = 0;
+    let offline = false;
+    const accepted = (id: string, result: { lot: WarehouseLot; label_error: string }, count: number, earlier = false) => markAccepted(id, result, count, earlier);
+    for (const [index, row] of rows.entries()) {
+      const id = ids.get(row)!;
+      const line = { ...snapshot[row], acceptance_id: id };
+      if (offline) {
+        // never sent: nothing to lock, the row stays ready for the next «Принять»
+        patchById(id, (current) => ({ ...current, notice: "Не отправлено: нет связи с ERP — «Принять» отправит её снова" }));
+        continue;
+      }
+      const body: WarehouseReceiptAccept = line.unknown && line.sent ? line.sent
+        : buildAccept(withGrn(line, grn), headerRef.current, line.place, Number(line.labels), Boolean(line.confirm_expected));
+      const count = body.labels;
+      try {
+        const result = await warehouseApi.acceptReceiptLot(saved.id, body);
+        accepted(id, result, count);
+        taken += 1;
+        if (!result.label_error) labels += count;
+      } catch (reason) {
+        if (!(reason instanceof ApiError)) {
+          // the request went, its answer did not come: the lot may be on stock — lock the row, resend it as it went
+          offline = true;
+          refused += 1;
+          patchById(id, (current) => ({ ...current, unknown: true, sent: body, error: "", problem: undefined, notice: "" }));
+        } else if (reason.status === 409 && reason.message.includes("другие данные")) {
+          // the first attempt did land (with the data of that time): show that lot, never offer the row as new
+          try {
+            accepted(id, await warehouseApi.receiptAcceptance(saved.id, id), count, true);
+            taken += 1;
+          } catch {
+            refused += 1;
+            patchById(id, (current) => ({ ...current, unknown: false, sent: undefined, stuck: true, problem: undefined,
+              error: `${reason.message}. Строка могла быть принята ранее — проверьте склад по артикулу, повторно не отправляется` }));
+          }
+        } else {
+          refused += 1;
+          const text = failureText(reason, "Не удалось принять строку");
+          const awaited = reason.status === 409 && text.startsWith(EXPECTED_409);
+          patchById(id, (current) => ({ ...current, error: text, problem: { text, cells: refusalCells(text) }, expected_conflict: awaited, unknown: false, sent: undefined }));
+        }
+      }
+      setAccepting({ done: index + 1, total: rows.length });
+    }
+    setAccepting(null);
+    setNote([
+      `Принято: ${taken} ${plural(taken, POSITIONS)}`,
+      labels ? `в очередь печати — ${labels} ${plural(labels, LABELS)}` : "",
+      refused ? `не принято: ${refused} — причина в строке` : "",
+    ].filter(Boolean).join(" · "));
   }
 
   async function reprint(row: number) {
@@ -553,16 +716,20 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     }
   }
 
-  function control(row: number, key: LineKey, line: ReceiptLine) {
-    const label = GRID_COLUMNS.find((column) => column.key === key)!.label;
+  function control(row: number, key: LineKey, line: ReceiptLine, state: RowState) {
+    const label = LABEL_OF[key];
     const muted = line.auto.includes(key) || line.model.includes(key);
+    const bad = cellBad(state, key);
     const common = {
       "data-cell": `${row}:${key}`,
       "aria-label": `${label}, строка ${row + 1}`,
-      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only.
-      title: key === "name" && line.upd_name ? `По УПД: ${line.upd_name}` : undefined,
-      "aria-invalid": cellBad(line, key) ? true : undefined,
-      className: [cellBad(line, key) ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
+      // The printed УПД line stays on the lot («Наим. по УПД»); the storekeeper sees it on the name cell only. A long
+      // name cut by a narrow screen is read in full from the title.
+      title: key === "name" ? [line.name.length > 24 ? line.name : "", line.upd_name ? `По УПД: ${line.upd_name}` : ""].filter(Boolean).join("\n") || undefined : undefined,
+      "aria-invalid": bad ? true : undefined,
+      // the lot may already be on stock (the answer did not arrive): the row goes again exactly as it went
+      disabled: Boolean(line.unknown || line.stuck) || undefined,
+      className: [bad ? "rg-bad" : "", muted ? "wr-auto" : ""].filter(Boolean).join(" ") || undefined,
       onKeyDown: (event: KeyboardEvent) => onKeyDown(event, row, key),
       onPaste: (event: ClipboardEvent) => onPaste(event, row, key),
     };
@@ -571,12 +738,25 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     if (key === "article") {
       return <SuggestInput {...common} options={[...knownArticles.keys()]} describe={(option) => knownArticles.get(option) ?? ""} minLength={2} value={value} onChange={set} onBlur={() => splitArticle(row)} />;
     }
-    if (key === "item_type") {
-      const unlisted = typeChoices.length > 0 && Boolean(value.trim()) && !listedType(value, typeChoices);
-      return <SuggestInput {...common} {...(unlisted ? { "aria-invalid": true, className: "rg-bad", title: `Тип «${value.trim()}» не из списка: выберите из подсказки` } : {})}
-        options={typeChoices} value={value} onChange={set} onBlur={() => { const listed = listedType(value, typeChoices); if (listed && listed !== value) set(listed); }} />;
+    if (key === "unit") {
+      // a pick from the shared units table; typing filters it, a known spelling becomes its one form on leaving
+      return <SuggestInput {...common} options={[...UNIT_CHOICES]} value={value} onChange={set}
+        onBlur={() => { const unit = knownUnit(value); if (unit && unit !== value) set(unit); }} />;
     }
-    if (key === "expiry_date") return !line.article.trim() ? null : <input {...common} type="date" value={value} onChange={(event) => set(event.target.value)} />;
+    if (key === "item_type") {
+      return <SuggestInput {...common} options={typeChoices} value={value} onChange={set}
+        onBlur={() => { const listed = listedType(value, typeChoices); if (listed && listed !== value) set(listed); }} />;
+    }
+    if (key === "expiry_date") {
+      return !line.article.trim() ? null : <input {...common} type="date" className={[common.className, value ? "" : "wr-date-empty"].filter(Boolean).join(" ") || undefined}
+        value={value} onChange={(event) => set(event.target.value)} />;
+    }
+    if (key === "place") {
+      return <input {...common} autoComplete="off" spellCheck={false} placeholder={isBlankLine(line) ? undefined : "2B5"}
+        className={[common.className, placeRow === row && hint.busy ? "place-busy" : ""].filter(Boolean).join(" ") || undefined}
+        title={placeRow === row && hint.busy ? BUSY_TITLE : undefined}
+        onFocus={() => setPlaceRow(row)} value={value} onChange={(event) => set(event.target.value)} />;
+    }
     return <input
       {...common}
       inputMode={key === "quantity" ? "decimal" : undefined}
@@ -586,206 +766,305 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     />;
   }
 
-  // a line refused on «Принять» for the delivery's УПД: the field it waits for is marked
-  const updWanted = lines.some((line) => Boolean(line.error) && line.problem?.text === line.error && line.problem.cells.length === 0);
+  function labelsCell(row: number, line: ReceiptLine, state: RowState) {
+    const bad = cellBad(state, "labels");
+    return <input data-cell={`${row}:labels`} aria-label={`Этикеток, строка ${row + 1}`} inputMode="numeric" autoComplete="off"
+      disabled={Boolean(line.unknown || line.stuck) || undefined} className={bad ? "rg-bad" : undefined} aria-invalid={bad ? true : undefined} value={line.labels}
+      onKeyDown={(event) => onKeyDown(event, row, "labels")}
+      onChange={(event) => patchLine(row, (current) => ({ ...current, labels: event.target.value, error: "" }))} />;
+  }
+
+  function status(row: number, line: ReceiptLine, state: RowState) {
+    if (state.kind === "blank") return null;
+    if (state.kind === "done" && line.accepted) {
+      const done = line.accepted;
+      return <span className="wr-status">
+        <span className="wr-accepted">✓ {done.grn}</span>
+        <button type="button" className="rg-link" onClick={() => void reprint(row)}>Этикетка ещё раз</button>
+        {line.notice && <span className="wr-status-warn">{line.notice}</span>}
+        {done.labelError && <span className="wr-status-bad" role="alert">{done.labelError}</span>}
+      </span>;
+    }
+    if (state.kind === "problem" && state.header) {
+      return <span className="wr-status"><span className="wr-status-wait">{state.problem.text.startsWith("Приложите") ? "ждёт скан УПД" : "ждёт № УПД"}</span></span>;
+    }
+    if (state.kind === "problem") {
+      return <span className="wr-status">
+        <span className="wr-status-bad">{state.problem.text}</span>
+        {line.stuck && <>
+          <button type="button" className="rg-link" disabled={busy || checking} onClick={() => void recheckRow(line)}>Проверить ещё раз</button>
+          <button type="button" className="rg-link danger-link" disabled={busy || checking} onClick={() => askDrop(line)}>Снять строку — я проверил склад</button>
+        </>}
+        {line.expected_conflict && <button type="button" className="rg-link" disabled={busy}
+          onClick={() => patchLine(row, (current) => ({ ...current, error: "", expected_conflict: false, confirm_expected: true }))}>Принять здесь</button>}
+      </span>;
+    }
+    if (line.unknown) {
+      return <span className="wr-status">
+        <span className="wr-status-warn">Ответ не дошёл — строка могла быть принята. «Принять» повторит её с теми же данными, второй партии не будет</span>
+      </span>;
+    }
+    const warning = line.notice || (articleLooksLikeName(line) ? "артикул похож на наименование" : line.expected && !line.confirm_expected ? `ожидается в Приёмке: ${line.expected}` : "");
+    return <span className="wr-status">
+      <span className="wr-status-ok" aria-label="готова">✓</span>
+      {warning && <span className="wr-status-warn">{warning}</span>}
+    </span>;
+  }
+
+  const activeLine = placeRow !== null ? lines[placeRow] : undefined;
+  // places other rows of this delivery take: the next free number skips them; the same place as this row is no warning
+  const activePlace = (activeLine?.place ?? "").trim().toUpperCase();
+  const otherPlaces = lines.filter((line, row) => row !== placeRow && !line.accepted && line.place.trim() && line.place.trim().toUpperCase() !== activePlace).map((line) => line.place.trim());
+  const hint = usePlaceHint(header.warehouse, activeLine?.place ?? "", otherPlaces);
+  const shownKeys = moreColumns ? [...MAIN_KEYS.slice(0, 5), ...MORE_KEYS, "place" as const] : MAIN_KEYS;
+  const colSpan = shownKeys.length + (moreColumns ? 1 : 0) + 5;
   const headerField = (key: HeaderKey, label: string, type = "text") => (
     <label>{label}
-      <input type={type} value={header[key]} {...(key === "upd_number" && updWanted ? { "aria-invalid": true, className: "rg-bad" } : {})} placeholder={key === "purpose" ? DEFAULT_PURPOSE : key === "upd_number" ? "или «—», если нет" : undefined} onChange={(event) => setHead(key, event.target.value)} />
+      <input type={type} value={header[key]} placeholder={key === "purpose" ? DEFAULT_PURPOSE : undefined} onChange={(event) => setHead(key, event.target.value)} />
     </label>
   );
-  const colSpan = GRID_COLUMNS.length + 2;
+  const pick = (code: string) => { if (placeRow !== null) patchLine(placeRow, (line) => editCell(line, "place", code)); };
+  const subtitle = [scanEdo ? "ЭДО" : scanFile ? "скан УПД" : "бумажный УПД", filledCount ? `${filledCount} ${plural(filledCount, ["строка", "строки", "строк"])}` : ""].filter(Boolean).join(" · ");
 
   return (
-    <PageWindow label="Внести позиции" width="min(2200px, calc(100vw - 32px))" close={onClose}>
-      <div className="panel wr-form" ref={root}>
-        <div className="manual-stock-head">
+    <PageWindow label="Поставка" width={1280} close={() => void requestClose()}>
+      <div className="panel wr-window" ref={root}>
+        <header className="wr-top">
           <h2>Поставка</h2>
-          {recent.length > 0 && <label className="inline-select wr-resume">Продолжить поставку
-            <select aria-label="Продолжить поставку" value="" onChange={(event) => void resume(event.target.value)}>
+          <span className="wr-top-sub">{subtitle}</span>
+          <span className="rg-spacer" />
+          {recent.length > 0 && <label className="wr-resume">Продолжить поставку
+            <select aria-label="Продолжить поставку" value="" disabled={busy} onChange={(event) => void askResume(event.target.value)}>
               <option value="">— выбрать —</option>
               {recent.map((item) => <option key={item.id} value={item.id}>
                 {[item.supplier || "без поставщика", item.upd_number ? `УПД ${item.upd_number}` : "", item.invoice_number ? `счёт ${item.invoice_number}` : "", shortDate(item.created_at)].filter(Boolean).join(" · ")}
               </option>)}
             </select>
           </label>}
-        </div>
-        <div className="wr-head">
-          <label>Склад
-            <select aria-label="Склад поставки" value={header.warehouse} onChange={(event) => setHead("warehouse", event.target.value)}>
-              <option value="ЦАР">ЦАР</option><option value="ЖУК">ЖУК</option>
-            </select>
-          </label>
-          <label className="wr-supplier">Поставщик
-            <SuggestInput aria-label="Поставщик" options={suppliers} value={header.supplier} onChange={(value) => setHead("supplier", value)} />
-          </label>
-          {headerField("invoice_number", "№ счёта")}
-          {headerField("invoice_date", "Дата счёта", "date")}
-          {headerField("prd_number", "№ ПРД")}
-          {headerField("prd_date", "Дата ПРД", "date")}
-          {headerField("upd_number", "№ УПД *")}
-          {headerField("upd_date", "Дата УПД", "date")}
-          {headerField("purpose", "Назначение")}
-          <div className="wr-scan" style={{ flexWrap: "wrap", minWidth: 0 }}>
-            {canScan && (scanPages.length > 0 ? (
-              <>
-                <button type="button" className="secondary" disabled={scanning} onClick={() => void scanFromScanner()}>+ Страница</button>
-                <button type="button" className="secondary" disabled={scanning} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
-              </>
-            ) : (
-              <button type="button" className="secondary" disabled={scanning} onClick={() => void scanFromScanner()}>Сканировать</button>
-            ))}
-            <button type="button" className="secondary" disabled={scanning} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
-            <input ref={fileInput} type="file" hidden multiple aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
-              onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) void scan(files); }} />
-          </div>
-        </div>
-        <div className="wr-scan-status">
-          <label className="inline-select" style={{ flexDirection: "row" }}>ИНН поставщика
-            <input name="supplier_inn" aria-label="ИНН поставщика" inputMode="numeric" autoComplete="off" spellCheck={false}
-              maxLength={12} style={{ width: 150 }} value={header.supplier_inn} onChange={(event) => setHead("supplier_inn", event.target.value)} />
-          </label>
-        </div>
-        <ScanDeviceLine />
-        {scanAgent.dialogs(() => void scanFromScanner())}
-        {scanStatus || scanError ? (
-          <p className={`wr-scan-status${scanError ? " error" : ""}`} role="status">
-            {scanError || (scanStatus === "recognising" ? "Распознаю УПД…" : scanStatus === "claimed" ? "Сканирует…" : "Положите УПД на стекло сканера — ждём ПК склада…")}
-            {scanStatus ? <> <a href="#" onClick={(event) => { event.preventDefault(); cancelScan(); }}>Отменить</a></> : null}
-          </p>
-        ) : null}
-        {expected && (
-          <p className="warning-inline wr-expected" role="status">
-            {expected.text}{" "}
-            <button type="button" className="primary small" onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
-          </p>
-        )}
-        {scanFile ? (
-          <p className="wr-scan-status">
-            {scanEdo ? "Файл ЭДО" : "Скан"}: {scanPages.length > 0 ? `${scanPages.length} стр. · ` : ""}<a href={scanFile} target="_blank" rel="noreferrer">открыть</a>
-          </p>
-        ) : null}
-        <p className="rg-hint">
-          Ctrl+V — вставка блока из Excel · Enter — вниз, Tab — вправо · пустое назначение — из шапки · до {RECEIPT_LIMIT} строк
-        </p>
-        <div className="rg">
-          <div className="rg-scroll wr-scroll" ref={scroller}>
-            <table className="rg-table wr-table" aria-label="Позиции поставки">
-              <thead>
-                <tr>
-                  <th className="rg-no wr-stick wr-stick-no">№</th>
-                  {GRID_COLUMNS.map((column) => <th key={column.key} className={`wr-col-${column.key}${column.key === "article" ? " wr-stick wr-stick-article" : ""}`}>{column.label}{column.required ? " *" : ""}</th>)}
-                  <th className="wr-col-act wr-stick wr-stick-act" />
-                </tr>
-              </thead>
-              <tbody>
-                {lines.map((line, row) => {
-                  const done = line.accepted;
-                  return <Fragment key={row}>
-                    <tr className={[line.error ? "rg-row-bad" : "", done ? "wr-done" : ""].filter(Boolean).join(" ") || undefined}
-                      title={lineTitle(line)}>
-                      <td className="rg-no wr-stick wr-stick-no">{row + 1}</td>
-                      {GRID_COLUMNS.map((column) => <td key={column.key} className={`wr-col-${column.key}${column.key === "article" ? " wr-stick wr-stick-article" : ""}`}>
-                        {done ? <span className="wr-ro" title={column.key === "name" && line.upd_name ? `${line.name}\nПо УПД: ${line.upd_name}` : line[column.key]}>{column.key === "expiry_date" ? shortDate(line[column.key]) : line[column.key]}</span> : control(row, column.key, line)}
-                      </td>)}
-                      <td className="wr-col-act wr-stick wr-stick-act">
-                        {done
-                          ? <span className="wr-accepted">✓ Принято</span>
-                          : !isBlankLine(line) && <>
-                            <button type="button" className="rg-link wr-accept-btn" disabled={!canAccept(line) || accepting !== null || checkingRules.has(line.acceptance_id ?? "")} aria-label={`Принять строку ${row + 1}`}
-                              onClick={() => {
-                                const message = grnError(line);
-                                const problem = message ? null : lineProblem(line, typeChoices, header, scanFile);
-                                if (message || problem) patchLine(row, (current) => ({ ...current, error: message || problem!.text, problem: problem ?? undefined }));
-                                else setAccepting(row);
-                              }}>Принять</button>
-                            <button type="button" className="rg-link" aria-label={`Убрать строку ${row + 1}`}
-                              onClick={() => setLines((current) => withTrailingBlank(current.filter((_, index) => index !== row)))}>Убрать</button>
-                          </>}
-                      </td>
-                    </tr>
-                    {!done && articleLooksLikeName(line) && <tr className="wr-note-row"><td colSpan={colSpan}>
-                      <span className="warning-inline">Артикул похож на наименование: в «Артикул» — код изготовителя, название — в «Наименование»</span>
-                    </td></tr>}
-                    {!done && !isBlankLine(line) && <tr className="wr-grn-row"><td colSpan={colSpan}>
-                      <GrnFields value={line} disabled={accepting !== null} onChange={next => patchLine(row, current => ({...current, ...next, error:""}))}/>
-                      {line.error && !line.learning && <p className="error-banner" role="alert">{line.error}</p>}
-                    </td></tr>}
-                    {!done && line.learning && <tr className="wr-note-row"><td colSpan={colSpan}>
-                      <div className="wr-sub" aria-live="polite" style={{ whiteSpace: "normal" }}>
-                        <span style={{ fontVariantNumeric: "tabular-nums" }}>По УПД: {line.original?.invoice_quantity || "не прочитано"} {line.original?.invoice_unit}</span>
-                        {line.ruleApplied && <span className="tone-info">Применено правило поставщика</span>}
-                        {line.rule?.warning && <span className="warning-inline">{line.rule.warning}</span>}
-                        {line.learning.action === "deactivate" && <span>Правило будет отключено при приёмке</span>}
-                        <button type="button" className="rg-link" style={{ minHeight: 40 }} disabled={accepting !== null || checkingRules.has(line.acceptance_id ?? "") || (!header.supplier_inn && !line.learning.confirm_supplier_name)}
-                          onClick={() => void checkRule(row)}>{checkingRules.has(line.acceptance_id ?? "") ? "Проверяем…" : "Проверить правило"}</button>
-                        {line.rule?.active && line.learning.action !== "deactivate" && <button type="button" className="rg-link" style={{ minHeight: 40 }} disabled={accepting !== null}
-                          onClick={() => patchLine(row, deactivateLearning)}>Отключить правило</button>}
-                        <label className="inline-select" style={{ flexDirection: "row", minHeight: 40 }}><input type="checkbox" name={`remember_${row}`} style={{ width: 20, height: 20, margin: 0, padding: 0 }} aria-label={`Запомнить для этого поставщика, строка ${row + 1}`} disabled={accepting !== null || line.original?.learning_eligible === false}
-                          checked={line.learning.action === "remember"} onChange={(event) => patchLine(row, (current) => ({ ...current,
-                            learning: { ...current.learning!, action: event.target.checked ? "remember" : "none" } }))} />
-                          Запомнить для этого поставщика{line.rule ? " (заменить правило)" : ""}</label>
-                        {!header.supplier_inn && <label className="inline-select" style={{ flexDirection: "row", minHeight: 40, overflowWrap: "anywhere" }}><input type="checkbox" name={`confirm_supplier_${row}`} style={{ width: 20, height: 20, margin: 0, padding: 0 }} aria-label={`Подтвердить поставщика по названию, строка ${row + 1}`} disabled={accepting !== null}
-                          checked={line.learning.confirm_supplier_name} onChange={(event) => {
-                            const confirmed = event.target.checked;
-                            patchLine(row, (current) => {
-                              const restored = confirmed ? current : applyLearning(current, null);
-                              return { ...restored, learning: { ...restored.learning!, confirm_supplier_name: confirmed } };
-                            });
-                          }} />
-                          Подтверждаю поставщика по названию «{header.supplier || "не указан"}»</label>}
-                        {line.learning.action === "remember" && <>
-                          <label className="inline-select" style={{ flexDirection: "row" }}>Количество в УПД<select name={`quantity_basis_${row}`} aria-label={`Основа количества, строка ${row + 1}`} disabled={accepting !== null}
-                            style={{ width: 180, background: "var(--card)", color: "var(--foreground)", border: "1px solid var(--border)" }}
-                            value={line.learning.convert_quantity ? line.learning.quantity_basis : "unchanged"}
-                            onChange={(event) => patchLine(row, (current) => ({ ...current, learning: { ...current.learning!,
-                              quantity_basis: event.target.value === "packs" ? "packs" : "base",
-                              convert_quantity: event.target.value !== "unchanged",
-                              pack_size: event.target.value === "unchanged" ? "" : current.learning!.pack_size,
-                            } }))}>
-                            <option value="unchanged">Не менять количество</option><option value="packs">Упаковки</option><option value="base">Единицы склада</option>
-                          </select></label>
-                          {line.learning.convert_quantity && <label className="inline-select" style={{ flexDirection: "row" }}>В упаковке, {line.unit || "шт"}
-                            <input aria-label={`Размер упаковки, строка ${row + 1}`} inputMode="decimal" disabled={accepting !== null}
-                              name={`pack_size_${row}`} autoComplete="off" style={{ width: 100, background: "var(--card)", border: "1px solid var(--border)", textAlign: "right", fontVariantNumeric: "tabular-nums" }}
-                              placeholder={line.learning.quantity_basis === "packs" ? "Обязательно" : "Необязательно"} value={line.learning.pack_size} onChange={(event) => patchLine(row, (current) => ({ ...current,
-                                learning: { ...current.learning!, pack_size: event.target.value } }))} />
-                          </label>}
-                        </>}
-                      </div>
-                      {line.error && <p className="error-banner" role="alert">{line.error}</p>}
-                    </td></tr>}
-                    {done && <tr className="wr-done-row"><td colSpan={colSpan}>
-                      <span className="wr-sub">
-                        <span className="wr-accepted">Принято · ГРН {done.grn} · место {done.place || "не указано"}{done.labels ? ` · этикеток ${done.labels}` : ""}</span>
-                        <button type="button" className="rg-link" onClick={() => void reprint(row)}>Этикетка ещё раз</button>
-                        {done.labelError && <small className="danger-text" role="alert">{done.labelError}</small>}
-                      </span>
-                    </td></tr>}
-                    {!done && line.expected && <tr className="wr-note-row"><td colSpan={colSpan}>
-                      <span className="warning-inline">ожидается в Приёмке: {line.expected}</span>
-                    </td></tr>}
-                  </Fragment>;
-                })}
-              </tbody>
-            </table>
-          </div>
-          {error && <p className="error-banner" role="alert">{error}</p>}
-          {note && <p className="page-sub" role="status">{note}</p>}
-          <div className="rg-bar">
-            <span className="rg-count">Строк: <b>{lines.length}</b> из {RECEIPT_LIMIT} · принято <b>{acceptedCount}</b> · к приёмке <b>{pendingCount}</b></span>
+          <button type="button" className="icon-button" aria-label="Закрыть" disabled={busy} onClick={() => void requestClose()}>×</button>
+        </header>
+        <div className="wr-body">
+          <fieldset className="wr-fields" disabled={busy}>
+            <div className="wr-head">
+              <label>Склад
+                <select aria-label="Склад поставки" value={header.warehouse} onChange={(event) => setHead("warehouse", event.target.value)}>
+                  <option value="ЦАР">ЦАР</option><option value="ЖУК">ЖУК</option>
+                </select>
+              </label>
+              <label className="wr-supplier">Поставщик
+                <SuggestInput aria-label="Поставщик" options={suppliers} value={header.supplier} onChange={(value) => setHead("supplier", value)} />
+              </label>
+              <div className="wr-field">
+                <label>№ УПД *
+                  <input value={header.upd_number} placeholder="или «—», если нет"
+                    {...(delivery?.field === "upd_number" ? { "aria-invalid": true, "aria-describedby": "wr-upd-error", className: "rg-bad" } : {})}
+                    onChange={(event) => setHead("upd_number", event.target.value)} />
+                </label>
+                {delivery?.field === "upd_number" && <small className="wr-field-error" id="wr-upd-error">{delivery.text}</small>}
+              </div>
+              {headerField("upd_date", "Дата УПД", "date")}
+              <div className="wr-field wr-scan-field" role="group" aria-label="Скан или файл УПД">
+                <span className="wr-field-label">Скан или файл УПД{wantsUpd && !["—", "–", "-"].includes(header.upd_number.trim()) ? " *" : ""}</span>
+                <div className={`wr-scan${delivery?.field === "scan" ? " is-bad" : ""}`}>
+                  {scanFile
+                    ? <span className="wr-scan-file">✓ {scanEdo ? "Файл ЭДО" : "Скан"}: {scanPages.length > 0 ? `${scanPages.length} стр. · ` : ""}<a href={scanFile} target="_blank" rel="noreferrer">открыть</a></span>
+                    : <span className="wr-scan-none">не приложен</span>}
+                  {canScan && (scanPages.length > 0 ? (
+                    <>
+                      <button type="button" className="rg-link" disabled={scanning} onClick={() => void scanFromScanner()}>+ Страница</button>
+                      <button type="button" className="rg-link" disabled={scanning} onClick={() => void scanFromScanner(true)}>Сканировать заново</button>
+                    </>
+                  ) : (
+                    <button type="button" className="rg-link" disabled={scanning} onClick={() => void scanFromScanner()}>Сканировать</button>
+                  ))}
+                  <button type="button" className="rg-link" disabled={scanning} onClick={() => fileInput.current?.click()}>{scanning && !scanStatus ? "Разбираем УПД…" : "Файл…"}</button>
+                  <input ref={fileInput} type="file" hidden multiple aria-label="Файл УПД" accept=".pdf,.xml,.zip,image/*,application/xml,text/xml,application/zip" {...(phone ? { capture: "environment" as const } : {})}
+                    onChange={(event) => { const files = Array.from(event.target.files ?? []); if (files.length) void scan(files); }} />
+                </div>
+                {delivery?.field === "scan" && <small className="wr-field-error">{delivery.text}</small>}
+              </div>
+              <label>Категория ГРН для всех строк
+                <select aria-label="Категория ГРН для всех строк" value={grn.grn_category ?? "PPM"}
+                  onChange={(event) => { setGrn({ grn_category: event.target.value as GrnCategory, grn_context: {}, expiry_required: grn.expiry_required }); }}>
+                  {GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
+                </select>
+              </label>
+            </div>
+            <details className="wr-more" open={moreFields} onToggle={(event) => setMoreFields((event.target as HTMLDetailsElement).open)}>
+              <summary>Ещё поля: счёт, ПРД, ИНН, назначение, проект{moreFilled ? ` · заполнено ${moreFilled}` : ""}</summary>
+              <div className="wr-more-grid">
+                {headerField("invoice_number", "№ счёта")}
+                {headerField("invoice_date", "Дата счёта", "date")}
+                {headerField("prd_number", "№ ПРД")}
+                {headerField("prd_date", "Дата ПРД", "date")}
+                <label>ИНН поставщика
+                  <input name="supplier_inn" aria-label="ИНН поставщика" inputMode="numeric" autoComplete="off" spellCheck={false}
+                    maxLength={12} value={header.supplier_inn} onChange={(event) => setHead("supplier_inn", event.target.value)} />
+                </label>
+                {headerField("purpose", "Назначение")}
+              </div>
+              <div className="wr-more-grn">
+                <span className="wr-field-label">{categoryName(grn.grn_category)} · для всех строк</span>
+                <GrnFields hideCategory value={grn} onChange={setGrn} />
+              </div>
+              {canScan && <ScanDeviceLine />}
+            </details>
+          </fieldset>
+          {scanAgent.dialogs(() => void scanFromScanner())}
+          {scanStatus || scanError ? (
+            <p className={`wr-scan-status${scanError ? " error" : ""}`} role="status">
+              {scanError || (scanStatus === "recognising" ? "Распознаю УПД…" : scanStatus === "claimed" ? "Сканирует…" : "Положите УПД на стекло сканера — ждём ПК склада…")}
+              {scanStatus ? <> <a href="#" onClick={(event) => { event.preventDefault(); cancelScan(); }}>Отменить</a></> : null}
+            </p>
+          ) : null}
+          {expected && (
+            <p className="warning-inline wr-expected" role="status">
+              {expected.text}{" "}
+              <button type="button" className="primary small" disabled={busy} onClick={() => setInReceiving(expected.delivery)}>Принять в Приёмке</button>
+            </p>
+          )}
+          <div className="wr-table-tools">
+            <span className="rg-hint">Место — в первой строке (можно сканером), Enter копирует вниз · серым — по артикулу · Ctrl+V — блок из Excel</span>
             <span className="rg-spacer" />
-            <button type="button" className="secondary" onClick={onClose}>Закрыть</button>
+            <button type="button" className="rg-link" aria-pressed={moreColumns} onClick={() => setMoreColumns((open) => !open)}>
+              {moreColumns ? "Меньше колонок" : `Ещё колонки: производитель, партия, назначение, паспорт, ГРН${ownGrnRows ? ` (своя ГРН у ${ownGrnRows})` : ""}`}
+            </button>
+          </div>
+          <div className="rg-scroll wr-scroll">
+            <fieldset className="wr-fields" disabled={busy}>
+              <table className={`rg-table wr-table${moreColumns ? " is-wide" : ""}`} aria-label="Позиции поставки">
+                <thead>
+                  <tr>
+                    <th className="rg-no wr-stick wr-stick-no">№</th>
+                    {shownKeys.map((key) => <th key={key} className={`wr-col-${key}${key === "article" ? " wr-stick wr-stick-article" : ""}`}>{LABEL_OF[key]}</th>)}
+                    {moreColumns && <th className="wr-col-grn">Категория ГРН</th>}
+                    <th className="wr-col-labels">Этикеток</th>
+                    <th className="wr-col-expiry_date">Срок годности</th>
+                    <th className="wr-col-status wr-stick wr-stick-status">Проверка</th>
+                    <th className="wr-col-del wr-stick wr-stick-del"><span className="visually-hidden-text">Убрать</span></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((line, row) => {
+                    const state = states[row];
+                    const done = line.accepted;
+                    return <Fragment key={row}>
+                      <tr className={[state.kind === "problem" && !state.header ? "rg-row-bad" : "", done ? "wr-done" : ""].filter(Boolean).join(" ") || undefined}
+                        title={lineTitle(line)}>
+                        <td className="rg-no wr-stick wr-stick-no">{row + 1}</td>
+                        {shownKeys.map((key) => <td key={key} className={`wr-col-${key}${key === "article" ? " wr-stick wr-stick-article" : ""}`}>
+                          {done ? <span className="wr-ro" title={key === "name" && line.upd_name ? `${line.name}\nПо УПД: ${line.upd_name}` : line[key]}>{key === "place" ? done.place : line[key]}</span> : control(row, key, line, state)}
+                        </td>)}
+                        {moreColumns && <td className="wr-col-grn">
+                          {done ? <span className="wr-ro">{line.grn_category ?? grn.grn_category}</span>
+                            : !isBlankLine(line) && <select aria-label={`Категория ГРН, строка ${row + 1}`} disabled={Boolean(line.unknown || line.stuck)} value={line.grn_category ?? ""}
+                              onChange={(event) => patchLine(row, (current) => ({ ...current, grn_category: (event.target.value || null) as GrnCategory | null, grn_context: {}, error: "" }))}>
+                              <option value="">как для всех · {grn.grn_category}</option>
+                              {GRN_CATEGORIES.map(([code, name]) => <option key={code} value={code}>{code} · {name.toLocaleLowerCase("ru")}</option>)}
+                            </select>}
+                        </td>}
+                        <td className="wr-col-labels">{done ? <span className="wr-ro">{done.labels || "—"}</span> : !isBlankLine(line) && labelsCell(row, line, state)}</td>
+                        <td className="wr-col-expiry_date">{done ? <span className="wr-ro">{shortDate(line.expiry_date) || "—"}</span> : control(row, "expiry_date", line, state)}</td>
+                        <td className="wr-col-status wr-stick wr-stick-status">{status(row, line, state)}</td>
+                        <td className="wr-col-del wr-stick wr-stick-del">
+                          {!done && !isBlankLine(line) && !line.unknown && !line.stuck && <button type="button" className="rg-link wr-del" aria-label={`Убрать строку ${row + 1}`} title="Убрать строку"
+                            onClick={() => setLines((current) => withTrailingBlank(current.filter((_, index) => index !== row)))}>×</button>}
+                        </td>
+                      </tr>
+                      {!done && line.grn_category && <tr className="wr-sub-row"><td colSpan={colSpan}>
+                        <div className="wr-sub">
+                          <span className="wr-field-label">Строка {row + 1}: {categoryName(line.grn_category)}</span>
+                          <GrnFields hideCategory value={line} onChange={(next) => patchLine(row, (current) => ({ ...current, ...next, error: "" }))} />
+                        </div>
+                      </td></tr>}
+                      {!done && line.learning && <tr className="wr-sub-row"><td colSpan={colSpan}>
+                        <div className="wr-sub" aria-live="polite">
+                          <span className="tabular">По УПД: {line.original?.invoice_quantity || "не прочитано"} {line.original?.invoice_unit}</span>
+                          {line.ruleApplied && <span className="tone-info">Применено правило поставщика</span>}
+                          {line.rule?.warning && <span className="warning-inline">{line.rule.warning}</span>}
+                          {line.learning.action === "deactivate" && <span>Правило будет отключено при приёмке</span>}
+                          <button type="button" className="rg-link wr-tall" disabled={checkingRules.has(line.acceptance_id ?? "") || (!header.supplier_inn && !line.learning.confirm_supplier_name)}
+                            onClick={() => void checkRule(row)}>{checkingRules.has(line.acceptance_id ?? "") ? "Проверяем…" : "Проверить правило"}</button>
+                          {line.rule?.active && line.learning.action !== "deactivate" && <button type="button" className="rg-link wr-tall"
+                            onClick={() => patchLine(row, deactivateLearning)}>Отключить правило</button>}
+                          <label className="wr-check"><input type="checkbox" name={`remember_${row}`} aria-label={`Запомнить для этого поставщика, строка ${row + 1}`} disabled={line.original?.learning_eligible === false}
+                            checked={line.learning.action === "remember"} onChange={(event) => patchLine(row, (current) => ({ ...current,
+                              learning: { ...current.learning!, action: event.target.checked ? "remember" : "none" } }))} />
+                            Запомнить для этого поставщика{line.rule ? " (заменить правило)" : ""}</label>
+                          {!header.supplier_inn && <label className="wr-check"><input type="checkbox" name={`confirm_supplier_${row}`} aria-label={`Подтвердить поставщика по названию, строка ${row + 1}`}
+                            checked={line.learning.confirm_supplier_name} onChange={(event) => {
+                              const confirmed = event.target.checked;
+                              patchLine(row, (current) => {
+                                const restored = confirmed ? current : applyLearning(current, null);
+                                return { ...restored, learning: { ...restored.learning!, confirm_supplier_name: confirmed } };
+                              });
+                            }} />
+                            Подтверждаю поставщика по названию «{header.supplier || "не указан"}»</label>}
+                          {line.learning.action === "remember" && <>
+                            <label className="wr-inline">Количество в УПД<select name={`quantity_basis_${row}`} aria-label={`Основа количества, строка ${row + 1}`}
+                              value={line.learning.convert_quantity ? line.learning.quantity_basis : "unchanged"}
+                              onChange={(event) => patchLine(row, (current) => ({ ...current, learning: { ...current.learning!,
+                                quantity_basis: event.target.value === "packs" ? "packs" : "base",
+                                convert_quantity: event.target.value !== "unchanged",
+                                pack_size: event.target.value === "unchanged" ? "" : current.learning!.pack_size,
+                              } }))}>
+                              <option value="unchanged">Не менять количество</option><option value="packs">Упаковки</option><option value="base">Единицы склада</option>
+                            </select></label>
+                            {line.learning.convert_quantity && <label className="wr-inline">В упаковке, {line.unit || "ед."}
+                              <input aria-label={`Размер упаковки, строка ${row + 1}`} inputMode="decimal"
+                                name={`pack_size_${row}`} autoComplete="off" className="tabular"
+                                placeholder={line.learning.quantity_basis === "packs" ? "Обязательно" : "Необязательно"} value={line.learning.pack_size} onChange={(event) => patchLine(row, (current) => ({ ...current,
+                                  learning: { ...current.learning!, pack_size: event.target.value } }))} />
+                            </label>}
+                          </>}
+                        </div>
+                      </td></tr>}
+                    </Fragment>;
+                  })}
+                </tbody>
+              </table>
+            </fieldset>
+          </div>
+          {placeRow !== null && activeLine && !activeLine.accepted && (activeLine.places.length > 0 || hint.hint || hint.missing) && <div className="wr-place-hint">
+            <span className="wr-field-label">Строка {placeRow + 1}, {activeLine.article.trim() || "без артикула"}:</span>
+            {activeLine.places.length > 0 && <span>уже лежит:{" "}
+              {activeLine.places.map((code) => <button key={code} type="button" className="rg-link" disabled={busy} onMouseDown={(event) => event.preventDefault()} onClick={() => pick(code)}>{code}</button>)}
+            </span>}
+            <PlaceHint {...hint} place={activeLine.place} onPick={(code) => { if (!busy) pick(code); }} />
+          </div>}
+          {error && <p className="error-banner" role="alert">{error}</p>}
+          {note && <p className="page-sub wr-note" role="status">{note}</p>}
+        </div>
+        <footer className="wr-foot">
+          <span className="wr-count">
+            Строк <b>{filledCount}</b>
+            {acceptedCount > 0 && <> · принято <b>{acceptedCount}</b></>}
+            {" "}· готовы <b>{ready.length}</b>
+            {faulty > 0 && <> · с ошибкой <b className="wr-count-bad">{faulty}</b></>}
+            {waiting > 0 && <> · ждут {delivery?.field === "scan" ? "скан" : "№"} УПД <b>{waiting}</b></>}
+            {places.length > 0 && <> · мест: {places.slice(0, 6).join(", ")}{places.length > 6 ? ` и ещё ${places.length - 6}` : ""}</>}
+          </span>
+          <span className="rg-spacer" />
+          <button type="button" className="secondary" disabled={busy} onClick={() => void requestClose()}>Отмена</button>
+          <button type="button" className="primary" disabled={busy || !ready.length} onClick={() => void acceptReady()}>
+            {accepting ? `Принимаем ${accepting.done} из ${accepting.total}…`
+              : ready.length ? `Принять ${ready.length} ${plural(ready.length, POSITIONS)} и напечатать ${readyLabels} ${plural(readyLabels, LABELS)}` : "Принять позиции"}
+          </button>
+        </footer>
+      </div>
+      {ask && <PageWindow label={ask.title} width={560} close={() => setAsk(null)}>
+        <div className="panel wr-ask">
+          <h2>{ask.title}</h2>
+          <p>{ask.text}</p>
+          <div className="wr-ask-actions">
+            <button type="button" className="secondary" autoFocus onClick={() => setAsk(null)}>Вернуться</button>
+            <button type="button" className="danger" onClick={() => { const run = ask.run; setAsk(null); run(); }}>{ask.yes}</button>
           </div>
         </div>
-      </div>
-      {accepting !== null && lines[accepting] && <AcceptDialog
-        line={lines[accepting]}
-        warehouse={header.warehouse}
-        onClose={() => setAccepting(null)}
-        onAccept={(place, labels, confirm) => accept(accepting, place, labels, confirm)}
-      />}
+      </PageWindow>}
       {inReceiving && <UpdDeliveryWindow start={inReceiving} onClose={() => setInReceiving(null)}
         onDone={(done) => acceptedInReceiving(done.map((line) => line.id), inReceiving)} />}
     </PageWindow>
   );
 }
+
