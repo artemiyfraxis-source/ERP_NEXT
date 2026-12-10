@@ -1143,35 +1143,45 @@ def set_absent(command: AbsentCommand, uow: UnitOfWork) -> FulfillmentRequest:
             return request
         if request.version != command.expected_version:
             raise ConcurrentFulfillmentUpdate("Заявка изменилась после загрузки формы")
-        details = _off_book_details(line)
-        if command.absent:
-            updated = request.mark_absent(line.id, command.actor.name, command.now).stamped(command.now)
-            event = "fulfillment.absent_marked"
-            if line.off_book:
-                details["off_book_cleared"] = True
-        else:
-            updated = request.clear_absent(line.id).stamped(command.now)
-            event = "fulfillment.absent_cleared"
+        updated = apply_absent(request, line, command.absent, command.actor, command.now).stamped(command.now)
         uow.fulfillment.add(updated)
-        _audit(updated, event, command.actor, command.now, details, uow)
-        if command.absent:
-            kit = f"{updated.purpose}, заявка {updated.number}"
-            publish_notification(uow.outbox, notification_requested(
-                key=f"fulfillment:{updated.id}:absent:{line.id}:v{updated.version}",
-                now=command.now,
-                title=f"Нет на складе: {line.article or line.name}",
-                body=(
-                    f"{line.name} — {_display_number(line.requirement)} {line.unit}. {kit}."
-                    f"\nОтметил: {command.actor.name}. Нужна закупка: проект → «Снабжение» → «Заказать недостающее»."
-                ),
-                kind="absent",
-                reference=updated.number,
-                audiences=(SUPPLY_AUDIENCE,),
-                # «Заказать недостающее» is on the project's card (tab «Снабжение»), SHELL-10.
-                link=place("projects", project=project_of(updated.purpose)) if project_of(updated.purpose) else None,
-            ))
+        record_absent(updated, line, command.absent, command.actor, command.now, uow)
         uow.commit()
         return updated
+
+
+def apply_absent(
+    request: FulfillmentRequest, line: FulfillmentLine, absent: bool, actor: Actor, now: datetime,
+) -> FulfillmentRequest:
+    """The mark set (`absent`) or removed on one line of the request, in memory; the caller saves and records."""
+    return request.mark_absent(line.id, actor.name, now) if absent else request.clear_absent(line.id)
+
+
+def record_absent(
+    saved: FulfillmentRequest, line: FulfillmentLine, absent: bool, actor: Actor, now: datetime, uow: UnitOfWork,
+) -> None:
+    """The audit event of «нет на складе» set or removed on `line` (as it was before), and supply told once per mark.
+    `saved` is the request as saved (its final version names the message)."""
+    details = _off_book_details(line)
+    if absent and line.off_book:
+        details["off_book_cleared"] = True
+    _audit(saved, "fulfillment.absent_marked" if absent else "fulfillment.absent_cleared", actor, now, details, uow)
+    if absent:
+        kit = f"{saved.purpose}, заявка {saved.number}"
+        publish_notification(uow.outbox, notification_requested(
+            key=f"fulfillment:{saved.id}:absent:{line.id}:v{saved.version}",
+            now=now,
+            title=f"Нет на складе: {line.article or line.name}",
+            body=(
+                f"{line.name} — {_display_number(line.requirement)} {line.unit}. {kit}."
+                f"\nОтметил: {actor.name}. Нужна закупка: проект → «Снабжение» → «Заказать недостающее»."
+            ),
+            kind="absent",
+            reference=saved.number,
+            audiences=(SUPPLY_AUDIENCE,),
+            # «Заказать недостающее» is on the project's card (tab «Снабжение»), SHELL-10.
+            link=place("projects", project=project_of(saved.purpose)) if project_of(saved.purpose) else None,
+        ))
 
 
 def _item_key(article: str, name: str) -> tuple[str, str]:

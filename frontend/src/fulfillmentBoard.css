@@ -227,3 +227,62 @@
 .project-issue-why { align-self: center; font-size: 12px; }
 @media (max-width: 1180px) { .kit-grid .kit-take { display: table-cell; } }
 @media (max-width: 1180px) { .kit-grid .kit-why { display: none; } }  /* причина — во всплывающей подсказке чипа */
+/* «Весь заказ» одной строкой на позицию (владелец 10.12.2026). Окно набора — по ширине своей таблицы, до 96 % экрана
+   (PRINCIPLES «Ширина»): ширину задаёт таблица, а не длинный текст ответа или раскладки — они переносятся по ширине окна. */
+.page-window:has(> .fulfillment-project) { min-width: min(1280px, 100%); max-width: 96vw; }
+.page-window:has(> .fulfillment-project) > .success-banner, .page-window:has(> .fulfillment-project) > .error-banner,
+.fulfillment-project .kit-split, .fulfillment-project .fb-scan-res, .fulfillment-project .fb-scan-err,
+.fulfillment-project .procurement-title, .fulfillment-project .project-kb-bar { width: 0; min-width: 100%; box-sizing: border-box; }
+.kit-grid .kit-kbs { white-space: nowrap; }
+/* Длинная причина состояния переносится в своей ячейке: ширину окна задают колонки, а не текст причины (критика 10.12). */
+.kit-grid .kit-state { max-width: 360px; }
+.kit-grid .kit-state .status-chip { display: inline-block; height: auto; white-space: normal; line-height: 1.35; padding-top: 2px; padding-bottom: 2px; }
+.kit-grid tr.is-focus td { box-shadow: inset 0 -1px 0 color-mix(in srgb, var(--primary) 45%, transparent); }
+.kit-grid tr.is-focus td:first-child { box-shadow: inset 3px 0 0 var(--primary), inset 0 -1px 0 color-mix(in srgb, var(--primary) 45%, transparent); }
+.kit-split { margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--accent); font-size: 13px; font-variant-numeric: tabular-nums; }
+.kit-split b { font-weight: 500; }
+/* Ноутбук 1366: таблица помещается без прокрутки вбок — причина у состояния уходит в подсказку, длинные слова переносятся. */
+@media (max-width: 1500px) {
+  .kit-grid .kit-why { display: none; }
+  .kit-grid .kit-name { min-width: 140px; max-width: 220px; white-space: normal; }
+  .kit-grid .kit-kbs { white-space: normal; min-width: 72px; }
+  .kit-grid .kit-state { min-width: 150px; max-width: 190px; }
+  .kit-grid .kit-unit { display: none; }  /* единица уходит в «Нужно» */
+  .kit-grid .kit-unit-inline { display: inline; }
+  .kit-grid .kit-state .status-chip { display: inline-block; height: auto; line-height: 1.35; padding-top: 2px; padding-bottom: 2px; }
+  .kit-grid .status-chip { white-space: normal; }
+  .kit-grid td, .kit-grid th { padding-left: 6px; padding-right: 6px; }
+}
+/* Телефон: окно на весь экран, строка позиции — карточкой: позиция и «⋯» сверху, числа с подписями, кнопка строки на всю
+   ширину (≥ 44 px) — действие остаётся в строке (как строки «Сегодня» на главной). */
+@media (max-width: 640px) {
+  .dialog-overlay:has(> .page-window > .fulfillment-project) { padding: 0; }
+  .page-window:has(> .fulfillment-project) { width: 100vw !important; min-width: 0; max-width: none; height: 100vh; max-height: 100vh; border-radius: 0; }
+  .kit-grid, .kit-grid tbody, .kit-grid tr, .kit-grid td { display: block; }
+  .kit-grid thead { display: none; }
+  .kit-grid tr.kit-row { display: grid; grid-template-columns: 44px repeat(3, minmax(0, 1fr)) auto; gap: 4px 8px; padding: 10px 12px;
+    border-bottom: 1px solid var(--border);
+    grid-template-areas: "chk name name name act" ". loc kbs kbs kbs" ". need got left left" ". grn grn free free" ". state state state state" "take take take take take"; }
+  .kit-table .kit-grid tr.kit-row td { padding: 0; border: 0; background: transparent !important; box-shadow: none; min-width: 0; max-width: none; white-space: normal; }
+  .kit-grid tr.kit-row.is-on { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
+  /* Артикул КД на телефоне не показывается: карточку узнают по позиции, скан ищет и по артикулу. */
+  .kit-table .kit-grid tr.kit-row td.kit-art { display: none; }
+  .kit-grid tr.kit-row td.chk { grid-area: chk; }
+  .kit-grid tr.kit-row td.kit-name { grid-area: name; font-weight: 500; }
+  .kit-grid tr.kit-row td.kit-act { grid-area: act; }
+  .kit-grid tr.kit-row td.loc { grid-area: loc; }
+  .kit-grid tr.kit-row td.kit-kbs { grid-area: kbs; }
+  .kit-grid tr.kit-row td.kit-need { grid-area: need; text-align: left; }
+  .kit-grid tr.kit-row td.kit-got { grid-area: got; text-align: left; }
+  .kit-grid tr.kit-row td.kit-left { grid-area: left; text-align: left; }
+  .kit-grid tr.kit-row td.kit-grn { grid-area: grn; }
+  .kit-grid tr.kit-row td.kit-free { grid-area: free; text-align: left; }
+  .kit-grid tr.kit-row td.kit-state { grid-area: state; }
+  .kit-grid tr.kit-row td.kit-take { grid-area: take; display: block; text-align: left; }
+  .kit-grid tr.kit-row td.kit-take.is-empty, .kit-grid tr.kit-row td.kit-unit { display: none; }
+  .kit-grid tr.kit-row td.kit-take button { width: 100%; min-height: 44px; margin-top: 4px; }
+  .kit-grid tr.kit-row td[data-label]::before { content: attr(data-label); display: block; font-size: 11px; color: var(--muted-foreground); }
+  .kit-grid .kit-unit-inline { display: inline; }
+  .kit-grid tr.detail td { display: block; padding: 8px; }
+  .kit-split { font-size: 12px; }
+}

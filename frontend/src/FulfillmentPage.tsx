@@ -298,8 +298,10 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
       if (result && typeof result === "object" && "message" in result) setNotice(String((result as { message: string }).message));
       await reload();
     } catch (reason) {
-      // A stale version: show what is there now, then say why the action did not go through.
-      if (reason instanceof ApiError && reason.status === 409) { await reload(); setError(`${RENEWED_TEXT}. ${reason.message}`); }
+      // Any failure or lost answer: the data is re-read first, so the screen shows what the server really holds (a reserve
+      // that was made despite the error is visible), then the reason. 409 texts that already say «обновлено» stand alone.
+      await reload();
+      if (reason instanceof ApiError && reason.status === 409) setError(/обновлено/.test(reason.message) ? reason.message : `${RENEWED_TEXT}. ${reason.message}`);
       else setError(reason instanceof Error ? reason.message : "Операция выдачи не выполнена");
     } finally {
       setBusy("");
@@ -473,7 +475,9 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
         </>}
         renderDetail={(request) => <FulfillmentCard key={`${request.id}:${request.version}`} request={request} busy={busy === request.id} {...cardProps} />}
       />}
-      {win && (win.project ? winProject.length > 0 : Boolean(winRequest)) && <PageWindow label={win.project || winRequest!.number} close={() => setWin(null)} width={1280}>
+      {win && (win.project ? winProject.length > 0 : Boolean(winRequest)) && <PageWindow label={win.project || winRequest!.number} close={() => setWin(null)}
+        // Окно набора — по ширине своей таблицы, до 96 % экрана, без прокрутки вбок, пока есть место (PRINCIPLES «Ширина», 10.12).
+        width={win.project ? "max-content" : 1280}>
         {/* Шапка окна по стандарту (PRINCIPLES 3): что и над чем слева, состояние и «×» справа. */}
         <div className="fb-window-head">
           {win.project ? <span className="fb-window-title"><strong>Набор · {win.project}{winProject.length === 1 ? ` · ${kbName(winHead!)}` : ""}</strong>

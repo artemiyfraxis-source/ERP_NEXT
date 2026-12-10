@@ -104,9 +104,12 @@ from .pick_found import (
     bind_found,
     found_by_project,
     found_for_request,
-    found_positions,
     group_counts,
     take_lines,
+)
+from .pick_items import (
+    AbsentItemsCommand, FoundItem, TakeItem, TakeItemsCommand, found_with_items, mark_items_absent, take_items,
+    take_message,
 )
 from .pick_scan import PickScanResult, UndoPickCommand, undo_pick
 
@@ -189,6 +192,8 @@ class ProjectBindPayload(BaseModel):
     off_book_quantity: OptionalQuantity = None
     # The version of every request the screen showed: {request_id: version}.
     versions: dict[UUID, Annotated[int, Field(ge=1)]] = Field(default_factory=dict, max_length=500)
+    # Позиция «на весь заказ» — одна единица: только строки в ней (`same_unit`); не задано — все строки позиции.
+    unit: str | None = Field(default=None, max_length=64)
 
 
 class OffBookPayload(VersionPayload):
@@ -857,6 +862,7 @@ def bind_lots_for_project(
             actor=principal.actor,
             now=now,
             off_book_quantity=payload.off_book_quantity,
+            unit=payload.unit or None,
         ), uow_factory())
     except DuplicateKitRequest as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -914,7 +920,15 @@ def _guarded(operation):
         raise HTTPException(status_code=404, detail="Партия или заявка не найдена — обнови экран") from error
     except (IntegrityError, StaleDataError) as error:
         raise HTTPException(status_code=409, detail=_conflict_detail(error)) from error
+    except OperationalError as error:
+        # PostgreSQL снял одного из двух писателей (взаимная блокировка 40P01, сериализация 40001): транзакция откатилась,
+        # не записано ничего — человек повторяет действие (порядок блокировок: `pick_items.take_items`).
+        if getattr(error.orig, "sqlstate", None) in RETRYABLE_SQLSTATES:
+            raise HTTPException(status_code=409, detail=STOCK_CHANGED) from error
+        raise
 
+
+STOCK_CHANGED = "Склад изменился — повторите"
 
 Versions = dict[UUID, Annotated[int, Field(ge=1)]]
 
@@ -1040,11 +1054,107 @@ def project_found(
     «набрано». Только чтение."""
     project = project.strip()
     with uow_factory() as uow:
-        positions = found_positions(uow, project, now.date())
+        positions, items = found_with_items(uow, project, now.date())
     return {
         "project": project,
         "positions": [_position(position) for position in positions],
+        "items": [_item(item) for item in items],
         "counts": group_counts(positions),
+    }
+
+
+def _item(item: FoundItem) -> dict:
+    return {
+        "key": item.key, "article": item.article, "name": item.name, "unit": item.unit,
+        "need": _number(item.need), "taken": _number(item.taken), "waiting": _number(item.waiting),
+        "take": _number(item.take), "group": item.group, "note": item.note, "match": item.match,
+        "kbs": [{
+            "request_id": str(kb.request_id), "kb": kb.kb, "need": _number(kb.need), "taken": _number(kb.taken),
+            "waiting": _number(kb.waiting), "take": _number(kb.take),
+        } for kb in item.kbs],
+        "lots": [{
+            "lot_id": str(lot.lot_id), "grn": lot.grn, "package": lot.package, "free": _number(lot.free),
+            "place": lot.place, "warehouse": lot.warehouse, "take": _number(lot.take), "match": lot.match,
+        } for lot in item.lots],
+        "line_ids": [str(line_id) for line_id in item.line_ids],
+        "picked_ids": [str(line_id) for line_id in item.picked_ids],
+    }
+
+
+class TakeItemPayload(BaseModel):
+    article: str = Field(default="", max_length=255)
+    name: str = Field(default="", max_length=1024)
+    unit: str = Field(default="", max_length=64)
+    lot_id: UUID | None = None  # выбранная или отсканированная партия — первой
+    only_lot: bool = False  # только она («Выбрать…»)
+
+
+class TakeItemsPayload(BaseModel):
+    """«Взять» на весь заказ: позиции (артикул, наименование, единица) и версии заявок, которые показывал экран."""
+    items: list[TakeItemPayload] = Field(min_length=1, max_length=500)
+    versions: Versions = Field(max_length=500)
+
+
+@router.post("/projects/{project}/take-items")
+def take_items_route(
+    http_request: Request,
+    project: str,
+    payload: TakeItemsPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", max_length=255)] = None,
+) -> dict:
+    """Позиция на весь заказ одной строкой (владелец 10.12.2026): партии резервируются всем КБ, которые её ждут, КБ по
+    порядку, каждой — своей строкой, как если бы брали по КБ. Всё или ничего: заявка изменилась — 409, позицию уже
+    набрали — 409, партия не подходит — 422, склад меняли одновременно (40P01/40001) — 409; не записано ничего.
+    Idempotency-Key (как сдача в производстве): повтор с тем же ключом отдаёт первый результат и ничего не пишет."""
+    result = _guarded(lambda: take_items(TakeItemsCommand(
+        project=project.strip(), versions=dict(payload.versions), actor=principal.actor, now=now,
+        items=tuple(TakeItem(article=item.article, name=item.name, unit=item.unit, lot_id=item.lot_id,
+                             only_lot=item.only_lot) for item in payload.items),
+        idempotency_key=idempotency_key,
+    ), uow_factory()))
+    return {
+        "message": take_message(result),
+        "replayed": result.replayed,
+        "items": [{
+            "name": item.name, "unit": item.unit, "taken": _number(item.taken),
+            "bound": [_binding(binding) for binding in item.bound],
+            "short": [{"kb": kb, "quantity": _number(amount)} for kb, amount in item.short],
+        } for item in result.items],
+        "requests": _results(http_request, result.requests),
+    }
+
+
+class AbsentItemsPayload(BaseModel):
+    """«Нет на складе» на весь заказ: позиции (артикул, наименование, единица), отметить или снять, версии экрана."""
+    items: list[TakeItemPayload] = Field(min_length=1, max_length=500)
+    absent: bool = True
+    versions: Versions = Field(max_length=500)
+
+
+@router.post("/projects/{project}/absent-items")
+def absent_items_route(
+    http_request: Request,
+    project: str,
+    payload: AbsentItemsPayload,
+    principal: Annotated[Principal, Depends(fulfillment_edit_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(fulfillment_uow_factory)],
+) -> dict:
+    """«Нет на складе» / снять отметку из «⋯» строки «Весь заказ»: все ждущие строки позиции во всех КБ одной
+    транзакцией — заявка изменилась — 409, сбой на любой строке — не записано ничего."""
+    result = _guarded(lambda: mark_items_absent(AbsentItemsCommand(
+        project=project.strip(), absent=payload.absent, versions=dict(payload.versions), actor=principal.actor,
+        now=now, items=tuple(TakeItem(article=item.article, name=item.name, unit=item.unit) for item in payload.items),
+    ), uow_factory()))
+    name = payload.items[0].name or payload.items[0].article
+    verb = "Отмечено «нет на складе»" if payload.absent else "Снята отметка «нет на складе»"
+    return {
+        "message": f"{verb}: {name}, строк {result.changed}",
+        "changed": result.changed,
+        "requests": _results(http_request, result.requests),
     }
 
 
