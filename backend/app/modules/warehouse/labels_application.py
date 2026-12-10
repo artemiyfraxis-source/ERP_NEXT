@@ -307,9 +307,11 @@ def _day(moment: datetime | None) -> date | None:
 
 
 def lot_arrivals(uow, lot_ids) -> dict[UUID, date | None]:
-    """The day each lot came on stock, as the label says it («поступило …»), for a whole list in one statement. A lot
-    carried over from the old system «came» on the day of the transfer: that is no acceptance, so its day is None
-    (but the lot is in the dict). A lot without any arrival event is absent."""
+    """THE source of the «Принято» day of the stock list (and of the acceptance answer), for a whole list in one statement.
+    A lot carried over from the old system «came» on the day of the transfer: that is no acceptance, so its day is None
+    (but the lot is in the dict). A lot without any arrival event is absent.
+    The place for a fallback (owner is deciding what `OLD.…` lots show: the УПД day «по УПД» or the transfer day
+    «перенос»): the `legacy_imported` branch below, where `moment` is the transfer moment. Not implemented yet."""
     found = uow.warehouse.arrivals(lot_ids)
     return {
         lot_id: None if kind == "warehouse.legacy_imported" else _day(moment)

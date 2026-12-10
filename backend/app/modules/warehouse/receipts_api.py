@@ -38,7 +38,7 @@ from app.workflows.warehouse_grn_context import validate_warehouse_grn_context
 from .grn import GrnConflict, GrnCapacityExceeded
 from app.workflows.stock_receipt import expected_in_receiving
 
-from .api import StockItemInput, _result, receipt_brief, warehouse_uow_factory
+from .api import StockItemInput, _arrival_days, _received, _result, receipt_brief, warehouse_uow_factory
 from .application import ManualStockItem, UnitOfWork
 from . import receipt_learning
 from .domain import (
@@ -148,6 +148,12 @@ def receipt_dict(receipt: WarehouseReceipt, lots_count: int) -> dict:
 
 def _lot(lot, receipt: WarehouseReceipt | None) -> dict:
     return {**_result(lot), "receipt": receipt_brief(receipt)}
+
+
+def _accepted_lot(uow, lot, receipt: WarehouseReceipt | None) -> dict:
+    """The lot just accepted, with its acceptance day (the same rule as the stock list): the screen puts it into the list
+    as it is, and «Принято» must not read «—» until the next reload."""
+    return {**_lot(lot, receipt), **_received(_arrival_days(uow, [lot]), lot)}
 
 
 def _earlier(pairs) -> list[dict]:
@@ -307,7 +313,7 @@ def accept_line(
     background.add_task(push_after_accept, uow_factory, _factory(request, "purchasing_uow_factory"), receipt_id,
                         principal.actor, now)
     return {
-        "lot": _lot(accepted.lot, accepted.receipt),
+        "lot": _accepted_lot(uow_factory(), accepted.lot, accepted.receipt),
         "label_job_id": str(accepted.label_job_id) if accepted.label_job_id else None,
         "label_error": accepted.label_error,
     }
@@ -325,7 +331,7 @@ def receipt_acceptance(
     if found is None:
         raise HTTPException(status_code=404, detail="Строка этой поставки с таким номером операции не принята")
     return {
-        "lot": _lot(found.lot, found.receipt),
+        "lot": _accepted_lot(uow_factory(), found.lot, found.receipt),
         "label_job_id": str(found.label_job_id) if found.label_job_id else None,
         "label_error": found.label_error,
     }

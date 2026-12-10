@@ -474,6 +474,7 @@ def lots(
     group: Annotated[str, Query(pattern="^(type|place|name|series|grn)?$")] = "",
 ) -> dict:
     """`sort` (+ `desc`, `group` as in the grouped table) orders the WHOLE filter before the page is cut."""
+    sorted_arrivals: dict[UUID, date | None] = {}
     try:
         lots, total = warehouse_lots(
             uow_factory(),
@@ -485,13 +486,15 @@ def lots(
             sort=sort,
             desc=desc,
             group=group,
+            arrivals_out=sorted_arrivals,
         )
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     page = lots[:limit] if limit is not None else lots
     holders = _reserve_holders(request, [lot for lot in page if lot.reserved > 0])
     receipts = lot_receipts(uow_factory(), page)
-    arrived = _arrival_days(uow_factory(), page)
+    # Sorted by the day: the sort has read the arrivals of the whole filter already, the page reuses them (ONE statement).
+    arrived = sorted_arrivals if sort == "received_on" else _arrival_days(uow_factory(), page)
     return {
         "lots": [
             {

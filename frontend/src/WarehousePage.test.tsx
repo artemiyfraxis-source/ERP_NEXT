@@ -1602,17 +1602,34 @@ it("«Принято» shows the acceptance day of each lot, empty for an old lo
   expect(within(screen.getByRole("table", { name: "Таблица склада" })).getByText("10.12.2026")).toBeInTheDocument();
 });
 
-it("«Принято» is the server's Moscow day whatever the zone of the browser", async () => {
-  const before = process.env.TZ;
-  process.env.TZ = "America/Los_Angeles"; // a lot accepted at 01:30 Moscow time on the 10th is still the 9th there
+it("«Принято» is the server's day as a string: the browser's clock and zone play no part", async () => {
+  // The server already cut the Moscow day (01:30 on the 10th Moscow time is the 9th for a browser far west): a Date of
+  // the browser is made to say another day, and the cell must still read the server's one.
+  mockStock([{ ...lot, received_on: "2026-12-10", received_legacy: false }]);
+  render(<WarehousePage />);
+  await screen.findByText("GHR-04V-S");
+  expect(screen.getByText("10.12.2026")).toBeInTheDocument();
+  const clock = vi.spyOn(Date.prototype, "getDate").mockReturnValue(9);
+  const zone = vi.spyOn(Date.prototype, "toLocaleDateString").mockReturnValue("09.12.2026");
   try {
-    mockStock([{ ...lot, received_on: "2026-12-10", received_legacy: false }]);
-    render(<WarehousePage />);
-    await screen.findByText("GHR-04V-S");
+    fireEvent.change(screen.getByLabelText("Группировка склада"), { target: { value: "" } }); // renders the cells again
     expect(screen.getByText("10.12.2026")).toBeInTheDocument();
+    expect(screen.queryByText("09.12.2026")).not.toBeInTheDocument();
   } finally {
-    if (before === undefined) delete process.env.TZ; else process.env.TZ = before;
+    clock.mockRestore();
+    zone.mockRestore();
   }
+});
+
+it("a person who hid «Принято» keeps it hidden after a reload, and it stays in «Колонки»", async () => {
+  const layout = defaultLayout("flat");
+  window.localStorage.setItem("erp-table:stock-columns:v3", JSON.stringify({ flat: { order: layout.order, hidden: [...layout.hidden, "received_on"] } }));
+  mockStock([{ ...lot, received_on: "2026-12-10", received_legacy: false }]);
+  render(<WarehousePage />);
+  await screen.findByText("GHR-04V-S");
+  fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
+  expect(headerNames(within(screen.getByRole("table", { name: "Таблица склада" })))).not.toContain("Принято");
+  expect(openChooser().getByLabelText("Принято")).not.toBeChecked();
 });
 
 it("a click on «Принято» asks the server to sort the whole stock by the day of acceptance", async () => {

@@ -1622,7 +1622,10 @@ def warehouse_lots(
     sort: str | None = None,
     desc: bool = False,
     group: str = "",
+    arrivals_out: dict | None = None,
 ) -> tuple[list[StockLot], int]:
+    """`arrivals_out`, when given and the list is sorted by `received_on`, is filled with the acceptance day of every lot
+    of the filter (`lot_arrivals`), so that the caller does not read the same events again for the page."""
     with uow:
         if after_id is not None and uow.warehouse.get(after_id) is None:
             raise KeyError(f"Warehouse cursor not found: {after_id}")
@@ -1638,6 +1641,8 @@ def warehouse_lots(
             if sort == "received_on":  # the acceptance day of each lot, one statement for the whole filter
                 from .labels_application import lot_arrivals
                 arrived = lot_arrivals(uow, [lot.id for lot in lots])
+                if arrivals_out is not None:
+                    arrivals_out.update(arrived)
             lots = sort_stock_lots(lots, sort, desc, group, receipts, arrived)
             start = 0
             if after_id is not None:
