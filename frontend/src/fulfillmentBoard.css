@@ -292,7 +292,9 @@
 .kit-grid td { background: var(--card); }
 .kit-grid th.chk, .kit-grid td.chk, .kit-grid .kit-place, .kit-grid th.kit-name, .kit-grid td.kit-name,
 .kit-grid th.kit-take, .kit-grid td.kit-take, .kit-grid th.kit-act, .kit-grid td.kit-act { position: sticky; z-index: 1; }
-.kit-grid thead th.chk, .kit-grid thead .kit-place, .kit-grid thead th.kit-name, .kit-grid thead th.kit-take, .kit-grid thead th.kit-act { z-index: 3; }
+/* Закреплённые ячейки шапки — над прокрученными заголовками КБ (у тех z-index 2 из общего правила шапки). */
+.kit-table .table-wrap .kit-grid thead th.chk, .kit-table .table-wrap .kit-grid thead th.kit-place, .kit-table .table-wrap .kit-grid thead th.kit-name,
+.kit-table .table-wrap .kit-grid thead th.kit-take, .kit-table .table-wrap .kit-grid thead th.kit-act { z-index: 3; }
 .kit-grid .chk { left: 0; width: var(--kit-chk); min-width: var(--kit-chk); max-width: var(--kit-chk); }
 .kit-grid .kit-place { left: var(--kit-chk); width: var(--kit-place); min-width: var(--kit-place); max-width: var(--kit-place); overflow: hidden; text-overflow: ellipsis; }
 .kit-grid th.kit-name, .kit-grid td.kit-name { left: calc(var(--kit-chk) + var(--kit-place)); min-width: 180px; max-width: 260px; box-shadow: 1px 0 0 var(--border); }
@@ -309,5 +311,5 @@
 .kit-kb-head { padding: 2px 4px; border: 0; border-radius: 4px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
 .kit-kb-head:hover { background: var(--accent); color: var(--foreground); }
 .kit-kb-head:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-.kit-grid .kit-note { max-width: 200px; overflow: hidden; text-overflow: ellipsis; color: var(--chip-warning-fg); font-size: 12px; }
+.kit-table .table-wrap .kit-grid td.kit-note { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--chip-warning-fg); font-size: 12px; }
 @media (pointer: coarse) { .kit-table { --kit-chk: 52px; } .kit-kb-head { min-height: 40px; } }

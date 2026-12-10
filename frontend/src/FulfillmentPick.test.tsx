@@ -502,6 +502,26 @@ it("«Весь заказ»: «Снять резерв: КБ · ГРН» in the 
   expect(deletes[0]).toEqual({ path: "/api/issues/2/lines/2-3/bind", body: { version: 3 } });
 });
 
+it("project window keeps an issued («Готово») КБ: its chip and column stay, green, КБ in number order", async () => {
+  serve();
+  const done = { ...requests[0], status: "Готово", lines: requests[0].lines.map((item) => ({ ...item, issued: item.requirement })) };
+  requests = [requests[1], done];
+  const spy = vi.mocked(globalThis.fetch);
+  const base = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/issues" || path === "/api/issues?starts=1") return json({ requests, next_cursor: null });
+    return base(input, init);
+  });
+  const dialog = await openProject();
+  const tabs = await within(dialog).findByRole("tablist", { name: "Заявки проекта" });
+  expect(within(tabs).getAllByRole("tab").map((tab) => [tab.textContent, tab.getAttribute("data-kb")])).toEqual([
+    ["Весь заказ", null], ["КБ1 · закрыто", "issued"], ["КБ2 · ждут 3", "none"],
+  ]);
+  await within(dialog).findByRole("button", { name: /^Взять отмеченные/ });
+  expect(within(dialog).getAllByRole("columnheader").filter((head) => head.classList.contains("kit-kb")).map((head) => head.textContent)).toEqual(["КБ1", "КБ2"]);
+});
+
 /* КБ столбцами с цветом (владелец 10.12.2026): правила ячейки и чипа без окна. */
 it("kbCell: выдано, можно выдать и нет — по ответу «найдено» и по строкам КБ, которых сервер набора уже не читает", () => {
   const sma = { ...line("9-1"), article: "SMA-1", name: "Розетка SMA", unit: "шт" };

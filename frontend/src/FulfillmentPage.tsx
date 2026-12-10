@@ -426,7 +426,12 @@ export function FulfillmentPage({ principal, mode }: { principal: Principal; mod
   const winRequest = win ? requests.find((request) => request.id === win.requestId) : undefined;
   // Карточка «Закрыто» — проект, у которого всё закрыто: окно показывает его закрытые заявки (довыдача, печать).
   const winActive = win?.project ? activeOf(win.project) : [];
-  const winProject = win?.project && !winActive.length ? requests.filter((request) => projectOf(request) === win.project && request.status === "Готово") : winActive;
+  // Окно открытого проекта — все КБ заказа, и уже выданные («Готово») тоже: набор видит каждую КБ столбцом (владелец 10.12.2026).
+  const winProject = win?.project
+    ? requests.filter((request) => projectOf(request) === win.project && (winActive.includes(request) || request.status === "Готово"))
+      // КБ по номеру (КБ2 перед КБ10), а не по времени создания заявки: столбцы и чипы — в одном порядке.
+      .sort((a, b) => kbOf(a).localeCompare(kbOf(b), "ru", { numeric: true }))
+    : winActive;
   const issuing = issuingId ? requests.find((request) => request.id === issuingId) : undefined;
   const whole = wholeId ? requests.find((request) => request.id === wholeId) : undefined;
 
