@@ -288,10 +288,11 @@ it("«проекты» opens the «Проекты» section, not «Внутре�
 });
 
 it("a row named exactly as typed beats the rows that only mention it", async () => {
-  serve([
+  // The server's order is reversed here on purpose: the palette itself puts the exact name first.
+  serve(([
     { group: "Проекты", title: "614К.1", subtitle: "Проект", section: "projects", params: { project: "614К.1" }, rank: 0 },
     { group: "Строки закупки", title: "SM-10 · Провод", subtitle: "614К.1", section: "procurement", params: { tab: "sheet", q: "SM-10" }, rank: 2 },
-  ].reverse());
+  ] as SearchResult[]).reverse());
   await mount(person({}, "admin"));
   press({ key: "k", code: "KeyK", ctrlKey: true });
   const input = await screen.findByRole("combobox");
