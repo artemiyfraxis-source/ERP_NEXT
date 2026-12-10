@@ -24,7 +24,7 @@ from .project_cards import (
     OperationSketch, ProjectTechcard, TechcardRevision, TechcardStatus, TechcardValidationError,
     with_operation_fingerprints, with_override_fingerprints,
 )
-from .operation_cards import FORMER_SIDE_ID, OperationCardTemplate, OperationRecordEdit, parse_operation_template
+from .operation_cards import OperationCardTemplate, OperationRecordEdit, parse_operation_template, takes_template
 from .template_sheet_service import renamed_title
 from .template_sheets import DRAFT_BASE_KEY, TemplateDraft
 
@@ -631,7 +631,6 @@ class SqlAlchemyOperationCardRepository:
         """(project, item, status, card id) of the ETKs whose operations take this template — by its id, a former (A)/(B)
         side's id (0192) or the operation code, as `etk_live.template_for` and a rebuild pick it. Reads every ETK
         document: fine for a delete window opened by hand; an index of used templates is a follow-up if it grows."""
-        wanted = code.casefold()
         found: list[tuple[str, str, str, str]] = []
         rows = self.session.execute(select(
             ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.status,
@@ -641,15 +640,27 @@ class SqlAlchemyOperationCardRepository:
         ))
         for project, item, status, document, card_id in rows:
             operations = document.get("operations") if isinstance(document, dict) else None
-            for op in operations if isinstance(operations, list) else []:
-                if not isinstance(op, dict):
-                    continue
-                own = str(op.get("template_id") or "").strip()
-                former = FORMER_SIDE_ID.match(own)
-                if own == template_id or (former and former.group(1) == template_id) or (
-                        wanted and str(op.get("code") or "").strip().casefold() == wanted):
-                    found.append((project, item, status, str(card_id)))
-                    break
+            if any(isinstance(op, dict) and takes_template(op, template_id, code) for op in operations or []):
+                found.append((project, item, status, str(card_id)))
+        return found
+
+    def card_documents_using(self, template_id: str, code: str) -> list[tuple[UUID, str, str, str, str, int, list[str], dict, bool]]:
+        """(id, project, item, product, status, revision, manual operation keys, document, has inputs) of the ETKs whose
+        operations MAY take this template (`takes_template`, a wide pre-filter: the caller narrows it with
+        `etk_live.template_for`) — «Где используется» карточки операции. One statement; the document is read here only
+        to find the operations, nothing is handed on as a domain card."""
+        found: list[tuple[UUID, str, str, str, str, int, list[str], dict, bool]] = []
+        rows = self.session.execute(select(
+            ProjectTechcardRow.id, ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.product_name,
+            ProjectTechcardRow.status, ProjectTechcardRow.revision, ProjectTechcardRow.manual_operation_keys,
+            ProjectTechcardRow.document, ProjectTechcardRow.inputs,
+        ).where(ProjectTechcardRow.document.is_not(None)).order_by(
+            ProjectTechcardRow.project, ProjectTechcardRow.item_index, ProjectTechcardRow.id,
+        ))
+        for card_id, project, item, product, status, revision, manual, document, inputs in rows:
+            operations = document.get("operations") if isinstance(document, dict) else None
+            if any(isinstance(op, dict) and takes_template(op, template_id, code) for op in operations or []):
+                found.append((card_id, project, item, product, status, revision, list(manual or []), document, bool(inputs)))
         return found
 
     def put_draft(self, draft: TemplateDraft) -> None:

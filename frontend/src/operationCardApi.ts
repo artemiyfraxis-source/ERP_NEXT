@@ -20,6 +20,31 @@ export interface TemplateSheetUsage {
   cards: Array<{ id: string; project: string; item: string; status: string }>;
 }
 
+/** «Где используется» карточки операции: ЭТК с операциями шаблона и что сделает сохранение шаблона (сервер считает по
+ *  правилу чтения ЭТК и автоматической ревизии — `etk_live.follows_template`). */
+export interface OperationUsage {
+  template: { id: string; code: string; title: string };
+  cards: Array<{
+    card_id: string; project: string; item_index: string; product_name: string; status: string; revision: number;
+    follows: boolean; /** Выданная ЭТК без исходных данных: собрана вручную, автоматически не пересобирается. */ hand_built?: boolean;
+    operations: Array<{ position: number; label: string; follows: boolean }>;
+  }>;
+  /** ЭТК, чьи операции берут шаблон (при `restricted` строк `cards` нет, число остаётся). */
+  cards_count?: number;
+  /** Нет права на «Техкарты проектов»: только числа, без проектов и ссылок. */
+  restricted?: boolean;
+  /** Выданные ЭТК, собранные вручную (без исходных данных): не пересобираются. */
+  issued_hand_built?: number;
+  /** Выданные ЭТК, до которых правка дойдёт новой ревизией (верхняя граница: правка, не меняющая документ, ревизии не даст). */
+  issued_follow: number;
+  /** Выданные ЭТК, где все операции шаблона правлены вручную: останутся как есть. */
+  issued_edited: number;
+  /** Черновики, которые обновятся на месте. */
+  drafts_follow: number;
+  /** Автоматические ревизии включены (ETK_AUTO_REVISION): без них выданные ЭТК меняются только пересборкой. */
+  auto_revision?: boolean;
+}
+
 const cardPath = (templateId: string) => `/api/techcards/templates/${encodeURIComponent(templateId)}`;
 
 export const operationCardApi = {
@@ -29,6 +54,7 @@ export const operationCardApi = {
       method: "PUT",
       body: JSON.stringify({ ...record, base_version: baseVersion, ...op }),
     }),
+  usage: (templateId: string) => api<OperationUsage>(`${cardPath(templateId)}/usage`),
   sheetUsage: (templateId: string) =>
     api<TemplateSheetUsage>(`/api/techcards/template-sheets/${encodeURIComponent(templateId)}/usage`),
 };

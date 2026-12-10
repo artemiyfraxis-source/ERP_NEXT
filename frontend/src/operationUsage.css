@@ -1,0 +1,13 @@
+/* Карточка операции: «Где используется» (RD9). */
+.op-usage .op-usage-effect { margin: 0 0 8px; color: var(--muted-foreground); font-size: 13px; }
+.op-usage .op-usage-effect.is-reach { color: var(--tone-warn); font-weight: 600; }
+.op-usage-wrap { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.op-usage-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.op-usage-table th { position: sticky; top: 0; padding: 6px 10px; background: var(--table-head); color: var(--table-head-fg); font-weight: 600; text-align: left; white-space: nowrap; }
+.op-usage-table td { padding: 5px 10px; border-top: 1px solid var(--sheet-line); white-space: nowrap; }
+.op-usage-table tbody tr:nth-child(even) td { background: var(--table-zebra); }
+.op-usage-table .num { text-align: right; font-variant-numeric: tabular-nums; }
+.op-usage-table .key { font-weight: 600; }
+.op-usage-table .op-usage-name { max-width: 420px; overflow: hidden; text-overflow: ellipsis; }
+.op-usage-open { color: var(--primary); font-weight: 600; }
+@media (pointer: coarse) { .op-usage-open { display: inline-block; min-height: 44px; line-height: 44px; } }

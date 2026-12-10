@@ -88,6 +88,7 @@ from .generator_drafts import (
     save_generator_draft,
 )
 from .etk_builder import attach_route, document_route, fill_generator_chain, propose_route
+from .template_usage import operation_usage
 from .mark_defaults import last_builds, project_mark_defaults
 from .etk_parts import attach_parts
 from .template_sheets import TemplateDraftConflict, TemplateSheetNotFound
@@ -497,6 +498,20 @@ def operation_card_template(
     if card is None:
         raise HTTPException(status_code=404, detail="Карточка операции не найдена")
     return _operation_card_result(card, detail=True, norms=_operation_norms(references_factory))
+
+
+@router.get("/techcards/templates/{source_id}/usage")
+def operation_card_usage(
+    source_id: str,
+    principal: Annotated[Principal, Depends(tctemplates_view_principal)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
+) -> dict:
+    """«Где используется» карточки операции: ЭТК с её операциями и что сделает сохранение шаблона (template_usage.py).
+    The table names projects, КБ and products of ETKs: without the right to «Техкарты проектов» only the counts go out."""
+    usage = _sheet_run(lambda: operation_usage(uow_factory(), source_id))
+    if not section_allowed(principal, ("techcards",), "view"):
+        usage = {**usage, "cards": [], "restricted": True}
+    return usage
 
 
 def _sheet_run(operation):

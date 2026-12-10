@@ -9,6 +9,7 @@ import type { CardOpEdits } from "./operationCardApi";
 import { changedFields, groupOpFields, withCycleTimes, hasValue, linearPiece, normBasis, OP_TYPES, opTypeHint, timeByLength, timeUnit, type OpField, type OpGroup } from "./opFields";
 import { DefectsView, ToolingBySection, editDraft } from "./ProjectEtk";
 import { SAFETY_HEAD, TcCardEditForm } from "./TcCardEditForm";
+import { OperationUsageBlock, useOperationUsage, usageSaveNote } from "./OperationUsage";
 
 type Fields = Record<string, string>;
 /** Машина / инструмент / аппликатор: подпись поля → модели БД.ОБ, из которых выбирают (как в ячейке таблицы операций). */
@@ -175,6 +176,8 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
   const byLength = timeByLength(fields);
   const choices = useMemo(() => (equipment?.length ? equipmentOptions(equipment) : undefined), [equipment]);
   const dirtyParams = opEditable && paramsChanged(fields, draft);
+  // «Где используется» и что сделает сохранение шаблона — до сохранения (RD9, аудит 09.12 § 3.10).
+  const usage = useOperationUsage(template?.id);
 
   function startEdit() { setDraft({ ...fields }); setError(""); setEditing(true); }
   const change = (key: string, value: string) => setDraft((current) => ({ ...current, [key]: value }));
@@ -227,7 +230,8 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
     return <TcCardEditForm
       code={template.code}
       initial={initial}
-      saveNote="Сохранение — в библиотеку, в ТК проектов при следующей сборке"
+      saveNote={usageSaveNote(usage)}
+      saveLabel="Сохранить шаблон"
       context={{ chips: params(true, true) }}
       onCancel={cancel}
       onSave={(templateDraft) => saveBoth(templateDraft, initial)}
@@ -261,6 +265,7 @@ export function OperationCard({ code, name, template, op, canEditTemplate, canEd
     {head(<><button className="secondary" onClick={onBack}>← Все операции</button>{(templateEditable || opEditable) && <button className="primary" onClick={startEdit}>Править</button>}</>)}
     {!template && <div className="warning-inline">Шаблона листа (БД.ТК) у этой операции нет: шагов, оснастки и контроля нет.</div>}
     {template?.document.safety && <div className="warning-inline"><strong>Требование безопасности</strong><br />{template.document.safety.replace(SAFETY_HEAD, "")}</div>}
+    {template && <OperationUsageBlock state={usage} />}
     {params(false)}
     {template && <>
       <section className="tr-block" aria-label="Оснастка и расходники"><h4>Оснастка и расходники</h4><ToolingBySection tooling={template.document.tooling} /></section>
