@@ -40,9 +40,11 @@ export const labelsApi = {
   save: (settings: PrintSettings) => api<{ settings: PrintSettings }>("/api/stock/labels/settings", { method: "PUT", body: JSON.stringify(settings) }),
   agentStatus: () => api<AgentStatus>("/api/stock/labels/agent/status"),
   test: () => api<PrintResult>("/api/stock/labels/test", { method: "POST", body: "{}" }),
-  /** `key` — the retry key: a repeat with it after a lost answer gets the same job, never a second print. */
-  printLot: (lotId: string, copies: number, key?: string) =>
-    api<PrintResult>(`/api/stock/batches/${encodeURIComponent(lotId)}/label`, { method: "POST", body: JSON.stringify(key ? { copies, idempotency_key: key } : { copies }) }),
+  /** `key` — the retry key: a repeat with it after a lost answer gets the same job, never a second print; `repeat` —
+   *  «Ещё раз…», journaled as a reprint. */
+  printLot: (lotId: string, copies: number, key?: string, repeat = false) =>
+    api<PrintResult>(`/api/stock/batches/${encodeURIComponent(lotId)}/label`, { method: "POST",
+      body: JSON.stringify({ copies, ...(key ? { idempotency_key: key } : {}), ...(repeat ? { repeat: true } : {}) }) }),
   findLot: (warehouse: string, grn: string, packageName: string) =>
     api<{ lot_id: string }>(`/api/stock/labels/lot?${new URLSearchParams({ warehouse, grn, package: packageName })}`),
 };

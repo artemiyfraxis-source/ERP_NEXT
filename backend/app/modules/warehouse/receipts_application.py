@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 
 from app.shared.advisory_lock import lock_key
+from app.shared.clock import MOSCOW, as_utc
 from app.shared.events import AuditEvent
 from app.shared.rack_layout_lock import is_postgres
 from app.shared.file_types import sniffed_type
@@ -108,8 +109,12 @@ def create_receipt(uow: UnitOfWork, header: ReceiptHeader, actor: Actor, now: da
     return open_or_create_receipt(uow, header, actor, now).receipt
 
 
-# A delivery has no «closed» state: one started within this window counts as still open (being accepted).
-OPEN_RECEIPT_WINDOW = timedelta(hours=24)
+# A delivery has no «closed» state of its own. It is open while it is not finished: a read УПД scan of N lines with all N
+# on stock is finished; without a read scan nothing says so — it stays open this long after its last accepted row
+# (after its creation while nothing is accepted).
+OPEN_RECEIPT_IDLE = timedelta(days=7)
+# How many deliveries of one warehouse and № УПД are looked at (newest first) to find the open one.
+SAME_UPD_LOOKUP = 20
 # SQLite (tests, preview, the shop PC) is one process: this lock stands in for PostgreSQL's advisory lock below.
 _create_guard = threading.Lock()
 _QUOTES = str.maketrans("", "", "«»\"'“”„")
@@ -151,10 +156,11 @@ def open_or_create_receipt(uow: UnitOfWork, header: ReceiptHeader, actor: Actor,
             if session is not None and is_postgres(session):
                 session.execute(text("SELECT pg_advisory_xact_lock(:key)"),
                                 {"key": lock_key("warehouse-receipt-upd", f"{receipt.warehouse}|{upd}")})
-            for current in finder(receipt.warehouse, upd, now - OPEN_RECEIPT_WINDOW):
+            for current in finder(receipt.warehouse, upd, SAME_UPD_LOOKUP):
                 if same_upd(current, receipt):
                     count = uow.receipts.lots_count([current.id]).get(current.id, 0)
-                    return OpenedReceipt(receipt=current, found=True, lots_count=count)
+                    if _open_in(uow, current, count, now):
+                        return OpenedReceipt(receipt=current, found=True, lots_count=count)
         uow.receipts.add(receipt)
         _audit(uow, receipt, "warehouse.receipt_created", actor, now)
         uow.commit()
@@ -187,30 +193,37 @@ def recent_receipts(uow: UnitOfWork, limit: int = 20) -> list[tuple[WarehouseRec
     return [(receipt, counts.get(receipt.id, 0)) for receipt in receipts]
 
 
-def receipt_open(receipt: WarehouseReceipt, now: datetime) -> bool:
-    """Still being accepted: started within OPEN_RECEIPT_WINDOW (a delivery has no «closed» state of its own)."""
-    created, current = receipt.created_at, now
-    if (created.tzinfo is None) != (current.tzinfo is None):  # SQLite gives the stored moment back without its zone
-        created, current = created.replace(tzinfo=None), current.replace(tzinfo=None)
-    return created >= current - OPEN_RECEIPT_WINDOW
+def moment(value: datetime) -> datetime:
+    """A stored moment as an aware UTC value. ERP writes `moscow_now()`; SQLite hands it back without its zone (the
+    Moscow wall time), PostgreSQL as timestamptz — a naive one is Moscow time, never UTC."""
+    return as_utc(value if value.tzinfo is not None and value.utcoffset() is not None else value.replace(tzinfo=MOSCOW))
+
+
+def delivery_open(*, upd_lines: int, accepted: int, created_at: datetime, last_accepted_at: datetime | None,
+                  now: datetime) -> bool:
+    """Still being accepted. A read УПД scan of `upd_lines` lines: open until all of them are on stock, however old. No
+    read scan: open for OPEN_RECEIPT_IDLE after its last accepted row (its creation while none is). Moments compared
+    as aware UTC values (`moment`): a naive / aware mix never shifts the window by the Moscow offset."""
+    if upd_lines:
+        return accepted < upd_lines
+    return moment(last_accepted_at or created_at) + OPEN_RECEIPT_IDLE >= moment(now)
+
+
+def _open_in(uow, receipt: WarehouseReceipt, accepted: int, now: datetime) -> bool:
+    from .scan_reading import reading_from_json
+
+    file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
+    reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
+    last = getattr(uow.receipts, "last_accepted_at", None)
+    return delivery_open(upd_lines=len(reading.lines) if reading is not None else 0, accepted=accepted,
+                         created_at=receipt.created_at, last_accepted_at=last(receipt.id) if last and accepted else None,
+                         now=now)
 
 
 def continuable(uow: UnitOfWork, listed: Sequence[tuple[WarehouseReceipt, int]], now: datetime) -> set[UUID]:
-    """The deliveries «Продолжить поставку» offers: open ones (see `receipt_open`) that are not finished — a delivery
-    whose scanned УПД lists N lines and N of them are on stock is finished. Without a read scan nothing says it is."""
-    from .scan_reading import reading_from_json
-
-    found: set[UUID] = set()
+    """The deliveries «Продолжить поставку» offers: the open ones (`delivery_open`) — the same rule find-or-create uses."""
     with uow:
-        for receipt, count in listed:
-            if not receipt_open(receipt, now):
-                continue
-            file_id = scan_file_id(receipt.scan_file) if receipt.scan_file else None
-            reading = reading_from_json(uow.receipts.recognition(file_id)) if file_id is not None else None
-            if reading is not None and reading.lines and count >= len(reading.lines):
-                continue
-            found.add(receipt.id)
-    return found
+        return {receipt.id for receipt, count in listed if _open_in(uow, receipt, count, now)}
 
 
 def receipt_with_lots(uow: UnitOfWork, receipt_id: UUID) -> tuple[WarehouseReceipt, list[StockLot]]:

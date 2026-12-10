@@ -253,6 +253,12 @@ def event_text(event_type: str, details: Mapping[str, object]) -> str:
                 f"{_text(details, 'item_index')}, акт {_text(details, 'act_grn')}")
     if event_type == "warehouse.misreceipt_lot_returned":
         return f"Отмена перевода в ГП, акт {_text(details, 'act_grn')}: +{_number(details.get('quantity'))}"
+    if event_type == "warehouse.lot_label_requested":
+        copies = _number(details.get("copies"))
+        if details.get("repeat"):
+            ordinal = details.get("ordinal")
+            return f"Этикетки напечатаны повторно: {copies} шт" + (f" · {ordinal}-й раз" if ordinal else "")
+        return f"Этикетки напечатаны: {copies} шт"
     if event_type in _RESERVE_EVENTS:
         unit = _text(details, "unit")
         quantity = _number(details.get("quantity")) + (f" {unit}" if unit else "")
@@ -301,6 +307,7 @@ EVENT_KIND_LABELS = {
     "warehouse.misreceipt_lot_to_finished": "Ошибочный приход",
     "warehouse.misreceipt_lot_returned": "Ошибочный приход",
     "warehouse.supplier_return_requested": "Возврат поставщику",
+    "warehouse.lot_label_requested": "Этикетки",
 }
 EVENT_KIND_DEFAULT = "Событие"
 

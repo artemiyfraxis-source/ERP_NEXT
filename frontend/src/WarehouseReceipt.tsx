@@ -13,7 +13,7 @@ import { useCanScan } from "./rights";
 import { SuggestInput } from "./SuggestInput";
 import { BUSY_TITLE, PlaceHint, usePlaceHint } from "./WarehousePlaceHint";
 import {
-  GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf,
+  GRID_COLUMNS, LABELS_MAX, MAIN_KEYS, placeCode, MORE_KEYS, RECEIPT_LIMIT, acceptanceId, applyHints, articleLooksLikeName, cellBad, copyPlaceDown, deliveryProblem, duplicateOf, joinHeader,
   listedType, applyLearning, deactivateLearning, applyReceiptPaste, applyScan, buildAccept, editCell, rowState, withGrn,
   DEFAULT_PURPOSE, emptyHeader, emptyLine, fillEmpty, headerChanged, headerFields, headerFromReceipt, isBlankLine, lineFromLot,
   labelCount, lineFromLot as lotLine, lineTitle, ruleWords, loadUnresolved, mergeHeader, refusalCells, saveUnresolved, unresolvedReceipts, unresolvedRows, shortDate, splitArticleCell, withTrailingBlank,
@@ -697,8 +697,10 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setError(`${started}, но её принятые строки не загрузились: ${failureText(reason, "ошибка сервера")}. Откройте её через «Продолжить поставку»`);
       return;
     }
-    setHeader(mergeHeader(headerFromReceipt(saved), headerRef.current));
-    if (saved.scan_file) { setScanFile(saved.scan_file); setScanPages([]); setScanEdo(false); }
+    const joined = joinHeader(saved, headerRef.current, scanFileRef.current);
+    headerRef.current = joined.header;
+    setHeader(joined.header);
+    if (joined.scan !== scanFileRef.current) { scanFileRef.current = joined.scan; setScanFile(joined.scan); setScanPages([]); setScanEdo(false); }
     const restored = loadUnresolved(saved.id);
     const current = linesRef.current;
     const shown = new Set(current.flatMap((line) => (line.accepted ? [line.accepted.lotId] : [])));
@@ -707,7 +709,9 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       ...restored.filter((line) => !ids.has(line.acceptance_id))].slice(0, RECEIPT_LIMIT));
     linesRef.current = next;
     setLines(next);
-    setNote(`${started}: принято позиций — ${lots.length}. Сверьте строки и нажмите «Принять» ещё раз`);
+    setNote(`${started}: принято позиций — ${lots.length}. `
+      + (joined.differences.length ? `Шапка — начатой поставки: ${joined.differences.join("; ")}. ` : "")
+      + "Сверьте строки и нажмите «Принять» ещё раз");
     if (restored.length) await recheck(saved.id, restored);
   }
 
@@ -822,7 +826,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
   /** «Печать» in the «Этикеток» cell of an accepted row: its labels through the lot's label print (the job carries the
    *  ГРН), an ordinary job. The request carries a retry key kept on the row until an answer comes: a lost answer and a
    *  retry get the same job from the server, never a second print. A new key — only for a new print («Ещё раз…»). */
-  async function printRow(lotId: string): Promise<boolean> {
+  async function printRow(lotId: string, repeat = false): Promise<boolean> {
     const line = linesRef.current.find((item) => item.accepted?.lotId === lotId);
     const count = line ? labelCount(line) : null;
     if (!line?.accepted || count === null || printing.has(lotId)) return false;
@@ -832,7 +836,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setLines((current) => current.map((item) => (item.accepted?.lotId === lotId ? { ...item, accepted: change(item.accepted) } : item)));
     patch((accepted) => ({ ...accepted, printKey: key }));
     try {
-      const result = await labelsApi.printLot(lotId, count, key);
+      const result = await labelsApi.printLot(lotId, count, key, repeat);
       const failed = result.status === "failed";
       patch((accepted) => ({ ...accepted, printKey: undefined, labels: failed ? accepted.labels : count, printedAt: failed ? accepted.printedAt : clock(),
         labelError: failed ? result.reason || "Этикетки не ушли в очередь" : "" }));
@@ -856,7 +860,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
     setAsk({
       title: "Напечатать ещё раз?", yes: `Напечатать ${count} ${plural(count, LABELS)}`, tone: "primary",
       text: `Этикетки строки ${row + 1} уже напечатаны в ${done.printedAt}. Напечатать ещё ${count} ${plural(count, LABELS)} для ГРН ${done.grn}?`,
-      run: () => void printRow(done.lotId),
+      run: () => void printRow(done.lotId, true),
     });
   }
 

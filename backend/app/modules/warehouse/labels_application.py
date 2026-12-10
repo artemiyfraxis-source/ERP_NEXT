@@ -587,6 +587,26 @@ def tspl_job(layout: LabelLayout, settings: PrintSettings, copies: int) -> bytes
     ))
 
 
+LOT_LABEL_REQUESTED = "warehouse.lot_label_requested"
+
+
+def lot_label_requests(uow, lot_id: UUID) -> int:
+    """How many keyed label prints of the lot are journaled (the ordinal of the next one is this + 1)."""
+    from sqlalchemy import func, select
+
+    from app.shared.persistence import AuditEventRow
+    with uow:
+        return int(uow.session.scalar(select(func.count()).select_from(AuditEventRow).where(
+            AuditEventRow.aggregate_id == lot_id, AuditEventRow.event_type == LOT_LABEL_REQUESTED)) or 0)
+
+
+def label_request_served(uow, replay: UUID) -> bool:
+    """The journal record of a keyed print request is there: the request was served (by this or a parallel call)."""
+    from app.shared.persistence import AuditEventRow
+    with uow:
+        return uow.session.get(AuditEventRow, replay) is not None
+
+
 def print_label(uow, content: LabelContent, settings: PrintSettings, copies: int, now: datetime, *, kind: LabelKind,
                 lot_id: UUID | None, created_by: str, draft: LabelTemplate | None = None,
                 journal: Callable[[UUID], AuditEvent] | None = None, replay: UUID | None = None) -> PrintResult:

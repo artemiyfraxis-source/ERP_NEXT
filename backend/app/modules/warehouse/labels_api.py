@@ -57,9 +57,12 @@ from .labels.template import FORMATS, TEMPLATE_KINDS, lot_content
 from .labels_application import (
     COPIES_MAX,
     SAMPLE,
+    LOT_LABEL_REQUESTED,
     find_lot,
+    label_request_served,
     label_settings,
     lot_label_data,
+    lot_label_requests,
     preview_png,
     preview_template_png,
     print_label,
@@ -86,6 +89,7 @@ class PrintPayload(BaseModel):
     copies: int = Field(default=1, ge=1, le=COPIES_MAX)
     # the screen's retry key: a lost answer + a retry with the same key never prints twice
     idempotency_key: UUID | None = None
+    repeat: bool = False  # «Ещё раз…»: the storekeeper prints the lot's labels once more (journaled as a reprint)
 
 
 def lot_label_request_id(key: UUID) -> UUID:
@@ -226,17 +230,22 @@ def print_lot_label(
     uow_factory: UowFactory,
     payload: PrintPayload | None = None,
 ) -> dict:
-    """`{copies, idempotency_key?}` → `{status: queued, reason, file, copies, job_id}`: the job waits for the agent of the
-    warehouse PC. A repeat with the same `idempotency_key` (its answer was lost) gets the same job, never a second one."""
+    """`{copies, idempotency_key?, repeat?}` → `{status: queued, reason, file, copies, job_id}`: the job waits for the
+    agent of the warehouse PC. A repeat with the same `idempotency_key` (its answer was lost) gets the same job, never a
+    second one. A keyed request is journaled («Этикетки напечатаны: 8 шт»); `repeat` («Ещё раз…») or an earlier keyed
+    print of the lot makes it a reprint with its ordinal («Этикетки напечатаны повторно: 8 шт · 2-й раз»)."""
     payload = payload or PrintPayload()
     copies, key = payload.copies, payload.idempotency_key
     replay = lot_label_request_id(key) if key is not None else None
+    earlier = lot_label_requests(uow_factory(), lot_id) if replay is not None else 0
+    repeat = payload.repeat or earlier > 0
 
     def journal(job_id: UUID) -> AuditEvent:
-        return AuditEvent(id=replay, aggregate_id=lot_id, event_type="warehouse.lot_label_requested",
+        return AuditEvent(id=replay, aggregate_id=lot_id, event_type=LOT_LABEL_REQUESTED,
                           actor=principal.actor, occurred_at=now,
                           details={"lot_id": str(lot_id), "copies": copies, "job_id": str(job_id),
-                                   "idempotency_key": str(key)})
+                                   "idempotency_key": str(key), "repeat": repeat,
+                                   "ordinal": max(earlier + 1, 2) if repeat else 1})
 
     def run() -> dict:
         return _rendered(lambda: print_label(
@@ -247,10 +256,14 @@ def print_lot_label(
 
     try:
         return run()
-    except IntegrityError:
-        if replay is None:
+    except HTTPException:
+        raise
+    except Exception:
+        # Two requests with one key at the same moment: the loser's journal record collides with the winner's (an
+        # IntegrityError, or whatever the unit of work wraps it in) — answer the winner's job, never a 500.
+        if replay is None or not label_request_served(uow_factory(), replay):
             raise
-        return run()  # the same key served at the same moment by another request: answer its job
+        return run()
 
 
 # --- The label designer's templates (owner 23.10.2026) ------------------------------------------------------------

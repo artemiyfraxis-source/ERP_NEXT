@@ -176,16 +176,25 @@ class SqlAlchemyWarehouseReceipts:
         )
         return [_receipt(row) for row in rows]
 
-    def with_upd(self, warehouse: str, upd_number: str, since: datetime) -> list[WarehouseReceipt]:
-        """Deliveries of `warehouse` with this № УПД created at `since` or later, newest first (the caller compares
-        supplier and date: Cyrillic case folding is Python's, not SQLite's)."""
+    def with_upd(self, warehouse: str, upd_number: str, limit: int = 20) -> list[WarehouseReceipt]:
+        """The newest `limit` deliveries of `warehouse` with this № УПД (the caller compares supplier and date — Cyrillic
+        case folding is Python's, not SQLite's — and decides which is still open)."""
         rows = self.session.scalars(
             select(WarehouseReceiptRow)
-            .where(WarehouseReceiptRow.warehouse == warehouse, WarehouseReceiptRow.upd_number == upd_number,
-                   WarehouseReceiptRow.created_at >= since)
+            .where(WarehouseReceiptRow.warehouse == warehouse, WarehouseReceiptRow.upd_number == upd_number)
             .order_by(WarehouseReceiptRow.created_at.desc(), WarehouseReceiptRow.id.desc())
+            .limit(limit)
         )
         return [_receipt(row) for row in rows]
+
+    def last_accepted_at(self, receipt_id: UUID) -> datetime | None:
+        """When the last row of the delivery went on stock (the newest arrival event of its lots); None — none yet."""
+        self.session.flush()
+        return self.session.scalar(
+            select(func.max(AuditEventRow.occurred_at))
+            .join(StockLotRow, StockLotRow.id == AuditEventRow.aggregate_id)
+            .where(StockLotRow.receipt_id == receipt_id, AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS))
+        )
 
     def by_ids(self, ids) -> dict[UUID, WarehouseReceipt]:
         """The receipts of a page of lots, one query per 500 ids (unknown ids are skipped)."""
