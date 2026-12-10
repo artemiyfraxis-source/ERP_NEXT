@@ -1,6 +1,6 @@
 import { useState, type DragEvent } from "react";
 import { techcardsApi, failureText, type ProjectTechcard } from "./api";
-import { etkPfGroups, etkPfOutName, etkRouteOf, formatTimeTotal, opNumber, type EtkPfGroup, type EtkPfOperation, type EtkPfRow } from "./etkRoute";
+import { etkPfGroups, etkPfOutput, etkRouteOf, formatTimeTotal, opNumber, type EtkPfGroup, type EtkPfOperation, type EtkPfRow } from "./etkRoute";
 import { formatQty } from "./format";
 import { proposePf } from "./pfPropose";
 import { mergeBlocks, placeOp, routePayload, routeProblem, type Route, type RouteOp } from "./routeLogic";
@@ -134,6 +134,7 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
   return <nav className="etk-pf editing" aria-label="Правка ПФ">
     <div className="etk-pf-bar">
       <strong>Правка ПФ · {groups.length} ПФ</strong>
+      <small>количества и время — на партию ЭТК {batch} шт</small>
       <small>перетащите операцию в другой ПФ или на её место</small>
       <button type="button" className="secondary small" disabled={busy} onClick={() => void propose()}>Предложить разбивку на ПФ</button>
       {info && <span role="status">{info}</span>}
@@ -180,7 +181,7 @@ function PfGroup<T extends EtkPfListOperation>({ group, list, selected, onPick, 
   const label = `ПФ ${group.label}`;
   const parts = group.components.slice(0, SHOWN_PARTS);
   const more = group.components.length - parts.length;
-  const output = group.output[0];
+  const output = group.output.length ? etkPfOutput(group) : null;
   // Заголовок — название ПФ схемы; без него — первая операция. Результат — название выхода, но не накопленная строка.
   const heading = group.name || (first ? title(first) : "");
   const into = target ? groups.find((item) => item.key === target) : undefined;
@@ -231,7 +232,7 @@ function PfGroup<T extends EtkPfListOperation>({ group, list, selected, onPick, 
       </li>;
     })}</ol>
     {output && <div className="etk-pf-out" aria-label={`Выход ${label}`}>
-      <span title={group.output.map((row) => row.name).filter(Boolean).join("; ") || undefined}>→ {etkPfOutName(group) || "—"}{group.output.length > 1 ? ` и ещё ${group.output.length - 1}` : ""}</span><span className="num">{rowQty(output)}</span>
+      <span title={output.title || undefined}>→ {output.name || "—"}</span><span className="num">{output.qty}</span>
     </div>}
     {into && <button type="button" className="secondary small etk-pf-merge" onClick={() => onMerge(into.key)}>Объединить с ПФ {into.label}</button>}
   </section>;

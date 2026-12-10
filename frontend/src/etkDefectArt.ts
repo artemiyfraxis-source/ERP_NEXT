@@ -1949,7 +1949,8 @@ export function defectSceneArt(id: string): string {
 function pair(scene: Scene, id: string): string {
   const panel = (x: number, ok: boolean, body: string) =>
     rect(x + 0.5, 0.5, 115, 71, ok ? "#f4faf6" : "#fdf4f3", ` rx="6" stroke="${ok ? "#cfe7d7" : "#f3c7c3"}" stroke-width="1"`) +
-    `<svg x="${x + 1}" y="1" width="114" height="70" style="width:114px;height:70px" viewBox="${scene.view || "0 0 116 70"}">${body}</svg>` +
+    // Размер — атрибутами width/height: инлайн-стиль запрещён CSP (style-src 'self') и сыпал ошибками в консоль (обход 08.12).
+    `<svg x="${x + 1}" y="1" width="114" height="70" viewBox="${scene.view || "0 0 116 70"}">${body}</svg>` +
     text(x + 58, 83, ok ? "✓ Норма" : "✗ Брак", ok ? GREEN : RED, 9.5, "middle", 700);
   return `<svg viewBox="0 0 240 86" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" data-scene="${id}">` +
     panel(0, true, scene.ok) + panel(124, false, scene.ng) + `</svg>`;

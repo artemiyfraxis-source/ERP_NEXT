@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { formatTimeTotal } from "./etkRoute";
+import { formatOperationTime, formatTimeTotal, timeNotSet } from "./etkRoute";
 import { PerUnit } from "./RouteDiagram";
 import { FacesThumb, FinalThumb, RouteCanvas, TubeThumbs, WireThumbs, type CanvasCard } from "./RouteCanvas";
 import { CRIMP_STAGES, EMPTY_ART, GEN_CARD, GEN_SPACING, blockCards, crimpWires, genArtHeight, genCardHeight, genCards, headExtra, inputsHeightWrapped, layoutFlow, levelCount, opRowHeight, opsMinutes, pickFlow, widestRow, FLOW_GAP_X, type CardKind, type GenArt, type GenStage } from "./routeCards";
@@ -366,7 +366,7 @@ export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange
               <span className="rc-op-no">{numberOf(op.position)}</span>
               <span className="rc-op-name">{op.label}</span>
               {op.codeNote && <span className="rc-op-note" title={`Карта заменена: ${op.codeNote}`}>заменена</span>}
-              <span className="rc-op-time">{op.minutes != null ? formatTimeTotal(op.minutes / (quantity > 0 ? quantity : 1), op.unknownTime ? 1 : 0) : "не задано"}</span>
+              <span className="rc-op-time">{op.minutes != null ? formatOperationTime(op.minutes / (quantity > 0 ? quantity : 1), Boolean(op.unknownTime)) : "не задано"}</span>
             </button>
           </li>;
         })}
@@ -450,7 +450,7 @@ export function RouteEditor({ ops, finalName = "", quantity = 1, value, onChange
       {!editing && preview?.summary ? preview.summary : <>{gen.cards.length} {blockView ? "ПФ" : pluralRu(gen.cards.length, "карточка", "карточки", "карточек")} · {ops.length} {pluralRu(ops.length, "операция", "операции", "операций")}
       {/* Ни у одной операции ещё нет времени (ЭТК не собиралась): не «≥ 0 мин, не задано у всех» рядом с нормами Итога. */}
       {total && (ops.every((op) => op.minutes == null) ? <> · время — после первой сборки ЭТК</>
-        : <> · на изделие <strong>{formatTimeTotal(total.rolled ?? 0, total.rolledUnknownOperations)}</strong> ({timeSource})</>)}</>}
+        : <> · {timeNotSet(total.rolled ?? 0, total.rolledUnknownOperations) ? "" : "на изделие "}<strong>{formatTimeTotal(total.rolled ?? 0, total.rolledUnknownOperations)}</strong> ({timeSource})</>)}</>}
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="warning-inline">{notice}</div>}

@@ -4800,6 +4800,11 @@ def _generator_chain(
                 assembly = coax_grouped and op.get("type") != "coaxCut"
                 count = _part_quantity(config) * (1 if assembly else _coax_cables(config))
                 rows = [_row(_single_name(config, result, is_last), _format(count))]
+        if (rows is None and op.get("type") == "insTut" and not op.get("harness") and not _mark_tube(op)
+                and config.get("mode") != MANUAL_MODE and semis and str(semis[0].get("norm") or "").strip()):
+            # Трубки надеты на провода: дальше идут те же провода, сколько пришло (обход 08.12, techcards1:TC-05 —
+            # 621К.2: две ТУТ на кабель давали «50 шт» при 25 кабелях на входе, а пайка брала 25).
+            rows = [_row(_single_name(config, result, is_last), str(semis[0]["norm"]))]
         links.append(_ChainLink(previous_result, result, _single_name(config, result, is_last), is_last, semis, rows, output))
         if _advances_chain(op):
             previous_result = result
@@ -5045,6 +5050,15 @@ def _coax_finishing_config(config: Mapping[str, Any]) -> Mapping[str, Any]:
 _MARK_OPERATION_KEYS = frozenset({"coaxPrintLabel", "coaxInsLabel"})
 
 
+KIT_NOT_IN_OPERATIONS_WARNING = "Состав КБ не вошёл ни в одну операцию"
+
+
+def _kit_not_in_operations(config: Mapping[str, Any]) -> list[str]:
+    """Позиции состава КБ, с которыми технолог собрал ЭТК «без них» (генератор и пакетная генерация пишут их в
+    `build_config.kitNotInOperations`, #1278): ЭТК показывает их предупреждением, а не только история ревизий."""
+    return [text for item in _list(config.get("kitNotInOperations")) if (text := str(item or "").strip())]
+
+
 def _unprinted_marks_warning(config: Mapping[str, Any], operations: Sequence[Mapping[str, Any]], codes: Sequence[str]) -> str:
     """Coax marks set in the input that no operation prints or puts on (708К. КБ11–14: marking tube without the printer
     flag ⇒ no print/label operations, пакет ЭТК 04.12, item 4c) — said in the document, never silently dropped."""
@@ -5120,6 +5134,8 @@ def build_etk(
     _distinct_typed_keys(built)
     if unprinted := _unprinted_marks_warning(config, operations, codes):
         warnings.append(unprinted)
+    if skipped := _kit_not_in_operations(config):
+        warnings.append(f"{KIT_NOT_IN_OPERATIONS_WARNING}: {'; '.join(skipped)}")
 
     connections = _connections(config)
     document = {

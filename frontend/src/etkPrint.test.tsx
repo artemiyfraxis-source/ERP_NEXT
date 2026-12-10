@@ -55,7 +55,10 @@ it.each([0, 2])("prints incomplete PF totals including a %s minute lower bound a
     ], edges: [{ from: "prep", to: "done", per_unit: 1 }],
   };
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
-  expect(html).toContain(`≥ ${known} мин, не задано у 1 операции на партию`);
+  // Ни одной известной нормы — не «≥ 0 мин», а «норма не задана» (обход 08.12, techcards2:TC-15).
+  expect(html).toContain(known ? `≥ ${known} мин, не задано у 1 операции на партию` : "норма не задана у 1 операции");
+  // Нормы не заданы — основу к ним не пишут (ревью #1321).
+  expect(html).not.toContain("норма не задана у 1 операции на партию");
   expect(html).toContain("0 мин на партию");
 });
 
@@ -277,7 +280,7 @@ it("prints the same header chips as the screen: cut length only (owner 17.11), p
   const coax = { connector: "59K13O-1M4A4", cable: "RTK 031", l1: "3,0", l2: "4,6", l3: "9,7", dimensionOrder: "XYZ" };
   const card = techcard({ code: "CUT_COAX+2strip", type: "coaxCut", fields: { coax, finishedLength: 4800, lPlusA: 30, lPlusB: 25, lengthKd: "4855мм", drawingTolerance: "0…+10 мм" } });
   const printed = buildPrintDocumentHtml("ЭТК", etkPrintPages(card, []));
-  for (const chip of ["Длина реза: 4855мм", "Разъём:"]) expect(printed).toContain(chip);
+  for (const chip of ["Длина реза: 4855 мм", "Разъём:"]) expect(printed).toContain(chip);
   expect(printed).not.toMatch(/L по КД|Припуски А\/Б|Допуск изделия/);
   expect(printed).not.toContain("от торца:");
 });

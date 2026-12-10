@@ -633,7 +633,8 @@ export function etkDrawCoaxOp(operation: Row): string {
 // ── Резка трубок (владелец 16.10, 713К.4 КБ1: «рисунка нет»): отрезки нарезанных трубок — тёмные скруглённые планки,
 // на каждый вид подпись «ТТК 8/2 ×3 · 15 мм». Данные — `fields.tutParts` (если сервер их отдаёт) либо результат операции
 // («Трубки нарезаны: ТТК 8/2мм, черная — 3 шт по 15 мм; …», «Трубка X нарезана: 2 шт по 120 мм; …»).
-export type EtkTubePiece = { label: string; count: number; len: string };
+/** `perBatch` — штуки взяты из нормы строки результата (на партию); иначе — из названия или полей (на изделие). */
+export type EtkTubePiece = { label: string; count: number; len: string; perBatch?: boolean };
 
 const TUBE_ROWS = 7;
 
@@ -642,6 +643,12 @@ function tubeLabel(value: string): string {
   const words = value.split(/,\s+/)[0].trim().split(/\s+/);
   const at = words.findIndex((word, index) => index > 0 && /\d/.test(word));
   return (at < 0 ? words : words.slice(0, at + 1)).join(" ");
+}
+
+/** «Длина по КД» как она хранится в ЭТК («264мм», выдана сборщиком) — на экран с пробелом перед единицей: «264 мм», как
+ *  «±3 мм» рядом (обход 08.12, techcards1:TC-20). Хранимое значение не меняется — выданные ЭТК не перевыпускаются. */
+export function etkLengthKdText(value: unknown): string {
+  return str(value).trim().replace(/(\d)\s*(мм|mm)$/i, "$1 мм");
 }
 
 /** Отрезки трубок операции резки (`cutTut`): вид, число на изделие и длина; не резка трубок — пусто. */
@@ -654,7 +661,7 @@ export function etkTubePieces(operation: Row): EtkTubePiece[] {
   const byRow = list(operation.result).flatMap((row) => {
     const found = str(row.name).trim().match(/^(.+?)\s+—\s+([\d.,]+)\s+мм$/);
     const count = Number(str(row.norm).replace(",", "."));
-    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2] }] : [];
+    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2], perBatch: true }] : [];
   });
   if (byRow.length && byRow.length === list(operation.result).length) return byRow;
   const text = str(list(operation.result)[0]?.name);
@@ -1267,7 +1274,7 @@ export function etkParams(operation: Row): EtkParams {
   // Партия резки — провода разной длины: каждая длина со своим числом штук «180 мм ×3, 200 мм ×1», а не первая.
   const lengths = etkCutLengths(f);
   if (lengths.length > 1) common.push(["Длина по КД", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
-  else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", str(f.lengthKd)]);
+  else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", etkLengthKdText(f.lengthKd)]);
   if (f.cutTolerance) common.push(["Допуск реза", etkTolerance(f.cutTolerance)]);
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;

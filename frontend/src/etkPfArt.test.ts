@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { etkWireColor } from "./etkDraw";
-import { etkPfArt } from "./etkPfArt";
+import { compactTubeCut, etkPfArt } from "./etkPfArt";
 import type { EtkPfGroup } from "./etkRoute";
 
 function group(extra: Partial<EtkPfGroup> = {}): EtkPfGroup {
@@ -249,5 +249,18 @@ describe("compact cutting ПФ (non-coax, review #1037)", () => {
     expect(svg).toContain("etk-pf-compact");
     expect(svg).toContain("ТТК 8/2мм ×3 · 15 мм");
     expect(svg).toContain("ТТК 12/4мм ×2 · 25 мм");
+  });
+
+  it("cut tubes on a batch of 20: the parsed name is per item, only the norm rows are divided by the batch", () => {
+    // Ревью #1321: «Трубки нарезаны: … — 3 шт по 15 мм» уже на изделие — при партии 20 не «×0,15».
+    const named = { position: 1, type: "cutTut", code: "CUT_TUT_short", result: [{ name: "Трубки нарезаны: ТТК 8/2мм, черная — 3 шт по 15 мм; ТТК 12/4мм, черная — 2 шт по 25 мм", norm: "20" }] };
+    expect(compactTubeCut(named, 20)).toContain("ТТК 8/2мм ×3 · 15 мм");
+    expect(compactTubeCut(named, 20)).toContain("ТТК 12/4мм ×2 · 25 мм");
+    // Строка на вид и длину: норма — на партию (60 на 20 изделий) → 3 на изделие.
+    const rowsCut = { position: 1, type: "cutTut", code: "CUT_TUT_short", result: [{ name: "ТТК 8/2мм, черная — 15 мм", norm: "60", unit: "шт." }, { name: "ТТК 12/4мм, черная — 25 мм", norm: "40", unit: "шт." }] };
+    expect(compactTubeCut(rowsCut, 20)).toContain("ТТК 8/2мм ×3 · 15 мм");
+    expect(compactTubeCut(rowsCut, 20)).toContain("ТТК 12/4мм ×2 · 25 мм");
+    const art = etkPfArt({ group: group(), operations: [rowsCut], document: {}, batch: 20 })!;
+    expect(art.main && "svg" in art.main ? art.main.svg : "").toContain("ТТК 8/2мм ×3 · 15 мм");
   });
 });
