@@ -14,7 +14,8 @@
    отгрузку»). Дело уже сделано к моменту обработки (задание запущено раньше) — задачи нет.
 3. `close_followed_up` (таймер воркера) закрывает открытые задачи, дело по которым сделано: задание цеха запущено →
    «Поставить в план» и «Задание можно запускать»; отправка с этой позицией ГП оформлена → «Оформить отгрузку».
-   Остальное закрывают руками (POST /api/project-tasks/{id}/close).
+   Каждое закрытие пишет событие журнала с правилом и заданием. Остальное закрывают руками
+   (POST /api/project-tasks/{id}/close); ошибочное закрытие плана/запуска администратор отменяет (…/reopen).
 
 Цеховые уведомления (`NOTICES`) идут тем же ходом, но вместо задачи кладут в outbox `notification.requested` по одному
 сообщению на человека и событие (ключ — id события и id человека, повтор ничего не добавляет): коробка сдана (или
@@ -30,14 +31,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid5
 
-from sqlalchemy import exists, or_, select
+from sqlalchemy import and_, exists, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.modules.fulfillment.domain import project_of
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
-from app.modules.operations.domain import ProjectTask
+from app.modules.operations.domain import ARBITER_NAME, TASK_CLOSED_EVENT, TASK_REOPENED_EVENT, ProjectTask
 from app.modules.operations.infrastructure import SqlAlchemyProjectTaskRepository
 from app.modules.production.domain import ProductionStatus
 from app.modules.production.infrastructure import (
@@ -55,11 +56,14 @@ from app.modules.shipping.infrastructure import ShipmentLineRow, ShipmentRow, Sq
 from app.modules.techcards.infrastructure import SqlAlchemyTechcardRepository
 from app.modules.techcards.project_cards import TechcardStatus
 from app.shared.clock import MOSCOW
+from app.shared.events import AuditEvent
+from app.shared.identity import Actor
 from app.shared.notifications import notification_requested, publish_notification
-from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyOutboxRepository
+from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, SqlAlchemyOutboxRepository
 
 TOPIC = "arbiter.trigger"
-AUTO_CLOSER = "Арбитр ERP"
+AUTO_CLOSER = ARBITER_NAME
+ARBITER = Actor(id=UUID(int=0), name=ARBITER_NAME, department="Система")
 FEED_LIMIT = 500
 
 
@@ -163,47 +167,101 @@ def _same_item(task_item: str, item_index: str) -> bool:
 
 
 @dataclass(frozen=True)
+class Followup:
+    """Почему дело по задаче сделано: правило (ключ и текст для журнала) и задание цеха, если по нему."""
+
+    rule: str
+    reason: str
+    job_id: UUID | None = None
+    job: str = ""
+
+
+@dataclass(frozen=True)
 class _Launched:
+    id: UUID
+    number: str
     project: str  # нормализованный
     item: str
     kit: UUID | None
+    card: UUID | None  # техкарта, по которой запущено
+    running: bool  # «Запущено» (не выполнено и не отменено)
     at: datetime  # `_wall`
 
 
-def _production_tasks(session: Session, tasks: Sequence[ProjectTask]) -> list[_Launched]:
-    """Не отменённые задания цеха — по комплектам задач и все, запущенные не раньше самой старой задачи."""
+def _production_tasks(session: Session, tasks: Sequence[ProjectTask], *earlier: Any) -> list[_Launched]:
+    """Не отменённые задания цеха — по комплектам и техкартам задач, все, запущенные не раньше самой старой задачи,
+    и подходящие под условия `earlier` (запущенные раньше задач). По времени запуска: первое подошедшее — в журнал."""
     since = min((task.created_at for task in tasks), key=_wall)
-    kits = [task.subject_id for task in tasks if task.subject_id is not None]
+    subjects = [task.subject_id for task in tasks if task.subject_id is not None]
     return [
-        _Launched(normalize_project_number(project), item, kit, _wall(created_at))
-        for project, item, kit, created_at in session.execute(
-            select(ProductionTaskRow.project, ProductionTaskRow.item, ProductionTaskRow.fulfillment_request_id,
+        _Launched(job_id, number, normalize_project_number(project), item, kit, card,
+                  status == ProductionStatus.RUNNING.value, _wall(created_at))
+        for job_id, number, project, item, kit, card, status, created_at in session.execute(
+            select(ProductionTaskRow.id, ProductionTaskRow.number, ProductionTaskRow.project, ProductionTaskRow.item,
+                   ProductionTaskRow.fulfillment_request_id, ProductionTaskRow.techcard_id, ProductionTaskRow.status,
                    ProductionTaskRow.created_at)
             .where(
                 ProductionTaskRow.status != ProductionStatus.CANCELLED.value,
-                or_(ProductionTaskRow.fulfillment_request_id.in_(kits), ProductionTaskRow.created_at >= since),
+                or_(ProductionTaskRow.fulfillment_request_id.in_(subjects), ProductionTaskRow.techcard_id.in_(subjects),
+                    ProductionTaskRow.created_at >= since, *earlier),
             )
+            .order_by(ProductionTaskRow.created_at, ProductionTaskRow.number)
         )
     ]
 
 
+def _same_kb(row: _Launched, task: ProjectTask) -> bool:
+    return row.project == task.project and _same_item(row.item, task.item_index)
+
+
 def _launched_after(row: _Launched, task: ProjectTask) -> bool:
-    return row.project == task.project and _same_item(row.item, task.item_index) and row.at >= _wall(task.created_at)
+    return _same_kb(row, task) and row.at >= _wall(task.created_at)
 
 
-def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
-    """«Поставить в план»: по проекту и КБ запущено задание цеха после выдачи техкарты."""
+def _first(
+    tasks: Sequence[ProjectTask], rows: Sequence[_Launched],
+    rules: Sequence[tuple[str, str, Callable[[_Launched, ProjectTask], bool]]],
+) -> dict[UUID, Followup]:
+    """По каждой задаче — первое правило (в порядке `rules`) и первое по времени задание, которое его выполняет."""
+    done: dict[UUID, Followup] = {}
+    for task in tasks:
+        for rule, text, holds in rules:
+            row = next((row for row in rows if holds(row, task)), None)
+            if row is not None:
+                done[task.id] = Followup(rule, f"Задание {row.number} {text}", row.id, row.number)
+                break
+    return done
+
+
+def _launched_for_item(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """«Поставить в план»: запущено задание цеха по этой техкарте (когда угодно) — или по проекту и КБ после её выдачи.
+
+    Задание, запущенное РАНЬШЕ выдачи, считается, только если оно по этой же техкарте (ветка arbiter-close-1210).
+    Зависшее «Запущено» по другой (прежней) техкарте или без техкарты новую выдачу не закрывает."""
     rows = _production_tasks(session, tasks)
-    return {task.id for task in tasks if any(_launched_after(row, task) for row in rows)}
+    return _first(tasks, rows, (
+        ("card_job", "запущено по этой техкарте",
+         lambda row, task: task.subject_id is not None and row.card == task.subject_id),
+        ("job_after", "по КБ запущено после выдачи техкарты", _launched_after),
+    ))
 
 
-def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
-    """«Задание можно запускать»: задание запущено по этому комплекту — или по проекту и КБ после выдачи комплекта."""
-    rows = _production_tasks(session, tasks)
-    return {
-        task.id for task in tasks
-        if any((task.subject_id is not None and row.kit == task.subject_id) or _launched_after(row, task) for row in rows)
-    }
+def _launched_for_kit(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
+    """«Задание можно запускать»: задание запущено по этому комплекту — или по проекту и КБ после выдачи комплекта —
+    или ещё идёт задание по проекту и КБ, запущенное ДО выдачи без комплекта (владелец: запустили, не дожидаясь
+    комплекта, комплект выдали следом). Задание другого комплекта, запущенное раньше, не считается: второй комплект —
+    вторая партия (ветка arbiter-close-1210)."""
+    rows = _production_tasks(
+        session, tasks,
+        and_(ProductionTaskRow.status == ProductionStatus.RUNNING.value, ProductionTaskRow.fulfillment_request_id.is_(None)),
+    )
+    return _first(tasks, rows, (
+        ("kit_job", "запущено по этому комплекту",
+         lambda row, task: task.subject_id is not None and row.kit == task.subject_id),
+        ("job_after", "по КБ запущено после выдачи комплекта", _launched_after),
+        ("running_without_kit", "по КБ запущено без комплекта до его выдачи и ещё идёт",
+         lambda row, task: row.kit is None and row.running and _same_kb(row, task)),
+    ))
 
 
 # Штуки КБ ложатся в отправку не только при её заведении: упаковкой в неё и объединением с другой (владелец 03.12.2026).
@@ -240,7 +298,7 @@ def _put_in_at(session: Session, shipment_id: UUID, good_id: UUID, seen: frozens
     return max(times, key=_wall)
 
 
-def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> set[UUID]:
+def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> dict[UUID, Followup]:
     """«Оформить отгрузку»: после задачи заведена не отменённая отправка с этой позицией ГП, или её штуки легли после задачи
     в уже существующую — упаковкой в неё или с объединённой (отмена той задачу не открывает)."""
     goods = [task.subject_id for task in tasks if task.subject_id is not None]
@@ -266,7 +324,7 @@ def _shipment_drawn_up(session: Session, tasks: Sequence[ProjectTask]) -> set[UU
         if times:
             latest[good_id] = max([*times, *([latest[good_id]] if good_id in latest else [])], key=_wall)
     return {
-        task.id for task in tasks
+        task.id: Followup("shipment", "Отправка с этой позицией ГП оформлена после задачи") for task in tasks
         if task.subject_id in latest and _wall(latest[task.subject_id]) >= _wall(task.created_at)
     }
 
@@ -279,7 +337,7 @@ class TaskKind:
     key: str
     module: str  # раздел, которому задача: ключ доступа (`require_section`)
     title: str  # к нему дописывается «: <проект> <КБ>»
-    done: Callable[[Session, Sequence[ProjectTask]], set[UUID]]
+    done: Callable[[Session, Sequence[ProjectTask]], dict[UUID, Followup]]
 
     def text(self, project: str, item_index: str) -> str:
         return f"{self.title}: {project} {item_index}".strip()
@@ -491,20 +549,48 @@ def dispatch_next_trigger(now: datetime, sessions: sessionmaker[Session]) -> Dis
         return Dispatched(message.id, task)
 
 
+def followed_up(session: Session) -> list[tuple[ProjectTask, Followup]]:
+    """Открытые задачи, дело по которым уже сделано, и почему (только чтение). Задачу, которую администратор открыл
+    заново после закрытия арбитром (событие журнала), арбитр больше не закрывает — её закрывают руками."""
+    by_kind: dict[str, list[ProjectTask]] = {}
+    for task in SqlAlchemyProjectTaskRepository(session).open_of_kinds(tuple(KINDS)):
+        by_kind.setdefault(task.kind, []).append(task)
+    if not by_kind:
+        return []
+    reopened = set(session.scalars(select(AuditEventRow.aggregate_id).where(
+        AuditEventRow.event_type == TASK_REOPENED_EVENT,
+        AuditEventRow.aggregate_id.in_([task.id for tasks in by_kind.values() for task in tasks]),
+    )))
+    found: list[tuple[ProjectTask, Followup]] = []
+    for key, tasks in by_kind.items():
+        live = [task for task in tasks if task.id not in reopened]
+        if live:
+            done = KINDS[key].done(session, live)
+            found.extend((task, done[task.id]) for task in live if task.id in done)
+    return found
+
+
 def close_followed_up(now: datetime, sessions: sessionmaker[Session]) -> int:
-    """Открытые задачи, дело по которым уже сделано, закрывает арбитр; сколько закрыто."""
+    """Открытые задачи, дело по которым уже сделано, закрывает арбитр; сколько закрыто. Каждое закрытие — событие
+    журнала: кто (арбитр), по какому правилу и какое задание цеха (отправка) его выполнило. Id события — от id задачи:
+    задача закрывается арбитром не больше одного раза (открытую заново он не трогает), гонка двух проходов упрётся в
+    первичный ключ журнала."""
     with sessions() as session:
         repository = SqlAlchemyProjectTaskRepository(session)
-        by_kind: dict[str, list[ProjectTask]] = {}
-        for task in repository.open_of_kinds(tuple(KINDS)):
-            by_kind.setdefault(task.kind, []).append(task)
+        audit = SqlAlchemyAuditRepository(session)
         closed = 0
-        for key, tasks in by_kind.items():
-            done = KINDS[key].done(session, tasks)
-            for task in tasks:
-                if task.id in done:
-                    repository.save(task.close(now, AUTO_CLOSER))
-                    closed += 1
+        for task, why in followed_up(session):
+            repository.save(task.close(now, AUTO_CLOSER))
+            audit.add(AuditEvent(
+                id=uuid5(task.id, "arbiter-close"), aggregate_id=task.id, event_type=TASK_CLOSED_EVENT,
+                actor=ARBITER, occurred_at=now,
+                details={
+                    "kind": task.kind, "project": task.project, "item_index": task.item_index,
+                    "rule": why.rule, "reason": why.reason,
+                    **({"job": why.job, "job_id": str(why.job_id)} if why.job_id is not None else {}),
+                },
+            ))
+            closed += 1
         if closed:
             session.commit()
         return closed

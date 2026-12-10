@@ -26,14 +26,14 @@ from app.modules.fulfillment.application import (
     issue_fulfillment,
     mark_ready,
 )
-from app.modules.fulfillment.domain import FulfillmentLine, Receiver
+from app.modules.fulfillment.domain import FulfillmentKind, FulfillmentLine, Receiver
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentUnitOfWork
-from app.modules.operations.application import CloseProjectTaskCommand, close_project_task
+from app.modules.operations.application import CloseProjectTaskCommand, close_project_task, reopen_project_task
 from app.modules.operations.domain import ProjectTask, ProjectTaskStatus
 from app.modules.operations.infrastructure import ProjectTaskRow, SqlAlchemyOperationsUnitOfWork
 from app.modules.production.application import LaunchProductionCommand, launch_production
 from app.modules.production.domain import ProductionOperation
-from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
+from app.modules.production.infrastructure import ProductionTaskRow, SqlAlchemyProductionUnitOfWork
 from app.modules.shipping.application import (
     AcceptGoodCommand,
     CreateShipmentCommand,
@@ -58,6 +58,7 @@ from app.shared.events import AuditEvent
 from app.shared.persistence import AuditEventRow, OutboxMessageRow, SqlAlchemyAuditRepository, create_schema
 from app.workflows.arbiter import (
     AUTO_CLOSER,
+    followed_up,
     TOPIC,
     PoisonTriggerMessage,
     Trigger,
@@ -111,7 +112,7 @@ def issue_techcard(erp, index="КБ1", now=at(20)):
     ), erp.techcards())
 
 
-def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now=at(22)):
+def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now=at(22), kind=FulfillmentKind.MAIN):
     lot = StockLot.create(
         warehouse="ЦАР", grn=f"FRX.26.{uuid4().int % 10**7:07d}", package="П1", name="Корпус Molex",
         item_type="Комплектующие", purpose="Склад", unit="шт", quantity=Decimal("10"), storage_location="1F4",
@@ -123,7 +124,7 @@ def issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания", now
     kit = create_fulfillment(CreateFulfillmentCommand(
         idempotency_key=f"arbiter:{uuid4()}", purpose=purpose, deadline=date(2026, 10, 20),
         lines=(FulfillmentLine.create(article="43025-0400", name="Корпус Molex", unit="шт", requirement=Decimal("4")),),
-        actor=ACTOR, now=now,
+        actor=ACTOR, now=now, kind=kind,
     ), erp.fulfillment())
     kit = bind_lot(BindLotCommand(
         request_id=kit.id, expected_version=kit.version, line_id=kit.lines[0].id, lot_id=lot.id, actor=ACTOR, now=now,
@@ -151,7 +152,7 @@ def accept(erp, good, now=at(25)):
     ), erp.shipping())
 
 
-def launch(erp, kit=None, item="КБ1", now=at(23)):
+def launch(erp, kit=None, item="КБ1", now=at(23), techcard_id=None):
     operation = ProductionOperation.create(
         position=1, code="OP-01", stage="Разделка", description="Подготовить кабель",
         seconds_per_unit=Decimal("60"), setup_seconds=Decimal("0"), quantity=2,
@@ -159,7 +160,7 @@ def launch(erp, kit=None, item="КБ1", now=at(23)):
     return launch_production(LaunchProductionCommand(
         idempotency_key=f"arbiter:{uuid4()}", project=PROJECT, item=item, name="Жгут", quantity=2,
         fulfillment_request_id=kit.id if kit is not None else None, deadline=date(2026, 10, 20),
-        operations=(operation,), actor=MASTER, now=now,
+        operations=(operation,), actor=MASTER, now=now, techcard_id=techcard_id,
     ), erp.production())
 
 
@@ -492,3 +493,139 @@ def test_a_newer_shipment_merged_away_still_counts_but_an_old_one_merged_in_does
     _merge(erp, early, old, at(29, 12))
     assert close_followed_up(at(29, 13), erp.sessions) == 0
     assert [task.status.value for task in tasks(erp) if task.item_index == "КБ1"].count("open") == 1
+
+
+# ── Узкое правило для заданий, запущенных раньше задачи (ветка arbiter-close-1210) ──
+
+
+def closes(erp):
+    """События журнала, которыми арбитр закрывал задачи: (задача, правило, задание)."""
+    with erp.sessions() as session:
+        return [
+            (row.aggregate_id, row.details["rule"], row.details.get("job"))
+            for row in session.scalars(select(AuditEventRow).where(
+                AuditEventRow.event_type == "operations.project_task_closed", AuditEventRow.actor_name == AUTO_CLOSER,
+            ).order_by(AuditEventRow.occurred_at))
+        ]
+
+
+def finish(erp, job):
+    with erp.sessions() as session:
+        row = session.get(ProductionTaskRow, job.id)
+        row.status, row.finished_at, row.finished_by, row.finish_basis = "Выполнено", at(28), "Мастер", "stages"
+        session.commit()
+
+
+def test_owner_case_a_job_launched_without_a_kit_before_the_kit_closes_its_launch_task(erp):
+    kit = issue_kit(erp, now=at(22))
+    run(erp)
+    (task,) = tasks(erp)
+    # 663К.2, 07.12: задания запустили без комплекта утром, комплекты выдали днём — задача висела.
+    job = launch(erp, kit=None, now=at(21))
+
+    assert close_followed_up(at(30), erp.sessions) == 1
+
+    (closed,) = tasks(erp)
+    assert (closed.status, closed.closed_by, closed.closed_at) == (ProjectTaskStatus.DONE, AUTO_CLOSER, at(30))
+    assert closes(erp) == [(task.id, "running_without_kit", job.number)]
+    with erp.sessions() as session:
+        event = session.scalar(select(AuditEventRow).where(AuditEventRow.aggregate_id == task.id))
+    assert (event.actor_department, event.details) == ("Система", {
+        "kind": "launch_task", "project": PROJECT, "item_index": "КБ1", "rule": "running_without_kit",
+        "reason": f"Задание {job.number} по КБ запущено без комплекта до его выдачи и ещё идёт",
+        "job": job.number, "job_id": str(job.id),
+    })
+    assert kit.id == task.subject_id
+
+
+def test_a_kit_issued_while_a_kitless_job_runs_gets_no_launch_task(erp):
+    launch(erp, kit=None, now=at(21))
+    issue_kit(erp, now=at(22))
+
+    run(erp)
+
+    assert tasks(erp) == []
+
+
+def test_a_second_kit_while_another_kits_job_runs_keeps_its_launch_task(erp):
+    first = issue_kit(erp, now=at(21))
+    launch(erp, first, now=at(21, 12))  # первая партия — по комплекту A
+    issue_kit(erp, purpose=f"{PROJECT} · КБ1 · Жгут питания · Довыдача: вторая партия", now=at(22),
+              kind=FulfillmentKind.EXTRA)  # второй комплект — вторая партия
+
+    run(erp)
+
+    (task,) = tasks(erp)
+    assert task.kind == "launch_task" and task.subject_id != first.id
+    assert close_followed_up(at(30), erp.sessions) == 0
+    assert tasks(erp)[0].is_open and closes(erp) == []
+
+
+def test_a_finished_kitless_job_before_the_kit_does_not_close_the_launch_task(erp):
+    job = launch(erp, kit=None, now=at(21))
+    finish(erp, job)
+    issue_kit(erp, now=at(22))
+    run(erp)
+
+    assert close_followed_up(at(30), erp.sessions) == 0
+    assert tasks(erp)[0].is_open
+
+
+def test_a_stuck_running_job_does_not_close_plan_for_a_new_techcard_issue(erp):
+    launch(erp, now=at(18))  # без техкарты (как до 0089) — висит «Запущено»
+    launch(erp, now=at(19), techcard_id=uuid4())  # по прежней техкарте той же КБ — тоже висит
+    issue_techcard(erp, now=at(20))
+
+    run(erp)
+
+    (task,) = tasks(erp)
+    assert task.kind == "plan_item"
+    assert close_followed_up(at(30), erp.sessions) == 0
+    assert tasks(erp)[0].is_open
+
+
+def test_a_job_from_the_same_techcard_closes_plan_whenever_it_was_launched(erp):
+    card = issue_techcard(erp, now=at(20))
+    run(erp)
+    job = launch(erp, now=at(19), techcard_id=card.id)  # время задания раньше выдачи — то же ЭТК
+
+    assert close_followed_up(at(30), erp.sessions) == 1
+    assert closes(erp) == [(tasks(erp)[0].id, "card_job", job.number)]
+
+
+def test_the_arbiter_pass_is_idempotent(erp):
+    issue_techcard(erp, now=at(21, 12))
+    issue_kit(erp, now=at(22))
+    good = register(erp)
+    accept(erp, good, now=at(25))
+    run(erp)
+    launch(erp, kit=None, now=at(21))  # запуска «после» нет: план открыт, запуск — по узкому правилу
+    with erp.sessions() as session:
+        found = {task.kind: why.rule for task, why in followed_up(session)}
+    assert found == {"launch_task": "running_without_kit"}
+
+    assert close_followed_up(at(30), erp.sessions) == 1
+    assert close_followed_up(at(30, 11), erp.sessions) == 0
+    run(erp, now=at(30, 12))
+    assert close_followed_up(at(30, 13), erp.sessions) == 0
+
+    assert [rule for _task, rule, _job in closes(erp)] == ["running_without_kit"]
+    assert sorted((task.kind, task.status.value) for task in tasks(erp)) == [
+        ("launch_task", "done"), ("plan_item", "open"), ("ship_goods", "open"),
+    ]
+
+
+def test_a_reopened_task_is_never_closed_by_the_arbiter_again(erp):
+    issue_kit(erp, now=at(22))
+    run(erp)
+    launch(erp, kit=None, now=at(21))
+    assert close_followed_up(at(30), erp.sessions) == 1
+    (task,) = tasks(erp)
+    admin = Actor(name="Администратор", department="Администрация")
+
+    reopen_project_task(CloseProjectTaskCommand(task.id, admin, at(30, 11)), erp.operations())
+
+    assert close_followed_up(at(30, 12), erp.sessions) == 0
+    assert tasks(erp)[0].is_open
+    close_project_task(CloseProjectTaskCommand(task.id, admin, at(30, 13)), erp.operations())
+    assert tasks(erp)[0].closed_by == "Администратор"
