@@ -67,6 +67,8 @@ const showMoreColumns = () => fireEvent.click(screen.getByRole("button", { name:
 /** The one bottom-right button «Принять N позиций и напечатать N этикеток». */
 const acceptButton = () => screen.getByRole("button", { name: /^Принять (\d+ позици|позиции)/ });
 const acceptAll = () => fireEvent.click(acceptButton());
+/** The result block «Итог приёмки» shown in the window after «Принять». */
+const result = () => screen.findByRole("region", { name: "Итог приёмки" });
 
 it("scan correction learning is opt-in and sends explicit packaging and a stable acceptance UUID", async () => {
   const calls = mockApi({
@@ -91,7 +93,7 @@ it("scan correction learning is opt-in and sends explicit packaging and a stable
   fireEvent.change(screen.getByLabelText("Размер упаковки, строка 1"), { target: { value: "100" } });
   chooseCategories();
   acceptAll();
-  await screen.findByText(/^Принято: 1 позицию/);
+  expect(await result()).toHaveTextContent("Принято: 1 позиция");
   const request = calls.find((call) => call.path.endsWith("/accept"))!.body!;
   expect(request).toMatchObject({ article: "CORRECT", quantity: "50", storage_location: "1F4", grn_category: "PPM", acceptance_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     learning: { action: "remember", quantity_basis: "packs", pack_size: "100", convert_quantity: true, source_line_key: "line:1" } });
@@ -106,7 +108,8 @@ it("a refused row keeps the server's reason in its «Проверка» cell; a 
   acceptAll();
   expect(await screen.findByText("Правило поставщика изменено — проверьте строку заново")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Принять здесь" })).toBeNull();
-  expect(screen.getByText(/не принято: 1 — причина в строке/)).toBeInTheDocument();
+  expect(await result()).toHaveTextContent("Ничего не принятоНе принято: 1 — строки остались в таблице");
+  expect(await result()).toHaveTextContent("строка 1 · A — Правило поставщика изменено — проверьте строку заново");
   expect(acceptButton()).toBeDisabled(); // the refused row waits for a correction
   type("Кол-во", "3");
   expect(acceptButton()).toBeEnabled();
@@ -233,7 +236,7 @@ it("checks a row while it is typed: the place is a column, the button counts the
   acceptAll();
 
   expect(await screen.findByText("✓ FRX.26.0000009")).toBeInTheDocument();
-  expect(screen.getByText("Принято: 1 позицию · в очередь печати — 3 этикетки")).toBeInTheDocument();
+  expect(await result()).toHaveTextContent("✓ Принято: 1 позиция · места: 1F4 — 1 · этикеток в очередь печати: 3");
   expect(screen.queryByRole("dialog", { name: "Принять позицию" })).toBeNull();
   const posts = calls.filter((call) => call.method === "POST").map((call) => call.path);
   expect(posts).toEqual(["/api/stock/receipts", "/api/stock/receipts/r1/accept"]);
@@ -272,7 +275,11 @@ it("accepts every ready row one by one: a refused row stays for correction, the 
   expect(acceptButton()).toHaveTextContent("Принять 3 позиции и напечатать 3 этикетки");
   acceptAll();
 
-  expect(await screen.findByText("Принято: 2 позиции · в очередь печати — 2 этикетки · не принято: 1 — причина в строке")).toBeInTheDocument();
+  const summary = await result();
+  await waitFor(() => expect(summary).toHaveTextContent("✓ Принято: 2 позиции · места: 1F4 — 2 · этикеток в очередь печати: 2"));
+  expect(summary).toHaveTextContent("Не принято: 1 — строки остались в таблице");
+  fireEvent.click(within(summary).getByRole("button", { name: "К строке" }));
+  expect(document.activeElement).toBe(cellOf("Место", 2)); // the refusal is about the place
   expect(screen.getByText("«ART-2»: место 9Z9 не найдено в раскладке склада")).toBeInTheDocument();
   expect(cellOf("Место", 2)).toHaveAttribute("aria-invalid", "true");
   expect(screen.getByText("✓ PPM.26.000001")).toBeInTheDocument();
@@ -326,7 +333,7 @@ it("a lost answer that did land with other data: the row shows that lot, it is n
   type("Артикул", "ART-1"); type("Кол-во", "1");
   chooseCategories();
   acceptAll();
-  await screen.findByText(/^Ответ не дошёл/);
+  await screen.findByText(/^Ответ не дошёл — /);
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => (String(input).includes("/acceptances/")
@@ -336,7 +343,7 @@ it("a lost answer that did land with other data: the row shows that lot, it is n
   expect(await screen.findByText("✓ PPM.26.000777")).toBeInTheDocument();
   expect(screen.getByText("Строка уже принята ранее с прежними данными: ГРН PPM.26.000777")).toBeInTheDocument();
   expect(calls.filter((call) => call.path.endsWith("/accept"))).toHaveLength(2);
-  expect(acceptButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Принять ещё поставку" })).toBeInTheDocument(); // nothing left to send
 });
 
 it("a lost answer and the acceptance not found after a 409: the row says to check the stock, nothing is resent blindly", async () => {
@@ -352,13 +359,13 @@ it("a lost answer and the acceptance not found after a 409: the row says to chec
   type("Артикул", "ART-1"); type("Кол-во", "1");
   chooseCategories();
   acceptAll();
-  await screen.findByText(/^Ответ не дошёл/);
+  await screen.findByText(/^Ответ не дошёл — /);
   const fetchMock = vi.mocked(globalThis.fetch);
   const original = fetchMock.getMockImplementation()!;
   fetchMock.mockImplementation(async (input, init) => (String(input).includes("/acceptances/")
     ? json({ detail: "Строка этой поставки с таким номером операции не принята" }, 404) : original(input, init)));
   acceptAll();
-  expect(await screen.findByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toBeInTheDocument();
+  expect(await screen.findAllByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toHaveLength(2); // the row and the result
   expect(cellOf("Кол-во")).toBeDisabled();
   expect(acceptButton()).toBeDisabled();
 });
@@ -463,7 +470,7 @@ it("a later header edit goes up with the version before the next acceptance", as
   chooseCategories();
   type("Место", "", 2);
   acceptAll();
-  await screen.findByText(/^Принято: 1 позицию/);
+  expect(await result()).toHaveTextContent("Принято: 1 позиция");
 
   fireEvent.change(screen.getByLabelText("№ счёта"), { target: { value: "С-9" } });
   type("Место", "1F5", 2);
@@ -592,7 +599,7 @@ it("a scanned line: the catalog name replaces the model's, the printed УПД li
   chooseCategories();
 
   acceptAll();
-  await screen.findByText(/^Принято: 2 позиции/);
+  expect(await result()).toHaveTextContent("Принято: 2 позиции");
   expect(calls.find((call) => call.method === "POST" && call.path === "/api/stock/receipts")!.body).toMatchObject({
     invoice_number: "45", prd_number: "916, 917", prd_date: "2026-10-19", scan_file: "scan-3.pdf",
   });
@@ -920,7 +927,7 @@ it("a stuck row has no «×»: «Проверить ещё раз» asks the ser
     "POST /api/stock/receipts/r1/accept": (() => { let attempt = 0; return () => { attempt += 1; if (attempt === 1) throw new TypeError("Failed to fetch"); return json({ detail: "Повтор приёмки с тем же номером содержит другие данные" }, 409); }; })(),
   });
   acceptAll();
-  expect(await screen.findByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toBeInTheDocument();
+  expect(await screen.findAllByText(/Строка могла быть принята ранее — проверьте склад по артикулу/)).toHaveLength(2); // the row and the result
   expect(screen.queryByRole("button", { name: "Убрать строку 1" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Проверить ещё раз" }));
   expect(await screen.findByText("«ART-1»: партии с этим номером операции на складе нет — проверьте склад по артикулу")).toBeInTheDocument();
@@ -931,4 +938,69 @@ it("a stuck row has no «×»: «Проверить ещё раз» asks the ser
   await waitFor(() => expect(screen.queryByText(/Строка могла быть принята ранее/)).toBeNull());
   expect(cellOf("Артикул")).toHaveValue("");
   await waitFor(() => expect(window.sessionStorage.getItem("erp.receipt.unresolved.r1")).toBeNull());
+});
+
+it("after «Принять» the window says what went where; all on stock — one «Принять ещё поставку», closing is ×", async () => {
+  const calls = mockApi({
+    "POST /api/stock/receipts/r1/accept": (call) => json({ lot: { ...lot, id: `l-${call.body?.article}`, grn: `PPM.26.0${call.body?.article}`, storage_location: String(call.body?.storage_location) },
+      label_job_id: call.body?.article === "3" ? null : "j", label_error: call.body?.article === "3" ? "Шаблон этикетки не найден" : "" }),
+  });
+  await openSupply();
+  fireEvent.change(screen.getByLabelText("Поставщик"), { target: { value: "ООО Ромашка" } });
+  for (const row of [1, 2, 3]) { type("Артикул", String(row), row); type("Кол-во", "1", row); }
+  chooseCategories();
+  type("Место", "2B5", 1); type("Место", "2B5", 2);
+  type("Этикеток", "2", 2);
+  acceptAll();
+  const summary = await result();
+  await waitFor(() => expect(summary).toHaveTextContent("✓ Принято: 3 позиции · места: 2B5 — 2, 1F4 — 1 · этикеток в очередь печати: 3"));
+  expect(summary).toHaveTextContent("Этикетки не ушли в очередь: PPM.26.03 — Шаблон этикетки не найден");
+  expect(screen.queryByRole("button", { name: /^Принять \d/ })).toBeNull();
+  expect(screen.queryByText("Закрыть", { selector: "footer button" })).toBeNull(); // PRINCIPLES §3
+  expect(screen.getByRole("button", { name: "Принять ещё поставку" })).toHaveClass("primary");
+
+  fireEvent.click(screen.getByRole("button", { name: "Принять ещё поставку" }));
+  expect(screen.queryByRole("region", { name: "Итог приёмки" })).toBeNull();
+  expect(screen.getByLabelText("Поставщик")).toHaveValue("");
+  expect(screen.getAllByLabelText(/^Артикул, строка/)).toHaveLength(1);
+  // the next delivery is a new receipt, not the old one
+  type("Артикул", "4"); type("Кол-во", "1");
+  chooseCategories();
+  acceptAll();
+  await waitFor(() => expect(calls.filter((call) => call.method === "POST" && call.path === "/api/stock/receipts")).toHaveLength(2));
+});
+
+it("the refusals are the rows refused now: a corrected row leaves the list, one still refused stays after the next run", async () => {
+  mockApi({
+    "POST /api/stock/receipts/r1/accept": (call) => (call.body?.article === "B" || call.body?.storage_location === "1F9"
+      ? json({ detail: `«${call.body?.article}»: поставщик закрыт` }, 422) : undefined),
+  });
+  await openSupply();
+  for (const [row, article] of [[1, "A"], [2, "B"]] as const) { type("Артикул", article, row); type("Кол-во", "1", row); }
+  chooseCategories();
+  type("Место", "1F9", 1);
+  acceptAll();
+  const summary = await result();
+  await waitFor(() => expect(within(summary).getAllByRole("listitem")).toHaveLength(2));
+  type("Место", "1F4", 1); // A corrected: it leaves the list at once
+  expect(within(summary).getAllByRole("listitem")).toHaveLength(1);
+  expect(within(summary).getByRole("listitem")).toHaveTextContent("строка 2 · B — «B»: поставщик закрыт");
+  acceptAll(); // only A goes; B is still refused and still listed
+  await waitFor(() => expect(summary).toHaveTextContent("✓ Принято: 1 позиция"));
+  expect(within(summary).getByRole("listitem")).toHaveTextContent("строка 2 · B");
+});
+
+it("«Продолжить поставку» drops the result of the delivery before", async () => {
+  mockApi({
+    "GET /api/stock/receipts": () => json({ receipts: [{ ...receipt, id: "r2", supplier: "ООО Другая", upd_number: "9", lots_count: 1 }] }),
+    "GET /api/stock/receipts/r2": () => json({ receipt: { ...receipt, id: "r2", supplier: "ООО Другая", upd_number: "9", lots_count: 1 }, lots: [lot] }),
+  });
+  await openSupply();
+  type("Артикул", "A"); type("Кол-во", "1");
+  chooseCategories();
+  acceptAll();
+  expect(await result()).toHaveTextContent("Принято: 1 позиция");
+  fireEvent.change(screen.getByLabelText("Продолжить поставку"), { target: { value: "r2" } });
+  await waitFor(() => expect(screen.getByLabelText("Поставщик")).toHaveValue("ООО Другая"));
+  expect(screen.queryByRole("region", { name: "Итог приёмки" })).toBeNull();
 });
