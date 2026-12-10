@@ -72,7 +72,7 @@ export default defineConfig({
     // СТО из docs/quality показывается в «Методике проверки» ВАЦ (импорт `?raw`): docs — рядом с frontend.
     fs: { allow: [".", "../docs/quality"] },
     proxy: {
-      "/api": "http://127.0.0.1:8021",
+      "/api": `http://127.0.0.1:${process.env.ERP_API_PORT ?? "8021"}`,
     },
   },
   test: {
