@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, kitArt, openCount, openDocumentWarnings } from "./tcGenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, checkId, collectChecks, kitArt, openCount, openDocumentWarnings } from "./tcGenCheck";
 
 describe("шаг «Проверка» генератора (RD9)", () => {
   it("блокирующее сверху, предупреждения — с полем, куда вести «Исправить…»", () => {
@@ -65,6 +65,15 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     expect(item.text).toContain("высота обжима будет «не задано»");
     expect(item.text).not.toContain("нет в базе");
     expect(item).toMatchObject({ target: { kind: "terminal", art: "SXH-001T-P0.6" }, fixLabel: "Открыть терминал…" });
+  });
+
+  it("«Норма обжима расчётная» (владелец 10.12.2026): текст сервера как есть, без «не задано», принимается по своему ключу", () => {
+    const text = "Операция 2 (CUT_WIRE+1crimp): норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; подтвердить на пробных образцах";
+    const [item] = collectChecks({ opLabels: ["Резка", "Резка и опрессовка"], preview: { warnings: [text], operations: [], hasRoute: true } });
+    expect(item.title).toBe("Норма обжима расчётная");
+    expect(item.text).toBe("Операция 2 «Резка и опрессовка»: норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; подтвердить на пробных образцах.");
+    expect(item.text).not.toContain("не задано");
+    expect(item).toMatchObject({ id: checkId(text), level: "warn", target: { kind: "terminal", art: "SYM-001T-P0.6" } });
   });
 
   it("принятое уходит на сервер с ключами его предупреждений: состав вне операций — когда приняты все строки", () => {

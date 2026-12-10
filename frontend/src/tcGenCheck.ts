@@ -110,6 +110,13 @@ function serverWarning(text: string, labels: string[]): CheckItem {
       where: "нормы — в «Базе данных» → «Терминалы»",
       ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
   }
+  if (op && /норма терминала .+ расчётная/.test(op[3])) {
+    // Провод толще таблицы производителя (владелец 10.12.2026): норма в ЭТК расчётная — сервер говорит, от чего; «не задано» нет.
+    const art = /норма терминала\s+(.+?)\s+для\s/.exec(text)?.[1]?.trim();
+    return { id: checkId(text), level: "warn", title: "Норма обжима расчётная", text: `Операция ${op[1]} «${op[2]}»: ${op[3]}.`,
+      where: "нормы — в «Базе данных» → «Терминалы»",
+      ...(art ? { target: { kind: "terminal", art } as CheckTarget, fixLabel: "Открыть терминал…" } : {}) };
+  }
   return { id: checkId(text), level: "warn", title: "Предупреждение сборки", text: shown };
 }
 

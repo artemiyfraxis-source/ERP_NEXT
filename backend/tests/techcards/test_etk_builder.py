@@ -372,6 +372,56 @@ def test_cut_crimping_two_contacts_names_each_ends_crimp_spec_and_missing_norms(
     assert "crimpEnds" not in plain["operations"][0]["fields"]
 
 
+def _one_side_cut(term: str, wire_art: str) -> dict:
+    config = _both_sides_config(term)
+    config["ops"][0].pop("epB")
+    config["ops"][0].update(opNum="CUT_WIRE+1crimp", templateId="cut-wire-1crimp-автомат-резка-опрессовка")
+    config["ops"][0]["ep"]["termArt"] = term
+    for wire in (config["wires"][0], config["ops"][0]["wires"][0]):
+        wire.update(art=wire_art, name=f"Провод {wire_art}")
+    return config
+
+
+SYM_RECORDS = (
+    TerminalRecord(article="SYM-001T-P0.6", maker="JST", applicator="S11/M11/A7", awg_from="28", awg_to="22",
+                   crimp_height="28 AWG: 0,76 - 0,80\n22 AWG: 0,90 - 1,00", pull_force_min="28 AWG: 9,8\n22 AWG: 34,3"),
+    TerminalRecord(article="J-1", maker="JST", awg_from="20", awg_to="20", crimp_height="20 AWG: 1,0",
+                   pull_force_min="20 AWG: 63,7"),
+)
+CALCULATED_HEIGHT = "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"
+
+
+def test_wire_thicker_than_the_maker_table_gets_a_calculated_norm_said_in_the_card_and_the_warning():
+    """Owner 10.12.2026 (713К.4 КБ1): 0,5 мм² on SYM-001T-P0.6 whose table ends at 22 AWG — the nearest section +10 %,
+    pull-off as other JST contacts carry for 20 AWG; the card says it is calculated, the warning no longer says «не задано»."""
+    etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,5"), SYM_RECORDS), CARDS,
+                    operation_library_commit="x")
+    cut = etk["operations"][0]
+    assert cut["fields"]["crimpEnds"] == [
+        {"ends": ["A"], "art": "SYM-001T-P0.6", "name": "Контакт XH", "wire": "НВ4 0,5", "section": "0,5 мм² (20 AWG)",
+         "applicator": "A7", "crimpHeight": "0,99–1,10", "pullForce": "63,7", "strip": "2",
+         "crimpHeightNote": CALCULATED_HEIGHT, "pullForceNote": "по сечению, как у других контактов JST"}]
+    tolerances = {step["text"].split(":")[0]: step["tolerance"] for step in cut["card"]["steps"]}
+    assert tolerances["ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ ГЕОМЕТРИИ"] == f"0,99–1,10 мм ({CALCULATED_HEIGHT})"
+    assert tolerances["КОНТРОЛЬ МЕХАНИЧЕСКОЙ ПРОЧНОСТИ"] == "63,7 Н (по сечению, как у других контактов JST)"
+    assert etk["warnings"][0] == (
+        "Операция 1 (CUT_WIRE+1crimp): норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона "
+        "производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; "
+        "подтвердить на пробных образцах")
+    assert not any("не задано" in text or "нет нормы терминала" in text for text in etk["warnings"])
+
+
+def test_wire_thinner_than_the_maker_table_keeps_the_missing_norm_warning():
+    """No owner rule for a thinner wire: «нет нормы терминала …» and an empty height, as before; no calculated keys."""
+    etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,05"), SYM_RECORDS), CARDS,
+                    operation_library_commit="x")
+    cut = etk["operations"][0]
+    [entry] = cut["fields"]["crimpEnds"]
+    assert (entry["section"], entry["crimpHeight"]) == ("30 AWG", "")
+    assert not {"crimpHeightNote", "pullForceNote"} & set(entry)
+    assert etk["warnings"][0] == "Операция 1 (CUT_WIRE+1crimp): нет нормы терминала SYM-001T-P0.6 для 30 AWG"
+
+
 def test_one_side_cut_crimp_ignores_side_b_norms_and_keeps_its_etk():
     """An op without `epB` (old configs, «Сторона А/В») builds exactly as before even if a stray `terminalNormB` sits on it."""
     config = _both_sides_config("SXH-001T-P0.6N")

@@ -11,6 +11,7 @@ from app.modules.references.technology import (
     operation_minutes,
     parse_crimp_profiles,
     resolve_terminal,
+    scaled_crimp_height,
     terminal_record_for_section,
     wire_section,
 )
@@ -48,22 +49,88 @@ def test_terminal_row_prefers_exact_section_over_compatible_range():
     assert terminal_record_for_section(rows, WireSection(24, Decimal("0.2"))) == rows[1]
 
 
-def test_section_missing_from_terminal_rows_falls_back_to_first_row_plain_values():
+def test_section_thinner_than_terminal_rows_falls_back_to_first_row_plain_values():
     plain = TerminalRecord(
         article="T-1", applicator="AP-1", awg_from="26", awg_to="22",
         crimp_height="0,85", pull_force_min="50", pull_force_max="70",
     )
-    result = resolve_terminal((plain,), "T-1", (WireSection(18, Decimal("0.75")),))
+    result = resolve_terminal((plain,), "T-1", (WireSection(28, Decimal("0.08")),))
     assert (result.crimp_height, result.applicator, result.pull_force) == ("0,85", "AP-1", "50 - 70")
     assert result.by_section[0].found is False
+    assert result.by_section[0].calculated is False
 
     listed = TerminalRecord(
         article="T-2", applicator="AP-2", awg_from="26", awg_to="22",
         crimp_height="24 AWG: 0,76 - 0,81; 22 AWG: 0,84 - 0,89", pull_force_min="24 AWG: 29,3; 22 AWG: 44,1",
     )
-    result = resolve_terminal((listed,), "T-2", (WireSection(18, Decimal("0.75")),))
+    result = resolve_terminal((listed,), "T-2", (WireSection(26, Decimal("0.13")),))
     assert (result.crimp_height, result.applicator, result.pull_force) == ("", "AP-2", "")
-    assert result.by_section[0].found is False
+    assert (result.by_section[0].found, result.by_section[0].calculated) == (False, False)
+
+
+SYM = TerminalRecord(
+    article="SYM-001T-P0.6", maker="JST", applicator="S11/M11/A7", awg_from="28", awg_to="22",
+    crimp_height="28 AWG: 0,76 - 0,80\n26 AWG: 0,80 - 0,90\n24 AWG: 0,85 - 0,95\n22 AWG: 0,90 - 1,00",
+    pull_force_min="28 AWG: 9,8\n26 AWG: 14,7\n24 AWG: 19,6\n22 AWG: 34,3",
+)
+
+
+def _contact(article: str, maker: str, pull_20: str) -> TerminalRecord:
+    return TerminalRecord(article=article, maker=maker, awg_from="24", awg_to="20",
+                          crimp_height="20 AWG: 1,00 - 1,10", pull_force_min=f"22 AWG: 40; 20 AWG: {pull_20}")
+
+
+def test_section_thicker_than_maker_table_takes_nearest_height_plus_ten_percent():
+    """Owner 10.12.2026, 713К.4 КБ1: SYM-001T-P0.6 ends at 22 AWG, the wire is 0,5 мм² (20 AWG) — «от ближайшего
+    +10%»; the pull-off force is the one other JST contacts carry for 20 AWG (most frequent)."""
+    others = (*(_contact(f"J-{n}", "JST", "63,7") for n in range(3)), *(_contact(f"K-{n}", "JST", "60") for n in range(2)),
+              *(_contact(f"M-{n}", "Molex", "58,7") for n in range(5)))
+    result = resolve_terminal((SYM, *others), "SYM-001T-P0.6", (wire_section("0,5 мм²"),))
+    item = result.by_section[0]
+    assert (item.section, item.crimp_height, item.pull_force) == ("0,5 мм² (20 AWG)", "0,99–1,10", "63,7")
+    assert (item.found, item.calculated, item.height_from, item.pull_maker) == (False, True, "22 AWG", "JST")
+    assert item.height_note == "расчётная: вне диапазона производителя, от 22 AWG +10 % — подтвердить на пробных образцах"
+    assert item.pull_note == "по сечению, как у других контактов JST"
+    assert (result.crimp_height, result.pull_force, result.applicator) == ("0,99–1,10", "63,7", "S11/M11/A7")
+
+
+def test_calculated_pull_force_falls_back_to_all_makers_and_takes_the_smaller_on_a_tie():
+    molex_only = (_contact("M-1", "Molex", "58,7"), _contact("M-2", "Molex", "58,7"), _contact("T-1", "TE", "70"))
+    item = resolve_terminal((SYM, *molex_only), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.pull_force, item.pull_maker, item.pull_note) == ("58,7", "", "по сечению, как у контактов других производителей")
+
+    tie = (_contact("J-1", "JST", "63,7"), _contact("J-2", "JST", "60"), _contact("M-1", "Molex", "58,7"))
+    item = resolve_terminal((SYM, *tie), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.pull_force, item.pull_maker) == ("60", "JST")
+
+    item = resolve_terminal((SYM,), "SYM-001T-P0.6", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.pull_force, item.pull_calculated, item.pull_note) == ("0,99–1,10", "", False, "")
+
+
+def test_calculated_height_rounding_and_forms():
+    assert scaled_crimp_height("0,90 - 1,00") == "0,99–1,10"
+    assert scaled_crimp_height("0,855-0,945") == "0,94–1,04"
+    assert scaled_crimp_height("1,15 ± 0,05") == "1,27 ± 0,05"
+    assert scaled_crimp_height("0,85") == "0,94"
+    assert scaled_crimp_height("по аппликатору") == ""
+    # A plain row (no AWG profiles) is the norm of its AWG range: its thick end is the nearest section.
+    plain = TerminalRecord(article="T-1", awg_from="26", awg_to="22", crimp_height="0,85", pull_force_min="50")
+    item = resolve_terminal((plain,), "T-1", (WireSection(18, Decimal("0.75")),)).by_section[0]
+    assert (item.crimp_height, item.height_from, item.pull_force) == ("0,94", "22 AWG", "")
+
+
+def test_section_inside_the_table_span_or_without_table_is_not_calculated():
+    gap = TerminalRecord(article="G-1", maker="JST", awg_from="26", awg_to="20",
+                         crimp_height="26 AWG: 0,80 - 0,90; 24 AWG: 0,85 - 0,95; 20 AWG: 1,00 - 1,10")
+    item = resolve_terminal((gap, _contact("J-1", "JST", "63,7")), "G-1", (WireSection(22, Decimal("0.33")),)).by_section[0]
+    assert (item.crimp_height, item.found, item.calculated) == ("", False, False)
+
+    bare = TerminalRecord(article="B-1", maker="JST")
+    item = resolve_terminal((bare, _contact("J-1", "JST", "63,7")), "B-1", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.pull_force, item.calculated) == ("", "", False)
+
+    item = resolve_terminal((_contact("J-1", "JST", "63,7"),), "NOPE", (WireSection(20, Decimal("0.52")),)).by_section[0]
+    assert (item.crimp_height, item.calculated) == ("", False)
 
 
 def test_terminal_resolution_matches_manufacturer_prefix_and_reports_each_section():
