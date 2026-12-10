@@ -5,6 +5,7 @@ import { AutoTextarea } from "./AutoTextarea";
 import { failureText, shippingApi, type Shipment } from "./api";
 import { PICKUP_CARRIER, isPickup, needsTrack, termsFor, termsText } from "./carriers";
 import { DeliveryFields, deliveryProblems, type DeliveryKey } from "./deliveryFields";
+import { lineGrns } from "./dispatchPositionRows";
 import { readFile } from "./DispatchCard";
 import { formatDate, formatDay } from "./format";
 import { shipmentDateKind, shipmentDay } from "./shipmentOrder";
@@ -256,7 +257,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
       <tbody>{shipment.lines.map((line) => <tr key={line.id}>
         <td><strong>{line.project} · {line.item_index}</strong></td><td className="ship-name">{line.name}</td>
         <td className="num">{canEdit && open ? <><input className={requestedProblems[line.id] ? "ship-qty invalid" : "ship-qty"} aria-label={`Заказано ${line.item_index}`} aria-invalid={requestedProblems[line.id] ? true : undefined} type="text" inputMode="decimal" autoComplete="off" value={requested[line.id] ?? line.requested} onChange={(event) => { setRequested({ ...requested, [line.id]: event.target.value }); setRequestedProblems({ ...requestedProblems, [line.id]: "" }); }} onBlur={() => saveRequested(line.id, line.requested, line.unit)} />{requestedProblems[line.id] && <small className="tone-danger ship-row-error" role="alert">{requestedProblems[line.id]}</small>}</> : `${line.requested} ${line.unit}`}</td>
-        <td className="num">{line.picked}</td><td className={num(line.shortage) > 0 ? "num tone-warn" : "num"}>{line.shortage}</td><td>{line.grn || ""}</td>
+        <td className="num">{line.picked}</td><td className={num(line.shortage) > 0 ? "num tone-warn" : "num"}>{line.shortage}</td><td>{lineGrns(line).join(", ")}</td>
         {canWarehouse && <td>{num(line.picked) > 0 && ["Новая", "Собрана"].includes(shipment.status) && <button type="button" className="danger small" disabled={disabled} onClick={() => { if (window.confirm(`Вернуть на склад ${line.item_index} (${line.picked} ${line.unit})? Набранное снимется с отправки.`)) void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), "Позиция возвращена на склад"); }}>Вернуть на склад</button>}</td>}
       </tr>)}</tbody>
     </table></div>

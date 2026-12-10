@@ -212,6 +212,19 @@ def test_pl_and_dn_print_the_lot_grns():
     assert [row.batch for row in build_delivery_note(packed, "Заказчик").rows] == [f"{G1}, {G3}"]
 
 
+def test_pl_and_dn_skip_lots_packed_into_other_shipments():
+    item = domain_good().accept(Decimal("10"), date(2026, 9, 22), G1)
+    stock = {item.id: GoodLots(
+        acts=(ActStock(None, G1, Decimal(0)), ActStock(None, G2, Decimal(0)), ActStock(None, G3, Decimal(10))),
+        fallback=ActStock(None, G1, Decimal(0)),
+    )}
+    picked, _ = domain_shipment(item).pick({item.id: Decimal(5)}, stock)
+    packed = picked.pack("PL591К.3-1", "DN591К.3-1", date(2026, 9, 22))
+
+    assert [row.batch for form in build_packing_lists(packed) for row in form.rows] == [G3]
+    assert [row.batch for row in build_delivery_note(packed, "Заказчик").rows] == [G3]
+
+
 def test_pieces_beyond_the_acts_go_to_the_first_grn():
     item = domain_good().accept(Decimal("10"), date(2026, 9, 22), G1)
     stock = {item.id: GoodLots(acts=(ActStock(None, G2, Decimal(3)),), fallback=ActStock(None, G1, Decimal(0)))}

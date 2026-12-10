@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, DELIVERY_FIELDS, failureText, shippingApi, type DeliveryValues, type ItemAddressee, type Shipment } from "./api";
 import { termsText } from "./carriers";
 import { DeliveryFields, deliveryProblems, problemSummary } from "./deliveryFields";
+import { actShares } from "./dispatchPositionRows";
 import { canPack, kbKey, num, ofProject, packAllowed, packable, permittedPack, round2 } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
 import { compareShipments } from "./shipmentOrder";
@@ -278,8 +279,8 @@ function PackForm({ project, candidates, shipments, rights, busy, mutate, reload
         const limit = permittedPack(row);
         const invalid = typed.trim() !== "" && (!Number.isFinite(Number(typed.replace(",", "."))) || amount <= 0 || amount > limit);
         const reason = typed.trim() === "" ? "" : amount <= 0 || !Number.isFinite(Number(typed.replace(",", "."))) ? "Введите число больше нуля" : amount > limit ? `Можно не больше ${formatNumber(limit)}` : "";
-        const grns = [...new Set((row.acts ?? []).map((act) => act.grn).filter(Boolean))];
-        if (!grns.length && row.grn) grns.push(row.grn);
+        // Только партии, что ещё лежат на складе ГП (из них «На складе»); упакованные раньше сюда не попадают.
+        const grns = [...new Set(actShares(row, shipments).map((share) => share.grn).filter(Boolean))];
         return <tr key={key} className={allowed ? undefined : "pw-off"}>
           <td><input type="checkbox" aria-label={`Упаковать ${row.item_index}`} disabled={!allowed} checked={allowed && Boolean(marked[key])} onChange={(event) => setMarked({ ...marked, [key]: event.target.checked })} /></td>
           <td><strong>{row.project !== project ? `${row.project} · ` : ""}{row.item_index}</strong></td>
