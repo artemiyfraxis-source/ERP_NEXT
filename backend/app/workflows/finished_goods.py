@@ -211,7 +211,7 @@ def task_delivered(task: ProductionTask, delivered_by_site: Mapping[UUID, int], 
     Выполненные до 0263 и закрытые по отгрузке — недостачи 0, считаются тиражом, как раньше."""
     done = Decimal(delivered_by_site.get(task.id, 0)) if task.handed_to else Decimal(final_good.get(task.id, ZERO))
     if task.status is ProductionStatus.DONE:
-        done = max(done, Decimal(task.quantity - task.finished_short))
+        done = max(done, Decimal(task.quantity - getattr(task, "finished_short", 0)))
     return done
 
 
@@ -228,7 +228,7 @@ def shop_delivered(
     for key, items in grouped.items():
         shares = tuple(
             TaskShare(task.number, task.status.value, task.handed_to, task.quantity,
-                      task_delivered(task, delivered_by_site, final_good), task.finished_short)
+                      task_delivered(task, delivered_by_site, final_good), getattr(task, "finished_short", 0))
             for task in items
         )
         first = items[0]

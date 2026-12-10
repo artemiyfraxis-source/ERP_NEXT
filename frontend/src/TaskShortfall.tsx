@@ -44,7 +44,7 @@ export function ShortCloseWindow({ task, close, refresh }: { task: ShortTask; cl
       <div className="win-foot">
         <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
         <button type="button" className="primary" disabled={busy || short <= 0 || good <= 0} onClick={() => void submit()}>
-          {busy ? "Закрываю…" : `Закрыть с недостачей ${pieces(short)}`}
+          {busy ? "Отмечаю…" : `Отметить «Выполнено» — недостача ${pieces(short)}`}
         </button>
       </div>
     </div>

@@ -328,7 +328,7 @@ def _covered_runs(
         launched[key] = launched.get(key, 0) + task.quantity
         if done_counts and task.status is ProductionStatus.DONE:
             # Закрытое с недостачей (0263) сделало тираж без неё: КБ с недостачей не «Готово».
-            piece = Decimal(task.quantity - task.finished_short)
+            piece = Decimal(task.quantity - getattr(task, "finished_short", 0))
         elif task.id in pieces:
             own = pieces[task.id]
             piece = min(Decimal(task.quantity), own if own is not None else Decimal(task.quantity))

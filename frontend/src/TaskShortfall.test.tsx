@@ -35,7 +35,7 @@ it("closes with the shortfall number the window states", async () => {
   const close = vi.fn();
   render(<ShortCloseWindow task={task()} close={close} refresh={refresh} />);
   expect(screen.getByText(/Брак без решения: Б-000014/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Закрыть с недостачей 3 шт" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отметить «Выполнено» — недостача 3 шт" }));
   await waitFor(() => expect(close).toHaveBeenCalled());
   const [path, init] = fetch.mock.calls[0];
   expect(String(path)).toBe("/api/production/tasks/t1/status");

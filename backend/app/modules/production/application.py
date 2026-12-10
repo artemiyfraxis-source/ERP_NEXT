@@ -1794,10 +1794,9 @@ def _shortfall(task: ProductionTask, done: Decimal, required: Decimal, confirmed
     ни одной годной — отказ: такое задание отменяют, а не закрывают."""
     if task.handed_to or done >= required:
         return 0
-    short = int((required - done).to_integral_value(rounding=ROUND_CEILING))
     if done <= 0:
-        raise ProductionValidationError(
-            f"Задание {task.number}: финальный этап не сдал ни одной годной — закрыть нечего, задание можно отменить")
+        return 0  # ни одной годной — закрывать нечего: `complete` откажет «сдано 0 из N», задание отменяют
+    short = int((required - done).to_integral_value(rounding=ROUND_CEILING))
     refuse_open_work(task, uow)
     if confirmed == short:
         return short

@@ -115,7 +115,7 @@ def test_a_task_without_shortfall_closes_without_confirmation_and_nothing_made_c
     client, operator_id = production_api
     task = _chain(client, operator_id, "full-5", quantity=5, stages=("Монтаж",))
     nothing = _done(client, _listed(client)[task["id"]], confirm_short=5)
-    assert nothing.status_code == 422 and "не сдал ни одной годной" in nothing.json()["detail"]
+    assert nothing.status_code == 422 and "сдано 0 из 5 шт" in nothing.json()["detail"]
     _work(client, operator_id, task, 1, 5)
     closed = _done(client, _listed(client)[task["id"]])
     assert closed.status_code == 200 and closed.json()["task"]["finished_short"] == 0
