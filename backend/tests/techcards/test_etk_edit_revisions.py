@@ -4,18 +4,19 @@ field old → new, two people editing one ETK — the second is refused with who
 
 from __future__ import annotations
 
+import base64
 import json
 from copy import deepcopy
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
 from app.modules.techcards.application import (
-    SketchChange, _edited_operation, _stored_operation, operation_changes, operation_label, recheck_sketch_sizes,
-    route_changes,
+    SketchChange, _changed_meanwhile, _edited_operation, _stored_op, _stored_operation, applied_edit, operation_changes,
+    operation_label, recheck_sketch_sizes, route_changes,
 )
 from app.modules.techcards.etk_read import card_view
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardRevision, TechcardStatus, operation_key
@@ -74,7 +75,8 @@ def test_an_untouched_form_of_every_generated_operation_changes_nothing(case: st
         if not isinstance(view_op.get("card"), dict) or not view_op.get("code"):
             continue
         key = operation_key(view_op)
-        edited = card.edit_operation(key, _edited_operation(_form_payload(view_op), ACTOR, NOW), NOW)
+        sent = applied_edit(_stored_op(card, key), _form_payload(view_op))
+        edited = card.edit_operation(key, _edited_operation(sent, ACTOR, NOW), NOW)
         after = next(item for item in edited.document["operations"] if operation_key(item) == key)
         assert operation_changes(_stored_operation(card, key, ACTOR), after) == [], (case, key)
         checked += 1
@@ -94,9 +96,39 @@ def test_whitespace_decimal_comma_and_empty_rows_are_no_change():
     after["card"]["steps"] = [{"kind": "Операция", "text": "  Обжать   контакт 0.5 мм² ", "tolerance": ""},
                               {"kind": "Контроль", "text": "   ", "tolerance": ""}]
     after["card"]["tooling"] = [{"section": "Инструмент", "name": " "}]
-    after["fields"] = {"strip": {"lenA": "5,50", "a": True}}
+    after["fields"] = {"strip": {"lenA": "5,5", "a": True}}
 
     assert operation_changes(before, after) == []
+
+
+def test_a_tolerance_and_a_size_are_compared_as_written_a_tool_norm_by_value():
+    """A tolerance «1,5» → «1,50» or «3» → «+3» is an engineering change, not «Изменений нет»; a strip size «5,5» →
+    «5,50» too (the size endpoint stops a value-equal one before it gets here); a consumption norm «0,5» → «0,50» is
+    the same norm."""
+    before = _operation(tooling=[{"section": "Расходники", "name": "Припой", "norm": "0,5", "unit": "г"}])
+    before["card"]["steps"][0]["tolerance"] = "1,5"
+    widened, signed, norm, size = (deepcopy(before) for _ in range(4))
+    widened["card"]["steps"][0]["tolerance"] = "1,50"
+    signed["card"]["steps"][0]["tolerance"] = "+1,5"
+    norm["card"]["tooling"][0]["norm"] = "0.50"
+    size["fields"]["strip"]["lenA"] = "5,50"
+
+    assert [(item["field"], item["old"], item["new"]) for item in operation_changes(before, widened)] == [
+        ("Шаг 1: допуск", "1,5", "1,50")]
+    assert [(item["field"], item["old"], item["new"]) for item in operation_changes(before, signed)] == [
+        ("Шаг 1: допуск", "1,5", "+1,5")]
+    assert operation_changes(before, norm) == []
+    assert [item["field"] for item in operation_changes(before, size)] == ["Зачистка начала (сторона А), мм"]
+
+
+def test_the_journal_shows_the_text_as_typed_not_its_compared_form():
+    before = _operation()
+    before["card"]["steps"][0]["text"] = "Зачистить 0,5  мм"
+    after = deepcopy(before)
+    after["card"]["steps"][0]["text"] = " Зачистить 1,5  мм "
+
+    assert [(item["field"], item["old"], item["new"]) for item in operation_changes(before, after)] == [
+        ("Шаг 1", "Зачистить 0,5  мм", "Зачистить 1,5  мм")]
 
 
 def test_each_changed_field_is_named_in_russian_old_to_new():
@@ -113,7 +145,7 @@ def test_each_changed_field_is_named_in_russian_old_to_new():
     assert [(item["field"], item["old"], item["new"]) for item in changes] == [
         ("Инструмент", ["Клещи · инв. № ОБ.034.1"], ["Клещи · инв. № ОБ.034.2"]),
         ("Шаг 1: тип", "Шаг", "Контроль"),
-        ("Шаг 1: допуск", "", "±0.1"),
+        ("Шаг 1: допуск", "", "±0,1"),
         ("Типовые дефекты", "", "Недообжим"),
         ("Зачистка начала (сторона А), мм", "5,5", "6"),
     ]
@@ -279,3 +311,88 @@ def test_the_card_read_copy_is_a_full_copy_and_leaves_the_loaded_document_as_rea
         (op.get("components") or [{}])[0]["art"] = "изменено"
     result["operations"].append({"code": "NEW"})
     assert loaded == kept
+
+
+# ── fix round 10.12: what is stored, a retry, a sketch, the refusal's clock ──
+
+def test_screen_only_data_sent_back_with_an_edit_is_not_stored(project_techcards_api):  # noqa: F811
+    """The form sends the operation as the screen showed it: ГРН and the kit request on the parts (`attach_parts`), a
+    view label — only the card's texts are taken from it, so nothing the journal does not mention reaches the revision."""
+    client = project_techcards_api
+    card = _issued_api(client)
+    operation = deepcopy(card["document"]["operations"][0])
+    operation["card"]["steps"][0]["text"] = "Отрезать провод по КД"
+    operation["components"] = [{"art": "ПВ3 0,5", "grn": "ГРН-77", "kit_request": "З-12"}]
+    operation["title"] = "Подменённое название"
+    operation["card"]["name"] = "Другая карта"
+
+    saved = client.put(f"/api/techcards/projects/{card['id']}/operations/{operation_key(operation)}",
+                       json={"version": card["version"], "operation": operation})
+
+    assert saved.status_code == 200, saved.text
+    stored = saved.json()["document"]["operations"][0]
+    assert stored["card"]["steps"][0]["text"] == "Отрезать провод по КД"
+    assert "components" not in stored and stored["title"] == "Резка" and stored["card"]["name"] == "Резка"
+    journal = _revisions(client, card)
+    assert [item["field"] for item in journal[-1]["diff"]["changes"]] == ["Шаг 1"]
+    assert "components" not in journal[-1]["document"]["operations"][0]
+
+
+def test_a_retry_of_a_stored_edit_answers_with_that_revision(project_techcards_api):  # noqa: F811
+    """The answer of a save was lost and the form sends it again on the old version: the same person's revision with
+    exactly this content is the answer — no refusal naming yourself, no second revision. Another text is refused."""
+    client = project_techcards_api
+    card = _issued_api(client)
+
+    first = _save(client, card, "Отрезать провод по КД")
+    retry = _save(client, card, "Отрезать провод по КД ")
+    other = _save(client, card, "Отрезать провод ножом")
+
+    assert first.status_code == 200 and retry.status_code == 200, retry.text
+    assert (retry.json()["version"], retry.json()["revision"]) == (first.json()["version"], 2)
+    assert other.status_code == 422 and "Ваши правки не сохранены" in other.json()["detail"]
+    assert [item["revision"] for item in _revisions(client, card)] == [1, 2]
+
+
+def test_the_refusal_names_the_time_in_moscow():
+    card = replace(_issued_card({"operations": [{"position": 1, "code": "A", "card": {"name": "A", "steps": []}}]}),
+                   revision=3)
+    last = TechcardRevision(id=uuid4(), project_card_id=card.id, revision=3, reason="Правка", actor_name="Орлова",
+                            occurred_at=datetime(2026, 12, 10, 6, 15, tzinfo=UTC), document={})
+
+    assert _changed_meanwhile(card, last) == (
+        "ЭТК 720К. КБ1 изменилась после того, как вы открыли форму: сейчас ревизия 3 (Орлова, 10.12.2026 09:15). "
+        "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
+
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+
+def test_a_sketch_change_on_an_issued_etk_is_one_revision_and_the_same_picture_none(project_techcards_api):  # noqa: F811
+    client = project_techcards_api
+    card = _issued_api(client)
+    key = operation_key(card["document"]["operations"][0])
+    base = f"/api/techcards/projects/{card['id']}/sketches/{key}"
+
+    def put(content: bytes, name: str) -> dict[str, Any]:
+        answer = client.put(base, json={"file_name": name, "content_type": "image/png",
+                                        "content_base64": base64.b64encode(content).decode()})
+        assert answer.status_code == 200, answer.text
+        return answer.json()
+
+    added = put(PNG, "эскиз.png")
+    same = put(PNG, "эскиз.png")
+    replaced = put(PNG + b"\x00", "эскиз-2.png")
+    removed = client.delete(base).json()
+    nothing = client.delete(base).json()
+
+    journal = _revisions(client, card)
+    assert [item["revision"] for item in journal] == [1, 2, 3, 4]
+    assert [item["reason"] for item in journal[1:]] == [
+        "Эскиз добавлен: операция 1 «Резка»", "Эскиз заменён: операция 1 «Резка»", "Эскиз убран: операция 1 «Резка»"]
+    assert [(item["diff"]["changes"][0]["old"], item["diff"]["changes"][0]["new"]) for item in journal[1:]] == [
+        ("", "эскиз.png"), ("эскиз.png", "эскиз-2.png"), ("эскиз-2.png", "")]
+    assert same["card_version"] == added["card_version"]
+    assert removed["card_version"] == nothing["card_version"] != replaced["card_version"]

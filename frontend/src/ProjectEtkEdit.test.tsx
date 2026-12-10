@@ -48,11 +48,16 @@ function mockApi(put?: (body: { version: number; operation: Record<string, unkno
   return calls;
 }
 
-it("opens «Править операцию» in a window titled by the Russian name, without the positional « — 1»", async () => {
+it("opens «Править операцию» in place of the sheet, titled by the Russian name, the card code only in the tooltip", async () => {
   mockApi();
   render(<EtkSheet card={issued} principal={technologist} onChange={vi.fn()} />);
   fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
-  const win = screen.getByRole("dialog", { name: "Правка операции 1 «Резка»" });
+  const win = screen.getByRole("region", { name: "Правка операции 1 «Резка»" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Печать / PDF" })).toBeNull();  // the rest of the sheet is hidden meanwhile
+  expect(within(win).getByText("614К.1 · КБ2 · ревизия 1")).toBeInTheDocument();
+  expect(win).not.toHaveTextContent("CUT_WIRE_auto");
+  expect(within(win).getByRole("heading", { level: 2 })).toHaveAttribute("title", "Карта операции CUT_WIRE_auto");
   expect(within(win).getByRole("button", { name: "Сохранить ревизию 2" })).toBeDisabled();
   expect(within(win).getByText("Изменений нет")).toBeInTheDocument();
   expect(within(win).queryByText(/Резка — 1/)).not.toBeInTheDocument();
@@ -64,7 +69,7 @@ it("an untouched operation sends nothing, and a server «no change» says so ins
   render(<EtkSheet card={issued} principal={technologist} onChange={onChange} />);
   fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
   fireEvent.keyDown(screen.getByLabelText("Шаг 1"), { key: "Escape" });
-  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: /^Правка операции/ })).not.toBeInTheDocument();
   expect(calls.some((call) => call.startsWith("PUT"))).toBe(false);
 
   // the form saw a change the server's normalization does not (same version back): «Изменений нет», no revision
@@ -81,7 +86,7 @@ it("a refused save keeps the window and the typed text with the server's reason"
   fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить ревизию 2" }));
-  const win = screen.getByRole("dialog", { name: "Правка операции 1 «Резка»" });
+  const win = screen.getByRole("region", { name: "Правка операции 1 «Резка»" });
   expect(await within(win).findByRole("alert")).toHaveTextContent("сейчас ревизия 2 (Орлова");
   expect(within(win).getByLabelText("Шаг 1")).toHaveValue("Отрезать провод по КД");
 });
@@ -119,4 +124,64 @@ it("reports typed-but-unsaved input to the page that holds the sheet (onDirtyCha
   fireEvent.click(screen.getByRole("button", { name: "Выйти без сохранения" }));
   expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   expect(onDirtyChange).toHaveBeenCalledTimes(2);
+});
+
+const sized: ProjectTechcard = { ...issued, document: { ...issued.document, operations: [{
+  ...(issued.document!.operations as Array<Record<string, unknown>>)[0], type: "cutWireStrip",
+  fields: { strip: { a: true, b: false, lenA: "5.5", lenB: "" } },
+}] } };
+
+it("a strip size equal by value («5,50» over «5,5») is no unsaved input; «Изменений нет» resets the fields", async () => {
+  const onDirtyChange = vi.fn();
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/sizes") && init?.method === "PATCH") return json(sized);  // the server: nothing changed
+    return json({ items: [] });
+  });
+  render(<EtkSheet card={sized} principal={technologist} onChange={vi.fn()} onDirtyChange={onDirtyChange} />);
+  const field = await screen.findByLabelText("Зачистка начала (сторона А), мм");
+  fireEvent.change(field, { target: { value: "5,50" } });
+  expect(onDirtyChange).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" })).toBeDisabled();
+
+  fireEvent.change(field, { target: { value: "6" } });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+  fireEvent.change(field, { target: { value: "5,5" } });
+  expect(onDirtyChange).toHaveBeenLastCalledWith(false);
+});
+
+it("a size refusal that names the field goes under that field", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith("/sizes") && init?.method === "PATCH") return json({ detail: "Зачистка начала (сторона А): число от 0 до 999,99 мм" }, 422);
+    return json({ items: [] });
+  });
+  render(<EtkSheet card={sized} principal={technologist} onChange={vi.fn()} />);
+  const field = await screen.findByLabelText("Зачистка начала (сторона А), мм");
+  fireEvent.change(field, { target: { value: "1000" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^число от 0 до 999,99 мм$/);
+  expect(field).toHaveAttribute("aria-invalid", "true");
+});
+
+it("«в шаблон» with the text unchanged: the template is saved, the ETK says no revision was made", async () => {
+  const edited: ProjectTechcard = { ...issued, manual_operation_keys: ["CUT_WIRE_auto::1::"], document: { ...issued.document, operations: [{
+    ...(issued.document!.operations as Array<Record<string, unknown>>)[0], template_id: "cut-wire", card_source: "edited",
+    edited: { at: "09.12.2026 10:00", by: "Орлова" },
+  }] } };
+  let sent: { to_template?: boolean } | null = null;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.includes("/operations/") && init?.method === "PUT") { sent = JSON.parse(String(init.body)); return json(edited); }
+    return json({ items: [] });
+  });
+  const onChange = vi.fn();
+  render(<EtkSheet card={edited} principal={technologist} onChange={onChange} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Сохранить также в шаблон/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить в шаблон" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Подтверждение сохранения" })).getByRole("button", { name: "Сохранить в шаблон" }));
+  expect(await screen.findByText("Шаблон операции сохранён · в ЭТК изменений нет, ревизия не создана")).toBeInTheDocument();
+  expect(sent!.to_template).toBe(true);
+  expect(onChange).not.toHaveBeenCalled();
 });

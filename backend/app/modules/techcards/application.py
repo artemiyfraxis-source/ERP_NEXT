@@ -14,6 +14,7 @@ import re
 from typing import Any, Protocol, Sequence
 from uuid import UUID, uuid4
 
+from app.shared.clock import MOSCOW, as_utc
 from app.shared.events import AuditEvent, OutboxMessage
 from app.shared.identity import Actor
 
@@ -25,16 +26,15 @@ from .operation_cards import (
     parse_operation_library,
     parse_operation_template,
 )
-from . import etk_derive
-from .etk_builder import _route_ops, build_etk, with_coax_connectors
+from .etk_builder import _route_ops, build_etk
 from .etk_live import (
     VIEW_KEYS, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
 )
 from .domain.route import RouteError, parse_route, route_json, route_totals
 from .domain.pf_split import validate_coax_finishing
 from .project_cards import (
-    operation_key, operation_aliases, resolved_operation_key, stale_manual_content, with_operation_fingerprints,
-    with_review_messages,
+    json_copy, operation_key, operation_aliases, resolved_operation_key, stale_manual_content,
+    with_operation_fingerprints, with_review_messages,
 )
 from .scheme_corrections import EVENT as SCHEME_CORRECTED, scheme_correction
 from .template_sheets import TemplateDraftConflict, make_template_id
@@ -48,6 +48,7 @@ class TechcardRepository(Protocol):
     def save(self, card: ProjectTechcard) -> None: ...
     def add_revision(self, revision: TechcardRevision) -> None: ...
     def revisions(self, card_id: UUID) -> Sequence[TechcardRevision]: ...
+    def last_revision(self, card_id: UUID) -> TechcardRevision | None: ...
 
 
 class OperationCardRepository(Protocol):
@@ -155,21 +156,26 @@ def _current(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectT
     if card is None:
         raise KeyError(f"Project techcard not found: {command.card_id}")
     if card.version != command.expected_version:
-        raise TechcardValidationError(_changed_meanwhile(uow, card))
+        raise TechcardValidationError(_changed_meanwhile(card, _last_revision(uow, card)))
     return card
 
 
-def _changed_meanwhile(uow: UnitOfWork, card: ProjectTechcard) -> str:
+def _last_revision(uow: UnitOfWork, card: ProjectTechcard) -> TechcardRevision | None:
+    """The header of an issued card's latest revision (no document read); None — a draft, none, or unreadable."""
+    if card.status is not TechcardStatus.ISSUED:
+        return None
+    try:
+        return uow.techcards.last_revision(card.id)
+    except Exception:  # noqa: BLE001 — the refusal itself must not fail on the journal read
+        return None
+
+
+def _changed_meanwhile(card: ProjectTechcard, last: TechcardRevision | None) -> str:
     """The refusal of a save made on an older version of the card (two people editing one ETK): who changed it and
-    what the card is now, so the second editor knows why and keeps the typed text (the form stays open)."""
-    last = None
-    if card.status is TechcardStatus.ISSUED:
-        try:
-            last = max(uow.techcards.revisions(card.id), key=lambda item: item.revision, default=None)
-        except Exception:  # noqa: BLE001 — the refusal itself must not fail on the journal read
-            last = None
+    what the card is now (Moscow time), so the second editor knows why and keeps the typed text (the form stays open)."""
     now = f"сейчас ревизия {card.revision}" if card.status is TechcardStatus.ISSUED else "сейчас черновик"
-    who = f" ({last.actor_name}, {last.occurred_at.strftime('%d.%m.%Y %H:%M')})" if last is not None and last.actor_name else ""
+    when = as_utc(last.occurred_at).astimezone(MOSCOW).strftime("%d.%m.%Y %H:%M") if last is not None else ""
+    who = f" ({last.actor_name}, {when})" if last is not None and last.actor_name else ""
     return (f"ЭТК {card.project} {card.item_index} изменилась после того, как вы открыли форму: {now}{who}. "
             "Ваши правки не сохранены — перенесите их в свежую ЭТК.")
 
@@ -525,7 +531,7 @@ def _edit_reason(operation: Mapping[str, Any]) -> str:
 
 # ── What a hand edit changed: the effective content of one operation, compared after normalization ──
 
-_SPACES = re.compile(r"[ \t ]+")
+_SPACES = re.compile(r"[ \t\u00a0]+")
 _DECIMAL_COMMA = re.compile(r"(?<=\d),(?=\d)")
 _NUMBER = re.compile(r"[+-]?\d+(?:\.\d+)?")
 STRIP_FIELDS = (("a", "lenA", "Зачистка начала (сторона А), мм"), ("b", "lenB", "Зачистка конца (сторона В), мм"))
@@ -534,10 +540,16 @@ STEP_KINDS = {"Операция": "Шаг", "Контроль": "Контрол�
 
 def _canon(value: object) -> str:
     """A text as compared: line ends, runs of spaces and the edges of every line do not count, nor does a decimal
-    comma against a point («0,5» = «0.5»); a bare number compares by value («5,50» = «5.5»)."""
+    comma against a point («0,5» = «0.5»). Everything else does: a tolerance or a size is an engineering quantity read
+    as written — «1,5» ≠ «1,50», «3» ≠ «+3»."""
     text = "" if value is None else str(value)
     lines = [_SPACES.sub(" ", line).strip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
-    text = _DECIMAL_COMMA.sub(".", "\n".join(lines).strip())
+    return _DECIMAL_COMMA.sub(".", "\n".join(lines).strip())
+
+
+def _canon_value(value: object) -> str:
+    """A quantity compared by value — a tool's consumption norm, a ПФ link's count per item: «0,50» = «0.5»."""
+    text = _canon(value)
     if _NUMBER.fullmatch(text):
         try:
             return format(Decimal(text).normalize(), "f")
@@ -547,14 +559,19 @@ def _canon(value: object) -> str:
 
 
 def _canon_tree(value: object) -> object:
-    """A JSON value as compared: texts and numbers by `_canon`, mappings regardless of key order."""
+    """A JSON value as compared: texts by `_canon`, numbers by value, mappings regardless of key order."""
     if isinstance(value, Mapping):
         return {str(key): _canon_tree(item) for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))}
     if isinstance(value, (list, tuple)):
         return [_canon_tree(item) for item in value]
     if isinstance(value, bool) or value is None:
         return value
-    return _canon(value)
+    return _canon_value(value)
+
+
+def _stored(value: object) -> str:
+    """A text as the ETK stores it, for the journal: only the edges trimmed (never the comparison's normal form)."""
+    return "" if value is None else str(value).strip()
 
 
 def _shown(value: str) -> str:
@@ -566,13 +583,15 @@ def _card_of(operation: Mapping[str, Any]) -> Mapping[str, Any]:
     return card if isinstance(card, Mapping) else {}
 
 
-def _step_lines(operation: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+def _step_lines(operation: Mapping[str, Any]) -> list[tuple[tuple[str, str, str], tuple[str, str, str]]]:
+    """The steps that count: (compared, as stored) — kind, text, tolerance («-» = none)."""
     steps = []
     for step in _card_of(operation).get("steps") or []:
         if not isinstance(step, Mapping) or not _canon(step.get("text")):
             continue
-        tolerance = _canon(step.get("tolerance"))
-        steps.append((str(step.get("kind") or "Операция").strip(), _canon(step.get("text")), "" if tolerance == "-" else tolerance))
+        kind = str(step.get("kind") or "Операция").strip()
+        tolerance = "" if _canon(step.get("tolerance")) == "-" else _stored(step.get("tolerance"))
+        steps.append(((kind, _canon(step.get("text")), _canon(tolerance)), (kind, _stored(step.get("text")), tolerance)))
     return steps
 
 
@@ -582,43 +601,41 @@ def _step_text(step: tuple[str, str, str]) -> str:
     return f"{prefix}{text}" + (f" (допуск: {tolerance})" if tolerance else "")
 
 
-def _tool_lines(operation: Mapping[str, Any]) -> dict[str, list[str]]:
+def _tool_lines(operation: Mapping[str, Any]) -> dict[str, list[tuple[tuple[str, ...], str]]]:
     """Tooling by section, in its order inside the section (the numbering is per section, so the order of the sections
-    in the list does not count)."""
-    sections: dict[str, list[str]] = {}
+    in the list does not count): (compared, the line as stored)."""
+    sections: dict[str, list[tuple[tuple[str, ...], str]]] = {}
     for tool in _card_of(operation).get("tooling") or []:
         if not isinstance(tool, Mapping) or not _canon(tool.get("name")):
             continue
-        parts = [_canon(tool.get("name"))]
+        key: list[str] = [_canon(tool.get("name")), _canon(tool.get("inventory_number"))]
+        parts = [_stored(tool.get("name"))]
         if _canon(tool.get("inventory_number")):
-            parts.append(f"инв. № {_canon(tool.get('inventory_number'))}")
-        for key in ("program", "parameters"):
-            if _canon(tool.get(key)) and _canon(tool.get(key)) != "-":
-                parts.append(_canon(tool.get(key)))
+            parts.append(f"инв. № {_stored(tool.get('inventory_number'))}")
+        for name in ("program", "parameters"):
+            compared = _canon(tool.get(name))
+            key.append("" if compared == "-" else compared)
+            if compared and compared != "-":
+                parts.append(_stored(tool.get(name)))
+        key += [_canon_value(tool.get("norm")), _canon(tool.get("unit"))]
         if _canon(tool.get("norm")):
-            parts.append(" ".join(part for part in (_shown(_canon(tool.get("norm"))), _canon(tool.get("unit"))) if part))
-        sections.setdefault(str(tool.get("section") or "Инструмент").strip(), []).append(" · ".join(parts))
+            parts.append(" ".join(part for part in (_stored(tool.get("norm")), _stored(tool.get("unit"))) if part))
+        sections.setdefault(str(tool.get("section") or "Инструмент").strip(), []).append((tuple(key), " · ".join(parts)))
     return sections
 
 
 def _strip_values(operation: Mapping[str, Any]) -> dict[str, str]:
     fields = operation.get("fields") if isinstance(operation.get("fields"), Mapping) else {}
     strip = fields.get("strip") if isinstance(fields.get("strip"), Mapping) else {}
-    return {key: _canon(strip.get(key)) for _, key, _ in STRIP_FIELDS}
-
-
-def _other_fields(operation: Mapping[str, Any]) -> object:
-    fields = dict(operation.get("fields")) if isinstance(operation.get("fields"), Mapping) else {}
-    if isinstance(fields.get("strip"), Mapping):
-        fields["strip"] = {key: value for key, value in fields["strip"].items() if key not in ("lenA", "lenB")}
-    return _canon_tree(fields)
+    return {key: _stored(strip.get(key)) for _, key, _ in STRIP_FIELDS}
 
 
 def operation_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, Any]]:
     """What a hand edit changed in one operation, for the revision journal: [{operation_key, label, field, old, new}]
-    with the field in Russian (the shape `etk_refresh` writes). Compared is what the edit can change and fitters read —
-    the card (safety, tooling by section, steps with their kind and tolerance, defects) and the operation's parameters
-    (`fields`, the strip sizes by name) — after `_canon`; empty rows do not count. Nothing effective — []."""
+    with the field in Russian (the shape `etk_refresh` writes). Compared is what an edit can change and fitters read —
+    the card (safety, tooling by section, steps with their kind and tolerance, defects) and the strip sizes — texts by
+    `_canon` (a tolerance and a strip size as written), a tool's norm by value; empty rows do not count. `old` / `new`
+    are the texts as stored (edges trimmed), never the compared form. Nothing effective — []."""
     key = operation_key(dict(after))
     label = operation_label(after)
     changes: list[dict[str, Any]] = []
@@ -628,43 +645,38 @@ def operation_changes(before: Mapping[str, Any], after: Mapping[str, Any]) -> li
 
     old_card, new_card = _card_of(before), _card_of(after)
     if _canon(old_card.get("safety")) != _canon(new_card.get("safety")):
-        add("Требование безопасности", _canon(old_card.get("safety")), _canon(new_card.get("safety")))
+        add("Требование безопасности", _stored(old_card.get("safety")), _stored(new_card.get("safety")))
     old_tools, new_tools = _tool_lines(before), _tool_lines(after)
     for section in dict.fromkeys([*old_tools, *new_tools]):
-        if old_tools.get(section, []) != new_tools.get(section, []):
-            add(section, old_tools.get(section, []), new_tools.get(section, []))
+        old_rows, new_rows = old_tools.get(section, []), new_tools.get(section, [])
+        if [row for row, _ in old_rows] != [row for row, _ in new_rows]:
+            add(section, [line for _, line in old_rows], [line for _, line in new_rows])
     old_steps, new_steps = _step_lines(before), _step_lines(after)
-    matcher = difflib.SequenceMatcher(a=old_steps, b=new_steps, autojunk=False)
+    matcher = difflib.SequenceMatcher(a=[step for step, _ in old_steps], b=[step for step, _ in new_steps], autojunk=False)
     for tag, i1, i2, j1, j2 in matcher.get_opcodes():
         if tag == "equal":
             continue
         # A replaced run pairs step for step; what is left over is removed or added.
         paired = min(i2 - i1, j2 - j1) if tag == "replace" else 0
         for offset in range(paired):
-            old, new = old_steps[i1 + offset], new_steps[j1 + offset]
+            (old, old_text), (new, new_text) = old_steps[i1 + offset], new_steps[j1 + offset]
             number = j1 + offset + 1
             if old[0] != new[0]:
                 add(f"Шаг {number}: тип", STEP_KINDS.get(old[0], old[0]), STEP_KINDS.get(new[0], new[0]))
             if old[1] != new[1]:
-                add(f"Шаг {number}", old[1], new[1])
+                add(f"Шаг {number}", old_text[1], new_text[1])
             if old[2] != new[2]:
-                add(f"Шаг {number}: допуск", old[2], new[2])
+                add(f"Шаг {number}: допуск", old_text[2], new_text[2])
         for index in range(i1 + paired, i2):
-            add(f"Шаг {index + 1} убран", _step_text(old_steps[index]), "")
+            add(f"Шаг {index + 1} убран", _step_text(old_steps[index][1]), "")
         for index in range(j1 + paired, j2):
-            add(f"Шаг {index + 1} добавлен", "", _step_text(new_steps[index]))
+            add(f"Шаг {index + 1} добавлен", "", _step_text(new_steps[index][1]))
     if _canon(old_card.get("defects")) != _canon(new_card.get("defects")):
-        add("Типовые дефекты", _canon(old_card.get("defects")), _canon(new_card.get("defects")))
+        add("Типовые дефекты", _stored(old_card.get("defects")), _stored(new_card.get("defects")))
     old_strip, new_strip = _strip_values(before), _strip_values(after)
     for _, name, field in STRIP_FIELDS:
-        if old_strip[name] != new_strip[name]:
+        if _canon(old_strip[name]) != _canon(new_strip[name]):
             add(field, _shown(old_strip[name]), _shown(new_strip[name]))
-    if _other_fields(before) != _other_fields(after):
-        named = [item for item in etk_derive.document_diff(
-            {"operations": [{**before, "card": None}]}, {"operations": [{**after, "card": None}]},
-        ) if item["field"] in ("Заглубление контакта", "Норма КСВН", "Параметры операции")]
-        for item in named or [{"field": "Параметры операции", "old": "", "new": "изменены"}]:
-            add(item["field"], item["old"], item["new"])
     return changes
 
 
@@ -685,7 +697,8 @@ def _card_to_template(
 ) -> dict[str, Any]:
     """«Сохранить также в шаблон»: the edited card written into the operation's template (one template per operation
     code, as «Шаблоны техкарт» saves it), in the same unit of work. What the technologist
-    left as shown goes back with the template's placeholders (etk_live.template_record). Returns the ETK document
+    left as shown goes back with the template's placeholders (etk_live.template_record); a record the template already
+    holds is not written again (no template change, no journal line). Returns the ETK document
     stamped with the template versions its cards were filled from before the edit, so every operation of this
     template — this one included — is filled anew from the edited template on read."""
     document = current.document or {}
@@ -700,31 +713,60 @@ def _card_to_template(
         edit = normalize_record_edit(template_record(template, filled, card))
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
-    uow.operation_cards.edit(template.code, edit, changed_at=command.now, changed_by=command.actor.name)
-    uow.audit.add(AuditEvent(
-        id=uuid4(),
-        aggregate_id=UUID("00000000-0000-0000-0000-000000000018"),
-        event_type="techcards.operation_record_edited",
-        actor=command.actor,
-        occurred_at=command.now,
-        details={"code": template.code, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling)),
-                 "from_etk": f"{current.project} {current.item_index}"},
-    ))
+    if (edit.safety, edit.defects, tuple(edit.steps), tuple(edit.tooling)) != (
+            template.safety, template.defects, tuple(template.steps), tuple(template.tooling)):
+        uow.operation_cards.edit(template.code, edit, changed_at=command.now, changed_by=command.actor.name)
+        uow.audit.add(AuditEvent(
+            id=uuid4(),
+            aggregate_id=UUID("00000000-0000-0000-0000-000000000018"),
+            event_type="techcards.operation_record_edited",
+            actor=command.actor,
+            occurred_at=command.now,
+            details={"code": template.code, "steps": str(len(edit.steps)), "tooling": str(len(edit.tooling)),
+                     "from_etk": f"{current.project} {current.item_index}"},
+        ))
     source = document.get("source") if isinstance(document.get("source"), dict) else {}
     return {**document, "source": {**source, "templates": seen_versions(document, templates, current.updated_at)}}
 
 
+# What a hand edit may change in a stored operation: the card's texts (the edit window) and the strip sizes of a wire
+# cut (the setup technician's correction). The rest of an operation is the generator's.
+EDITABLE_CARD = ("safety", "defects", "steps", "tooling")
+EDITABLE_STRIP = ("lenA", "lenB")
+
+
+def _stored_op(card: ProjectTechcard, key: str) -> dict[str, Any] | None:
+    document = with_operation_fingerprints(card.document) or {}
+    return next((item for item in document.get("operations") or [] if operation_key(item) == key), None)
+
+
+def applied_edit(stored: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, Any]:
+    """The operation to store: the STORED one with only the editable parts taken from what the client sent (the card's
+    safety, defects, steps, tooling — or the whole card where none was stored; the strip lengths). Whatever else came back with it — the screen's ГРН and kit
+    request on the parts (`attach_parts`), housings, coax connector fields, view labels — is never stored."""
+    result = json_copy(dict(stored))
+    sent_card = sent.get("card")
+    if isinstance(sent_card, Mapping):
+        if not isinstance(result.get("card"), dict):
+            # An operation stored without a card gets the one sent (under its name), as a library record would.
+            result["card"] = {"name": sent_card.get("name")}
+        result["card"].update({name: json_copy(sent_card[name]) for name in EDITABLE_CARD if name in sent_card})
+    sent_fields = sent.get("fields") if isinstance(sent.get("fields"), Mapping) else {}
+    sent_strip = sent_fields.get("strip")
+    fields = result.get("fields")
+    if isinstance(sent_strip, Mapping) and isinstance(fields, dict) and isinstance(fields.get("strip"), dict):
+        fields["strip"].update({name: sent_strip[name] for name in EDITABLE_STRIP if name in sent_strip})
+    return result
+
+
 def _stored_operation(current: ProjectTechcard, key: str, actor: Actor) -> dict[str, Any] | None:
-    """The operation as stored, normalized the way an edit of it is (`_edited_operation`) and with the view's coax
-    connector fields (`with_coax_connectors`) — the form sends what the screen showed; None — not found or no card."""
-    document = with_operation_fingerprints(current.document) or {}
-    stored = next((item for item in document.get("operations") or [] if operation_key(item) == key), None)
+    """The operation as stored, normalized the way an edit of it is (`_edited_operation`); None — not found or no
+    card."""
+    stored = _stored_op(current, key)
     if stored is None or not isinstance(stored.get("card"), dict):
         return None
-    config = document.get("build_config")
-    shown = with_coax_connectors(stored, config) if isinstance(config, Mapping) else stored
     try:
-        return _edited_operation(dict(shown), actor, current.updated_at, stamp=False)
+        return _edited_operation(dict(stored), actor, current.updated_at, stamp=False)
     except TechcardValidationError:
         return None
 
@@ -735,28 +777,63 @@ def _hand_edited(card: ProjectTechcard, key: str) -> bool:
     return any(_same_key(item, key) and item.get("edited") for item in (card.document or {}).get("operations") or [])
 
 
+def _already_saved(card: ProjectTechcard, command: EditTechcardOperationCommand,
+                   last: TechcardRevision | None) -> bool:
+    """A retry of an edit whose answer was lost: the card's current revision is this person's edit of this operation
+    and the operation already holds exactly what is sent — the save is done, not refused."""
+    if (last is None or card.status is not TechcardStatus.ISSUED or last.revision != card.revision
+            or last.source != "manual" or last.actor_name != command.actor.name):
+        return False
+    touched = {str(item.get("operation_key") or "") for item in ((last.diff or {}).get("changes") or [])
+               if isinstance(item, Mapping)}
+    if touched != {command.operation_key}:
+        return False
+    stored = _stored_op(card, command.operation_key)
+    before = _stored_operation(card, command.operation_key, command.actor)
+    if stored is None or before is None:
+        return False
+    try:
+        sent = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now, stamp=False)
+    except TechcardValidationError:
+        return False
+    return operation_changes(before, sent) == []
+
+
 def edit_project_operation(command: EditTechcardOperationCommand, uow: UnitOfWork) -> ProjectTechcard:
     """«Править операцию» of an issued ETK (also the strip sizes of the setup technician): a real change is exactly one
     new revision whose journal line names the operation and whose `diff` lists every field old → new; a save that
     changes nothing effective (`operation_changes` is empty: same texts after normalization, empty rows dropped) writes
-    nothing at all — no revision, no override, no ТД change, no audit, no notice — and returns the card as it is (same
-    version: the screen says «Изменений нет»)."""
+    nothing to the ETK — no revision, no override, no ТД change, no notice — and returns the card as it is (same
+    version: the screen says «Изменений нет»). Only the editable parts of the sent operation are applied to the stored
+    one (`applied_edit`). «Сохранить также в шаблон» with nothing changed in the operation updates only the template
+    (its own journal); the operation stays where it was (a hand edit stays one: its mark lives in the revisioned
+    document). A retry of a save already stored (lost answer) returns that revision."""
     with uow:
-        current = _current(command, uow)
-        operation = _edited_operation(command.operation, command.actor, command.now, stamp=not command.to_template)
+        current = uow.techcards.get(command.card_id)
+        if current is None:
+            raise KeyError(f"Project techcard not found: {command.card_id}")
+        if current.version != command.expected_version:
+            last = _last_revision(uow, current)
+            if _already_saved(current, command, last):
+                return current
+            raise TechcardValidationError(_changed_meanwhile(current, last))
+        stored = _stored_op(current, command.operation_key) if current.status is TechcardStatus.ISSUED else None
+        if stored is None:
+            # The domain's refusal: not built, not issued, or no such operation.
+            current.edit_operation(command.operation_key, dict(command.operation), command.now)
+            raise TechcardValidationError("Операция ЭТК не найдена")
+        operation = _edited_operation(applied_edit(stored, command.operation), command.actor, command.now,
+                                      stamp=not command.to_template)
         updated = current.edit_operation(command.operation_key, operation, command.now, live=command.to_template)
         operation = next(item for item in updated.document["operations"] if operation_key(item) == command.operation_key)
         before = _stored_operation(current, command.operation_key, command.actor)
         changes = operation_changes(before, operation) if before is not None else None
-        if changes == [] and command.to_template and _hand_edited(current, command.operation_key):
-            # The hand edit as it is goes into the template: the operation follows its template again — the
-            # document's source changes, so it is a revision even with the same texts.
-            changes = [{"operation_key": command.operation_key, "label": operation_label(operation),
-                        "field": "Откуда карточка", "old": "правка в этой ЭТК", "new": "шаблон операции"}]
         if changes == []:
+            if command.to_template and _hand_edited(current, command.operation_key):
+                # The hand edit as it is goes into the template; the ETK itself does not change — no revision.
+                _card_to_template(current, command, operation["card"], uow)
+                uow.commit()
             return current
-        stored = next((item for item in (current.document or {}).get("operations") or []
-                       if operation_key(item) == command.operation_key), {})
         # The edit rides along with the inputs; an edit that went into the template too follows the template again.
         updated = _with_operation_override(updated, command.operation_key, None if command.to_template else {
             "operation": operation,

@@ -282,25 +282,26 @@ def test_save_to_template_updates_the_template_and_keeps_the_operation_live(oper
     assert revisions[-1]["reason"].endswith("— и в шаблон")
 
 
-def test_save_to_template_of_a_hand_edited_operation_makes_it_live_again(operation_library_api):
+def test_save_to_template_of_an_unchanged_hand_edit_updates_only_the_template(operation_library_api):
+    """«Сохранить также в шаблон» with the hand-edited text left as it is (coordinator 10.12, TC-ETK): the template
+    takes the edit (journaled on the template), the ETK does not change — no revision, no ТД change; the operation
+    stays a hand edit (its mark is part of the revisioned document, so it cannot move without a revision)."""
     client = operation_library_api
     _seed(client, [_cut_template()])
     card = _issued(client)
     first = _edit(client, card, "Отрезать по месту").json()
 
-    # the hand-edited step is left as it is in the form — it is the edit, so it goes into the template as typed
     saved = _edit(client, first, "Отрезать по месту", to_template=True).json()
     template = client.get("/api/techcards/templates/cut-wire").json()["document"]
-    later = put_card(client, "/api/techcards/templates/cut-wire", {
-        **EDIT, "steps": [{"kind": "Операция", "text": "Резать {{WIRE_NAME}}", "tolerance": ""}],
-    })
+    revisions = client.get(f"/api/techcards/projects/{card['id']}/revisions").json()["items"]
+    again = _edit(client, first, "Отрезать по месту", to_template=True)
 
     assert [step["text"] for step in template["steps"]] == ["Отрезать по месту", "Проверить длину"]
-    assert saved["manual_operation_keys"] == []
-    assert saved["document"]["operations"][0]["card_source"] == TEMPLATE
-    assert later.status_code == 200
-    op = _read(client, card)["document"]["operations"][0]
-    assert op["card_source"] == TEMPLATE and op["card"]["steps"][0]["text"] == "Отрезать по месту"
+    assert (saved["version"], saved["revision"]) == (first["version"], first["revision"])
+    assert [item["revision"] for item in revisions] == [1, 2]
+    assert saved["manual_operation_keys"] == first["manual_operation_keys"] != []
+    assert saved["document"]["operations"][0]["card_source"] == EDITED
+    assert again.status_code == 200 and again.json()["version"] == first["version"]
 
 
 def test_a_template_gone_from_the_library_leaves_the_copy(operation_library_api):

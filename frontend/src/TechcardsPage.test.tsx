@@ -296,7 +296,9 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
   openLinked(issuedEtk);
   render(<TechcardsPage principal={engineer} view="projects" />);
   fireEvent.click(await screen.findByRole("button", { name: /Править/ }));
-  expect(screen.getByRole("dialog", { name: /^Правка операции 1/ })).toBeInTheDocument();
+  // правка — на месте листа ЭТК в том же окне, не окном поверх окна
+  expect(screen.getByRole("region", { name: /^Правка операции 1/ })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: /^Правка операции/ })).toBeNull();
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
   fireEvent.click(screen.getByRole("button", { name: "＋ Контроль" }));
   fireEvent.change(screen.getByLabelText("Шаг 2"), { target: { value: "Измерить длину" } });
@@ -1005,7 +1007,43 @@ it("«Операции»: no own-column tools without the reference edit right",
   expect(document.querySelector("td.dt-editable")).toBeNull();
 });
 
-it("TC-PAGE: × on the ETK window with an open operation edit asks before closing", async () => {
+it("TC-ETK: the operation edit replaces the ETK window's body; after «Отмена» or «Изменений нет» × closes the window without asking", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/techcards/projects") return json({ items: [summary(issuedEtk)] });
+    if (path === `/api/techcards/projects/${issuedEtk.id}`) return json(issuedEtk);
+    if (path.endsWith("/revisions")) return json({ items: [] });
+    if (path.includes("/operations/") && init?.method === "PUT") return json(issuedEtk);  // the server: no change
+    return json({});
+  });
+  openLinked(issuedEtk);
+
+  render(<TechcardsPage principal={engineer} view="projects" />);
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
+  fireEvent.click(await within(dialog).findByRole("button", { name: /Править/ }));
+  // the edit is the window's body: no window head, no second window; only a question may sit on top
+  const edit = within(dialog).getByRole("region", { name: /^Правка операции 1/ });
+  expect(within(dialog).queryByRole("button", { name: "Закрыть" })).toBeNull();
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+
+  // typed, then «Отмена» → «Выйти без сохранения» → back on the ETK; × closes at once
+  fireEvent.change(within(edit).getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
+  fireEvent.click(within(edit).getByRole("button", { name: "Отмена" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Несохранённая правка операции" })).getByRole("button", { name: "Выйти без сохранения" }));
+  expect(within(dialog).queryByRole("region", { name: /^Правка операции/ })).toBeNull();
+
+  // a change the server finds none: «Изменений нет», and × still closes at once
+  fireEvent.click(within(dialog).getByRole("button", { name: /Править/ }));
+  fireEvent.change(within(dialog).getByLabelText("Шаг 1"), { target: { value: "Отрезать провод." } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сохранить ревизию 2" }));
+  expect(await within(dialog).findByText("Изменений нет — ревизия не создана")).toBeInTheDocument();
+  await waitFor(() => expect(within(dialog).queryByRole("region", { name: /^Правка операции/ })).toBeNull());
+  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(window.location.search).toBe("?section=techcards");
+});
+
+it("TC-ETK: typed input in the operation edit makes the window ask before it closes (the edit reports it)", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/techcards/projects") return json({ items: [summary(issuedEtk)] });
@@ -1014,18 +1052,16 @@ it("TC-PAGE: × on the ETK window with an open operation edit asks before closin
     return json({});
   });
   openLinked(issuedEtk);
-
   render(<TechcardsPage principal={engineer} view="projects" />);
   const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
   fireEvent.click(await within(dialog).findByRole("button", { name: /Править/ }));
-  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
-  const ask = await screen.findByRole("dialog", { name: "Несохранённые правки" });
+  fireEvent.change(within(dialog).getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
+  // Esc in the field: the edit asks (its own question), the ETK window stays
+  fireEvent.keyDown(within(dialog).getByLabelText("Шаг 1"), { key: "Escape" });
+  const ask = await screen.findByRole("dialog", { name: "Несохранённая правка операции" });
   fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к правке" }));
+  expect(within(dialog).getByLabelText("Шаг 1")).toHaveValue("Отрезать провод по КД");
   expect(screen.getByRole("dialog", { name: "ЭТК P-100 · 01" })).toBeInTheDocument();
-  fireEvent.click(within(dialog).getAllByRole("button", { name: "Закрыть" })[0]);
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Несохранённые правки" })).getByRole("button", { name: "Закрыть без сохранения" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(window.location.search).toBe("?section=techcards");
 });
 
 it("TC-PAGE: ?op=<код> opens that operation card over the table", async () => {

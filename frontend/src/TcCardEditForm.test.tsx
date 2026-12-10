@@ -202,12 +202,14 @@ it("saves a real change once, and keeps the typed text with the refusal when the
   expect(screen.getByLabelText("Шаг 1")).toHaveValue("Включить станок и проверить нож.");
 });
 
-it("opens as a window with the title, × and one primary button; × asks on unsaved input", () => {
+it("opens in place of the sheet with the title, × and one primary button; × asks on unsaved input", () => {
   const onCancel = vi.fn();
   render(<TcCardEditForm code="CUT_WIRE_auto" initial={card()} onCancel={onCancel} onSave={vi.fn()} requireChange
-    saveLabel="Сохранить ревизию 2" window={{ title: "Правка операции 1 «Резка»", subtitle: "614К.1 · КБ2 · ревизия 1" }} />);
-  const win = screen.getByRole("dialog", { name: "Правка операции 1 «Резка»" });
-  expect(within(win).getByRole("heading", { level: 2, name: "Правка операции 1 «Резка»" })).toBeInTheDocument();
+    saveLabel="Сохранить ревизию 2" window={{ title: "Правка операции 1 «Резка»", subtitle: "614К.1 · КБ2 · ревизия 1", tooltip: "Карта операции CUT_WIRE_auto" }} />);
+  const win = screen.getByRole("region", { name: "Правка операции 1 «Резка»" });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(within(win).getByRole("heading", { level: 2, name: "Правка операции 1 «Резка»" })).toHaveAttribute("title", "Карта операции CUT_WIRE_auto");
+  expect(win).not.toHaveTextContent("CUT_WIRE_auto");
   expect(within(win).queryByRole("button", { name: "Закрыть" })).not.toBeInTheDocument();
   fireEvent.change(within(win).getByLabelText("Шаг 2"), { target: { value: "Тестовый рез." } });
   fireEvent.click(within(win).getByRole("button", { name: "Закрыть правку" }));
@@ -224,4 +226,24 @@ it("asks in an ERP window before saving into the template too", async () => {
   const ask = screen.getByRole("dialog", { name: "Подтверждение сохранения" });
   fireEvent.click(within(ask).getByRole("button", { name: "Сохранить ревизию 2 и шаблон" }));
   await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
+});
+
+
+it("a server refusal about a step goes under that step; the bottom says which field to fix", async () => {
+  const onSave = vi.fn(async () => { throw new Error("Шаг 2: тип «Иное» — нужен «Операция» или «Контроль»"); });
+  render(<TcCardEditForm code="X" initial={card()} onCancel={vi.fn()} onSave={onSave} requireChange saveLabel="Сохранить ревизию 2"
+    window={{ title: "Правка операции 1 «Резка»" }} />);
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Включить станок и проверить нож." } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ревизию 2" }));
+  const alerts = await screen.findAllByRole("alert");
+  expect(alerts.map((alert) => alert.textContent)).toEqual(["тип «Иное» — нужен «Операция» или «Контроль»", "Не сохранено: исправьте шаг 2"]);
+  expect(screen.getByLabelText("Шаг 2")).toHaveAttribute("aria-invalid", "true");
+});
+
+it("«в шаблон» without a text change names what it does: «Сохранить в шаблон», no revision", () => {
+  render(<TcCardEditForm code="X" initial={card()} onCancel={vi.fn()} onSave={vi.fn()} requireChange extraChanged
+    saveLabel="Сохранить ревизию 2 и шаблон" extraLabel="Сохранить в шаблон" />);
+  expect(screen.getByRole("button", { name: "Сохранить в шаблон" })).toBeEnabled();
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Включить станок и проверить нож." } });
+  expect(screen.getByRole("button", { name: "Сохранить ревизию 2 и шаблон" })).toBeEnabled();
 });

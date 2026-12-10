@@ -697,13 +697,21 @@ function hasStripSizes(operation: EtkOperation) {
   return STRIP_CUTS.includes(String(operation.type ?? "")) && stripSides(operation).sides.length > 0;
 }
 
+/** Размер зачистки, как его сравнивает сервер (techcards/api.py `edit_project_etk_sizes`): число по значению — «5,50» = «5,5»;
+ *  не число — как набрано (сервер его отклонит). */
+export function sizeValue(text: string): string {
+  const value = text.trim().replace(",", ".");
+  return /^[+-]?\d+(\.\d+)?$/.test(value) ? String(Number(value)) : value;
+}
+
 function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: ProjectTechcard; operation: EtkOperation; onSaved: (updated: ProjectTechcard) => void; onStart?: () => void; onDirty?: (dirty: boolean) => void }) {
   const { strip, sides } = stripSides(operation);
   const initial = Object.fromEntries(sides.map(([, len, key]) => [key, String(strip[len] ?? "").replace(".", ",")]));
   const [values, setValues] = useState<Record<string, string>>(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const changed = sides.filter(([, , key]) => (values[key] ?? "").trim() !== initial[key]);
+  // Правка — только другое значение: «5,50» поверх «5,5» не правка, флаг «не сохранено» не встаёт.
+  const changed = sides.filter(([, , key]) => sizeValue(values[key] ?? "") !== sizeValue(initial[key]));
   const reportDirty = useRef(onDirty);
   reportDirty.current = onDirty;
   const dirty = changed.length > 0;
@@ -714,18 +722,25 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
     onStart?.();
     setBusy(true); setError("");
     try {
-      onSaved(await techcardsApi.editSizes(card.id, card.version, etkOperationKey(operation),
-        Object.fromEntries(changed.map(([, , key]) => [key, values[key].trim()]))));
+      const updated = await techcardsApi.editSizes(card.id, card.version, etkOperationKey(operation),
+        Object.fromEntries(changed.map(([, , key]) => [key, values[key].trim()])));
+      // «Изменений нет» (та же версия): поля — как в ЭТК, несохранённого нет.
+      if (updated.version === card.version) setValues(initial);
+      onSaved(updated);
     } catch (reason) { setError(failureText(reason, "Размеры не сохранены")); } finally { setBusy(false); }
   }
+  // Отказ о поле («Зачистка начала (сторона А): …») — под этим полем; иначе строкой под кнопкой.
+  const errorSide = sides.find(([, , , label]) => error.startsWith(`${label.split(",")[0]}:`));
   // In the operation header, next to the strip values it changes: two short inputs and one button.
-  return <div className="etk-sizes" role="group" aria-label="Размеры зачистки">
+  return <div className="etk-sizes" role="group" aria-label="Размеры зачистки" data-reports-dirty="">
     {sides.map(([, , key, label]) => <label key={key}><small>{label}</small>
-      <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => setValues({ ...values, [key]: event.target.value })} />
+      <input inputMode="decimal" value={values[key]} disabled={busy} onChange={(event) => { setValues({ ...values, [key]: event.target.value }); setError(""); }}
+        aria-invalid={errorSide?.[2] === key || undefined} aria-describedby={errorSide?.[2] === key ? `etk-size-error-${key}` : undefined} />
+      {errorSide?.[2] === key && <small id={`etk-size-error-${key}`} className="tc-field-error" role="alert">{error.slice(error.indexOf(":") + 1).trim()}</small>}
     </label>)}
     <button type="button" className="primary small" disabled={busy || !changed.length} onClick={() => void save()}>
       Сохранить размеры — ревизия {card.revision + 1}</button>
-    {error && <p className="error-banner" role="alert">{error}</p>}
+    {error && !errorSide && <p className="error-banner" role="alert">{error}</p>}
   </div>;
 }
 
@@ -733,7 +748,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
+function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true }: {
   allowMachineLoad?: boolean;
   /** ЭТК у стола монтажника (редизайн 10.12): сначала операция, схема ПФ и станки задания — свёрнутыми строками ниже. */
   bench?: boolean;
@@ -743,7 +758,9 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   setupUnits?: EtkSetupUnit[];
   /** Карточка ПФ в окне (`EtkSheet` в виде задания) читает ту же ЭТК; задания проекта — для кнопки «Открыть задание». */
   principal?: Principal; taskIds?: Record<string, string>;
-  card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard) => void; onRouteSaved: (updated: ProjectTechcard) => void;
+  card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard, template?: boolean) => void; onRouteSaved: (updated: ProjectTechcard) => void;
+  /** Идёт правка операции: она на месте листа, остальное на листе скрыто. */
+  onEditing?: (editing: boolean) => void;
   /** Действие на листе началось: прежнее «Операция сохранена» над ним уже не про него (обход 08.12, TC-15). */
   onAction?: () => void;
   /** Набранное и не сохранённое на листе (правка операции, размеры зачистки): `source` — что именно. */
@@ -762,6 +779,17 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   // «Открыть ЭТК этого ПФ»: документ одного ПФ — вид задания (его операции, схема, куда какой провод) в окне.
   const [pfDoc, setPfDoc] = useState<string | null>(null);
   const main = useRef<HTMLDivElement>(null);
+  const reportEditing = useRef(onEditing);
+  reportEditing.current = onEditing;
+  const editingNow = editing && Boolean(list[Math.min(selected, list.length - 1)]?.card);
+  const wasEditing = useRef(false);
+  useEffect(() => {
+    reportEditing.current?.(editingNow);
+    // Правка закрылась — назад к той же операции листа (окно ЭТК прокручено к ней).
+    if (wasEditing.current && !editingNow) requestAnimationFrame(() => main.current?.scrollIntoView?.({ block: "start" }));
+    wasEditing.current = editingNow;
+  }, [editingNow]);
+  useEffect(() => () => reportEditing.current?.(false), []);
   if (!list.length) return null;
   const index = Math.min(selected, list.length - 1);
   const operation = list[index];
@@ -792,7 +820,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     }, toTemplate);
     setEditing(false);
     setToTemplate(false);
-    onSaved(updated);
+    onSaved(updated, toTemplate);
   }
 
   // Схема ПФ — навигация ЭТК (владелец 17.10): блок ПФ с эскизом и операциями, щелчок по операции открывает её ниже.
@@ -839,6 +867,35 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     })}</div></>;
   }
 
+  // «Править операцию» — на месте листа ЭТК (стандарт окна 09.12: окно над окном — только вопрос): строка таблицы,
+  // схема ПФ и «Назад / Далее» на время правки скрыты, набранное не пропадает молча; «Отмена» / × / Esc — назад к листу.
+  if (editing && operation.card) return <TcCardEditForm
+      key={`${card.id}:${etkOperationKey(operation)}`}
+      code={opCode(operation)}
+      number={operation.position || index + 1}
+      nameEditable={false}
+      initial={editDraft(operationName(operation), operation.card)}
+      window={{
+        title: `Правка операции ${operation.position || index + 1} «${operationName(operation)}»`,
+        subtitle: `${card.project} · ${card.item_index} · ревизия ${card.revision}`,
+        tooltip: opCode(operation) ? `Карта операции ${opCode(operation)}` : undefined,
+      }}
+      requireChange
+      extraChanged={toTemplate && (Boolean(operation.edited) || operation.card_source === "edited")}
+      saveLabel={`Сохранить ревизию ${card.revision + 1}${toTemplate ? " и шаблон" : ""}`}
+      // Текст правки не менялся — в ЭТК нечего ревизовать, в шаблон уходит прежняя правка этой ЭТК.
+      extraLabel="Сохранить в шаблон"
+      confirmSave={toTemplate ? ETK_TO_TEMPLATE_CONFIRM : ""}
+      extra={canTemplate && record(operation).template_id && operation.card_source !== "snapshot" ? <label className="tc-to-template">
+        <input type="checkbox" checked={toTemplate} onChange={(event) => setToTemplate(event.target.checked)} /> Сохранить также в шаблон
+      </label> : null}
+      context={editContext(operation, String(record(card.document?.kit).part_quantity ?? ""),
+        uploaded ? sketchUrl(etkOperationKey(operation), uploaded.uploaded_at) : "")}
+      onCancel={() => { setEditing(false); setToTemplate(false); }}
+      onSave={save}
+      onDirtyChange={onDirty ? (dirty) => onDirty("operation", dirty) : undefined}
+    />;
+
   const navigation = grouped && route ? (pfEditing
     ? <EtkPfList card={card} list={list} selected={index} onSaved={onRouteSaved} onClose={() => setPfEditing(false)}
       onPick={(position) => { setSelected(position); setEditing(false); }} title={etkTitle} sub={subOf} />
@@ -866,31 +923,6 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>
         <button className="secondary small" disabled={!next} onClick={() => setSelected(index + 1)}>Далее: {next ? etkTitle(next) : "—"} →</button>
       </div>}
-      {/* «Править операцию» — окном поверх листа (владелец 14.10: всё, что правят, — окнами): строка таблицы, схема ПФ и
-          «Назад / Далее» под окном недоступны, набранное не пропадает молча (обход 08.12, TC-04, M3). */}
-      {editing && operation.card && <TcCardEditForm
-        key={`${card.id}:${etkOperationKey(operation)}`}
-        code={opCode(operation)}
-        number={operation.position || index + 1}
-        nameEditable={false}
-        initial={editDraft(operationName(operation), operation.card)}
-        window={{
-          title: `Правка операции ${operation.position || index + 1} «${operationName(operation)}»`,
-          subtitle: <>{card.project} · {card.item_index} · ревизия {card.revision}{opCode(operation) && <> · <code>{opCode(operation)}</code></>}</>,
-        }}
-        requireChange
-        extraChanged={toTemplate && (Boolean(operation.edited) || operation.card_source === "edited")}
-        saveLabel={`Сохранить ревизию ${card.revision + 1}${toTemplate ? " и шаблон" : ""}`}
-        confirmSave={toTemplate ? ETK_TO_TEMPLATE_CONFIRM : ""}
-        extra={canTemplate && record(operation).template_id && operation.card_source !== "snapshot" ? <label className="tc-to-template">
-          <input type="checkbox" checked={toTemplate} onChange={(event) => setToTemplate(event.target.checked)} /> Сохранить также в шаблон
-        </label> : null}
-        context={editContext(operation, String(record(card.document?.kit).part_quantity ?? ""),
-          uploaded ? sketchUrl(etkOperationKey(operation), uploaded.uploaded_at) : "")}
-        onCancel={() => { setEditing(false); setToTemplate(false); }}
-        onSave={save}
-        onDirtyChange={onDirty ? (dirty) => onDirty("operation", dirty) : undefined}
-      />}
     </div>
   </div>;
   const taskList = task && machineActions !== undefined ? <TaskOperationList
@@ -911,11 +943,13 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, bench = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange }: {
+export function EtkSheet({ card, principal, title, focus, task = false, bench = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
   allowMachineLoad?: boolean;
   /** Есть ли на листе набранная и не сохранённая правка (окно «Править операцию», размеры зачистки): true, пока есть;
    *  false после сохранения, отмены, смены карты и закрытия листа. Окно ЭТК снаружи спрашивает по нему перед закрытием. */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Правка операции открыта на месте листа: окно с листом прячет своё (шапку, генератор) до её закрытия. */
+  onEditingChange?: (editing: boolean) => void;
   /** ЭТК у стола монтажника: операция первой, схема Э4 и схема ПФ — ниже, свёрнутыми. */
   bench?: boolean;
   machineActions?: TaskMachineActions | null;
@@ -971,7 +1005,12 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   const list = operations(card.document);
   const issued = card.status === "Выдана";
   const [sketches, setSketches] = useState<OperationSketch[]>([]);
-  const [changed, setChanged] = useState<TechcardRevision | null>(null);
+  // «Что изменилось» раскрыто в строке журнала (id ревизии); правка операции на месте листа.
+  const [changed, setChanged] = useState("");
+  const [editing, setEditing] = useState(false);
+  const reportEditing = useRef(onEditingChange);
+  reportEditing.current = onEditingChange;
+  const editingChanged = useCallback((value: boolean) => { setEditing(value); reportEditing.current?.(value); }, []);
   // Журнал ревизий читает только тот, кому открыт раздел «Техкарты проектов»: монтажнику в «Моих заданиях» и окне
   // «Инструкция» он не нужен, и запрос без права давал 403 на каждом открытии ЭТК (обход 08.12, myops-11/F13).
   const readsJournal = canSee(principal, "techcards");
@@ -1017,6 +1056,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   }
 
   return <MarkSerialContext.Provider value={serialContext}><EtkFoldScope user={principal.user.id}><div className="etk-sheet">
+    <div className="etk-part" hidden={editing}>
     <div className="etk-top">
       <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
         <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? `ревизия ${card.revision}${card.issued_at ? ` · выдана ${stamp(card.issued_at)}` : ""}` : "черновик, не выдана"}</span></div>
@@ -1036,12 +1076,18 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       {warnings(card.document).map((warning) => <div key={warning}>{warning}</div>)}</details>}
     {!bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
+    </div>
     <EtkView key={card.id} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
-      onSaved={(updated) => {
-        // Тот же номер версии — сервер ничего не записал: правки по сути не было, ревизии нет.
-        if (updated.version === card.version) { setNotice("Изменений нет — ревизия не создана"); return; }
+      onEditing={editingChanged}
+      onSaved={(updated, template) => {
+        // Тот же номер версии — сервер ничего не записал в ЭТК: правки по сути не было, ревизии нет (с «в шаблон» —
+        // записан только шаблон операции).
+        if (updated.version === card.version) {
+          setNotice(template ? "Шаблон операции сохранён · в ЭТК изменений нет, ревизия не создана" : "Изменений нет — ревизия не создана");
+          return;
+        }
         onChange(updated);
         setNotice(`Операция сохранена${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
       }} onRouteSaved={(updated) => {
@@ -1049,31 +1095,35 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
         onChange(updated);
         setNotice(`ПФ сохранены${updated.status === "Выдана" ? ` · ревизия ${updated.revision}` : ""}`);
       }} />
+    <div className="etk-part" hidden={editing}>
     {bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
     {!list.length && <div className="etk-empty">ЭТК ещё не собрана — откройте «Генератор» и нажмите «Создать».</div>}
     {revisions.length > 0 && <EtkFold block="revs" className="etk-revs" summary={`Журнал ревизий · ${revisions.length}`}>
-      {revisions.map((revision) => <div key={revision.id} className="etk-rev-row">
-        <span><strong>Ревизия {revision.revision}</strong> · {revision.reason}</span>
-        <span className="muted">{stamp(revision.occurred_at)} · {revisionActor(revision)}</span>
-        {revisionChanges(revision.diff).length > 0 && <button type="button" className="secondary small" onClick={() => setChanged(revision)}>Что изменилось</button>}
-      </div>)}
+      {revisions.map((revision) => {
+        const open = changed === revision.id;
+        const listed = revisionChanges(revision.diff).length > 0;
+        return <div key={revision.id} className="etk-rev">
+          <div className="etk-rev-row">
+            <span><strong>Ревизия {revision.revision}</strong> · {revision.reason}</span>
+            <span className="muted">{stamp(revision.occurred_at)} · {revisionActor(revision)}</span>
+            {listed && <button type="button" className="secondary small" aria-expanded={open} aria-controls={`etk-rev-changes-${revision.id}`}
+              onClick={() => setChanged(open ? "" : revision.id)}>{open ? "Свернуть" : "Что изменилось"}</button>}
+          </div>
+          {listed && open && <RevisionChanges id={`etk-rev-changes-${revision.id}`} revision={revision} />}
+        </div>;
+      })}
     </EtkFold>}
-    {changed && <RevisionChangesWindow revision={changed} close={() => setChanged(null)} />}
+    </div>
     {markingOpen && <MarkingPrintWindow source={markingSource} storageKey={`etk:${taskId}:${focus?.position ?? focus?.positions?.[0] ?? focus?.code ?? ""}`}
       title={`${card.project} · ${card.item_index}${serial?.task ? ` · ${serial.task}` : ""}`} close={() => setMarkingOpen(false)} />}
   </div></EtkFoldScope></MarkSerialContext.Provider>;
 }
 
-/** «Что изменилось» в ревизии: по операциям — поле, было → стало. */
-function RevisionChangesWindow({ revision, close }: { revision: TechcardRevision; close: () => void }) {
+/** «Что изменилось» в ревизии — в её строке журнала, раскрыто на месте (только чтение): по операциям — поле, было → стало. */
+function RevisionChanges({ id, revision }: { id: string; revision: TechcardRevision }) {
   const groups = changesByOperation(revisionChanges(revision.diff));
-  return <PageWindow label={`Что изменилось в ревизии ${revision.revision}`} width={960} dismissable close={close}><div className="panel etk-changes">
-    <div className="etk-changes-head">
-      <h2>Ревизия {revision.revision}: что изменилось</h2>
-      <button type="button" className="tc-edit-x" aria-label="Закрыть окно" onClick={close}>×</button>
-    </div>
-    <p className="muted">{stamp(revision.occurred_at)} · {revisionActor(revision)} · {revision.reason}</p>
+  return <div id={id} className="etk-changes" role="region" aria-label={`Что изменилось в ревизии ${revision.revision}`}>
     {groups.map((group) => <section key={group.key} className="etk-changes-op">
       <h3>{group.label}</h3>
       <table><thead><tr><th>Поле</th><th>Было</th><th>Стало</th></tr></thead>
@@ -1081,7 +1131,7 @@ function RevisionChangesWindow({ revision, close }: { revision: TechcardRevision
           <td>{item.field}</td><td className="etk-change-old">{changeValue(item.old)}</td><td className="etk-change-new">{changeValue(item.new)}</td>
         </tr>)}</tbody></table>
     </section>)}
-  </div></PageWindow>;
+  </div>;
 }
 
 /** «Генератор» сборки: форма и ОДНА кнопка. Нет ТК — «Создать» (сборка ЭТК и выдача сразу, как файл техкарты в
