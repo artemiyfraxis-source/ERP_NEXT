@@ -11,6 +11,7 @@ import { PageWindow } from "./PageWindow";
 import { daysUntil } from "./productionGraph";
 import { intakeApi, type DispatchShipment, type NoUpdApprover } from "./productionIntakeApi";
 import { useCanPrint } from "./rights";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { DataChip, Readiness, UPD_TYPES, updLabel } from "./ShipmentData";
 import { fetchBoxLabels, openBoxLabels, openShippingForms } from "./shippingPrint";
 import { StatusChip as SharedChip } from "./StatusChip";
@@ -175,6 +176,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
   const { canManage, canWarehouse, canEdit, canUnship } = rights;
   const [documents, setDocuments] = useState({ upd_type: shipment.inherited.includes("upd_type") ? "" : shipment.upd_type ?? "", upd_number: shipment.upd_number, upd_date: shipment.upd_date ?? "", track_number: shipment.track_number });
   const [requested, setRequested] = useState<Record<string, string>>({});
+  const [requestedProblems, setRequestedProblems] = useState<Record<string, string>>({});
   const [layout, setLayout] = useState(false);
   const [rollback, setRollback] = useState<string | null>(null);
   const [approving, setApproving] = useState(false);
@@ -189,10 +191,15 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
     if (!file) return;
     void mutate(`upd:${shipment.id}`, async () => shippingApi.uploadUpd(shipment.id, shipment.version, await readFile(file)), "УПД приложена");
   };
-  const saveRequested = (lineId: string, current: string) => {
+  /** «Заказано»: «2,5» — два с половиной (через `parseDecimal`); не число / 0 / дробные штуки — отказ под полем, запрос не уходит. */
+  const saveRequested = (lineId: string, current: string, unit: string) => {
     const value = requested[lineId];
-    if (value === undefined || value === "" || num(value) === num(current)) return;
-    void mutate(`qty:${lineId}`, () => shippingApi.setRequested(shipment.id, shipment.version, lineId, value), "Заказанное количество сохранено");
+    if (value === undefined) return;
+    const checked = checkQuantity(value, { unit });
+    if (isQuantityError(checked)) { setRequestedProblems({ ...requestedProblems, [lineId]: checked.error }); return; }
+    setRequestedProblems({ ...requestedProblems, [lineId]: "" });
+    if (checked.value === num(current)) { setRequested({ ...requested, [lineId]: current }); return; }
+    void mutate(`qty:${lineId}`, () => shippingApi.setRequested(shipment.id, shipment.version, lineId, checked.text), "Заказанное количество сохранено");
   };
   const pickedLines = shipment.lines.filter((line) => num(line.picked) > 0);
   const pickedUnits = round2(pickedLines.reduce((sum, line) => sum + num(line.picked), 0));
@@ -243,7 +250,7 @@ export function ShipmentCard({ shipment, rights, busy, mutate, openData }: {
       <thead><tr><th>Позиция</th><th>Наименование</th><th className="num">Заказано</th><th className="num">Упаковано</th><th className="num">Недобор</th><th>ГРН</th>{canWarehouse && <th aria-label="Возврат" />}</tr></thead>
       <tbody>{shipment.lines.map((line) => <tr key={line.id}>
         <td><strong>{line.project} · {line.item_index}</strong></td><td className="ship-name">{line.name}</td>
-        <td className="num">{canEdit && open ? <input className="ship-qty" aria-label={`Заказано ${line.item_index}`} type="number" min="0.01" step="any" value={requested[line.id] ?? line.requested} onChange={(event) => setRequested({ ...requested, [line.id]: event.target.value })} onBlur={() => saveRequested(line.id, line.requested)} /> : `${line.requested} ${line.unit}`}</td>
+        <td className="num">{canEdit && open ? <><input className={requestedProblems[line.id] ? "ship-qty invalid" : "ship-qty"} aria-label={`Заказано ${line.item_index}`} aria-invalid={requestedProblems[line.id] ? true : undefined} type="text" inputMode="decimal" autoComplete="off" value={requested[line.id] ?? line.requested} onChange={(event) => { setRequested({ ...requested, [line.id]: event.target.value }); setRequestedProblems({ ...requestedProblems, [line.id]: "" }); }} onBlur={() => saveRequested(line.id, line.requested, line.unit)} />{requestedProblems[line.id] && <small className="tone-danger ship-row-error" role="alert">{requestedProblems[line.id]}</small>}</> : `${line.requested} ${line.unit}`}</td>
         <td className="num">{line.picked}</td><td className={num(line.shortage) > 0 ? "num tone-warn" : "num"}>{line.shortage}</td><td>{line.grn || ""}</td>
         {canWarehouse && <td>{num(line.picked) > 0 && ["Новая", "Собрана"].includes(shipment.status) && <button type="button" className="danger small" disabled={disabled} onClick={() => { if (window.confirm(`Вернуть на склад ${line.item_index} (${line.picked} ${line.unit})? Набранное снимется с отправки.`)) void mutate(`unpick:${line.id}`, () => shippingApi.unpick(shipment.id, shipment.version, line.id), "Позиция возвращена на склад"); }}>Вернуть на склад</button>}</td>}
       </tr>)}</tbody>
@@ -369,9 +376,10 @@ export function NoUpdWindow({ shipment, close, mutate }: { shipment: DispatchShi
         <button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       <p className="muted">Разрешение на одну эту отправку. Уполномоченный выбирает себя и вводит свой разрешительный ПИН (не PIN входа).</p>
       {error && <div className="error-banner" role="alert">{error}</div>}
+      {approvers && !approvers.length && !error && <div className="warning-inline" role="status">Разрешить некому: ни у одного уполномоченного не задан разрешительный ПИН. Его задаёт сам сотрудник в личном кабинете.</div>}
       <div className="form-grid intake-pin-grid">
         <label>Кто разрешает<select aria-label="Кто разрешает" value={approver} disabled={!approvers} onChange={(event) => setApprover(event.target.value)}>
-          <option value="">{approvers ? "выберите" : "загрузка…"}</option>
+          <option value="">{!approvers ? "загрузка…" : approvers.length ? "выберите" : "никого нет"}</option>
           {(approvers ?? []).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Разрешительный ПИН<input aria-label="Разрешительный ПИН" type="password" inputMode="numeric" autoComplete="off" maxLength={12} value={pin} onChange={(event) => setPin(event.target.value)} /></label>
       </div>

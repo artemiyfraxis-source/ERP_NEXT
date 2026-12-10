@@ -8,7 +8,8 @@ const good = (id: string, index: string, ordered: string, sent: string, remainin
 });
 const goods = [good("g1", "КБ1", "100", "40", "60", "A1"), good("g2", "КБ2", "80", "0", "0", "A2"), good("g3", "КБ3", "40", "0", "0", "A3"),
   { ...good("g4", "КБ1", "10", "0", "10", "B1"), project: "500К.1" },
-  { ...good("g5", "КБ1", "30", "0", "0", "C"), project: "700К.1" }, { ...good("g6", "КБ2", "30", "0", "0", "C"), project: "700К.1" }];
+  { ...good("g5", "КБ1", "30", "0", "0", "C"), project: "700К.1" }, { ...good("g6", "КБ2", "30", "0", "0", "C"), project: "700К.1" },
+  { ...good("g7", "КБ1", "40", "0", "40", "M1"), project: "800К.1", unit: "м" }];
 const lot = (id: string, grn: string, free: string) => ({ id, grn, origin: "stock", origin_text: "на склад, без заказа", article: "A2", name: "Сборка", unit: "шт", quantity: free, free, location: "", reason: "" });
 let posts: Array<{ headers: Headers; body: Record<string, unknown> }>;
 let refusal: string | null;
@@ -55,7 +56,7 @@ it("shows the stock-without-order block only for a shortage, defaults to min(fre
   expect(screen.queryByText(/Есть на складе без заказа/)).toBeNull();
   fill("Отгрузить КБ1", "60"); fill("Отгрузить КБ2", "80");
   await screen.findByText("FRX.26.000032");
-  expect(screen.getByText("есть на складе — упакует склад")).toBeTruthy();
+  expect(screen.getByText("есть на складе — наберём и выпустим PL и DN")).toBeTruthy();
   expect(screen.getByText("на складе нет — ниже есть 70 без заказа")).toBeTruthy();
   expect(screen.getByText("в работе в цехе")).toBeTruthy();
   expect((screen.getByLabelText("Взять в КБ2 из FRX.26.000032") as HTMLInputElement).value).toBe("50");
@@ -154,4 +155,33 @@ it("asks before closing a filled request on Esc and keeps it on «Вернуть
   fireEvent.click(screen.getByRole("button", { name: "Вернуться к заявке" }));
   expect(screen.queryByRole("dialog", { name: "Несохранённая заявка на отгрузку" })).toBeNull();
   expect(screen.getByRole("dialog", { name: "Заявка на отгрузку" })).toBeTruthy();
+});
+
+const create = () => screen.getByRole("button", { name: "Создать заявку" }) as HTMLButtonElement;
+
+it("reads a typed quantity through parseDecimal: «1,5» is never 15; pieces must be whole, bad text and «0» are refused under the field", async () => {
+  await open();
+  for (const [typed, message] of [["1,5", "штуки — только целым числом"], ["1.5", "штуки — только целым числом"], ["1 000,5", "штуки — только целым числом"],
+    ["abc", "введите число, например 12 или 12,5"], ["-1", "количество должно быть больше 0"], ["0", "количество должно быть больше 0"]] as const) {
+    fill("Отгрузить КБ1", typed);
+    expect((screen.getByLabelText("Отгрузить КБ1") as HTMLInputElement).value).toBe(typed);
+    expect(screen.getByText(message)).toBeTruthy();
+    expect(create().disabled).toBe(true);
+  }
+  fill("Отгрузить КБ1", "1,");
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(create());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body.lines).toEqual([{ good_id: "g1", quantity: "1" }]);
+});
+
+it("a quantity in metres with a comma is sent as a decimal, not as ten times more", async () => {
+  render(<ShipmentRequestWindow close={vi.fn()} reload={vi.fn()} />);
+  await pick("800К.1");
+  await screen.findByText("Сборка КБ1");
+  fill("Отгрузить КБ1", "2,5");
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(create());
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body.lines).toEqual([{ good_id: "g7", quantity: "2.5" }]);
 });

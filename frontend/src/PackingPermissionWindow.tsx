@@ -2,11 +2,21 @@ import { useEffect, useState } from "react";
 import { ApiError, failureText, shippingApi, type PackPermission } from "./api";
 import { num } from "./intakeStages";
 import { PageWindow } from "./PageWindow";
+import { parseDecimal } from "./decimalInput";
+import { checkQuantity, isQuantityError } from "./shipQuantity";
 import { useCanAct } from "./rights";
 
-const micros = (text: string | undefined): bigint | null => {
-  if (!text || !/^\d+(?:\.\d{0,6})?$/.test(text.trim())) return null;
-  const [whole, fraction = ""] = text.trim().split(".");
+/** Набранное «1,5» / «1 000,5» → «1.5» / «1000.5» для точного счёта; не число или отрицательное — null. */
+const plain = (text: string | undefined): string | null => {
+  const value = parseDecimal(text);
+  if (value === null || value < 0) return null;
+  const clean = String(text).trim().replace(/[ \u00a0\u202f]/g, "").replace(",", ".").replace(/^\+/, "");
+  return clean.startsWith(".") ? `0${clean}` : clean;
+};
+const micros = (raw: string | undefined): bigint | null => {
+  const text = plain(raw);
+  if (text === null || !/^\d+(?:\.\d{0,6})?$/.test(text)) return null;
+  const [whole, fraction = ""] = text.split(".");
   return BigInt(whole) * 1000000n + BigInt(fraction.padEnd(6, "0"));
 };
 const quantityText = (value: bigint) => `${value / 1000000n}.${String(value % 1000000n).padStart(6, "0")}`.replace(/\.?0+$/, "");
@@ -49,6 +59,14 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
     return remaining === null || consumed === null ? null : quantityText(consumed + remaining);
   };
   const chosen = (rows ?? []).filter((row) => marked[row.item_index] && (totalCap(row) === null || micros(totalCap(row)!) !== micros(row.quantity)));
+  /** Отказ под полем: не число, меньше нуля, больше 6 знаков после запятой. */
+  const rowProblem = (row: PackPermission): string => {
+    const text = draft[row.item_index];
+    if (text === undefined) return "";
+    const checked = checkQuantity(text, { unit: row.unit, allowZero: true });
+    if (isQuantityError(checked)) return checked.error === "количество должно быть больше 0" ? "количество не может быть меньше 0" : checked.error;
+    return micros(text) === null ? "не более 6 знаков после запятой" : "";
+  };
   const select = (row: PackPermission, checked: boolean) => {
     setMarked({ ...marked, [row.item_index]: checked });
     if (checked && !edited[row.item_index] && num(row.remaining) === 0) setDraft({ ...draft, [row.item_index]: row.physical_remaining });
@@ -57,7 +75,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
   async function save() {
     if (busy || !editable || !chosen.length) return;
     const invalid = chosen.find((row) => totalCap(row) === null);
-    if (invalid) { setError(`${invalid.item_index}: укажите неотрицательное количество, не более 6 знаков после запятой`); return; }
+    if (invalid) { setError(`Не сохранено: ${invalid.item_index} — ${rowProblem(invalid) || "укажите количество"}`); return; }
     setBusy(true); setError(""); setNotice("");
     try {
       const result = await shippingApi.savePackPermissions(project, chosen.map((row) => ({ item_index: row.item_index, quantity: totalCap(row)!, version: row.version })));
@@ -84,7 +102,7 @@ export function PackingPermissionWindow({ project, editable, close, saved }: {
           <td><input type="checkbox" aria-label={`Изменить ${row.item_index}`} disabled={!editable || busy} checked={Boolean(marked[row.item_index])} onChange={(event) => select(row, event.target.checked)} /></td>
           <td><strong>{row.item_index}</strong><div title={row.name}>{row.name}</div></td>
           <td className="num">{row.consumed}</td><td className="num">{row.physical_remaining}</td><td className="num">{row.remaining}</td>
-          <td className="num">{editable ? <><input className="ship-qty" type="number" step="0.000001" min="0" name={`pack-remaining-${row.item_index}`} autoComplete="off" aria-label={`Разрешить ещё ${row.item_index}`} disabled={busy} value={draft[row.item_index] ?? ""} onChange={(event) => { setDraft({ ...draft, [row.item_index]: event.target.value }); setEdited({ ...edited, [row.item_index]: true }); setMarked({ ...marked, [row.item_index]: true }); setNotice(""); }} /><small className="muted">Общий лимит: {totalCap(row) ?? "—"}</small></> : row.remaining}</td>
+          <td className="num">{editable ? <><input className={rowProblem(row) ? "ship-qty invalid" : "ship-qty"} type="text" inputMode="decimal" aria-invalid={rowProblem(row) ? true : undefined} name={`pack-remaining-${row.item_index}`} autoComplete="off" aria-label={`Разрешить ещё ${row.item_index}`} disabled={busy} value={draft[row.item_index] ?? ""} onChange={(event) => { setDraft({ ...draft, [row.item_index]: event.target.value }); setEdited({ ...edited, [row.item_index]: true }); setMarked({ ...marked, [row.item_index]: true }); setNotice(""); }} />{rowProblem(row) ? <small className="tone-danger ship-row-error" role="alert">{rowProblem(row)}</small> : <small className="muted">Общий лимит: {totalCap(row) ?? "—"}</small>}</> : row.remaining}</td>
         </tr>)}</tbody>
       </table>}
       <div className="intake-window-actions">{editable ? <button className="primary" disabled={busy || !chosen.length} onClick={() => void save()}>{busy ? "Сохраняем…" : `Сохранить разрешения · ${chosen.length} КБ`}</button> : <span className="muted">Только просмотр</span>}</div>

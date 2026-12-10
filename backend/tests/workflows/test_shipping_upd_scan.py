@@ -165,6 +165,21 @@ def test_a_pdf_exported_from_edo_stays_edo_when_the_type_is_edo(desk):
     assert (result["upd_type"], result["upd_number"]) == ("ЭДО", "772")
     assert client.get(result["upd_url"]).content == PDF
 
+@pytest.mark.parametrize("chosen", ["ЭДО", "БУМАГА", "БЕЗ УПД"])
+def test_a_scan_file_never_rewrites_the_type_already_chosen_on_the_shipment(desk, chosen):
+    client, sessions = desk
+    shipment = _get(client, _new_shipment(client, upd_type=chosen))
+    assert shipment["upd_type"] == chosen
+
+    applied = client.post(_url(shipment, "apply"), json={
+        "version": shipment["version"], "scan_file": _paper_scan(sessions), "upd_number": "773", "upd_date": "2026-10-22",
+    }).json()
+
+    result = applied["shipment"]
+    assert (result["upd_type"], result["upd_number"]) == (chosen, "773")
+    assert client.get(result["upd_url"]).content == PDF
+
+
 def test_a_different_number_already_on_the_shipment_is_never_overwritten_silently(desk):
     client, sessions = desk
     shipment = _new_shipment(client, upd_number="ОТ РУКИ-5")

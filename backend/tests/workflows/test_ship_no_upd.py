@@ -135,6 +135,19 @@ def test_the_section_exists_and_the_approvers_are_the_active_holders(env):
     ]
 
 
+def test_an_approver_without_an_approval_pin_is_not_offered(env):
+    client, sessions = env
+    with sessions() as session:
+        credential = session.get(IdentityCredentialRow, OWNER)
+        credential.approval_pin_hash, credential.approval_pin_set_at = None, None
+        session.commit()
+
+    approvers = client.get("/api/shipping/no-upd-approvers")
+
+    assert approvers.status_code == 200
+    assert approvers.json()["approvers"] == [{"id": str(APPROVER), "name": "Зингер"}]
+
+
 def test_right_pin_lets_the_shipment_go_without_a_upd(env):
     client, sessions = env
     shipment = _without_upd(client)

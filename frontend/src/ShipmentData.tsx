@@ -99,10 +99,10 @@ export async function attachUpdFile(shipment: Shipment, file: File, ask: (typed:
   const found = (answer.recognised.upd_number ?? "").trim();
   const typed = shipment.upd_number.trim();
   let number: "replace" | "keep" = found && typed && typed !== found && !ask(typed, found) ? "keep" : "replace";
-  let result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file));
+  let result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   if (result.status === "conflict") {
     number = ask(result.current, result.found) ? "replace" : "keep";
-    result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file));
+    result = await applyUpdAnswer(shipment, answer, number, isEdoFile(file) || shipment.upd_type === "ЭДО");
   }
   if (result.status === "conflict") throw new Error("Отгрузка изменилась — данные обновлены, повторите");
   const taken = number === "replace" && Boolean(found);
