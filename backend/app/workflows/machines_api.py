@@ -48,7 +48,7 @@ from app.modules.references.infrastructure import (
     EquipmentMachineRow, EquipmentModelRow, EquipmentUnitRow,
 )
 from app.modules.warehouse.agent_release import version_tuple
-from app.modules.warehouse.devices import DeviceRow, PrinterRow, printer_online
+from app.modules.warehouse.devices import DeviceRow, PrinterRow, printer_online, printers_online
 from app.modules.warehouse.label_jobs import OPEN_STATUSES as LABEL_OPEN, LabelAgentRow, LabelJobRow
 from app.modules.warehouse.marking_profiles import MarkingBindingRow, MarkingProfileRow
 from app.modules.warehouse.scan_agents import LIVE_FOR, ScanAgentRow
@@ -581,6 +581,56 @@ def _start_of_day(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+# Every state a marking machine reports (`_marking_word`) — the list the shop screens map to their words.
+MARKING_STATES = ("Нет связи с ПК", "Принтер не на связи", "Печатает", "Готов")
+
+
+def _marking_word(online: bool, present: bool, printing: bool) -> dict:
+    if not online:
+        return {"text": MARKING_STATES[0], "tone": "danger"}
+    if not present:
+        return {"text": MARKING_STATES[1], "tone": "warn"}
+    if printing:
+        return {"text": MARKING_STATES[2], "tone": "ok"}
+    return {"text": MARKING_STATES[3], "tone": "ok"}
+
+
+def _marking_summaries(session, bindings: list[MarkingBindingRow], now: datetime) -> dict[tuple[str, str], dict]:
+    """`_marking_state` of several marking machines for a list (no last job, no agent row): five reads for all of them,
+    not six per machine — «Оборудование» and «Цех сейчас» poll it."""
+    machines = {binding.machine_id for binding in bindings}
+    if not machines:
+        return {}
+    printers = {(row.machine_id, row.name): row for row in session.scalars(
+        select(PrinterRow).where(PrinterRow.machine_id.in_(machines)))}
+    agents = {row.machine_id: row for row in session.scalars(
+        select(ScanAgentRow).where(ScanAgentRow.machine_id.in_(machines)))}
+    target = (LabelJobRow.kind == "marking", LabelJobRow.target_machine_id.in_(machines))
+    pair = (LabelJobRow.target_machine_id, LabelJobRow.target_printer)
+    waiting: dict[tuple[str, str], dict[str, int]] = {}
+    for machine_id, printer, status, count in session.execute(
+            select(*pair, LabelJobRow.status, func.count()).where(*target, LabelJobRow.status.in_(LABEL_OPEN))
+            .group_by(*pair, LabelJobRow.status)):
+        waiting.setdefault((machine_id, printer), {})[status] = count
+    today = {(machine_id, printer): count for machine_id, printer, count in session.execute(
+        select(*pair, func.count()).where(*target, LabelJobRow.status.in_(("printed", "spooled")),
+                                          LabelJobRow.finished_at >= _start_of_day(now)).group_by(*pair))}
+    live = printers_online(session, machines, now)
+    found = {}
+    for binding in bindings:
+        key = (binding.machine_id, binding.printer)
+        agent, printer, queued = agents.get(binding.machine_id), printers.get(key), waiting.get(key, {})
+        queue = sum(queued.values())
+        seen = printer.last_seen if printer else agent.last_seen if agent else None
+        found[key] = {
+            "state": _marking_word(agent is not None and _fresh(agent.last_seen, now), key in live,
+                                   bool(queued.get("taken"))),
+            "job": f"В очереди: {queue}" if queue else NO_JOB,
+            "counter": {"value": today.get(key, 0), "of": None, "today": True}, "last_seen": _moment(seen, now),
+        }
+    return found
+
+
 def _marking_state(session, binding: MarkingBindingRow, now: datetime) -> dict:
     printer = session.get(PrinterRow, (binding.machine_id, binding.printer))
     agent = session.get(ScanAgentRow, binding.machine_id)
@@ -596,14 +646,7 @@ def _marking_state(session, binding: MarkingBindingRow, now: datetime) -> dict:
     # One rule with the print blocker (`/marking/machines`, `printer_online`): live gdi_png queue on a non-legacy agent.
     present = printer_online(session, binding.machine_id, binding.printer, now) is not None
     queue = sum(waiting.values())
-    if not online:
-        state = {"text": "Нет связи с ПК", "tone": "danger"}
-    elif not present:
-        state = {"text": "Принтер не на связи", "tone": "warn"}
-    elif waiting.get("taken"):
-        state = {"text": "Печатает", "tone": "ok"}
-    else:
-        state = {"text": "Готов", "tone": "ok"}
+    state = _marking_word(online, present, bool(waiting.get("taken")))
     seen = printer.last_seen if printer else agent.last_seen if agent else None
     return {
         "state": state, "job": f"В очереди: {queue}" if queue else NO_JOB,
@@ -619,8 +662,9 @@ def _catalog_name(equipment, inventory: str) -> str:
     return _name(units[0]) if len(units) == 1 else _planned_name(equipment, inventory)
 
 
-def _machine_entries(session, equipment, now: datetime) -> dict[str, dict]:
-    """Every production machine of «Станки» by inventory number: its summary and what its card needs."""
+def _machine_entries(session, equipment, now: datetime, *, card: bool = True) -> dict[str, dict]:
+    """Every production machine of «Станки» by inventory number: its summary and (``card``) what its card needs; a list
+    (``card=False``) reads the marking machines in one batch."""
     found: dict[str, dict] = {}
     for link, snapshot in rules.links(session):
         press = link.kind == ob099.KIND
@@ -628,12 +672,17 @@ def _machine_entries(session, equipment, now: datetime) -> dict[str, dict]:
                                         "link": link, "snapshot": snapshot,
                                         **(_ob099_summary if press else _ob019_summary)(snapshot, now)}
     units = {row.id: row for rows in equipment.values() for row in rows}
+    markers = []
     for binding in session.scalars(select(MarkingBindingRow)):
         unit = units.get(binding.equipment_id)
         inventory = _unit_inventory(unit) if unit else ""
-        if inventory and inventory not in found:
-            found[inventory] = {"kind": "marking", "equipment_id": str(binding.equipment_id), "binding": binding,
-                                **_marking_state(session, binding, now)}
+        if inventory and inventory not in found and inventory not in {item for item, _binding in markers}:
+            markers.append((inventory, binding))
+    batch = {} if card else _marking_summaries(session, [binding for _inventory, binding in markers], now)
+    for inventory, binding in markers:
+        found[inventory] = {"kind": "marking", "equipment_id": str(binding.equipment_id), "binding": binding,
+                            **(_marking_state(session, binding, now) if card
+                               else batch[(binding.machine_id, binding.printer)])}
     for inventory in (*rules.SUPPORTED, *rules.PLANNED):
         if inventory not in found:
             own = equipment.get(_inventory(inventory), [])
@@ -651,7 +700,7 @@ def _machine_entries(session, equipment, now: datetime) -> dict[str, dict]:
 def _machine_list(session, equipment, now: datetime) -> list[dict]:
     return [{"inventory": inventory, "name": entry["name"], "kind": entry["kind"], "equipment_id": entry["equipment_id"],
              "state": entry["state"], "job": entry["job"], "counter": entry["counter"], "last_seen": entry["last_seen"]}
-            for inventory, entry in _machine_entries(session, equipment, now).items()]
+            for inventory, entry in _machine_entries(session, equipment, now, card=False).items()]
 
 
 def _journal_ob019(session, entry: dict, now: datetime) -> list[dict]:

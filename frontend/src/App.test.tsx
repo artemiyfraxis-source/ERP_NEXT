@@ -721,8 +721,32 @@ it("opens native production fulfillment at the issues route", async () => {
   expect(await screen.findByText("Новых заявок, где ничего не набрано, нет.")).toBeInTheDocument();
 });
 
-it("opens native resource planning at the production route", async () => {
+it("opens «Цех сейчас» first at the production route and reads only its own data", async () => {
   window.history.replaceState({}, "", "/login?section=production");
+  const requested: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    requested.push(path);
+    if (path === "/api/auth/me") return json(as("tech_lead", { production: "view" }));
+    if (path === "/api/production/shop-now") return json({
+      today: "2026-12-10", now: "2026-12-10T12:00:00+03:00", working_day: true, shift: { start: "09:00", finish: "18:00" },
+      site: "ЦАР", sites: ["ЦАР", "ЖУК"], can_switch: false, can: { assign: false, end_downtime: false },
+      people: [], waiting: [], handed: [], machines: [], machines_offline: 0,
+    });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<App />);
+
+  expect(await screen.findByRole("heading", { name: "Ресурсное планирование", level: 1 })).toBeInTheDocument();
+  expect(await screen.findByText(/На участке ЦАР нет монтажников/)).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Цех сейчас" })).toHaveAttribute("aria-selected", "true");
+  // Доска (задания, люди, календарь, план) на этой вкладке не читается.
+  expect(requested).not.toContain("/api/production/tasks");
+});
+
+it("opens native resource planning at the production route", async () => {
+  window.history.replaceState({}, "", "/login?section=production&view=plan");
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
     if (path === "/api/auth/me") return json(as("tech_lead", { production: "view" }));

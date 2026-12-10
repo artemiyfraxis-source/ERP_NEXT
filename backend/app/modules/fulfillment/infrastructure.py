@@ -9,7 +9,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, Uuid,
-    false, func, select, text, update,
+    false, func, or_, select, text, update,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
 
@@ -540,6 +540,21 @@ class SqlAlchemyFulfillmentRepository:
             statement.order_by(FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
         )
         return self._domains([row for row in rows if project_from_purpose(row.purpose) == key])
+
+    def for_projects(self, projects) -> list[FulfillmentRequest]:
+        """`for_project` нескольких проектов одним запросом (то же правило отбора по НАЗНАЧЕНИЮ), в порядке `list()`."""
+        keys = {normalize_project_number(project) for project in projects} - {""}
+        if not keys:
+            return []
+        stems = {digit_stem(key) for key in keys}
+        statement = select(FulfillmentRequestRow)
+        if all(stems):
+            statement = statement.where(or_(*(FulfillmentRequestRow.purpose.contains(stem, autoescape=True)
+                                              for stem in sorted(stems))))
+        rows = self.session.scalars(
+            statement.order_by(FulfillmentRequestRow.created_at, FulfillmentRequestRow.number)
+        )
+        return self._domains([row for row in rows if project_from_purpose(row.purpose) in keys])
 
     def issued_lots(self, kits: Sequence[tuple[str, str]]) -> list[tuple[str, str, str, str, str, str, str]]:
         """Lots handed to the shop for kits of project + КБ (`kit_key` form: «180К.11», «КБ1»), the main request and

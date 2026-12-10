@@ -98,11 +98,24 @@ def queued_jobs(row: PrinterRow) -> set[str]:
     return {str(value) for value in values} if isinstance(values, list) else set()
 
 
+def _online(now, kind):
+    return (PrinterRow.kind == kind, PrinterRow.present.is_(True), PrinterRow.last_seen >= now - LIVE_FOR,
+            ScanAgentRow.legacy.is_(False))
+
+
 def printer_online(session, machine_id, name, now, kind="gdi_png"):
     return session.scalar(select(PrinterRow).join(ScanAgentRow).where(
-        PrinterRow.machine_id == machine_id, PrinterRow.name == name, PrinterRow.kind == kind,
-        PrinterRow.present.is_(True), PrinterRow.last_seen >= now - LIVE_FOR,
-        ScanAgentRow.legacy.is_(False)))
+        PrinterRow.machine_id == machine_id, PrinterRow.name == name, *_online(now, kind)))
+
+
+def printers_online(session, machine_ids, now, kind="gdi_png") -> set[tuple[str, str]]:
+    """`printer_online` для принтеров нескольких ПК одним запросом: (ПК, принтер) тех, что на связи."""
+    ids = set(machine_ids)
+    if not ids:
+        return set()
+    return {(machine_id, name) for machine_id, name in session.execute(
+        select(PrinterRow.machine_id, PrinterRow.name).join(ScanAgentRow)
+        .where(PrinterRow.machine_id.in_(ids), *_online(now, kind)))}
 
 
 class VnaControlRow(Base):

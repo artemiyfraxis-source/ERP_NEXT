@@ -1221,6 +1221,13 @@ class SqlAlchemyProductionRepository:
         )
         return self._domains(rows)
 
+    def launched_kits(self) -> set[tuple[str, str]]:
+        """(проект, КБ) каждого не отменённого задания — «по этому КБ задание уже есть» без чтения самих заданий
+        («Цех сейчас»: ЭТК не выдана — задание не запустить)."""
+        return {(project, item) for project, item in self.session.execute(
+            select(ProductionTaskRow.project, ProductionTaskRow.item)
+            .where(ProductionTaskRow.status != ProductionStatus.CANCELLED.value).distinct())}
+
     def for_operator(self, operator_id: UUID, limit: int = 300) -> list[ProductionTask]:
         """Задания, где оператор назначен хотя бы на одну операцию (экран «Мои задания»), свежие первыми."""
         ids = select(ProductionOperationRow.task_id).join(
@@ -1765,10 +1772,13 @@ class SqlAlchemyPlanEventRepository:
             ProductionPlanEventRow.project == project,
         )) or 0
 
-    def list(self, project: str | None = None, limit: int = 10_000) -> list[PlanEvent]:
+    def list(self, project: str | None = None, limit: int = 10_000, kinds: tuple[str, ...] = ()) -> list[PlanEvent]:
+        """kinds — только записи этих видов (блокеры проекта: «Блокер» / «Блокер снят»)."""
         statement = select(ProductionPlanEventRow)
         if project is not None:
             statement = statement.where(ProductionPlanEventRow.project == project)
+        if kinds:
+            statement = statement.where(ProductionPlanEventRow.kind.in_(kinds))
         rows = self.session.scalars(
             statement.order_by(ProductionPlanEventRow.project, ProductionPlanEventRow.sequence).limit(limit)
         )

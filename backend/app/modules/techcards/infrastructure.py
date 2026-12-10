@@ -262,6 +262,20 @@ class SqlAlchemyTechcardRepository:
         )
         return [self._domain(row) for row in rows if normalize_project_number(row.project) == key]
 
+    def issued_keys(self, projects) -> set[tuple[str, str]]:
+        """(проект, КБ) выданных ЭТК нескольких проектов одним запросом, по ключу проекта как `for_project` — без
+        документов карт («Цех сейчас»: выдана ли ЭТК КБ участка)."""
+        keys = {normalize_project_number(project) for project in projects} - {""}
+        if not keys:
+            return set()
+        rows = self.session.execute(
+            select(ProjectTechcardRow.project, ProjectTechcardRow.item_index).where(
+                or_(ProjectTechcardRow.project_key.in_(keys), ProjectTechcardRow.project_key.is_(None)),
+                ProjectTechcardRow.status == TechcardStatus.ISSUED.value,
+            )
+        )
+        return {(project, item) for project, item in rows if normalize_project_number(project) in keys}
+
     def save(self, card: ProjectTechcard) -> None:
         lock_project_run(self.session, card.project)
         row = self.session.get(ProjectTechcardRow, card.id)
