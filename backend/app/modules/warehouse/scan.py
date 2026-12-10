@@ -19,6 +19,8 @@ _RUSSIAN_KEYS = str.maketrans(
     "ЙЦУКЕНГШЩЗХЪФЫВАПРОЛДЖЭЯЧСМИТЬБЮ.?",
     "QWERTYUIOP[]ASDFGHJKL;'ZXCVBNM,./&",
 )
+# The same table for readers outside the scan (the global search reads words typed on the wrong layout with it).
+RUSSIAN_LAYOUT_KEYS = _RUSSIAN_KEYS
 _GRN = re.compile(r"^(R&D|[A-Z]{3})\.(\d{2})\.(\d{6,7})(?!\d)(?:[\s\-/_]*(\S.*))?$")
 
 

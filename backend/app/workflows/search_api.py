@@ -42,7 +42,7 @@ from app.modules.fulfillment.infrastructure import FulfillmentLineRow, Fulfillme
 from app.modules.warehouse.infrastructure import StockLotRow
 # The scan's wrong-layout reading: `keyboard_twin` for codes, its layout table (ЙЦУКЕН key → QWERTY key) for words —
 # not a second copy.
-from app.modules.warehouse.scan import _RUSSIAN_KEYS, keyboard_twin
+from app.modules.warehouse.scan import RUSSIAN_LAYOUT_KEYS, keyboard_twin
 from app.modules.warehouse.word_search import _FOLD, fold, matches_words
 from app.shared.project_number import normalize_project_number
 from app.shared import sqlite_casefold  # noqa: F401 — erp_casefold() on SQLite connections
@@ -186,7 +186,7 @@ def _plural(count: int, forms: tuple[str, str, str]) -> str:
 
 
 # ── Wrong keyboard layout and transliteration (SHELL-07) ─────────────────────────────────────────────────────────
-_LATIN_KEYS = {latin: cyrillic for cyrillic, latin in _RUSSIAN_KEYS.items()}
+_LATIN_KEYS = {latin: cyrillic for cyrillic, latin in RUSSIAN_LAYOUT_KEYS.items()}
 _HAS_CYRILLIC = re.compile(r"[а-яё]", re.IGNORECASE)
 _HAS_LATIN = re.compile(r"[a-z]", re.IGNORECASE)
 # Maker names typed in Russian («Молекс», «Тайко»): «кс» first, then letter by letter.
@@ -209,7 +209,7 @@ def query_variants(query: str) -> list[str]:
     if latin and not cyrillic:
         found.append(text.upper().translate(_LATIN_KEYS).casefold())
     if cyrillic and not latin:
-        found.append(text.upper().translate(_RUSSIAN_KEYS).casefold())
+        found.append(text.upper().translate(RUSSIAN_LAYOUT_KEYS).casefold())
         found.append(text.casefold().replace("кс", "x").translate(_TRANSLIT))
     own = fold(text)
     return [variant for variant in dict.fromkeys(found) if variant.strip() and fold(variant) != own]
