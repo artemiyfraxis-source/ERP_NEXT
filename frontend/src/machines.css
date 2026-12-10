@@ -119,6 +119,7 @@
 .machine-settings, .machine-block { grid-template-columns: minmax(0, 1fr); }
 .machine-card-head h2 { min-width: 0; overflow-wrap: anywhere; }
 .machine-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.machine-x { min-width: 44px; min-height: 40px; font-size: 20px; line-height: 1; }
 .machine-card-head h2 { margin: 0; font-size: 16px; }
 .machine-card-head .machine-manual { margin-left: auto; }
 .machine-link { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px 16px; margin: 0; }

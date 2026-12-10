@@ -374,13 +374,14 @@ export function MachinesPage({ setupViewer = false, canWrite = false, canQuality
           ? <AnalyserCard key={otkSerial ?? ""} row={opened} benchNumber={benchNumber} canQuality={canQuality} close={closeMachine} otkSerial={otkSerial} />
           : opened?.station ? <WarehouseDeviceCard row={opened} station={opened.station} close={closeMachine} />
           : opened && hasWorkCard(opened)
-            ? <MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} />
+            // Карточка «счёт вручную» уступает место «Наладке» и «Журналу», а не лежит под ними (окно на окне — только подтверждение).
+            ? !setupOf && !journalOf && <MachineWorkCard key={`${opened.equipment_id}:${route}`} incoming={incoming ?? undefined} row={opened} canWrite={canWrite} close={closeMachine} openSetup={() => setSetupOf(opened)} openJournal={() => setJournalOf(opened)} />
             : opened && <MachineInfo row={opened} close={closeMachine} canWrite={canWrite} saved={() => undefined} journal={opened.equipment_id ? () => setJournalOf(opened) : undefined} />}
     {setupOf && <SetupWindow row={setupOf} canWrite={canWrite} setupViewer={setupViewer} close={() => setSetupOf(null)} saved={() => undefined} />}
     {journalOf?.equipment_id && <PageWindow label={`Журнал · ${titleOf(journalOf)}`} close={() => setJournalOf(null)} width={1400} dismissable>
       <section className="panel machine-card">
-      <header className="machine-card-head"><strong>{titleOf(journalOf)}</strong>
-        <button type="button" className="secondary small" onClick={() => setJournalOf(null)}>Закрыть журнал</button></header>
+      <header className="machine-card-head"><strong>Журнал · {titleOf(journalOf)}</strong>
+        <button type="button" className="secondary machine-x" aria-label="Закрыть журнал" title="Закрыть (Esc)" onClick={() => setJournalOf(null)}>×</button></header>
       <WorkJournal equipmentId={journalOf.equipment_id} />
       </section>
     </PageWindow>}

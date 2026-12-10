@@ -318,10 +318,11 @@ it("records the machine setup by the task from its card, by hand only with a rea
   });
   render(<MachinesPage canWrite />);
   fireEvent.click(await screen.findByText("ОБ.005"));
-  // A machine without control opens its work card; «Наладка» (the setup table) is a window over it.
+  // A machine without control opens its work card; «Наладка…» takes its place (no window over a window).
   const card = await screen.findByRole("dialog", { name: /ОБ\.005/ });
-  fireEvent.click(within(card).getByRole("button", { name: "Наладка" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Наладка…" }));
   const dialog = await screen.findByRole("dialog", { name: "Наладка ОБ.005" });
+  expect(screen.queryByRole("dialog", { name: /^ОБ\.005/ })).toBeNull();
   const part = await within(dialog).findByRole("region", { name: "Наладка" });
   expect(await within(part).findByText("Требует наладки: простая")).toBeTruthy();
   expect(within(part).getByRole("radio", { name: /П-104 · Жгут · Свивка · ЭТК 4/ })).toHaveProperty("checked", true);
@@ -502,7 +503,7 @@ it("opens the work card only for a machine without control that is in БД.ОБ;
   const card = await screen.findByRole("dialog", { name: /ОБ\.070\.1/ });
   expect(within(card).getByRole("status", { name: "Состояние станка" }).textContent).toContain("Свободен");
   expect(within(card).queryByRole("button", { name: "Ручная работа" })).toBeNull();
-  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть окно" }));
   // Without a БД.ОБ record the old facts window stays (nothing to start a job on).
   fireEvent.click(screen.getByText("ОБ.037"));
   const info = await screen.findByRole("dialog", { name: /ОБ\.037/ });
