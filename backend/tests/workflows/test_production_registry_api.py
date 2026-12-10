@@ -223,7 +223,7 @@ def test_shipped_status_is_derived_from_warehouse_goods_accepted_serials_first(p
 
 def test_warehouse_pieces_beyond_the_kb_items_count_as_unnumbered_not_lost(production_api):  # noqa: F811
     client, _ = production_api
-    _measured(client)
+    task, _passport, _pdf, _instrument = _measured(client)
     _as({"production": "view"})
     project = client.get("/api/production/registry").json()["groups"][0]["project"]
     items = client.get("/api/production/registry").json()["groups"][0]["items"]
@@ -245,6 +245,9 @@ def test_warehouse_pieces_beyond_the_kb_items_count_as_unnumbered_not_lost(produ
     assert sum(part["counts"].values()) == 1
     whole = client.get("/api/production/registry", params={"q": project}).json()
     assert whole["groups"][0]["unnumbered"] == 7 and whole["items"] == items + 7
+    # Номер задания — тоже слово КБ: вся КБ задания, и штуки без номеров при ней (шапка — те же items + 7).
+    by_task = client.get("/api/production/registry", params={"q": task["number"]}).json()
+    assert by_task["groups"][0]["unnumbered"] == 7 and by_task["items"] == items + 7
 
 
 def test_goods_state_says_not_accepted_when_the_warehouse_took_nothing(production_api):  # noqa: F811
@@ -380,6 +383,7 @@ def test_archive_numbers_form_a_kb_group_with_derived_statuses_unnumbered_and_pa
     # Счётчики — по найденному изделию, не по всей КБ: одно архивное «Сдано на ГП», штук без номеров нет.
     alone = found["groups"][0]
     assert (alone["items"], alone["archive"], alone["unnumbered"], found["items"]) == (1, 1, 0, 1)
+    assert alone["quantity"] == 12   # «Кол-во» — заказ КБ: экран пишет «1 из 12»
     assert {name: count for name, count in found["counts"].items() if count} == {"Сдано на ГП": 1}
     assert {name: count for name, count in alone["counts"].items() if count} == {"Сдано на ГП": 1}
     only = _card_rows(client, "700К.1", "КБ7", q="FRX.700К.1.КБ7.9")

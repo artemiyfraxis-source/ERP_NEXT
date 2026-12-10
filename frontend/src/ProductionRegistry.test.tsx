@@ -425,6 +425,34 @@ it("opens the only КБ at once when the search hit an exact factory number, wit
   const items = await screen.findByRole("region", { name: "Изделия КБ КБ1" });
   expect(within(items).getByText("FRX.591К.3.КБ1.1")).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: /Все/ })).toHaveTextContent("1");
+  // «Кол-во» в точном поиске — найдено из заказа КБ: строка согласна сама с собой.
+  expect(screen.getByText("Кабель ВЧ RG-316, SMA–SMA").closest("tr")).toHaveTextContent(/1 из 3/);
+  // Свернул найденную КБ и снова искал тот же номер — новый ответ раскрывает её снова.
+  fireEvent.click(screen.getByText("Кабель ВЧ RG-316, SMA–SMA"));
+  await waitFor(() => expect(screen.queryByRole("region", { name: "Изделия КБ КБ1" })).not.toBeInTheDocument());
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  expect(await screen.findByRole("region", { name: "Изделия КБ КБ1" })).toBeInTheDocument();
+});
+
+it("takes a filter cleared from the menu into the tab memory and does not reload on the same address", async () => {
+  window.history.replaceState({}, "", "/?section=registry");
+  const calls = serve();
+  const first = render(<ProductionRegistry />);
+  await screen.findByText("Жгут питания");
+  fireEvent.change(screen.getByRole("searchbox", { name: "Поиск" }), { target: { value: "КБ2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Найти" }));
+  await waitFor(() => expect(calls.at(-1)).toContain("q=КБ2"));
+  const loaded = calls.length;
+  window.dispatchEvent(new PopStateEvent("popstate"));   // тот же адрес (повторный щелчок по разделу) — список не трогаем
+  expect(calls).toHaveLength(loaded);
+  window.history.replaceState({}, "", "/?section=registry");   // «Реестр изделий» в меню: адрес без отбора
+  window.dispatchEvent(new PopStateEvent("popstate"));
+  await waitFor(() => expect(calls.at(-1)).toBe("/api/production/registry?limit=100"));
+  first.unmount();
+  render(<ProductionRegistry />);   // F5 — снятый отбор не возвращается
+  await waitFor(() => expect(calls.length).toBeGreaterThan(loaded + 1));
+  expect(calls.at(-1)).toBe("/api/production/registry?limit=100");
+  expect(screen.getByRole("searchbox", { name: "Поиск" })).toHaveValue("");
 });
 
 it("keeps the search, project, period and cancelled in the address and brings them back after F5 and from another section", async () => {
@@ -517,6 +545,17 @@ it("exports words, Russian dates and decimal commas, and the order of each КБ"
   const groups = tableText([COAX], groupColumns(() => undefined));
   expect(groups.split("\r\n")[0].split("\t")[0]).toBe("Заказ");
   for (const text of ["591К.3\tКБ1", "ПЗ-000123", "1 из 3", "30.11 — 01.12.2026"]) expect(groups).toContain(text);
+  // Числовые колонки — только числа (СУММ в Excel), «без №» и «без ОТК» — своими колонками; точный поиск — «Найдено».
+  const cell = (text: string, title: string) => {
+    const [head, row] = text.split("\r\n");
+    return row.split("\t")[head.split("\t").indexOf(title)];
+  };
+  const shipped = { ...SHIPPED, quantity: 40, unnumbered: 1, counts: counts({ "Сдано на ГП": 20, "Отгружено": 20 }), no_qc: 2 };
+  const sheet = tableText([shipped], groupColumns(() => undefined));
+  expect([cell(sheet, "Кол-во"), cell(sheet, "Без №"), cell(sheet, "Отгружено"), cell(sheet, "Без ОТК")]).toEqual(["40", "1", "20", "2"]);
+  const exact = tableText([{ ...COAX, items: 1, quantity: 1200 }], groupColumns(() => undefined, undefined, true));
+  expect([cell(exact, "Найдено"), cell(exact, "Кол-во")]).toEqual(["1", "1200"]);
+  expect(groupColumns(() => undefined).find((column) => column.key === "found")).toMatchObject({ hidden: true, export: true });
   expect(compactItemColumns(["visual"], HARNESS_PLAN).map((column) => column.title)).toEqual(["Заводской №", "Задание", "Статус", "Контролёр", "Паспорт", "Дата"]);
   expect(span("2025-12-30", "2026-01-02")).toBe("30.12.2025 — 02.01.2026");
 });

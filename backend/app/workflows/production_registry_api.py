@@ -34,7 +34,7 @@ ROW_NUMBER), архив — GROUP BY по строке склада и диап�
 счётчики — по нему одному, `exact`; в карточке — только оно); иначе изделие подходит по словам (изделие задания —
 проект, КБ, наименование и номер задания; архивное — проект, КБ и наименование строки склада) или по части заводского
 номера («КБ1.10», «0042» — подстрока номера), одинаково в списке и карточке; штуки склада без номеров — только когда
-поиск не сужает изделия КБ (слова есть в самой КБ). Архив и штуки без номеров идут к одной группе КБ (`_owner`): первому
+КБ нашлась словами (её задание, проект, наименование, строка склада), не номером. Архив и штуки без номеров идут к одной группе КБ (`_owner`): первому
 написанию КБ, чьи изделия прошли отбор, иначе — своей группе строки склада. Карточка читает
 результаты проверок, паспорта и коробки только для изделий своей страницы. Только чтение по таблицам доски ОТК,
 «Паспортов», «Приёмки с производства» и архива номеров; миграции нет. Видят просмотр «Производства» или «ОТК» (вход тот
@@ -792,6 +792,9 @@ def production_registry(
         extra_of: dict[tuple[str, str], dict[str, int]] = {}
         archive_of: dict[tuple[str, str], dict[str, tuple[int, datetime | None]]] = {}
         archive_only: set[tuple[str, str]] = set()
+        # КБ, чьи задания подходят словами поиска (без поиска — все): у них в отборе вся КБ, со штуками без номеров.
+        word_keys = set() if hit is not None else {
+            kit_stage_key(task["project"], task["item"]) for task in tasks.values() if _task_matches(task, search.words)}
         owners = {key: _owner(spellings.get(key, ()), found.entry) for key, found in archives.items()}
         owners = {key: owner for key, owner in owners.items() if not wanted_project or _fold(owner[0]) == wanted_project}
         matches = {key: _archive_match(archives[key], search) for key in owners if archives[key].total and hit is None}
@@ -814,8 +817,9 @@ def production_registry(
                 archive_only.add(owner)
             if parts:
                 archive_of[owner] = parts
-            # Штуки склада без номеров — только когда поиск не сужает изделия КБ: номер или его часть их не находит.
-            extra = found.extra if hit is None and _goods_matches(found.entry, search.words, "") else {}
+            # Штуки склада без номеров — когда КБ нашлась словами (её задание, проект, наименование или строка склада); найдена
+            # только номером или его частью — штук без номеров в отборе нет.
+            extra = found.extra if hit is None and (key in word_keys or _goods_matches(found.entry, search.words, "")) else {}
             extra_of[owner] = extra
             for name, (pieces, _moment) in parts.items():
                 counts[name] += pieces

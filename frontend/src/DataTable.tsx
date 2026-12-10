@@ -211,8 +211,9 @@ export interface DataTableProps<T> {
   /** Подпись «Показано …» внизу, когда строки приходят с сервера страницами: «Показано 100 КБ из 123» (по умолчанию —
       по загруженным строкам). `shown` — строк на экране. */
   countText?: (shown: number) => ReactNode;
-  /** Раскрыть строку с этим ключом (`renderDetail`) — когда значение меняется: единственная находка точного поиска. */
-  openRow?: string;
+  /** Раскрыть строку `key` (`renderDetail`): каждый новый объект — снова (единственная находка точного поиска: новый
+      ответ сервера раскрывает её, даже если человек свернул ту же строку). */
+  openRow?: { key: string };
 }
 
 type Sort = { key: string; direction: 1 | -1 } | null;
@@ -577,7 +578,7 @@ export function DataTable<T>({
   const [titles, setTitles] = useState<Record<string, string>>(saved.titles ?? {});
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<string | null>(null);
-  useEffect(() => { if (openRow) setExpanded(openRow); }, [openRow]);
+  useEffect(() => { if (openRow) setExpanded(openRow.key); }, [openRow]);
   const [limit, setLimit] = useState(pageSize);
   const [choosingColumns, setChoosingColumns] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);

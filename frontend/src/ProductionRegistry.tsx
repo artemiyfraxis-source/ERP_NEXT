@@ -4,7 +4,7 @@
 // колонками тех проверок, что есть в плане ОТК её ЭТК (коаксиальная сборка — КСВН и затухание с нормами, жгут — прозвонка,
 // изоляция, размеры). «Карточка» — что и как мерится. Изделия отменённых заданий скрыты, пока не включить «Отменённые
 // задания». Только чтение; клик по изделию — карточка изделия ОТК.
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { formatDay, formatDayMonth, formatNumber } from "./format";
@@ -77,7 +77,8 @@ export function sparseColumns(groups: RegistryGroup[]) {
   return { scrap: groups.some((row) => row.counts["Брак"] > 0), rework: groups.some((row) => row.counts["На доработке"] > 0) };
 }
 
-export function groupColumns(openCard: (group: RegistryGroup) => void, show = { scrap: true, rework: true }): DataColumn<RegistryGroup>[] {
+/** Колонки списка КБ; `exact` — поиск нашёл точный заводской номер: «Кол-во» — «1 из 1200» (найдено из КБ). */
+export function groupColumns(openCard: (group: RegistryGroup) => void, show = { scrap: true, rework: true }, exact = false): DataColumn<RegistryGroup>[] {
   const columns: DataColumn<RegistryGroup>[] = [
     // Заказ — заголовок группы на экране; в Excel — своя колонка, иначе выгрузка теряет, чья это КБ.
     { key: "project", title: "Заказ", value: (row) => row.project, hidden: true, export: true },
@@ -91,17 +92,25 @@ export function groupColumns(openCard: (group: RegistryGroup) => void, show = { 
     // Задания — в раскрытой строке и карточке КБ; колонкой — по «Колонки» (в Excel всегда): иначе список не входит в 16".
     { key: "tasks", title: "Задания", hidden: true, export: true, value: (row) => row.tasks.map((task) => task.number).join(", "),
       render: (row) => row.tasks.length ? <span className="reg-task">{row.tasks.map((task) => task.number).join(", ")}</span> : empty },
-    // Штуки склада сверх изделий — здесь же, «+1 без номера»: сумма статусов строки = количество + они.
-    { key: "quantity", title: "Кол-во", hint: "Штук по заданиям КБ (без отменённых); «+N без номера» — штуки склада ГП сверх изделий КБ, они в статусах",
-      value: (row) => row.quantity, numeric: true, exportValue: (row) => row.unnumbered > 0 && !row.no_serials ? `${row.quantity} + ${row.unnumbered} ${piecesWord(row.unnumbered)}` : row.quantity,
-      render: (row) => <>{formatNumber(row.quantity)}{!row.no_serials && row.unnumbered > 0 && <span className="reg-hint muted"
+    // Сколько изделий и штук КБ под отбором (точный номер — одно) — в Excel своей колонкой, «Кол-во» остаётся числом.
+    // Колонка есть всегда (скрыта): появись она только при точном поиске, таблица показала бы её как новую.
+    { key: "found", title: "Найдено", hint: "Изделий и штук КБ под отбором", value: (row) => row.no_serials ? Object.values(row.counts).reduce((sum, value) => sum + value, 0) : row.items + row.unnumbered,
+      numeric: true, hidden: true, export: true },
+    // Штуки склада сверх изделий — здесь же, «+1 без №»: сумма статусов строки = количество + они (в Excel — «Без №»).
+    { key: "quantity", title: "Кол-во", hint: exact ? "Найдено изделий из штук по заданиям КБ" : "Штук по заданиям КБ (без отменённых); «+N без №» — штуки склада ГП сверх изделий КБ, они в статусах",
+      value: (row) => row.quantity, numeric: true,
+      render: (row) => exact ? <span className="tnum">{formatNumber(row.items + row.unnumbered)} <span className="muted">из {formatNumber(row.quantity)}</span></span>
+        : <>{formatNumber(row.quantity)}{!row.no_serials && row.unnumbered > 0 && <span className="reg-hint muted"
         title={`${formatNumber(row.unnumbered)} шт склада ГП ${piecesWord(row.unnumbered)} сверх изделий КБ: в статусах, заводских номеров у них нет`}>+{formatNumber(row.unnumbered)} без №</span>}</> },
+    // Excel: числа — только числами (СУММ работает), пояснения — своими колонками.
+    { key: "unnumbered", title: "Без №", hint: "Штук склада ГП сверх изделий КБ, без заводских номеров", value: (row) => row.no_serials ? 0 : row.unnumbered,
+      numeric: true, hidden: true, export: true },
     { key: "work", title: "В работе", value: (row) => row.counts["В работе"], numeric: true, render: (row) => count(row.counts["В работе"]) },
     { key: "accepted", title: "Принято ОТК", value: (row) => row.counts["Принято ОТК"], numeric: true, render: (row) => count(row.counts["Принято ОТК"], "success") },
     { key: "goods", title: "Сдано на ГП", hint: "Штук принято складом готовой продукции и ещё не отгружено", value: (row) => row.counts["Сдано на ГП"], numeric: true, render: (row) => count(row.counts["Сдано на ГП"], "info") },
     { key: "shipped", title: "Отгружено", hint: "Штук отгружено со склада готовой продукции", value: (row) => row.counts["Отгружено"], numeric: true,
-      exportValue: (row) => row.no_qc > 0 ? `${row.counts["Отгружено"]} (без ОТК ${row.no_qc})` : row.counts["Отгружено"],
       render: (row) => <>{count(row.counts["Отгружено"], "success")}{row.no_qc > 0 && <span className="reg-hint tone-warn" title="Отгружено без решения ОТК в реестре">без ОТК {formatNumber(row.no_qc)}</span>}</> },
+    { key: "no_qc", title: "Без ОТК", hint: "Отгружено без решения ОТК в реестре", value: (row) => row.no_qc, numeric: true, hidden: true, export: true },
     ...(show.scrap ? [{ key: "scrap", title: "Брак", value: (row: RegistryGroup) => row.counts["Брак"], numeric: true, render: (row: RegistryGroup) => count(row.counts["Брак"], "danger") }] : []),
     ...(show.rework ? [{ key: "rework", title: "Доработка", value: (row: RegistryGroup) => row.counts["На доработке"], numeric: true, render: (row: RegistryGroup) => count(row.counts["На доработке"], "warning") }] : []),
     { key: "measured", title: "Проверено", hint: "Изделий заданий с замером КСВН или записанной проверкой ОТК — из изделий заданий группы (архивные номера ОТК не проходили)",
@@ -422,6 +431,10 @@ function filtersFromUrl(): RegistryFilters {
     date_to: isDay(urlParam(URL_KEYS.date_to)), cancelled, status: known ? status as RegistryStatus : "" };
 }
 
+/** Один и тот же отбор — по полям адреса (`URL_KEYS`), а не по тексту объектов с разным порядком полей. */
+export const sameFilters = (a: RegistryFilters, b: RegistryFilters) =>
+  (Object.keys(URL_KEYS) as (keyof typeof URL_KEYS)[]).every((key) => a[key] === b[key]);
+
 function saveFilters(filters: RegistryFilters) {
   setUrlParam(URL_KEYS.q, filters.q || null);
   setUrlParam(URL_KEYS.project, filters.project || null);
@@ -505,7 +518,9 @@ export function ProductionRegistry() {
     const listener = () => {
       if (urlParam("section") !== "registry") return;  // ушли в другой раздел — экран закрывается
       const next = filtersFromUrl();
-      if (JSON.stringify(next) === JSON.stringify(applied.current)) return;
+      if (sameFilters(next, applied.current)) return;   // тот же отбор (повторный щелчок по разделу) — список не трогаем
+      // Отбор из адреса — и в память вкладки: иначе снятый отбор (раздел из меню = адрес без отбора) вернётся по F5.
+      saveFilters(next);
       setFilters(next); void load(next);
     };
     window.addEventListener("popstate", listener);
@@ -527,6 +542,8 @@ export function ProductionRegistry() {
   const monthAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 30);
   const filtered = Boolean(filters.q || filters.project || filters.status || filters.date_from || filters.date_to);
   const period = Boolean(filters.date_from || filters.date_to);
+  // Новый ответ точного поиска — новый объект: найденная КБ раскрывается снова, даже если её свернули.
+  const found = useMemo(() => (page?.exact && page.groups.length === 1 ? { key: page.groups[0].key } : undefined), [page]);
 
   return <section className="page registry-page">
     <header className="page-head">
@@ -546,7 +563,7 @@ export function ProductionRegistry() {
       <DataTable
         label="Реестр изделий по КБ"
         rows={groups}
-        columns={groupColumns(setCard, sparseColumns(groups))}
+        columns={groupColumns(setCard, sparseColumns(groups), Boolean(page?.exact))}
         rowKey={(row) => row.key}
         groupBy={(row) => row.project}
         groupLabel={(name) => `Заказ ${name}`}
@@ -559,7 +576,7 @@ export function ProductionRegistry() {
         collapsibleGroups
         renderDetail={(row) => <KbItems group={row} loadKb={loadKb} openItem={setItem} openCard={() => setCard(row)} />}
         // Точный заводской номер — единственная КБ раскрыта сразу: статус найденного изделия виден без клика.
-        openRow={page?.exact && groups.length === 1 ? groups[0].key : undefined}
+        openRow={found}
         storageKey="production-registry-groups"
         exportName="Реестр изделий по КБ"
         emptyText={loading ? "Загрузка…" : page && !page.total && !filtered
