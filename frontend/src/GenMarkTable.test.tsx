@@ -34,7 +34,9 @@ it("10.12: позиция «Маркировка ‹A6› 4/2мм» не мат�
     onPrinter: (next: string) => { printer = next; }, plan: { line: "1 метка · печать: Портативный принтер TP80E · надеть до монтажа разъёмов · усадка", where: "задание в очереди принтера" } };
   const { rerender } = render(<MarkTable {...props} printer="tube" rows={rows} onChange={(next) => { rows = next; }} />);
   const material = screen.getByLabelText("Материал 1") as HTMLSelectElement;
-  expect(within(material).getAllByRole("option").map((o) => o.textContent)).toEqual(["Термотрубка", "Хлястик", "ТУТ(HF) 4/2 белая"]);
+  // Ревью 10.12: материал коротко, полное наименование — значение и подсказка.
+  expect(within(material).getAllByRole("option").map((o) => o.textContent)).toEqual(["Термотрубка", "Хлястик", "ТУТ 4/2 бел."]);
+  expect(within(material).getAllByRole("option").map((o) => (o as HTMLOptionElement).value)).toEqual(["Термотрубка", "Хлястик", "ТУТ(HF) 4/2 белая"]);
   expect(material).toHaveAttribute("title", `ТУТ(HF) 4/2 белая — расходует позицию состава ${kit.art}`);
   expect(screen.queryByText("нет в справочнике")).toBeNull();
   fireEvent.change(screen.getByLabelText("Что маркируем 1"), { target: { value: "Ветвь A6 (SMR-04V-B)" } });
@@ -93,4 +95,22 @@ it("«№ изделия» встаёт в надпись у курсора, «�
   // Строка без курсора в поле — номер в конец надписи.
   fireEvent.click(screen.getByRole("button", { name: "Вставить № изделия в надпись 2" }));
   expect(rows[1].text).toBe("X1{№}");
+});
+
+it("ревью 10.12: одна строка — одно значение в ячейке; «Где» коротко; надпись длиннее трубки — предупреждение и «Поставить N мм»", () => {
+  let rows = [newMarkRow({ target: "Ветвь X1 (SMR-02V-B)", text: "XP1/XS2/XS3", material: "ТУТ(HF) 4/2 белая", place: "body", mm: "20", len: "15" }),
+    newMarkRow({ text: "A6", material: "ТУТ(HF) 4/2 белая", place: "kd", len: "15" })];
+  const mats = [{ name: "ТУТ(HF) 4/2 белая", group: "ТУТ", unit: "м" }, { name: "ТУТ 4/2 белая", group: "ТУТ", unit: "м" }];
+  render(<MarkTable enabled onEnabled={() => undefined} hint="" onChange={(next) => { rows = next; }} targets={[]} kitMarks={[]} comps={[]} mats={mats} rows={rows} />);
+  // Два материала с одним коротким именем различаются исполнением.
+  expect(within(screen.getByLabelText("Материал 1")).getAllByRole("option").map((o) => o.textContent)).toContain("ТУТ(HF) 4/2 бел.");
+  expect(within(screen.getByLabelText("Где 1")).getAllByRole("option").map((o) => o.textContent)).toEqual(
+    ["у разъёма", "от корп.", "концы", "от конца", "по КД", "изделие", "своё"]);
+  expect(screen.getByLabelText("Где 1")).toHaveAttribute("title", "От корпуса, мм");
+  expect(document.querySelector(".gen-marks-matname")).toBeNull();
+  expect(screen.getByLabelText("Длина трубки 1")).toHaveClass("is-warn");
+  expect(screen.getByLabelText("Длина трубки 2")).not.toHaveClass("is-warn");
+  expect(screen.getByText("Метка 1: надпись «XP1/XS2/XS3» не помещается на 15 мм — нужно 20 мм")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Поставить 20 мм" }));
+  expect(rows[0].len).toBe("20");
 });

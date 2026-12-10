@@ -82,7 +82,10 @@ it("off by default and a saved form without the field open unchanged", () => {
   const same = (a: GenState, b: GenState) => JSON.stringify(makeGen(DSA, a).getActiveOps()) === JSON.stringify(makeGen(DSA, b).getActiveOps());
   expect(same(S, { ...S, wireMarks: { enabled: false, mat: "", len: "", dist: "" } })).toBe(true);
   expect(keysOf(S)).not.toContain("cutWireMark");
-  expect(JSON.stringify(makeGen(DSA, S).buildConfig())).not.toMatch(/wireMarks|markTexts/);
+  const cfg = makeGen(DSA, S).buildConfig() as { ops: Array<{ opKey: string; markTexts?: string[] }> };
+  expect(JSON.stringify(cfg)).not.toMatch(/wireMarks/);
+  // Review 10.12: only the kit marks' print carries texts (for its printer queue) — no wire-mark texts.
+  expect(cfg.ops.filter((op) => op.markTexts).map((op) => op.opKey)).toEqual(["cutMark"]);
 });
 
 it("the tube defaults by the wire Ø: the smallest one that fits with a margin", () => {

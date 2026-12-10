@@ -351,7 +351,7 @@ export function productMarkRow(designation: string): MarkRow {
 
 /** Короткие подписи мест для узкой графы «Где» (ревью 10.12: таблица меток помещается в колонку формы на 1366); полные — в подсказке. */
 export const MARK_PLACES_SHORT: Record<MarkPlace, string> = {
-  conn: "у разъёма", body: "от корпуса", ends: "на концах", dist: "от конца", kd: "по КД", item: "на изделии", free: "своё",
+  conn: "у разъёма", body: "от корп.", ends: "концы", dist: "от конца", kd: "по КД", item: "изделие", free: "своё",
 };
 
 const COLOR_SHORT: Array<[RegExp, string]> = [[/^бел\S*/i, "бел."], [/^ч[её]рн\S*/i, "чёрн."], [/^прозр\S*/i, "прозр."], [/^красн\S*/i, "кр."],
