@@ -147,7 +147,7 @@ def test_printer_tape_is_not_demand_but_mounting_tape_is(kitset_api, article, ki
     response = client.post(url + "/order-missing", json={"deadline": "2026-10-20"})
     assert response.status_code == 200, response.text
     assert [row["art"] for row in response.json()["created"]] == [mounting.article]
-    response = client.post(url + "/issue", json={"deadline": "2026-10-20"})
+    response = client.post(url + "/issue", json={"deadline": "2026-10-20", "indexes": [task.index]})
     assert response.status_code == 200, response.text
     with app.state.fulfillment_uow_factory() as uow:
         (request,) = uow.fulfillment.for_project(card.project)
