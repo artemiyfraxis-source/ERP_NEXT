@@ -69,9 +69,10 @@ export const navKey = (item: NavItem) => (item.tab ? `${item.id}:${item.tab}` : 
 
 export const BLOCKS: Array<{ id: BlockId; title: string; sub: string }> = [
   { id: "prod", title: "Производство", sub: "проекты · планирование · задания" },
-  { id: "supply", title: "Снабжение", sub: "оформить заявку · сегодня · заявки · запросы КП · закупка · счета и поставки · первичная документация · статистика" },
   // Приёмка sits in Склад: the storekeeper does incoming inspection, not the buyer (SUPPLYMAP, owner 26.07.2026).
   { id: "stock", title: "Склад", sub: "приёмка · остатки · выдача · отгрузка" },
+  // «Снабжение» after «Склад» (RD5a, UX-проход 09.12): its eight items are one buyer's work; the shop reaches «Склад» first.
+  { id: "supply", title: "Снабжение", sub: "оформить заявку · сегодня · заявки · запросы КП · закупка · счета и поставки · первичная документация · статистика" },
   { id: "mgmt", title: "Менеджмент", sub: "производственный план" },
   // Kept for old block URLs; hidden while empty. Purchasing documents now belong to «Снабжение» (owner 23.11).
   { id: "docs", title: "Документация", sub: "первичная документация" },

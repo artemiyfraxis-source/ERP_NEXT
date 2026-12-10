@@ -49,7 +49,7 @@ import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPa
 import { UpdateFailure } from "./UpdateBanner";
 import { useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
-import { HomeTodayPage } from "./HomeToday";
+import { HomeToday, myDeeds, sectionCounts, useToday } from "./HomeToday";
 import { FulfillmentPage } from "./FulfillmentPage";
 import { ProcurementPage } from "./ProcurementPage";
 import { PurchasingRefsPage } from "./PurchasingRefsPage";
@@ -127,7 +127,10 @@ function bindPersonalState(userId: string | null) {
 export function App() {
   const [principal, setPrincipal] = useState<Principal | null>(null);
   const viewerId = principal?.viewing?.viewer.id ?? principal?.user.id;
-  const sidebarGroups = useCollapsedGroups(viewerId ? `erp-sidebar-collapsed:${viewerId}` : null);
+  // «Моя работа» first, the other blocks folded by default (RD5a): the stored set holds the blocks toggled away from their
+  // default — folded for a person with own screens, open for one without (a new key: the old «collapsed» list is not
+  // reread with the new meaning).
+  const sidebarGroups = useCollapsedGroups(viewerId ? `erp-sidebar-toggled:${viewerId}` : null);
   function acceptPrincipal(next: Principal | null) {
     bindPersonalState(next?.user.id ?? null);
     // Every request names the person on screen; the server refuses it once the session is someone else's (SHELL-04).
@@ -270,6 +273,18 @@ export function App() {
   const visibleNav = useMemo(() => (principal ? visibleNavFor(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const myWorkItems = useMemo(() => (principal ? myWork(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
+  // «Мои дела» for the home screen and the numbers of «Моя работа». Read again on every return to the home screen and every two minutes — not on each menu click: for a full-access level
+  // it reads the project facts of «Проекты».
+  const [todayTick, setTodayTick] = useState(0);
+  const onHome = place.section === "cabinet" && !place.block;
+  useEffect(() => { if (onHome) setTodayTick((tick) => tick + 1); }, [onHome, visit]);
+  useEffect(() => {
+    const timer = window.setInterval(() => setTodayTick((tick) => tick + 1), TODAY_REFRESH_MS);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = useToday(place.tsd ? null : principal, todayTick);
+  const workCounts = useMemo(() => principal && today.state === "ready" ? sectionCounts(myDeeds(today.data.rows, principal, myWorkItems)) : {},
+    [today, principal, myWorkItems]);
 
   // A section or block this person cannot open, or one the ERP does not have: home with a line saying which and why,
   // and the address bar corrected to home — not a silent home screen under the old address (SHELL-20).
@@ -470,12 +485,22 @@ export function App() {
     : place.section === "equipmentsetup" || visibleNav.some(({ id }) => id === place.section) ? place.section : "cabinet";
   const activeWithin = visibleNav.find(({ id }) => id === activeSection)?.within;
   const activeBlock = activeSection === "cabinet" ? blocks.find((block) => block.id === place.block) ?? null : null;
-  const currentBlock = activeBlock?.id ?? visibleNav.find(({ id }) => id === activeSection)?.block;
   // «Снабжение» is menu items per tab: the lit one follows `?tab=`; the «Заявки» register lights the «Заявки» tab.
   const procurementTab = procurementMenuTab(place.tab, !canAct(principal, "procurement"));
   const isActive = (item: NavItem) => item.tab
     ? (activeSection === "procurement" && item.tab === procurementTab) || (activeWithin === "procurement" && item.tab === "requests")
     : activeSection === item.id || activeWithin === item.id;
+  // A screen of «Моя работа» lights its item there and unfolds no block; a tab item of another section («База данных →
+  // Средства измерений») only on its own tab.
+  // «Техкарты проектов» open inside «Проекты»: when the screen itself is in «Моя работа», its parent stays unlit.
+  const exactWork = myWorkItems.some((item) => !item.tab && item.id === activeSection);
+  const workActive = (item: NavItem) => item.tab && item.id !== "procurement"
+    ? activeSection === item.id && new URLSearchParams(window.location.search).get("tab") === item.tab
+    : exactWork && !item.tab ? item.id === activeSection : isActive(item);
+  const inWork = !activeBlock && myWorkItems.some((item) => workActive(item));
+  const currentBlock = activeBlock?.id ?? (inWork ? undefined : visibleNav.find(({ id }) => id === activeSection)?.block);
+  const workKeys = new Set(myWorkItems.map(navKey));
+  const foldByDefault = myWorkItems.length > 0;
   // The level's name under the user (the backend adds «· режим» while the admin mode is on).
   // Чертёж жгута — на весь экран, без меню: редактору нужна вся площадь.
   if (place.harness && visibleNav.some(({ id }) => id === "projects")) {
@@ -517,15 +542,25 @@ export function App() {
         <SearchEntry />
         <nav aria-label="Основная навигация">
           {visibleNav.filter((item) => !item.block).map((item) => <NavButton key={navKey(item)} item={item} active={activeSection === item.id && !activeBlock} open={openItem} />)}
+          {foldByDefault && <div className="nav-group nav-my-work">
+            <h4 id="nav-my-work">Моя работа</h4>
+            <div role="group" aria-labelledby="nav-my-work">
+              {myWorkItems.map((item) => <NavButton key={navKey(item)} item={item} active={workActive(item)} open={openItem} count={workCounts[item.id]} />)}
+            </div>
+          </div>}
           {blocks.map((block) => {
-            const expanded = currentBlock === block.id || !sidebarGroups.collapsed.has(block.id);
+            // A screen already in «Моя работа» is not repeated in its block; a block left empty goes.
+            const items = block.items.filter((item) => !workKeys.has(navKey(item)));
+            if (!items.length) return null;
+            const expanded = currentBlock === block.id || (foldByDefault ? sidebarGroups.collapsed.has(block.id) : !sidebarGroups.collapsed.has(block.id));
             return <div className="nav-group" key={block.id}>
               <h4><button type="button" className="nav-group-toggle" aria-expanded={expanded} aria-disabled={currentBlock === block.id}
                 aria-controls={`nav-block-${block.id}`} onClick={() => { if (currentBlock !== block.id) sidebarGroups.toggle(block.id); }}>
                 <span className="caret" aria-hidden="true">{expanded ? "▾" : "▸"}</span>{block.title}
+                {!expanded && <span className="nav-group-count" aria-hidden="true"> · {items.length}</span>}
               </button></h4>
               <div id={`nav-block-${block.id}`} hidden={!expanded}>
-                {block.items.map((item) => <NavButton key={navKey(item)} item={item} active={isActive(item)} open={openItem} />)}
+                {items.map((item) => <NavButton key={navKey(item)} item={item} active={!inWork && isActive(item)} open={openItem} />)}
               </div>
             </div>;
           })}
@@ -561,7 +596,7 @@ export function App() {
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {/* Главная «Сегодня» (RD5a): дела сотрудника по его правам вместо плиток блоков; `?block=` открывает блок, как раньше. */}
-        {activeSection === "cabinet" && !activeBlock && <HomeTodayPage principal={principal} workItems={myWorkItems} open={openItem} showNotifications={seesNotifications} />}
+        {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} open={openItem} showNotifications={seesNotifications} today={today} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => goAsk({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}
@@ -638,6 +673,9 @@ function placeTitle(place: Place, principal: Principal | null, blocks: VisibleBl
   return NAV.find(({ id }) => id === place.section)?.label ?? "Fraxis ERP";
 }
 
+/** How often the numbers of «Моя работа» are read again while the person works elsewhere. */
+const TODAY_REFRESH_MS = 120_000;
+
 /** Layers that own their Esc over the page: any window plus PageWindow's own list of popups, menus, lists and dialogs. */
 const ESC_LAYERS = `[data-page-window], ${FOREIGN_LAYER}`;
 
@@ -661,17 +699,22 @@ function NavButton({
   item,
   active,
   open,
+  count,
 }: {
   item: NavItem;
   active: boolean;
   open: (item: NavItem) => void;
+  /** «Моя работа»: сколько дел ждёт на этом экране (0 и нет цифры — без значка). */
+  count?: number;
 }) {
   return (
     <button
       className={active ? "nav-item active" : "nav-item"}
+      aria-current={active ? "page" : undefined}
       onClick={() => open(item)}
     >
       <span>{item.label}</span>
+      {count ? <span className="nav-count" aria-label={`дел: ${count}`}>{count}</span> : null}
     </button>
   );
 }

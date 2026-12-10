@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { Principal, ProductionTask } from "./api";
 import type { NavItem } from "./navigation";
-import { deedGroups, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
+import { deedGroups, moscowDayEnd, myDeeds, planWindow, sectionCounts, todayLine, todayOperations, type TodayRow } from "./HomeToday";
 import { myWork } from "./navigation";
 
 const row = (key: string, group: string, count: number, date: string | null = null, section = "receiving"): TodayRow => ({
@@ -72,4 +72,9 @@ it("an inspector without the reference books still sees «Отдать на по
     permissions: { quality: "edit", myops: "edit", receiving: "edit" } };
   const rows = [row("instruments_due", "ОТК", 1, null, "references"), row("receiving_wait", "Приёмка", 2)];
   expect(myDeeds(rows, inspector, myWork(inspector)).map((item) => item.key)).toEqual(["instruments_due"]);
+});
+
+it("ends the shop day at the Moscow midnight, whatever the browser's zone", () => {
+  expect(moscowDayEnd("2026-12-10").toISOString()).toBe("2026-12-10T21:00:00.000Z");
+  expect(moscowDayEnd("2026-12-31").toISOString()).toBe("2026-12-31T21:00:00.000Z");
 });
