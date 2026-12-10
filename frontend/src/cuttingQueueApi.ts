@@ -24,6 +24,8 @@ export interface CuttingQueueRow {
   strip_a_mode: "full" | "partial" | null;
   strip_b: string | null;
   strip_b_mode: "full" | "partial" | null;
+  /** Коакс: диаметры слоёв кабеля «D1/D2/D3» (жила / диэлектрик / оплётка), «—» — нет данных. */
+  diameters?: string | null;
   laser_mark: boolean | string | null;
   marking_mode: "full" | "ends" | null;
   operator_names: string[];

@@ -69,6 +69,7 @@
 .mw-spacer { flex: 1; }
 .mw-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; }
 .mw-inline input[type="number"] { width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-inline .mw-over { flex-basis: 100%; margin: 0; }
 .mw-cancel { margin: 0; }
 .mw-fold > summary { cursor: pointer; font-size: 13px; color: var(--muted-foreground); }
 .mw-log { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; font-size: 13px; font-variant-numeric: tabular-nums; }

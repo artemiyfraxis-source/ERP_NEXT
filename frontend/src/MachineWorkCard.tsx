@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { failureText } from "./api";
+import { failureText, productionApi } from "./api";
 import { cuttingQueueApi, type CuttingQueue as CuttingQueueData, type CuttingQueueRow } from "./cuttingQueueApi";
 import { EMPTY, formatNumber } from "./format";
 import { formatServerClock, formatServerMoment } from "./serverTime";
 import { machineQueueApi, type MachineQueue, type MachineQueueRow } from "./machineQueueApi";
 import { machinesApi, type MachineRow, type MachineTaskContext, type UnitSetup } from "./machinesApi";
-import { needsOf, plus, queueLines, setupVerdict, verdictText, verdictWord, type QueueLine } from "./machineWorkModel";
+import { identityVerdict, lastRecord, lineNeeds, nextLine, plus, queueLines, setupVerdict, verdictText, verdictWord, type LineEtk, type QueueLine } from "./machineWorkModel";
 import { StartForm } from "./ManualJobWindow";
 import { manualJobsApi, type DowntimeReasonOption, type ManualJob, type ManualJobOptions, type ManualJobsList } from "./manualJobsApi";
 import { PageWindow } from "./PageWindow";
@@ -23,6 +23,9 @@ import "./machineWork.css";
 export const QUEUE_REFRESH_MS = 60_000;
 const OTHER_REASON = "other";
 const SOURCE_MATERIAL = "Материал из задания";
+const MARKING = { full: "по всей длине", ends: "по краям" } as const;
+/** Маркировка строки резки (как в «Очереди резки»): лазер по всей длине / по краям; у ОБ.019 без агента — подсказка. */
+const marking = (row: CuttingQueueRow) => (row.marking_mode ? MARKING[row.marking_mode] : row.laser_mark ? "лазер" : "");
 
 const pad = (value: number) => String(value).padStart(2, "0");
 const today = () => { const now = new Date(); return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`; };
@@ -62,6 +65,8 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const [notice, setNotice] = useState("");
   const [stopForm, setStopForm] = useState(false);
   const [manual, setManual] = useState(false);
+  // ЭТК следующей строки резки: допуск длины и программа зачистки по слоям (для «подходит ли наладка»).
+  const [etks, setEtks] = useState<Record<string, LineEtk | null>>({});
   const ticket = useRef(0);
 
   const reload = useCallback(async () => {
@@ -111,10 +116,28 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
   const selectedKey = picked || (incoming ? sourceKey : running ? `step:${running.key}` : "");
   const selected = lines.find((line) => line.key === selectedKey) ?? null;
   const showCut = cuts.length > 0;
-  // Следующая работа станка — первая строка очереди без начатой работы.
-  const next = lines.find((line) => line.kind === "cut" || !line.row.job) ?? null;
+  // Следующая работа станка — первая строка, которую можно взять (не начатая, не заблокированная сервером).
+  const next = nextLine(lines);
   const configuration = setup?.configuration ?? null;
-  const verdictOf = (line: QueueLine) => setupVerdict(needsOf(line), configuration);
+  const keys = useMemo(() => (setup ? new Set((setup.parameters ?? []).map((item) => item.key)) : null), [setup]);
+  const record = lastRecord(setup?.history);
+  const nextCut = next?.kind === "cut" ? next.row : null;
+  const nextEtkKey = nextCut ? `${nextCut.task_id}:${nextCut.operation_id}` : "";
+  useEffect(() => {
+    if (!nextCut || nextEtkKey in etks) return;
+    let alive = true;
+    productionApi.operationEtk(nextCut.task_id, nextCut.operation_id)
+      .then((answer) => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: { document: answer.card.document as Record<string, unknown>, position: answer.focus?.position ?? null } })); })
+      // ЭТК не прочитана — сравниваем без допуска (только номинал), разделку коакса по слоям не подтверждаем.
+      .catch(() => { if (alive) setEtks((known) => ({ ...known, [nextEtkKey]: null })); });
+    return () => { alive = false; };
+    // The key names the row; the row object is rebuilt on every queue refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextEtkKey]);
+  const nextPending = Boolean(nextCut) && !(nextEtkKey in etks);
+  const verdictOf = (line: QueueLine) => line.key === next?.key
+    ? setupVerdict(lineNeeds(line, keys, nextCut ? etks[nextEtkKey] ?? null : null), configuration, record)
+    : identityVerdict(lineNeeds(line, keys), configuration);
   const pendingSetup = (setup?.open_tasks ?? []).length || row.pending_setup || 0;
 
   async function act(work: () => Promise<unknown>, done: string, fallback: string): Promise<boolean> {
@@ -153,7 +176,7 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
     : job
       ? { tone: "ok", word: "Работает", text: `${job.number} · ${job.source?.label || job.purpose} · с ${clock(job.started_at)} · ${job.operator}` }
       : { tone: "neutral", word: "Свободен", text: next ? `следующая: ${nextText(next)}` : "очередь пуста" };
-  const nextVerdict = next ? verdictOf(next) : null;
+  const nextVerdict = next && !nextPending && setup ? verdictOf(next) : null;
   // Когда записана наладка — по журналу наладки (его время верно и на SQLite стенда), иначе по самой записи.
   const setupAt = [...(setup?.history ?? [])].map((item) => item.at).sort().pop() ?? configuration?.set_at ?? null;
   const setupLast = configuration
@@ -185,12 +208,13 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
       </div>
       {stopForm && !downtime && editable && <DowntimeForm reasons={options?.reasons ?? []} busy={busy} cancel={() => setStopForm(false)}
         submit={async (reason, comment) => { if (await act(() => manualJobsApi.startDowntime(equipmentId, reason, comment), "Простой начат", "Не удалось начать простой")) setStopForm(false); }} />}
-      <div className={`mw-setup${nextVerdict?.kind === "needed" ? " is-needed" : ""}`} role="group" aria-label="Наладка станка">
+      <div className={`mw-setup${nextVerdict && nextVerdict.kind !== "fits" && nextVerdict.kind !== "none" ? " is-needed" : ""}`} role="group" aria-label="Наладка станка">
         <span className="mw-setup-label">Наладка</span>
         <span className="mw-setup-text">{configuration
           ? <>{setupLast} · {configuration.set_by || EMPTY}{setupAt ? `, ${formatServerMoment(setupAt)}` : ""}</>
           : "на станке ещё не записана"}</span>
-        {nextVerdict && nextVerdict.kind !== "none" && <span className={`mw-setup-verdict${nextVerdict.kind === "needed" ? " tone-warn" : ""}`}>
+        {nextPending && <span className="mw-setup-verdict mw-sub">для следующей: сверяю с ЭТК…</span>}
+        {nextVerdict && nextVerdict.kind !== "none" && <span className={`mw-setup-verdict${nextVerdict.kind === "fits" ? "" : " tone-warn"}`}>
           для следующей: {verdictText(nextVerdict)}</span>}
         {pendingSetup > 0 && <span className="mw-setup-verdict tone-warn">ждёт наладки{pendingSetup > 1 ? ` · ${pendingSetup}` : ""}</span>}
         <span className="mw-spacer" />
@@ -214,10 +238,10 @@ export function MachineWorkCard({ row, canWrite, close, openSetup, incoming, ope
           : !lines.length ? <p className="empty">В очереди станка пусто — задания с операциями для этого станка появятся здесь.</p>
             : <div className="table-wrap mw-table-wrap"><table className="grid mw-table">
               <thead><tr><th>Проект · КБ</th><th>Провод или операция</th><th className="num">Длина, мм</th>
-                {showCut && <><th>Зачистка А, мм</th><th>Зачистка Б, мм</th></>}
+                {showCut && <><th>Зачистка А, мм</th><th>Зачистка Б, мм</th><th>Маркировка</th></>}
                 <th className="num">Осталось, шт</th><th>Наладка</th><th>{editable ? "Действие" : "Состояние"}</th></tr></thead>
               <tbody>{lines.map((line) => <QueueRow key={line.key} line={line} current={line.key === selected?.key} next={line.key === next?.key} showCut={showCut}
-                verdict={verdictWord(verdictOf(line))} editable={editable} busy={busy} runningNumber={job?.number ?? ""}
+                verdict={line.key === next?.key && nextPending ? "сверяю…" : verdictWord(verdictOf(line))} editable={editable} busy={busy} runningNumber={job?.number ?? ""}
                 pick={() => setPicked(line.key)} take={take} done={cutDone} />)}</tbody>
             </table></div>}
       </section>
@@ -277,10 +301,11 @@ function QueueRow({ line, current, next, showCut, verdict, editable, busy, runni
     <td className="mw-what" title={warnings.join("\n") || undefined}>{what}{next && <span className="mw-next">следующая</span>}
       {warnings.map((text) => <div key={text} className="mw-warn">{text}</div>)}</td>
     <td className="num">{line.kind === "cut" ? num(line.row.length_mm) : EMPTY}</td>
-    {showCut && (line.kind === "cut" ? <><StripCell value={line.row.strip_a} mode={line.row.strip_a_mode} /><StripCell value={line.row.strip_b} mode={line.row.strip_b_mode} /></>
-      : <><td>{EMPTY}</td><td>{EMPTY}</td></>)}
+    {showCut && (line.kind === "cut" ? <><StripCell value={line.row.strip_a} mode={line.row.strip_a_mode} /><StripCell value={line.row.strip_b} mode={line.row.strip_b_mode} />
+      <td className="mw-nowrap">{marking(line.row) || EMPTY}</td></>
+      : <><td>{EMPTY}</td><td>{EMPTY}</td><td>{EMPTY}</td></>)}
     <td className="num"><b>{num(line.row.left)}</b></td>
-    <td className={verdict.startsWith("нужна") ? "tone-warn" : "mw-sub"}>{verdict || EMPTY}</td>
+    <td className={verdict.startsWith("нужна") || verdict.startsWith("проверить") ? "tone-warn" : "mw-sub"}>{verdict || EMPTY}</td>
     <td className="mw-act">{action}</td>
   </tr>;
 }
@@ -351,6 +376,8 @@ function FinishInline({ job, typed, busy, back, submit }: { job: ManualJob; type
   const [good, setGood] = useState(String(typed)), [defect, setDefect] = useState("0"), [reason, setReason] = useState("");
   const g = whole(good), d = whole(defect);
   const problem = g === null ? "Годные — целое число" : d === null ? "Брак — целое число" : d > 0 && !reason.trim() ? "Укажите причину брака" : "";
+  // Правило владельца: количество этапа и КБ сверх плана предупреждает, не запрещает (жёсткий предел — тираж КБ на сервере).
+  const over = job.quantity_planned !== null && g !== null && d !== null ? g + d - job.quantity_planned : 0;
   const send = (event: FormEvent) => { event.preventDefault(); if (!problem && g !== null && d !== null) submit(g, d, reason.trim()); };
   return <form className="mw-inline mw-finish" onSubmit={send} aria-label={`Завершить ${job.number}`}>
     <label>Годные, шт <input type="text" inputMode="numeric" autoComplete="off" value={good} onChange={(event) => setGood(event.target.value)} /></label>
@@ -360,6 +387,7 @@ function FinishInline({ job, typed, busy, back, submit }: { job: ManualJob; type
     <button type="button" className="secondary" onClick={back}>Отмена</button>
     <button type="submit" className="primary mw-main-act" disabled={busy || Boolean(problem)}>Завершить работу{g !== null ? ` · ${g} шт` : ""}</button>
     {problem && <span className="mw-field-error">{problem}</span>}
+    {!problem && over > 0 && <p className="warning-inline mw-over" role="status">больше плана на {over} шт — запишется с предупреждением</p>}
   </form>;
 }
 
