@@ -1,0 +1,86 @@
+/* Уведомления: страница и колокольчик поверх экрана (SHELL-10, 11, 19; PRINCIPLES.md §5). */
+
+/* Тело — строками, как его написал модуль (сводка — три строки); старая длинная сводка — первые три, целиком в подсказке. */
+.notifications-page td .notification-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  white-space: pre-line;
+}
+.notifications-page tr.notif-linked { cursor: pointer; }
+.notifications-page .notifications-actions { display: flex; align-items: center; gap: 16px; }
+.notifications-page td .notification-body.open { display: block; -webkit-line-clamp: unset; overflow: visible; }
+.notifications-page td .notif-more { display: block; margin-top: 4px; font-size: 12px; }
+/* The window's panel: title, text and buttons on one left edge (`.panel > h2:first-child` pads the title alone). */
+.panel.notifications-confirm { padding: 20px 24px; }
+.panel.notifications-confirm > h2:first-child { padding: 0; margin: 0 0 8px; }
+.notifications-confirm p { margin: 0 0 16px; }
+.notifications-confirm .form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+.notif-dropdown {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  max-height: min(560px, calc(100vh - 80px));
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 14%);
+  outline: none;
+}
+.notif-dropdown-head { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.notif-dropdown-head strong { font-size: 15px; font-weight: 600; }
+.notif-dropdown-head .link-button { margin-left: auto; }
+.notif-dropdown-count { padding: 0 8px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 12px; line-height: 20px; }
+.notif-dropdown-list { margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.notif-dropdown-list li + li { border-top: 1px solid var(--border); }
+.notif-dropdown-item {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  width: 100%;
+  padding: 12px 16px 12px 28px;
+  border: 0;
+  background: none;
+  color: var(--foreground);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  position: relative;
+}
+.notif-dropdown-item:hover, .notif-dropdown-item:focus-visible { background: var(--accent); }
+.notif-dropdown-item.unread::before {
+  content: "";
+  position: absolute;
+  top: 18px;
+  left: 12px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+.notif-dropdown-item.unread .notif-dropdown-title { font-weight: 600; }
+.notif-dropdown-title { font-size: 14px; }
+.notif-dropdown-time { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.notif-dropdown-body {
+  grid-column: 1 / -1;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  white-space: pre-line;
+}
+.notif-dropdown-link { grid-column: 1 / -1; color: var(--primary); font-size: 13px; }
+.notif-dropdown-foot { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-top: 1px solid var(--border); font-size: 13px; }
+.notif-dropdown .empty { padding: 16px; }
+
+@media (pointer: coarse) {
+  .notif-dropdown-item { min-height: 44px; }
+  .notif-dropdown-foot .link-button, .notif-dropdown-head .link-button { min-height: 44px; }
+}
+.notifications-page td .link-button.notif-place { white-space: normal; text-align: left; max-width: 200px; }
+.notifications-page td .link-button.notif-place > span { display: block; }

@@ -28,6 +28,7 @@ from app.shared.notifications import (
     SUPPLY_AUDIENCE,
     NotificationOutbox,
     notification_requested,
+    place,
     publish_notification,
 )
 from app.shared.print_sheet import PrintSheet
@@ -1155,6 +1156,8 @@ def set_absent(command: AbsentCommand, uow: UnitOfWork) -> FulfillmentRequest:
                 kind="absent",
                 reference=updated.number,
                 audiences=(SUPPLY_AUDIENCE,),
+                # «Заказать недостающее» is on the project's card (tab «Снабжение»), SHELL-10.
+                link=place("projects", project=project_of(updated.purpose)) if project_of(updated.purpose) else None,
             ))
         uow.commit()
         return updated

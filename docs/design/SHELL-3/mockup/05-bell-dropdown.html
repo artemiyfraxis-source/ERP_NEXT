@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Колокольчик: список поверх экрана (предложение)</title>
+<link rel="stylesheet" href="styles.css"><link rel="stylesheet" href="mock.css">
+<style>
+.drop { position: fixed; left: 222px; top: 14px; width: 440px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); box-shadow: 0 12px 40px rgba(0,0,0,.22); overflow: hidden; z-index: 60; }
+.drop-h { display: flex; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.drop-h h2 { margin: 0; font-size: 15px; } .drop-h .right { margin-left: auto; color: var(--primary); font-size: 13px; }
+.n { display: grid; grid-template-columns: 12px 1fr auto; gap: 2px 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); cursor: pointer; }
+.n:hover, .n.hover { background: var(--accent); }
+.n .dot { margin-top: 6px; } .n .t { font-weight: 600; font-size: 13px; } .n .time { color: var(--muted-foreground); font-size: 12px; font-variant-numeric: tabular-nums; }
+.n .d { grid-column: 2 / -1; color: var(--muted-foreground); font-size: 12px; } .n .go { grid-column: 2 / -1; color: var(--primary); font-size: 12px; }
+.n.read .dot { background: transparent; } .n.read .t { font-weight: 500; }
+.drop-f { display: flex; padding: 10px 16px; font-size: 13px; } .drop-f .right { margin-left: auto; color: var(--primary); }
+.shade { position: fixed; inset: 0; background: rgba(0, 26, 24, .08); }
+</style></head>
+<body>
+<img class="bg-page" src="bg-stock.png" alt=""><div class="shade"></div>
+<div class="drop" role="dialog" aria-label="Уведомления">
+  <div class="drop-h"><h2>Уведомления</h2><span class="page-count">3 новых</span><span class="right">Прочитать все</span></div>
+  <div class="n hover"><span class="dot"></span><span class="t">Разрешения упаковки: 591К.3</span><span class="time">08.12 17:19</span>
+    <span class="d">Артемий изменил лимит упаковки: КБ3 — 150 шт.</span><span class="go">Открыть 591К.3 в «Приёмке с производства» →</span></div>
+  <div class="n"><span class="dot"></span><span class="t">Разрешения упаковки: 614К.1</span><span class="time">08.12 17:19</span>
+    <span class="d">КБ2 — 35 шт.</span><span class="go">Открыть 614К.1 →</span></div>
+  <div class="n"><span class="dot"></span><span class="t">Разрешения упаковки: 614К.1</span><span class="time">08.12 17:19</span>
+    <span class="d">КБ2 — 20 шт.</span><span class="go">Открыть 614К.1 →</span></div>
+  <div class="drop-f"><span class="page-sub">Esc — закрыть</span><span class="right">Все уведомления →</span></div>
+</div>
+</body></html>

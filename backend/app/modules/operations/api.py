@@ -19,6 +19,7 @@ from app.shared.http_auth import (
     production_view_principal,
     projects_view_principal,
     require_section,
+    section_allowed,
     shipping_manager_principal,
     shipping_view_principal,
 )
@@ -30,6 +31,7 @@ from .application import (
     MarkReadCommand,
     RetryDeadLetterCommand,
     UnitOfWork,
+    UnreadDeletion,
     background_health,
     close_project_task,
     delete_notification,
@@ -40,6 +42,7 @@ from .application import (
 )
 from .background import BackgroundHealth
 from .domain import ProjectTask, ProjectTaskError, task_module_label
+from .links import FULL, notification_place, shown_body
 
 
 router = APIRouter(tags=["operations"])
@@ -56,15 +59,25 @@ def operations_uow_factory(request: Request) -> Callable[[], UnitOfWork]:
     return factory
 
 
-def _notification(item) -> dict:
+def _opens(principal: Principal):
+    """Whether the reader may open a section needing these keys (`links.SECTION_NEEDS`)."""
+    def allowed(needs) -> bool:
+        if needs == FULL:
+            return principal.full_access
+        return not needs or section_allowed(principal, tuple(needs), "view")
+    return allowed
+
+
+def _notification(item, allowed) -> dict:
     return {
         "id": str(item.id),
         "created_at": item.created_at.isoformat(),
         "type": item.kind,
         "reference": item.reference,
         "title": item.title,
-        "body": item.body,
+        "body": shown_body(item.body),
         "read": item.read_at is not None,
+        "link": notification_place(item.kind, item.reference, item.link, allowed),
     }
 
 
@@ -76,10 +89,11 @@ def notifications(
 ) -> dict:
     with uow_factory() as uow:
         rows = uow.notifications.list_for(principal.email, limit)
-    return {
-        "notifications": [_notification(item) for item in rows],
-        "unread": sum(item.read_at is None for item in rows),
-    }
+        unread, read = uow.notifications.unread_count(principal.email), uow.notifications.read_count(principal.email)
+    allowed = _opens(principal)
+    # `unread` / `read` — the whole inbox, not the page of `limit` rows: «Удалить прочитанные (N)» says what the
+    # server will delete (review of #1316).
+    return {"notifications": [_notification(item, allowed) for item in rows], "unread": unread, "read": read}
 
 
 @router.get("/api/notifications/unread")
@@ -111,12 +125,16 @@ def delete_one(
     notification_id: UUID,
     principal: Annotated[Principal, Depends(authenticated_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
+    confirm: Annotated[bool, Query()] = False,
 ) -> dict:
-    """Remove one item of the caller's own inbox; someone else's id answers 404 like a missing one."""
+    """Remove one item of the caller's own inbox; someone else's id answers 404 like a missing one. An unread one only
+    with `?confirm=true` (the ERP window said it is unread), else 409."""
     try:
-        unread = delete_notification(principal.email, notification_id, uow_factory())
+        unread = delete_notification(principal.email, notification_id, uow_factory(), confirmed=confirm)
     except KeyError:
         raise HTTPException(status_code=404, detail="Уведомление не найдено") from None
+    except UnreadDeletion as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     return {"unread": unread}
 
 
@@ -124,16 +142,21 @@ def delete_one(
 def delete_many(
     principal: Annotated[Principal, Depends(authenticated_principal)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
-    scope: Annotated[Literal["all", "read"] | None, Query()] = None,
+    scope: Annotated[Literal["read"] | None, Query()] = None,
     ids: Annotated[list[UUID] | None, Query(alias="id", max_length=100)] = None,
+    confirm: Annotated[bool, Query()] = False,
 ) -> dict:
-    """Clear the caller's own inbox: `?scope=all` («Удалить все»), `?scope=read` («Удалить прочитанные»)
-    or `?id=…&id=…` (the selected rows). Exactly one of the two forms; other users' items are never touched."""
+    """Clear the caller's own inbox: `?scope=read` («Удалить прочитанные») or `?id=…&id=…` (the marked rows; unread
+    among them only with `confirm=true`, else 409). There is no «everything» (SHELL-11); other users' items are never
+    touched."""
     if (scope is None) == (not ids):
-        raise HTTPException(status_code=422, detail="Укажите либо scope, либо список id")
-    deleted, unread = delete_notifications(
-        principal.email, ids=tuple(ids or ()), only_read=scope == "read", uow=uow_factory(),
-    )
+        raise HTTPException(status_code=422, detail="Укажите либо scope=read, либо список id")
+    try:
+        deleted, unread = delete_notifications(
+            principal.email, ids=tuple(ids or ()), only_read=scope == "read", uow=uow_factory(), confirmed=confirm,
+        )
+    except UnreadDeletion as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
     return {"deleted": deleted, "unread": unread}
 
 

@@ -7,8 +7,9 @@ them to active users when it delivers the message — see `app/modules/identity/
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime
+from urllib.parse import urlencode
 from typing import Protocol
 from uuid import UUID, uuid4
 
@@ -42,6 +43,20 @@ LEGACY_ROLE_AUDIENCES: dict[str, str] = {
 }
 
 
+def place(section: str, **params: object) -> dict[str, str]:
+    """Where a notification leads (SHELL-10): the screen's section and the address parameters it reads —
+    `place("intake", q="591К.3")`. Empty values are left out."""
+    return {"section": section, **{key: str(value) for key, value in params.items() if value not in (None, "")}}
+
+
+def encode_place(link: Mapping[str, str] | None) -> str:
+    """`section=intake&q=591К.3` as stored with the notification; '' — no place."""
+    if not link or not str(link.get("section") or "").strip():
+        return ""
+    section = str(link["section"]).strip()
+    return urlencode({"section": section, **{key: str(value) for key, value in link.items() if key != "section"}})
+
+
 def notification_requested(
     *,
     key: str,
@@ -52,6 +67,7 @@ def notification_requested(
     reference: str = "",
     user_ids: Iterable[UUID | None] = (),
     audiences: Iterable[str] = (),
+    link: Mapping[str, str] | None = None,
 ) -> OutboxMessage | None:
     """One inbox event; None when nobody could be addressed (the caller then simply skips it)."""
     ids = tuple(dict.fromkeys(str(user_id) for user_id in user_ids if user_id is not None))
@@ -73,6 +89,7 @@ def notification_requested(
             "reference": reference,
             "title": title,
             "body": body,
+            **({"link": encode_place(link)} if encode_place(link) else {}),
         },
     )
 

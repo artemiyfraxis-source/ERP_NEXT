@@ -18,7 +18,7 @@ from app.shared.persistence import OutboxMessageRow, create_schema
 from app.workflows.owner_alerts import (
     alert_on_dead_letters,
     daily_overdue_digest,
-    overdue_digest_text,
+    digest_parts,
     quarantine_escalations,
 )
 
@@ -107,19 +107,28 @@ def test_digest_lists_overdue_requests_and_stuck_receiving(sessions):
     # A purchase line «Готово» closes its request (PURCHASE_TO_REQUEST_STATUS).
     _add(sessions, _row(ProcurementLineRow, source_request_id=done.id, status="Готово"))
     with sessions() as session:
-        text = overdue_digest_text(session, TODAY)
-    requests, waiting, quarantine = text.split("\n\n")
-    assert requests.splitlines() == [
-        "ПРОСРОЧЕННЫЕ ДЕДЛАЙНЫ (2):",
-        "• SM-2 · DES-SM-2 — дедлайн 19.09.2026 (10 дн. назад), статус: Новый",
-        "• SM-1 · Резистор — дедлайн 26.09.2026 (3 дн. назад), статус: Новый",
+        parts = digest_parts(session, TODAY)
+    # SHELL-19 + review of #1316: one short notification per part, each with the screen that lists its items.
+    assert [(part.title, part.body, part.link) for part in parts] == [
+        ("Сводка: просрочен срок закупки — 2 заявки",
+         "Дольше всех: SM-2 DES-SM-2 (срок 19.09.2026, 10 дн., Новый), SM-1 Резистор (срок 26.09.2026, 3 дн., Новый).\n"
+         "Весь список — «Заявки», сортировка по столбцу «Дедлайн».", {"section": "requests"}),
+        ("Сводка: ждут решения по несоответствию — 1",
+         "SM-7 Разъём (ЦАР, 1 из 2 р.д.).\nСписок — «Приёмка», статус «Ожидание».", {"section": "receiving"}),
+        ("Сводка: в карантине — 2",
+         "Дольше 3 мес — 1, нужно решение об утилизации.\nSM-8 Разъём (ЦАР, 90 дн.), SM-9 Разъём (ЖУК, 4 дн.).\n"
+         "Список — «Приёмка», статус «Карантин».", {"section": "receiving"}),
     ]
-    assert waiting == "ОЖИДАНИЕ РЕШЕНИЯ ПО НЕСООТВЕТСТВИЮ (1):\n• SM-7 · Разъём — ждёт решения 1 из 2 р.д. (ЦАР)"
-    assert quarantine.splitlines() == [
-        "ЗАВИСШИЙ КАРАНТИН (2):",
-        "• SM-8 · Разъём — в Карантине 90 дн. · ≥3 МЕС — НУЖНО РЕШЕНИЕ ОБ УТИЛИЗАЦИИ (ЦАР)",
-        "• SM-9 · Разъём — в Карантине 4 дн. (ЖУК)",
-    ]
+
+
+def test_digest_names_the_first_three_and_counts_the_rest(sessions):
+    _add(sessions, *[_request(f"SM-{n}", TODAY - timedelta(days=n)) for n in range(1, 89)])
+    with sessions() as session:
+        [part] = digest_parts(session, TODAY)
+    assert part.title == "Сводка: просрочен срок закупки — 88 заявок"
+    assert part.body.startswith("Дольше всех: SM-88 Резистор")
+    assert "и ещё 85." in part.body
+    assert "•" not in part.body and "ПРОСРОЧ" not in part.body
 
 
 def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
@@ -132,7 +141,8 @@ def test_digest_goes_to_admins_once_a_day_and_not_when_clean(sessions):
     [message] = _outbox(sessions)
     assert message.payload["recipient_audiences"] == "technologist"
     assert message.payload["type"] == "digest"
-    assert message.payload["title"] == "Дайджест — просрочки и Карантин"
+    assert message.payload["title"] == "Сводка: просрочен срок закупки — 1 заявка"
+    assert message.payload["link"] == "section=requests"  # SHELL-10: the overdue part leads to the requests list
     assert dispatch_next_notification(NOW, SqlAlchemyOperationsUnitOfWork(sessions)) == 1
     with SqlAlchemyOperationsUnitOfWork(sessions) as uow:
         assert uow.notifications.unread_count("owner@example.test") == 1
@@ -152,6 +162,7 @@ def test_disposal_escalation_is_sent_once_per_quarantine_stay(sessions):
     assert message.payload["title"] == "Карантин ≥3 мес — нужно решение об утилизации — SM-8"
     assert "В Карантине 91 дн. (с 30.06.2026)." in message.payload["body"]
     assert "Характер несоответствия: Недостача" in message.payload["body"]
+    assert message.payload["link"] == "section=receiving"
 
     # Left quarantine → the mark is dropped; a new stay is announced again.
     with sessions() as session:
@@ -190,7 +201,8 @@ def test_failure_alert_seeds_first_then_alerts_new_signatures_once(sessions):
     assert alert.payload["type"] == "error"
     assert alert.payload["recipient_audiences"] == "technologist"
     assert alert.payload["title"] == "Ошибки фоновых задач (1)"
-    assert "• [warehouse.received] (×2)\n  Нет такого склада" in alert.payload["body"]
+    assert "warehouse.received (×2): Нет такого склада" in alert.payload["body"]
+    assert alert.payload["link"] == "section=operations"
     assert "old failure" not in alert.payload["body"]
 
     # Still present → re-stamped on every run, never announced again.

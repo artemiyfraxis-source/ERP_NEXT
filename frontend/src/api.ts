@@ -5534,16 +5534,7 @@ export const operationsApi = {
     method: "POST",
     body: JSON.stringify({ ids }),
   }),
-  /** Удалить одно своё уведомление; в ответе — сколько непрочитанных осталось (для колокольчика). */
-  deleteNotification: (id: string) =>
-    api<{ unread: number }>(`/api/notifications/${encodeURIComponent(id)}`, { method: "DELETE" }),
-  /** «Удалить все» / «Удалить прочитанные» (scope) или выбранные строки (ids); чужие не затрагиваются. */
-  deleteNotifications: (selector: { scope: "all" | "read" } | { ids: string[] }) => {
-    const params = new URLSearchParams();
-    if ("scope" in selector) params.set("scope", selector.scope);
-    else selector.ids.forEach((id) => params.append("id", id));
-    return api<{ deleted: number; unread: number }>(`/api/notifications?${params}`, { method: "DELETE" });
-  },
+  // Удаление уведомлений — `notificationsApi.remove` (notificationLinks.ts): непрочитанное только с подтверждением.
   audit: (query: AuditQuery = {}) => {
     const params = new URLSearchParams();
     (query.eventTypes ?? []).forEach((item) => params.append("event_type", item));

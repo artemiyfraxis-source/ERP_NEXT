@@ -356,6 +356,8 @@ it.each(["/", "/?section=cabinet"])("keeps %s as Главная with the persona
   expect(sidebar().queryByRole("button", { name: "Моя карточка" })).toBeNull();
   expect(screen.getByRole("button", { name: "Моя карточка" }).closest(".side-foot")).not.toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Уведомления" }));
+  // The bell opens over the screen (PRINCIPLES §5); the page is «Все уведомления» in it.
+  fireEvent.click(await screen.findByRole("button", { name: "Все уведомления →" }));
   expect(await screen.findByRole("heading", { name: "Уведомления", level: 1 })).toBeInTheDocument();
   expect(new URL(window.location.href).searchParams.get("section")).toBe("notifications");
 });
@@ -942,6 +944,7 @@ it("shows the unread bell on every screen and opens the inbox, which clears it",
 
   expect(await screen.findByTestId("notif-badge")).toHaveTextContent("3");
   fireEvent.click(screen.getByTitle("Уведомления: 3 непрочитанных"));
+  fireEvent.click(await screen.findByRole("button", { name: "Все уведомления →" }));
   expect(await screen.findByRole("heading", { name: "Уведомления", level: 1 })).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Прочитать все" }));
   expect(await screen.findByTitle("Уведомления")).toBeInTheDocument();

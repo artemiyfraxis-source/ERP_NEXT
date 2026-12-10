@@ -44,7 +44,7 @@ def test_accept_with_an_empty_card_tells_every_project_manager_once_per_batch(fl
         "Приняли на склад КБ КБ1, КБ2 проекта 708К.4, а данных отправки нет: условия доставки, организация, "
         "телефон получателя, адрес доставки, тип УПД. Заполните в „Приёмке с производства“ → „Данные отправки“."
     )
-    assert "?section=intake" in notice["body"] and notice["type"] == "ship"
+    assert notice["link"].startswith("section=intake&q=") and notice["type"] == "ship"
 
 
 def test_full_card_sends_nothing(flow_api):

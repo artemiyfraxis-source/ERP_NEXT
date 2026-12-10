@@ -111,13 +111,15 @@ def test_user_deletes_own_notification_and_the_bell_count_follows(operations_api
     _add_notification("staff@example.test", "two:staff", read=True)
     own = next(item for item in _inbox("staff@example.test") if item.title == "Ваш статус изменился")
 
-    deleted = client.delete(f"/api/notifications/{own.id}")
+    refused = client.delete(f"/api/notifications/{own.id}")  # unread: only with the ERP window's confirmation
+    assert refused.status_code == 409 and "непрочитанных: 1" in refused.json()["detail"]
+    deleted = client.delete(f"/api/notifications/{own.id}", params={"confirm": "true"})
 
     assert deleted.status_code == 200
     assert deleted.json() == {"unread": 0}
     assert [item.title for item in _inbox("staff@example.test")] == ["Сводка two:staff"]
     assert client.get("/api/notifications/unread").json() == {"unread": 0}
-    assert client.delete(f"/api/notifications/{own.id}").status_code == 404
+    assert client.delete(f"/api/notifications/{own.id}", params={"confirm": "true"}).status_code == 404
 
 
 def test_user_cannot_delete_someone_elses_notification(operations_api):
@@ -144,17 +146,23 @@ def test_delete_read_keeps_unread_and_never_touches_other_users(operations_api):
     assert len(_inbox("other@example.test")) == 2
 
 
-def test_delete_all_empties_only_the_own_inbox(operations_api):
+def test_there_is_no_delete_all(operations_api):
+    """SHELL-11: «Удалить все» took the unread silently; the server has no such operation any more."""
     client, _actor = operations_api
     _add_notification("staff@example.test", "two:staff", read=True)
 
-    response = client.delete("/api/notifications", params={"scope": "all"})
+    assert client.delete("/api/notifications", params={"scope": "all"}).status_code == 422
+    assert len(_inbox("staff@example.test")) == 2
 
-    assert response.json() == {"deleted": 2, "unread": 0}
-    assert _inbox("staff@example.test") == []
-    assert [item.title for item in _inbox("other@example.test")] == ["Чужое уведомление"]
-    assert client.delete("/api/notifications", params={"scope": "all"}).json() == {"deleted": 0, "unread": 0}
-    assert client.get("/api/notifications").json() == {"notifications": [], "unread": 0}
+
+def test_the_list_counts_the_whole_inbox_not_the_page(operations_api):
+    """«Удалить прочитанные (N)» says what the server deletes: N is every read one, not those on the page of 40."""
+    client, _actor = operations_api
+    for n in range(45):
+        _add_notification("staff@example.test", f"read-{n}:staff", read=True)
+    body = client.get("/api/notifications", params={"limit": 40}).json()
+    assert len(body["notifications"]) == 40
+    assert (body["read"], body["unread"]) == (45, 1)
 
 
 def test_delete_selected_skips_foreign_ids(operations_api):
@@ -164,7 +172,10 @@ def test_delete_selected_skips_foreign_ids(operations_api):
     own = [item for item in _inbox("staff@example.test") if item.title != "Ваш статус изменился"]
     foreign = _inbox("other@example.test")[0]
 
-    response = client.delete("/api/notifications", params={"id": [str(own[0].id), str(own[1].id), str(foreign.id)]})
+    marked = {"id": [str(own[0].id), str(own[1].id), str(foreign.id)]}
+    assert client.delete("/api/notifications", params=marked).status_code == 409  # one of them is unread
+    assert len(_inbox("staff@example.test")) == 3
+    response = client.delete("/api/notifications", params={**marked, "confirm": "true"})
 
     assert response.json() == {"deleted": 2, "unread": 1}
     assert [item.title for item in _inbox("staff@example.test")] == ["Ваш статус изменился"]
@@ -174,6 +185,7 @@ def test_delete_selected_skips_foreign_ids(operations_api):
 def test_delete_many_needs_exactly_one_selector(operations_api):
     client, _actor = operations_api
     own = _inbox("staff@example.test")[0]
+    assert client.delete("/api/notifications", params={"scope": "read", "id": str(own.id)}).status_code == 422
     assert client.delete("/api/notifications").status_code == 422
     assert client.delete("/api/notifications", params={"scope": "everything"}).status_code == 422
     assert client.delete("/api/notifications", params={"scope": "all", "id": str(own.id)}).status_code == 422
@@ -308,3 +320,70 @@ def test_audit_event_type_items_are_length_bounded(operations_api):
     _admin_sees_journal(actor)
     assert client.get("/api/operations/audit", params={"event_type": "x" * 129}).status_code == 422
     assert client.get("/api/operations/audit", params={"q_event": "x" * 129}).status_code == 422
+
+
+def _reader(permissions, *, role="staff"):
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(UUID("10000000-0000-0000-0000-000000000001"), "Сотрудник", "КБ"),
+        email="staff@example.test", roles=frozenset({role}), permissions=permissions,
+    )
+
+
+def test_every_notification_leads_where_its_reader_may_go(operations_api):
+    """SHELL-10 + review of #1316: the producer's place first, else the places the kind means, the first the reader may
+    open; a plain message, or one whose places are all closed to him, leads nowhere (never to «Нет доступа»)."""
+    from app.shared.notifications import encode_place, place
+    client, _actor = operations_api
+    with app.state.operations_uow_factory() as uow:
+        for key, kind, reference, link in (
+            ("ship-link", "ship", "PL591К.3-1", encode_place(place("intake", tab="journal", q="PL591К.3-1", shipment="s-1"))),
+            ("ship-old", "ship", "591К.3 · КБ3 · PL591К.3-1", None),
+            ("ship-project", "ship", "591К.3", None),
+            ("portal", "ship", "PL1", None),
+            ("ready", "ready", "REQ.26.0000001", None),
+            ("leave", "leave", "Отпуск 01.10–05.10", None),
+            ("security", "security", "", None),
+            ("info", "info", "", None),
+            ("bad", "ready", "REQ.26.0000002", "javascript:alert(1)"),
+        ):
+            uow.notifications.add(Notification.create(
+                recipient_email="staff@example.test", created_at=datetime(2026, 9, 22, 11, 0), kind=kind,
+                reference=reference, title=key, dedupe_key=key, link=link,
+                body="PL1 ушла.\n\nОткрыть: портал → Отгрузка → карточка проекта." if key == "portal" else "",
+            ))
+        uow.commit()
+
+    def listed():
+        return {item["title"]: item for item in client.get("/api/notifications").json()["notifications"]}
+
+    # A storekeeper: shipping warehouse and kitting.
+    _reader({"shipping_goods": "edit", "fulfillment": "edit", "myrequests": "edit"})
+    links = {title: item["link"] for title, item in listed().items()}
+    assert links["ship-link"] == {"section": "intake", "params": {"tab": "journal", "q": "PL591К.3-1", "shipment": "s-1"},
+                                  "label": "Открыть PL591К.3-1 в «Приёмке с производства»"}
+    assert links["ship-old"] == {"section": "intake", "params": {"tab": "journal", "q": "PL591К.3-1"},
+                                 "label": "Открыть PL591К.3-1 в «Приёмке с производства»"}
+    assert links["ship-project"]["label"] == "Открыть 591К.3 в «Приёмке с производства»"
+    assert links["ready"] == {"section": "kitting", "params": {"q": "REQ.26.0000001"},
+                              "label": "Открыть REQ.26.0000001 в «Комплектации и выдаче»"}
+    assert links["leave"] == {"section": "card", "params": {"tab": "leave"}, "label": "Открыть в «Моей карточке»"}
+    assert links["Ваш статус изменился"]["section"] == "myrequests"
+    assert links["info"] is None and links["security"] is None  # «Сотрудники» is for the full levels only
+    # A link that is not a screen address is dropped on the way in; the kind still leads.
+    assert links["bad"]["section"] == "kitting"
+    assert listed()["portal"]["body"] == "PL1 ушла."  # no way to a missing screen
+
+    # An operator who filed the kit request: no kitting, no shipping — «Мои заявки», and nothing for the shipments.
+    _reader({"myops": "edit", "myrequests": "edit"})
+    links = {title: item["link"] for title, item in listed().items()}
+    assert links["ready"] == {"section": "myrequests", "params": {}, "label": "Открыть в «Моих заявках»"}
+    assert links["ship-link"] is None and links["ship-old"] is None
+
+
+def test_a_section_the_link_table_does_not_know_is_not_offered():
+    """A stored link to a screen outside `SECTION_NEEDS` leads nowhere — not «open to everyone» (review of #1316)."""
+    from app.modules.operations.links import notification_place
+    from app.shared.notifications import encode_place, place
+    assert notification_place("info", "", encode_place(place("nosuchscreen", q="1"))) is None
+    # …and the kind's own place still applies when there is one.
+    assert notification_place("leave", "", encode_place(place("nosuchscreen")))["section"] == "card"
