@@ -6,6 +6,10 @@ import { api, type KitsetTile } from "./api";
 export interface ProjectRow extends KitsetTile {
   deadline?: string | null;
   work_days_left?: number | null;
+  /** Срок горит — правило сервера `project_deadlines.burning` (≤ 5 рабочих дней по календарю цеха или просрочен). */
+  burning?: boolean;
+  /** «Дальше» по лестнице этапов (`project_now.next_step`). */
+  next_step?: string;
   ordered?: string;
   made?: string;
   shipped?: string;

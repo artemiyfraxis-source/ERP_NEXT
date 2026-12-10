@@ -20,7 +20,7 @@ const tiles = [
   {
     project: "708К.4", customer: "ООО Заказчик", calc_source: "708К.4 Расчет.xlsx", updated_at: "2026-09-29T10:00:00",
     updated_by: "Технолог", assemblies: 2, lines: 3, kbs: ["КБ1", "КБ2"], status: "Новый", blocker: "", tc_ready: true, kit_picked: false, tc_manual: "да", kit_manual: null,
-    deadline: "2026-12-25", work_days_left: 3, ordered: "12", made: "4", shipped: "0", blocker_text: "", kit_eta: null, terminal: false,
+    deadline: "2026-12-25", work_days_left: 3, burning: true, next_step: "Набрать комплект", ordered: "12", made: "4", shipped: "0", blocker_text: "", kit_eta: null, terminal: false,
     kb_stages: [
       { index: "КБ1", status: "ТК готова", manual: false, tc: true, kit: false, review: { value: "проверена", text: "", who: "" } },
       { index: "КБ2", status: "Новый", manual: false, tc: false, kit: false, review: null },
@@ -29,7 +29,7 @@ const tiles = [
   {
     project: "591К.3", customer: "АО Другой", calc_source: "", updated_at: "2026-09-20T10:00:00", updated_by: "",
     assemblies: 2, lines: 1, kbs: ["КБ1", "КБ2"], status: "В работе", blocker: "СТОП",
-    deadline: null, work_days_left: null, ordered: "5", made: "0", shipped: "0", blocker_text: "ждём оплату", kit_eta: "2026-12-29", terminal: false,
+    deadline: null, work_days_left: null, burning: false, next_step: "Изготовить 5 шт", ordered: "5", made: "0", shipped: "0", blocker_text: "ждём оплату", kit_eta: null, terminal: false,
     kb_stages: [
       { index: "КБ1", status: "В работе", manual: true, tc: true, kit: false, review: null },
       { index: "КБ2", status: "В работе", manual: true, tc: false, kit: false, review: null },
@@ -94,12 +94,35 @@ describe("ProjectsPage", () => {
     expect(blocked).toHaveTextContent("ждём оплату");
     expect(blocked).toHaveTextContent("не задан");
     expect(within(blocked).getByText("1 из 2")).toBeTruthy(); // ТК выдана на одну КБ из двух
+    expect(blocked).toHaveTextContent("Изготовить 5 шт"); // «Дальше» — от сервера, по этапу
+    expect(within(row).getByText("проверена")).toBeTruthy();
     // Фильтры названы утвердительно и считают свои строки; по умолчанию — открытые.
     expect(screen.getByRole("button", { name: "Открытые · 2" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Горят · 1" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Без срока · 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "ТК не проверены · 1" })).toBeTruthy();
     expect(screen.queryByText(/Скрыть/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/[⛔🗑✓]/u);
+  });
+
+  it("shows the techcard check as one chip: with defects in red, then unchecked (signal of the old tile)", async () => {
+    const stage = (index: string, review: string | null) => ({ index, status: "Новый", manual: false, tc: true, kit: false, review: review ? { value: review, text: "", who: "" } : null });
+    const checked = [
+      { ...tiles[0], project: "600К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена"), stage("КБ2", null)] },
+      { ...tiles[0], project: "610К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "с погрешностями"), stage("КБ2", null)] },
+      { ...tiles[0], project: "620К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена")] },
+    ];
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
+      ? json({ items: checked, statuses }) : base(input, init));
+    render(<ProjectsPage principal={editor} />);
+    const table = await screen.findByRole("table");
+    expect(within(within(table).getByText("600К.1").closest("tr")!).getByText("не проверена 1")).toBeTruthy();
+    expect(within(within(table).getByText("610К.1").closest("tr")!).getByText("с погрешностями 1").getAttribute("data-tone")).toBe("danger");
+    expect(within(within(table).getByText("620К.1").closest("tr")!).getByText("проверена")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "ТК не проверены · 2" }));
+    expect(within(table).queryByText("620К.1")).toBeNull();
   });
 
   it("filters by the chips and searches by number or customer", async () => {

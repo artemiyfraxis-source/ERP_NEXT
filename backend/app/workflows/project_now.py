@@ -6,8 +6,7 @@
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
@@ -16,12 +15,35 @@ from typing import Any
 from app.modules.production.plan import (
     SupplySummary, normalize_project_number, project_terminal, summarize_journal, work_days_left,
 )
+from app.modules.fulfillment.domain import item_index_key
 from app.modules.techcards.kitsets import Kitset
 from app.workflows.production_plan import project_deadline
-
-logger = logging.getLogger(__name__)
+from app.workflows.project_deadlines import burning
 
 ZERO = Decimal("0")
+
+def next_step(stage: str, *, terminal: bool, tc_ready: bool, kit_picked: bool, ordered: Decimal, made: Decimal,
+              shipped: Decimal) -> str:
+    """«Дальше» строки проекта — по лестнице этапов (`KIT_STAGES`, этап проекта = низший этап его КБ), а не по одной
+    сумме: сделанное, но ещё не принятое на склад ГП, — шаг ОТК или приёмки, а не «Изготовить»."""
+    if terminal or stage in ("Отменён", "Отгружено"):
+        return ""
+    left = max(made - shipped, ZERO)
+    to_ship = f"Отгрузить {_number(left)} шт" if left > 0 else "Отгрузить"
+    if stage == "Новый":
+        if not tc_ready:
+            return "Выпустить ТК"
+        return "Набрать комплект" if not kit_picked else "Запустить в цех"
+    if stage == "В работе":
+        rest = max(ordered - made, ZERO)
+        return f"Изготовить {_number(rest)} шт" if rest > 0 else "Изготовить"
+    return {
+        "Готово": "Сдать в ОТК",
+        "ОТК": "Проверить в ОТК",
+        "ОТК пройден": "Принять на склад ГП",
+        "Принято складом": to_ship,
+        "Упаковано": to_ship,
+    }.get(stage, "")
 
 
 @dataclass(frozen=True)
@@ -37,15 +59,23 @@ class ProjectFacts:
     kit_eta: date | None
     terminal: bool
 
+    @property
+    def burning(self) -> bool:
+        return not self.terminal and burning(self.work_days_left)
+
     def payload(self) -> dict[str, Any]:
         return {
             "deadline": self.deadline.isoformat() if self.deadline else None,
-            "work_days_left": self.work_days_left,
+            "work_days_left": self.work_days_left, "burning": self.burning,
             "ordered": _number(self.ordered), "made": _number(self.made), "shipped": _number(self.shipped),
             "blocker_text": self.blocker_text,
             "kit_eta": self.kit_eta.isoformat() if self.kit_eta else None,
             "terminal": self.terminal,
         }
+
+    def next_step(self, stage: str, *, tc_ready: bool, kit_picked: bool) -> str:
+        return next_step(stage, terminal=self.terminal, tc_ready=tc_ready, kit_picked=kit_picked,
+                         ordered=self.ordered, made=self.made, shipped=self.shipped)
 
 
 def _number(value: Decimal) -> str:
@@ -62,11 +92,33 @@ def _eta(summary: SupplySummary | None) -> date | None:
         return None
 
 
+def _kb_key(value: object) -> str:
+    return item_index_key(str(value or ""))
+
+
+def made_and_shipped(kitset: Kitset, goods: Iterable) -> tuple[Decimal, Decimal, Decimal]:
+    """Тираж, изготовлено и отгружено по одним и тем же КБ — КБ набора: по каждой не больше её тиража. ГП других КБ
+    проекта (передачи из запаса, КБ вне набора) «Сделано» выше «Тиража» не поднимают."""
+    by_kb: dict[str, list] = {}
+    for good in goods:
+        by_kb.setdefault(_kb_key(good.item_index), []).append(good)
+    ordered = made = shipped = ZERO
+    for assembly in kitset.assemblies:
+        if assembly.run <= 0:
+            continue
+        kb_goods = by_kb.get(_kb_key(assembly.index), [])
+        ordered += assembly.run
+        made += min(sum((good.accepted for good in kb_goods), ZERO), assembly.run)
+        shipped += min(sum((good.sent for good in kb_goods), ZERO), assembly.run)
+    return ordered, made, shipped
+
+
 def project_facts(
     kitsets: Iterable[Kitset], *, events, snapshots, cards, goods, today: date,
     holidays=frozenset(), weekdays=(0, 1, 2, 3, 4), supply: Mapping[str, SupplySummary] | None = None,
 ) -> dict[str, ProjectFacts]:
-    """{№ проекта карточки: факты строки}. Срок — тот же порядок, что у плана: журнал → реестр → срок техкарт."""
+    """{№ проекта карточки: факты строки}. Срок — тот же порядок, что у плана: журнал → реестр → срок техкарт;
+    отменён — запись журнала «Статус проекта» сильнее реестра (как у плана)."""
     journal = summarize_journal(events)
     by_snapshot = {normalize_project_number(item.project): item for item in snapshots}
     cards_by_project: dict[str, list] = {}
@@ -82,49 +134,16 @@ def project_facts(
         entry = journal.get(canon)
         snapshot = by_snapshot.get(canon)
         deadline = project_deadline(entry, snapshot, cards_by_project.get(canon, []))
-        project_goods = goods_by_project.get(canon, [])
         terminal = bool(project_terminal(snapshot, entry)) or bool(
             (entry is None or entry.status is None) and snapshot is not None and snapshot.terminal
         )
+        ordered, made, shipped = made_and_shipped(kitset, goods_by_project.get(canon, []))
         result[kitset.project] = ProjectFacts(
             deadline=deadline,
-            work_days_left=work_days_left(deadline, today, holidays, weekdays),
-            ordered=sum((assembly.run for assembly in kitset.assemblies if assembly.run > 0), ZERO),
-            made=sum((good.accepted for good in project_goods), ZERO),
-            shipped=sum((good.sent for good in project_goods), ZERO),
+            work_days_left=None if terminal else work_days_left(deadline, today, holidays, weekdays),
+            ordered=ordered, made=made, shipped=shipped,
             blocker_text=entry.blocker.text if entry is not None and entry.blocker is not None else "",
             kit_eta=_eta(supply.get(canon)),
             terminal=terminal,
         )
     return result
-
-
-def read_calendar(production_uow: Callable[[], Any] | None) -> tuple[frozenset[date], tuple[int, ...]]:
-    """Праздники и рабочие дни смены цеха; без цеха — пн–пт."""
-    if production_uow is None:
-        return frozenset(), (0, 1, 2, 3, 4)
-    try:
-        with production_uow() as uow:
-            return frozenset(uow.calendar.holidays()), tuple(uow.calendar.shift().weekdays)
-    except Exception:  # noqa: BLE001 — a broken calendar must not take the list down
-        logger.warning("projects list: shop calendar unreadable", exc_info=True)
-        return frozenset(), (0, 1, 2, 3, 4)
-
-
-def read_supply(requests_uow, procurement_uow) -> dict[str, SupplySummary]:
-    """Сводка снабжения по проектам — та же, что колонка «Комплектующие» плана; сбой — пусто, список живёт."""
-    from app.workflows.production_plan import _supply  # одна сводка на план и список проектов
-
-    try:
-        requests = () if requests_uow is None else _read(requests_uow, lambda uow: tuple(uow.requests.recent(10_000)))
-        lines = () if procurement_uow is None else _read(procurement_uow, lambda uow: tuple(uow.procurement.list(limit=10_000)))
-        return _supply(requests, lines)
-    except Exception:  # noqa: BLE001
-        logger.warning("projects list: supply unreadable", exc_info=True)
-        return {}
-
-
-def _read(factory, reader):
-    with factory() as uow:
-        return reader(uow)
-

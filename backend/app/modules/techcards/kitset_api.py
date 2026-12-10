@@ -40,6 +40,7 @@ from app.workflows.folders_from_calc import (
 )
 from app.workflows import project_kitset as flow
 from app.workflows import project_now as now_flow
+from app.workflows.project_deadlines import shop_calendar
 from app.workflows import project_track as track_flow
 from app.workflows import stage_cascade
 
@@ -184,23 +185,25 @@ def kitsets(
     stages = flow.kitset_stages(items, facts)
     plan_marks = summarize_plan_marks(facts.events)
     statuses = flow.kitset_statuses()
-    holidays, weekdays = now_flow.read_calendar(production_factory(request))
+    holidays, weekdays = shop_calendar(production_factory(request))
+    # Без чтения снабжения: «Приход» комплектующих — в строке фактов карточки, список его не считает (ревью #1330).
     extra = now_flow.project_facts(
         items, events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
         holidays=holidays, weekdays=weekdays,
-        supply=now_flow.read_supply(requests_factory(request), procurement_factory(request)),
     )
     rows = []
     for kitset in items:
         stage, blocker = stages[kitset.project]
+        markers = project_markers(stage, plan_marks.get(normalize_project_number(kitset.project)))
         rows.append({
             "project": kitset.project, "customer": kitset.customer, "calc_source": kitset.calc_source,
             "updated_at": kitset.updated_at, "updated_by": kitset.updated_by,
             "assemblies": len(kitset.assemblies), "lines": kitset.lines,
             "kbs": [assembly.index for assembly in kitset.assemblies],
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
-            **project_markers(stage, plan_marks.get(normalize_project_number(kitset.project))).payload(),
+            **markers.payload(),
             **extra[kitset.project].payload(),
+            "next_step": extra[kitset.project].next_step(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked),
         })
     rows = sort_kitsets(rows, sort, statuses)
     for row in rows:
