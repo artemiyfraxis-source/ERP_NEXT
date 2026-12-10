@@ -1,7 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AccessPage, levelModes } from "./AccessPage";
-import { leaveUnsaved } from "./EditSection";
+import { hasUnsaved, useLeaveAsk } from "./EditSection";
 import type { AccessOverview } from "./api";
 
 const LEVELS = [
@@ -404,16 +405,46 @@ it("names the two kitting rights and the shared-screen rights by what they allow
   expect(new Set(labels).size).toBe(labels.length);
 });
 
-it("asks before the shell leaves an access matrix with unsaved cells, and not after saving or cancelling", async () => {
+it("asks in an ERP window before leaving an access matrix with unsaved cells, not after cancelling", async () => {
   serve();
-  render(<AccessPage viewerId="viewer-guard" />);
+  function Shell() {
+    const [leave, leaveWindow] = useLeaveAsk();
+    const [left, setLeft] = useState(false);
+    return <><button onClick={() => leave(() => setLeft(true))}>Меню</button>{left && <p>ушли</p>}{leaveWindow}<AccessPage viewerId="viewer-guard" /></>;
+  }
+  render(<Shell />);
   await screen.findByLabelText("Склад · Бригадир");
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-  expect(leaveUnsaved()).toBe(true);
+  const confirm = vi.spyOn(window, "confirm");
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  expect(screen.getByText("ушли")).toBeInTheDocument(); // nothing unsaved: no question
+  cleanup();
+  render(<Shell />);
+  await screen.findByLabelText("Склад · Бригадир");
   fireEvent.change(screen.getByLabelText("Склад · Оператор"), { target: { value: "edit" } });
-  expect(leaveUnsaved()).toBe(false);
-  expect(confirm).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  expect(screen.queryByText("ушли")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+  expect(screen.queryByText("ушли")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Уйти без сохранения" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+  expect(screen.getByText("ушли")).toBeInTheDocument();
+  expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Отменить правки" }));
-  expect(leaveUnsaved()).toBe(true);
-  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(hasUnsaved()).toBe(false);
+});
+
+it("asks in a window when another employee is chosen over changed exceptions", async () => {
+  serve();
+  render(<AccessPage viewerId="viewer-person" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исключения по сотрудникам" }));
+  const select = screen.getByLabelText("Сотрудник");
+  fireEvent.change(select, { target: { value: "u2" } });
+  fireEvent.change(await screen.findByLabelText("Исключение: Склад"), { target: { value: "edit" } });
+  fireEvent.change(select, { target: { value: "u3" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+  expect((select as HTMLSelectElement).value).toBe("u2");
+  fireEvent.change(select, { target: { value: "u3" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+  expect((select as HTMLSelectElement).value).toBe("u3");
 });

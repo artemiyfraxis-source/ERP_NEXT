@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { DataTable, type DataColumn } from "./DataTable";
 import { ApiTokens } from "./ApiTokens";
 import { accessApi, type AccessLevel, type AccessMode, type AccessOverview, type AccessRow, type AccessSetting } from "./api";
-import { leaveUnsaved, useUnsavedGuard } from "./EditSection";
+import { useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { BLOCKS, NAV } from "./navigation";
 import { useCollapsedGroups } from "./useCollapsedGroups";
 
@@ -159,6 +159,7 @@ function filledRows(matrix: Record<string, AccessRow>): Record<string, AccessRow
 }
 
 export function AccessPage({ viewerId }: { viewerId: string }) {
+  const [leave, leaveWindow] = useLeaveAsk();
   const groups = useCollapsedGroups(`erp-access-collapsed:${viewerId}`);
   const [data, setData] = useState<AccessOverview | null>(null);
   const [tab, setTab] = useState<Tab>("levels");
@@ -201,9 +202,8 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
   });
 
   function choosePerson(id: string) {
-    if (personalDirty && !leaveUnsaved(ACCESS_SCOPE)) return;
-    setPersonId(id);
-    setPersonal(data?.users.find((user) => user.id === id)?.access ?? {});
+    const open = () => { setPersonId(id); setPersonal(data?.users.find((user) => user.id === id)?.access ?? {}); };
+    if (personalDirty) leave(open, ACCESS_SCOPE); else open();
   }
 
   const savePerson = () => run(async () => {
@@ -282,6 +282,7 @@ export function AccessPage({ viewerId }: { viewerId: string }) {
 
   return <section className="page access-page">
     <header className="page-head"><h1>Доступы</h1></header>
+    {leaveWindow}
     <div className="access-bar">
       <div className="shipping-tabs">
         <button className={tab === "levels" ? "secondary active" : "secondary"} onClick={() => setTab("levels")}>Уровни × разделы</button>
