@@ -1,27 +1,4 @@
-import {
-  ApiError,
-  type KitsetTile,
-} from "./api";
-import { tcProgress } from "./ProjectCard";
-
-export function stored(key: string, fallback: string) {
-  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
-}
-
-/* Переключатели «Скрыть …» над списком проектов: чтобы отгруженные и закрытые по техкартам проекты не засоряли
-   список. Помнятся у каждого пользователя отдельно; «Скрыть отгруженные» включён, пока его не выключили. */
-export type HideKey = "shipped" | "working" | "tcReady" | "tcChecked" | "blocked";
-
-export function hidden(item: KitsetTile, hide: Record<HideKey, boolean>, status: string) {
-  const { total, tc, unreviewed } = tcProgress(item);
-  // Статус «Отгружено», выбранный в фильтре явно, важнее переключателя.
-  if (hide.shipped && item.status === "Отгружено" && status !== "Отгружено") return true;
-  if (hide.working && item.status === "В работе" && status !== "В работе") return true; // владелец 19.10
-  if (hide.tcReady && total > 0 && tc === total) return true;             // чип «ТК на все КБ»
-  if (hide.tcChecked && total > 0 && tc === total && !unreviewed) return true; // и ни одной «не проверена»
-  if (hide.blocked && item.blocker) return true;                           // СТОП, ОЖИД ИНФ, ОЖИД КОМПЛ
-  return false;
-}
+import { ApiError } from "./api";
 
 export function message(reason: unknown, fallback: string) {
   return reason instanceof Error ? reason.message : fallback;
@@ -53,3 +30,54 @@ export function openSection(section: string, extra: Record<string, string> = {})
 
 /** Итог, с которым карточка возвращает к списку (удаление проекта): текст и тон баннера. */
 export type Flash = { text: string; tone: "ok" | "warn" };
+
+/* Адрес раздела (PJ-LIST PRJ-05): `?section=projects` — список (`&tab=internal` — «Внутренние»), `&project=…` — карточка,
+   `&tab=…` у карточки — её вкладка. Открытие карточки — новый шаг истории («Назад» браузера возвращает к списку), смена
+   вкладки — замена адреса. Итог удаления переживает переход к списку через `takeFlash`. */
+export type ProjectsPlace = { project: string; tab: string; list: "commercial" | "internal" };
+
+export function projectsPlace(): ProjectsPlace {
+  const params = new URLSearchParams(window.location.search);
+  const project = params.get("project") || "";
+  const tab = params.get("tab") || "";
+  return { project, tab: project ? tab : "", list: !project && tab === "internal" ? "internal" : "commercial" };
+}
+
+function projectsUrl(extra: Record<string, string>): URL {
+  const url = new URL(window.location.href);
+  url.search = "";
+  url.searchParams.set("section", "projects");
+  for (const [key, value] of Object.entries(extra)) if (value) url.searchParams.set(key, value);
+  return url;
+}
+
+function moveTo(url: URL) {
+  window.history.pushState({}, "", url);
+  window.dispatchEvent(new PopStateEvent("popstate"));
+}
+
+export function openProjectInUrl(project: string, tab = "") {
+  moveTo(projectsUrl({ project, tab }));
+}
+
+let pendingFlash: Flash | null = null;
+
+/** «← Проекты» и удаление: к списку; `flash` — итог, который список покажет баннером. */
+export function backToProjects(flash?: Flash) {
+  pendingFlash = flash ?? null;
+  moveTo(projectsUrl({}));
+}
+
+export function takeFlash(): Flash | null {
+  const flash = pendingFlash;
+  pendingFlash = null;
+  return flash;
+}
+
+export function setProjectsListTab(tab: "commercial" | "internal") {
+  window.history.replaceState({}, "", projectsUrl({ tab: tab === "internal" ? "internal" : "" }));
+}
+
+export function setCardTabInUrl(project: string, tab: string) {
+  window.history.replaceState({}, "", projectsUrl({ project, tab }));
+}

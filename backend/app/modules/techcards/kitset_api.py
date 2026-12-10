@@ -30,7 +30,7 @@ from app.modules.production.plan import (
     stage_plan_message, summarize_journal, summarize_plan_marks,
 )
 from app.modules.production.plan_application import AddPlanEventCommand, ProjectStatusConflict, StageChangeConflict, add_plan_event
-from app.shared.clock import moscow_now
+from app.shared.clock import moscow_now, moscow_today
 from app.shared.http_auth import Principal, kitset_tiles_principal, projects_edit_principal, projects_view_principal
 from app.shared.stored_files import file_response
 from app.workflows import kitset_reserve as reserve_flow
@@ -39,6 +39,8 @@ from app.workflows.folders_from_calc import (
     NO_ACCESS, NO_CALC, DriveError, FolderError, drive_reader_from_env, find_folder, save_folder,
 )
 from app.workflows import project_kitset as flow
+from app.workflows import project_now as now_flow
+from app.workflows.project_deadlines import shop_calendar
 from app.workflows import project_track as track_flow
 from app.workflows import stage_cascade
 
@@ -172,25 +174,36 @@ def _kb_stage(stage) -> dict[str, Any]:
 def kitsets(
     request: Request,
     _principal: Annotated[Principal, Depends(kitset_tiles_principal)],
+    today: Annotated[date, Depends(moscow_today)],
     sort: Annotated[str, Query(max_length=16)] = "upd",
 ) -> dict:
-    """`portalKitsetList`: one tile per project with the computed status, КБ stages and the active blocker."""
+    """`portalKitsetList`: one tile per project with the computed status, КБ stages and the active blocker; for the
+    projects table (UX 09.12.2026) also the deadline, work days left, ordered / made / shipped and the parts' arrival."""
     with techcards_factory(request)() as uow:
         items = list(uow.kitsets.list())
     facts = _facts(request)
     stages = flow.kitset_stages(items, facts)
     plan_marks = summarize_plan_marks(facts.events)
     statuses = flow.kitset_statuses()
+    holidays, weekdays = shop_calendar(production_factory(request))
+    # Без чтения снабжения: «Приход» комплектующих — в строке фактов карточки, список его не считает (ревью #1330).
+    extra = now_flow.project_facts(
+        items, events=facts.events, snapshots=facts.projects, cards=facts.cards, goods=facts.goods, today=today,
+        holidays=holidays, weekdays=weekdays,
+    )
     rows = []
     for kitset in items:
         stage, blocker = stages[kitset.project]
+        markers = project_markers(stage, plan_marks.get(normalize_project_number(kitset.project)))
         rows.append({
             "project": kitset.project, "customer": kitset.customer, "calc_source": kitset.calc_source,
             "updated_at": kitset.updated_at, "updated_by": kitset.updated_by,
             "assemblies": len(kitset.assemblies), "lines": kitset.lines,
             "kbs": [assembly.index for assembly in kitset.assemblies],
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
-            **project_markers(stage, plan_marks.get(normalize_project_number(kitset.project))).payload(),
+            **markers.payload(),
+            **extra[kitset.project].payload(),
+            "next_step": extra[kitset.project].next_step(stage.status, tc_ready=markers.tc_ready, kit_picked=markers.kit_picked),
         })
     rows = sort_kitsets(rows, sort, statuses)
     for row in rows:

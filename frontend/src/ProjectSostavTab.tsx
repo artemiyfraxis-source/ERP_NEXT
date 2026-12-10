@@ -9,7 +9,7 @@ import {
 import { formatDate } from "./format";
 import { ProjectMarks } from "./ProjectStatus";
 import { StageChangeDialog, STAGE_AUTO } from "./StageChangeDialog";
-import { stored, hidden, message, readFileBase64 } from "./projectsShared";
+import { message, readFileBase64 } from "./projectsShared";
 
 const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
 

@@ -1466,3 +1466,103 @@ def test_a_calc_refresh_of_a_project_led_from_the_partner_is_refused_and_an_unli
         assert refused.status_code == 409, refused.text
         assert refused.json()["detail"] == "проект ведётся из ERP партнёра"
     assert client.get("/api/techcards/kitsets/708К.4").json() == before
+
+
+def test_the_projects_table_gets_deadline_work_days_and_quantities(kitset_api):
+    """Таблица «Проекты» (UX 09.12.2026): срок журнала, рабочие дни до него по графику цеха, тираж / изготовлено /
+    отгружено и блокер с причиной — в той же строке списка, без похода в план."""
+    client, _lot = kitset_api
+    _load(client)
+    tile = client.get("/api/techcards/kitsets").json()["items"][0]
+    assert (tile["deadline"], tile["work_days_left"], tile["made"], tile["shipped"], tile["kit_eta"], tile["terminal"]) == (
+        None, None, "0", "0", None, False,
+    )
+    runs = [assembly["run"] for assembly in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"]]
+    assert tile["ordered"] == str(sum(Decimal(run) for run in runs).normalize())
+
+    client.post("/api/techcards/kitsets/708К.4/journal", json={"kind": "deadline", "text": "", "deadline": "2026-10-09"})
+    client.post("/api/techcards/kitsets/708К.4/status", json={"action": "block", "value": "СТОП", "text": "ждём оплату"})
+    tile = client.get("/api/techcards/kitsets").json()["items"][0]
+    # Сегодня вт 29.09: ср–пт и пн–пт следующей недели — 8 рабочих дней.
+    assert (tile["deadline"], tile["work_days_left"], tile["blocker"], tile["blocker_text"]) == ("2026-10-09", 8, "СТОП", "ждём оплату")
+
+
+def _list_tile(client, project="708К.4"):
+    return next(item for item in client.get("/api/techcards/kitsets").json()["items"] if item["project"] == project)
+
+
+def test_a_project_cancelled_in_the_journal_is_closed_in_the_table(kitset_api):
+    """Ревью #1330, реальными строками: «Отменён» записью журнала — проект закрыт, «Дальше» пусто, срок не горит."""
+    client, _lot = kitset_api
+    _load(client)
+    client.post("/api/techcards/kitsets/708К.4/journal", json={"kind": "deadline", "text": "", "deadline": "2026-09-30"})
+    assert _list_tile(client)["burning"] is True
+    cancelled = client.post("/api/techcards/kitsets/708К.4/status", json={"action": "status", "value": "Отменён", "text": "заказчик отказался"})
+    assert cancelled.status_code == 200, cancelled.text
+    tile = _list_tile(client)
+    assert (tile["status"], tile["terminal"], tile["next_step"], tile["burning"], tile["work_days_left"]) == ("Отменён", True, "", False, None)
+
+
+def test_a_kb_shipped_before_erp_counts_as_made_and_shipped(kitset_api):
+    """КБ, отгруженная ещё в Google (`before_erp`): изготовлено и отгружено, «Дальше» не зовёт её делать."""
+    from app.modules.shipping.domain import MoveContext
+
+    client, _lot = kitset_api
+    _load(client)
+    runs = {assembly["index"]: Decimal(assembly["run"]) for assembly in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"]}
+    with app.state.shipping_uow_factory() as uow:
+        good = next(item for item in uow.goods.by_project("708К.4") if item.item_index == "КБ1")
+        run = runs["КБ1"]
+        uow.goods.add(replace(good, accepted=run, shipped=run, sent=run, before_erp=run, version=good.version + 1),
+                      MoveContext(actor="Перенос из Google", occurred_at=datetime(2026, 9, 29, 9, 0)))
+        uow.commit()
+    tile = _list_tile(client)
+    assert (Decimal(tile["made"]), Decimal(tile["shipped"])) == (run, run)
+    assert Decimal(tile["ordered"]) == sum(runs.values())
+
+
+def test_a_kit_with_a_closed_remainder_reads_without_a_crash_and_is_not_picked(kitset_api):
+    """Тот самый случай прод-500 (#1297 → #1333): набранная заявка с «Закрыть остаток». Список читает полные заявки, не
+    урезанный факт; КБ с закрытым остатком «КБ набрана» не считается."""
+    from app.modules.fulfillment.domain import FulfillmentStatus, RemainderClosed
+
+    client, _lot = kitset_api
+    _load(client)
+    assert client.post("/api/techcards/kitsets/708К.4/issue", json={"deadline": "2026-10-10"}).status_code == 200
+    with app.state.fulfillment_uow_factory() as uow:
+        request = next(item for item in uow.fulfillment.list(limit=10) if "КБ1" in item.purpose)
+        uow.fulfillment.add(replace(
+            request, status=FulfillmentStatus.DONE, kb_quantity=5, version=request.version + 1,
+            remainder_closed=RemainderClosed(kb_quantity=10, by="Склад", at=datetime(2026, 9, 29, 9, 0), reason="цех остановил КБ"),
+        ))
+        uow.commit()
+    response = client.get("/api/techcards/kitsets")
+    assert response.status_code == 200, response.text
+    kb1 = next(stage for stage in response.json()["items"][0]["kb_stages"] if stage["index"] == "КБ1")
+    assert kb1["kit"] is False
+
+
+def test_the_projects_table_reads_a_fixed_number_of_statements_and_no_purchasing(kitset_api):
+    """Ревью #1330: список не читает заявки и закупки на каждое открытие, и число запросов не растёт с проектами."""
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    client, _lot = kitset_api
+    _load(client)
+    statements: list[str] = []
+
+    def count(_conn, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(Engine, "before_cursor_execute", count)
+    try:
+        assert client.get("/api/techcards/kitsets").status_code == 200
+        one = len(statements)
+        assert one == 13, statements
+        assert not [item for item in statements if "FROM requests" in item or "FROM procurement" in item]
+        _load(client, number="709К.1")
+        statements.clear()
+        assert len(client.get("/api/techcards/kitsets").json()["items"]) == 2
+        assert len(statements) == one
+    finally:
+        event.remove(Engine, "before_cursor_execute", count)

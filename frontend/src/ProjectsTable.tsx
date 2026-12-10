@@ -1,0 +1,149 @@
+import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
+import { formatDay, formatNumber, toNumber } from "./format";
+import { ProjectStatus } from "./ProjectStatus";
+import { StatusChip } from "./StatusChip";
+import type { ProjectList, ProjectRow } from "./projectsApi";
+import "./projectsList.css";
+
+/* «Проекты» плотной таблицей (UX-проход 09.12.2026, макет manager 01; erp-dense-ui): одна строка — один проект, щелчок
+   по строке открывает карточку. Фильтры названы утвердительно и считают свои строки; «Колонки» и «Excel» — таблицы. */
+
+/** «Горит» и «Дальше» считает сервер (`workflows/project_deadlines.burning`, `workflows/project_now.next_step` по лестнице этапов) —
+    одно правило со строкой фактов карточки и главной менеджера; здесь только пороги цвета «Осталось». */
+const BURNING_DAYS = 5;
+const SOON_DAYS = 12;
+
+const num = (value: string | undefined) => toNumber(value ?? "") ?? 0;
+
+/** Закрыт: отменён или всё отгружено — в рабочем списке не нужен. */
+export function isClosed(row: ProjectRow): boolean {
+  return Boolean(row.terminal) || row.status === "Отгружено" || row.status === "Отменён";
+}
+
+/** КБ с выданной ТК / с набранным комплектом из всех КБ проекта. */
+function share(row: ProjectRow, field: "tc" | "kit") {
+  const total = row.kb_stages.length;
+  return { total, done: row.kb_stages.filter((kb) => kb[field]).length };
+}
+
+export function tcReady(row: ProjectRow): boolean {
+  if (row.tc_ready !== undefined) return Boolean(row.tc_ready);
+  const { total, done } = share(row, "tc");
+  return total > 0 && done === total;
+}
+
+export function kitPicked(row: ProjectRow): boolean {
+  if (row.kit_picked !== undefined) return Boolean(row.kit_picked);
+  const { total, done } = share(row, "kit");
+  return total > 0 && done === total;
+}
+
+export function burning(row: ProjectRow): boolean {
+  return !isClosed(row) && Boolean(row.burning);
+}
+
+/** Проверка выданных ТК одной строкой: КБ с погрешностями, затем не проверенные; пока ТК выданы не на все КБ — сколько
+ *  выдано (прежние «не проверена N» / «с погрешностями N» плитки, ревью #1330). */
+export function tcState(row: ProjectRow): { text: string; tone: "success" | "info" | "warning" | "danger"; title?: string } {
+  const { total, done } = share(row, "tc");
+  const manual = row.tc_manual ? `отмечено вручную: ${row.tc_manual}` : undefined;
+  if (!tcReady(row)) return done > 0 && total > 1 ? { text: `${done} из ${total}`, tone: "info", title: manual ?? `ТК выдана на ${done} КБ из ${total}` } : { text: "нет", tone: "warning", title: manual };
+  const issued = row.kb_stages.filter((kb) => kb.tc);
+  const defects = issued.filter((kb) => kb.review?.value === "с погрешностями").map((kb) => kb.index);
+  const unchecked = issued.filter((kb) => !kb.review?.value || kb.review.value === "не проверена").map((kb) => kb.index);
+  if (defects.length) return { text: `с погрешностями ${defects.length}`, tone: "danger", title: `ТК с погрешностями: ${defects.join(", ")}` };
+  if (unchecked.length) return { text: `не проверена ${unchecked.length}`, tone: "warning", title: `ТК не проверена: ${unchecked.join(", ")}` };
+  return { text: "проверена", tone: "success", title: manual };
+}
+
+/** ТК не готовы к работе: выдана не на все КБ, не проверена или с погрешностями (обратное прежнему «Скрыть с проверенными ТК»). */
+export function tcNotChecked(row: ProjectRow): boolean {
+  return tcState(row).tone !== "success";
+}
+
+function leftText(row: ProjectRow): string {
+  const left = row.work_days_left;
+  if (left === null || left === undefined || isClosed(row)) return "";
+  return left < 0 ? `просрочен ${-left}` : String(left);
+}
+
+function leftTone(row: ProjectRow): string {
+  const left = row.work_days_left;
+  if (left === null || left === undefined || isClosed(row)) return "";
+  return left <= BURNING_DAYS ? "danger" : left <= SOON_DAYS ? "warn" : "";
+}
+
+function kitChip(row: ProjectRow) {
+  const ready = kitPicked(row);
+  const { total, done } = share(row, "kit");
+  const text = ready ? "набран" : done > 0 && total > 1 ? `${done} из ${total}` : "не набран";
+  const title = row.kit_manual ? `отмечено вручную: ${row.kit_manual}` : total > 1 ? `Комплект набран: ${done} из ${total} КБ` : undefined;
+  return <StatusChip status={text} tone={ready ? "success" : done > 0 ? "info" : "warning"} title={title} />;
+}
+
+function ofText(part: string | undefined, whole: string | undefined): string {
+  return num(whole) > 0 ? `${formatNumber(part ?? "0")} из ${formatNumber(whole ?? "0")}` : "";
+}
+
+export function ProjectsTable({ list, canEdit, open, changed }: {
+  list: ProjectList; canEdit: boolean; open: (project: string) => void; changed: () => void;
+}) {
+  const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
+  const columns: DataColumn<ProjectRow>[] = [
+    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <strong className="tabular">{row.project}</strong> },
+    { key: "customer", title: "Заказчик", value: (row) => row.customer, maxWidth: 160 },
+    {
+      key: "status", title: "Этап", value: (row) => row.status, filter: true,
+      // Меню этапа в строке: щелчок по нему не открывает карточку.
+      render: (row) => <span className="projects-stage" onClick={(event) => event.stopPropagation()} onKeyDown={(event) => event.stopPropagation()}>
+        {/* Отметки ТК / КБ — своими колонками; ручная правка отметок — в шапке карточки. */}
+        <ProjectStatus project={row.project} status={row.status} blocker={row.blocker} showBlocker={false} canEdit={canEdit} floating {...lists} onChanged={changed} />
+      </span>,
+    },
+    {
+      key: "tc", title: "ТК", value: (row) => tcState(row).text, filter: true,
+      render: (row) => { const state = tcState(row); return <StatusChip status={state.text} tone={state.tone} title={state.title} />; },
+      hint: "ТК: нет / выдана на часть КБ / не проверена N / с погрешностями N / проверена",
+    },
+    { key: "kit", title: "Комплект", value: (row) => (kitPicked(row) ? "набран" : "не набран"), render: kitChip, filter: true,
+      hint: "На узком экране (до 1500 px) колонка прячется: «Дальше» говорит «Набрать комплект», чип «Ждут комплект» работает" },
+    { key: "deadline", title: "Дедлайн", value: (row) => row.deadline ?? "", render: (row) => (row.deadline ? formatDay(row.deadline) : <span className="tone-warn">не задан</span>), align: "right" },
+    {
+      key: "left", title: "Осталось", value: (row) => (isClosed(row) ? null : row.work_days_left ?? null), numeric: true,
+      render: (row) => (leftText(row) ? <span className={`projects-left ${leftTone(row) ? `tone-${leftTone(row)}` : ""}`}>{leftText(row)}</span> : <span className="muted">—</span>),
+      hint: `Осталось рабочих дней до дедлайна по графику цеха; красным — ${BURNING_DAYS} и меньше («Горят»), жёлтым — до ${SOON_DAYS}`,
+    },
+    { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
+    { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
+    {
+      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, maxWidth: 140,
+      render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
+      hint: "Активный блокер; причина — рядом и в подсказке",
+    },
+    { key: "blocker_text", title: "Причина блокера", value: (row) => row.blocker_text ?? "", hidden: true },
+    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => row.next_step || <span className="muted">—</span>, wrap: true, maxWidth: 130,
+      hint: "Чего проект ждёт следующим шагом — по этапу проекта" },
+    { key: "updated", title: "Обновлён", value: (row) => row.updated_at, render: (row) => formatDay(row.updated_at), hidden: true, align: "right" },
+  ];
+  const presets: DataPreset<ProjectRow>[] = [
+    { label: "Открытые", test: (row) => !isClosed(row) },
+    { label: "Горят", test: burning },
+    { label: "Без техкарты", test: (row) => !isClosed(row) && !tcReady(row) },
+    { label: "ТК не проверены", test: (row) => !isClosed(row) && tcNotChecked(row) },
+    { label: "Ждут комплект", test: (row) => !isClosed(row) && !kitPicked(row) },
+    { label: "С блокером", test: (row) => !isClosed(row) && Boolean(row.blocker) },
+    { label: "В работе", test: (row) => row.status === "В работе" },
+    { label: "Без срока", test: (row) => !isClosed(row) && !row.deadline },
+    { label: "Закрытые", test: isClosed },
+  ];
+  // Ближайший срок сверху, без срока — в конце: так сразу видно, что горит.
+  const sorted = [...list.items].sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.project.localeCompare(b.project, "ru", { numeric: true }));
+  return <div className="projects-table"><DataTable<ProjectRow>
+    rows={sorted} columns={columns} rowKey={(row) => row.project} label="Проекты" storageKey="projects-table"
+    presets={presets} defaultPreset="Открытые" presetCountsFollowSearch
+    searchPlaceholder="№ проекта или заказчик" searchLabel="Поиск проекта"
+    searchText={(row) => [row.project, row.customer]}
+    onRowClick={(row) => open(row.project)} rowLabel={(row) => row.project}
+    rowClassName={(row) => (isClosed(row) ? "projects-row-closed" : "")}
+    exportName="Проекты" emptyText="Нет проектов под выбранный отбор." /></div>;
+}

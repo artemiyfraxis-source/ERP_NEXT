@@ -1,121 +1,76 @@
 import { useEffect, useState } from "react";
 import {
+  ApiError,
   kitsetsApi,
   requestsApi,
   type KitsetLoadResult,
-  type KitsetTile,
   type Principal,
 } from "./api";
 import { canAct } from "./navigation";
-import { KitTile } from "./ProjectCard";
 import { AutoTextarea } from "./AutoTextarea";
 import { InternalProjectsTab } from "./InternalProjectsTab";
-import { stored, type HideKey, hidden, message, type Flash } from "./projectsShared";
+import { message, projectsPlace, openProjectInUrl, setProjectsListTab, takeFlash, type Flash, type ProjectsPlace } from "./projectsShared";
 import { KitsetCardView } from "./ProjectCardView";
+import { ProjectsTable } from "./ProjectsTable";
+import { ProjectWindow } from "./ProjectWindow";
+import { purposeLabel } from "./purposeLabels";
+import { projectsListApi, type ProjectList } from "./projectsApi";
 
 /* «Проекты» — SUPPLYMAP erptechmap (PortalApp.html openKitsetHub / openKitsetCard). Проект заводится из расчёта:
-   номер, заказчик, сборки с тиражом и состав каждой. Внутри — состав, снабжение, спецификация, генератор и
-   готовые техкарты по сборкам. Правки «на 1 шт», «% брака», наименования и ГРН переживают обновление из расчёта. */
-
-type SortKey = "upd" | "upd_asc" | "status" | "no" | "customer";
-
-const SORTS: Array<[SortKey, string]> = [
-  ["upd", "сначала свежие"], ["upd_asc", "сначала старые"], ["status", "по статусу"],
-  ["no", "по номеру"], ["customer", "по заказчику"],
-];
-
-function remember(key: string, value: string) {
-  try { localStorage.setItem(key, value); } catch { /* private window */ }
-}
-
-const HIDES: Array<[HideKey, string, boolean]> = [
-  ["shipped", "Скрыть отгруженные", true], ["working", "Скрыть в работе", false], ["tcReady", "Скрыть с готовыми ТК", false],
-  ["tcChecked", "Скрыть с проверенными ТК", false], ["blocked", "Скрыть с блокерами", false],
-];
+   номер, заказчик, сборки с тиражом и состав каждой. Список — плотная таблица (UX-проход 09.12.2026, макет manager 01);
+   открытая карточка и её вкладка — в адресе (`?section=projects&project=…&tab=…`): F5 и «Назад» браузера ведут туда же. */
 
 export function ProjectsPage({ principal }: { principal: Principal }) {
   const canEdit = principal.permissions.projects === "edit";
-  const [open, setOpen] = useState(() => new URLSearchParams(window.location.search).get("project") || "");
-  const [flash, setFlash] = useState<Flash | null>(null);
   const canRequest = principal.permissions.newrequest === "edit";
-  const [tab, setTab] = useState<"commercial" | "internal">(() => new URLSearchParams(window.location.search).get("tab") === "internal" ? "internal" : "commercial");
-  if (open) return <KitsetCardView project={open} principal={principal} canEdit={canEdit} canRequest={canRequest}
-    back={(result) => { setFlash(result ?? null); setOpen(""); }} />;
-  const hub = <KitsetHub canEdit={canEdit} canRequest={canRequest} user={principal.user.id} flash={flash}
-    openProject={(project) => { setFlash(null); setOpen(project); }} />;
-  // «Коммерческие» is the page as it was; «Внутренние» are the company's own projects.
+  const [place, setPlace] = useState<ProjectsPlace>(projectsPlace);
+  // «Назад» браузера и переходы внутри раздела меняют адрес — раздел читает его заново (оболочка тоже перерисует раздел).
+  useEffect(() => {
+    const listener = () => setPlace(projectsPlace());
+    window.addEventListener("popstate", listener);
+    return () => window.removeEventListener("popstate", listener);
+  }, []);
+  if (place.project) return <KitsetCardView key={place.project} project={place.project} principal={principal} canEdit={canEdit} canRequest={canRequest} />;
+  const tab = place.list;
+  // «Коммерческие» — проекты заказчиков; «Внутренние» — собственные проекты компании.
   return <>
     <div className="seg-tabs" role="tablist" aria-label="Виды проектов">
       {([["commercial", "Коммерческие"], ["internal", "Внутренние"]] as const).map(([key, label]) =>
-        <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => setTab(key)}>{label}</button>)}
+        <button key={key} role="tab" aria-selected={tab === key} className={tab === key ? "on" : ""} onClick={() => { setProjectsListTab(key); setPlace(projectsPlace()); }}>{label}</button>)}
     </div>
-    {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} /> : hub}
+    {tab === "internal" ? <InternalProjectsTab canEdit={canAct(principal, "procurement")} />
+      : <ProjectsHub canEdit={canEdit} canRequest={canRequest} />}
   </>;
 }
 
-function KitsetHub({ canEdit, canRequest, user, flash, openProject }: {
-  canEdit: boolean; canRequest: boolean; user: string; flash: Flash | null; openProject: (project: string) => void;
-}) {
-  const [all, setAll] = useState<KitsetTile[] | null>(null);
-  const [statuses, setStatuses] = useState<string[]>([]);
-  const [lists, setLists] = useState<{ stages?: string[]; terminals?: string[]; blockers?: string[] }>({});
-  const [sort, setSort] = useState<SortKey>(() => stored("kitSort", "upd") as SortKey);
-  const [filter, setFilter] = useState(() => stored("kitFilt", ""));
-  const [hide, setHide] = useState(() => Object.fromEntries(HIDES.map(([key, , on]) =>
-    [key, stored(`kitHide.${key}.${user}`, on ? "1" : "0") === "1"])) as Record<HideKey, boolean>);
+function ProjectsHub({ canEdit, canRequest }: { canEdit: boolean; canRequest: boolean }) {
+  const [list, setList] = useState<ProjectList | null>(null);
   const [error, setError] = useState("");
+  const [flash] = useState<Flash | null>(takeFlash);
   const [notice, setNotice] = useState(flash?.tone === "ok" ? flash.text : "");
   const [warning, setWarning] = useState(flash?.tone === "warn" ? flash.text : "");
   const [creating, setCreating] = useState(false);
 
   async function load() {
-    try {
-      const result = await kitsetsApi.list(sort);
-      setAll(result.items); setStatuses(result.statuses);
-      setLists({ stages: result.stages, terminals: result.terminals, blockers: result.blockers });
-    } catch (reason) { setError(message(reason, "Не удалось загрузить проекты")); }
+    try { setList(await projectsListApi.list()); setError(""); }
+    catch (reason) { setError(message(reason, "Не удалось загрузить проекты")); }
   }
-  useEffect(() => { void load(); }, [sort]);
-
-  // Запомненный фильтр, под который больше нет ни одного проекта, спрятал бы весь список.
-  const activeFilter = all && filter && !all.some((item) => item.status === filter) ? "" : filter;
-  const list = (all || []).filter((item) => (!activeFilter || item.status === activeFilter) && !hidden(item, hide, activeFilter));
+  useEffect(() => { void load(); }, []);
 
   return <section className="page projects-page">
-    <header className="page-head"><h1>Проекты</h1>{all && <span className="page-count">{all.length}</span>}
+    <header className="page-head"><h1>Проекты</h1>{list && <span className="page-count">{list.items.length}</span>}
       {canEdit && <div className="page-actions"><button className="primary" onClick={() => setCreating(true)}>Создать проект из расчёта</button></div>}</header>
     {creating && <CreateFromCalc canRequest={canRequest} close={() => setCreating(false)} done={(project, note, bad) => {
       setCreating(false);
-      if (bad) setError(note); else setNotice(note);
-      openProject(project);
+      if (bad) setWarning(note); else setNotice(note);
+      openProjectInUrl(project);
     }} />}
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {notice && <div className="success-banner">{notice}</div>}
+    {notice && <div className="success-banner" role="status">{notice}</div>}
     {warning && <div className="warning-banner" role="alert">{warning}</div>}
-    {all === null && !error && <div className="empty">Загрузка…</div>}
-    {all && !all.length && <div className="empty">Проектов пока нет — создайте первый из расчёта.</div>}
-    {all && all.length > 0 && <>
-      <div className="kit-filters">
-        <label>Сортировка <select aria-label="Сортировка" value={sort} onChange={(event) => { setSort(event.target.value as SortKey); remember("kitSort", event.target.value); }}>
-          {SORTS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select></label>
-        <label>Статус <select aria-label="Статус" value={activeFilter} onChange={(event) => { setFilter(event.target.value); remember("kitFilt", event.target.value); }}>
-          <option value="">все</option>
-          {statuses.map((status) => {
-            const count = all.filter((item) => item.status === status).length;
-            return count ? <option key={status} value={status}>{`${status} · ${count}`}</option> : null;
-          })}
-        </select></label>
-        {HIDES.map(([key, label]) => <label key={key}><input type="checkbox" checked={hide[key]} onChange={(event) => {
-          setHide({ ...hide, [key]: event.target.checked }); remember(`kitHide.${key}.${user}`, event.target.checked ? "1" : "0");
-        }} />{label}</label>)}
-        <span className="muted">показано {list.length} из {all.length}</span>
-      </div>
-      {list.length ? <div className="tiles kit-tiles">
-        {list.map((item) => <KitTile key={item.project} item={item} statuses={statuses} canEdit={canEdit} open={() => openProject(item.project)}
-          lists={lists} statusChanged={() => void load()} />)}
-      </div> : <div className="empty">Нет проектов под выбранные фильтры.</div>}
-    </>}
+    {list === null && !error && <div className="empty">Загрузка…</div>}
+    {list && !list.items.length && <div className="empty">Проектов пока нет — создайте первый из расчёта.</div>}
+    {list && list.items.length > 0 && <ProjectsTable list={list} canEdit={canEdit} open={(project) => openProjectInUrl(project)} changed={() => void load()} />}
   </section>;
 }
 
@@ -183,38 +138,42 @@ function CreateFromCalc({ canRequest, close, done }: {
       done(res.project, `Проект «${res.project}»: сборок ${res.assemblies}, позиций ${res.lines}` + (made ? `, ${made}` : "")
         + (problems.length ? ` · ${problems.join(" · ")}` : ""), problems.length > 0);
     } catch (reason) {
-      setError(message(reason, "Проект не заведён"));
+      // Сервер пишет текст для «Оформить заявку → Из расчёта» («вставьте диапазон … ниже») — здесь такого поля нет.
+      setError(reason instanceof ApiError && reason.status === 503
+        ? "Расчёт по ссылке сейчас не читается: чтение Google Таблиц на сервере не настроено. Сообщите администратору."
+        : message(reason, "Проект не заведён"));
     } finally { setBusy(false); }
   }
 
-  const title = "Создать проект из расчёта";
-  return <div className="panel kit-modal" role="dialog" aria-label={title}>
-    <h3>{title}</h3>
-    <p className="page-sub">Номер, заказчик, сборки и состав читаются из листов ЗКЗ и СПЯ расчёта.</p>
-    <div className="form-grid">
-      <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
-      <label>№ проекта<input value={form.number} placeholder="пусто — возьмём из расчёта" onChange={(event) => setForm({ ...form, number: event.target.value })} /></label>
-      <label>Дедлайн<input type="date" value={form.deadline} onChange={(event) => setForm({ ...form, deadline: event.target.value })} /></label>
-      <label>Получатель<input value={form.contact} placeholder="ФИО, кому передать груз" onChange={(event) => setForm({ ...form, contact: event.target.value })} /></label>
-      <label>Телефон<input value={form.phone} placeholder="для связи" onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
-      <label className="wide">Адрес отгрузки<AutoTextarea value={form.shipping_point} maxRows={4} placeholder="можно позже — в окне «Отгрузить»" onChange={(value) => setForm({ ...form, shipping_point: value })} /></label>
-      {canRequest && <label className="wide check-inline"><input type="checkbox" checked={withRequests} onChange={(event) => setWithRequests(event.target.checked)} />Сразу создать заявки на закупку по листу ЗКП</label>}
-      {withRequests && <>
-        <label>Назначение заявок<select aria-label="Назначение заявок" value={purchase.purpose} onChange={(event) => setPurchase({ ...purchase, purpose: event.target.value })}>
-          {lists.purposes.map((item) => <option key={item}>{item}</option>)}
-        </select></label>
-        <label>Дедлайн закупки<input type="date" aria-label="Дедлайн закупки" value={purchase.procurement_deadline} onChange={(event) => setPurchase({ ...purchase, procurement_deadline: event.target.value })} /></label>
-        <label className="wide half">Точка отгрузки заявок<select aria-label="Точка отгрузки заявок" value={purchase.delivery_point} onChange={(event) => setPurchase({ ...purchase, delivery_point: event.target.value })}>
-          {lists.points.map((item) => <option key={item}>{item}</option>)}
-        </select></label>
-      </>}
-    </div>
+  const dirty = Boolean(url.trim() || form.number || form.deadline || form.shipping_point || form.contact || form.phone || withRequests);
+  return <ProjectWindow title="Создать проект из расчёта" label="Создать проект из расчёта" width="wide" dirty={dirty} busy={busy} close={close}
+    onSubmit={() => void submit()} primary={{ label: busy ? "Читаю расчёт…" : withRequests ? "Создать проект и заявки" : "Создать проект" }}>
+    <fieldset className="pw-group"><legend>Заказ</legend>
+      <div className="form-grid">
+        <label className="wide">Ссылка на расчёт<input aria-label="Ссылка на расчёт" autoFocus value={url} placeholder="https://docs.google.com/spreadsheets/…" onChange={(event) => setUrl(event.target.value)} /></label>
+        <label>№ проекта<input value={form.number} placeholder="пусто — из расчёта" onChange={(event) => setForm({ ...form, number: event.target.value })} /></label>
+        <label>Дедлайн<input type="date" value={form.deadline} onChange={(event) => setForm({ ...form, deadline: event.target.value })} /></label>
+      </div>
+    </fieldset>
+    <fieldset className="pw-group"><legend>Доставка</legend>
+      <div className="form-grid">
+        <label>Получатель<input value={form.contact} placeholder="ФИО, кому передать груз" onChange={(event) => setForm({ ...form, contact: event.target.value })} /></label>
+        <label>Телефон<input type="tel" value={form.phone} placeholder="для связи" onChange={(event) => setForm({ ...form, phone: event.target.value })} /></label>
+        <label className="wide">Адрес отгрузки<AutoTextarea value={form.shipping_point} maxRows={4} placeholder="можно позже — в карточке проекта" onChange={(value) => setForm({ ...form, shipping_point: value })} /></label>
+      </div>
+    </fieldset>
+    {canRequest && <label className="check-inline"><input type="checkbox" checked={withRequests} onChange={(event) => setWithRequests(event.target.checked)} />Сразу создать заявки на закупку по листу ЗКП</label>}
+    {withRequests && <div className="form-grid">
+      <label>Назначение заявок<select aria-label="Назначение заявок" value={purchase.purpose} onChange={(event) => setPurchase({ ...purchase, purpose: event.target.value })}>
+        {lists.purposes.map((item) => <option key={item} value={item}>{purposeLabel(item)}</option>)}
+      </select></label>
+      <label>Дедлайн закупки<input type="date" aria-label="Дедлайн закупки" value={purchase.procurement_deadline} onChange={(event) => setPurchase({ ...purchase, procurement_deadline: event.target.value })} /></label>
+      <label className="wide half">Точка отгрузки заявок<select aria-label="Точка отгрузки заявок" value={purchase.delivery_point} onChange={(event) => setPurchase({ ...purchase, delivery_point: event.target.value })}>
+        {lists.points.map((item) => <option key={item} value={item}>{item}</option>)}
+      </select></label>
+    </div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
-    <div className="page-actions">
-      <button className="primary" disabled={busy} onClick={() => void submit()}>{busy ? "Читаю расчёт…" : withRequests ? "Создать проект и заявки" : "Создать"}</button>
-      <button className="secondary" onClick={close}>Отмена</button>
-    </div>
-  </div>;
+  </ProjectWindow>;
 }
 
 export { readFileBase64 } from "./projectsShared";

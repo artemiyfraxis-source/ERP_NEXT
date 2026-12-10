@@ -20,6 +20,7 @@ const tiles = [
   {
     project: "708К.4", customer: "ООО Заказчик", calc_source: "708К.4 Расчет.xlsx", updated_at: "2026-09-29T10:00:00",
     updated_by: "Технолог", assemblies: 2, lines: 3, kbs: ["КБ1", "КБ2"], status: "Новый", blocker: "", tc_ready: true, kit_picked: false, tc_manual: "да", kit_manual: null,
+    deadline: "2026-12-25", work_days_left: 3, burning: true, next_step: "Набрать комплект", ordered: "12", made: "4", shipped: "0", blocker_text: "", kit_eta: null, terminal: false,
     kb_stages: [
       { index: "КБ1", status: "ТК готова", manual: false, tc: true, kit: false, review: { value: "проверена", text: "", who: "" } },
       { index: "КБ2", status: "Новый", manual: false, tc: false, kit: false, review: null },
@@ -27,8 +28,12 @@ const tiles = [
   },
   {
     project: "591К.3", customer: "АО Другой", calc_source: "", updated_at: "2026-09-20T10:00:00", updated_by: "",
-    assemblies: 1, lines: 1, kbs: ["КБ1"], status: "В работе", blocker: "СТОП",
-    kb_stages: [{ index: "КБ1", status: "В работе", manual: true, tc: false, kit: false, review: null }],
+    assemblies: 2, lines: 1, kbs: ["КБ1", "КБ2"], status: "В работе", blocker: "СТОП",
+    deadline: null, work_days_left: null, burning: false, next_step: "Изготовить 5 шт", ordered: "5", made: "0", shipped: "0", blocker_text: "ждём оплату", kit_eta: null, terminal: false,
+    kb_stages: [
+      { index: "КБ1", status: "В работе", manual: true, tc: true, kit: false, review: null },
+      { index: "КБ2", status: "В работе", manual: true, tc: false, kit: false, review: null },
+    ],
   },
 ];
 const card = {
@@ -75,43 +80,110 @@ describe("ProjectsPage", () => {
     }));
   });
 
-  it("lists project tiles with facts, filters by status and keeps the choice", async () => {
+  it("lists projects as a dense table: deadline, work days left, made / shipped, blocker and the next step", async () => {
     render(<ProjectsPage principal={editor} />);
-    expect(await screen.findByText("708К.4")).toBeTruthy();
-    // Счётчики — компактно, полный состав и проверка доступны в описании плитки; ручная готовность ТК сохранена.
-    const tile = screen.getByRole("button", { name: "Открыть проект 708К.4" });
-    expect(tile.querySelector(".kit-tile-problems")).toHaveTextContent("КБ не набрана 2");
-    expect(screen.getByText("СТОП").classList.contains("status-chip")).toBe(true);
-    expect(tile).toHaveAccessibleDescription(/проверена — КБ1/);
-    expect(screen.queryByRole("button", { name: /Удалить/ })).toBeNull();
+    const table = await screen.findByRole("table");
+    const row = within(table).getByText("708К.4").closest("tr")!;
+    expect(row).toHaveTextContent("ООО Заказчик");
+    expect(row).toHaveTextContent("25.12.2026");
+    expect(within(row).getByText("3")).toHaveClass("tone-danger"); // 3 рабочих дня — горит
+    expect(row).toHaveTextContent("4 из 12");
+    expect(row).toHaveTextContent("Набрать комплект");
+    const blocked = within(table).getByText("591К.3").closest("tr")!;
+    expect(within(blocked).getByText("СТОП")).toHaveClass("status-chip");
+    expect(blocked).toHaveTextContent("ждём оплату");
+    expect(blocked).toHaveTextContent("не задан");
+    expect(within(blocked).getByText("1 из 2")).toBeTruthy(); // ТК выдана на одну КБ из двух
+    expect(blocked).toHaveTextContent("Изготовить 5 шт"); // «Дальше» — от сервера, по этапу
+    expect(within(row).getByText("проверена")).toBeTruthy();
+    // Фильтры названы утвердительно и считают свои строки; по умолчанию — открытые.
+    expect(screen.getByRole("button", { name: "Открытые · 2" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "Горят · 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Без срока · 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "ТК не проверены · 1" })).toBeTruthy();
+    expect(screen.queryByText(/Скрыть/)).toBeNull();
     expect(document.body.textContent).not.toMatch(/[⛔🗑✓]/u);
-    fireEvent.change(screen.getByLabelText("Статус"), { target: { value: "В работе" } });
-    expect(screen.queryByText("708К.4")).toBeNull();
-    expect(screen.getByText("показано 1 из 2")).toBeTruthy();
-    expect(localStorage.getItem("kitFilt")).toBe("В работе");
   });
 
-  it("shows the two marks next to the stage and sets them by hand from the menu", async () => {
+  it("shows the techcard check as one chip: with defects in red, then unchecked (signal of the old tile)", async () => {
+    const stage = (index: string, review: string | null) => ({ index, status: "Новый", manual: false, tc: true, kit: false, review: review ? { value: review, text: "", who: "" } : null });
+    const checked = [
+      { ...tiles[0], project: "600К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена"), stage("КБ2", null)] },
+      { ...tiles[0], project: "610К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "с погрешностями"), stage("КБ2", null)] },
+      { ...tiles[0], project: "620К.1", tc_ready: undefined, tc_manual: null, kb_stages: [stage("КБ1", "проверена")] },
+    ];
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
+      ? json({ items: checked, statuses }) : base(input, init));
+    render(<ProjectsPage principal={editor} />);
+    const table = await screen.findByRole("table");
+    expect(within(within(table).getByText("600К.1").closest("tr")!).getByText("не проверена 1")).toBeTruthy();
+    expect(within(within(table).getByText("610К.1").closest("tr")!).getByText("с погрешностями 1").getAttribute("data-tone")).toBe("danger");
+    expect(within(within(table).getByText("620К.1").closest("tr")!).getByText("проверена")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "ТК не проверены · 2" }));
+    expect(within(table).queryByText("620К.1")).toBeNull();
+  });
+
+  it("filters by the chips and searches by number or customer", async () => {
+    const shipped = { ...tiles[1], project: "500К.1", customer: "ООО Старый", status: "Отгружено", blocker: "", blocker_text: "", terminal: false };
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
+      ? json({ items: [...tiles, shipped], statuses }) : base(input, init));
+    render(<ProjectsPage principal={editor} />);
+    const table = await screen.findByRole("table");
+    expect(within(table).queryByText("500К.1")).toBeNull(); // отгруженный — в «Закрытых»
+    fireEvent.click(screen.getByRole("button", { name: "Закрытые · 1" }));
+    expect(within(table).getByText("500К.1")).toBeTruthy();
+    expect(within(table).queryByText("708К.4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "С блокером · 1" }));
+    expect(within(table).getByText("591К.3")).toBeTruthy();
+    expect(within(table).queryByText("708К.4")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Все/ }));
+    fireEvent.change(screen.getByLabelText("Поиск проекта"), { target: { value: "заказчик" } });
+    expect(within(table).getByText("708К.4")).toBeTruthy();
+    expect(within(table).queryByText("591К.3")).toBeNull();
+  });
+
+  it("opens the card by a row click and keeps it in the address: F5 and browser «Назад» (PRJ-05)", async () => {
+    render(<ProjectsPage principal={editor} />);
+    const table = await screen.findByRole("table");
+    fireEvent.click(within(table).getByText("708К.4"));
+    expect(await screen.findByText("Жгут питания")).toBeTruthy();
+    expect(new URLSearchParams(window.location.search).get("project")).toBe("708К.4");
+    fireEvent.click(screen.getByRole("tab", { name: "Спецификация" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("spec");
+    // «← Проекты» убирает проект из адреса.
+    fireEvent.click(screen.getByRole("button", { name: "← Проекты" }));
+    expect(await screen.findByRole("table")).toBeTruthy();
+    expect(window.location.search).toBe("?section=projects");
+    // Ссылка на вкладку открывает её сразу.
+    window.history.pushState({}, "", "/?section=projects&project=708К.4&tab=spec");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(await screen.findByRole("tab", { name: "Спецификация", selected: true })).toBeTruthy();
+    window.history.pushState({}, "", "/?section=projects&tab=internal");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    expect(await screen.findByRole("tab", { name: "Внутренние", selected: true })).toBeTruthy();
+  });
+
+  it("shows the two marks next to the stage in the card header and sets them by hand from the menu", async () => {
+    window.history.replaceState({}, "", "/?section=projects&project=708К.4");
+    const marked = { ...card, tc_ready: true, kit_picked: false, tc_manual: "да", kit_manual: null };
     const calls: unknown[] = [];
-    const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
       const url = decodeURIComponent(String(input));
-      if (url === "/api/techcards/kitsets/708К.4/status") { calls.push(JSON.parse(String(init?.body))); return json({ events: 1, card }); }
-      return base(input, init);
+      if (url === "/api/techcards/kitsets/708К.4/status") { calls.push(JSON.parse(String(init?.body))); return json({ events: 1, card: marked }); }
+      if (url === "/api/techcards/kitsets/708К.4") return json(marked);
+      return json({});
     });
     render(<ProjectsPage principal={editor} />);
     const ready = await screen.findByText("ТК готова", { selector: ".proj-mark" });
     expect(ready.getAttribute("data-tone")).toBe("success");
     expect(ready.getAttribute("title")).toBe("ТК готова — вручную");
-    const notPicked = screen.getByText("КБ не набрана", { selector: ".proj-mark" });
-    expect(notPicked.getAttribute("data-tone")).toBe("neutral");
-    expect(notPicked.getAttribute("title")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Статус проекта 708К.4: Новый" }));
     const menu = screen.getByRole("menu", { name: "Статус проекта 708К.4" });
-    expect(within(menu).queryByRole("menuitem", { name: "ХОЛД" })).toBeNull();
-    expect(within(menu).queryByRole("menuitem", { name: "ПАУЗА" })).toBeNull();
     expect(within(menu).getByRole("menuitemradio", { name: "ТК: да" })).toHaveAttribute("aria-checked", "true");
-    expect(within(menu).getByRole("menuitemradio", { name: "КБ: авто" })).toHaveAttribute("aria-checked", "true");
     fireEvent.click(within(menu).getByRole("menuitemradio", { name: "КБ: да" }));
     await waitFor(() => expect(calls).toHaveLength(1));
     expect(calls[0]).toEqual({ action: "marker", field: "kit_picked", value: "да" });
@@ -269,7 +341,7 @@ describe("ProjectsPage", () => {
     expect(JSON.parse(String(init?.body))).toEqual({ project: "708К.4", kb: "КБ2", counts: { started: 2 }, expected_sequence: 7, expected_run: 10 });
   });
 
-  it("changes the project status in one click from the tile: stage, СТОП with a reason, close", async () => {
+  it("changes the project status in one click from the table row: stage, СТОП with a reason, close", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -445,77 +517,10 @@ describe("ProjectsPage", () => {
     expect(screen.getByText("В работе → Отгружено · пропущены: КБ на складе · причина: сделали вживую")).toBeTruthy();
   });
 
-  it("hides projects with an active blocker on request", async () => {
-    const more = [...tiles, { ...tiles[1], project: "620К.1", status: "Новый", blocker: "СТОП" }];
-    const fetchMock = vi.mocked(fetch);
-    const base = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
-      ? json({ items: more, statuses }) : base(input, init));
-    render(<ProjectsPage principal={editor} />);
-    expect(await screen.findByText("620К.1")).toBeTruthy();
-    const before = more.filter((item) => item.status !== "Отгружено").length;
-    const blocked = more.filter((item) => item.status !== "Отгружено" && item.blocker).length;
-    expect(screen.getByText(`показано ${before} из ${more.length}`)).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Скрыть с блокерами"));
-    expect(screen.queryByText("620К.1")).toBeNull();
-    expect(screen.getByText(`показано ${before - blocked} из ${more.length}`)).toBeTruthy();
-  });
-
-  it("hides projects in work on request — владелец 19.10", async () => {
-    const more = [...tiles, { ...tiles[1], project: "630К.1", status: "В работе", blocker: "" }];
-    const fetchMock = vi.mocked(fetch);
-    const base = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
-      ? json({ items: more, statuses }) : base(input, init));
-    render(<ProjectsPage principal={editor} />);
-    expect(await screen.findByText("630К.1")).toBeTruthy();
-    const before = more.filter((item) => item.status !== "Отгружено").length;
-    const working = more.filter((item) => item.status === "В работе").length;
-    fireEvent.click(screen.getByLabelText("Скрыть в работе"));
-    expect(screen.queryByText("630К.1")).toBeNull();
-    expect(screen.getByText(`показано ${before - working} из ${more.length}`)).toBeTruthy();
-  });
-
   it("shows the status as a plain badge to a viewer", async () => {
     render(<ProjectsPage principal={viewer} />);
     expect(await screen.findByText("708К.4")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Статус проекта/ })).toBeNull();
-  });
-
-  it("hides shipped projects by default and projects with ready or checked techcards on request, per user", async () => {
-    const stage = (tc: boolean, review: string | null) => ({ index: "КБ1", status: "Новый", manual: false, tc, kit: false, review: review ? { value: review, text: "", who: "" } : null });
-    const more = [
-      ...tiles,
-      { ...tiles[1], project: "500К.1", status: "Отгружено", blocker: "", kb_stages: [stage(true, "проверена")] },
-      { ...tiles[1], project: "600К.1", status: "Новый", blocker: "", kb_stages: [stage(true, null)] },
-      { ...tiles[1], project: "610К.1", status: "Новый", blocker: "", kb_stages: [stage(true, "с погрешностями")] },
-    ];
-    const fetchMock = vi.mocked(fetch);
-    const base = fetchMock.getMockImplementation()!;
-    fetchMock.mockImplementation(async (input, init) => String(input).startsWith("/api/techcards/kitsets?sort=")
-      ? json({ items: more, statuses }) : base(input, init));
-    const { unmount } = render(<ProjectsPage principal={editor} />);
-    expect(await screen.findByText("708К.4")).toBeTruthy();
-    expect(screen.queryByText("500К.1")).toBeNull();
-    expect(screen.getByText("показано 4 из 5")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Скрыть с проверенными ТК"));
-    expect(screen.queryByText("610К.1")).toBeNull();
-    expect(screen.getByText("600К.1")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Скрыть с готовыми ТК"));
-    expect(screen.queryByText("600К.1")).toBeNull();
-    expect(screen.getByText("показано 2 из 5")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Скрыть отгруженные"));
-    fireEvent.click(screen.getByLabelText("Скрыть с готовыми ТК"));
-    fireEvent.click(screen.getByLabelText("Скрыть с проверенными ТК"));
-    expect(screen.getByText("500К.1")).toBeTruthy();
-    expect(localStorage.getItem("kitHide.shipped.u1")).toBe("0");
-    fireEvent.click(screen.getByLabelText("Скрыть с готовыми ТК"));
-    unmount();
-    render(<ProjectsPage principal={editor} />);
-    expect(await screen.findByText("708К.4")).toBeTruthy();
-    expect(screen.getByLabelText<HTMLInputElement>("Скрыть отгруженные").checked).toBe(false);
-    expect(screen.getByLabelText<HTMLInputElement>("Скрыть с готовыми ТК").checked).toBe(true);
-    expect(screen.queryByText("500К.1")).toBeNull();
   });
 
   it("creates a project from the calculation link, as SUPPLYMAP does", async () => {
@@ -531,7 +536,7 @@ describe("ProjectsPage", () => {
     render(<ProjectsPage principal={editor} />);
     fireEvent.click(await screen.findByRole("button", { name: "Создать проект из расчёта" }));
     fireEvent.change(screen.getByLabelText("Ссылка на расчёт"), { target: { value: " https://docs.google.com/spreadsheets/d/1AbC/edit " } });
-    fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+    fireEvent.click(screen.getByRole("button", { name: "Создать проект" }));
     await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === "/api/techcards/kitsets/load")).toBe(true));
     const [, init] = fetchMock.mock.calls.find(([url]) => String(url) === "/api/techcards/kitsets/load")!;
     const body = JSON.parse(String(init?.body));
@@ -564,6 +569,32 @@ describe("ProjectsPage", () => {
     expect(JSON.parse(String(init?.body)).requests).toEqual({
       purpose: "Обеспечение производства", delivery_point: "Москва", procurement_deadline: "2026-10-06",
     });
+  });
+
+  it("shows purposes in words, its own text when the calculation cannot be read, and asks before closing a filled window", async () => {
+    const fetchMock = vi.mocked(fetch);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url === "/api/requests/schema") return json({ purposes: ["RND", "FRX", "Обеспечение производства"], delivery_points: ["Москва"] });
+      if (url === "/api/techcards/kitsets/load") return json({ detail: "Чтение расчёта по ссылке не настроено — вставьте диапазон листа ЗКП вручную (ниже)." }, 503);
+      return base(input, init);
+    });
+    render(<ProjectsPage principal={{ ...editor, permissions: { projects: "edit" as const, newrequest: "edit" as const } }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Создать проект из расчёта" }));
+    const dialog = screen.getByRole("dialog", { name: "Создать проект из расчёта" });
+    fireEvent.click(within(dialog).getByLabelText("Сразу создать заявки на закупку по листу ЗКП"));
+    await waitFor(() => expect(within(dialog).getByRole("option", { name: "НИОКР (опытный образец)" })).toBeTruthy());
+    expect(within(dialog).getByRole("option", { name: "Собственные нужды компании" })).toBeTruthy();
+    expect(within(dialog).queryByRole("option", { name: "RND" })).toBeNull();
+    fireEvent.change(within(dialog).getByLabelText("Ссылка на расчёт"), { target: { value: "https://docs.google.com/spreadsheets/d/1AbC/edit" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Создать проект и заявки" }));
+    expect(await within(dialog).findByText(/Расчёт по ссылке сейчас не читается/)).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/ниже/);
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отмена" }));
+    expect(within(dialog).getByText("Закрыть без сохранения? Введённое пропадёт.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сохранения" }));
+    expect(screen.queryByRole("dialog", { name: "Создать проект из расчёта" })).toBeNull();
   });
 
   it("hides the requests box without the right to file requests", async () => {
@@ -706,7 +737,7 @@ describe("ProjectsPage", () => {
     expect(screen.queryByRole("button", { name: "Создать техкарты" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Выдать ЭТК" })).toBeNull();
     expect(screen.queryByText("Ещё")).toBeNull();
-    expect(window.location.search).toBe("?section=projects");
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen");
   });
 
   it("says there is no connection instead of reading the composition forever", async () => {

@@ -6,7 +6,7 @@ import {
 import { DataTable, type DataColumn } from "./DataTable";
 import { CANDIDATE_LEGEND, candidateTone, matchText } from "./stockCandidates";
 import { supplyApi, type SupplyLine } from "./supplyApi";
-import { hidden, message } from "./projectsShared";
+import { message } from "./projectsShared";
 
 /* «Стадия» одним словом (владелец 12.10.2026): счётчики сверху идут в том же порядке и тех же цветах. */
 const SUPPLY_STATES: Array<[key: string, label: string, tone: string]> = [
