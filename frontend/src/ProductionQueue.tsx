@@ -104,6 +104,8 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
   const [etkOpen, setEtkOpen] = useState("");
   const [groupOpen, setGroupOpen] = useState("");
   const [startError, setStartError] = useState("");
+  // Esc / «×» окна «Сдать работу»: форма сама решает — закрыть или спросить «Закрыть без сдачи?».
+  const [closeAsk, setCloseAsk] = useState(0);
   const now = useNow(30_000);
   const today = shopDay(now) ?? "";
   const isDone = isDoneCard;
@@ -365,16 +367,27 @@ export function MyQueue({ principal, tasks, cuttingGroups = [], returnedBoxes = 
       {renderTable(finishedEntries, "Выполнено", false)}
     </details>}
     {etkJob && <PageWindow label={`${etkJob.pf ? "Инструкция" : "ЭТК"}: ${etkJob.stage}`} width={1280} dismissable close={() => setEtkOpen("")}>
-      <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} title={etkJob.where} close={() => setEtkOpen("")}>
+      <OperationEtk principal={principal} allowMachineLoad={!readOnly} task={etkJob.task} operation={etkJob.operation} close={() => setEtkOpen("")} bench
+        title={etkJob.stage} subtitle={`${etkJob.task.number} · ${etkJob.pf ? `ПФ-${etkJob.operation.position}` : `этап ${etkJob.operation.position}`} · ${taskItemLabel(etkJob.task)}${etkJob.task.name ? ` · ${etkJob.task.name}` : ""}`}
+        footer={<>
+          {etkJob.state && <small className={`win-why ${etkJob.state.tone}`}>{etkJob.state.text}</small>}
+          {/* Та же главная кнопка, что в полосе «Сейчас»: окно ЭТК закрывается и открывается следующее — не окно на окне. */}
+          {!readOnly && etkJob.running && etkJob.running.status !== "Пауза" && <button type="button" className="primary" aria-haspopup="dialog"
+            onClick={() => { const id = etkJob.running?.id ?? ""; setEtkOpen(""); setSubmitting(id); }}>Сдать…</button>}
+          {!readOnly && etkJob.running?.status === "Пауза" && <button type="button" className="primary" disabled={Boolean(busy)}
+            onClick={() => { const running = etkJob.running as ProductionWorkSession; void mutate(running.id, () => productionApi.workAction(running.id, "resume", { ...work, key: stepKey(running, "resume") })); }}>Продолжить</button>}
+          {etkJob.canStart && <button type="button" className="primary" disabled={Boolean(busy)} onClick={() => { setEtkOpen(""); void start(etkJob); }}>Начать</button>}
+        </>}>
         {facts(etkJob)}
         {!etkJob.done && etkJob.task.id !== nowEntry?.task?.id && <DowntimeControl taskId={etkJob.task.id} operationId={etkJob.operation.id} performerId={performerId} master={canAct(principal, "production")} readOnly={readOnly} onBehalfOf={onBehalfOf} />}
       </OperationEtk>
     </PageWindow>}
     {/* «Сдать…» — одно нажатие и окно (владелец 22.10), не форма, раскрывающаяся в карточке. */}
-    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setSubmitting("")}>
+    {!readOnly && submitJob?.running && <PageWindow label="Сдать работу" width={560} close={() => setCloseAsk((count) => count + 1)}>
       <div className="panel mo-submit-window">
-        <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div></div>
-        <SubmitWorkForm session={submitJob.running} operation={submitJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")}
+        <div className="manual-stock-head"><div><h2>Сдать работу</h2><small>{submitJob.where}</small></div>
+          <button type="button" className="win-x" aria-label="Закрыть" onClick={() => setCloseAsk((count) => count + 1)}>×</button></div>
+        <SubmitWorkForm session={submitJob.running} operation={submitJob.operation} busy={Boolean(busy)} mutate={mutate} onBehalfOf={onBehalfOf} onCancel={() => setSubmitting("")} closeAsk={closeAsk}
           onSubmitted={(number, box) => { setSubmitting(""); onSubmitted(number, box); }} />
       </div>
     </PageWindow>}

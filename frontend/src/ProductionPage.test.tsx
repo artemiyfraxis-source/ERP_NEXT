@@ -562,7 +562,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   fireEvent.click(screen.getByRole("button", { name: "Начать работу" }));
   fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
   fireEvent.change(await screen.findByLabelText("Годные изделия"), { target: { value: "5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сдать" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
 
   const dialog = await screen.findByRole("dialog", { name: "Подпишите коробку" });
   expect(within(dialog).getByLabelText("Код коробки")).toHaveTextContent("180К.11·КБ1·22.09·ОП01·3");
@@ -1126,6 +1126,42 @@ it("opens the fitter's ETK in a window with «Оснастка» and «Ход о
   window.localStorage.clear();
 });
 
+// «ЭТК у стола» (редизайн 10.12, макет 02): оглавление блоков слева, окно на «Ходе операции», подробности работы свёрнуты,
+// «Начать» — в строке действий окна.
+it("opens the fitter's ETK at the bench: contents 1–6, «Ход операции» current, «Начать» in the window's action row", async () => {
+  const etk = {
+    id: "80000000-0000-0000-0000-000000000002", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
+    source_calculation: "", deadline: null, status: "Выдана", revision: 1, manual_operation_keys: [],
+    created_at: "2026-09-20T09:00:00+03:00", updated_at: "2026-09-20T09:00:00+03:00", issued_at: "2026-09-20T09:00:00+03:00",
+    document: { operations: [{ position: 2, code: "OP-02", title: "Опрессовка терминалов",
+      card: { name: "Опрессовка терминалов", steps: [{ number: "1", kind: "Операция", text: "Обжать терминал" }], defects: "Недосыл: терминал не дошёл; Надрез изоляции: видна жила" } }] },
+  };
+  fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: readyBoxes }), (path) => {
+    if (path.endsWith("/etk")) return json({ card: etk, focus: { position: 2, code: "OP-02" } });
+    if (path.includes("/api/techcards/projects/")) return json({ items: [] });
+    return null;
+  });
+  render(<ProductionPage principal={fitter} mine />);
+  fireEvent.click(await screen.findByRole("button", { name: "ЭТК" }));
+  const dialog = await screen.findByRole("dialog", { name: "ЭТК: Разделка" });
+  const contents = await within(dialog).findByRole("navigation", { name: "Содержание операции" });
+  // Номера — по блокам, которые операция показывает (порядок ЭТК, erp-screens §6).
+  await waitFor(() => expect(within(contents).getAllByRole("button").map((button) => button.textContent).slice(0, 4))
+    .toEqual(["1Вход", "2Оснастка", "3Ход операции", "4Дефекты · 1"]));
+  expect(within(contents).getByRole("button", { name: /Ход операции/ })).toHaveAttribute("aria-current", "true");
+  // Нажал «Дефекты» — блок раскрылся.
+  fireEvent.click(within(contents).getByRole("button", { name: /Дефекты/ }));
+  expect(within(dialog).getByLabelText("Типовые дефекты")).toHaveAttribute("open");
+  // План, срок, «вместе с» — свёрнутой строкой; схема ПФ и станки — ниже операции.
+  expect(within(dialog).getByText(/^О работе/).closest("details")).not.toHaveAttribute("open");
+  const foot = dialog.querySelector(".win-foot") as HTMLElement;
+  expect(foot).toHaveTextContent("можно начинать");
+  // Две коробки одного этапа: «Начать» закрывает ЭТК и открывает окно выбора коробок — не окно на окне.
+  fireEvent.click(within(foot).getByRole("button", { name: "Начать" }));
+  expect(await screen.findByRole("dialog", { name: "Начать работу" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "ЭТК: Разделка" })).not.toBeInTheDocument();
+});
+
 it("loads the ETK sketches of the fitter's operation through the production endpoints, not the techcards ones", async () => {
   const etk = {
     id: "80000000-0000-0000-0000-000000000001", version: 1, project: "591K.3", item_index: "КБ1", product_name: "Жгут",
@@ -1344,13 +1380,13 @@ it.each([null, "cutting-group"])("shows orphan session controls only for standal
   if (cuttingGroupId) {
     await screen.findByText(/Операции вам пока не назначены/);
     expect(container.querySelector(".execution-current")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Отменить начало" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Отменить начало…" })).not.toBeInTheDocument();
   } else {
     // Идёт работа вне очереди — панель вверху; «операции не назначены» под ней была бы неправдой.
     expect(await screen.findByRole("heading", { name: "Идёт работа" })).toBeInTheDocument();
     expect(screen.queryByText(/Операции вам пока не назначены/)).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Пауза" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Отменить начало" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Отменить начало…" })).toBeInTheDocument();
   }
 });
 

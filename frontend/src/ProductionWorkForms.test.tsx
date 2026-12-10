@@ -90,7 +90,7 @@ it("после «Отменить начало» новое «Начать ра�
   const dialog = await openHandIn();
   // Отмена — подтверждением в самом окне, не системным окном браузера.
   const confirm = vi.spyOn(window, "confirm");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало…" }));
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole("button", { name: "Да, отменить начало" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
@@ -109,9 +109,9 @@ it("«Нет» в подтверждении отмены возвращает �
   const { calls } = shop();
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
-  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало…" }));
   fireEvent.click(within(dialog).getByRole("button", { name: "Нет, вернуться" }));
-  expect(within(dialog).getByRole("button", { name: "Сдать" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeInTheDocument();
   expect(posted(calls, "/cancel")).toEqual([]);
 });
 
@@ -120,7 +120,7 @@ it("после сдачи форма старта не открывается с
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "30" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   fireEvent.click(within(await screen.findByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
   expect(await screen.findByRole("button", { name: "Начать" })).toBeInTheDocument();
   expect(screen.queryByText("Перед началом отметьте коробки, из которых берёте детали")).not.toBeInTheDocument();
@@ -144,9 +144,9 @@ it.each([
   const dialog = await openHandIn();
   if (tail === "/submit") {
     fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   } else {
-    fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало…" }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Да, отменить начало" }));
   }
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
@@ -188,12 +188,12 @@ it("поле «Годные» пустое, лимиты видны до «Сд�
   const dialog = await openHandIn();
   const good = within(dialog).getByLabelText("Годные изделия");
   expect(good).toHaveValue("");
-  expect(within(dialog).getByRole("button", { name: "Сдать" })).toBeDisabled();
-  expect(dialog).toHaveTextContent("во взятых коробках 37 шт");
-  expect(dialog).toHaveTextContent("осталось по этапу 40 шт");
+  expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeDisabled();
+  expect(dialog).toHaveTextContent("Во взятых коробках 37 шт");
+  expect(dialog).toHaveTextContent("по этапу осталось 40 шт");
   fireEvent.click(within(dialog).getByRole("button", { name: "Вписать 37 шт" }));
   expect(good).toHaveValue("37");
-  expect(within(dialog).getByRole("button", { name: "Сдать" })).toBeEnabled();
+  expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeEnabled();
 });
 
 it.each([
@@ -212,7 +212,7 @@ it.each([
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: good } });
   fireEvent.change(within(dialog).getByLabelText("Брак"), { target: { value: defect } });
-  const submit = within(dialog).getByRole("button", { name: "Сдать" });
+  const submit = within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ });
   expect(submit).toBeDisabled();
   expect(within(dialog).getByRole("alert")).toHaveTextContent(text);
   fireEvent.click(submit);
@@ -235,9 +235,9 @@ it("409 при живой сессии: окно остаётся, причин�
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Конкурентное изменение, обновите данные");
-  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Сдать" })).toBeEnabled());
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ })).toBeEnabled());
   expect(screen.getByRole("dialog", { name: "Сдать работу" })).toBe(dialog);
 });
 
@@ -247,7 +247,7 @@ it("пока спрашиваем «Отменить начало?», стары
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "12,5" } });
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Годные — целое число штук");
-  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Отменить начало…" }));
   expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(within(dialog).getByRole("button", { name: "Нет, вернуться" }));
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Годные — целое число штук");
@@ -258,7 +258,7 @@ it("отказ сервера (422) показан внутри окна, а н�
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   expect(await within(dialog).findByRole("alert")).toHaveTextContent("Больше, чем в задании: уже сдано 38 из 40, осталось 2.");
   expect(screen.getAllByRole("alert")).toHaveLength(1);
   expect(screen.getByRole("dialog", { name: "Сдать работу" })).toBeInTheDocument();
@@ -272,13 +272,15 @@ it("скрытые поля брака не отправляются, когда
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Брак"), { target: { value: "1" } });
+  // Типовых дефектов ЭТК нет (не прочиталась) — остаётся «Другое…» со своим полем характера.
+  fireEvent.click(await within(dialog).findByRole("radio", { name: "Другое…" }));
   fireEvent.change(within(dialog).getByLabelText("Характер брака"), { target: { value: "x".repeat(300) } });
   expect(within(dialog).getByLabelText("Характер брака")).toHaveAttribute("maxlength", "255");
   fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "Перепутаны контакты" } });
   fireEvent.change(within(dialog).getByLabelText("Брак"), { target: { value: "0" } });
   expect(within(dialog).queryByLabelText("Характер брака")).not.toBeInTheDocument();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
   // 5 из 40: «Продолжаю эту работу» включено само — сдача части не заканчивает работу.
   expect(posted(calls, "/submit")[0].body).toEqual({ good_quantity: "5", defect_quantity: "0", defect_character: "", defect_description: "", continue_work: true });
@@ -297,7 +299,7 @@ it("«Продолжаю эту работу»: включено, пока в к
   expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "20" } });
   fireEvent.click(within(dialog).getByRole("checkbox", { name: /Продолжаю эту работу/ }));
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
   expect(posted(calls, "/submit")[0].body).not.toHaveProperty("continue_work");
 });
@@ -307,7 +309,7 @@ it("после последнего этапа этикетка говорит, 
   render(<ProductionPage principal={fitter} mine />);
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "30" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
   const label = await screen.findByRole("dialog", { name: "Подпишите коробку" });
   expect(label).toHaveTextContent("Последний этап: отнесите коробку в ОТК.");
 });
@@ -390,4 +392,59 @@ it("409 на «Записать исправление»: окно остаёт�
   fireEvent.click(within(dialog).getByRole("button", { name: "Записать исправление" }));
   await waitFor(() => expect(posts).toHaveLength(2));
   expect(posts[1].body?.version).toBe(5);
+});
+
+// Макет «Сдать работу» (редизайн 10.12): −/+ у чисел, сверка одной строкой, брак плиткой из «Типовых дефектов» ЭТК,
+// строка действий «Отменить начало…» · «Отмена» · «Сдать N шт», Esc с введённым числом спрашивает.
+it("«−» / «+» меняют числа, главная кнопка называет штуки и стоит справа после «Отмена»", async () => {
+  shop({ limit: "37" });
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Годные, шт: больше на 1" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Годные, шт: больше на 1" }));
+  expect(within(dialog).getByLabelText("Годные изделия")).toHaveValue("2");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Годные, шт: меньше на 1" }));
+  expect(within(dialog).getByLabelText("Годные изделия")).toHaveValue("1");
+  expect(within(dialog).getByRole("button", { name: "Брак, шт: меньше на 1" })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "15" } });
+  expect(dialog).toHaveTextContent("Сдаёте 15 из 37 шт");
+  const foot = dialog.querySelector(".win-foot") as HTMLElement;
+  expect(within(foot).getAllByRole("button").map((button) => button.textContent)).toEqual(["Отменить начало…", "Отмена", "Сдать 15 шт"]);
+});
+
+it("брак выбирают плиткой из «Типовых дефектов» ЭТК операции, описание — строкой", async () => {
+  const { calls } = shop({ post: () => null });
+  const base = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => String(input).endsWith("/etk")
+    ? json({ card: { document: { operations: [{ position: 2, card: { steps: [], defects: "Недосыл: терминал не дошёл до упора; Повреждение изоляции: надрез" } }] } }, focus: { position: 2, code: "OP-02" } })
+    : base(input, init));
+  render(<ProductionPage principal={fitter} mine />);
+  const dialog = await openHandIn();
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "5" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Брак, шт: больше на 1" }));
+  fireEvent.click(await within(dialog).findByRole("radio", { name: "Недосыл" }));
+  expect(within(dialog).queryByLabelText("Характер брака")).not.toBeInTheDocument();
+  expect(within(dialog).getByRole("button", { name: /^Сдать/ })).toBeDisabled();
+  fireEvent.change(within(dialog).getByLabelText("Описание брака"), { target: { value: "контакт 7" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Сдать 6 шт" }));
+  await waitFor(() => expect(posted(calls, "/submit")).toHaveLength(1));
+  expect(posted(calls, "/submit")[0].body).toMatchObject({ good_quantity: "5", defect_quantity: "1", defect_character: "Недосыл", defect_description: "контакт 7" });
+});
+
+it("Esc с введённым числом спрашивает «Закрыть без сдачи?», без числа — закрывает сразу", async () => {
+  shop();
+  render(<ProductionPage principal={fitter} mine />);
+  let dialog = await openHandIn();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
+  fireEvent.click(await screen.findByRole("button", { name: "Сдать…" }));
+  dialog = await screen.findByRole("dialog", { name: "Сдать работу" });
+  fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "3" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  expect(within(dialog).getByRole("group", { name: "Закрыть без сдачи" })).toBeInTheDocument();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Вернуться к сдаче" }));
+  expect(within(dialog).getByLabelText("Годные изделия")).toHaveValue("3");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть без сдачи" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Сдать работу" })).not.toBeInTheDocument());
 });
