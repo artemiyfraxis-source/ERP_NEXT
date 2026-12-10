@@ -219,7 +219,7 @@ def test_dry_run_shows_the_rebind_and_writes_nothing_then_apply_restores_lines_a
     # A second run finds nothing to reopen.
     again = _run(sessions, request.number, apply=True)
     assert again.refused and not again.applied
-    assert "заявка не отменена («Недоукомплектован»)" in again.plans[0].refused
+    assert "заявка не отменена («Набирается»)" in again.plans[0].refused
 
 
 def test_a_refused_request_stops_the_whole_run(sessions):
@@ -256,7 +256,7 @@ def test_a_kb_with_another_live_request_is_refused(sessions):
 
     assert result.refused and not result.applied
     assert result.plans[0].refused == (
-        f"у КБ7 проекта {PROJECT} уже есть живая заявка {fresh.number} («Новая») — две заявки на одну КБ нельзя"
+        f"у КБ7 проекта {PROJECT} уже есть живая заявка {fresh.number} («Не начата») — две заявки на одну КБ нельзя"
     )
     assert _get(sessions, old.id).status is FulfillmentStatus.CANCELLED
 

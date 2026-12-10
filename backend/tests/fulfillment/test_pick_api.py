@@ -266,7 +266,8 @@ def test_found_groups_positions_kb_in_order(env):
     assert (head["group"], head["need"], head["line_id"], head["request_id"]) == (
         "found", "30", first["lines"][0]["id"], first["id"],
     )
-    assert head["lots"] == [{"lot_id": str(contact.id), "grn": "FRX.26.0000001", "package": "", "free": "50", "place": "1F4"}]
+    assert head["lots"] == [{"lot_id": str(contact.id), "grn": "FRX.26.0000001", "package": "", "free": "50", "place": "1F4",
+                             "warehouse": "ЦАР", "take": "30", "match": "exact"}]
     # КБ1 took 30 of 50: the 20 left are short for КБ2's 30 — «похоже», the storekeeper decides.
     assert groups[("КБ2", ARTICLE)]["group"] == "similar"
     assert groups[("КБ2", ARTICLE)]["request_id"] == second["id"]

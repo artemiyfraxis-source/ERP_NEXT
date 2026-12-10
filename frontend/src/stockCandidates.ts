@@ -24,6 +24,8 @@ export const CANDIDATE_LEGEND: Array<{ tone: CandidateTone; text: string }> = [
 /** What the lot matched by (owner, 13.10.2026: the position's name against the warehouse article first, the КД article
     only when the name finds nothing). */
 export function matchText(candidate: FulfillmentCandidate) {
+  // «name_kd» (обход 09.12): наименование совпало нечётко, а артикул КД тот же — это та же деталь.
+  if (candidate.match === "exact-name_kd") return "тот же артикул";
   if (candidate.by === "name") return candidate.kind === "exact" ? "по наименованию" : "похоже по наименованию";
   return candidate.kind === "exact" ? "тот же артикул" : "похожий артикул";
 }

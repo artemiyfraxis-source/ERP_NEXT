@@ -159,3 +159,8 @@
 .lot-other-unit td { color: var(--muted-foreground); }
 .lot-other-unit small { color: var(--tone-warn); }
 .unit-fix-link { margin-top: 4px; }
+/* Строка заявки, чья партия лежит на складе (обход 09.12): место и ГРН вместо «Ждём поставки», рядом «Взять». */
+.stock-here { color: var(--tone-ok); }
+.stock-here b { font-variant-numeric: tabular-nums; }
+.stock-lookalike { display: block; color: var(--muted-foreground); }
+.line-take { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }

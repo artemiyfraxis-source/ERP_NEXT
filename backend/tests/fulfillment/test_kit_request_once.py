@@ -114,7 +114,7 @@ def test_a_second_request_for_the_same_kb_is_refused_with_its_number(api):
     again = create(client, "180K.11 · кб-1 · Жгут питания")  # Latin K, another spelling of the КБ
 
     assert again.status_code == 409
-    assert again.json()["detail"] == f"Заявка на КБ1 проекта 180K.11 уже есть: {first['number']} (Новая)"
+    assert again.json()["detail"] == f"Заявка на КБ1 проекта 180K.11 уже есть: {first['number']} («Не начата»)"
     assert created(client, "180К.11 · КБ2 · Жгут")["number"] == "REQ.26.0000002"
     created(client, "Ремонт стенда")  # a manual request without a project — any number of them
     created(client, "Ремонт стенда")

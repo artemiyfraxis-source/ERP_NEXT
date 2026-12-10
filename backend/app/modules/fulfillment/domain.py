@@ -34,6 +34,25 @@ class FulfillmentStatus(str, Enum):
     DONE = "Готово"
     CANCELLED = "Отменена"
 
+    @property
+    def word(self) -> str:
+        """The one word a person sees for the state — the board's column, the window's chip, the archive and every
+        message (warehouse walk 09.12.2026: «Закрыто» / «Готово» / «КБ Выдана» were one state). The stored value stays."""
+        return _STATUS_WORDS[self]
+
+
+_STATUS_WORDS = {
+    FulfillmentStatus.NEW: "Не начата",
+    FulfillmentStatus.UNDERFILLED: "Набирается",
+    FulfillmentStatus.COMPLETE: "К выдаче",
+    FulfillmentStatus.READY: "К выдаче",
+    FulfillmentStatus.PARTLY_ISSUED: "К выдаче",
+    FulfillmentStatus.ISSUED: "Закрыто",
+    FulfillmentStatus.RETURNED: "Закрыто",
+    FulfillmentStatus.DONE: "Закрыто",
+    FulfillmentStatus.CANCELLED: "Отменена",
+}
+
 
 class FulfillmentKind(str, Enum):
     """The main kit request of a КБ (one live per project + КБ) or a «Довыдача» on top of an issued kit: the kit is
@@ -846,6 +865,19 @@ class FulfillmentRequest:
             parts.append(f"{line.name}{where}: −{number(line.requirement - picked)}")
         return "; ".join(parts)
 
+    @property
+    def state_word(self) -> str:
+        """The word the board, the window and every message show for this request (warehouse walk 09.12): the status
+        word, and for a kit still being picked — the board's column: «Не начата» (nothing picked), «Ждёт поставки»
+        (everything left is marked «нет на складе»), otherwise «Набирается» (`fulfillmentBoardModel.columnOf`)."""
+        if self.status in (FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED):
+            open_lines = self.open_lines()
+            if open_lines and all(line.absent for line in open_lines):
+                return "Ждёт поставки"
+            touched = any(line.lot is not None or line.off_book for line in self.lines)
+            return "Не начата" if self.status is FulfillmentStatus.NEW and not touched else "Набирается"
+        return self.status.word
+
     def open_lines(self) -> tuple[FulfillmentLine, ...]:
         """Lines a lot does not close yet (issueStatusSweep_: КОЛ-ВО < ПОТРЕБНОСТЬ); issued lines are not open."""
         return tuple(line for line in self.lines if not line.covered and line.issued == 0)
@@ -860,7 +892,7 @@ class FulfillmentRequest:
         if self.status is FulfillmentStatus.COMPLETE:
             return self
         if self.status not in {FulfillmentStatus.NEW, FulfillmentStatus.UNDERFILLED}:
-            raise FulfillmentValidationError(f"Из статуса «{self.status.value}» в «Укомплектован» не переводят")
+            raise FulfillmentValidationError(f"Заявку «{self.state_word}» к выдаче не переводят")
         waiting = self.open_lines()
         if waiting:
             names = ", ".join(line.name for line in waiting[:3])
@@ -1015,7 +1047,7 @@ class FulfillmentRequest:
         «Готов к выдаче»: cancelling a kit lying at the handout point goes through this step first."""
         if self.status is not FulfillmentStatus.READY:
             raise FulfillmentValidationError(
-                f"Вернуть в комплектацию можно только комплект «Готов к выдаче», а не «{self.status.value}»"
+                f"Вернуть в комплектацию можно только комплект на полке выдачи, а не «{self.state_word}»"
             )
         status = FulfillmentStatus.UNDERFILLED if self.open_lines() else FulfillmentStatus.COMPLETE
         return replace(self, status=status, handout_location=None, at_picked=None, version=self.version + 1)
@@ -1054,8 +1086,8 @@ class FulfillmentRequest:
             raise FulfillmentValidationError("«Выдать набранное» — только для основной заявки КБ; довыдачу выдают целиком")
         if self.status not in PARTIAL_ISSUE_FROM:
             raise FulfillmentValidationError(
-                f"«Выдать набранное» — у комплекта «Новая» или «Недоукомплектован», а заявка {self.number} — "
-                f"«{self.status.value}»"
+                f"«Выдать набранное» — у комплекта «Не начата» или «Набирается», а заявка {self.number} — "
+                f"«{self.state_word}»"
             )
         if any(line.issued > 0 for line in self.lines):
             raise FulfillmentValidationError("В заявке уже есть выданные позиции")
@@ -1067,7 +1099,7 @@ class FulfillmentRequest:
             )
         if not rest:
             raise FulfillmentValidationError(
-                "Комплект набран целиком — отметь «Укомплектован» и выдай его обычной выдачей"
+                "Комплект набран целиком — передайте его к выдаче и выдайте обычной выдачей"
             )
         kept = replace(
             self, lines=covered, status=FulfillmentStatus.COMPLETE, handout_location=None, shortfall_note=None,
@@ -1169,7 +1201,7 @@ class FulfillmentRequest:
         issued lines are returned). Nothing entered → refused."""
         if self.status not in RETURN_TO_STOCK_FROM:
             raise FulfillmentValidationError(
-                f"Вернуть на склад можно только выданное, а заявка {self.number} — «{self.status.value}»"
+                f"Вернуть на склад можно только выданное, а заявка {self.number} — «{self.state_word}»"
             )
         if not dispositions:
             raise FulfillmentValidationError("Укажи, что возвращается на склад")
@@ -1209,7 +1241,7 @@ class FulfillmentRequest:
         still presses «Укомплектован»; ЗАКРЫТА is cleared, the other stage dates stay, НЕДОБОР is read from the
         lines again."""
         if self.status is not FulfillmentStatus.CANCELLED:
-            raise FulfillmentValidationError(f"Вернуть можно только отменённую заявку, а не «{self.status.value}»")
+            raise FulfillmentValidationError(f"Вернуть можно только отменённую заявку, а не «{self.state_word}»")
         if any(line.issued > 0 for line in self.lines):
             raise FulfillmentValidationError("В заявке есть выданные позиции — её не возвращают")
         known = {line.id for line in self.lines}
@@ -1254,14 +1286,14 @@ class FulfillmentRequest:
             )
         if self.status is FulfillmentStatus.READY:
             raise FulfillmentValidationError(
-                f"Заявка {self.number} «Готов к выдаче»: сначала верните комплект в комплектацию."
+                f"Заявка {self.number} на полке выдачи: сначала верните комплект в комплектацию."
             )
         if self.status in EXTRA_AFTER:
             raise FulfillmentValidationError(
-                f"Комплект по заявке {self.number} уже выдан ({self.status.value}): недостающее оформите «Довыдачей»."
+                f"Комплект по заявке {self.number} уже выдан («{self.state_word}»): недостающее оформите «Довыдачей»."
             )
         if self.status not in RESIZE_FROM:
-            raise FulfillmentValidationError(f"Заявку {self.number} в статусе «{self.status.value}» не меняют.")
+            raise FulfillmentValidationError(f"Заявку {self.number} «{self.state_word}» не меняют.")
         wanted: dict[tuple[str, str], ItemNeed] = {}
         for item in needs:
             key = item_line_key(item.article, item.name)
@@ -1426,7 +1458,7 @@ class FulfillmentRequest:
         kb = self._require_portioned("Выдача по штукам")
         if self.status not in PORTION_FROM:
             raise FulfillmentValidationError(
-                f"Заявку {self.number} в статусе «{self.status.value}» по штукам не выдают"
+                f"Заявку {self.number} «{self.state_word}» по штукам не выдают"
             )
         if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
             raise FulfillmentValidationError("Укажи, на сколько штук выдать — целое число от 1")
@@ -1505,7 +1537,7 @@ class FulfillmentRequest:
         kb = self._require_portioned("Подтверждение перевыпуска")
         if self.status not in PORTION_FROM:
             raise FulfillmentValidationError(
-                f"Заявка {self.number} — «{self.status.value}»: сокращать в ней нечего"
+                f"Заявка {self.number} — «{self.state_word}»: сокращать в ней нечего"
             )
         if isinstance(pieces, bool) or not isinstance(pieces, int) or pieces < 1:
             raise FulfillmentValidationError("Укажи, сколько штук подтвердить — целое число от 1")
@@ -1607,8 +1639,8 @@ class FulfillmentRequest:
         without a reason is refused (owner's walk 09.12: the kit shrank 20 → 5 without a trace)."""
         if self.status is not FulfillmentStatus.PARTLY_ISSUED:
             raise FulfillmentValidationError(
-                f"Закрыть остаток можно только у заявки «{FulfillmentStatus.PARTLY_ISSUED.value}», "
-                f"а заявка {self.number} — «{self.status.value}»"
+                f"Закрыть остаток можно только у КБ, выданной частью (по штукам), "
+                f"а заявка {self.number} — «{self.state_word}»"
             )
         why = " ".join(str(reason or "").split())
         if not why:

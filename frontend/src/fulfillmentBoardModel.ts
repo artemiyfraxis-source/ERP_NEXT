@@ -93,6 +93,20 @@ export function columnOf(request: FulfillmentRequest, now: Date): { column: Colu
   return null;
 }
 
+/** Статусы, которые человек видит как «Закрыто»: выдана целиком (владелец 08.12: полная выдача = закрыта) и старые строки
+ *  «КБ Выдана» / «КБ Возвращена» до массового закрытия. */
+export const CLOSED_STATUSES = ["Готово", "КБ Выдана", "КБ Возвращена"];
+
+/** Одно слово состояния заявки везде — колонка доски, значок окна, архив, тексты окон (обход склада 09.12.2026):
+ *  Не начата → Набирается → Ждёт поставки → К выдаче → Закрыто; отменённая — «Отменена». Хранимый статус не меняется. */
+export function stateWord(request: FulfillmentRequest, now: Date = new Date()): string {
+  const place = columnOf(request, now);
+  if (place) return COLUMNS.find((info) => info.id === place.column)?.title ?? request.status;
+  if (CLOSED_STATUSES.includes(request.status)) return "Закрыто";
+  if (request.status === "Отменена") return "Отменена";
+  return stageLabel(request.status);
+}
+
 export interface BoardCard {
   id: string;
   column: ColumnId;
@@ -142,7 +156,7 @@ export function buildBoard(requests: FulfillmentRequest[], now: Date): Record<Co
 export function requestMatches(request: FulfillmentRequest, query: string) {
   if (!query.trim()) return true;
   const lines = (request.lines ?? []).flatMap((line) => [line.article, line.name, line.lot?.grn ?? ""]);
-  return matchesWords([request.number, request.purpose, request.requester, request.status, stageLabel(request.status), ...lines], query);
+  return matchesWords([request.number, request.purpose, request.requester, request.status, stageLabel(request.status), stateWord(request), ...lines], query);
 }
 
 export interface KbRow {

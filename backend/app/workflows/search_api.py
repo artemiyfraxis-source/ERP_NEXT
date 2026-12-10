@@ -38,6 +38,7 @@ from app.modules.purchasing.deps import purchasing_uow_factory
 from app.modules.purchasing.infrastructure import (
     InternalProjectRow, InvoiceRow, ItemAliasRow, ItemRow, RfqRow, SupplierRow, UpdDocumentRow,
 )
+from app.modules.fulfillment.domain import FulfillmentStatus
 from app.modules.fulfillment.infrastructure import FulfillmentLineRow, FulfillmentRequestRow
 from app.modules.warehouse.infrastructure import StockLotRow
 # The scan's wrong-layout reading: `keyboard_twin` for codes, its layout table (ЙЦУКЕН key → QWERTY key) for words —
@@ -647,20 +648,71 @@ def _kits(session: Session, words: list[str], patterns: list[str], pick: bool, g
     if narrow is not None:
         statement = statement.where(or_(narrow, request.id.in_(list(by_lines)))) if by_lines else statement.where(narrow)
     found: list[dict] = []
-    for request_id, number, status, purpose, project, item, requester in session.execute(statement):
+    hits: list[tuple] = []
+    for row in session.execute(statement):
+        request_id, number, status, purpose, project, item, requester = row
         lines = by_lines.get(request_id, [])
         if not _hit(words, _text(number, purpose, project, item, requester, status, *lines)):
             continue
+        hits.append(row)
+        if len(hits) >= PER_GROUP:
+            break
+    words_of = _state_words(session, [(row[0], row[2]) for row in hits])
+    for request_id, number, status, purpose, project, item, requester in hits:
+        lines = by_lines.get(request_id, [])
         on_give = status in _GIVE_STAGES
         section = "handout" if (on_give and give) or not pick else "issues"
         params = {"q": number, **({"archive": "1"} if status in _CLOSED_STAGES else {})}
-        where = "Выдача со списанием" if section == "handout" else "Запросы на комплектацию"
+        where = "Комплектация и выдача"  # один раздел (владелец 08.12); статус — словом доски (обход 09.12)
         hit_line = next((text for text in lines if _hit(words, _text(text))), "")
         found.append(_result(G_KITS, _dot(number, purpose or _dot(project, item)),
-                             _dot(where, status, hit_line[:60]), section, **params))
+                             _dot(where, words_of.get(request_id) or _status_word(status), hit_line[:60]), section, **params))
         if len(found) >= PER_GROUP:
             break
     return found
+
+
+_PICKING = (FulfillmentStatus.NEW.value, FulfillmentStatus.UNDERFILLED.value)
+
+
+def _state_words(session: Session, requests: list[tuple[Any, str]]) -> dict[Any, str]:
+    """The board's word for kits still being picked (`FulfillmentRequest.state_word`: «Не начата» / «Набирается» /
+    «Ждёт поставки»), read from their lines in one query; other statuses — `_status_word`."""
+    picking = {request_id: status for request_id, status in requests if status in _PICKING}
+    if not picking:
+        return {}
+    line = FulfillmentLineRow
+    rows: dict[Any, list[tuple]] = {}
+    for request_id, lot_id, off_book, absent_at, reserved, requirement, issued in session.execute(
+        select(line.request_id, line.lot_id, line.off_book, line.absent_at, line.reserved, line.requirement, line.issued)
+        .where(line.request_id.in_(list(picking)))
+    ):
+        rows.setdefault(request_id, []).append((lot_id, off_book, absent_at, reserved, requirement, issued))
+    words: dict[Any, str] = {}
+    for request_id, status in picking.items():
+        lines = rows.get(request_id, [])
+
+        def covered(lot_id, off_book, _absent, reserved, requirement, issued) -> bool:
+            if issued != 0:
+                return False
+            return (lot_id is None and reserved == 0) if off_book else (lot_id is not None and reserved == requirement)
+
+        open_lines = [item for item in lines if not covered(*item) and item[5] == 0]
+        if open_lines and all(item[2] is not None for item in open_lines):
+            words[request_id] = "Ждёт поставки"
+        elif status == FulfillmentStatus.NEW.value and not any(item[0] is not None or item[1] for item in lines):
+            words[request_id] = "Не начата"
+        else:
+            words[request_id] = "Набирается"
+    return words
+
+
+def _status_word(status: str) -> str:
+    """Stored kit status → the word the board shows («Готово» → «Закрыто»); an unknown value stays as it is."""
+    try:
+        return FulfillmentStatus(status).word
+    except ValueError:
+        return status
 
 
 def _may(principal: Principal, *sections: str) -> bool:

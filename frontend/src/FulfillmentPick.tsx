@@ -130,6 +130,21 @@ export function useFound(project: string, versionKey: string, enabled: boolean) 
   return found;
 }
 
+/** Строки одной заявки с группами «найдено / похоже / нет / набрано» (окно заявки: «есть на складе: место, ГРН»). Ошибка —
+    пусто: строка пишет прежнее «Ждём поставки», выбор ГРН работает и без этого. */
+export function useRequestFound(requestId: string, versionKey: string, enabled: boolean) {
+  const [found, setFound] = useState<Map<string, FulfillmentFoundPosition>>(() => new Map());
+  useEffect(() => {
+    if (!enabled) { setFound(new Map()); return; }
+    let alive = true;
+    Promise.resolve().then(() => fulfillmentApi.requestFound(requestId))
+      .then((result) => { if (alive && Array.isArray(result?.positions)) setFound(new Map(result.positions.map((item) => [item.line_id, item]))); })
+      .catch(() => { if (alive) setFound(new Map()); });
+    return () => { alive = false; };
+  }, [requestId, versionKey, enabled]);
+  return found;
+}
+
 const kbSort = (a: string, b: string) => a.localeCompare(b, "ru", { numeric: true });
 const shelf = (position: FulfillmentFoundPosition) => position.lots.reduce((sum, lot) => sum + (Number(lot.free) || 0), 0);
 const placeOf = (position: FulfillmentFoundPosition) => position.lots[0]?.place || "";

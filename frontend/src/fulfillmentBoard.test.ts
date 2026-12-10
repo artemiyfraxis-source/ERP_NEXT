@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, waitingForSupply, workshopStartOf,
+  absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, stateWord, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -200,4 +200,17 @@ it("«Ждёт поставки»: у сгруппированной позиц�
   const [group, other] = absentPositions([request("Новая", [first, planned]), request("Новая", [second, none])]);
   expect(group.arrival).toEqual({ date: "2026-12-12", kind: "expected", source: "ЗК-2" });
   expect(other.arrival).toBeNull();
+});
+
+it("says one word for one state on the board, in the window and in the archive (обход склада 09.12)", () => {
+  const word = (r: FulfillmentRequest) => stateWord(r, NOW);
+  expect(word(request("Новая", [line("1")]))).toBe("Не начата");
+  expect(word(request("Недоукомплектован", [bound("1"), line("2")]))).toBe("Набирается");
+  expect(word(request("Недоукомплектован", [bound("1"), absent("2")]))).toBe("Ждёт поставки");
+  expect(word(request("Готов к выдаче", [bound("1")]))).toBe("К выдаче");
+  expect(word(request("Готово", [bound("1")], { at_closed: "2026-12-06T10:00:00+03:00" }))).toBe("Закрыто");
+  // Старше 30 дней — в архиве, слово то же; старая «КБ Выдана» — тоже «Закрыто».
+  expect(word(request("Готово", [bound("1")], { at_closed: "2026-09-01T10:00:00+03:00" }))).toBe("Закрыто");
+  expect(word(request("КБ Выдана", [bound("1")]))).toBe("Закрыто");
+  expect(word(request("Отменена", [line("1")]))).toBe("Отменена");
 });

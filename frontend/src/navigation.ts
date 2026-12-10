@@ -137,7 +137,7 @@ export const NAV: NavItem[] = [
   { id: "stock", label: "Склад", sub: "остатки · внести · переместить · оборудование", permission: "warehouse", block: "stock" },
   // One section «Комплектация и выдача» (owner 08.12.2026): picking and handing out are one board. Every action keeps its own
   // key: picking (reserve) is `fulfillment`, handing out and returns (write-off) are `handout` (NAV-SECTIONS).
-  { id: "kitting", label: "Комплектация и выдача", sub: "набрать · выдать в цех · принять возврат", anyPermission: ["fulfillment", "handout"], block: "stock" },
+  { id: "kitting", label: "Комплектация и выдача", sub: "набрать · выдать в цех", anyPermission: ["fulfillment", "handout"], block: "stock" },
   // «Приёмка с производства» (владелец 14.10, 29.10): всё, что в работе, — принять, упаковать, отгрузить; экран «Отгрузка»
   // убран, `?section=shipping` ведёт сюда (SECTION_ALIASES). «Отгрузка» (менеджер) и «Отгрузка — склад» (кладовщик) — два
   // ключа матрицы, одна карточка: список читает любой из них.
