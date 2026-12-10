@@ -152,6 +152,23 @@ export function formatTimeTotal(minutes: number, unknown = 0, unit = "мин"): 
   return unknown ? `${total}, не задано у ${unknown} ${noun}` : total;
 }
 
+/** Ни одной известной нормы — времени нет, основу («на изделие», «на партию») к нему не пишут. */
+export function timeNotSet(minutes: number, unknown = 0): boolean {
+  return unknown > 0 && !(minutes > 0);
+}
+
+/** Время с основой: «на изделие 5,2 мин», «25 мин на партию»; нормы не заданы — только «норма не задана у N операций»
+ *  (ревью #1321: не «на изделие норма не задана…»). */
+export function formatTimeBasis(minutes: number, unknown = 0, { before = "", after = "", unit = "мин" } = {}): string {
+  const text = formatTimeTotal(minutes, unknown, unit);
+  return timeNotSet(minutes, unknown) ? text : [before, text, after].filter(Boolean).join(" ");
+}
+
+/** Время одной операции: нормы нет — «норма не задана» (без «у 1 операции»). */
+export function formatOperationTime(minutes: number, unknown: boolean, unit = "мин"): string {
+  return unknown && !(minutes > 0) ? "норма не задана" : formatTimeTotal(minutes, unknown ? 1 : 0, unit);
+}
+
 /** Блоки полосы в порядке «источники → потребители» с номерами и тем, что чем питается. */
 export function etkRouteChips(route: EtkRoute): EtkRouteChip[] {
   const blocks = topological(route);
@@ -195,7 +212,7 @@ export function etkRouteSummary(chips: EtkRouteChip[]): string {
   const last = chips.find((chip) => chip.final);
   return [
     pluralBlocks(chips.length),
-    last ? `на изделие ${formatTimeTotal(last.rolledMinutes, last.rolledUnknownOperations)}` : "",
+    last ? formatTimeBasis(last.rolledMinutes, last.rolledUnknownOperations, { before: "на изделие" }) : "",
     last && last.rolledOps > 0 ? `${last.rolledOps} оп.` : "",
   ].filter(Boolean).join(" · ");
 }
@@ -293,9 +310,11 @@ export function etkRouteDiagram(route: EtkRoute): EtkDiagram {
   const keys = [...byLevel.keys()].sort((a, b) => a - b);
   const ordered = orderColumns(keys.map((level) => byLevel.get(level)!), route.edges);
   const times = (value: number) => (value === 1 ? "" : `×${String(value).replace(".", ",")}`);
+  // Количества в блоке — на партию ЭТК, а «×N» связи — штук на одно изделие: подпись это говорит (ревью #1321).
+  const perItem = (value: number) => (value === 1 ? "" : `${times(value)} на изделие`);
   const edges = route.edges.map((edge): EtkDiagramEdge => ({
     from: edge.from, to: edge.to, kit: kit.get(edge.from) === true, count: times(edge.per_unit),
-    text: edge.item || times(edge.per_unit),
+    text: edge.item || perItem(edge.per_unit),
   }));
   const columns = keys.map((level, at) => ({
     level,
@@ -304,7 +323,7 @@ export function etkRouteDiagram(route: EtkRoute): EtkDiagram {
       const inputs = route.edges.filter((edge) => edge.to === key && chips.has(edge.from)).map((edge): EtkDiagramInput => ({
         label: levels.get(edge.from)?.label ?? "",
         text: etkInputText(edge.item || "") || chips.get(edge.from)!.name,
-        times: edge.item ? "" : times(edge.per_unit),
+        times: edge.item ? "" : perItem(edge.per_unit),
         kit: kit.get(edge.from) === true,
       })).sort((a, b) => a.label.localeCompare(b.label, "ru", { numeric: true }));
       return { key, label: chip.label, name: chip.name, ops: chip.ops, first: chip.first, perUnit: chip.perUnit, final: chip.final, kit: kit.get(key) === true, inputs };

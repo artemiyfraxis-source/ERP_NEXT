@@ -3,7 +3,7 @@ import { failureText, type ProjectTechcard } from "./api";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { etkDocOperations, etkOpNote, etkTitle, harnessPins, type EtkDocOperation } from "./etkDocOps";
 import { etkConfigOp, etkPfArt } from "./etkPfArt";
-import { etkRouteChips, etkRouteOf, formatTimeTotal, type EtkPfGroup } from "./etkRoute";
+import { etkRouteChips, etkRouteOf, formatTimeTotal, timeNotSet, type EtkPfGroup } from "./etkRoute";
 import { PageWindow } from "./PageWindow";
 import { pluralRu } from "./tcGenLogic";
 
@@ -57,7 +57,7 @@ export function previewSummary(card: ProjectTechcard): ReactNode {
   const blocks = route?.blocks.length ?? 0;
   const final = route ? etkRouteChips(route).find((chip) => chip.final) : undefined;
   return <>{blocks} ПФ · {operations} {pluralRu(operations, "операция", "операции", "операций")}
-    {final && <> · на изделие <strong>{formatTimeTotal(final.rolledMinutes, final.rolledUnknownOperations)}</strong></>}</>;
+    {final && <> · {timeNotSet(final.rolledMinutes, final.rolledUnknownOperations) ? "" : "на изделие "}<strong>{formatTimeTotal(final.rolledMinutes, final.rolledUnknownOperations)}</strong></>}</>;
 }
 
 /** Схема ПФ собранной из формы ЭТК: состояние запроса и сама схема. Схемы ещё нет и она не строится — null. */

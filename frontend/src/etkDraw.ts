@@ -633,7 +633,8 @@ export function etkDrawCoaxOp(operation: Row): string {
 // ── Резка трубок (владелец 16.10, 713К.4 КБ1: «рисунка нет»): отрезки нарезанных трубок — тёмные скруглённые планки,
 // на каждый вид подпись «ТТК 8/2 ×3 · 15 мм». Данные — `fields.tutParts` (если сервер их отдаёт) либо результат операции
 // («Трубки нарезаны: ТТК 8/2мм, черная — 3 шт по 15 мм; …», «Трубка X нарезана: 2 шт по 120 мм; …»).
-export type EtkTubePiece = { label: string; count: number; len: string };
+/** `perBatch` — штуки взяты из нормы строки результата (на партию); иначе — из названия или полей (на изделие). */
+export type EtkTubePiece = { label: string; count: number; len: string; perBatch?: boolean };
 
 const TUBE_ROWS = 7;
 
@@ -660,7 +661,7 @@ export function etkTubePieces(operation: Row): EtkTubePiece[] {
   const byRow = list(operation.result).flatMap((row) => {
     const found = str(row.name).trim().match(/^(.+?)\s+—\s+([\d.,]+)\s+мм$/);
     const count = Number(str(row.norm).replace(",", "."));
-    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2] }] : [];
+    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2], perBatch: true }] : [];
   });
   if (byRow.length && byRow.length === list(operation.result).length) return byRow;
   const text = str(list(operation.result)[0]?.name);

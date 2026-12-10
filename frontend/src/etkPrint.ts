@@ -16,7 +16,7 @@ import { figuresForDefect, stdFiguresPrintHtml, type StdFigureIndex } from "./st
 import { formatDateTime, formatNumber, unitLabel } from "./format";
 import { etkCardSourceNote } from "./etkCardSource";
 import { etkTitle } from "./etkDocOps";
-import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeTotal, opNumber, type EtkPfRow } from "./etkRoute";
+import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeBasis, opNumber, type EtkPfRow } from "./etkRoute";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import type { PrintBlock, PrintPage } from "./print";
 
@@ -138,10 +138,10 @@ function pfTable(route: EtkRoute | null, operations: Row[], batch: number): Prin
   const groups = etkPfGroups(route, operations, batch);
   const inputs = new Map(etkRouteDiagram(route).columns.flatMap((column) => column.boxes).map((box) => [box.key, box.inputs]));
   const need = etkPfNeed(route, batch);
-  return [{ heading: `Полуфабрикаты — количества и время на партию ${batch} шт` }, { table: {
+  return [{ heading: `Полуфабрикаты — количества и время на партию ЭТК ${batch} шт` }, { table: {
     columns: ["ПФ", "Операции", "Вход", "Выход"],
     rows: groups.map((group) => [
-      [`ПФ ${group.label}${group.final ? " · изделие" : ""}`, group.name, `${formatTimeTotal(group.minutes, group.unknownOperations)} на партию`].filter(Boolean).join("\n"),
+      [`ПФ ${group.label}${group.final ? " · изделие" : ""}`, group.name, formatTimeBasis(group.minutes, group.unknownOperations, { after: "на партию" })].filter(Boolean).join("\n"),
       group.ops.map((position) => `${opNumber(Number(operations[position - 1]?.position) || position)} ${operations[position - 1] ? etkOperationTitle(operations[position - 1]) : ""}`.trim()).join("\n"),
       [...(inputs.get(group.key) ?? []).map((input) => `ПФ ${input.label}: ${input.text}${input.times ? ` ${input.times}` : ""}`),
         ...group.components.map((row) => [row.art || row.name || "", pfQty(row)].filter(Boolean).join(" — "))].join("\n"),

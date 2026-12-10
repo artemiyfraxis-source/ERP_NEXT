@@ -84,7 +84,7 @@ describe("EtkRouteDiagram zoom", () => {
 describe("ПФ block: one basis — the batch", () => {
   it("inputs, output and time are per batch, the basis is written, several result rows are summed", () => {
     render(diagram());
-    expect(screen.getByText("в блоках — на партию 100 шт")).toBeInTheDocument();
+    expect(screen.getByText("в блоках — на партию ЭТК 100 шт")).toBeInTheDocument();
     const pf = screen.getByLabelText("ПФ 1 · Провода обжаты");
     const inputs = within(pf).getByLabelText("Вход");
     expect(inputs).toHaveTextContent("Провод ПВАМ 1,5 белый — 184,8 м");

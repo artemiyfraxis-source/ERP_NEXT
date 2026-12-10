@@ -278,7 +278,8 @@ function RouteDiagram<T extends EtkPfOperation & { position?: number }>({ route,
   return <section className="etk-route" aria-label="Схема полуфабрикатов">
     <div className="etk-route-head">
       {heading && <><strong>Схема ПФ</strong><small>{etkRouteSummary(etkRouteChips(route))}</small></>}
-      {batch > 0 && <small className="etk-dag-basis">в блоках — на партию {batch} шт</small>}
+      {/* Партия ЭТК, не задания: монтажник с заданием на часть партии считает по своему числу (ревью #1321). */}
+      {batch > 0 && <small className="etk-dag-basis">в блоках — на партию ЭТК {batch} шт</small>}
       {!onPick && (hidden > 0 || whole) && <button type="button" className="secondary small" aria-pressed={whole} onClick={() => setWhole(!whole)}>
         {whole ? "Только мой путь" : `Вся схема · ещё ${hidden}`}</button>}
       <span className="etk-dag-zoomer" role="group" aria-label="Масштаб схемы">
@@ -375,6 +376,7 @@ function RouteDiagram<T extends EtkPfOperation & { position?: number }>({ route,
                   {hiddenInputs > 0 && <span className="etk-dag-in more">ещё {hiddenInputs}</span>}
                 </span>}
                 {sketch && <div className="etk-dag-art" aria-label={`Эскиз ${label}`} role="img">
+                  <small className="etk-dag-art-basis">эскиз — на изделие</small>
                   {sketch.main && ("svg" in sketch.main ? <div dangerouslySetInnerHTML={{ __html: sketch.main.svg }} />
                     : "cable" in sketch.main ? <div className="etk-dag-cable" title={sketch.main.cable.title}><CableArt wire={sketch.main.cable} /></div>
                     : <img src={sketch.main.image} alt="" />)}

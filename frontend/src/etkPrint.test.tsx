@@ -56,7 +56,9 @@ it.each([0, 2])("prints incomplete PF totals including a %s minute lower bound a
   };
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
   // Ни одной известной нормы — не «≥ 0 мин», а «норма не задана» (обход 08.12, techcards2:TC-15).
-  expect(html).toContain(known ? `≥ ${known} мин, не задано у 1 операции на партию` : "норма не задана у 1 операции на партию");
+  expect(html).toContain(known ? `≥ ${known} мин, не задано у 1 операции на партию` : "норма не задана у 1 операции");
+  // Нормы не заданы — основу к ним не пишут (ревью #1321).
+  expect(html).not.toContain("норма не задана у 1 операции на партию");
   expect(html).toContain("0 мин на партию");
 });
 

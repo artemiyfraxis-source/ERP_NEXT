@@ -121,15 +121,15 @@ function techcard(route?: EtkRoute): ProjectTechcard {
 describe("etkPrintPages with the ПФ scheme", () => {
   it("prints the ПФ as a compact table «ПФ · операции · вход · выход» under the header of the cover", () => {
     const html = buildPrintDocumentHtml("ТК", etkPrintPages(techcard(branched), []));
-    expect(html).toContain("<h2>Полуфабрикаты — количества и время на партию ");
-    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ")).toBeGreaterThan(html.indexOf("НОМЕР ПРОЕКТА"));
-    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ")).toBeLessThan(html.indexOf("<h2>Маршрут</h2>"));
+    expect(html).toContain("<h2>Полуфабрикаты — количества и время на партию ЭТК ");
+    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ЭТК ")).toBeGreaterThan(html.indexOf("НОМЕР ПРОЕКТА"));
+    expect(html.indexOf("<h2>Полуфабрикаты — количества и время на партию ЭТК ")).toBeLessThan(html.indexOf("<h2>Маршрут</h2>"));
     const pages = etkPrintPages(techcard(branched), []);
     const table = pages[0].blocks.find((block) => "table" in block && block.table.columns[0] === "ПФ") as { table: { columns: string[]; rows: string[][] } };
     expect(table.table.columns).toEqual(["ПФ", "Операции", "Вход", "Выход"]);
     expect(table.table.rows.map((row) => row[0].split("\n")[0])).toEqual(["ПФ 1.1", "ПФ 1.2", "ПФ 2", "ПФ 3 · изделие"]);
     expect(table.table.rows[2][1]).toBe("03 Операция 3\n04 Операция 4");
-    expect(table.table.rows[3][2]).toBe("ПФ 1.2: Резка ТУТ ×2\nПФ 2: Опрессовка");
+    expect(table.table.rows[3][2]).toBe("ПФ 1.2: Резка ТУТ ×2 на изделие\nПФ 2: Опрессовка");
     expect(html).not.toContain("Маршрут полуфабрикатов");
   });
 
@@ -137,7 +137,7 @@ describe("etkPrintPages with the ПФ scheme", () => {
     const single: EtkRoute = { ...linear, final: "b1", blocks: [block("b1", "Изделие", [1, 2, 3], { final: true })], edges: [] };
     expect(etkPrintPages(techcard(single), [])).toEqual(etkPrintPages(techcard(), []));
     expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(), []))).not.toContain("Полуфабрикаты");
-    expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(linear), []))).toContain("<h2>Полуфабрикаты — количества и время на партию ");
+    expect(buildPrintDocumentHtml("ТК", etkPrintPages(techcard(linear), []))).toContain("<h2>Полуфабрикаты — количества и время на партию ЭТК ");
   });
 });
 
@@ -279,7 +279,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(boxes[2].querySelector(".etk-dag-name")).toHaveTextContent("Опрессовка");
     expect(within(within(boxes[2]).getByRole("list", { name: "Операции ПФ 2" })).getAllByRole("button").map((button) => button.textContent)).toEqual(["03Операция 3", "04Операция 4"]);
     // Что приходит в ПФ — списком внутри блока-потребителя.
-    expect(within(boxes[3]).getByLabelText("Вход")).toHaveTextContent("1.2 Резка ТУТ ×22 Опрессовка");
+    expect(within(boxes[3]).getByLabelText("Вход")).toHaveTextContent("1.2 Резка ТУТ ×2 на изделие2 Опрессовка");
     expect(within(diagram).getAllByText("изделие")).toHaveLength(1);
     // Старая схема без подписей на стрелках: «×N» только там, где на штуку нужно больше одной.
     expect([...container.querySelectorAll(".etk-dag-item")].map((item) => item.textContent)).toEqual(["×2"]);
@@ -489,7 +489,7 @@ describe("level labels (ПФ 1.1, ПФ 3)", () => {
   it("lay out the diagram by level with the arrow text, falling back to ×N", () => {
     const diagram = etkRouteDiagram(branched);
     expect(diagram.columns.map((column) => column.boxes.map((box) => box.label))).toEqual([["1.1", "1.2"], ["2"], ["3"]]);
-    expect(diagram.edges.map((edge) => `${edge.from}>${edge.to}:${edge.text}`)).toEqual(["b1>b3:", "b3>b5:", "b2>b5:×2"]);
+    expect(diagram.edges.map((edge) => `${edge.from}>${edge.to}:${edge.text}`)).toEqual(["b1>b3:", "b3>b5:", "b2>b5:×2 на изделие"]);
   });
 
   it("order the boxes of a column by their neighbours, not by label, so that arrows cross less", () => {
@@ -515,7 +515,7 @@ describe("level labels (ПФ 1.1, ПФ 3)", () => {
       edges: branched.edges.map((edge) => (edge.from === "b1" ? { ...edge, item: "НВ4 0,5 красный ×1; НВ4 0,5 черный ×1" } : edge)) };
     const boxes = new Map(etkRouteDiagram(withItems).columns.flatMap((column) => column.boxes).map((box) => [box.key, box]));
     expect(boxes.get("b3")?.inputs).toEqual([{ label: "1.1", text: "НВ4 0,5 красный, НВ4 0,5 черный", times: "", kit: true }]);
-    expect(boxes.get("b5")?.inputs).toEqual([{ label: "1.2", text: "Резка ТУТ", times: "×2", kit: false }, { label: "2", text: "Опрессовка", times: "", kit: false }]);
+    expect(boxes.get("b5")?.inputs).toEqual([{ label: "1.2", text: "Резка ТУТ", times: "×2 на изделие", kit: false }, { label: "2", text: "Опрессовка", times: "", kit: false }]);
     expect(boxes.get("b1")?.inputs).toEqual([]);
   });
 

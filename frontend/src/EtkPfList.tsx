@@ -134,7 +134,7 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
   return <nav className="etk-pf editing" aria-label="Правка ПФ">
     <div className="etk-pf-bar">
       <strong>Правка ПФ · {groups.length} ПФ</strong>
-      <small>количества и время — на партию {batch} шт</small>
+      <small>количества и время — на партию ЭТК {batch} шт</small>
       <small>перетащите операцию в другой ПФ или на её место</small>
       <button type="button" className="secondary small" disabled={busy} onClick={() => void propose()}>Предложить разбивку на ПФ</button>
       {info && <span role="status">{info}</span>}

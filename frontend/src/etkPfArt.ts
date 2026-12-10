@@ -547,11 +547,11 @@ export function compactCutWires(operation: Row): string {
 }
 
 /** Нарезанные трубки: на вид строка «трубка ×шт · длина» и отрезок; маркировочная трубка — светлым отрезком с надписью.
- *  Штуки — на изделие, как у проводов: отрезки из результата операции (норма на партию) делятся на партию `batch`
- *  (обход 08.12, techcards1:TC-06: «ТУТ ×10» на партию 5 рядом с кабелем «× 1» на изделие). */
+ *  Штуки — на изделие, как у проводов: только отрезки, взятые из нормы строки результата (на партию, `perBatch`),
+ *  делятся на партию `batch` (обход 08.12, techcards1:TC-06: «ТУТ ×10» на партию 5 рядом с кабелем «× 1» на изделие);
+ *  разобранное название («… — 3 шт по 15 мм») уже на изделие. */
 export function compactTubeCut(operation: Row, batch = 1): string {
-  const perBatch = !rows(obj(operation.fields).tutParts).length;
-  const pieces = etkTubePieces(operation).map((piece) => (perBatch && batch > 0 ? { ...piece, count: Math.round((piece.count / batch) * 100) / 100 } : piece));
+  const pieces = etkTubePieces(operation).map((piece) => (piece.perBatch && batch > 0 ? { ...piece, count: Math.round((piece.count / batch) * 100) / 100 } : piece));
   if (!pieces.length) return "";
   const printed = /^(PRINT_MARK_TUBE|INS_MARK_TUBE_AUTO)/i.test(str(operation.code) || str(operation.tmplHint));
   const shown = pieces.slice(0, 6), longest = Math.max(1, ...shown.map((piece) => num(piece.len)));

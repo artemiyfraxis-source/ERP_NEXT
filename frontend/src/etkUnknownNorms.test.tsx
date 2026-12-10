@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ProjectTechcard } from "./api";
 import { EtkPfList } from "./EtkPfList";
 import { previewSummary } from "./GenPfScheme";
-import { etkPfGroups, etkRouteChips, etkRouteOf, etkRouteSummary, formatTimeTotal, operationMinutes, operationTimeSummary } from "./etkRoute";
+import { etkPfGroups, etkRouteChips, etkRouteOf, etkRouteSummary, formatOperationTime, formatTimeBasis, formatTimeTotal, operationMinutes, operationTimeSummary, timeNotSet } from "./etkRoute";
 import { routeTotals } from "./routeLogic";
 import { etkTimeRows } from "./etkOperation";
 
@@ -78,5 +78,17 @@ describe("unknown time norms", () => {
       { position: 3, key: "3", type: "", code: "", label: "", minutes: 0 },
     ];
     expect(routeTotals(route, ops, 1).get("f")).toMatchObject({ rolled: 6, rolledUnknownOperations: 2 });
+  });
+});
+
+describe("no basis next to a missing norm (review #1321)", () => {
+  it("writes «на изделие» / «на партию» only to a known time and «норма не задана» for one operation", () => {
+    expect(formatTimeBasis(0, 2, { before: "на изделие" })).toBe("норма не задана у 2 операций");
+    expect(formatTimeBasis(5.2, 0, { before: "на изделие" })).toBe("на изделие 5,2 мин");
+    expect(formatTimeBasis(25, 0, { after: "на партию" })).toBe("25 мин на партию");
+    expect(formatTimeBasis(3, 1, { after: "на партию" })).toBe("≥ 3 мин, не задано у 1 операции на партию");
+    expect(formatOperationTime(0, true)).toBe("норма не задана");
+    expect(formatOperationTime(0.5, false)).toBe("0,5 мин");
+    expect(timeNotSet(0, 0)).toBe(false);
   });
 });
