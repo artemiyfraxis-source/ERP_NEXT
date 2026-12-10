@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { failureText, operationsApi, type AuditItem, type BackgroundGroup, type BackgroundStatus, type OutboxHealth } from "./api";
-import { AUDIT_MODULES, auditDetails, auditEventName, auditModule } from "./auditLabels";
+import { useEffect, useRef, useState } from "react";
+import { failureText, operationsApi, type AuditItem, type AuditQuery, type BackgroundGroup, type BackgroundStatus, type OutboxHealth } from "./api";
+import { AUDIT_MODULES, auditActorName, auditDepartmentName, auditDetails, auditEventName, auditModule, errorSummary, eventTypesNamed } from "./auditLabels";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDate, formatMoment } from "./format";
+import { countLabel, formatDate, formatMoment } from "./format";
+import "./OperationsPage.css";
 import { StatusChip } from "./StatusChip";
 import type { Tone } from "./statusTone";
 
@@ -15,7 +16,7 @@ const COLUMNS: DataColumn<AuditItem>[] = [
     render: (event) => <span className="audit-event" title={event.event_type}><strong>{auditEventName(event.event_type)}</strong><small className="audit-code">{event.event_type}</small></span>,
   },
   { key: "module", title: "Раздел", value: (event) => auditModule(event.event_type), filter: true },
-  { key: "actor", title: "Сотрудник", value: (event) => event.actor, filter: true, render: (event) => <span className="audit-event">{event.actor}{event.department && <small className="audit-code">{event.department}</small>}</span> },
+  { key: "actor", title: "Сотрудник", value: (event) => auditActorName(event.actor), filter: true, render: (event) => <span className="audit-event">{auditActorName(event.actor)}{event.department && <small className="audit-code">{auditDepartmentName(event.department)}</small>}</span> },
   { key: "details", title: "Подробности", value: (event) => auditDetails(event.details) || "—", wrap: true },
   { key: "object", title: "Объект", value: (event) => event.aggregate_id, hidden: true },
 ];
@@ -65,7 +66,7 @@ function BackgroundPanel({ health }: { health: OutboxHealth }) {
         <span><StatusChip tone={tone}>{label}{group.failures > 0 ? ` · ${group.failures} подряд` : ""}</StatusChip></span>
         <span>{lastSuccess(group)}</span>
         <span>{group.success_at || group.failure_at ? runTime(group.duration_ms) : "—"}</span>
-        <span className="operations-bg-error">{group.error ? <>{group.failure_at ? `${formatMoment(group.failure_at)} · ` : ""}{group.error}</> : "—"}</span>
+        <span className="operations-bg-error" title={group.error ?? undefined}>{group.error ? <>{group.failure_at ? `${formatMoment(group.failure_at)} · ` : ""}{errorSummary(group.error)}</> : "—"}</span>
       </div>;
     })}
     <p className="operations-bg-queue">
@@ -80,34 +81,100 @@ function BackgroundPanel({ health }: { health: OutboxHealth }) {
   </article>;
 }
 
+const PAGE = 200;
+const dayText = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+const daysAgo = (days: number) => { const date = new Date(); date.setDate(date.getDate() - days); return dayText(date); };
+const PERIODS: Array<[label: string, days: number | null]> = [["Сегодня", 0], ["7 дней", 6], ["30 дней", 29], ["Всё время", null]];
+const EVENTS = ["событие", "события", "событий"] as const;
+
+interface Filters { module: string; actor: string; q: string; from: string; to: string }
+
+function FailuresPanel({ health, retrying, onRetry }: { health: OutboxHealth; retrying: string; onRetry: (id: string) => void }) {
+  if (!health.failures.length) return null;
+  return <article className="panel operations-failures"><h2>Ошибки фоновых заданий</h2>
+    <div className="operations-fail-row operations-bg-head" aria-hidden="true"><span>Задание</span><span>Когда</span><span>Что случилось</span><span>Попытки</span><span /></div>
+    {health.failures.map((failure) => {
+      const when = failure.failed_at ?? failure.created_at;
+      return <div key={failure.id} className="operations-fail-row">
+        <span className="operations-fail-name"><strong>{auditEventName(failure.topic)}</strong>{failure.reference && <small className="audit-code">{failure.reference}</small>}</span>
+        <span>{when ? formatMoment(when) : "—"}</span>
+        <span className="operations-fail-text">{errorSummary(failure.error)}
+          <details><summary>Подробнее</summary><pre>{failure.error}</pre></details></span>
+        <small>{countLabel(failure.attempts, ["попытка", "попытки", "попыток"])}{failure.dead ? " · остановлено" : failure.attempts === 0 ? " · ждёт повтора" : " · будет повтор"}</small>
+        {failure.dead && health.can_retry
+          ? <button type="button" className="secondary small" disabled={retrying === failure.id} onClick={() => onRetry(failure.id)}>Повторить</button>
+          : <span />}
+      </div>;
+    })}</article>;
+}
+
 export function OperationsPage() {
   const [events, setEvents] = useState<AuditItem[]>([]);
+  const [total, setTotal] = useState(0);
+  const [next, setNext] = useState<string | null>(null);
+  const [actors, setActors] = useState<Array<{ name: string; department: string }>>([]);
   const [health, setHealth] = useState<OutboxHealth>(EMPTY_HEALTH);
-  const [module, setModule] = useState("");
+  const [filters, setFilters] = useState<Filters>({ module: "", actor: "", q: "", from: daysAgo(6), to: "" });
   const [loaded, setLoaded] = useState(false);
+  const [more, setMore] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [retrying, setRetrying] = useState("");
+  const turn = useRef(0);
 
-  async function load(prefix: string) {
+  function query(value: Filters): AuditQuery {
+    const def = AUDIT_MODULES.find((item) => item.label === value.module);
+    return {
+      eventTypes: def?.prefixes, actor: value.actor, q: value.q, qEvents: eventTypesNamed(value.q),
+      dateFrom: value.from, dateTo: value.to, limit: PAGE,
+    };
+  }
+
+  /** Первая страница под новые фильтры (и сводка фоновых заданий) — старые страницы выбрасываются. */
+  async function load(value: Filters) {
+    const mine = ++turn.current;
     setError("");
-    setModule(prefix);
+    setFilters(value);
     try {
-      const [audit, outbox] = await Promise.all([operationsApi.audit(prefix ? `${prefix}.` : ""), operationsApi.outbox()]);
+      const [audit, outbox] = await Promise.all([operationsApi.audit(query(value)), operationsApi.outbox()]);
+      if (mine !== turn.current) return;
       setEvents(audit.events);
+      setTotal(audit.total);
+      setNext(audit.next_before);
+      if (audit.actors.length || !value.actor) setActors(audit.actors);
       setHealth(outbox);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Не удалось загрузить системный журнал");
+      if (mine === turn.current) setError(reason instanceof Error ? reason.message : "Не удалось загрузить системный журнал");
     } finally {
-      setLoaded(true);
+      if (mine === turn.current) setLoaded(true);
+    }
+  }
+
+  async function loadMore() {
+    if (!next) return;
+    const mine = ++turn.current;
+    setMore(true);
+    try {
+      const page = await operationsApi.audit({ ...query(filters), before: next });
+      if (mine !== turn.current) return;
+      setEvents((rows) => [...rows, ...page.events]);
+      setNext(page.next_before);
+    } catch (reason) {
+      if (mine === turn.current) setError(failureText(reason, "Не удалось загрузить ещё события"));
+    } finally {
+      setMore(false);
     }
   }
 
   async function retry(id: string) {
+    const topic = health.failures.find((failure) => failure.id === id)?.topic ?? "";
     setRetrying(id);
     setError("");
+    setNotice("");
     try {
       await operationsApi.retryOutbox(id);
-      await load(module);
+      await load(filters);
+      setNotice(`Задание «${auditEventName(topic)}» возвращено в очередь: воркер возьмёт его в ближайшую минуту.`);
     } catch (reason) {
       setError(failureText(reason, "Не удалось повторить задание"));
     } finally {
@@ -115,30 +182,51 @@ export function OperationsPage() {
     }
   }
 
-  useEffect(() => { void load(""); }, []);
+  useEffect(() => { void load(filters); }, []);
+
+  const set = (patch: Partial<Filters>) => void load({ ...filters, ...patch });
+  const preset = PERIODS.find(([, days]) => days === null ? !filters.from && !filters.to : !filters.to && filters.from === daysAgo(days))?.[0];
 
   return <section className="page operations-page">
-    <header className="page-head"><h1>Системный журнал</h1><span className="page-count">{events.length}</span>
+    <header className="page-head"><h1>Системный журнал</h1>
+      <span className="page-count" title="Событий за выбранный период и отбор">{total}</span>
       <span className="operations-queue">
         Фоновые задания: выполнено {health.published} из {health.total} · в очереди {health.pending}
         {" · "}<span className={health.dead ? "tone-danger" : undefined}>остановлено {health.dead}</span>
       </span>
     </header>
     {error && <div className="error-banner" role="alert">{error}</div>}
+    {notice && <div className="success-banner" role="status">{notice}</div>}
     <BackgroundPanel health={health} />
-    {health.failures.length > 0 && <article className="panel operations-failures"><h2>Ошибки фоновых заданий</h2>{health.failures.map((failure) => <div key={failure.id}>
-      <strong>{auditEventName(failure.topic)}</strong>
-      <span>{failure.error}</span>
-      <small>{failure.attempts} попыток{failure.dead ? " · остановлено" : " · будет повтор"}</small>
-      {failure.dead && health.can_retry
-        ? <button type="button" className="secondary small" disabled={retrying === failure.id} onClick={() => void retry(failure.id)}>Повторить</button>
-        : <span />}
-    </div>)}</article>}
-    <div className="calendar-chips" role="group" aria-label="Раздел">
-      {[["", "Все"] as [string, string], ...AUDIT_MODULES].map(([prefix, label]) =>
-        <button key={prefix} type="button" className={`calendar-chip${module === prefix ? " active" : ""}`} aria-pressed={module === prefix} onClick={() => void load(prefix)}>{label}</button>)}
+    <FailuresPanel health={health} retrying={retrying} onRetry={(id) => void retry(id)} />
+    <div className="operations-filters" role="group" aria-label="Период и сотрудник">
+      <div className="calendar-chips" role="group" aria-label="Период">
+        {PERIODS.map(([label, days]) => <button key={label} type="button" className={`calendar-chip${preset === label ? " active" : ""}`} aria-pressed={preset === label}
+          onClick={() => set({ from: days === null ? "" : daysAgo(days), to: "" })}>{label}</button>)}
+      </div>
+      <label>С<input type="date" value={filters.from} max={filters.to || undefined} onChange={(event) => set({ from: event.target.value })} /></label>
+      <label>По<input type="date" value={filters.to} min={filters.from || undefined} onChange={(event) => set({ to: event.target.value })} /></label>
+      <label>Сотрудник
+        <select value={filters.actor} onChange={(event) => set({ actor: event.target.value })}>
+          <option value="">Все</option>
+          {actors.map((item) => <option key={item.name} value={item.name}>{auditActorName(item.name)}</option>)}
+          {filters.actor && !actors.some((item) => item.name === filters.actor) && <option value={filters.actor}>{auditActorName(filters.actor)}</option>}
+        </select>
+      </label>
     </div>
-    {loaded && <DataTable label="Системный журнал" rows={events} columns={COLUMNS} rowKey={(event) => event.id} storageKey="operations-audit" exportName="Системный журнал" emptyText="Событий в этом разделе нет." />}
+    <div className="calendar-chips" role="group" aria-label="Раздел">
+      {[{ label: "Все", prefixes: [] as string[] }, ...AUDIT_MODULES].map((item) =>
+        <button key={item.label} type="button" className={`calendar-chip${(filters.module || "Все") === item.label ? " active" : ""}`}
+          aria-pressed={(filters.module || "Все") === item.label} onClick={() => set({ module: item.label === "Все" ? "" : item.label })}>{item.label}</button>)}
+    </div>
+    {loaded && <DataTable label="Системный журнал" rows={events} columns={COLUMNS} rowKey={(event) => event.id} storageKey="operations-audit"
+      exportName="Системный журнал" emptyText="Событий за этот период и отбор нет." pageSize={100000}
+      searchPlaceholder="Событие, сотрудник или подробности за весь период" searchedQuery={filters.q} initialQuery={filters.q}
+      onSearch={(text) => set({ q: text })} />}
     {!loaded && <div className="empty">Загрузка…</div>}
+    {loaded && <div className="operations-more">
+      <span>Показано {countLabel(events.length, EVENTS)} из {total}{filters.from || filters.to ? " за период" : ""}</span>
+      {next && <button type="button" className="secondary" disabled={more} onClick={() => void loadMore()}>{more ? "Загрузка…" : `Показать ещё ${Math.min(PAGE, total - events.length)}`}</button>}
+    </div>}
   </section>;
 }

@@ -16,9 +16,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    and_,
     case,
+    cast,
     delete,
     func,
+    or_,
     select,
 )
 from sqlalchemy.orm import Mapped, Session, mapped_column, sessionmaker
@@ -322,24 +325,73 @@ class SqlAlchemyOperationsRepository:
     def __init__(self, session: Session):
         self.session = session
 
-    def audit(self, *, event_type: str, aggregate_id: UUID | None, limit: int) -> list[dict]:
-        statement = select(AuditEventRow)
-        if event_type:
-            statement = statement.where(AuditEventRow.event_type.contains(event_type))
+    def audit(
+        self, *, event_types: tuple[str, ...] = (), aggregate_id: UUID | None = None, limit: int,
+        actor: str = "", text: str = "", text_events: tuple[str, ...] = (),
+        since: datetime | None = None, until: datetime | None = None,
+        before: tuple[datetime, UUID] | None = None, with_actors: bool = False,
+    ) -> dict:
+        """One page of the journal, newest first, in a total order (occurred_at, id) so a cursor never skips or repeats.
+
+        `total` counts the whole filtered period (the cursor is not a filter); `before` continues after the last row of
+        the previous page; `since` inclusive, `until` exclusive."""
+        conditions = []
+        if event_types:
+            conditions.append(or_(*[AuditEventRow.event_type.contains(item, autoescape=True) for item in event_types]))
         if aggregate_id is not None:
-            statement = statement.where(AuditEventRow.aggregate_id == aggregate_id)
+            conditions.append(AuditEventRow.aggregate_id == aggregate_id)
+        if actor:
+            conditions.append(AuditEventRow.actor_name == actor)
+        if text:
+            conditions.append(or_(
+                AuditEventRow.event_type.icontains(text, autoescape=True),
+                AuditEventRow.actor_name.icontains(text, autoescape=True),
+                AuditEventRow.actor_department.icontains(text, autoescape=True),
+                cast(AuditEventRow.details, String).icontains(text, autoescape=True),
+                *([AuditEventRow.event_type.in_(text_events)] if text_events else []),
+            ))
+        if since is not None:
+            conditions.append(AuditEventRow.occurred_at >= since)
+        if until is not None:
+            conditions.append(AuditEventRow.occurred_at < until)
+        total = int(self.session.scalar(select(func.count()).select_from(AuditEventRow).where(*conditions)) or 0)
+        page = list(conditions)
+        if before is not None:
+            moment, row_id = before
+            page.append(or_(
+                AuditEventRow.occurred_at < moment,
+                and_(AuditEventRow.occurred_at == moment, AuditEventRow.id < row_id),
+            ))
         rows = list(self.session.scalars(
-            statement.order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc()).limit(limit)
+            select(AuditEventRow).where(*page)
+            .order_by(AuditEventRow.occurred_at.desc(), AuditEventRow.id.desc()).limit(limit + 1)
         ))
-        return [{
-            "id": row.id,
-            "aggregate_id": row.aggregate_id,
-            "event_type": row.event_type,
-            "actor": row.actor_name,
-            "department": row.actor_department,
-            "occurred_at": row.occurred_at,
-            "details": row.details,
-        } for row in rows]
+        more = len(rows) > limit
+        rows = rows[:limit]
+        actors: list[dict] = []
+        if with_actors:
+            period = [c for c in (
+                AuditEventRow.occurred_at >= since if since is not None else None,
+                AuditEventRow.occurred_at < until if until is not None else None,
+            ) if c is not None]
+            actors = [{"name": name, "department": department} for name, department in self.session.execute(
+                select(AuditEventRow.actor_name, func.min(AuditEventRow.actor_department)).where(*period)
+                .group_by(AuditEventRow.actor_name).order_by(AuditEventRow.actor_name)
+            )]
+        return {
+            "total": total,
+            "more": more,
+            "actors": actors,
+            "events": [{
+                "id": row.id,
+                "aggregate_id": row.aggregate_id,
+                "event_type": row.event_type,
+                "actor": row.actor_name,
+                "department": row.actor_department,
+                "occurred_at": row.occurred_at,
+                "details": row.details,
+            } for row in rows],
+        }
 
     def dead_letter_signatures(self) -> list[tuple[str, str, int]]:
         """Dead-lettered outbox messages grouped by topic and error — the «Ошибки» rows with ×N."""
@@ -377,6 +429,10 @@ class SqlAlchemyOperationsRepository:
                 "attempts": row.attempt_count,
                 "error": row.last_error,
                 "dead": row.dead_lettered_at is not None,
+                "created_at": row.created_at,
+                "failed_at": row.dead_lettered_at,
+                "next_attempt_at": row.next_attempt_at,
+                "reference": _payload_reference(row.payload),
             } for row in failures],
         }
 
@@ -422,6 +478,20 @@ class SqlAlchemyOperationsRepository:
         row.dead_lettered_at = None
         row.attempt_count = 0
         row.next_attempt_at = now
+
+
+_REFERENCE_KEYS = ("number", "project", "reference", "grn", "legacy_id", "email", "recipient", "title")
+
+
+def _payload_reference(payload: object) -> str:
+    """What a background job is about, for the «Ошибки заданий» row: the first short readable field of its payload."""
+    if not isinstance(payload, dict):
+        return ""
+    for key in _REFERENCE_KEYS:
+        value = payload.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool) and str(value).strip():
+            return str(value).strip()[:80]
+    return ""
 
 
 class SqlAlchemyOperationsUnitOfWork:

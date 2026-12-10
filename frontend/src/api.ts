@@ -3040,6 +3040,24 @@ export interface AuditItem {
   details: Record<string, unknown>;
 }
 
+/** Страница журнала: фильтры уходят на сервер, `next_before` — курсор следующей страницы (null — конец). */
+export interface AuditQuery {
+  eventTypes?: string[];
+  actor?: string;
+  q?: string;
+  qEvents?: string[];
+  dateFrom?: string;
+  dateTo?: string;
+  before?: string | null;
+  limit?: number;
+}
+export interface AuditPage {
+  events: AuditItem[];
+  total: number;
+  next_before: string | null;
+  actors: Array<{ name: string; department: string }>;
+}
+
 export type BackgroundStatus = "ok" | "warn" | "red";
 
 /** Группа фоновых работ воркера (аудит U08): последний успех, время прогона, сбои подряд. */
@@ -3075,6 +3093,11 @@ export interface OutboxHealth {
     attempts: number;
     error: string;
     dead: boolean;
+    /** Когда задание встало в очередь, когда остановлено, когда следующая попытка, и о чём оно (номер, проект). */
+    created_at?: string | null;
+    failed_at?: string | null;
+    next_attempt_at?: string | null;
+    reference?: string;
   }>;
   ok?: boolean;
   groups?: BackgroundGroup[];
@@ -5503,10 +5526,17 @@ export const operationsApi = {
     else selector.ids.forEach((id) => params.append("id", id));
     return api<{ deleted: number; unread: number }>(`/api/notifications?${params}`, { method: "DELETE" });
   },
-  audit: (eventType = "") => {
+  audit: (query: AuditQuery = {}) => {
     const params = new URLSearchParams();
-    if (eventType.trim()) params.set("event_type", eventType.trim());
-    return api<{ events: AuditItem[] }>(`/api/operations/audit${params.size ? `?${params}` : ""}`);
+    (query.eventTypes ?? []).forEach((item) => params.append("event_type", item));
+    (query.qEvents ?? []).forEach((item) => params.append("q_event", item));
+    if (query.actor) params.set("actor", query.actor);
+    if (query.q?.trim()) params.set("q", query.q.trim());
+    if (query.dateFrom) params.set("date_from", query.dateFrom);
+    if (query.dateTo) params.set("date_to", query.dateTo);
+    if (query.before) params.set("before", query.before);
+    if (query.limit) params.set("limit", String(query.limit));
+    return api<AuditPage>(`/api/operations/audit${params.size ? `?${params}` : ""}`);
   },
   outbox: () => api<OutboxHealth>("/api/operations/outbox"),
   /** Вернуть остановленное задание в очередь как есть (журналируется; повторный вызов ничего не меняет). */

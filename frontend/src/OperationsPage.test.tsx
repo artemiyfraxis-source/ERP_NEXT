@@ -14,7 +14,7 @@ afterEach(() => vi.restoreAllMocks());
 it("shows audit records and outbox failures", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const path = String(input);
-    if (path === "/api/operations/audit") return json({ events: [{
+    if (path.startsWith("/api/operations/audit")) return json({ events: [{
       id: "20000000-0000-0000-0000-000000000001",
       aggregate_id: "30000000-0000-0000-0000-000000000001",
       event_type: "shipping.closed",
@@ -22,7 +22,7 @@ it("shows audit records and outbox failures", async () => {
       department: "ERP",
       occurred_at: "2026-09-22T12:00:00+03:00",
       details: { number: "ОТГ-1" },
-    }] });
+    }], total: 1, next_before: null, actors: [] });
     if (path === "/api/operations/outbox") return json({
       total: 3,
       published: 1,
@@ -38,7 +38,7 @@ it("shows audit records and outbox failures", async () => {
   expect(await screen.findByText("Отправка закрыта")).toBeInTheDocument();
   expect(screen.getByText("shipping.closed")).toBeInTheDocument();
   expect(screen.getByText("Приход на склад")).toBeInTheDocument();
-  expect(screen.getByText("invalid payload")).toBeInTheDocument();
+  expect(screen.getByText("Задание содержит неверные данные")).toBeInTheDocument();
   expect(screen.getByText("№: ОТГ-1")).toBeInTheDocument();
   expect(screen.queryByText(/30000000-0000/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Повторить" })).not.toBeInTheDocument(); // not an administrator
@@ -51,7 +51,7 @@ it("shows the worker heartbeats, a stopped group, the old queue and retries a st
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const path = String(input);
     calls.push(`${init?.method ?? "GET"} ${path}`);
-    if (path === "/api/operations/audit") return json({ events: [] });
+    if (path.startsWith("/api/operations/audit")) return json({ events: [], total: 0, next_before: null, actors: [] });
     if (path === "/api/operations/outbox/m-1/retry") return json({ id: "m-1", requeued: true });
     if (path === "/api/operations/outbox") return json({
       total: 2, published: 0, pending: 1, dead: 1, ok: false, can_retry: true, tls_exceptions: ["old-shop.example"],
@@ -80,6 +80,48 @@ it("shows the worker heartbeats, a stopped group, the old queue and retries a st
   fireEvent.click(screen.getByRole("button", { name: "Повторить" }));
   await waitFor(() => expect(calls).toContain("POST /api/operations/outbox/m-1/retry"));
   await waitFor(() => expect(calls.filter((call) => call === "GET /api/operations/outbox")).toHaveLength(2));
+  expect(await screen.findByRole("status")).toHaveTextContent("Задание «Приход на склад» возвращено в очередь");
+});
+
+function event(n: number) {
+  return {
+    id: `20000000-0000-0000-0000-${String(n).padStart(12, "0")}`, aggregate_id: "30000000-0000-0000-0000-000000000001",
+    event_type: "identity.login_succeeded", actor: "Identity", department: "System",
+    occurred_at: "2026-09-22T12:00:00+03:00", details: { client_key: "client:12ca", method: "pin" },
+  };
+}
+
+it("loads the journal page by page, sends the filters to the server and names system actors in Russian", async () => {
+  const urls: string[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path.startsWith("/api/operations/audit")) {
+      urls.push(path);
+      return json(path.includes("before=")
+        ? { events: [event(3)], total: 3, next_before: null, actors: [] }
+        : { events: [event(1), event(2)], total: 3, next_before: "2026-09-22T12:00:00+03:00|x", actors: [{ name: "Identity", department: "System" }] });
+    }
+    if (path === "/api/operations/outbox") return json({ total: 0, published: 0, pending: 0, dead: 0, failures: [] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+
+  render(<OperationsPage />);
+
+  expect(await screen.findByText("Показано 2 события из 3 за период")).toBeInTheDocument();
+  expect(urls[0]).toMatch(/date_from=\d{4}-\d{2}-\d{2}/);
+  expect(screen.getAllByText("Система входа").length).toBeGreaterThan(0);
+  expect(screen.queryByText(/client/)).not.toBeInTheDocument();
+  expect(screen.getAllByText("способ: PIN").length).toBe(2);
+
+  fireEvent.click(screen.getByRole("button", { name: "Показать ещё 1" }));
+  expect(await screen.findByText("Показано 3 события из 3 за период")).toBeInTheDocument();
+  expect(urls[1]).toContain("before=");
+  expect(screen.queryByRole("button", { name: /Показать ещё/ })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("button", { name: "ОТК" }));
+  await waitFor(() => expect(urls.at(-1)).toContain("event_type=production.qc_"));
+  fireEvent.click(screen.getByRole("button", { name: "Всё время" }));
+  await waitFor(() => expect(urls.at(-1)).not.toContain("date_from"));
 });
 
 it("formats how long ago", () => {
