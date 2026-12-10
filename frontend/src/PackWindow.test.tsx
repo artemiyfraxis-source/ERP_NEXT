@@ -253,3 +253,24 @@ it("merge: one УПД (№ and date) uploaded as two files is the same УПД; a
   const none = openPl("d", "PL503К.7-4", "2026-12-03");
   expect(mergeTargets(none, [one, none])).toEqual([]);
 });
+
+it("step 1 names only the lots still on stock, not the ones packed earlier", () => {
+  stub();
+  const act = (grn: string, quantity: string, day: string) => ({ grn, quantity, received_at: day, location: "" });
+  const lotsRow = { ...row, accepted: "25", packed: "20", pack_permission_remaining: "5",
+    acts: [act("FRX.26.000A", "10", "2026-11-01"), act("FRX.26.000B", "10", "2026-11-02"), act("FRX.26.000C", "5", "2026-11-03")] } as IntakeRow;
+  const earlier = { ...made, id: "e1", status: "Отгружена", lines: [{ ...made.lines[0], picked: "20", grns: ["FRX.26.000A", "FRX.26.000B"],
+    lots: [{ grn: "FRX.26.000A", quantity: "10" }, { grn: "FRX.26.000B", quantity: "10" }] }] } as unknown as DispatchShipment;
+  show([lotsRow], [earlier]);
+  const cells = screen.getByText("Сборка").closest("tr")!;
+  expect(cells.textContent).toContain("FRX.26.000C");
+  expect(cells.textContent).not.toContain("FRX.26.000A");
+  expect(cells.textContent).not.toContain("FRX.26.000B");
+});
+
+it("step 1 shows a dash instead of the КБ's old ГРН when part is packed and no act says which lot is left", () => {
+  stub();
+  show([{ ...row, grn: "FRX.26.000A", accepted: "20", packed: "4" } as IntakeRow], []);
+  const cells = screen.getByText("Сборка").closest("tr")!;
+  expect(cells.textContent).not.toContain("FRX.26.000A");
+});
