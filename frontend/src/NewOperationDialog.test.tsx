@@ -118,5 +118,6 @@ it("creates an operation from the toolbar and opens its card in edit mode", asyn
   fireEvent.click(screen.getByRole("button", { name: "Создать операцию" }));
   await waitFor(() => expect(posts).toEqual([{ code: "NEW_1", name: "Новая" }]));
   expect(await screen.findByRole("button", { name: "Сохранить" })).toBeInTheDocument();
-  expect(screen.queryByRole("dialog")).toBeNull();
+  // окно «Новая операция» закрыто, карточка новой операции открыта своим окном поверх таблицы
+  expect(screen.getAllByRole("dialog").map((node) => node.getAttribute("aria-label"))).toEqual(["Операция NEW_1"]);
 });

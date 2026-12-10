@@ -1,0 +1,41 @@
+import { api } from "./api";
+
+/** Строка «Техкарт проектов» — сводка без документа ЭТК (на проде 173 карточки целиком не отвечали за 20 с);
+ *  саму ЭТК открытой карточки читает `techcardsApi.get(id)`. */
+export interface TechcardRow {
+  id: string;
+  version: number;
+  project: string;
+  item_index: string;
+  product_name: string;
+  deadline: string | null;
+  status: "Черновик" | "Выдана";
+  revision: number;
+  /** ЭТК собрана (у черновика может ещё не быть документа). */
+  has_document: boolean;
+  operations: number;
+  /** «ПФ не настроены»: схема ПФ только выведенная «по ПФ на операцию» — то же правило, что `pfPending` у ЭТК. */
+  pf_pending: boolean;
+  review_note: string | null;
+  updated_at: string;
+  issued_at: string | null;
+}
+
+export const techcardsListApi = {
+  list: () => api<{ items: TechcardRow[] }>("/api/techcards/projects"),
+};
+
+const natural = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
+
+/** Порядок по умолчанию: проект, затем КБ — по-человечески (КБ2 раньше КБ10, 33МФ.2 раньше 316К.16). */
+export function techcardOrder(a: Pick<TechcardRow, "project" | "item_index">, b: Pick<TechcardRow, "project" | "item_index">): number {
+  return natural.compare(a.project, b.project) || natural.compare(a.item_index, b.item_index);
+}
+
+/** «Срок» строки: «04.01», а срок не этого года (по часам сервера, Москва) — с годом: «04.01.27». */
+export function deadlineText(value: string | null, now = new Date()): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value ?? "");
+  if (!match) return value ?? "";
+  const serverYear = new Intl.DateTimeFormat("en", { timeZone: "Europe/Moscow", year: "numeric" }).format(now);
+  return match[1] === serverYear ? `${match[3]}.${match[2]}` : `${match[3]}.${match[2]}.${match[1].slice(2)}`;
+}

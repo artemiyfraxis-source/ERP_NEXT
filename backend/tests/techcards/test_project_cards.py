@@ -159,7 +159,7 @@ def test_project_techcard_api_returns_the_block_scheme_of_an_etk_saved_without_o
         ]
         assert route["edges"] == [{"from": "b1", "to": "b2", "per_unit": 1}]
     listed = project_techcards_api.get("/api/techcards/projects").json()["items"]
-    assert listed[0]["document"]["route"]["final"] == "b2"
+    assert "document" not in listed[0] and listed[0]["operations"] == 2 and listed[0]["pf_pending"] is True
 
 
 def test_project_techcard_api_rejects_duplicate(project_techcards_api):

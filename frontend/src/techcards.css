@@ -1,0 +1,20 @@
+/* «Техкарты проектов»: ЭТК и карточка операции — окнами поверх списка (TC-PAGE, 10.12.2026). */
+.tc-window-head { gap: 12px; }
+.tc-window-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.tc-window-title h2 { margin: 0; font-size: 18px; white-space: nowrap; }
+.tc-window-title .muted { font-size: 14px; }
+.tc-window-acts { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.tc-win-x { min-width: 36px; min-height: 36px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.tc-win-x:hover { background: var(--accent); }
+.tc-win-x:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+@media (pointer: coarse) { .tc-win-x { min-width: 44px; min-height: 44px; } }
+.tc-window .project-etk { margin-top: 12px; }
+.tc-window > .empty { margin: 16px 0; }
+.tc-window > .success-banner, .tc-window > .error-banner { margin: 12px 0 0; }
+/* Карточка операции в окне: её лист — панель окна. */
+.tc-op-window > .panel { margin: 0; border: 0; box-shadow: none; }
+.page-window .tc-op-window > .tc-window-head:first-child { position: sticky; top: 0; z-index: 6; margin: 0; padding: 12px 18px; background: var(--card); border-bottom: 1px solid var(--border); }
+/* Ошибка списка с «Повторить» в той же строке. */
+.tc-retry, .tc-missing { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+/* Строка «Сохранить» правки (TcCardEditForm, параметры операции) липнет к низу окна, а не к отступу .workspace. */
+.tc-window .tc-bar, .tc-op-window .tc-bar { bottom: 0; }
