@@ -336,8 +336,8 @@ def test_a_harness_without_item_marks_is_checked_as_a_batch_box(production_api):
     _as(QUALITY)
     packing = [{"position": 1, "code": "BOX", "type": "box", "title": "Упаковка", "card": {
         "name": "Упаковка", "tooling": [], "steps": [{"kind": "Контроль", "text": "Прозвонить цепи тестером", "tolerance": ""}]}}]
-    task = _launch(client, _coax_card(operations=packing, config=None, norm=None, index="КБ8"), key="qc-items-5", quantity=20)
-    box = _hand(task, 20)
+    task = _launch(client, _coax_card(operations=packing, config=None, norm=None, index="КБ8"), key="qc-items-5", quantity=10)  # тираж КБ 10
+    box = _hand(task, 10)
 
     [group] = _board(client)["groups"]
 
