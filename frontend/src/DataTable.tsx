@@ -354,10 +354,20 @@ export function findOption(options: DataCellOption[], text: string): DataCellOpt
   return starts.length === 1 ? starts[0] : null;
 }
 
+/** Текст ячейки выгрузки, который Excel принял бы за формулу или число («=…», «+…», «-…», «@…», табуляция, CR, LF в
+ *  начале), получает в начале один обычный пробел: Excel оставляет ячейку текстом и пробел не видно (проверено в Excel
+ *  10.12.2026 — апостроф в таком файле виден в ячейке). Не трогаются только отрицательное число («-5», «-1,5») и
+ *  одиночные «-» / «+»; «+7 900…», «+79005550191», «-5 шт» — с пробелом. */
+export function excelSafe(text: string): string {
+  if (!/^[=+\-@\t\r\n]/.test(text) || /^-?(?:\d+(?:[.,]\d+)?)?$/.test(text) || text === "+") return text;
+  return ` ${text}`;
+}
+
 /** Текст выгрузки: табуляция, заголовок первой строкой, CRLF — Excel открывает как таблицу. */
 export function tableText<T>(rows: T[], columns: DataColumn<T>[]) {
-  const cell = (value: CellValue) => String(value ?? "").replace(/[\t\r\n]+/g, " ");
-  const lines = [columns.map((column) => column.title).join("\t")];
+  // Сначала табуляции и переводы строк — в пробел (иначе ломают таблицу), потом защита: «\n=1» → « =1» уже текст.
+  const cell = (value: CellValue) => typeof value === "number" ? String(value) : excelSafe(String(value ?? "").replace(/[\t\r\n]+/g, " "));
+  const lines = [columns.map((column) => cell(column.title)).join("\t")];
   for (const row of rows) lines.push(columns.map((column) => cell((column.exportValue ?? column.value)(row))).join("\t"));
   return lines.join("\r\n") + "\r\n";
 }

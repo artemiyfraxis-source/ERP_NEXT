@@ -1,5 +1,5 @@
 import { shipmentTitle } from "./shipmentTitle";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { failureText, shippingApi, type Shipment } from "./api";
 import { isPickup, needsTrack, termsText } from "./carriers";
 import { cellContent, DataTable, type DataColumn } from "./DataTable";
@@ -183,15 +183,19 @@ export function JournalWindow({ shipments, close, initialQuery = "", selectedShi
     for (const line of row.shipment.lines) if (line.project === row.project) totals.set(line.unit, round2((totals.get(line.unit) ?? 0) + num(line.picked)));
     const cells = Object.fromEntries(allColumns.filter((column) => !positionKeys.has(column.key) && column.key !== "project" && column.key !== "customer")
       .map((column) => [column.key, column.render ? column.render(row) : cellContent(column, column.value(row))]));
-    return { ...cells, kb: shown.has("sequence") ? null : `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
+    const result: Record<string, ReactNode> = { ...cells, kb: shown.has("sequence") ? null : `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       name: shown.has("shipment") ? null : shipmentLink(row),
       picked: [...totals].map(([unit, amount]) => formatQty(amount, unit)).join(", "),
       sequence: `Отгрузка ${sequence.get(shipmentGroupKey(row))}`,
       shippedAt: SHIPPED.includes(row.shipment.status) ? day(row.shipment.shipped_at) : null };
+    // Вход в данные отправки не прячется вместе с колонками: скрыты «Отправка» и «Наименование» — ссылка в первой видимой.
+    if (!shown.has("shipment") && !shown.has("name") && visible.length) result[visible[0].key] = shipmentLink(row);
+    return result;
   };
   return <PageWindow label="Журнал отгрузок" close={close} width="min(1760px, 100%)" dismissable>
     <section className="panel intake-journal">
-      <header className="page-head"><h2>Журнал отгрузок</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
+      <header className="page-head ship-window-head"><h2>Журнал отгрузок</h2>
+        <button type="button" className="ship-x" aria-label="Закрыть окно" title="Закрыть (Esc)" onClick={close}>×</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}
       {selectedShipment && !selectedShipment.lines.length && <p className="muted"><strong>{shipmentTitle(selectedShipment)}</strong>{" · "}
         <ShipStatus status={selectedShipment.status} /> · В отгрузке нет позиций.</p>}
