@@ -121,7 +121,7 @@ it("после сдачи форма старта не открывается с
   const dialog = await openHandIn();
   fireEvent.change(within(dialog).getByLabelText("Годные изделия"), { target: { value: "30" } });
   fireEvent.click(within(dialog).getByRole("button", { name: /^Сдать( \d+ шт)?$/ }));
-  fireEvent.click(within(await screen.findByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(await screen.findByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Готово" }));
   expect(await screen.findByRole("button", { name: "Начать" })).toBeInTheDocument();
   expect(screen.queryByText("Перед началом отметьте коробки, из которых берёте детали")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Начать работу" })).not.toBeInTheDocument();

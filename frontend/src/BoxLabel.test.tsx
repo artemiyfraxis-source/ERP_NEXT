@@ -49,14 +49,14 @@ it("after «Сдать» shows the code big, copies it and closes on «Закр�
   expect(screen.getByLabelText("Код коробки")).toHaveTextContent("180К.11·КБ1·13.10·Б07·3");
   expect(dialog).toHaveTextContent("В коробке 12 шт");
   expect(dialog).toHaveTextContent("КБ1 · Сборка");
-  expect(within(dialog).getByRole("button", { name: "Закрыть" })).toHaveFocus();
+  expect(within(dialog).getByRole("button", { name: "Готово" })).toHaveFocus();
   expect(screen.queryByRole("button", { name: "Подписал" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Копировать код" }));
   expect(writeText).toHaveBeenCalledWith("180К.11·КБ1·13.10·Б07·3");
   expect(await screen.findByText("Скопировано")).toBeInTheDocument();
   fireEvent.keyDown(window, { key: "Escape" });
   expect(close).toHaveBeenCalledTimes(1);
-  fireEvent.click(within(dialog).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Готово" }));
   expect(close).toHaveBeenCalledTimes(2);
 });
 

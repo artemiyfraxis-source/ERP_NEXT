@@ -570,7 +570,7 @@ it("starts a later stage by typed box numbers and shows the new box code to writ
   expect(dialog).toHaveTextContent("№ учёта 000007-5");
   expect(within(dialog).getByRole("button", { name: "Печать этикетки" })).toBeEnabled();
   expect(requests[0].body).toEqual({ inputs: ["000001-8", "000002-6"], materials: [] });
-  fireEvent.click(within(screen.getByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Подпишите коробку" })).getByRole("button", { name: "Готово" }));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 

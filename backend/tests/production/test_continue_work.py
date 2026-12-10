@@ -3,9 +3,11 @@
 
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
-from app.modules.production.application import AssignShareCommand, assign_share
-from app.modules.production.domain import WorkShift
+from app.modules.production.application import Absence, AssignShareCommand, assign_share
+from app.modules.production.domain import ProductionValidationError, WorkShift
+from app.modules.production.cutting_infrastructure import SqlAlchemyCuttingRepository
 from app.modules.production.execution import SubmitWorkCommand, submit_and_continue
 from app.modules.production.workload import MOSCOW, in_shift
 from app.modules.production.traceability import WorkStatus
@@ -91,3 +93,54 @@ def test_in_shift_follows_the_shop_calendar_and_the_absences():
     assert not in_shift(tuesday.replace(hour=17, minute=0), shift, frozenset(), margin=margin)
     # Наивное время сервера — московское.
     assert in_shift(datetime(2026, 12, 8, 10, 0), shift, frozenset())
+
+
+def test_retry_with_the_other_tick_after_a_hand_in_returns_that_hand_in_without_a_new_box_number():
+    shop = network_shop()
+    work = _start(shop, 1)
+    first = _hand_in(shop, work, "2", key="w:submit:continue")
+    with shop.factory() as uow:
+        before = uow.boxes.reserve_number()
+    # Ответ потерян, галочку сняли — повтор с ключом «…:stop» отдаёт ту же сдачу и ту же продолженную работу.
+    again = submit_and_continue(SubmitWorkCommand(
+        session_id=work.id, actor=OPERATOR, now=NOW + timedelta(minutes=6), idempotency_key="w:submit:stop",
+        good_quantity=Decimal(2), defect_quantity=Decimal(0), continue_work=False,
+    ), shop.factory())
+    assert again[1].id == first[1].id and again[2].id == first[2].id
+    assert again[4] is not None and again[4].id == first[4].id
+    with shop.factory() as uow:
+        # Номер коробки повтором не взят: следующий свободный — тот же, что до повтора (резерв выше не записан).
+        assert uow.boxes.reserve_number() == before
+    shop.engine.dispose()
+
+
+def test_a_refused_continue_keeps_the_hand_in(monkeypatch):
+    shop = network_shop()
+    work = _start(shop, 1)
+
+    def refuse(_self, _operation_id):
+        raise ProductionValidationError("По этой ПФ выполняется группа резки — используйте карточку группы")
+
+    # Операция попала в группу резки, пока шла работа: продолжать нельзя, но сдача остаётся.
+    monkeypatch.setattr(SqlAlchemyCuttingRepository, "assert_standalone", refuse)
+    completed, box, _output, _defect, continued = submit_and_continue(SubmitWorkCommand(
+        session_id=work.id, actor=OPERATOR, now=NOW + timedelta(minutes=5),
+        good_quantity=Decimal(2), defect_quantity=Decimal(0), continue_work=True,
+    ), shop.factory())
+    assert continued is None and completed.status is WorkStatus.COMPLETED
+    assert shop.box(box).quantity == Decimal(2)
+    shop.engine.dispose()
+
+
+def test_calendar_reads_one_day_of_holidays_and_absences():
+    shop = network_shop()
+    with shop.factory() as uow:
+        uow.calendar.replace(frozenset({date(2026, 12, 9)}), (
+            Absence(uuid4(), OPERATOR_ID, date(2026, 12, 7), date(2026, 12, 8), "Отгул"),
+        ), uow.calendar.shift())
+        uow.commit()
+    with shop.factory() as uow:
+        assert uow.calendar.holiday_on(date(2026, 12, 9)) and not uow.calendar.holiday_on(date(2026, 12, 10))
+        assert uow.calendar.absent_on(OPERATOR_ID, date(2026, 12, 8))
+        assert not uow.calendar.absent_on(OPERATOR_ID, date(2026, 12, 9))
+    shop.engine.dispose()

@@ -1318,9 +1318,11 @@ def my_execution(
         taken = [box for item in uow.work.inputs(current.id) if (box := uow.boxes.get(item.box_id)) is not None] if current else []
         # «Продолжаю эту работу» включено по умолчанию, только если до конца смены исполнителя по календарю цеха не
         # меньше 30 минут (автопаузы по концу смены нет — оставленная идущей работа копила бы время до утра).
-        on_shift = in_shift(now, uow.calendar.shift(), uow.calendar.holidays(),
-                            [(item.from_date, item.to_date) for item in uow.calendar.absences() if item.operator_id == viewed],
-                            margin=timedelta(minutes=30)) if current else False
+        on_shift = False
+        if current:
+            day = (now.astimezone(MOSCOW) if now.tzinfo is not None else now).date()
+            on_shift = in_shift(now, uow.calendar.shift(), frozenset({day}) if uow.calendar.holiday_on(day) else frozenset(),
+                                [(day, day)] if uow.calendar.absent_on(viewed, day) else [], margin=timedelta(minutes=30))
     return {
         "session": {**_session_result(current), "input_limit": limit, "input_boxes": [box.code or box.number for box in taken], "in_shift": on_shift,
                     "cutting_group_id": cutting_group_id} if current else None,

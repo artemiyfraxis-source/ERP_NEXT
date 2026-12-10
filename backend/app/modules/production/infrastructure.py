@@ -1569,6 +1569,16 @@ class SqlAlchemyCalendarRepository:
     def holidays(self) -> frozenset[date]:
         return frozenset(self.session.scalars(select(ProductionHolidayRow.day)))
 
+    def holiday_on(self, day: date) -> bool:
+        """Один день — запросом по дню (опрос «Моих заданий» раз в минуту не читает весь календарь)."""
+        return self.session.scalar(select(ProductionHolidayRow.day).where(ProductionHolidayRow.day == day).limit(1)) is not None
+
+    def absent_on(self, operator_id: UUID, day: date) -> bool:
+        return self.session.scalar(select(ProductionAbsenceRow.id).where(
+            ProductionAbsenceRow.operator_id == operator_id,
+            ProductionAbsenceRow.from_date <= day, ProductionAbsenceRow.to_date >= day,
+        ).limit(1)) is not None
+
     def absences(self) -> list[Absence]:
         rows = self.session.scalars(select(ProductionAbsenceRow).order_by(ProductionAbsenceRow.from_date, ProductionAbsenceRow.id))
         return [

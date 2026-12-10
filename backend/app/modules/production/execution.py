@@ -606,6 +606,10 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             continued = uow.work.get(entry.session_id) if entry is not None else None
             return replayed, box, output, uow.defects.active_for_outputs((output.id,)), continued
         session = _session(command, uow)
+        if session.status not in (WorkStatus.ACTIVE, WorkStatus.PAUSED):
+            # Повтор сдачи с другим ключом (галочку «Продолжаю…» переключили после потерянного ответа): работа уже
+            # сдана — отдаём ту сдачу, до того как сдача взяла бы номер коробки (в PostgreSQL — дыра в номерах).
+            return _handed_in(session, worker, uow)
         lock_reflow_projects(uow, (session.task_id,), command.now)
         task, operation = _task_operation(session.task_id, session.operation_id, worker, uow)
         done = uow.outputs.total_for_operation(operation.id)
@@ -621,6 +625,17 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
             continued = _continue_work(command, uow, session, task, operation, done=done + handed, mine=mine + handed)
         uow.commit()
         return (*result, continued)
+
+
+def _handed_in(session: WorkSession, worker: Actor, uow: ExecutionUnitOfWork):
+    """Закрытая работа: её сдача (коробка, брак) и продолженная после неё работа той же операции, если она идёт."""
+    output = uow.outputs.for_session(session.id)
+    box = uow.boxes.get(output.output_box_id) if output is not None else None
+    if output is None or box is None:
+        raise ProductionValidationError("Работа уже закончена без сдачи — обновите страницу")
+    current = uow.work.current(worker.id)
+    continued = current if current is not None and current.task_id == session.task_id and current.operation_id == session.operation_id else None
+    return session, box, output, uow.defects.active_for_outputs((output.id,)), continued
 
 
 def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session: WorkSession, task: ProductionTask,
@@ -643,9 +658,13 @@ def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session
         if not boxes or (len(stages) > 1 and missing_stages(stages, boxes)):
             return None
         inputs = tuple(WorkInput(box.id, box.available) for box in boxes)
-    # Как start_work: операция группы резки начинается только с карточки группы.
+    # Как start_work: операция группы резки начинается только с карточки группы. Отказ не откатывает саму сдачу —
+    # просто не продолжаем (проверка до любой записи новой работы).
     if getattr(uow, "cutting", None) is not None:
-        uow.cutting.assert_standalone(operation.id)
+        try:
+            uow.cutting.assert_standalone(operation.id)
+        except ProductionValidationError:
+            return None
     started = WorkSession.start(task.id, operation.id, worker.id, command.now)
     if getattr(uow, "cutting", None) is not None:
         uow.cutting.freeze(operation.id, command.now)
