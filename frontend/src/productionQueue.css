@@ -19,7 +19,6 @@
 
 /* Редизайн «Мои задания» (10.12, макет 01): полоса «Сейчас» — текущая или следующая работа крупно, одна главная кнопка
    справа вверху; ниже — плотная таблица «Дальше», строка — одна работа. */
-.my-queue { gap: 12px; }
 .mo-now { display: grid; grid-template-columns: minmax(0, 1fr) 224px; gap: 16px; padding: 16px 20px; border: 1px solid var(--primary);
   border-left-width: 4px; border-radius: 12px; background: var(--card); }
 .mo-now.paused, .mo-now.stopped, .mo-now-group.paused { border-color: var(--warn-border); background: var(--warn-soft); }
@@ -48,7 +47,7 @@
 .mo-card.mo-now-group { border-color: var(--primary); border-left-width: 4px; padding: 16px 20px; }
 .mo-now-pair > button:only-child { grid-column: 1 / -1; }
 .mo-table .mo-col-op .link-button { padding: 0; min-height: 0; line-height: inherit; vertical-align: baseline; }
-.mo-next { display: grid; gap: 4px; }
+.mo-next { display: grid; gap: 4px; margin-top: 4px; }
 .mo-next-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .mo-next-head h2 { margin: 0; font-size: 16px; }
 .mo-next-head .mo-why { color: var(--tone-warn); font-size: 13px; font-weight: 600; }
