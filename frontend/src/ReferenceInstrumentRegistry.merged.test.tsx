@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ProductionInstrument, WarehouseLot } from "./api";
 import { ReferenceInstrumentRegistry } from "./ReferenceInstrumentRegistry";
+import { exportToExcel, pickFromMenu } from "./test/dbTabs";
 
 /* Всё, что умела вкладка «ОТК → Средства измерения» (ОТК-1, 27.11.2026): теперь это «База данных · Средства измерений»,
    право правки «ОТК» (`can_edit_identity`) даёт полное окно прибора. */
@@ -108,7 +109,7 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); window.
 
 it("has no link back to ОТК: the registry lives only in the database", async () => {
   await setup();
-  expect(screen.getByRole("heading", { name: "Средства измерений" })).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Средства измерений" })).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "База данных · Средства измерений" })).not.toBeInTheDocument();
   open();
   const dialog = screen.getByRole("dialog", { name: "Средство измерений: Анализатор цепей" });
@@ -245,7 +246,7 @@ it("finds shared accessories in the flat list without confusing missing parents 
 
 it("creates a shared accessory directly without any measuring instruments", async () => {
   const { requests } = await setup([]);
-  fireEvent.click(screen.getByRole("button", { name: "+ Общая принадлежность" }));
+  pickFromMenu("Новая запись: что добавить", "Общая принадлежность");
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.006"));
   expect(screen.getByLabelText("В составе прибора")).not.toBeRequired();
   expect(screen.getByRole("option", { name: "Без прибора (общая)" })).toBeInTheDocument();
@@ -344,7 +345,7 @@ it("shows neither «Прибор» nor «Место» (owner 04.12.2026) and sti
   await setup([instrument, accessory]);
   expect(screen.queryByRole("columnheader", { name: "Прибор" })).not.toBeInTheDocument();
   expect(screen.queryByRole("columnheader", { name: "Место" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  exportToExcel();
   const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
   expect(text).toContain("СИ.001 · Анализатор цепей");
 });
@@ -403,7 +404,7 @@ it("a stored «Действует» with an expired date is not in «В рабо
 
 it("prefills a new SI number and registers an unverified instrument without fabricated verification", async () => {
   const { requests } = await setup([]);
-  fireEvent.click(screen.getByRole("button", { name: "+ Средство измерений" }));
+  pickFromMenu("Новая запись: что добавить", "Средство измерений");
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.006"));
   fill("Наименование", "Мультиметр"); fill("Тип", "Мультиметр цифровой"); save();
   await waitFor(() => expect(writes(requests)).toHaveLength(1));
@@ -417,7 +418,7 @@ it("prefills a new SI number and registers an unverified instrument without fabr
 it("numbers a new record by its category and words test equipment evidence as attestation", async () => {
   const numbers = { inventory_number: "СИ.119", by_category: { "СИ": "СИ.119", "ИО": "ИО.003", "ВО": "ВО.001" } };
   const { requests } = await setup([], ({ path }) => path.endsWith("/next-number") ? json(numbers) : null);
-  fireEvent.click(screen.getByRole("button", { name: "+ Испытательное оборудование" }));
+  pickFromMenu("Новая запись: что добавить", "Испытательное оборудование");
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("ИО.003"));
   expect(screen.getByLabelText("Категория")).toHaveValue("ИО");
   expect(screen.queryByLabelText("Вид")).not.toBeInTheDocument();
@@ -443,7 +444,7 @@ it("numbers a new record by its category and words test equipment evidence as at
 it("keeps a typed number when the category changes", async () => {
   const numbers = { inventory_number: "СИ.119", by_category: { "СИ": "СИ.119", "ИО": "ИО.001", "ВО": "ВО.004" } };
   await setup([], ({ path }) => path.endsWith("/next-number") ? json(numbers) : null);
-  fireEvent.click(screen.getByRole("button", { name: "+ Средство измерений" }));
+  pickFromMenu("Новая запись: что добавить", "Средство измерений");
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.119"));
   fireEvent.change(screen.getByLabelText("Категория"), { target: { value: "ИО" } });
   expect(screen.getByLabelText("Инв. №")).toHaveValue("ИО.001");
@@ -455,7 +456,7 @@ it("keeps a typed number when the category changes", async () => {
 it("shows and retries number-fetch failures while keeping the modal editable", async () => {
   let failed = true;
   await setup([], ({ path }) => path.endsWith("/next-number") && failed ? json({ detail: "Нет номера" }, 503) : null);
-  fireEvent.click(screen.getByRole("button", { name: "+ Средство измерений" }));
+  pickFromMenu("Новая запись: что добавить", "Средство измерений");
   expect(await screen.findByRole("alert")).toHaveTextContent("Нет номера");
   failed = false; fireEvent.click(screen.getByRole("button", { name: "Повторить получение номера" }));
   await waitFor(() => expect(screen.getByLabelText("Инв. №")).toHaveValue("СИ.006"));
@@ -707,7 +708,7 @@ it("hides designation by default but exports it with full kind and status labels
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
   await setup([unverified]);
   expect(screen.queryByRole("columnheader", { name: "Обозн." })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  exportToExcel();
   const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
   expect(text).toContain("Обозн.");
   expect(text).toContain("ВАЦ-01");
@@ -799,7 +800,7 @@ it("opens a card with Enter and closes only the top stock window with Escape", a
 
 it("opens the instrument editor in a modal and lists verification dates without time", async () => {
   await setup([instrument]);
-  const table = screen.getByRole("heading", { name: "Средства измерений" }).closest(".panel") as HTMLElement;
+  const table = screen.getByRole("region", { name: "Средства измерений" });
   expect(within(table).getByRole("columnheader", { name: /Поверка до/ })).toBeInTheDocument();
   expect(within(table).getByText("01.01.2030")).toBeInTheDocument();
   expect(within(table).queryByText(/09:30/)).not.toBeInTheDocument();

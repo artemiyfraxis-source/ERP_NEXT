@@ -5,6 +5,7 @@ import { EquipmentCards } from "./EquipmentCards";
 import { TARGETS_KEY } from "./equipmentModel";
 import type { EquipmentTab } from "./referenceTabs";
 import { markingApi } from "./markingApi";
+import { exportToExcel } from "./test/dbTabs";
 
 beforeEach(() => { vi.spyOn(referencesApi, "crimpTargets").mockResolvedValue({ by_code: {} }); });
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); window.history.replaceState({}, "", "/"); });
@@ -128,7 +129,7 @@ it("exports the full contact list including collapsed articles and uncertainty m
   ]);
   await screen.findByText("T1");
   expect(screen.queryByText("T10?")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+  exportToExcel();
   const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
   expect(text).toContain("Обжимает (артикулы контактов)");
   expect(text).toContain("T1, T2?, T3?, T4?, T5?, T6?, T10?");

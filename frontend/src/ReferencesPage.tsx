@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DataTable, SearchSeedContext, type DataColumn, type DataPreset } from "./DataTable";
+import { DataTable, SearchSeedContext, TableFrameContext, type DataColumn, type DataPreset, type FrameMenuItem } from "./DataTable";
 import { hasAccess, urlParam } from "./navigation";
 import { EquipmentCards } from "./EquipmentCards";
 import { EquipmentForm } from "./EquipmentForm";
@@ -15,11 +15,13 @@ import { GaugeTable, HookupWireTable } from "./CableStructure";
 import { CoveringsTable } from "./Coverings";
 import { PageWindow } from "./PageWindow";
 import { TerminalCard, type TerminalRow } from "./TerminalCard";
-import { SortHint, firstNumber } from "./refSort";
+import { firstNumber } from "./refSort";
 import { NO_SERIES, makerOrder, seriesCaption, sortBySeries, terminalGroups } from "./terminalSeries";
 import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
-import { ReferenceRoundtrip } from "./ReferenceRoundtrip";
+import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
+import { countLabel } from "./format";
+import { ReferenceTabsHeader } from "./ReferenceFrame";
 import { EQUIPMENT_TYPES, isEquipmentTab, isIdentityField, REFERENCE_TAB_GROUPS, referenceRights, referenceTabKey, type CableTab, type DbTab, type MapTab, type TabDef } from "./referenceTabs";
 import {
   isMaterialTab, materialCounts, materialRows, type MaterialTab,
@@ -410,6 +412,14 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
 
   useEffect(() => {
     try { window.localStorage.setItem(TAB_STORAGE, tab); } catch { /* per-viewer convenience only */ }
+    // The address keeps the open tab (REFA-08): a reload or a copied link opens the same tab.
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("section") === "references" && url.searchParams.get("tab") !== tab) {
+        url.searchParams.set("tab", tab);
+        window.history.replaceState(window.history.state, "", url);
+      }
+    } catch { /* address is not writable */ }
     setEditing(null);
     setNotice("");
     if (techTab) void loadTech(techTab);
@@ -420,12 +430,13 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function count(def: TabDef): number | string | null {
-    if (def.id === "ob_measuring") return instrumentCount
-      ? `${instrumentCount.count} записей · ${instrumentCount.quantity} шт.` : bases.tabs?.ob_measuring ?? null;
+    // A tab shows the number of rows of its list (RD8): records of the registry, models of an equipment tab; the units
+    // («130 шт.») are said under the list.
+    if (def.id === "ob_measuring") return instrumentCount ? instrumentCount.count : bases.tabs?.ob_measuring ?? null;
     if (isEquipmentTab(def.id)) {
       const rows = equipmentFamily.filter((record) => record.tab === def.id);
-      // until an equipment tab loads the family, the chip shows the summary's unit count, not nothing
-      return equipmentReady ? `${groupModels(rows).length} моделей · ${rows.length} шт.` : bases.tabs?.[def.id] ?? null;
+      // until an equipment tab loads the family, the chip shows the summary's count, not nothing
+      return equipmentReady ? groupModels(rows).length : bases.tabs?.[def.id] ?? null;
     }
     // no number until the maps came: «0» while loading read as an empty map
     if (isMapTab(def.id)) return canRefs && savedMaps !== "" ? maps[def.id].length : null;
@@ -638,31 +649,39 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     window.scrollTo?.({ top: 0, behavior: "smooth" });
   }
   const current = groups.flatMap((group) => group.tabs).find((def) => def.id === tab);
+  function pickTab(next: DbTab) {
+    setFocusTool("");
+    const url = new URL(window.location.href);
+    url.searchParams.delete("equipment");
+    window.history.replaceState(window.history.state, "", url);
+    setTab(next);
+    setStockLog(false);
+  }
+  const roundtrip = useReferenceRoundtrip({ tab, principal, onApplied: () => {
+    if (techTab) void loadTech(techTab);
+    if (tab === "ob_measuring") setInstrumentRevision((value) => value + 1);
+    if (tab === "cov" || tab === "heat_shrink") { setCoveringRevision((value) => value + 1); setCoveringCounts({}); }
+    if (cables !== null) void loadCables();
+    referencesApi.maps().then(applyMaps).catch(() => undefined);
+    loadBases();
+  } });
   const editingRecord = editing?.id ? (isEquipmentTab(techTab) ? equipmentFamily : tech.records).find((record) => record.id === editing.id) : null;
 
-  return <SearchSeedContext.Provider value={seed}><section className="page references-page">
-    <header className="page-head"><h1>База данных</h1>{!stockLog && current && !isEquipmentTab(current.id) && count(current) !== null && <span className="page-count">{count(current)}</span>}
-      {preloading && <span className="page-count" role="status">Загрузка базы…</span>}
-      <div className="page-actions">
-        {!stockLog && <ReferenceRoundtrip tab={tab} principal={principal} onApplied={() => { if (techTab) void loadTech(techTab); if (tab === "ob_measuring") setInstrumentRevision((value) => value + 1); if (tab === "cov" || tab === "heat_shrink") { setCoveringRevision((value) => value + 1); setCoveringCounts({}); } if (cables !== null) void loadCables(); referencesApi.maps().then(applyMaps).catch(() => undefined); loadBases(); }} />}
-        {canRefs && <button type="button" className={stockLog ? "secondary small active" : "secondary small"} aria-pressed={stockLog} onClick={() => setStockLog((value) => !value)}>Журнал «Склад → база»</button>}
-      </div>
-    </header>
-    <nav className="db-tabs" aria-label="Вкладки базы данных">
-      {groups.map((group) => <div className="db-tab-group" key={group.title}>
-        <span className="db-tab-group-title">{group.title}</span>
-        <div className="db-tab-row">{group.tabs.map((def) => {
-          const n = count(def);
-          const active = tab === def.id && !stockLog;
-          return <button key={def.id} type="button" className={active ? "db-tab active" : "db-tab"} aria-pressed={active} onClick={() => { setFocusTool(""); const url = new URL(window.location.href); url.searchParams.delete("equipment"); window.history.replaceState(window.history.state, "", url); setTab(def.id); setStockLog(false); }}>
-            {def.label}{n !== null && <span className="db-tab-count" aria-hidden="true">{n}</span>}
-          </button>;
-        })}</div>
-      </div>)}
-    </nav>
+  const frameItems: FrameMenuItem[] = [...roundtrip.items,
+    ...(canRefs ? [{ label: "Журнал «Склад → база»", onSelect: () => setStockLog(true) }] : [])];
+  // «Операции» keep their own screen (owner 25.10; TechcardsPage) — its list has no «Excel ▾»: the file actions stay as buttons.
+  const ownToolbar = tab === "templates";
+  return <SearchSeedContext.Provider value={seed}><TableFrameContext.Provider value={{ exportItems: frameItems }}><section className="page references-page">
+    <ReferenceTabsHeader groups={groups} tab={stockLog ? null : tab} count={count} onPick={pickTab}
+      aside={<>{preloading && <span className="page-count" role="status">Загрузка базы…</span>}
+        {ownToolbar && !stockLog && <span className="page-actions">{frameItems.map((item) => <button key={item.label} type="button" className="secondary small"
+          disabled={item.disabled} onClick={item.onSelect}>{item.label}</button>)}</span>}</>} />
+    {roundtrip.element}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
 
+    {stockLog && <div className="rf-journal-head"><h2>Журнал «Склад → база»</h2>
+      <button type="button" className="secondary small" onClick={() => setStockLog(false)}>Вернуться к «{current?.label ?? "вкладке"}»</button></div>}
     {stockLog && <StockLinksJournal fieldTitle={fieldTitle} />}
     <div hidden={stockLog}>
 
@@ -683,10 +702,9 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         disabled={disabled}
         // Функциональное обновление: вставка столбца и Ctrl+D пишут ячейки одну за другой — каждая видит предыдущую.
         onChange={(update) => setMaps((current) => ({ ...current, [tab]: update(current[tab]) }))}
-        toolbar={<>
-          {!disabled && <button type="button" className="secondary small" onClick={() => setMaps((current) => ({ ...current, [tab]: [...current[tab], { key: "", value: "" }] }))}>+ Строка</button>}
-          {canSaveMaps && <button type="button" className="primary small" disabled={busy || !mapsDirty} onClick={() => void saveMaps()}>Сохранить справочники</button>}
-          {mapsDirty && <span className="db-dirty">Есть несохранённые изменения</span>}
+        primary={<>
+          {!disabled && <button type="button" className={mapsDirty ? "secondary small" : "primary small"} onClick={() => setMaps((current) => ({ ...current, [tab]: [...current[tab], { key: "", value: "" }] }))}>+ Запись</button>}
+          {canSaveMaps && mapsDirty && <button type="button" className="primary small" disabled={busy} onClick={() => void saveMaps()}>{busy ? "Сохраняем…" : `Сохранить ${countLabel(mapChanges(savedMaps, maps), ["правку", "правки", "правок"])}`}</button>}
         </>}
       />;
     })()}
@@ -726,7 +744,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           <EquipmentForm values={editing.values} isNew={editing.id === null} instrumentPassport={editingRecord?.instrument_passport} instrumentBound={Boolean(editingRecord?.instrument_id)} records={equipmentFamily} onChange={(values) => setEditing({ ...editing, values })} />
           <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void saveRow()}>Сохранить запись</button> <button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
         </> : undefined}
-        toolbar={canEdit && !editing ? <>{canRemove && <AddColumnButton tab={techTab} onAdded={() => loadTech(techTab)} />}<button type="button" className="primary small" onClick={() => startCreate()}>+ Новая запись</button></> : undefined}
+        primary={canEdit ? <button type="button" className="primary small" onClick={() => startCreate()}>+ Запись</button> : undefined}
+        columnTools={canEdit && canRemove ? <AddColumnButton tab={techTab} onAdded={() => loadTech(techTab)} /> : undefined}
       // БД.КОАКС is ordered by its cable's Ø from «Кабели и провода»: it waits for them, the rows do not jump a second later
       /> : techReady !== techKey || (coaxTab && cables === null) ? <div className="empty">Загрузка…</div> : coaxTab ? <CoaxConnectors
         records={tech.records}
@@ -736,10 +755,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         ownColumns={tech.custom_columns}
         removeColumn={techRemoval.removeOf}
         onEdited={() => loadTech("coax")}
-        toolbar={canEdit && !editing ? <>
-          <button type="button" className="secondary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button>
-          {canRemove && <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
-        </> : undefined}
+        primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button> : undefined}
+        columnTools={canRemove ? <AddColumnButton tab="coax" onAdded={async (name) => { await loadTech("coax"); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
       /> : <div className="eq-split"><div className="eq-list"><DataTable
         key={tab}
         label={current?.label ?? "База"}
@@ -763,10 +780,10 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         onRowClick={contactTab ? (record) => openTerminal(record.id) : canEdit ? startEdit : undefined}
         rowTitle={contactTab ? (record) => `Открыть карточку: ${record.display_text}` : canEdit ? (record) => `Править: ${record.display_text}` : undefined}
         rowClassName={contactTab ? (record) => (record.id === terminal?.id ? "eq-selected" : "") : undefined}
-        toolbar={<>{sortHint && <SortHint text={sortHint} />}{canEdit && !editing ? <>
-          <button type="button" className="secondary small" disabled={!fieldColumns.length} onClick={() => setEditing({ id: null, values: Object.fromEntries(fieldColumns.map((key) => [key, ""])) })}>+ Запись</button>
-          {canRemove && OWN_COLUMN_TABS.includes(techTab) && <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} />}
-        </> : null}</>}
+        frame
+        sortHint={sortHint || undefined}
+        primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => setEditing({ id: null, values: Object.fromEntries(fieldColumns.map((key) => [key, ""])) })}>+ Запись</button> : undefined}
+        columnTools={canRemove && OWN_COLUMN_TABS.includes(techTab) ? <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
       /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={startEdit} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
       {coaxTab && <p className="page-sub">У разъёма — подходящий кабель, разделка L1–L3 и HEX обжима; D1–D3 и Ø — у кабеля, во вкладке «Коаксиальные кабели».</p>}
@@ -799,7 +816,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
     />}
     {cableRemoval.dialog}
     </div>
-  </section></SearchSeedContext.Provider>;
+  </section></TableFrameContext.Provider></SearchSeedContext.Provider>;
 }
 
 type MapRow = ReferencePair & { index: number };
@@ -807,12 +824,25 @@ type MapRow = ReferencePair & { index: number };
 /** Карта соответствий как лист: ячейки правятся по месту (Enter, Tab, Ctrl+V столбцом, Ctrl+D), правки копятся на экране и
     уходят разом кнопкой «Сохранить справочники» — путь сохранения карт прежний (замена целиком). Порядок — по ключу (домен,
     изготовитель), новые пустые строки внизу. */
-function MapTable({ tab, rows, disabled, onChange, toolbar }: {
+/** Rows of the maps that differ from the saved ones (a changed, added or removed row is one edit). */
+function mapChanges(saved: string, maps: ReferenceMaps): number {
+  let before: Partial<ReferenceMaps> = {};
+  try { before = JSON.parse(saved) as Partial<ReferenceMaps>; } catch { return 0; }
+  return (["suppliers", "countries", "gost_awg"] as const).reduce((sum, key) => {
+    const was: ReferencePair[] = before[key] ?? [];
+    const now: ReferencePair[] = maps[key] ?? [];
+    let changed = Math.abs(was.length - now.length);
+    for (let at = 0; at < Math.min(was.length, now.length); at += 1) if (JSON.stringify(was[at]) !== JSON.stringify(now[at])) changed += 1;
+    return sum + changed;
+  }, 0);
+}
+
+function MapTable({ tab, rows, disabled, onChange, primary }: {
   tab: MapTab;
   rows: ReferencePair[];
   disabled: boolean;
   onChange: (update: (rows: ReferencePair[]) => ReferencePair[]) => void;
-  toolbar: ReactNode;
+  primary: ReactNode;
 }) {
   const { title, keyLabel, valueLabel } = MAP_TABS[tab];
   const indexed = useMemo(() => rows.map((row, index): MapRow => ({ ...row, index }))
@@ -823,9 +853,12 @@ function MapTable({ tab, rows, disabled, onChange, toolbar }: {
   const columns: DataColumn<MapRow>[] = [
     { key: "key", title: keyLabel, value: (row) => row.key, edit: cell("key") },
     { key: "value", title: valueLabel, value: (row) => row.value, edit: cell("value") },
+    // Removing a row is the row's own action, in its last cell (seen on hover, always on a tablet) — not a column of
+    // identical «Удалить» buttons. The map is saved as a whole by «Сохранить N правок», so nothing is gone until then.
     ...(disabled ? [] : [{
-      key: "__delete", title: "", value: () => "",
-      render: (row: MapRow) => <button className="link-button danger-link" aria-label={`Удалить строку ${row.index + 1}`} onClick={() => onChange((current) => current.filter((_, index) => index !== row.index))}>Удалить</button>,
+      key: "__delete", title: "", value: () => "", export: false, width: 60,
+      render: (row: MapRow) => <button type="button" className="rf-row-x" aria-label={`Убрать строку ${row.index + 1}: ${row.key || "пустая"}`} title="Убрать строку (запишется кнопкой «Сохранить»)"
+        onClick={() => onChange((current) => current.filter((_, index) => index !== row.index))}>×</button>,
     }]),
   ];
   return <>
@@ -842,7 +875,9 @@ function MapTable({ tab, rows, disabled, onChange, toolbar }: {
       blocks
       exportName={`${keyLabel} - ${valueLabel}`}
       emptyText="Нет записей"
-      toolbar={<><SortHint text={keyLabel.toLocaleLowerCase("ru-RU")} />{toolbar}</>}
+      frame
+      sortHint={keyLabel.toLocaleLowerCase("ru-RU")}
+      primary={primary}
     />
     {!disabled && <p className="page-sub">Сохраняются все карты соответствий разом; пустые строки отбрасываются.</p>}
   </>;

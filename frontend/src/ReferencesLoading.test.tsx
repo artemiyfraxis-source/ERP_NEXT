@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import { api, type Principal } from "./api";
+import { dbTab, findDbTab, openDbTab } from "./test/dbTabs";
 
 /* «База данных» on prod, 26.10.2026 («БД как-то глючит»): while the lists were loading «Операции» said «Ничего не
    найдено · Показано 0 из 0» and the maps «0»; every visit downloaded the same lists two or three times. */
@@ -63,14 +64,14 @@ it("says «Загрузка…» while the operations and the maps are loading, 
   expect(screen.queryByText("Ничего не найдено.")).toBeNull();
   expect(screen.queryByText(/^Показано 0 из 0/)).toBeNull();
   // the maps' tabs have no number until the maps came
-  expect(screen.getByRole("button", { name: "Домен → поставщик" })).toHaveTextContent(/^Домен → поставщик$/);
-  fireEvent.click(screen.getByRole("button", { name: "Домен → поставщик" }));
+  expect(dbTab("Домен → поставщик")).toHaveTextContent(/^Домен → поставщик$/);
+  openDbTab("Домен → поставщик");
   expect(screen.getByText("Загрузка…")).toBeInTheDocument();
   expect(screen.queryByText("Нет записей")).toBeNull();
   release();
   expect(await screen.findByText("Поставщик", { selector: "td" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Домен → поставщик/, pressed: true })).toHaveTextContent("1");
-  fireEvent.click(screen.getByRole("button", { name: /^Операции/ }));
+  expect(dbTab(/^Домен → поставщик/)).toHaveTextContent("1");
+  openDbTab(/^Операции/);
   expect(await screen.findByText("CUT_WIRE_auto")).toBeInTheDocument();
   expect(screen.queryByText("Загрузка…")).toBeNull();
 });
@@ -83,7 +84,7 @@ it("keeps the summary's count on the open tab while its rows load, not «0»", a
     ? json({ bases: [], tabs: { ter: 554 } }) : String(input) === "/api/techcards/connector-series" ? json({ series: [], match: null })
       : String(input) === "/api/references/tech-operations/crimp-codes" ? json({ owners: {} }) : answer(input, init));
   render(<ReferencesPage principal={owner} initialTab="ter" />);
-  const tab = await screen.findByRole("button", { name: /^Терминалы/ });
+  const tab = await findDbTab(/^Терминалы/);
   await waitFor(() => expect(tab).toHaveTextContent("554"));
   expect(screen.getByText("Загрузка…")).toBeInTheDocument();
   release();
@@ -94,10 +95,10 @@ it("downloads each list once per visit: the tab counts, the tab and a switch bac
   const { asked } = serve();
   render(<ReferencesPage principal={owner} />);
   expect(await screen.findByText("CUT_WIRE_auto")).toBeInTheDocument();
-  await waitFor(() => expect(screen.getByRole("button", { name: /^Операции/ })).toHaveTextContent("1"));
-  fireEvent.click(screen.getByRole("button", { name: /^Оболочки/ }));
+  await waitFor(() => expect(dbTab(/^Операции/)).toHaveTextContent("1"));
+  openDbTab(/^Оболочки/);
   await waitFor(() => expect(asked).toContain("GET /api/references/coverings?tab=cov"));
-  fireEvent.click(screen.getByRole("button", { name: /^Операции/ }));
+  openDbTab(/^Операции/);
   expect(await screen.findByText("CUT_WIRE_auto")).toBeInTheDocument();
   const counts = new Map<string, number>();
   for (const path of asked) counts.set(path, (counts.get(path) ?? 0) + 1);
@@ -125,7 +126,7 @@ it("asks for every tab's list when the screen opens and a tab switch asks for no
     expect(opened, path).toContain(`GET ${path}`);
   }
   for (const label of [/^Монтажные провода/, /^Терминалы/, /^Оболочки/, /^Коаксиальные разъёмы/, /^Оборудование операционное/, /^Разъёмы/, /^Средства измерений/]) {
-    fireEvent.click(screen.getByRole("button", { name: label }));
+    openDbTab(label);
     await waitFor(() => expect(screen.getByRole("button", { name: label, pressed: true })).toBeInTheDocument());
   }
   await new Promise((resolve) => setTimeout(resolve, 50));
@@ -140,10 +141,10 @@ it("gives every equipment chip its final text after the preload, before any tab 
   render(<ReferencesPage principal={owner} />);
   await waitFor(() => expect(screen.queryByText("Загрузка базы…")).toBeNull());
   for (const name of ["Оборудование операционное", "Оборудование обеспечивающее", "Аппликаторы", "Матрицы", "Инструмент"].map((label) => new RegExp(`^${label}`))) {
-    const chip = screen.getByRole("button", { name });
-    expect(chip).toHaveTextContent(/\d+ моделей · \d+ шт\./);
+    // RD8: a tab shows the number of its list's rows (models); the units are said under the list
+    expect(dbTab(name)).toHaveTextContent(/\d+$/);
   }
-  expect(screen.getByRole("button", { name: /^Средства измерений/ })).toHaveTextContent(/записей · \d+ шт\./);
+  expect(dbTab(/^Средства измерений/)).toHaveTextContent(/\d+$/);
 });
 
 it("switches to a tech tab, a cable tab and «Оболочки» with rows in the same act, no «Загрузка…»", async () => {
@@ -151,7 +152,7 @@ it("switches to a tech tab, a cable tab and «Оболочки» with rows in th
   render(<ReferencesPage principal={owner} />);
   await waitFor(() => expect(screen.queryByText("Загрузка базы…")).toBeNull());
   for (const label of [/^Терминалы/, /^Монтажные провода/, /^Оболочки/, /^Оборудование операционное/, /^Средства измерений/, /^Разъёмы/]) {
-    fireEvent.click(screen.getByRole("button", { name: label }));
+    openDbTab(label);
     expect(screen.queryByText("Загрузка…"), String(label)).toBeNull();
     expect(screen.getByRole("button", { name: label, pressed: true })).toBeInTheDocument();
   }

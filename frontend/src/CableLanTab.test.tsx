@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import type { CableRow, Principal } from "./api";
 import { render, blockLines, listHeads } from "./test/blocks";
+import { openDbTab } from "./test/dbTabs";
 
 /* «Кабели и провода» → «ETHERNET» (владелец 25.10.2026: «интернетные вынести вообще в другую вкладку — новая вкладка,
    новая БД», «не витая пара»): своя вкладка после «Многожильных», свои столбцы — все видны, группы «экран категория». */
@@ -59,9 +60,9 @@ const heads = () => listHeads().map((head) => head.textContent ?? "").filter(Boo
 
 it("puts «Кабели Ethernet» right after «Многожильные кабели» with its own count", async () => {
   render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
-  const nav = screen.getByRole("navigation", { name: "Вкладки базы данных" });
-  const group = [...nav.querySelectorAll(".db-tab-group")].find((item) => item.querySelector(".db-tab-group-title")?.textContent === "Кабели и провода")!;
-  expect([...group.querySelectorAll("button")].map((button) => button.firstChild?.textContent))
+  // RD8: the open tab's group is the header's tab row
+  const nav = screen.getByRole("navigation", { name: "Вкладки группы" });
+  expect(within(nav).getAllByRole("button").map((button) => button.firstChild?.textContent))
     .toEqual(["Коаксиальные кабели", "Монтажные провода", "Многожильные кабели", "Кабели Ethernet"]);
   const chip = within(nav).getByRole("button", { name: /^Кабели Ethernet/ });
   expect(await within(chip).findByText(/^2$/)).toBeInTheDocument();
@@ -75,7 +76,7 @@ it("puts «Кабели Ethernet» right after «Многожильные каб
 it("shows the ETHERNET list with all its columns in the group order, grouped by screen and category", async () => {
   render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
   await screen.findByText("КДВВГ 4х0,50");
-  fireEvent.click(screen.getByRole("button", { name: /^Кабели Ethernet/ }));
+  openDbTab(/^Кабели Ethernet/);
   expect(await screen.findByText("ParLan U/UTP Cat5e PVC 4х2х0,52")).toBeInTheDocument();
   expect(screen.queryByText("КДВВГ 4х0,50")).toBeNull();
   expect(heads()).toEqual([

@@ -14,7 +14,7 @@ import {
 import "./equipmentPanel.css";
 import { headerLabel, valueLabel } from "./referenceLabels";
 import { EquipmentUnlinked, ServesEditor } from "./EquipmentLinks";
-import { formatDay } from "./format";
+import { countLabel, formatDay } from "./format";
 import { MarkingProfilesWindow } from "./MarkingProfilesWindow";
 
 /** БД.ОБ: the list is one row per model (owner 12.10.2026: «дубли одного и того же свернуть»), a row opens the machine
@@ -99,7 +99,7 @@ function FieldList({ items, save }: { items: Array<[string, string]>; save?: Sav
   }</dd></div>)}</dl>;
 }
 
-export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate, onChanged, onNotice, onError, focusId, toolbar, editor, onSelect, onCancelEdit, tab = "ob", ownColumns = [], familyRecords = records, fieldColumns = [] }: {
+export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate, onChanged, onNotice, onError, focusId, primary, columnTools, editor, onSelect, onCancelEdit, tab = "ob", ownColumns = [], familyRecords = records, fieldColumns = [] }: {
   fieldColumns?: string[];
   tab?: EquipmentTab;
   ownColumns?: string[];
@@ -114,7 +114,10 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
   onError: (message: string) => void;
   /** A record to open (from the «Аппликатор» link in БД.ТЕР). */
   focusId?: string;
-  toolbar?: ReactNode;
+  /** «+ Запись» — последней справа в строке инструментов списка (стандарт списка, RD8). */
+  primary?: ReactNode;
+  /** «+ Столбец» — в окне «Колонки». */
+  columnTools?: ReactNode;
   /** The edit / create form: shown in a window over the list (owner 14.10: edit forms open as windows). */
   editor?: ReactNode;
   /** A row was picked or the card closed: the page drops an open editor. */
@@ -418,10 +421,11 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
           <span className="tnum">{item.code}</span>{canEdit && <button type="button" className="eq-x" aria-label={`Создать запись для кода ${item.code}`}
             onClick={() => onCreate({ Тип: crimpTypeOfCode(item.code), [CODE_KEY]: item.code })}>＋</button>}</span>)}</div>
       </details>}
-      <div className="form-actions"><span className="muted">{models.length} моделей · {records.length} шт.</span>
-        {tab === "ob" && <label className="check-inline"><input type="checkbox" checked={view === "unlinked"}
-          onChange={(event) => setView(event.target.checked ? "unlinked" : "all")} /> Без привязки ({unlinkedCount})</label>}
-      </div>
+      {/* «Без привязки» — отбор-чип в строке инструментов списка; открыт — тот же чип над разбором, чтобы вернуться. */}
+      {view === "unlinked" && <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
+        <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => setView("all")}>Все · {models.length}</button>
+        <button type="button" className="calendar-chip active" aria-pressed onClick={() => setView("all")}>Без привязки · {unlinkedCount}</button>
+      </div>}
       {view === "unlinked" && reportError && <div className="error-banner" role="alert">{reportError}</div>}
       {view === "unlinked" ? <EquipmentUnlinked report={report} canEdit={canEdit} busy={busy} records={familyRecords}
         confirm={(info) => guarded(() => referencesApi.setEquipmentRole(info.id, info.role), `${info.display || info.name}: вид подтверждён`)}
@@ -436,7 +440,11 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
         onRowClick={(model) => select(model.items[0].id)}
         rowClassName={(model) => open && model.key === open.key ? "eq-selected" : ""}
         rowTitle={(model) => `Открыть: ${model.name || invOf(model.items[0])}`}
-        toolbar={toolbar}
+        frame
+        primary={primary}
+        columnTools={columnTools}
+        footNote={`${countLabel(models.length, ["модель", "модели", "моделей"])} · ${records.length} шт.`}
+        chips={tab === "ob" ? <button type="button" className="calendar-chip" aria-pressed={false} onClick={() => setView("unlinked")}>Без привязки · {unlinkedCount}</button> : undefined}
         emptyText={records.length ? "Ничего не найдено." : canEdit ? "Записей нет — добавьте новую запись." : "Записей нет."}
       />}
     </div>

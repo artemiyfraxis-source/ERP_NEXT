@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import type { Principal, ProductionInstrument } from "./api";
+import { dbTab, findDbTab, openDbTab } from "./test/dbTabs";
 
 const admin: Principal = {
   user: {
@@ -61,7 +62,7 @@ it("loads the measuring tab from the canonical registry and resolves a legacy eq
   expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("СИ.118 · Линейка поверочная");
   expect(within(dialog).queryByLabelText("Наименование")).not.toBeInTheDocument();
   expect(new URLSearchParams(window.location.search).get("equipment")).toBe(canonical.id);
-  expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("1 записей · 1 шт.");
+  expect(dbTab("Средства измерений")).toHaveTextContent(/1$/);
   expect(requests).toContain("/api/references/instruments");
   expect(requests).toContain("/api/references/instruments/old-equipment-unit");
   expect(requests.some((path) => path.includes("tab=ob_measuring") || path.startsWith("/api/production"))).toBe(false);
@@ -142,11 +143,11 @@ it("edits and atomically saves all reference maps", async () => {
   render(<ReferencesPage principal={admin} initialTab="suppliers" />);
   typeInCell((await screen.findByText("Поставщик", { selector: "td" })), "Новый поставщик");
   await screen.findByText("Новый поставщик", { selector: "td" });
-  expect(screen.getByText("Есть несохранённые изменения")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Изготовитель → страна" }));
+  expect(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ })).toBeInTheDocument();
+  openDbTab("Изготовитель → страна");
   typeInCell(await screen.findByText("Россия", { selector: "td" }), "Китай");
   await screen.findByText("Китай", { selector: "td" });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить справочники" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
 
   await waitFor(() => expect(payload).toEqual({
     suppliers: [{ key: "example.ru", value: "Новый поставщик" }],
@@ -180,7 +181,7 @@ it("shows the versioned technology snapshot as a table of its own columns", asyn
   });
 
   render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Терминалы/ }));
+  fireEvent.click(await findDbTab(/^Терминалы/));
 
   expect(await screen.findByText("ОП-01")).toBeInTheDocument();
   expect(screen.queryByText(/Схема v14/)).toBeNull(); // the one-time import line is gone (owner 29.09.2026)
@@ -188,8 +189,8 @@ it("shows the versioned technology snapshot as a table of its own columns", asyn
   // «Операции» is the erptctpl tab; БД.ОБ / БД.ПРОВ / БД.МАТ are working bases (owner: «с оборудованием то же самое»).
   expect(screen.queryByRole("button", { name: /^Операции/ })).toBeNull();
   // «Прочие кабели» are closed (20.10.2026); «Материалы» is dissolved into purpose tabs
-  for (const kept of [/^Оборудование операционное/, /^Монтажные провода/, /^Термоусадка/, /^Оболочки/, /^Расходники/]) expect(screen.getByRole("button", { name: kept })).toBeInTheDocument();
-  const materialTabs = screen.getAllByRole("button").filter((button) => /^(Термоусадка|Оболочки|Расходники)/.test(button.textContent ?? ""));
+  for (const kept of [/^Оборудование операционное/, /^Монтажные провода/, /^Термоусадка/, /^Оболочки/, /^Расходники/]) expect(dbTab(kept)).toBeInTheDocument();
+  const materialTabs = screen.getAllByRole("menuitemradio").filter((button) => /^(Термоусадка|Оболочки|Расходники)/.test(button.textContent ?? ""));
   expect(materialTabs.map((button) => button.firstChild?.textContent)).toEqual(["Термоусадка", "Оболочки", "Расходники"]);
   expect(screen.queryByRole("button", { name: /^Материалы/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Провода и кабели/ })).toBeNull();
@@ -212,7 +213,7 @@ it("edits a technology row with the old value and hides editing for non-admins",
   });
 
   const { unmount } = render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Терминалы" }));
+  fireEvent.click(await findDbTab("Терминалы"));
   fireEvent.click((await screen.findAllByText("МГТФ"))[0]); // строка «Терминалов» открывает карточку контакта, правка — из неё
   fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
   fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
@@ -243,7 +244,7 @@ it("«Справочник: добавление» (наладчик): adds rows
   });
 
   render(<ReferencesPage principal={{ ...admin, roles: ["operator"], access_level: "operator", permissions: { erpref: "view", erprefadd: "edit" } }} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Терминалы" }));
+  fireEvent.click(await findDbTab("Терминалы"));
   expect(await screen.findByRole("button", { name: "+ Запись" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   fireEvent.click((await screen.findAllByText("МГТФ"))[0]);
@@ -272,7 +273,7 @@ it("offers the create form on an empty tab from the known column schema", async 
   });
 
   render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Коаксиальные разъёмы" }));
+  fireEvent.click(await findDbTab("Коаксиальные разъёмы"));
   const add = await screen.findByRole("button", { name: "+ Запись" });
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
@@ -294,7 +295,7 @@ it("opens the retired «Ø изоляции по маркам» key (kab_awg) on
   });
 
   render(<ReferencesPage principal={admin} initialTab="kab_awg" />);
-  expect(await screen.findByRole("button", { name: /^Монтажные провода/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Монтажные провода/)).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("button", { name: /Ø изоляции по маркам/ })).toBeNull();
   expect(screen.queryByLabelText("Артикул провода")).toBeNull();
 });
@@ -315,7 +316,7 @@ it("shows record counts on the tabs and opens a base from its tab", async () => 
   });
 
   render(<ReferencesPage principal={admin} />);
-  const prov = await screen.findByRole("button", { name: "Коаксиальные разъёмы" });
+  const prov = await findDbTab("Коаксиальные разъёмы");
   await waitFor(() => expect(prov).toHaveTextContent("42"));
   expect(screen.queryByRole("button", { name: "Операции" })).toBeNull(); // no erptctpl grant
   fireEvent.click(prov);
@@ -338,7 +339,7 @@ it("opens the templates tab by its own key without the reference book (ID-3)", a
   expect(await screen.findByText("CUT_WIRE_auto")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "База данных", level: 1 })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Терминалы" })).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: /^Операции/ })).toHaveTextContent("1"));
+  await waitFor(() => expect(dbTab(/^Операции/)).toHaveTextContent("1"));
   expect(paths.every((path) => path.startsWith("/api/techcards/"))).toBe(true); // nothing of the reference book
 });
 
@@ -356,7 +357,7 @@ it("lets the buyer edit supplier maps and shows no separate ГОСТ→AWG map (
   render(<ReferencesPage principal={{ ...admin, roles: ["tech_lead"], access_level: "tech_lead", permissions: { erpref: "view", procurement: "edit" } }} initialTab="suppliers" />);
   expect(await screen.findByText("Склад", { selector: "td" })).toHaveClass("dt-editable");
   expect(screen.queryByRole("button", { name: "ГОСТ → AWG" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Сохранить справочники" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "+ Запись" })).toBeInTheDocument(); // saving appears with the first edit
 });
 
 it("shows no D1–D3 at the connectors (they are the cable's) and keeps them out of the edit form", async () => {
@@ -407,8 +408,8 @@ it("shows БД.ОБ as cards by type with every column and the БД.ОП operati
 
   render(<ReferencesPage principal={admin} initialTab="ob" />);
   expect(await screen.findByText("ОБ.015")).toBeInTheDocument();
-  expect(screen.getAllByText("2 моделей · 2 шт.").length).toBeGreaterThan(0);
-  expect(screen.getByRole("button", { name: "Инструмент" })).toBeInTheDocument();
+  expect(screen.getAllByText(/2 модели · 2 шт\./).length).toBeGreaterThan(0);
+  expect(dbTab("Инструмент")).toBeInTheDocument();
   // «Операций» — число операций БД.ОП, что ссылаются на единицу.
   await waitFor(() => expect(within(screen.getByText("ОБ.015").closest("tr") as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent)).toContain("1"));
 
@@ -539,7 +540,7 @@ it("the new record form asks for the essentials first, proposes the inventory nu
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="ob" />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Новая запись" }));
+  fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
   await waitFor(() => expect(screen.getByLabelText("Инв. номер")).toHaveValue("ОБ.105"));
   expect(screen.getByLabelText("Тип")).toHaveValue("Оборудование");
   expect(screen.queryByLabelText("Поле Стоимость")).not.toBeVisible();
@@ -655,7 +656,7 @@ it("«Аппликаторы» is a tab of its own; «＋» at an A-code of «К
   });
   window.history.replaceState({}, "", "/");
   render(<ReferencesPage principal={admin} initialTab="ob_applicators" />);
-  expect(await screen.findByRole("button", { name: /^Аппликаторы$/ })).toBeInTheDocument();
+  expect(await findDbTab(/^Аппликаторы$/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Создать запись для кода A8" }));
   expect(await screen.findByLabelText("Тип")).toHaveValue("Аппликаторы");
   expect(screen.getByLabelText("Код в базе терминалов")).toHaveValue("A8");
@@ -676,7 +677,7 @@ it("an M-code and an S-code are applicators too (owner 29.10: M — ОТП, A �
   });
   window.history.replaceState({}, "", "/");
   render(<ReferencesPage principal={admin} initialTab="ob_applicators" />);
-  expect(await screen.findByRole("button", { name: /^Аппликаторы$/ })).toBeInTheDocument();
+  expect(await findDbTab(/^Аппликаторы$/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Создать запись для кода M10" }));
   expect(await screen.findByLabelText("Тип")).toHaveValue("Аппликаторы");
   expect(screen.getByLabelText("Код в базе терминалов")).toHaveValue("M10");
@@ -694,8 +695,8 @@ it("a link from the global search opens its tab and fills the search with the wo
   });
 
   render(<ReferencesPage principal={admin} />);
-  expect(await screen.findByRole("button", { name: /^Коаксиальные разъёмы/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Коаксиальные разъёмы/)).toHaveAttribute("aria-pressed", "true");
   await waitFor(() => expect(screen.getByRole("searchbox")).toHaveValue("sma"));
-  fireEvent.click(screen.getByRole("button", { name: /^Терминалы/ }));
+  openDbTab(/^Терминалы/);
   await waitFor(() => expect(window.location.search).not.toContain("q="));
 });

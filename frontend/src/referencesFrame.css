@@ -1,0 +1,53 @@
+/* «База данных» по стандарту списка (PRINCIPLES §4, RD8 10.12.2026): шапка одной строкой — название, выбор группы,
+   вкладки группы с числами; под ней одна строка инструментов списка (DataTable `frame`): поиск · «Фильтры» · чипы ·
+   справа «Колонки» · «Excel ▾» · «+ Запись». Классы — свои (rf-*, dt-frame-*), общие правила styles.css не трогаются. */
+
+.references-page > .rf-head { flex-wrap: nowrap; align-items: stretch; gap: 16px; margin: 0 0 10px; border-bottom: 1px solid var(--border); }
+.rf-head > h1 { align-self: center; white-space: nowrap; }
+.rf-head > .page-count { align-self: center; margin-left: auto; white-space: nowrap; }
+.rf-group { align-self: center; display: inline-flex; flex: none; align-items: center; gap: 6px; min-height: var(--control-h); padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--card); color: var(--foreground); font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.rf-group:hover, .rf-group[aria-expanded="true"] { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); background: var(--accent); }
+.rf-group:focus-visible, .rf-tab:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.rf-group, .rf-tab, .rf-group-block > button, .data-table .rf-row-x { touch-action: manipulation; }
+.rf-group > span { color: var(--muted-foreground); font-size: 11px; }
+.rf-tabs { position: relative; flex: 1 1 auto; min-width: 0; }
+.rf-tab-row { display: flex; align-items: stretch; gap: 4px; height: 100%; overflow: hidden; }
+.rf-tab-row > .row-action-menu { display: flex; }
+.rf-tab { display: inline-flex; flex: none; align-items: center; gap: 6px; margin: 0; padding: 10px 10px 8px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; color: var(--foreground); font: inherit; font-size: 14px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.rf-tab:hover { color: var(--primary); }
+.rf-tab.active { border-bottom-color: var(--primary); color: var(--primary); }
+.rf-tab.rf-more { color: var(--muted-foreground); font-size: 13px; }
+.rf-tab-count { color: var(--muted-foreground); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.rf-tab.active .rf-tab-count { color: var(--primary); }
+.rf-ruler { position: absolute; top: 0; left: 0; display: flex; gap: 4px; height: 0; overflow: hidden; visibility: hidden; white-space: nowrap; pointer-events: none; }
+.rf-group-menu { z-index: 60; display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px 18px; width: min(1220px, calc(100vw - 32px)); max-height: calc(100vh - 120px); overflow: auto; overscroll-behavior: contain; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); box-shadow: 0 6px 20px rgba(0, 0, 0, .15); }
+.rf-group-block { display: grid; align-content: start; gap: 2px; }
+.rf-group-title { padding: 2px 10px 4px; color: var(--muted-foreground); font-size: 12px; font-weight: 600; }
+.rf-group-block > button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; padding: 4px 10px; border: 0; border-radius: 6px; background: none; color: var(--foreground); font-size: 13px; text-align: left; cursor: pointer; }
+.rf-group-block > button:hover { background: var(--accent); }
+.rf-group-block > button:focus-visible { background: var(--accent); outline: var(--focus-ring); outline-offset: -2px; }
+.rf-group-block > button[aria-checked="true"] { color: var(--primary); font-weight: 600; }
+.rf-journal-head { display: flex; align-items: center; gap: 12px; margin: 0 0 10px; }
+.rf-journal-head h2 { margin: 0; font-size: 16px; font-weight: 500; }
+
+/* Строка инструментов списка: поиск слева, чипы за ним, справа «Колонки» · «Excel ▾» · главная кнопка. */
+.data-table > .dt-frame-bar { gap: 8px 10px; }
+.data-table > .dt-frame-bar > .table-search { flex: 1 1 300px; max-width: 520px; }
+.data-table > .dt-frame-bar > .calendar-chips { flex: 0 1 auto; margin: 0; }
+.data-table > .dt-frame-bar > .toolbar-end > .row-action-menu { display: inline-flex; }
+.data-table > .table-footer.dt-frame-foot { display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px 16px; margin-top: 8px; }
+.data-table > .dt-frame-foot > :is(.dt-edit-hint, .dt-edit-note) { flex: 1 1 360px; overflow: visible; white-space: normal; }
+
+/* Действие строки, которое не открывает запись (удалить строку карты), — видно при наведении на строку и с клавиатуры;
+   на планшете всегда. */
+.data-table .rf-row-x { min-width: 28px; min-height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--control-radius); background: transparent; color: var(--muted-foreground); font-size: 15px; line-height: 1; opacity: 0; cursor: pointer; }
+.data-table tr:hover .rf-row-x, .data-table .rf-row-x:focus-visible { opacity: 1; }
+.data-table .rf-row-x:hover { border-color: var(--border); color: var(--tone-danger); }
+
+@media (pointer: coarse) {
+  .rf-tab, .rf-group-block > button { min-height: 44px; }
+  .data-table .rf-row-x { min-width: 44px; min-height: 40px; opacity: 1; }
+}
+
+/* «Средства измерений» внутри «Базы данных» — список, как у остальных вкладок, без своей рамки-панели. */
+.references-page .instrument-registry { margin: 0; padding: 0; }

@@ -3,6 +3,7 @@ import { urlParam } from "./navigation";
 import { CrimpCell } from "./CrimpCell";
 import { cellFailure } from "./CustomColumn";
 import { DataTable, type DataColumn } from "./DataTable";
+import { countLabel } from "./format";
 import {
   failureText, referencesApi, techcardsApi,
   type ConnectorFamily, type ConnectorSeries, type ConnectorSeriesHousing, type ConnectorSeriesMatch, type ConnectorTerminal,
@@ -10,7 +11,6 @@ import {
 import { connectorFace, connectorFaceUnits, connectorPicture, connectorSummary, type ConnectorHousing } from "./connectorArt";
 import { connectorModel } from "./connectorModel";
 import { connectorTopView } from "./connectorTopView";
-import { SortHint } from "./refSort";
 import { rfBodySection } from "./rfBodySection";
 
 /* «База данных → Разъёмы» по сериям (владелец, 10.10.2026: «идти по сериям: серия GHR, внутри все доступные разъёмы
@@ -350,7 +350,9 @@ export function ConnectorGallery({ canEdit = false }: { canEdit?: boolean }) {
         onRowClick={(item) => { setOpenId(item.id); setMatch(null); setUnknown(null); }}
         rowTitle={(item) => `Открыть серию ${item.title}`}
         emptyText="Серий не найдено — «Проверить артикул» покажет, как ERP нарисует корпус."
-        toolbar={<><SortHint text="тип, затем производитель и шаг" /><span className="muted sort-hint">{series.length} серий · {housings} корпусов</span></>}
+        frame
+        sortHint="тип, затем производитель и шаг"
+        footNote={`${countLabel(series.length, ["серия", "серии", "серий"])} · ${countLabel(housings, ["корпус", "корпуса", "корпусов"])}`}
       />
     </div>
   </div>;
