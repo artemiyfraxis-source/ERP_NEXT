@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { NextStep } from "./ProjectNextStep";
@@ -17,6 +18,26 @@ const SOON_DAYS = 12;
 
 /** 16" ноутбук и уже: колонку «Комплект» прячем по умолчанию, чтобы «Дальше» была видна без прокрутки вбок. */
 const narrowScreen = () => typeof window !== "undefined" && window.innerWidth <= 1500;
+
+/** Ширина экрана → раскладка таблицы (владелец, 10.12: на 27" таблица занимала левую половину). До 1500 px — прежняя, выверенная
+    под 1366: тексты в узких колонках с переносом. От 1500 px три текстовые колонки («Блокер», «Заказчик», «Дальше») делят весь
+    остаток ширины; от 1900 px «Блокер» и его причина идут одной строкой; от 2200 px «Заказчик» не растягивается дальше 420 px,
+    остаток уходит «Блокеру». */
+export type ProjectsLayout = "narrow" | "wide" | "wider" | "huge";
+export function projectsLayout(width: number): ProjectsLayout {
+  return width < 1500 ? "narrow" : width < 1900 ? "wide" : width < 2200 ? "wider" : "huge";
+}
+
+function useProjectsLayout(): ProjectsLayout {
+  const read = () => projectsLayout(typeof window === "undefined" ? 1366 : window.innerWidth);
+  const [layout, setLayout] = useState<ProjectsLayout>(read);
+  useEffect(() => {
+    const onResize = () => setLayout(read());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return layout;
+}
 
 const num = (value: string | undefined) => toNumber(value ?? "") ?? 0;
 
@@ -96,10 +117,13 @@ function ofText(part: string | undefined, whole: string | undefined): string {
 export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   list: ProjectList; canEdit: boolean; open: (project: string) => void; changed: () => void; principal: Principal;
 }) {
+  const layout = useProjectsLayout();
+  const roomy = layout !== "narrow";
   const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
   const columns: DataColumn<ProjectRow>[] = [
     { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <strong className="tabular">{row.project}</strong> },
-    { key: "customer", title: "Заказчик", value: (row) => row.customer, maxWidth: 125 },
+    { key: "customer", title: "Заказчик", value: (row) => row.customer,
+      ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { maxWidth: 125 }) },
     {
       key: "status", title: "Этап", value: (row) => row.status, filter: true,
       // Меню этапа в строке: щелчок по нему не открывает карточку.
@@ -125,12 +149,12 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
     { key: "made", title: "Сделано, шт", value: (row) => ofText(row.made, row.ordered), align: "right", hint: "Изготовлено и принято на склад готовой продукции — по КБ набора, не больше их тиража" },
     { key: "shipped", title: "Отгружено, шт", value: (row) => ofText(row.shipped, row.ordered), align: "right", hint: "Уехало заказчику — по КБ набора, не больше их тиража" },
     {
-      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, maxWidth: 115,
+      key: "blocker", title: "Блокер", value: (row) => row.blocker, filter: true, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 140 : 320 } : { maxWidth: 115 }),
       render: (row) => (row.blocker ? <span className="projects-blocker" title={row.blocker_text || undefined}><StatusChip status={row.blocker} />{row.blocker_text && <span className="muted">{row.blocker_text}</span>}</span> : <span className="muted">—</span>),
       hint: "Активный блокер; причина — рядом и в подсказке",
     },
     { key: "blocker_text", title: "Причина блокера", value: (row) => row.blocker_text ?? "", hidden: true },
-    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep project={row.project} step={row.next_step} place={row.next_place} principal={principal} className="projects-next" />, wrap: true, maxWidth: 130,
+    { key: "next", title: "Дальше", value: (row) => row.next_step ?? "", render: (row) => <NextStep project={row.project} step={row.next_step} place={row.next_place} principal={principal} className="projects-next" />, wrap: true, ...(roomy ? { grow: true, maxWidth: "none", minWidth: layout === "wide" ? 110 : 130 } : { maxWidth: 130 }),
       hint: "Чего проект ждёт следующим шагом — по этапу проекта" },
     { key: "updated", title: "Обновлён", value: (row) => row.updated_at, render: (row) => formatDay(row.updated_at), hidden: true, align: "right" },
   ];
@@ -147,7 +171,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   ];
   // Ближайший срок сверху, без срока — в конце: так сразу видно, что горит.
   const sorted = [...list.items].sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.project.localeCompare(b.project, "ru", { numeric: true }));
-  return <div className="projects-table"><DataTable<ProjectRow>
+  return <div className={`projects-table projects-${layout}`}><DataTable<ProjectRow>
     rows={sorted} columns={columns} rowKey={(row) => row.project} label="Проекты" storageKey="projects-table"
     presets={presets} defaultPreset="Открытые" presetCountsFollowSearch
     searchPlaceholder="№ проекта или заказчик" searchLabel="Поиск проекта"

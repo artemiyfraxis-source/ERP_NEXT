@@ -1481,3 +1481,19 @@ describe("ProjectsPage", () => {
       .toBe("Снесено строк: спецификация 3. Задания не удалены: сбой");
   });
 });
+
+describe("раскладка таблицы проектов по ширине экрана", () => {
+  it("1366 остаётся прежней, шире — ступени 1500 / 1900 / 2200", async () => {
+    const { projectsLayout } = await import("./ProjectsTable");
+    expect([1366, 1499, 1500, 1899, 1900, 2199, 2200, 2560].map(projectsLayout))
+      .toEqual(["narrow", "narrow", "wide", "wide", "wider", "wider", "huge", "huge"]);
+  });
+
+  it("стили ступеней снимают 140 px и две строки только от 1500 px", async () => {
+    const { readFileSync } = await import("node:fs");
+    const css = readFileSync(`${__dirname}/projectsList.css`, "utf8") as string;
+    expect(css).toMatch(/\.projects-table \.grid td\.text \{[^}]*max-width: 140px/);
+    expect(css).toMatch(/\.projects-wide \.grid td\.text[^{]*\{ max-width: none; \}/);
+    expect(css).toMatch(/\.projects-wider \.projects-blocker[^{]*\{ flex-wrap: nowrap/);
+  });
+});
