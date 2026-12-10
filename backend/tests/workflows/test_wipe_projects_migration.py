@@ -140,8 +140,11 @@ def database(tmp_path, monkeypatch):
         for column in ("techcard_id CHAR(32)", "techcard_revision INTEGER", "flow_mode VARCHAR(16) NOT NULL DEFAULT 'mixed'",
                        "transfer_batch INTEGER", "early_quantity INTEGER", "launch_seq INTEGER",  # launch_seq — 0113
                        "qc_norm_revision INTEGER",  # 0228
-                       "finished_at DATETIME", "finished_by VARCHAR(255)", "finish_basis VARCHAR(16)"):  # 0239
+                       "finished_at DATETIME", "finished_by VARCHAR(255)", "finish_basis VARCHAR(16)",  # 0239
+                       "finished_short INTEGER NOT NULL DEFAULT 0"):  # 0263
             connection.execute(text(f"ALTER TABLE production_tasks ADD COLUMN {column}"))
+        # 0263: сдача после доработки ссылается на брак.
+        connection.execute(text("ALTER TABLE production_outputs ADD COLUMN rework_of_defect_id CHAR(32)"))
         Base.metadata.tables["production_task_team"].create(connection)
         Base.metadata.tables["production_task_deliveries"].create(connection)
         # 0222: the factory number of an item (empty until a label print); the launch writes serial rows via the ORM.
@@ -235,6 +238,8 @@ def test_no_kept_table_points_into_a_wiped_one(tmp_path, monkeypatch):
     order = {name: index for index, name in enumerate(wipe.TABLES)}
     for table in Base.metadata.sorted_tables:
         for fk in table.foreign_keys if table.name in wiped else ():
+            if fk.constraint is not None and fk.constraint.use_alter:
+                continue  # ключ по кругу (0263: выход → брак → выход) появился много позже сноса — его схема его не знает
             parent = fk.column.table.name
             assert parent not in wiped or parent == table.name or order[table.name] < order[parent], (table.name, parent)
 

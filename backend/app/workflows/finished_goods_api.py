@@ -107,7 +107,7 @@ def _guarded(operation):
 def _share(task) -> dict:
     return {
         "number": task.number, "status": task.status, "site": task.site, "quantity": task.quantity,
-        "delivered": _number(task.delivered),
+        "delivered": _number(task.delivered), "short": task.short,
     }
 
 

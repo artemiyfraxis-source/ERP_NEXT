@@ -97,6 +97,8 @@ def test_existing_tasks_keep_their_data_get_the_default_plan_and_constraints_hol
         connection.execute("ALTER TABLE production_tasks ADD COLUMN finished_at DATETIME")
         connection.execute("ALTER TABLE production_tasks ADD COLUMN finished_by VARCHAR(255)")
         connection.execute("ALTER TABLE production_tasks ADD COLUMN finish_basis VARCHAR(16)")
+        # И недостача закрытия (0263).
+        connection.execute("ALTER TABLE production_tasks ADD COLUMN finished_short INTEGER NOT NULL DEFAULT 0")
         # И операции ЭТК полуфабриката (0120).
         connection.execute("ALTER TABLE production_operations ADD COLUMN etk_ops JSON")
 

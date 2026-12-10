@@ -128,7 +128,7 @@ def test_from_production_lists_what_the_shop_delivered_and_the_warehouse_has_not
         ("КБ1", "30", "0", "30", "50"), ("КБ2", "10", "0", "10", "10"), ("КБ3", "0", "0", "0", "20"),
     ]
     assert rows[0]["good_id"] and rows[1]["good_id"] is None and rows[0]["name"] == "Жгут КБ1"
-    assert rows[1]["tasks"] == [{"number": "ПЗ-2", "status": "Запущено", "site": "ЖУК", "quantity": 10, "delivered": "10"}]
+    assert rows[1]["tasks"] == [{"number": "ПЗ-2", "status": "Запущено", "site": "ЖУК", "quantity": 10, "delivered": "10", "short": 0}]
 
 
 def test_batch_accept_is_all_or_nothing_and_never_over_the_order(flow_api):

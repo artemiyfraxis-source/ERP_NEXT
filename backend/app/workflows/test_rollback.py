@@ -13,7 +13,8 @@
 Что откатывается одной транзакцией:
 * работа, начатая в окне (сессия, её строки журнала времени, входы): «начал», паузы, продолжения, отмена, сдача;
 * сдача: выработка и её исправления, коробка сдачи, брак (и решение по нему, если его принял тестирующий), снятое из
-  входных коробок (штуки возвращаются в них) и списанное из выданного комплекта (строки расхода комплекта);
+  входных коробок (штуки возвращаются в них) и списанное из выданного комплекта (строки расхода комплекта); сдача
+  тестирующего после доработки этого брака (0263) — вместе с её коробкой, раньше брака;
 * «взял»/«закончил» доли монтажника, поставленные тестовой работой (момент совпадает с тестовым нажатием);
 * простои, начатые тестирующим (удаляются), и закрытые им чужие (снова открыты);
 * «Выполнено» / «Вернуть в работу» / «Отменено» / «Вернуть» задания — статус «до» берётся из журнала действий
@@ -108,6 +109,7 @@ EVENT_NAMES = {
     "production.box_confirmed": "подтвердил(а)",
     "production.box_returned": "вернул(а)",
     "production.box_corrected": "исправил(а)",
+    "production.rework_handed_in": "сдал(а) после доработки",
     "production.qc_accepted": "принял(а) в ОТК",
     "production.box_handed_to_finished_goods": "сдал(а) на склад ГП",
     "production.done": "отметил(а) «Выполнено»",
@@ -153,7 +155,7 @@ class Plan:
     downtime_reopens: set[UUID] = field(default_factory=set)
     task_status: dict[UUID, str] = field(default_factory=dict)  # задание → статус, к которому вернуть
     # Задание, которому откат возвращает «Выполнено», → (момент, автор, основание) закрытия из журнала (CHECK 0239).
-    task_closure: dict[UUID, tuple[datetime, str, str]] = field(default_factory=dict)
+    task_closure: dict[UUID, tuple[datetime, str, str, int]] = field(default_factory=dict)
     box_status: dict[UUID, str] = field(default_factory=dict)  # коробка → статус, к которому вернуть
     plan_event_ids: set[UUID] = field(default_factory=set)
     audit_ids: set[UUID] = field(default_factory=set)
@@ -398,10 +400,51 @@ def _collect_work(session, scope: Scope, plan: Plan, read: _Reader, start, end, 
         for box_id in dict.fromkeys(output.output_box_id for output in outputs_by_session.get(work.id, ())):
             plan.lines.append(f"  {read.box_label(box_id)} этой сдачи — удаляется")
 
+    _collect_rework(session, scope, plan, read, events)
     _collect_box_dependents(session, scope, plan, read, events)
     _collect_consumption(session, plan, read)
     _collect_later_outputs(session, scope, plan, read)
     _collect_shares(session, plan, read, sessions, outputs_by_session)
+
+
+def _collect_rework(session, scope: Scope, plan: Plan, read: _Reader, events) -> None:
+    """Сдачи после доработки по браку тестовых сдач (0263, ревью #1344): сданные тестирующим откатываются раньше брака
+    (сдача, её исправления, её коробка — как сдача); сданные другим — отказ: брак, по которому вернули годные, удалить
+    нельзя."""
+    if not plan.output_ids:
+        return
+    defects = {row.id: row for row in session.scalars(select(ProductionDefectRow).where(
+        ProductionDefectRow.output_id.in_(plan.output_ids)))}
+    if not defects:
+        return
+    own = {str(row.aggregate_id) for row in events if row.event_type == "production.rework_handed_in"}
+    corrected = {str((row.details or {}).get("output_id")) for row in events if row.event_type == "production.box_corrected"}
+    for rework in session.scalars(select(ProductionOutputRow).where(
+        ProductionOutputRow.rework_of_defect_id.in_(list(defects)), ProductionOutputRow.correction_of_id.is_(None),
+    ).order_by(ProductionOutputRow.finished_at)):
+        number = defects[rework.rework_of_defect_id].number
+        if str(rework.id) not in own:
+            plan.conflicts.append(
+                f"По тестовому браку {number} сдал(а) после доработки {read.name(rework.operator_id)} "
+                f"{_at(rework.finished_at)} ({_count(rework.good_quantity)} шт, {read.box_label(rework.output_box_id)})"
+            )
+            continue
+        chain = list(session.scalars(select(ProductionOutputRow).where(
+            ProductionOutputRow.output_box_id == rework.output_box_id,
+        ).order_by(ProductionOutputRow.finished_at)))
+        for item in chain:
+            if item.id != rework.id and str(item.id) not in corrected:
+                plan.conflicts.append(
+                    f"{read.box_label(rework.output_box_id)} (после доработки по тестовому браку {number}) исправлена "
+                    f"не тестирующим ({read.name(item.operator_id)}, {_at(item.finished_at)})"
+                )
+        plan.output_ids.update(item.id for item in chain)
+        plan.box_ids.add(rework.output_box_id)
+        plan.tasks.add(rework.task_id)
+        plan.lines.append(
+            f"Сдача после доработки по браку {number} {_at(rework.finished_at)}: {_count(rework.good_quantity)} шт — "
+            f"удаляется вместе с {read.box_label(rework.output_box_id)}"
+        )
 
 
 def _collect_box_dependents(session, scope: Scope, plan: Plan, read: _Reader, events) -> None:
@@ -623,6 +666,13 @@ def _collect_events(session, scope: Scope, plan: Plan, read: _Reader, events) ->
             elif on_behalf:
                 plan.kept.append(f"{_at(row.occurred_at)} исправление {read.box_label(row.aggregate_id)} — не откатывается автоматически")
             continue
+        if kind == "production.rework_handed_in":
+            if row.aggregate_id in plan.output_ids:
+                plan.audit_ids.add(row.id)
+            elif on_behalf:
+                plan.kept.append(f"{_at(row.occurred_at)} сдача после доработки по браку {details.get('defect_number', '')}"
+                                 " — не откатывается автоматически")
+            continue
         if kind == "production.defect_decided":
             if row.aggregate_id in plan.defect_ids:
                 plan.audit_ids.add(row.id)
@@ -703,10 +753,10 @@ def _previous_status(session, task_id: UUID, moment: datetime, event_id: UUID) -
     return previous
 
 
-def _closure(session, task: ProductionTaskRow, moment: datetime, event_id: UUID) -> tuple[datetime, str, str]:
+def _closure(session, task: ProductionTaskRow, moment: datetime, event_id: UUID) -> tuple[datetime, str, str, int]:
     """Закрытие, к которому возвращает откат «Вернуть в работу»: последнее «Выполнено» / «Сдано» до откатываемого
-    события — его момент, автор и основание (из события; без него — сдача у отданного площадке, иначе этапы). Без
-    события в журнале — как миграция 0239: момент создания задания."""
+    события — его момент, автор, основание (из события; без него — сдача у отданного площадке, иначе этапы) и
+    недостача (0263, `short` события; нет — 0). Без события в журнале — как миграция 0239: момент создания задания."""
     closing = None
     for item in session.scalars(select(AuditEventRow).where(
         AuditEventRow.aggregate_id == task.id, AuditEventRow.event_type.in_(CLOSING_TYPES),
@@ -716,13 +766,14 @@ def _closure(session, task: ProductionTaskRow, moment: datetime, event_id: UUID)
         closing = item
     basis = FinishBasis.DELIVERY.value if task.handed_to else FinishBasis.STAGES.value
     if closing is None:
-        return task.created_at, "ERP (откат теста)", basis
+        return task.created_at, "ERP (откат теста)", basis, 0
     stored = (closing.details or {}).get("basis")
     if stored in {item.value for item in FinishBasis}:
         basis = stored
     elif closing.event_type == "production.delivered":
         basis = FinishBasis.DELIVERY.value
-    return closing.occurred_at, closing.actor_name or "ERP (откат теста)", basis
+    short = (closing.details or {}).get("short") if basis == FinishBasis.STAGES.value else 0
+    return closing.occurred_at, closing.actor_name or "ERP (откат теста)", basis, short if isinstance(short, int) else 0
 
 
 def _plan_status_revert(session, scope: Scope, plan: Plan, read: _Reader, row, state) -> None:
@@ -785,16 +836,17 @@ def _plan_stage_revert(session, plan: Plan, row) -> None:
 
 
 def _bump(session: Session, task_ids: Iterable[UUID], status: dict[UUID, str],
-          closure: dict[UUID, tuple[datetime, str, str]]) -> None:
+          closure: dict[UUID, tuple[datetime, str, str, int]]) -> None:
     for task_id in task_ids:
         task = session.get(ProductionTaskRow, task_id)
         if task is None:
             continue
         if task_id in status:
             task.status = status[task_id]
-            # Закрытие есть ровно у «Выполнено» (CHECK 0239): другой статус — без него, «Выполнено» — из журнала.
-            task.finished_at, task.finished_by, task.finish_basis = (
-                closure[task_id] if task.status == ProductionStatus.DONE.value else (None, None, None)
+            # Закрытие есть ровно у «Выполнено» (CHECK 0239, недостача — CHECK 0263): другой статус — без него,
+            # «Выполнено» — из журнала.
+            task.finished_at, task.finished_by, task.finish_basis, task.finished_short = (
+                closure[task_id] if task.status == ProductionStatus.DONE.value else (None, None, None, 0)
             )
         task.version = task.version + 1
 
@@ -811,6 +863,10 @@ def execute(session: Session, plan: Plan, scope: Scope, now: datetime) -> None:
             select(ProductionTaskRow).where(ProductionTaskRow.id.in_(plan.tasks))
             .order_by(ProductionTaskRow.id).with_for_update().execution_options(populate_existing=True)
         ).all()
+    if plan.output_ids:
+        # Сдача после доработки ссылается на брак (0263), брак — на сдачу: связь снимается до удаления брака.
+        session.execute(update(ProductionOutputRow).where(ProductionOutputRow.id.in_(plan.output_ids))
+                        .values(rework_of_defect_id=None))
     if plan.decision_ids:
         session.execute(delete(ProductionDefectDecisionRow).where(ProductionDefectDecisionRow.id.in_(plan.decision_ids)))
     if plan.defect_ids:

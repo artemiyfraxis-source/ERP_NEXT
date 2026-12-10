@@ -10,7 +10,7 @@ import re
 from typing import Callable, Sequence
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, event, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, delete, func, or_, select, text, update, false
+from sqlalchemy import JSON, event, Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer, LargeBinary, Numeric, String, Text, UniqueConstraint, Uuid, and_, case, delete, func, or_, select, text, update, false
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Mapped, Session, aliased, mapped_column, relationship, sessionmaker, validates
 
@@ -93,6 +93,15 @@ TASK_FINISHED_CHECK = (
     "OR (status <> 'Выполнено' AND finished_at IS NULL AND finished_by IS NULL AND finish_basis IS NULL)"
 )
 TASK_FINISH_BASIS_CHECK = "finish_basis IS NULL OR finish_basis IN ('stages', 'delivery', 'shipment')"
+# Миграция 0263: недостача закрытого задания — только у «Выполнено» по этапам и не больше тиража.
+TASK_SHORT_CHECK = (
+    "finished_short >= 0 AND finished_short <= quantity "
+    "AND (finished_short = 0 OR (status = 'Выполнено' AND finish_basis = 'stages'))"
+)
+# Миграция 0263: сдача после доработки — только годные, без сессии работы.
+OUTPUT_REWORK_CHECK = (
+    "rework_of_defect_id IS NULL OR (defect_quantity = 0 AND good_quantity > 0 AND session_id IS NULL)"
+)
 
 
 class ProductionTaskRow(Base):
@@ -118,6 +127,7 @@ class ProductionTaskRow(Base):
         # Миграция 0239: момент, автор и основание закрытия есть ровно у выполненного задания.
         CheckConstraint(TASK_FINISHED_CHECK, name="ck_production_tasks_finished"),
         CheckConstraint(TASK_FINISH_BASIS_CHECK, name="ck_production_tasks_finish_basis"),
+        CheckConstraint(TASK_SHORT_CHECK, name="ck_production_tasks_finished_short"),
         # Миграция 0113: один номер запуска на КБ — два запуска одной КБ из одного состояния не создадут два задания.
         Index("ux_production_tasks_techcard_launch_seq", "techcard_id", "launch_seq", unique=True),
     )
@@ -156,6 +166,8 @@ class ProductionTaskRow(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     finished_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     finish_basis: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # Недостача (0263): изделий тиража финальный этап не сдал годными, когда задание закрыли с подтверждением.
+    finished_short: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
 
     __mapper_args__ = {"version_id_col": version, "version_id_generator": False}
 
@@ -492,7 +504,10 @@ class ProductionWorkMaterialInputRow(Base):
 class ProductionOutputRow(Base):
     __tablename__ = "production_outputs"
     # An output is replaced at most once: a correction always targets the head of its chain.
-    __table_args__ = (Index("ux_production_outputs_correction_of_id", "correction_of_id", unique=True),)
+    __table_args__ = (
+        Index("ux_production_outputs_correction_of_id", "correction_of_id", unique=True),
+        CheckConstraint(OUTPUT_REWORK_CHECK, name="ck_production_outputs_rework"),
+    )
     id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True)
     session_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_work_sessions.id", ondelete="RESTRICT"), nullable=True, unique=True)
     task_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_tasks.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -505,6 +520,11 @@ class ProductionOutputRow(Base):
     defect_quantity: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
     output_box_id: Mapped[UUID] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_boxes.id", ondelete="RESTRICT"), nullable=False, index=True)
     correction_of_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey("production_outputs.id", ondelete="RESTRICT"), nullable=True)
+    # Сдача после доработки (0263): годные по записи брака с решением «Доработка». Брак ссылается на выход, выход —
+    # на брак: ограничение отдельным ALTER (use_alter).
+    rework_of_defect_id: Mapped[UUID | None] = mapped_column(Uuid(as_uuid=True), ForeignKey(
+        "production_defects.id", name="fk_production_outputs_rework_of_defect", use_alter=True,
+    ), nullable=True, index=True)
 
 
 WORK_TIME_EVENTS = tuple(item.value for item in WorkEvent)
@@ -1146,6 +1166,7 @@ class SqlAlchemyProductionRepository:
             transfer_batch=row.transfer_batch, early_quantity=row.early_quantity, team=tuple(teams.get(row.id, ())),
             finished_at=row.finished_at, finished_by=row.finished_by,
             finish_basis=FinishBasis(row.finish_basis) if row.finish_basis else None,
+            finished_short=row.finished_short or 0,
         ) for row in rows]
 
     def get(self, task_id: UUID) -> ProductionTask | None:
@@ -1341,6 +1362,7 @@ class SqlAlchemyProductionRepository:
         row.finished_at = task.finished_at
         row.finished_by = task.finished_by
         row.finish_basis = task.finish_basis.value if task.finish_basis else None
+        row.finished_short = task.finished_short
         try:
             self.session.flush()
         except IntegrityError as error:
@@ -2105,10 +2127,58 @@ class SqlAlchemyOutputRepository:
         return [self._domain(row) for row in rows]
 
     def total_for_operation(self, operation_id: UUID) -> Decimal:
+        """Сделано операцией (годные + брак) без доработанного: сдача после доработки — те же штуки из брака, а не
+        новые (0263), тираж ими не превысить."""
+        reworked = case((ProductionOutputRow.rework_of_defect_id.is_not(None), ProductionOutputRow.good_quantity), else_=0)
         value = self.session.scalar(select(func.coalesce(
-            func.sum(ProductionOutputRow.good_quantity + ProductionOutputRow.defect_quantity), 0,
+            func.sum(ProductionOutputRow.good_quantity + ProductionOutputRow.defect_quantity - reworked), 0,
         )).where(ProductionOutputRow.operation_id == operation_id, self._active()))
         return Decimal(value or 0)
+
+    def reworked(self, defect_id: UUID) -> Decimal:
+        """Сдано после доработки по записи брака — по всей цепочке записей брака её сдачи (действующие сдачи): запись,
+        заменённая исправлением, и заменившая её — один брак (ревью #1344, блокер)."""
+        row = self.session.get(ProductionDefectRow, defect_id)
+        if row is None:
+            return Decimal(0)
+        chains = defect_chains(self.session, (row.task_id,))
+        own = chains.get(defect_id)
+        return self._reworked_of([item for item, chain in chains.items() if chain == own] or [defect_id])
+
+    def reworked_along(self, output_ids: tuple[UUID, ...]) -> Decimal:
+        """Сдано после доработки по всем записям брака этих выработок (цепочка исправлений одной сдачи)."""
+        if not output_ids:
+            return Decimal(0)
+        return self._reworked_of(list(self.session.scalars(select(ProductionDefectRow.id).where(
+            ProductionDefectRow.output_id.in_(output_ids)))))
+
+    def _reworked_of(self, defect_ids: list[UUID]) -> Decimal:
+        if not defect_ids:
+            return Decimal(0)
+        value = self.session.scalar(select(func.coalesce(func.sum(ProductionOutputRow.good_quantity), 0)).where(
+            ProductionOutputRow.rework_of_defect_id.in_(defect_ids), self._active()))
+        return Decimal(value or 0)
+
+
+def defect_chains(session: Session, task_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+    """Цепочки записей брака заданий: id записи → первая выработка её сдачи (корень цепочки исправлений). Записи с одним
+    корнем — один брак одной сдачи: исправление заменяет запись новой (`mark_replaced`), доработанное по старой
+    считается и за новую (ревью #1344)."""
+    ids = list(dict.fromkeys(task_ids))
+    if not ids:
+        return {}
+    parent = dict(session.execute(select(ProductionOutputRow.id, ProductionOutputRow.correction_of_id).where(
+        ProductionOutputRow.task_id.in_(ids))).all())
+
+    def root(output_id: UUID) -> UUID:
+        seen = set()
+        while parent.get(output_id) is not None and output_id not in seen:
+            seen.add(output_id)
+            output_id = parent[output_id]
+        return output_id
+
+    return {defect_id: root(output_id) for defect_id, output_id in session.execute(
+        select(ProductionDefectRow.id, ProductionDefectRow.output_id).where(ProductionDefectRow.task_id.in_(ids)))}
 
 
 class SqlAlchemyWorkLogRepository:
@@ -2186,6 +2256,20 @@ class SqlAlchemyConsumptionRepository:
 
     def add(self, edge: ConsumptionEdge) -> None:
         self.session.add(ProductionConsumptionRow(**edge.__dict__))
+
+    def flows(self, task_ids: Sequence[UUID]) -> dict[tuple[UUID, UUID], Decimal]:
+        """Нетто взятого по рёбрам графа: (операция-источник, операция-потребитель) → штук источника, которые
+        потребитель взял в свои коробки (исправления — со знаком). Только коробки этих заданий."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return {}
+        source, target = aliased(ProductionBoxRow), aliased(ProductionBoxRow)
+        rows = self.session.execute(select(
+            source.operation_id, target.operation_id, func.sum(ProductionConsumptionRow.quantity),
+        ).join(source, source.id == ProductionConsumptionRow.source_box_id).join(
+            target, target.id == ProductionConsumptionRow.target_box_id,
+        ).where(target.task_id.in_(ids)).group_by(source.operation_id, target.operation_id))
+        return {(source_id, target_id): Decimal(quantity or 0) for source_id, target_id, quantity in rows}
 
     def net_into(self, target_box_id: UUID, output_ids: tuple[UUID, ...]) -> list[WorkInput]:
         """Net pieces the given outputs took into a box, per source box, oldest source first.
@@ -2347,6 +2431,35 @@ class SqlAlchemyDefectRepository:
             ProductionDefectRow.created_at.desc(), ProductionDefectRow.id.desc(),
         ).limit(limit))
         return [self._domain(row) for row in rows]
+
+    def for_tasks(self, task_ids: Sequence[UUID]) -> list[DefectRecord]:
+        """Записи брака заданий (кроме заменённых исправлением), старые первыми."""
+        ids = list(dict.fromkeys(task_ids))
+        if not ids:
+            return []
+        rows = self.session.scalars(select(ProductionDefectRow).where(
+            ProductionDefectRow.task_id.in_(ids), ProductionDefectRow.replaced_by_output_id.is_(None),
+        ).order_by(ProductionDefectRow.created_at, ProductionDefectRow.number))
+        return [self._domain(row) for row in rows]
+
+    def chain_heads(self, task_ids: Sequence[UUID]) -> dict[UUID, UUID]:
+        """Каждая запись брака заданий → действующая (не заменённая) запись её цепочки (`defect_chains`); у цепочки без
+        действующей записи (исправили до нуля брака) ключей нет. Доработанное по заменённой записи — за действующую."""
+        chains = defect_chains(self.session, task_ids)
+        if not chains:
+            return {}
+        active = {chains[defect_id]: defect_id for defect_id in self.session.scalars(select(ProductionDefectRow.id).where(
+            ProductionDefectRow.id.in_(list(chains)), ProductionDefectRow.replaced_by_output_id.is_(None)))}
+        return {defect_id: active[chain] for defect_id, chain in chains.items() if chain in active}
+
+    def dispositions(self, defect_ids: Sequence[UUID]) -> dict[UUID, DefectDisposition]:
+        """Решения по записям брака: id → «Доработка» / «Списание» / «Использовать как есть» (нет решения — нет ключа)."""
+        ids = list(dict.fromkeys(defect_ids))
+        if not ids:
+            return {}
+        rows = self.session.execute(select(ProductionDefectDecisionRow.defect_id, ProductionDefectDecisionRow.disposition)
+                                    .where(ProductionDefectDecisionRow.defect_id.in_(ids)))
+        return {defect_id: DefectDisposition(value) for defect_id, value in rows}
 
     def reserve_number(self) -> str:
         row = self.session.scalar(select(ProductionSequenceRow).where(

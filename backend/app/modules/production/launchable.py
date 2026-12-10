@@ -414,13 +414,17 @@ def route_from_document(document: Mapping[str, Any] | None) -> tuple[RouteStep, 
 
 
 def launched_quantity(tasks: Iterable[ProductionTask]) -> dict[str, int]:
-    """«Уже запущено N шт»: quantities of non-cancelled tasks per kit position (kit_stage_key)."""
+    """«Уже запущено N шт»: quantities of non-cancelled tasks per kit position (kit_stage_key). A task closed «Выполнено»
+    with a confirmed shortfall (`finished_short`, 0263) counts as launched without it: the missing pieces return to the
+    КБ's «остаток к запуску» and the master may launch them by a normal «Запустить» (review #1344) — launched + remainder
+    never exceeds the КБ run."""
     result: dict[str, int] = {}
     for task in tasks:
         if task.status is ProductionStatus.CANCELLED:
             continue
         key = kit_stage_key(task.project, task.item)
-        result[key] = result.get(key, 0) + task.quantity
+        short = getattr(task, "finished_short", 0) if task.status is ProductionStatus.DONE else 0
+        result[key] = result.get(key, 0) + task.quantity - short
     return result
 
 

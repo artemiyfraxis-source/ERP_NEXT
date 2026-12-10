@@ -9,6 +9,8 @@ import { JobPanel } from "./JobPlan";
 import { StatusChip } from "./StatusChip";
 import { deadlineChips, feedsText, isNetwork, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { hours } from "./productionShared";
+import { ReworkList, ShortCloseWindow } from "./TaskShortfall";
+import { taskShortfall, type ShortTask } from "./productionShortApi";
 
 // Мастер площадки ставит только своих (назначенных раньше оставляем, чтобы были видны); без площадки — всех.
 export function ownSite(operators: ProductionOperator[], site: string, task: ProductionTask | null) {
@@ -55,6 +57,10 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
   // «Выполнено» у цеха — когда финальный этап сдал тираж (сервер проверяет то же); у площадки — по «Сдано N шт».
   const final = task.operations.find((item) => item.final) ?? task.operations[task.operations.length - 1];
   const finalDone = Boolean(final) && Number(final.fact?.good ?? 0) >= Number(final.required_quantity ?? task.quantity);
+  // Финальный этап сдал часть тиража (брак выше по этапам): мастер закрывает с недостачей, подтвердив число в окне.
+  const shortfall = taskShortfall(task as ShortTask);
+  const [closingShort, setClosingShort] = useState(false);
+  const refresh = (result?: unknown) => mutate(`short:${task.id}`, async () => result);
   const nameOf = (id: string) => operators.find((operator) => operator.id === id)?.name ?? id;
   const operation = task.operations.find((item) => item.id === operationId) ?? null;
   const rows: GanttRow[] = task.operations.map((item) => ({
@@ -76,7 +82,7 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
   return <div className="panel production-card">
     <button className="secondary small" onClick={back}>← Экран мастера</button>
     <div className="procurement-title">
-      <div><strong>{task.number} · {taskItemLabel(task)}{task.name ? ` · ${task.name}` : ""}</strong><small>кол-во {task.quantity}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{project?.deadline ? ` · дедлайн проекта ${formatDay(project.deadline)}` : ""} · запущено {formatMoment(task.created_at)}{task.handed_to ? ` · отдано в ${task.handed_to}` : ""}{edit && !task.handed_to ? " · нажмите на операцию, чтобы назначить операторов" : ""}</small>
+      <div><strong>{task.number} · {taskItemLabel(task)}{task.name ? ` · ${task.name}` : ""}</strong><small>кол-во {task.quantity}{task.deadline ? ` · срок задания ${formatDay(task.deadline)}` : ""}{project?.deadline ? ` · дедлайн проекта ${formatDay(project.deadline)}` : ""} · запущено {formatMoment(task.created_at)}{task.handed_to ? ` · отдано в ${task.handed_to}` : ""}{done && (task as ShortTask).finished_short ? ` · закрыто с недостачей ${(task as ShortTask).finished_short} шт` : ""}{edit && !task.handed_to ? " · нажмите на операцию, чтобы назначить операторов" : ""}</small>
         {!done && !cancelled && <div className="task-deadlines">{deadlineChips(project, task.deadline).map((chip) => <StatusChip key={chip.kind} tone={chip.tone} title={chip.title}>{chip.text}</StatusChip>)}</div>}</div>
       <StatusChip status={task.status} />
     </div>
@@ -84,12 +90,15 @@ export function TaskDetail({ task, project, initialOperationId = "", tasks, oper
     {canEdit && <div className="page-actions">
       {edit && !task.handed_to && <SchedulePlanner task={task} operators={operators} busy={Boolean(busy)} mutate={mutate} />}
       {edit && !task.handed_to && finalDone && <button className="primary small" disabled={Boolean(busy)} onClick={() => void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, true))}>Отметить «Выполнено»</button>}
+      {edit && !task.handed_to && !finalDone && shortfall.good > 0 && <button className="secondary small" disabled={Boolean(busy)} onClick={() => setClosingShort(true)}>Выполнено с недостачей {shortfall.short} шт…</button>}
       {done && <button className="secondary small" disabled={Boolean(busy)} onClick={() => {
         if (!window.confirm(`Вернуть задание ${task.number} в работу?`)) return;
         void mutate(`done:${task.id}`, () => productionApi.setDone(task.id, task.version, false));
       }}>Вернуть в работу</button>}
       {!done && <button className="secondary small" disabled={Boolean(busy)} onClick={toggleCancel}>{cancelled ? "Вернуть в работу" : "Отменить задание"}</button>}
     </div>}
+    {!cancelled && !task.handed_to && <ReworkList task={task as ShortTask} canAct={edit} refresh={refresh} />}
+    {closingShort && <ShortCloseWindow task={task as ShortTask} close={() => setClosingShort(false)} refresh={refresh} />}
     {!cancelled && <JobPanel task={task} operators={operators} canEdit={canEdit} busy={Boolean(busy)} mutate={mutate} />}
     <Gantt rows={rows} labelHead="Операция" week={week} onWeekChange={setWeek} holidays={holidays} />
     {operation && edit && <AssignCard
