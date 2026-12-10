@@ -59,3 +59,23 @@
   .pw-body input, .pw-body select, .pw-body textarea { min-height: 44px; }
   .pw-body .link-button, .pw-body .secondary.small { min-height: 44px; }
 }
+
+/* Телефон: лот в окне ГРН — карточка без боковой прокрутки (как «Мои дела» на главной): ГРН и «Доступно» в первой строке,
+   Склад · Место · Пакет и название ниже, «Выбрать» на всю ширину (≥44 px) — действие остаётся в строке. */
+@media (max-width: 640px) {
+  .page-window .table-wrap:has(.lot-table) { overflow-x: visible; }
+  .lot-table, .lot-table tbody, .lot-table tr, .lot-table td { display: block; }
+  .lot-table thead { display: none; }
+  .lot-table tr { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; padding: 10px 12px; }
+  .lot-table tr::after { content: ""; order: 3; flex-basis: 100%; height: 0; }
+  .lot-table td { padding: 0; border: 0; min-width: 0; white-space: normal; }
+  .lot-table .lot-grn { order: 1; flex: 1 1 0; font-weight: 600; overflow-wrap: anywhere; }
+  .lot-table .lot-avail { order: 2; flex: 0 0 auto; text-align: right; }
+  .lot-table .lot-wh { order: 4; }
+  .lot-table .lot-loc { order: 5; }
+  .lot-table .lot-pkg { order: 6; }
+  .lot-table .lot-loc::before, .lot-table .lot-pkg:not(:empty)::before { content: "· "; color: var(--muted-foreground); }
+  .lot-table .lot-name { order: 7; flex-basis: 100%; overflow-wrap: anywhere; }
+  .lot-table .lot-act { order: 8; flex-basis: 100%; margin-top: 8px; }
+  .lot-table .lot-act button { width: 100%; min-height: 44px; }
+}
