@@ -1,0 +1,119 @@
+/* «Поставка» (mockup 03, walk 09.12): header strip, the table of lines with «Место», the pinned bottom row with one
+   «Принять N позиций…». The window is 1280 wide; the body scrolls, the top and the bottom row stay. */
+.page-window > .panel.wr-window { display: flex; flex-direction: column; max-height: calc(100vh - 32px); margin: 0; padding: 0; }
+.wr-top { display: flex; align-items: center; gap: 12px; padding: 12px 16px 12px 24px; border-bottom: 1px solid var(--border); }
+.wr-top h2 { margin: 0; font-size: 18px; }
+.wr-top-sub { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+.wr-resume { display: flex; flex-direction: row !important; align-items: center; gap: 8px; color: var(--muted-foreground); font-size: 13px; font-weight: 400; white-space: nowrap; }
+.wr-resume select { width: 220px; height: 32px; font-size: 13px; }
+.wr-body { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 16px 24px 8px; }
+.wr-fields { min-width: 0; margin: 0; padding: 0; border: 0; }
+
+.wr-head { display: grid; grid-template-columns: 96px minmax(160px, 1.1fr) minmax(130px, .8fr) 140px minmax(250px, 1.4fr) minmax(300px, 1.6fr); gap: 8px 12px; align-items: start; }
+.wr-head label, .wr-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.wr-head input, .wr-head select, .wr-more input { width: 100%; min-width: 0; height: 32px; padding: 4px 8px; font-size: 13px; }
+.wr-head input.rg-bad { border-color: var(--tone-danger); background: var(--bg-red-6); }
+.wr-field-label { font-size: 12px; color: var(--muted-foreground); }
+.wr-field-error { color: var(--tone-danger); font-size: 12px; line-height: 1.3; }
+.wr-scan { display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; min-height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: var(--control-radius, 8px); background: var(--card); font-size: 13px; }
+.wr-scan.is-bad { border-color: var(--tone-danger); background: var(--bg-red-6); }
+.wr-scan-file { color: var(--foreground); white-space: nowrap; }
+.wr-scan-file a { margin-left: 4px; }
+.wr-scan-none { color: var(--muted-foreground); }
+.wr-scan .rg-link { font-size: 13px; padding: 4px; }
+
+.wr-more { margin: 8px 0 0; }
+.wr-more > summary { display: inline-block; padding: 4px 0; color: var(--primary); font-size: 13px; }
+.wr-more-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px 12px; margin: 8px 0; }
+.wr-more-grid label { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; color: var(--muted-foreground); }
+.wr-more-grn { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin: 0 0 8px; }
+.wr-more-grn .grn-fields { margin: 0; }
+
+.wr-window .wr-table-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin: 16px 0 8px; }
+.wr-window .wr-table-tools .rg-link { font-size: 13px; }
+.wr-window .wr-scroll { max-height: none; min-height: 0; overflow: auto; }
+.wr-window .wr-table { min-width: 0; }
+.wr-window .wr-table.is-wide { min-width: 1660px; }
+.wr-window .wr-table th { font-size: 12px; font-weight: 500; color: var(--muted-foreground); text-align: left; }
+.wr-window .wr-table input, .wr-window .wr-table select { width: 100%; height: 32px; }
+.wr-window .wr-table input::placeholder { color: var(--muted-foreground); opacity: .6; font-style: normal; }
+.wr-window .wr-table td.wr-col-quantity input, .wr-window .wr-table td.wr-col-labels input, .wr-window .wr-table th.wr-col-quantity, .wr-window .wr-table th.wr-col-labels { text-align: right; font-variant-numeric: tabular-nums; }
+.wr-window .wr-table td.wr-col-article input, .wr-window .wr-table td.wr-col-place input { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; font-variant-numeric: tabular-nums slashed-zero; }
+.wr-window .wr-table input.wr-auto { color: var(--muted-foreground); font-style: italic; }
+.wr-window .wr-table input.wr-auto:focus { color: var(--foreground); font-style: normal; }
+/* an empty «Срок годности» is quiet until it is clicked: twelve «дд.мм.гггг» hints read as twelve values */
+.wr-window .wr-table input.wr-date-empty:not(:focus)::-webkit-datetime-edit { color: transparent; }
+.wr-window .wr-table input.wr-date-empty:not(:focus)::-webkit-calendar-picker-indicator { opacity: .35; }
+.wr-ro { display: block; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; line-height: 32px; }
+.wr-window .wr-table td.wr-col-quantity .wr-ro, .wr-window .wr-table td.wr-col-labels .wr-ro { text-align: right; font-variant-numeric: tabular-nums; }
+.wr-window .wr-table td.wr-col-article .wr-ro, .wr-window .wr-table td.wr-col-place .wr-ro { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
+.wr-col-article { width: 150px; } .wr-col-name { width: auto; } .wr-col-quantity { width: 76px; } .wr-col-unit { width: 56px; }
+.wr-col-item_type { width: 140px; } .wr-col-place { width: 84px; } .wr-col-labels { width: 72px; } .wr-col-expiry_date { width: 128px; }
+.wr-col-manufacturer { width: 120px; } .wr-col-series { width: 110px; } .wr-col-purpose { width: 100px; } .wr-col-datasheet { width: 100px; }
+.wr-col-certificate { width: 90px; } .wr-col-grn { width: 150px; } .wr-col-status { width: 230px; } .wr-col-del { width: 36px; }
+.wr-window .wr-table td.wr-col-status { padding: 0 8px; white-space: normal; }
+.wr-window .wr-table td.wr-col-del { text-align: center; }
+/* № and Артикул stay at the left edge, «Проверка» at the right one when «Ещё колонки» make the table scroll */
+.wr-window .wr-table .wr-stick { position: sticky; z-index: 1; background: var(--card); }
+.wr-window .wr-table th.wr-stick { z-index: 4; background: var(--accent); }
+.wr-window .wr-table .wr-stick-no { left: 0; width: 40px; min-width: 40px; }
+.wr-window .wr-table .wr-stick-article { left: 40px; }
+.wr-window .wr-table .wr-stick-status { right: 36px; }
+.wr-window .wr-table .wr-stick-del { right: 0; }
+.wr-window .wr-table.is-wide .wr-stick-article { box-shadow: 3px 0 4px -3px rgba(0, 26, 24, .25); }
+.wr-window .wr-table.is-wide .wr-stick-status { box-shadow: -3px 0 4px -3px rgba(0, 26, 24, .25); }
+.wr-window .wr-table tbody tr:nth-child(even) .wr-stick { background: color-mix(in srgb, var(--accent) 35%, var(--card)); }
+.wr-window .wr-table tbody tr:hover .wr-stick { background: color-mix(in srgb, var(--primary) 7%, var(--card)); }
+.wr-window .wr-table tbody tr.wr-done .wr-stick { background: color-mix(in srgb, var(--primary) 6%, var(--card)); }
+.wr-done { background: color-mix(in srgb, var(--primary) 6%, transparent) !important; }
+
+.wr-status { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 12px; line-height: 1.35; padding: 4px 0; }
+.wr-status .rg-link { padding: 0; }
+.wr-status-ok, .wr-accepted { color: var(--tone-ok); font-weight: 600; }
+.wr-accepted { font-family: ui-monospace, Consolas, monospace; font-variant-numeric: tabular-nums slashed-zero; }
+.wr-status-bad { color: var(--tone-danger); }
+.wr-status-warn { color: var(--tone-warn); }
+.wr-del { font-size: 16px; line-height: 1; color: var(--muted-foreground) !important; opacity: .45; }
+.wr-window .wr-table tbody tr:hover .wr-del, .wr-window .wr-table tbody tr:focus-within .wr-del, .wr-del:focus-visible { opacity: 1; }
+.wr-del:hover { color: var(--tone-danger); text-decoration: none; }
+
+.wr-sub-row td { padding: 4px 8px !important; background: color-mix(in srgb, var(--accent) 50%, var(--card)); white-space: normal !important; }
+.wr-sub { position: sticky; left: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; max-width: 1180px; font-size: 13px; }
+.wr-sub .grn-fields { margin: 0; }
+.wr-check, .wr-inline { display: inline-flex !important; flex-direction: row !important; align-items: center; gap: 8px; min-height: 40px; font-size: 13px; color: var(--foreground); }
+.wr-check input { width: 20px; height: 20px; margin: 0; padding: 0; }
+.wr-inline select { width: 180px; }
+.wr-inline input { width: 100px; text-align: right; }
+.wr-tall { min-height: 40px; }
+
+.wr-place-hint { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 8px 0 0; font-size: 13px; }
+.wr-place-hint .page-sub, .wr-place-hint .warning-inline { margin: 0; }
+.wr-place-hint .rg-link { font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+.wr-note { margin: 8px 0 0; }
+
+.wr-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 24px; border-top: 1px solid var(--border); background: var(--card); border-radius: 0 0 12px 12px; }
+.wr-count { color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+.wr-count b { color: var(--foreground); font-weight: 600; }
+.wr-count b.wr-count-bad { color: var(--tone-danger); }
+
+.page-window > .panel.wr-ask { margin: 0; padding: 24px; }
+.wr-ask h2 { margin: 0 0 8px; font-size: 18px; }
+.wr-ask p { margin: 0 0 16px; }
+.wr-ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+@media (max-width: 1240px) {
+  .wr-head { grid-template-columns: 96px minmax(0, 1.4fr) minmax(0, 1fr) 140px; }
+  .wr-head > .wr-scan-field { grid-column: span 2; }
+  .wr-head > label:last-child { grid-column: span 2; }
+  .wr-more-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .wr-window .wr-table { min-width: 930px; }
+  .wr-col-article { width: 124px; } .wr-col-quantity { width: 68px; } .wr-col-unit { width: 52px; } .wr-col-item_type { width: 112px; }
+  .wr-col-place { width: 72px; } .wr-col-labels { width: 60px; } .wr-col-expiry_date { width: 122px; } .wr-col-status { width: 150px; }
+}
+@media (pointer: coarse) {
+  .wr-head input, .wr-head select, .wr-more input, .wr-window .wr-table input, .wr-window .wr-table select, .wr-scan { min-height: 44px; height: 44px; }
+  .wr-ro { line-height: 44px; }
+  .wr-scan .rg-link, .wr-status .rg-link, .wr-window .wr-table-tools .rg-link, .wr-del { min-height: 44px; padding: 0 8px; }
+  .wr-foot button { min-height: 44px; }
+  .wr-del { opacity: 1; }
+}
