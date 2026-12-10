@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
-import { COLUMNS, foldedByDefault, handedCount, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
+import { COLUMNS, distinctKbNames, foldedByDefault, handedCount, matchesFilter, NO_FILTER, PAGE_SIZE, productionGroups, todoView, type BoardCard, type BoardFilter, type BoardRights, type CardAction, type ColumnId, type KbRow } from "./intakeBoard";
 import { plural } from "./format";
 import { StatusChip } from "./StatusChip";
 
@@ -29,8 +29,10 @@ export interface CardRightsView extends Pick<BoardRights, "canManage" | "canWare
 
 function KbList({ rows, rights, onPrint }: { rows: KbRow[]; rights: CardRightsView; onPrint: (grn: string) => void }) {
   const grns = rows.some((row) => row.grns.length > 0); const names = rows.some((row) => row.name); const notes = rows.some((row) => row.note);
-  return <table className="kb-list"><tbody>{rows.map((row) => <tr key={row.index}>
-    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{row.name}</td>}<td className="n">{row.qty}</td>
+  // Имена одной карточки часто начинаются одинаково («Кабельная сборка …»): на карточке — различающаяся часть.
+  const shown = distinctKbNames(rows.map((row) => row.name));
+  return <table className="kb-list"><tbody>{rows.map((row, at) => <tr key={row.index}>
+    <td className="kb">{row.index}</td>{names && <td className="nm" title={row.name}>{shown[at]}</td>}<td className="n">{row.qty}</td>
     {grns && <td>{row.grns.map((grn, index) => <Fragment key={grn}>{index > 0 && ", "}<GrnLink grn={grn} canPrint={rights.canPrint} onPrint={onPrint} /></Fragment>)}</td>}
     {notes && <td className="muted">{row.note}</td>}
     <td className="st">{row.pill && <span className={`pill ${row.pill.tone}`}>{row.pill.text}</span>}</td></tr>)}</tbody></table>;
@@ -77,10 +79,12 @@ function Card({ card, busy, rights, onOpen, onAction, onPrint, menu }: {
   const action = card.action && !card.action.disabled ? card.action : null;
   const pl = card.code ? <span className="board-card-pl" title="Упаковочный лист">{card.code}</span> : null;
   const compact = card.closed;
+  // Строка 1 — проект, PL и «⋯»; заказчик — своей строкой под ней (в узкой колонке рядом с PL он сжимался до «О…»).
+  // Закрытая карточка — одна строка (владелец 02.12): заказчик остаётся в ней.
   const head = <div className="board-card-head">
     {card.closed && <span className="board-card-closed tone-ok" role="img" title="Закрыта" aria-label="Закрыта">✓</span>}
     <button type="button" className="board-card-title" aria-label={`Открыть ${title}`} title={title} onClick={(event) => { event.stopPropagation(); onOpen(card); }}>
-      <strong>{card.project}</strong>{card.customer && <span className="board-card-customer"> · {card.customer}</span>}</button>
+      <strong>{card.project}</strong>{compact && card.customer && <span className="board-card-customer"> · {card.customer}</span>}</button>
     {pl}
     <CardMenu items={menu} label={title} />
   </div>;
@@ -88,6 +92,7 @@ function Card({ card, busy, rights, onOpen, onAction, onPrint, menu }: {
   const view = todoView(card, rights);
   return <article className="board-card" data-column={card.column} data-card={card.id} onClick={() => onOpen(card)}>
     {head}
+    {card.customer && <div className="board-card-org" title={card.customer}>{card.customer}</div>}
     {card.kbRows.length > 0 ? <KbList rows={card.kbRows} rights={rights} onPrint={onPrint} />
       : <div className="board-card-kb"><span className="kb-line" title={card.kbLine}>{card.kbShort}</span>{card.brief && <span> · {card.brief}</span>}</div>}
     {card.more && <div className="kb-more">{card.more}</div>}
@@ -115,7 +120,8 @@ function Cards({ cards, busy, rights, onOpen, onAction, onPrint, menuOf, empty }
 
 const EMPTY: Record<ColumnId, string> = {
   production: "В производстве и ожидании ничего нет.", accepted: "Принятого и не упакованного нет.", packed: "Упакованного, которому не хватает данных, нет.",
-  to_ship: "Готового к отгрузке нет — нужны УПД, ТК и трек.", shipped: "Отгруженного за 30 дней нет.",
+  // Не «нужны УПД, ТК и трек»: самовывозу и своей доставке ТК и трек не нужны — чего не хватает, пишет карточка в «Упаковано».
+  to_ship: "Готового к отгрузке нет.", shipped: "Отгруженного за 30 дней нет.",
 };
 
 export function IntakeBoard({ cards, busy, rights, initial, picked, onOpen, onAction, onPrint, menuOf, columnTools, onJournal }: {

@@ -205,6 +205,9 @@
   text-align: left; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
 .board-card-title strong { font-variant-numeric: tabular-nums; }
 .board-card-customer { font-weight: 400; color: var(--muted-foreground); }
+/* Заказчик — своей строкой под проектом и PL: длинное название переносится на вторую строку, дальше «…» (целиком — в подсказке). */
+.board-card-org { display: -webkit-box; margin-top: -4px; overflow: hidden; color: var(--muted-foreground); line-height: 1.3; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .board-card-closed { flex: none; font-weight: 600; }
 .board-card-brief { flex: none; font-size: 12px; white-space: nowrap; }
 .board-group-head b { font-weight: 700; }

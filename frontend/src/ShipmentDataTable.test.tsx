@@ -36,7 +36,11 @@ const cellOf = (name: string) => screen.getByRole("button", { name: new RegExp(`
 it("columns follow the mock, no «Срок»; empty required cells are «внести» / «загрузить»", () => {
   render(<ShipmentDataTable shipments={[ship()]} rights={manager} reload={vi.fn()} />);
   const heads = screen.getAllByRole("columnheader").map((head) => head.textContent);
-  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес доставки", "Способ доставки", "ТК", "Тип УПД", "Файл УПД", "№ УПД", "Дата УПД", "Трек-номер"]);
+  expect(heads).toEqual(["Проект", "PL", "Стадия", "Организация", "Получатель", "Телефон", "Адрес", "Доставка", "ТК", "Тип УПД", "Файл УПД", "№ УПД", "Дата УПД", "Трек"]);
+  // Короткая шапка — полное имя поля в подсказке; «Проект» и «PL» закреплены слева при прокрутке вбок.
+  expect(screen.getByRole("columnheader", { name: "Адрес" })).toHaveAttribute("title", "Адрес доставки");
+  expect(screen.getByRole("columnheader", { name: "Проект" })).toHaveClass("sd-pin");
+  expect(screen.getByRole("columnheader", { name: "PL" })).toHaveClass("sd-pin");
   expect(cellOf("загрузить: Файл УПД")).toHaveTextContent("загрузить");
   expect(cellOf("внести: № УПД")).toHaveTextContent("внести");
 });

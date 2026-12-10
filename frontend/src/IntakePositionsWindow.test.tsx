@@ -88,3 +88,24 @@ describe("помощники", () => {
     expect(grnText(row)).toBe("ГП.26.0000126");
   });
 });
+
+describe("«Все позиции» → Excel", () => {
+  it("даты по-русски, файл УПД полной ссылкой, кнопки «Изменить» / «Открыть» в файле нет", async () => {
+    let blob: Blob | undefined;
+    vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:positions"; });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    const paper = shipment({ upd_type: "БУМАГА", upd_number: "17", upd_date: "2026-11-06", upd_url: "/api/shipping/files/f1", shipped_at: "2026-11-07T10:15:00" });
+    render(<IntakePositionsWindow {...props({ shipments: [paper] })} />);
+    fireEvent.click(screen.getByRole("button", { name: "Excel" }));
+    const text = new TextDecoder("utf-16le").decode(await blob!.arrayBuffer());
+    const [header, ...records] = text.trim().split("\r\n").map((line) => line.split("\t"));
+    expect(header).not.toContain("Действие");
+    expect(text).not.toMatch(/Изменить|Открыть/);
+    const record = records.find((line) => line[header.indexOf("КБ")] === "КБ3")!;
+    for (const [title, value] of Object.entries({ Создана: "05.11.2026", Отгружена: "07.11.2026", Срок: "02.12.2026", "Дата УПД": "06.11.2026",
+      "Файл УПД": new URL("/api/shipping/files/f1", window.location.origin).href })) {
+      expect(record[header.indexOf(title)], title).toBe(value);
+    }
+  });
+});

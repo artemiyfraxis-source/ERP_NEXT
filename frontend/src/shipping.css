@@ -225,6 +225,20 @@ button.ship-primary { min-height: 44px; padding: 10px 28px; font-size: 16px; fon
 .shipping-page .sd-grid th, .shipping-page .sd-grid td, .sd-grid .link-button { white-space: nowrap; }
 .sd-grid .link-button { padding: 0; }
 .sd-text { display: block; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+/* 16" (владелец: склад видит все данные сразу): длинные тексты — в одну строку до своей ширины, целиком — в подсказке;
+   при прокрутке вбок «Проект» и «PL» остаются слева. */
+.sd-table .table-scroll { max-width: 100%; }
+.sd-grid th, .sd-grid td { padding-left: 6px; padding-right: 4px; }
+.sd-grid td[data-key="receiver"] .sd-text { max-width: 152px; }
+.sd-grid td[data-key="shipping_point"] .sd-text { max-width: 128px; }
+.sd-grid td[data-key="contact"] .sd-text { max-width: 120px; }
+.sd-grid .sd-pin { position: sticky; z-index: 1; background: var(--card); }
+.sd-grid th.sd-pin { z-index: 2; background: var(--accent); }
+.sd-grid .sd-pin-1 { left: 0; width: 80px; min-width: 80px; max-width: 80px; }
+/* Номер проекта не обрезается: общая отправка нескольких проектов переносится по запятой. */
+.shipping-page .sd-grid td.sd-pin-1, .sd-grid td.sd-pin-1 { white-space: normal; }
+.sd-grid .sd-pin-2 { left: 80px; box-shadow: inset -1px 0 0 var(--border); }
+.sd-grid tr.sd-closed td.sd-pin { background: var(--card); }
 .sd-auto { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
 .stock-intake-form { border: 0; padding: 0; margin: 0; min-width: 0; }
 .stock-intake-info { display: grid; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--muted); font-size: 13px; }
