@@ -182,7 +182,7 @@ it("«Переместить» takes the new place; «Этикетка» shows t
   fireEvent.click(await within(card).findByRole("button", { name: "Этикетка" }));
   expect(within(card).getByAltText("Этикетка партии").getAttribute("src")).toMatch(`/api/stock/batches/${lot.id}/label.png`);
   fireEvent.click(within(card).getByRole("button", { name: "Печать" }));
-  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/label"))?.body).toEqual({ copies: 1 }));
+  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/label"))?.body).toEqual({ copies: 1, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), source: "lot_card" }));
 });
 
 it("view only: the lot is shown, no actions", async () => {

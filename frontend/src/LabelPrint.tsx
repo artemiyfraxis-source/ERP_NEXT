@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./labelPrint.css";
-import { api, failureText } from "./api";
+import { ApiError, api, failureText } from "./api";
+import { RepeatConfirm, repeatAsk, type PrintSource, type RepeatAsk } from "./LabelRepeat";
 
 /* «Печать этикеток ГРН», ported from Roller_Buyer `components/LabelPrint.tsx`: the printer settings card, a lot's label
    (preview exactly as the printer gets it, copies, «Печать») and the labels of what receiving has just put on stock.
@@ -42,9 +43,12 @@ export const labelsApi = {
   test: () => api<PrintResult>("/api/stock/labels/test", { method: "POST", body: "{}" }),
   /** `key` — the retry key: a repeat with it after a lost answer gets the same job, never a second print; `repeat` —
    *  «Ещё раз…», journaled as a reprint. */
-  printLot: (lotId: string, copies: number, key?: string, repeat = false) =>
+  printLot: (lotId: string, copies: number, key?: string, repeat = false, source?: PrintSource) =>
     api<PrintResult>(`/api/stock/batches/${encodeURIComponent(lotId)}/label`, { method: "POST",
-      body: JSON.stringify({ copies, ...(key ? { idempotency_key: key } : {}), ...(repeat ? { repeat: true } : {}) }) }),
+      body: JSON.stringify({ copies, ...(key ? { idempotency_key: key } : {}), ...(repeat ? { repeat: true } : {}),
+        ...(source ? { source } : {}) }) }),
+  /** How many label print jobs the lot has, whichever screen made them. */
+  lotPrints: (lotId: string) => api<{ prints: number }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label/prints`),
   findLot: (warehouse: string, grn: string, packageName: string) =>
     api<{ lot_id: string }>(`/api/stock/labels/lot?${new URLSearchParams({ warehouse, grn, package: packageName })}`),
 };
@@ -112,40 +116,65 @@ export function PrintOutcome({ result, error }: { result: PrintResult | null; er
 }
 
 /** A lot's label as the printer gets it, copies and «Печать». `readOnly` — preview only (view mode). */
-export function LotLabel({ lotId, readOnly = false, onPrinted }: { lotId: string; readOnly?: boolean; onPrinted?: (result: PrintResult) => void }) {
+export function LotLabel({ lotId, grn = "", readOnly = false, onPrinted }: { lotId: string; grn?: string; readOnly?: boolean; onPrinted?: (result: PrintResult) => void }) {
   const [copies, setCopies] = useState("1");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<PrintResult | null>(null);
   const [error, setError] = useState("");
+  // How many prints the lot has (any screen's): from the second one the button is «Ещё раз…» and asks first.
+  const [prints, setPrints] = useState(0);
+  const [ask, setAsk] = useState<RepeatAsk | null>(null);
+  // The retry key stays until a definite answer: a lost answer and a retry get the same job, never a second print.
+  const retry = useRef<{ request: string; key: string } | null>(null);
   // The balance may change between two prints: the preview is asked again after each one.
   const [stamp, setStamp] = useState(() => Date.now());
+  useEffect(() => {
+    let live = true;
+    labelsApi.lotPrints(lotId).then((answer) => { if (live) setPrints(answer.prints); }, () => undefined);
+    return () => { live = false; };
+  }, [lotId]);
 
-  async function print(event: FormEvent) {
-    event.preventDefault();
-    const count = copiesOf(copies);
-    if (count === null) { setError(`Копий — от 1 до ${COPIES_MAX}`); return; }
+  async function send(count: number, repeat: boolean) {
+    const request = `${lotId}:${count}:${repeat}`;
+    if (retry.current?.request !== request) retry.current = { request, key: crypto.randomUUID() };
+    const key = retry.current.key;
     setBusy(true);
     setError("");
     setResult(null);
     try {
-      const done = await labelsApi.printLot(lotId, count);
+      const done = await labelsApi.printLot(lotId, count, key, repeat, "lot_card");
+      retry.current = null;
       setResult(done);
+      setPrints((current) => current + 1);
       setStamp(Date.now());
       onPrinted?.(done);
     } catch (reason) {
+      // a refusal is an answer (no job): the next press is a new request; no answer — the same key goes again
+      if (reason instanceof ApiError) retry.current = null;
       setError(failureText(reason, "Этикетка не напечатана"));
     } finally {
       setBusy(false);
     }
   }
 
+  async function print(event: FormEvent) {
+    event.preventDefault();
+    const count = copiesOf(copies);
+    if (count === null) { setError(`Копий — от 1 до ${COPIES_MAX}`); return; }
+    let now = prints;
+    try { now = (await labelsApi.lotPrints(lotId)).prints; setPrints(now); } catch { /* the server decides the ordinal anyway */ }
+    if (now > 0) { setAsk(repeatAsk(now, count, grn || "этой партии", () => void send(count, true))); return; }
+    await send(count, false);
+  }
+
   return <div className="label-print">
     <img className="label-preview" src={lotLabelUrl(lotId, stamp)} alt="Этикетка партии" />
     {!readOnly && <form className="label-print-form" onSubmit={(event) => void print(event)}>
       <label>Копий<input className="label-copies" aria-label="Копий" inputMode="numeric" value={copies} onChange={(event) => setCopies(event.target.value)} /></label>
-      <button className="primary" disabled={busy}>{busy ? "Печатаю…" : "Печать"}</button>
+      <button className="primary" disabled={busy}>{busy ? "Печатаю…" : prints > 0 ? "Ещё раз…" : "Печать"}</button>
     </form>}
     <PrintOutcome result={result} error={error} />
+    <RepeatConfirm ask={ask} close={() => setAsk(null)} />
   </div>;
 }
 
@@ -323,6 +352,11 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
   const [stamp, setStamp] = useState(0);
   const [busy, setBusy] = useState("");
   const [outcome, setOutcome] = useState<Record<string, { result?: PrintResult; error?: string }>>({});
+  // How many prints each lot has (any screen's); above zero the button is «Ещё раз…» and asks first.
+  const [prints, setPrints] = useState<Record<string, number>>({});
+  const [ask, setAsk] = useState<RepeatAsk | null>(null);
+  // The retry key stays on the lot until a definite answer.
+  const retry = useRef<Record<string, { request: string; key: string }>>({});
 
   async function lotIdOf(lot: ReceiptLot) {
     const known = found.current[lot.key];
@@ -331,6 +365,17 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
     found.current[lot.key] = lot_id;
     return lot_id;
   }
+
+  const lotKeys = lots.map((lot) => lot.key).join("|");
+  useEffect(() => {
+    let live = true;
+    for (const lot of lots) {
+      void lotIdOf(lot).then((id) => labelsApi.lotPrints(id)).then(
+        (answer) => { if (live) setPrints((current) => ({ ...current, [lot.key]: answer.prints })); }, () => undefined);
+    }
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lotKeys]);
 
   async function preview(lot: ReceiptLot) {
     if (shown === lot.key) { setShown(""); return; }
@@ -342,15 +387,26 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
     }
   }
 
-  async function printOne(lot: ReceiptLot) {
+  async function printOne(lot: ReceiptLot, repeat: boolean) {
     const count = copiesOf(copies[lot.key] ?? "1");
     if (count === null) {
       setOutcome((current) => ({ ...current, [lot.key]: { error: `Копий — от 1 до ${COPIES_MAX}` } }));
       return;
     }
     try {
-      const result = await labelsApi.printLot(await lotIdOf(lot), count);
+      const id = await lotIdOf(lot);
+      const request = `${id}:${count}:${repeat}`;
+      if (retry.current[lot.key]?.request !== request) retry.current[lot.key] = { request, key: crypto.randomUUID() };
+      let result: PrintResult;
+      try {
+        result = await labelsApi.printLot(id, count, retry.current[lot.key].key, repeat, "receipt");
+      } catch (reason) {
+        if (reason instanceof ApiError) delete retry.current[lot.key];
+        throw reason;
+      }
+      delete retry.current[lot.key];
       setOutcome((current) => ({ ...current, [lot.key]: { result } }));
+      setPrints((current) => ({ ...current, [lot.key]: (current[lot.key] ?? 0) + 1 }));
       setStamp(Date.now());
     } catch (reason) {
       setOutcome((current) => ({ ...current, [lot.key]: { error: failureText(reason, "Этикетка не напечатана") } }));
@@ -359,12 +415,30 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
 
   async function run(key: string, targets: ReceiptLot[]) {
     if (busy) return;
-    setBusy(key);
-    try {
-      for (const lot of targets) await printOne(lot);
-    } finally {
-      setBusy("");
-    }
+    // the server's count, fresh: the lot may have been printed from another screen since this window opened
+    const fresh: Record<string, number> = { ...prints };
+    await Promise.all(targets.map(async (lot) => {
+      try { fresh[lot.key] = (await labelsApi.lotPrints(await lotIdOf(lot))).prints; } catch { /* no lot yet: nothing to repeat */ }
+    }));
+    setPrints(fresh);
+    const again = targets.filter((lot) => (fresh[lot.key] ?? 0) > 0);
+    const go = async () => {
+      setBusy(key);
+      try {
+        for (const lot of targets) await printOne(lot, (fresh[lot.key] ?? 0) > 0);
+      } finally {
+        setBusy("");
+      }
+    };
+    if (!again.length) { await go(); return; }
+    const first = again[0];
+    const names = again.map((lot) => `${lot.grn}${lot.package ? ` / ${lot.package}` : ""}`);
+    const one = repeatAsk(fresh[first.key], copiesOf(copies[first.key] ?? "1") ?? 1, names[0], () => void go());
+    setAsk(again.length === 1 ? one : {
+      ...one,
+      text: `Эти партии уже печатались: ${again.map((lot, index) => `${names[index]} (будет ${fresh[lot.key] + 1}-я печать)`).join("; ")}. Напечатать этикетки ещё раз?`,
+      yes: "Напечатать ещё раз",
+    });
   }
 
   if (!lots.length) return null;
@@ -376,6 +450,7 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
         {onClose && <button type="button" className="link-button" onClick={onClose}>Скрыть</button>}
       </div>
     </div>
+    <RepeatConfirm ask={ask} close={() => setAsk(null)} />
     <div className="table-wrap">
       <table className="grid compact receipt-labels-table">
         <thead><tr><th>ГРН</th><th className="grow">Позиция</th><th>Принято</th><th>Копий</th><th /></tr></thead>
@@ -391,7 +466,7 @@ export function ReceiptLabels({ lots, onClose }: { lots: ReceiptLot[]; onClose?:
                   value={copies[lot.key] ?? "1"} onChange={(event) => setCopies((current) => ({ ...current, [lot.key]: event.target.value }))} /></td>
                 <td className="receipt-labels-actions">
                   <button type="button" className="secondary small" onClick={() => void preview(lot)}>{shown === lot.key ? "Скрыть" : "Этикетка"}</button>
-                  <button type="button" className="primary small" disabled={Boolean(busy)} onClick={() => void run(lot.key, [lot])}>{busy === lot.key ? "Печатаю…" : "Печать"}</button>
+                  <button type="button" className="primary small" disabled={Boolean(busy)} onClick={() => void run(lot.key, [lot])}>{busy === lot.key ? "Печатаю…" : (prints[lot.key] ?? 0) > 0 ? "Ещё раз…" : "Печать"}</button>
                 </td>
               </tr>,
               shown === lot.key || done ? <tr key={`${lot.key}:more`} className="receipt-labels-more"><td colSpan={5}>

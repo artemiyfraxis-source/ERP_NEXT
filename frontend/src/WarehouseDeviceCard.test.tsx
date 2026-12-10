@@ -55,6 +55,7 @@ function page(calls: { url: string; init?: RequestInit }[]) {
       return json({kind:"lot",fields:[],current_format:"100x50",formats:{"58x30":format,"58x40":format,"100x50":format}});
     }
     if (url.endsWith("/api/stock/devices/labels")) return json(LABELS);
+    if (url.endsWith("/label/prints")) return json({ prints: 1 });
     if (url.includes("/label") && init?.method === "POST") return json({ status: "queued" });
     if (url.endsWith("/api/stock/devices/mfp/pc")) return json(mfp());
     return json({ now: "2026-11-20T10:00:05+03:00", rows: [TSC, MFP], families: ["Принтеры и МФУ"] });
@@ -76,13 +77,17 @@ it("names the warehouse devices by what they are and opens the label printer car
   await waitFor(() => expect(calls.some((call) => call.url.endsWith("/api/stock/labels/test") && call.init?.method === "POST")).toBe(true));
   expect(await within(card).findByText(/Пробная этикетка отправлена/)).toBeTruthy();
 
-  expect(within(card).queryByRole("button", { name: "Перепечатать" })).toBeNull();
+  expect(within(card).queryByRole("button", { name: "Ещё раз…" })).toBeNull();
   fireEvent.click(within(card).getByText("ГРН 1234/2"));
   expect(within(card).getByRole("spinbutton", { name: "Копий" })).toHaveValue(2);
-  fireEvent.click(within(card).getByRole("button", { name: "Перепечатать" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Ещё раз…" }));
+  expect(await screen.findByText("Напечатать ещё 2 этикетки для ГРН 1234/2? Это будет 2-я печать.")).toBeInTheDocument();
+  expect(calls.some((call) => call.url.endsWith("/api/stock/batches/lot-1/label") && call.init?.method === "POST")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать 2 этикетки" }));
   await waitFor(() => {
-    const reprint = calls.find((call) => call.url.endsWith("/api/stock/batches/lot-1/label"));
-    expect(reprint?.init?.body).toBe(JSON.stringify({ copies: 2 }));
+    const reprint = calls.find((call) => call.url.endsWith("/api/stock/batches/lot-1/label") && call.init?.method === "POST");
+    expect(JSON.parse(String(reprint?.init?.body))).toEqual({
+      copies: 2, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), repeat: true, source: "printer" });
   });
 });
 

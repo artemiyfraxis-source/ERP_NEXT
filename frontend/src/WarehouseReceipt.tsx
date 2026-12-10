@@ -836,7 +836,7 @@ export function WarehouseReceipt({ knownLots, typeChoices, onClose, onAccepted }
       setLines((current) => current.map((item) => (item.accepted?.lotId === lotId ? { ...item, accepted: change(item.accepted) } : item)));
     patch((accepted) => ({ ...accepted, printKey: key }));
     try {
-      const result = await labelsApi.printLot(lotId, count, key, repeat);
+      const result = await labelsApi.printLot(lotId, count, key, repeat, "delivery");
       const failed = result.status === "failed";
       patch((accepted) => ({ ...accepted, printKey: undefined, labels: failed ? accepted.labels : count, printedAt: failed ? accepted.printedAt : clock(),
         labelError: failed ? result.reason || "Этикетки не ушли в очередь" : "" }));

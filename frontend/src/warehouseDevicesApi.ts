@@ -90,8 +90,11 @@ const mfpPath = (machineId: string) => `/api/stock/devices/mfp/${encodeURICompon
 export const warehouseDevicesApi = {
   labels: (signal?: AbortSignal) => api<LabelPrinterView>("/api/stock/devices/labels", { signal }),
   testLabel: () => api<{ status: string }>("/api/stock/labels/test", { method: "POST" }),
-  reprintLot: (lotId: string, copies: number) =>
-    api<{ status: string }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label`, { method: "POST", body: JSON.stringify({ copies }) }),
+  /** «Ещё раз…» из карточки принтера: тот же путь, что у «Поставки» — ключ повтора, запись в истории партии. */
+  reprintLot: (lotId: string, copies: number, key: string) =>
+    api<{ status: string }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label`, { method: "POST",
+      body: JSON.stringify({ copies, idempotency_key: key, repeat: true, source: "printer" }) }),
+  lotPrints: (lotId: string) => api<{ prints: number }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label/prints`),
   mfp: (machineId: string, signal?: AbortSignal) => api<MfpView>(mfpPath(machineId), { signal }),
   /** «Сканировать» (02.12.2026): без цвета и разрешения — сервер ставит цветной скан в наибольшем разрешении до 600 dpi. */
   scan: (machineId: string, fields: { scanner: string; color?: ScanColor; dpi?: number; append_to?: string }) =>

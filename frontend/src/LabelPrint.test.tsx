@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WarehouseLot } from "./api";
 import { PrinterSettingsCard, ReceiptLabels, minutesSince, printResultText } from "./LabelPrint";
@@ -50,6 +50,7 @@ function stage(routes: Record<string, (call: Call) => Response> = {}) {
     const route = routes[`${call.method} ${call.path}`];
     if (route) return route(call);
     if (call.path === "/api/stock/labels/agent/status") return json(AGENT_OK);
+    if (call.method === "GET" && call.path.endsWith("/label/prints")) return json({ prints: 0 });
     return json({ detail: `Unexpected request: ${call.path}` }, 500);
   });
   return calls;
@@ -85,7 +86,8 @@ it("«Этикетка…» on the lot card prints the copies and shows «В о�
   const line = await dialog.findByText("В очереди принтера.");
   expect(line).toHaveClass("success-banner");
   expect(dialog.queryByRole("alert")).not.toBeInTheDocument();
-  expect(calls.find((call) => call.method === "POST")).toEqual({ method: "POST", path: `/api/stock/batches/${lot.id}/label`, body: { copies: 2 } });
+  expect(calls.find((call) => call.method === "POST")).toEqual({ method: "POST", path: `/api/stock/batches/${lot.id}/label`,
+    body: { copies: 2, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), source: "lot_card" } });
 });
 
 it("a queued job turns into «Напечатано» or the error once the agent reports it finished", async () => {
@@ -216,5 +218,38 @@ it("after receiving, each new lot is found by its ГРН and queued with its own
 
   expect(await screen.findByText("В очереди принтера.")).toHaveClass("success-banner");
   expect(await screen.findByText("Партия ещё не на складе")).toBeInTheDocument();
-  expect(calls.filter((call) => call.method === "POST")).toEqual([{ method: "POST", path: `/api/stock/batches/${lot.id}/label`, body: { copies: 3 } }]);
+  expect(calls.filter((call) => call.method === "POST")).toEqual([{ method: "POST", path: `/api/stock/batches/${lot.id}/label`, body: { copies: 3, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), source: "receipt" } }]);
+});
+
+it("a lot that was printed already: the lot card says «Ещё раз…», names the count and the ordinal, and sends a repeat", async () => {
+  const calls = stage({
+    [`GET /api/stock/batches/${lot.id}/label/prints`]: () => json({ prints: 2 }),
+    [`POST /api/stock/batches/${lot.id}/label`]: () => json(queued),
+  });
+  render(<WarehousePage />);
+  const dialog = await openLotDialog();
+  fireEvent.change(dialog.getByLabelText("Копий"), { target: { value: "8" } });
+  fireEvent.click(await dialog.findByRole("button", { name: "Ещё раз…" }));
+  expect(await screen.findByText(`Напечатать ещё 8 этикеток для ГРН ${lot.grn}? Это будет 3-я печать.`)).toBeInTheDocument();
+  expect(calls.some((call) => call.method === "POST")).toBe(false); // nothing is sent before the answer
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать 8 этикеток" }));
+  await dialog.findByText("В очереди принтера.");
+  expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+    copies: 8, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), repeat: true, source: "lot_card" });
+});
+
+it("«Печать» after receiving: a lot that was printed already reads «Ещё раз…» and asks first", async () => {
+  const calls = stage({
+    "GET /api/stock/labels/lot?warehouse=%D0%A6%D0%90%D0%A0&grn=PPM.26.0000002&package=": () => json({ lot_id: lot.id }),
+    [`GET /api/stock/batches/${lot.id}/label/prints`]: () => json({ prints: 1 }),
+    [`POST /api/stock/batches/${lot.id}/label`]: () => json({ ...queued, copies: 3 }),
+  });
+  render(<ReceiptLabels lots={[{ key: "a", warehouse: "ЦАР", grn: "PPM.26.0000002", package: "", title: "Клемма", quantity: "120 шт" }]} />);
+  fireEvent.change(screen.getByLabelText("Копий: PPM.26.0000002"), { target: { value: "3" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Ещё раз…" }));
+  expect(await screen.findByText("Напечатать ещё 3 этикетки для ГРН PPM.26.0000002? Это будет 2-я печать.")).toBeInTheDocument();
+  expect(calls.some((call) => call.method === "POST")).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Напечатать 3 этикетки" }));
+  await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toEqual({
+    copies: 3, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), repeat: true, source: "receipt" }));
 });

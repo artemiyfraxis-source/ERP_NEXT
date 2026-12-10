@@ -1,0 +1,164 @@
+"""Label reprints are visible as reprints whichever screen printed them (owner 10.12.2026): the ordinal is counted from the
+lot's print JOBS, every print is journaled with who and from where, and the lot's history shows prints that were made
+before they were journaled."""
+
+import threading
+from datetime import datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import sessionmaker
+
+from app.main import app
+from app.modules.procurement.infrastructure import SqlAlchemyProcurementUnitOfWork
+from app.modules.purchasing.infrastructure import SqlAlchemyPurchasingUnitOfWork
+from app.modules.receiving.infrastructure import SqlAlchemyReceivingUnitOfWork
+from app.modules.warehouse.infrastructure import SqlAlchemyWarehouseUnitOfWork
+from app.modules.warehouse.label_jobs import LabelJobRow
+from app.shared.clock import moscow_now
+from app.shared.http_auth import Principal, authenticated_principal
+from app.shared.persistence import AuditEventRow, create_schema
+from tests.factories import Actor
+from tests.warehouse.test_receipts import NOW, _STATE, _accept, _receipt, stand  # noqa: F401  (the `stand` fixture)
+
+
+def _lot(client) -> str:
+    return _accept(client, _receipt(client)["id"], labels=0).json()["lot"]["id"]
+
+
+def _print(client, lot_id, *, key=True, **fields):
+    body = {"copies": 8, **({"idempotency_key": str(uuid4())} if key else {}), **fields}
+    return client.post(f"/api/stock/batches/{lot_id}/label", json=body)
+
+
+def _events(sessions):
+    with sessions() as session:
+        events = session.scalars(select(AuditEventRow).where(AuditEventRow.event_type == "warehouse.lot_label_requested")
+                               ).all()
+    return sorted(events, key=lambda event: event.details["ordinal"])
+
+
+def _history(client, grn):
+    return [row["event"] for row in client.get("/api/stock/journal", params={"q": grn}).json()["rows"]
+            if row["kind"] == "Этикетки"]
+
+
+def test_the_ordinal_counts_jobs_made_anywhere_and_every_print_is_journaled(stand):
+    client, sessions = stand
+    lot_id = _lot(client)
+    assert client.get(f"/api/stock/batches/{lot_id}/label/prints").json() == {"prints": 0}
+    first = _print(client, lot_id, source="delivery")  # a keyed print from «Поставка»
+    second = _print(client, lot_id, key=False, source="lot_card")  # no key at all: still a print, still a repeat
+    third = _print(client, lot_id, source="printer", repeat=True)
+    assert [answer.status_code for answer in (first, second, third)] == [200, 200, 200]
+    assert client.get(f"/api/stock/batches/{lot_id}/label/prints").json() == {"prints": 3}
+    events = _events(sessions)
+    assert [(event.details["repeat"], event.details["ordinal"], event.details["source"]) for event in events] == [
+        (False, 1, "delivery"), (True, 2, "lot_card"), (True, 3, "printer")]
+    assert {event.details["by"] for event in events} == {"Кладовщик"}
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == 3
+
+
+def test_a_job_queued_by_the_accept_counts_as_the_first_print(stand):
+    client, sessions = stand
+    lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == 1
+    assert client.get(f"/api/stock/batches/{lot_id}/label/prints").json() == {"prints": 1}
+    _print(client, lot_id, source="lot_card")
+    [event] = _events(sessions)
+    assert (event.details["repeat"], event.details["ordinal"]) == (True, 2)
+
+
+def test_a_retry_with_the_same_key_is_the_same_job_on_every_path(stand):
+    client, sessions = stand
+    lot_id = _lot(client)
+    for source in ("delivery", "lot_card", "printer", "receipt"):
+        key = str(uuid4())
+        one = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 2, "idempotency_key": key, "source": source})
+        two = client.post(f"/api/stock/batches/{lot_id}/label", json={"copies": 2, "idempotency_key": key, "source": source})
+        assert one.status_code == two.status_code == 200
+        assert one.json()["job_id"] == two.json()["job_id"]
+    with sessions() as session:
+        assert len(session.scalars(select(LabelJobRow)).all()) == 4
+    assert len(_events(sessions)) == 4
+
+
+def test_the_history_line_says_how_many_who_and_from_where(stand):
+    client, sessions = stand
+    lot_id = _lot(client)
+    _print(client, lot_id, source="delivery")
+    _print(client, lot_id, source="printer", repeat=True)
+    grn = client.get("/api/stock/journal").json()["rows"][0]["lot"].split(" / ")[0]
+    assert sorted(_history(client, grn)) == [
+        "Этикетки напечатаны повторно: 8 шт · 2-й раз · Кладовщик · принтер",
+        "Этикетки напечатаны: 8 шт · Кладовщик · Поставка"]
+
+
+def test_old_jobs_without_a_journal_record_show_in_the_history_read_only(stand):
+    client, sessions = stand
+    lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]  # the accept's job has no record
+    with sessions() as session:  # the old job is older than the print that follows it
+        job = session.scalars(select(LabelJobRow)).one()
+        job.created_at = NOW - timedelta(days=1)
+        session.commit()
+    _print(client, lot_id, source="lot_card")
+    grn = client.get("/api/stock/journal").json()["rows"][0]["lot"].split(" / ")[0]
+    assert sorted(_history(client, grn)) == [
+        "Этикетки напечатаны повторно: 8 шт · 2-й раз · Кладовщик · карточка партии",
+        "Этикетки напечатаны: 3 шт · Кладовщик"]
+    assert len(_events(sessions)) == 1  # nothing was written back for the old job
+
+
+def test_two_parallel_prints_get_different_ordinals(tmp_path):
+    engine = create_engine(f"sqlite+pysqlite:///{(tmp_path / 'stand.db').as_posix()}",
+                           connect_args={"check_same_thread": False, "timeout": 20})
+    create_schema(engine)
+    sessions = sessionmaker(bind=engine, expire_on_commit=False)
+    saved = {name: getattr(app.state, name) for name in _STATE if hasattr(app.state, name)}
+    app.state.warehouse_uow_factory = lambda: SqlAlchemyWarehouseUnitOfWork(sessions)
+    app.state.receiving_uow_factory = lambda: SqlAlchemyReceivingUnitOfWork(sessions)
+    app.state.procurement_uow_factory = lambda: SqlAlchemyProcurementUnitOfWork(sessions)
+    app.state.purchasing_uow_factory = lambda: SqlAlchemyPurchasingUnitOfWork(sessions)
+    app.dependency_overrides[authenticated_principal] = lambda: Principal(
+        actor=Actor(name="Кладовщик", department="Склад"), email="warehouse@example.test",
+        roles=frozenset({"receiver"}), permissions={"warehouse": "edit", "scan": "edit"})
+    app.dependency_overrides[moscow_now] = lambda: NOW
+    try:
+        client = TestClient(app)
+        lot_id = _lot(client)
+        start, answers = threading.Barrier(2), []
+
+        def press(source):
+            start.wait()
+            # a busy database may refuse one of the two at the same instant; the press is simply made again
+            for _ in range(6):
+                answer = client.post(f"/api/stock/batches/{lot_id}/label",
+                                     json={"copies": 4, "idempotency_key": str(uuid4()), "source": source})
+                if answer.status_code == 200:
+                    answers.append(answer)
+                    return
+
+        threads = [threading.Thread(target=press, args=(source,)) for source in ("delivery", "lot_card")]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        assert len(answers) == 2
+        with sessions() as session:
+            events = session.scalars(select(AuditEventRow).where(
+                AuditEventRow.event_type == "warehouse.lot_label_requested")).all()
+        assert sorted(event.details["ordinal"] for event in events) == [1, 2]
+        assert sorted(event.details["repeat"] for event in events) == [False, True]
+    finally:
+        app.dependency_overrides.pop(authenticated_principal, None)
+        app.dependency_overrides.pop(moscow_now, None)
+        for name in _STATE:
+            if name in saved:
+                setattr(app.state, name, saved[name])
+            elif hasattr(app.state, name):
+                delattr(app.state, name)
+        engine.dispose()

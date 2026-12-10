@@ -255,7 +255,7 @@ it("a row is accepted by its own «Принять» in «Место» when it is
   expect(rowPrint()).toHaveAttribute("title", "Напечатать 3 этикетки");
   expect(rowPrint()).toHaveClass("primary"); // on stock, labels not printed: the row's next step
   fireEvent.click(rowPrint()); // the first print is an ordinary job, no question
-  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/label"))?.body).toEqual({ copies: 3, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/) }));
+  await waitFor(() => expect(calls.find((call) => call.path.endsWith("/label"))?.body).toEqual({ copies: 3, idempotency_key: expect.stringMatching(/^[0-9a-f-]{36}$/), source: "delivery" }));
   expect(await screen.findByText(/^этикетки: 3, напечатано \d\d:\d\d$/)).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Принять ещё поставку" })).toBeInTheDocument();
   // a repeat asks in the ERP window naming the count, and goes as a new request

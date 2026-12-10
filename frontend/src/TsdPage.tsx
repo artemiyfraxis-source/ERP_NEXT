@@ -366,7 +366,7 @@ function TsdLot({ lot, readOnly, who, setWho, onChanged, onBack, onDone }: {
       </> : <span>{preview.reason}</span>}
     </div>}
 
-    {action === "label" && <div className="tsd-label"><LotLabel key={lot.version} lotId={lot.id} /></div>}
+    {action === "label" && <div className="tsd-label"><LotLabel key={lot.version} lotId={lot.id} grn={lot.grn} /></div>}
 
     {action && action !== "label" && <form className="tsd-form" onSubmit={go}>
       {(action === "writeoff" || action === "return") && <input

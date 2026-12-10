@@ -657,7 +657,7 @@ export function LotWindow({ lot, busy, disabled, mutate, onMove, history, readOn
   if (!readOnly && action === "edit") return <LotEditWindow lot={lot} disabled={disabled} mutate={mutate} typeChoices={typeChoices} onClose={back} onSaved={back} />;
   if (!readOnly && action === "item") return <LotItemDialog lot={lot} brief={brief} onClose={back} onChanged={itemsCtx.reload} />;
   if (canLink && action === "link") return <StockLinkDialog lot={lot} onClose={back} />;
-  if (!readOnly && action === "label") return <LotDialog title="Этикетка" lot={lot} onClose={back}><LotLabel key={lot.version} lotId={lot.id} /></LotDialog>;
+  if (!readOnly && action === "label") return <LotDialog title="Этикетка" lot={lot} onClose={back}><LotLabel key={lot.version} lotId={lot.id} grn={lot.grn} /></LotDialog>;
   if (!readOnly && canFinish && action === "finished") return <MisreceiptToFinishedWindow lotId={lot.id} close={back} onChanged={refresh} />;
 
   // «В базу данных…» is the reference editor's: it stays for a person who only reads the stock.

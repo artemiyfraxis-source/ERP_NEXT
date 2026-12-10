@@ -386,8 +386,8 @@ def test_a_lot_label_request_with_a_key_prints_once_on_a_retry(stand):
         (False, 1), (True, 2), (True, 3)]
     # the lot's history says it (the owner watches label reprints)
     texts = {event_text("warehouse.lot_label_requested", event.details) for event in events}
-    assert texts == {"Этикетки напечатаны: 8 шт", "Этикетки напечатаны повторно: 8 шт · 2-й раз",
-                     "Этикетки напечатаны повторно: 8 шт · 3-й раз"}
+    assert texts == {"Этикетки напечатаны: 8 шт · Кладовщик", "Этикетки напечатаны повторно: 8 шт · 2-й раз · Кладовщик",
+                     "Этикетки напечатаны повторно: 8 шт · 3-й раз · Кладовщик"}
     assert EVENT_KIND_LABELS["warehouse.lot_label_requested"] == "Этикетки"
 
 
