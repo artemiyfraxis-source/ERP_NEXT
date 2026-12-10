@@ -221,10 +221,10 @@ it("lets a technical lead with edit on handout hand a kit out", async () => {
   render(<FulfillmentPage principal={director} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать в цех…" }));
   const dialog = await screen.findByRole("dialog");
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -495,10 +495,11 @@ it("the board shows a manual request as its own card, opens its request card and
   window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="all" />);
-  expect(await screen.findByRole("button", { name: "Открыть 728К.2" })).toBeInTheDocument();
-  expect(screen.queryByText("REQ.26.0000001")).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 728К\.2( · |$)/ })).toBeInTheDocument();
+  // Заголовок «проект · КБ», номер заявки — мелко сбоку (макет 01); ручная заявка — по назначению.
+  expect(screen.getByRole("button", { name: "Открыть 728К.2 · КБ1" }).closest("article")).toHaveTextContent("REQ.26.0000001");
 
-  fireEvent.click(screen.getByRole("button", { name: "Открыть REQ.26.0000004" }));
+  fireEvent.click(screen.getByRole("button", { name: "Открыть Ремонт стенда" }));
   expect(await screen.findByRole("button", { name: "Печать заявки" })).toBeInTheDocument();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Закрыть" }));
   fireEvent.click(screen.getByRole("tab", { name: "Таблица" }));
@@ -519,7 +520,7 @@ it("opens a project whose every request is closed from the «Закрыто» co
   window.localStorage.removeItem("erp.fulfillment.view");
 
   render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Открыть 115К.4" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 115К\.4( · |$)/ }));
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
   expect(within(screen.getByRole("dialog")).getByText(/Набор · 115К\.4/)).toBeInTheDocument();
 });
@@ -637,14 +638,14 @@ it("warns that handing the kit out writes the stock off before it does", async (
   render(<FulfillmentPage principal={principal} mode="all" />);
   await showAll();
   await expand("FRX-ISS-26-0001");
-  fireEvent.click(await screen.findByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Выдать в цех…" }));
 
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText(/Количество спишется со склада/)).toBeInTheDocument();
   // Без получателя выдать нельзя.
-  expect(within(dialog).getByRole("button", { name: "Выдать комплект" })).toBeDisabled();
+  expect(within(dialog).getByRole("button", { name: "Выдать в цех" })).toBeDisabled();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-2" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(posts).toEqual(["/api/issues/issue-batch"]));
 });
 
@@ -1213,12 +1214,12 @@ it("offers «Выдать комплект» on a КБ that is only «Укомп
   render(<FulfillmentPage principal={principal} mode="all" />);
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  fireEvent.click(screen.getByRole("button", { name: "Выдать комплект…" }));
+  fireEvent.click(screen.getByRole("button", { name: "Выдать в цех…" }));
 
-  const dialog = await screen.findByRole("dialog", { name: /Выдать комплект/ });
+  const dialog = await screen.findByRole("dialog", { name: /Выдать в цех/ });
   expect(within(dialog).getByText(/Комплект уйдёт на выдачу \(место: 1B3\) и сразу будет выдан\./)).toBeInTheDocument();
   fireEvent.change(await within(dialog).findByLabelText("Получил"), { target: { value: "staff-1" } });
-  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать комплект" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "Выдать в цех" }));
   await waitFor(() => expect(bodies).toEqual([{ requests: [{ id: "o1", version: 5 }], received_by: { staff_id: "staff-1", name: "Иванов С." } }]));
   expect(await screen.findByText("Выдано: КБ1 (REQ.26.0000019). Списано со склада позиций: 1.")).toBeInTheDocument();
 });
@@ -1299,7 +1300,7 @@ it("gives no issue action without the handout right", async () => {
   fireEvent.click((await screen.findAllByRole("button", { name: /^33МФ\.2/ }))[0]);
   expect(screen.queryByRole("button", { name: /^Выдать: (КБ\d+(, КБ\d+)*|\d+ готовых КБ) · \d+ поз\.$/ })).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "КБ1 ✓" }));
-  expect(screen.queryByRole("button", { name: "Выдать комплект" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Выдать в цех" })).not.toBeInTheDocument();
 });
 
 it("the handout board puts a kit at the handout point into «К выдаче» with its place, and a legacy issued one into «Закрыто»", async () => {
@@ -1308,7 +1309,7 @@ it("the handout board puts a kit at the handout point into «К выдаче» w
   render(<FulfillmentPage principal={principal} mode="all" />);
   const toIssue = await screen.findByRole("region", { name: "К выдаче" });
   expect(await within(toIssue).findByText("1B3")).toBeInTheDocument();
-  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: "Открыть 40К.1" })).toBeInTheDocument();
+  expect(within(screen.getByRole("region", { name: "Закрыто" })).getByRole("button", { name: /^Открыть 40К\.1( · |$)/ })).toBeInTheDocument();
   expect(screen.queryByText("Готов к выдаче")).not.toBeInTheDocument();
 });
 
@@ -1410,13 +1411,13 @@ it("«Заказчик» на доске отбирает карточки вс�
   window.history.replaceState({}, "", "/?customer=%D0%9E%D0%9E%D0%9E%20%D0%A0%D0%BE%D0%BC%D0%B0%D1%88%D0%BA%D0%B0");
   mockCustomers();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  expect(await screen.findByRole("button", { name: "Открыть 708К.4" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Открыть 709К.1" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Открыть 710К.1" })).not.toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 708К\.4( · |$)/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 709К\.1( · |$)/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Открыть 710К\.1( · |$)/ })).not.toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Сбросить" }));
-  expect(await screen.findByRole("button", { name: "Открыть 709К.1" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Открыть 710К.1" })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: /^Открыть 709К\.1( · |$)/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Открыть 710К\.1( · |$)/ })).toBeInTheDocument();
   window.history.replaceState({}, "", "/");
 });
 

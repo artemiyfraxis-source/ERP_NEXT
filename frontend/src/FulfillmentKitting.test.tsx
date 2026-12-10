@@ -98,7 +98,11 @@ it("a partly issued КБ in «К выдаче»: «выдано X из Q», prim
   const shop = await screen.findByRole("region", { name: "К выдаче" });
   expect(within(shop).getByText("20", { selector: "b" })).toBeInTheDocument();
   expect(within(shop).getByRole("button", { name: "Выдать ещё…" })).toBeInTheDocument();
-  expect(within(shop).getByRole("button", { name: "Закрыть остаток…" })).toBeInTheDocument();
+  // Одна кнопка следующего шага — «Выдать ещё…»; «Закрыть остаток…» — в «⋯» карточки (обход 09.12).
+  expect(within(shop).queryByRole("button", { name: "Закрыть остаток…" })).not.toBeInTheDocument();
+  fireEvent.click(within(within(shop).getByRole("button", { name: "Выдать ещё…" }).closest("article")!).getByRole("button", { name: /Ещё действия/ }));
+  expect(await screen.findByRole("menuitem", { name: "Закрыть остаток…" })).toBeInTheDocument();
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   expect(within(shop).queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
   // КБ2 has an open extra: amber «довыдача: 2 поз.» instead of a full green bar.
   expect(within(shop).getByText("довыдача: 2 поз.")).toBeInTheDocument();
@@ -227,7 +231,7 @@ it("«Вернуть на склад…» is not offered once everything issued 
 it("a «Готово» without a closing date stays in «Закрыто» by its issue date", async () => {
   serve([issuedKit("Готово", [rose()], { at_closed: null, at_issued: "2026-12-07T10:00:00+03:00" })]);
   render(<FulfillmentPage principal={principal({ fulfillment: "edit", handout: "edit" })} mode="all" />);
-  expect(await within(await screen.findByRole("region", { name: "Закрыто" })).findByText("35К.М.35")).toBeInTheDocument();
+  expect(await within(await screen.findByRole("region", { name: "Закрыто" })).findByText(/^35К\.М\.35( · |$)/)).toBeInTheDocument();
 });
 
 it("«Вернуть на склад…»: after a 409 the typed numbers stay and the retry sends the fresh version", async () => {

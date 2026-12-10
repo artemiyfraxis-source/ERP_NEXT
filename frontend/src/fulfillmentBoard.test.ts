@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FulfillmentLine, FulfillmentRequest } from "./api";
 import {
-  absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, stateWord, waitingForSupply, workshopStartOf,
+  purposeTitle, absentPositions, arrivalLabel, buildBoard, columnOf, customerMatches, customerOf, customerOptions, NO_CUSTOMER, dueTone, isOverdue, kbRow, overReportOf, pieceRow, portionable, portionMax, portionPrimary, progressOf, requestMatches, stateWord, waitingForSupply, workshopStartOf,
 } from "./fulfillmentBoardModel";
 
 /* Колонки доски «Комплектация и выдача»: колонка заявки выводится из статуса и строк. «Сегодня» — 7.12.2026. */
@@ -73,7 +73,8 @@ it("a card is a project in a column: requests of one project merge, a request wi
   const e = request("Готов к выдаче", [bound("5")], { purpose: "663К.1 · КБ4 · Жгут" });
   const board = buildBoard([a, b, c, d, e], NOW);
   const notStarted = board.notStarted;
-  expect(notStarted.map((card) => card.title)).toEqual([c.number, "663К.1"]);
+  // «проект · КБ» (обход 09.12); заявка без проекта — по назначению, а не номером.
+  expect(notStarted.map((card) => card.title)).toEqual(["ручная заявка", "663К.1 · КБ1, КБ2"]);
   expect(notStarted[1].requests.map((r) => r.id)).toEqual([b.id, a.id]); // КБ1 before КБ2
   expect(notStarted[1].deadline).toBe("2026-12-09");
   expect(board.toIssue.map((card) => card.requests.length)).toEqual([2]); // «Укомплектован» and «Готов к выдаче» of one project are one card
@@ -83,7 +84,7 @@ it("cards of a column go by the earliest deadline, no deadline last", () => {
   const late = request("Новая", [line("1")], { project: "Б", purpose: "Б · КБ1", deadline: "2026-12-20" });
   const none = request("Новая", [line("2")], { project: "А", purpose: "А · КБ1", deadline: null });
   const soon = request("Новая", [line("3")], { project: "В", purpose: "В · КБ1", deadline: "2026-12-08T00:00:00+03:00" });
-  expect(buildBoard([late, none, soon], NOW).notStarted.map((card) => card.title)).toEqual(["В", "Б", "А"]);
+  expect(buildBoard([late, none, soon], NOW).notStarted.map((card) => card.title)).toEqual(["В · КБ1", "Б · КБ1", "А · КБ1"]);
 });
 
 it("the deadline chip is red when past and amber within two days", () => {
@@ -213,4 +214,17 @@ it("says one word for one state on the board, in the window and in the archive (
   expect(word(request("Готово", [bound("1")], { at_closed: "2026-09-01T10:00:00+03:00" }))).toBe("Закрыто");
   expect(word(request("КБ Выдана", [bound("1")]))).toBe("Закрыто");
   expect(word(request("Отменена", [line("1")]))).toBe("Отменена");
+});
+
+it("titles a request without a project by its purpose «проект / КБ», never by its number twice (обход 09.12)", () => {
+  expect(purposeTitle(request("Новая", [line("1")], { purpose: "614К.1 / КБ2", project: "" }))).toBe("614К.1 · КБ2");
+  expect(purposeTitle(request("Новая", [line("1")], { purpose: "614К.1 КБ-1", project: "" }))).toBe("614К.1 · КБ1");
+  expect(purposeTitle(request("Новая", [line("1")], { purpose: "Ремонт стенда", project: "" }))).toBe("Ремонт стенда");
+  const kbOnly = request("Новая", [line("1")], { purpose: "КБ1", project: "" });
+  expect(purposeTitle(kbOnly)).toBe(`${kbOnly.number} · КБ1`);
+  const bare = request("Новая", [line("1")], { purpose: "", project: "" });
+  expect(purposeTitle(bare)).toBe(bare.number);
+  // Пять КБ одного проекта — числом.
+  const many = ["КБ1", "КБ2", "КБ3", "КБ4"].map((kb, index) => request("Новая", [line(String(index))], { purpose: `663К.1 · ${kb} · Жгут` }));
+  expect(buildBoard(many, NOW).notStarted.map((card) => card.title)).toEqual(["663К.1 · 4 КБ"]);
 });

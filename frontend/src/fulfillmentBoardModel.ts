@@ -41,8 +41,21 @@ export function waitingForSupply(request: FulfillmentRequest) {
   return open.length > 0 && open.every((line) => absentMark(line) !== null);
 }
 
-/** Название КБ внутри проекта (вторая часть НАЗНАЧЕНИЯ), иначе номер заявки. */
-export const kbName = (request: FulfillmentRequest) => String(request.purpose ?? "").split(" · ")[1] || request.number;
+/** Название КБ внутри проекта (вторая часть НАЗНАЧЕНИЯ); у заявки без проекта — КБ из назначения («614К.1 / КБ2» → «КБ2»),
+ *  иначе номер заявки. */
+export const kbName = (request: FulfillmentRequest) => String(request.purpose ?? "").split(" · ")[1]
+  || /(?:^|[\s/,·])(КБ)\s*-?\s*(\d+)\b/i.exec(String(request.purpose ?? ""))?.slice(1).join("").toUpperCase() || request.number;
+
+/** «614К.1 · КБ2» из назначения заявки без проекта («614К.1 / КБ2», «614К.1 КБ2»); иначе само назначение, без него — номер.
+ *  Обход 09.12: карточка писала «REQ.26.0000001 · REQ.26.0000001», а кладовщик ищет «614К.1 КБ2». */
+export function purposeTitle(request: FulfillmentRequest) {
+  const purpose = String(request.purpose ?? "").trim();
+  const match = /^(.+?)\s*(?:\/|·|,)?\s*(КБ\s*-?\s*\d+)\b/i.exec(purpose);
+  if (match && match[1].trim()) return `${match[1].trim()} · ${match[2].replace(/\s|-/g, "").toUpperCase()}`;
+  // Одна КБ без проекта («КБ1») — номер заявки нужен, чтобы отличить карточки.
+  if (/^КБ\s*-?\s*\d+$/i.test(purpose)) return `${request.number} · ${purpose.replace(/\s|-/g, "").toUpperCase()}`;
+  return purpose || request.number;
+}
 
 /** Когда цех начинает по проекту: самый ранний плановый старт заданий его КБ («2026-12-08…»); без даты — пусто. */
 export const workshopStartOf = (requests: FulfillmentRequest[]) =>
@@ -112,7 +125,7 @@ export interface BoardCard {
   column: ColumnId;
   /** Название проекта; пусто — заявка без проекта. */
   project: string;
-  /** Заголовок: проект или номер заявки. */
+  /** Заголовок «проект · КБ» (у заявки без проекта — из назначения); у довыдачи — «… · довыдача». */
   title: string;
   requests: FulfillmentRequest[];
   /** Самый ранний срок заявок карточки («ГГГГ-ММ-ДД»), пусто — срока нет. */
@@ -135,7 +148,7 @@ export function buildBoard(requests: FulfillmentRequest[], now: Date): Record<Co
     const id = `${place.column}:${extra ? `x:${request.id}` : project ? `p:${project}` : `r:${request.id}`}`;
     let card = cards.get(id);
     if (!card) {
-      card = { id, column: place.column, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || request.number, requests: [], deadline: "" };
+      card = { id, column: place.column, project, title: extra ? `${project || request.number} · ${kbName(request)} · довыдача` : project || purposeTitle(request), requests: [], deadline: "" };
       cards.set(id, card);
       out[place.column].push(card);
     }
@@ -144,7 +157,11 @@ export function buildBoard(requests: FulfillmentRequest[], now: Date): Record<Co
     if (day && (!card.deadline || day < card.deadline)) card.deadline = day;
   }
   for (const list of Object.values(out)) {
-    for (const card of list) card.requests.sort(byKb);
+    for (const card of list) {
+      card.requests.sort(byKb);
+      // «проект · КБ» (обход 09.12): КБ карточки в заголовке, длинный список — числом.
+      if (card.project && !card.title.endsWith(" · довыдача")) card.title = `${card.project} · ${kbList(card.requests.map(kbName))}`;
+    }
     list.sort((a, b) => (a.deadline || "9999").localeCompare(b.deadline || "9999") || a.title.localeCompare(b.title, "ru", { numeric: true }));
   }
   return out;

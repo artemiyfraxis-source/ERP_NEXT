@@ -63,18 +63,26 @@ export function cardFound(found: BoardFound, project: string, requests: Fulfillm
     блокируется и держит фокус: по Enter код сразу уходит в очередь, а поле очищается — два быстрых скана не склеиваются;
     коды очереди уходят по одному, каждый после ответа на предыдущий. «Отменить» шлёт только id скана и версии: что скан
     забрал из резервов, сервер читает из своей записи. */
-export function ScanGrnField({ project, requests, onChanged, compact = false }: {
+export function ScanGrnField({ project, requests, onChanged, compact = false, query, onQuery, onScanned }: {
   /** Пусто — скан с доски: проект и текущие версии берёт сервер. */
   project?: string; requests: FulfillmentRequest[]; onChanged: () => void | Promise<void>; compact?: boolean;
+  /** Одно поле доски для поиска и скана (обход 09.12): текст — фильтр доски, Enter с кодом ГРН — скан. */
+  query?: string; onQuery?: (value: string) => void;
+  /** Скан прошёл: доска открывает проект, куда встала партия; true — ответ показан там, на доске его не дублируем. */
+  onScanned?: (result: FulfillmentScanResult) => boolean;
 }) {
-  const [code, setCode] = useState("");
+  const [ownCode, setOwnCode] = useState("");
+  const shared = onQuery !== undefined;
+  const code = shared ? query ?? "" : ownCode;
+  const setCode = (value: string) => (shared ? onQuery!(value) : setOwnCode(value));
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<FulfillmentScanResult | null>(null);
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const queue = useRef<string[]>([]);
-  const refocus = () => { input.current?.focus(); };
+  // Скан открыл окно проекта — сканер дальше печатает в поле окна; поле доски под окном фокус не отбирает.
+  const refocus = () => { if (!document.querySelector("[data-page-window]")) input.current?.focus(); };
   /** Следующий код из очереди, иначе фокус в поле. */
   function next() {
     const value = queue.current.shift();
@@ -86,10 +94,14 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
     try {
       // Окно проекта сверяет версии своих заявок; доска — нет: скан действует на партию, а не на прежний вид доски.
       const done = project ? await fulfillmentApi.scanGrn(project, value, versionsOf(requests)) : await fulfillmentApi.scanGrnAny(value);
-      setResult(done);
+      // Доска открывает проект скана и показывает ответ с «отменить» в его окне (ревью RD3), а не под окном.
+      setResult(onScanned?.(done) ? null : done);
       await onChanged();
     } catch (reason) {
-      setResult(null); setError(failureText(reason, "Не удалось поставить ГРН в резерв"));
+      const text = failureText(reason, "Не удалось поставить ГРН в резерв");
+      // Общее поле: сервер сказал «не этикетка ГРН» — ввод остаётся поиском («4A1», «XHP-4»), без ошибки.
+      if (shared && notAGrn(text)) { setResult(null); onQuery!(value); return; }
+      setResult(null); setError(text);
       if (reason instanceof ApiError && reason.status === 409) await onChanged();
     } finally {
       busyRef.current = false; setBusy(false);
@@ -99,6 +111,8 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
   function scan(event: FormEvent) {
     event.preventDefault();
     const value = code.trim();
+    // В общем поле слова — поиск; код без пробелов с цифрой (в любой раскладке: «ЗЗЬю26ю000013») — на сервер, он судит.
+    if (shared && !scanLike(value)) return;
     setCode("");
     if (!value) return;
     if (busyRef.current) { queue.current.push(value); return; }
@@ -117,12 +131,16 @@ export function ScanGrnField({ project, requests, onChanged, compact = false }: 
       if (reason instanceof ApiError && reason.status === 409) { setResult(null); await onChanged(); }
     } finally { busyRef.current = false; setBusy(false); next(); }
   }
-  return <div className={`fb-scan${compact ? " is-compact" : ""}`}>
+  return <div className={`fb-scan${compact ? " is-compact" : ""}${shared ? " is-shared" : ""}`}>
     <form className="fb-scan-form" onSubmit={scan}>
-      <label><span className="fb-scan-lbl">Скан ГРН</span>
-        {/* Поле сканера: пистолет печатает сюда без клика, поэтому фокус сразу в нём. */}
-        <input ref={input} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off"
-          autoFocus aria-busy={busy} /></label>
+      {shared
+        ? <input ref={input} type="search" className="board-search" value={code} onChange={(event) => { setCode(event.target.value); setError(""); }}
+          aria-label="Поиск по доске или скан ГРН" placeholder="Проект, КБ, артикул — или скан ГРН" title="Слова — поиск по доске; скан ГРН ставит партию в резерв там, где её ждут, и открывает этот проект"
+          autoComplete="off" autoFocus aria-busy={busy} />
+        : <label><span className="fb-scan-lbl">Скан ГРН</span>
+          {/* Поле сканера: пистолет печатает сюда без клика, поэтому фокус сразу в нём. */}
+          <input ref={input} value={code} onChange={(event) => setCode(event.target.value)} placeholder="Сканируйте ГРН с этикетки" autoComplete="off"
+            autoFocus aria-busy={busy} /></label>}
     </form>
     {result && <div className="fb-scan-res" role="status"><span>{result.message}</span>
       {result.scan_id && <button type="button" className="link-button" disabled={busy} onClick={() => void undo()}>отменить</button>}</div>}

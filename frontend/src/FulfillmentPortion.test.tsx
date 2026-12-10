@@ -69,7 +69,7 @@ it("«К выдаче»: a КБ with a quantity shows «выдано X из Q»,
 it("without the handout right the portion buttons are not offered", async () => {
   serve([kit("КБ1", "Укомплектован"), kit("КБ2", "Выдана частично", { pieces_issued: 20, pieces_covered: 40, over_reported: 5 })]);
   render(<FulfillmentPage principal={principal("view")} mode="all" />);
-  await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+  await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
   expect(screen.queryByRole("button", { name: "Выдать на N шт…" })).not.toBeInTheDocument();
   expect(screen.queryByText(/Сдано больше, чем выдано/)).not.toBeInTheDocument();
 });
@@ -144,10 +144,11 @@ it("portion window: a stale version (409) stays in the window as an error and th
   await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
 });
 
-it("«Закрыть остаток…» is a button on the «В цехе» card of a partly issued kit: the window lists what returns and posts the version", async () => {
+it("«Закрыть остаток…» is in «⋯» of the «К выдаче» card of a partly issued kit: the window lists what returns and posts the version", async () => {
   serve([kit("КБ1", "Выдана частично", { pieces_issued: 20, pieces_covered: 20, lines: [line("1", { issued: "40", reserved: "80" }), line("2", { name: "Кабель", unit: "м", requirement: "36", reserved: "0", lot: null })] })]);
   render(<FulfillmentPage principal={principal("edit")} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Закрыть остаток…" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Закрыть остаток…" }));
   const dialog = await screen.findByRole("dialog", { name: /Закрыть остаток/ });
   const table = within(dialog).getByRole("table", { name: "Вернётся на склад" });
   expect(within(table).getByText("Деталь 1")).toBeInTheDocument();

@@ -92,18 +92,20 @@ afterEach(() => { cleanup(); vi.restoreAllMocks(); window.localStorage.removeIte
 it("board: one batched «найдено» for all projects, «цех с», per-card counts; «Набрать найденное · N» sends this card's lines and only their versions", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  const card = (await screen.findByRole("button", { name: "Открыть 663К.1" })).closest("article") as HTMLElement;
+  const card = (await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).closest("article") as HTMLElement;
   expect(within(card).getByText("08.12")).toBeInTheDocument();
   expect(await within(card).findByText("2 из 4", { exact: false })).toBeInTheDocument();
   expect(gets).toContain("/api/issues?starts=1");
   expect(batches()).toEqual([`/api/issues/found?project=${encodeURIComponent("663К.1")}`]);
   expect(gets.some((path) => path.includes("/projects/") && path.endsWith("/found"))).toBe(false);
-  fireEvent.click(within(card).getByRole("button", { name: "Набрать найденное · 2" }));
+  // «Набрать найденное» — в «⋯» карточки: на самой карточке одна кнопка следующего шага (обход 09.12).
+  fireEvent.click(within(card).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Набрать найденное (2)" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/bind-found"))).toBeTruthy());
   const bind = posts.find((post) => post.path.endsWith("/bind-found"))!;
   expect(bind.path).toBe("/api/issues/projects/663%D0%9A.1/bind-found");
   expect(bind.body).toEqual({ line_ids: ["1-1", "2-1"], versions: { "1": 3, "2": 3 } });
-  expect(await screen.findByText("663К.1: назначено поз. 2")).toBeInTheDocument();
+  expect(await screen.findByText("663К.1 · КБ1, КБ2: назначено поз. 2")).toBeInTheDocument();
   // The reload brought new versions: «найдено» is read again, once.
   await waitFor(() => expect(batches()).toHaveLength(2));
 });
@@ -111,9 +113,9 @@ it("board: one batched «найдено» for all projects, «цех с», per-c
 it("board: a reload with the same requests and versions does not re-read «найдено»", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  await screen.findByRole("button", { name: "Открыть 663К.1" });
+  await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
   await waitFor(() => expect(batches()).toHaveLength(1));
-  const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
+  const input = screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" });
   fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
   fireEvent.submit(input.closest("form")!);
   expect(await screen.findByText(scanDone.message)).toBeInTheDocument();
@@ -121,29 +123,31 @@ it("board: a reload with the same requests and versions does not re-read «на�
   expect(batches()).toHaveLength(1);
 });
 
-it("board «Скан ГРН»: posts only the code, keeps focus, shows the result line, undoes it and shows the Russian error inline", async () => {
+it("board scan: posts only the code, opens the project with the answer and «отменить» in its window; the next scans go on in the window", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  await screen.findByRole("button", { name: "Открыть 663К.1" });
-  const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
+  await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
+  const input = screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" });
   expect(input).toHaveFocus();
-  fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
+  // Русская раскладка сканера: «АКЧю26ю0000037» — тоже скан, сервер его понимает.
+  fireEvent.change(input, { target: { value: "АКЧю26ю0000037" } });
   fireEvent.submit(input.closest("form")!);
-  expect(screen.queryByLabelText("Проект для скана ГРН")).not.toBeInTheDocument();
-  expect(await screen.findByText(scanDone.message)).toBeInTheDocument();
+  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
   expect(posts.find((post) => post.path.endsWith("/scan-grn"))!.path).toBe("/api/issues/scan-grn");
-  expect(posts.find((post) => post.path.endsWith("/scan-grn"))!.body).toEqual({ code: "FRX.26.0000037" });
-  await waitFor(() => expect(input).toHaveFocus());
-  fireEvent.click(screen.getByRole("button", { name: "отменить" }));
+  expect(posts.find((post) => post.path.endsWith("/scan-grn"))!.body).toEqual({ code: "АКЧю26ю0000037" });
+  expect(await within(dialog).findByText(scanDone.message)).toBeInTheDocument();
+  const field = within(dialog).getByRole("searchbox", { name: "Скан ГРН или поиск по набору" });
+  await waitFor(() => expect(field).toHaveFocus());
+  fireEvent.click(within(dialog).getByRole("button", { name: "отменить" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))).toBeTruthy());
   expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.path).toBe("/api/issues/projects/663%D0%9A.1/scan-grn/undo");
   expect(posts.find((post) => post.path.endsWith("/scan-grn/undo"))!.body).toEqual({ scan_id: "scan-1", versions: scanDone.versions });
-  await waitFor(() => expect(screen.queryByText(scanDone.message)).not.toBeInTheDocument());
+  await waitFor(() => expect(within(dialog).queryByText(scanDone.message)).not.toBeInTheDocument());
   scanFails = true;
-  fireEvent.change(input, { target: { value: "FRX.26.9999999" } });
-  fireEvent.submit(input.closest("form")!);
-  expect(await screen.findByText("ГРН FRX.26.9999999 не найден на складе")).toBeInTheDocument();
-  await waitFor(() => expect(input).toHaveFocus());
+  fireEvent.change(field, { target: { value: "FRX.26.9999999" } });
+  fireEvent.submit(field.closest("form")!);
+  expect(await within(dialog).findByText("ГРН FRX.26.9999999 не найден на складе")).toBeInTheDocument();
+  await waitFor(() => expect(field).toHaveFocus());
 });
 
 /** Как сканер (и userEvent.type): символ за символом в текущее значение поля, затем Enter. */
@@ -155,8 +159,8 @@ function typeScan(input: HTMLInputElement, text: string) {
 it("«Скан ГРН» never disables the field: Enter queues the code and clears the field at once — two fast scans never glue", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  await screen.findByRole("button", { name: "Открыть 663К.1" });
-  const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки") as HTMLInputElement;
+  await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
+  const input = screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" }) as HTMLInputElement;
   let release = () => {};
   scanGate = new Promise<void>((resolve) => { release = resolve; });
   typeScan(input, "FRX.26.0000037");
@@ -173,17 +177,18 @@ it("«Скан ГРН» never disables the field: Enter queues the code and clea
   await waitFor(() => expect(posts.filter((post) => post.path.endsWith("/scan-grn")).map((post) => post.body.code)).toEqual([
     "FRX.26.0000037", "FRX.26.0000044", "FRX.26.0000051",
   ]));
-  await waitFor(() => expect(input).toHaveFocus());
+  // Первый скан открыл окно проекта: фокус — в его поле, поле доски под окном фокус не отбирает.
+  await waitFor(() => expect(screen.getByRole("searchbox", { name: "Скан ГРН или поиск по набору" })).toHaveFocus());
 });
 
 it("undo refused with 409: the undo line goes away, the board reloads and the reason stays", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  await screen.findByRole("button", { name: "Открыть 663К.1" });
-  const input = screen.getByPlaceholderText("Сканируйте ГРН с этикетки");
+  await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
+  const input = screen.getByRole("searchbox", { name: "Поиск по доске или скан ГРН" });
   fireEvent.change(input, { target: { value: "FRX.26.0000037" } });
   fireEvent.submit(input.closest("form")!);
-  expect(await screen.findByText(scanDone.message)).toBeInTheDocument();
+  expect(await within(await screen.findByRole("dialog")).findByText(scanDone.message)).toBeInTheDocument();
   const reloads = gets.filter((path) => path.startsWith("/api/issues?")).length;
   undoStatus = 409;
   fireEvent.click(screen.getByRole("button", { name: "отменить" }));
@@ -195,8 +200,8 @@ it("undo refused with 409: the undo line goes away, the board reloads and the re
 it("without the right to edit: no «найдено» read, no scan field, no button", async () => {
   serve();
   render(<FulfillmentPage principal={{ ...principal, permissions: { fulfillment: "view", handout: "view" } }} mode="all" />);
-  await screen.findByRole("button", { name: "Открыть 663К.1" });
-  expect(screen.queryByPlaceholderText("Сканируйте ГРН с этикетки")).not.toBeInTheDocument();
+  await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
+  expect(screen.queryByRole("searchbox", { name: "Поиск по доске или скан ГРН" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Набрать найденное/ })).not.toBeInTheDocument();
   expect(batches()).toEqual([]);
 });
@@ -204,7 +209,7 @@ it("without the right to edit: no «найдено» read, no scan field, no but
 it("project window: one table in walking order, found rows ticked, «Взять отмеченные (N)» sends the lines; a refusal stays in its row", async () => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Открыть 663К.1" }));
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
   const dialog = await screen.findByRole("dialog", { name: "663К.1" });
   await within(dialog).findByRole("button", { name: "Взять отмеченные (2)" });
   const rows = within(dialog).getAllByRole("row").filter((row) => row.hasAttribute("data-kit-line"));
@@ -288,10 +293,11 @@ it("project window: «Выбрать…» opens the picker with the lots the ser
 it.each([[409, "Заявка изменилась, обновите доску"], [422, "Нечего набирать: найденных позиций нет"]])("board «Набрать найденное»: %i shows the Russian detail inline", async (status, detail) => {
   serve();
   render(<FulfillmentPage principal={principal} mode="all" />);
-  const card = (await screen.findByRole("button", { name: "Открыть 663К.1" })).closest("article") as HTMLElement;
-  const button = await within(card).findByRole("button", { name: "Набрать найденное · 2" });
+  const card = (await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).closest("article") as HTMLElement;
+  await within(card).findByText("2 из 4", { exact: false });
   bindStatus = status;
-  fireEvent.click(button);
+  fireEvent.click(within(card).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Набрать найденное (2)" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(detail);
 });
 
@@ -299,12 +305,13 @@ it("a project split over two columns: each card counts and binds only its own К
   serve();
   requests = [requests[0], { ...requests[1], status: "Недоукомплектован" }];
   render(<FulfillmentPage principal={principal} mode="all" />);
-  const cards = (await screen.findAllByRole("button", { name: "Открыть 663К.1" })).map((button) => button.closest("article") as HTMLElement);
+  const cards = (await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ })).map((button) => button.closest("article") as HTMLElement);
   expect(cards).toHaveLength(2);
   const [fresh, started] = cards;
   expect(await within(fresh).findByText("1 из 2", { exact: false })).toBeInTheDocument();
   expect(within(started).getByText("на складе найдено ещё", { exact: false })).toHaveTextContent("на складе найдено ещё 1 поз.");
-  fireEvent.click(within(started).getByRole("button", { name: "Набрать найденное · 1" }));
+  fireEvent.click(within(started).getByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Набрать найденное (1)" }));
   await waitFor(() => expect(posts.find((post) => post.path.endsWith("/bind-found"))).toBeTruthy());
   expect(posts.find((post) => post.path.endsWith("/bind-found"))!.body).toEqual({ line_ids: ["2-1"], versions: { "2": 3 } });
 });
@@ -317,7 +324,7 @@ it("a «Набирается» card with nothing more found hides the «на с�
     ? (asked += 1, json({ projects: { "663К.1": { counts: found.counts, found: [] } } })) : base(input, init));
   requests = [{ ...requests[0], status: "Недоукомплектован" }, requests[1]];
   render(<FulfillmentPage principal={principal} mode="all" />);
-  await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+  await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
   await waitFor(() => expect(asked).toBeGreaterThan(0));
   expect(screen.queryByText(/найдено ещё/)).not.toBeInTheDocument();
 });

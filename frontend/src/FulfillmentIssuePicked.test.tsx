@@ -210,7 +210,7 @@ it("shows no «Выдать набранное…» without the handout right, w
   for (const [shown, who] of cases) {
     mockApi([shown], []);
     const view = render(<FulfillmentPage principal={who} mode="all" />);
-    const titles = await screen.findAllByRole("button", { name: "Открыть 663К.1" });
+    const titles = await screen.findAllByRole("button", { name: /^Открыть 663К\.1( · |$)/ });
     expect(screen.queryByRole("button", { name: "Выдать набранное…" })).not.toBeInTheDocument();
     for (const menu of screen.queryAllByRole("button", { name: /Ещё действия/ })) {
       fireEvent.click(menu);

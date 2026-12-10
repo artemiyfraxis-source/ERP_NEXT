@@ -215,7 +215,11 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
       await fulfillmentApi.undoScan(scan.project || project, scan.scan_id, scan.versions);
       setScanNote(null);
       await reload?.();
-    } catch (reason) { setScanNote({ tone: "err", text: failureText(reason, "Не удалось отменить") }); }
+    } catch (reason) {
+      // 409 — скан уже не отменить целиком: «отменить» уходит, данные перечитываются, причина остаётся.
+      setScanNote({ tone: "err", text: failureText(reason, "Не удалось отменить") });
+      if (reason instanceof ApiError && reason.status === 409) await reload?.();
+    }
   }
 
   /** Позиция на все КБ проекта («ГРН на все КБ», «есть, не заведено» и «нет на складе» сразу по всем КБ): что ещё ждёт по
