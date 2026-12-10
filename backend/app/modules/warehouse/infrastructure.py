@@ -861,16 +861,30 @@ class SqlAlchemyWarehouseRepository:
             for row in rows
         ]
 
+    def arrivals(self, lot_ids) -> dict[UUID, tuple[datetime, str]]:
+        """(when, event type) of the first arrival event of each lot, for a whole page or list in ONE statement (lots
+        without such an event are absent). The single rule behind `received_at` (the label) and the stock list."""
+        self.session.flush()
+        wanted = set(lot_ids)
+        if not wanted:
+            return {}
+        statement = (
+            select(AuditEventRow.aggregate_id, AuditEventRow.occurred_at, AuditEventRow.event_type)
+            .where(AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS))
+        )
+        if len(wanted) <= 500:  # a short list names its lots; a long one reads every arrival and keeps its own
+            statement = statement.where(AuditEventRow.aggregate_id.in_(wanted))
+        first: dict[UUID, tuple[datetime, str]] = {}
+        for lot_id, at, kind in self.session.execute(statement.order_by(AuditEventRow.occurred_at, AuditEventRow.id)):
+            if lot_id in wanted and lot_id not in first:
+                first[lot_id] = (at, kind)
+        return first
+
     def received_at(self, lot_id: UUID) -> datetime | None:
         """When the lot came on stock: its first arrival event — from receiving, entered by hand or carried over from
         SUPPLYMAP (the GRN label prints it as the date). None — no such event."""
-        self.session.flush()
-        return self.session.scalar(
-            select(func.min(AuditEventRow.occurred_at)).where(
-                AuditEventRow.aggregate_id == lot_id,
-                AuditEventRow.event_type.in_(LOT_ARRIVAL_EVENTS),
-            )
-        )
+        found = self.arrivals([lot_id]).get(lot_id)
+        return None if found is None else found[0]
 
     def arrival(self, lot_id: UUID) -> tuple[datetime, str] | None:
         """(when, event type) of the lot's first arrival event — `warehouse.legacy_imported` for a lot carried over from

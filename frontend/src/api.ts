@@ -413,6 +413,11 @@ export interface WarehouseDestination {
 export interface WarehouseLot extends GrnPassport {
   id: string;
   version: number;
+  /** The day the lot was accepted (Moscow, «2026-12-10»), as the label's «поступило»; null — the data has none. The stock
+   *  list reads it for every lot; an answer of a single operation does not carry it. */
+  received_on?: string | null;
+  /** The lot came from the old system: it was accepted before the transfer, the day is not known. */
+  received_legacy?: boolean;
   warehouse: string;
   grn: string;
   package: string;
@@ -5521,21 +5526,28 @@ export const techcardsApi = {
       body: JSON.stringify({ version, document }),
     }),
   /** generatorOrigin — типовая сборка, из которой «Поправить вручную» сделало ручную (`generator_origin`, та же форма). */
-  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>) =>
+  /** accepted — принятое как есть на «Проверке» генератора (`accepted_warnings`; кто и когда ставит сервер); без него
+   *  у ЭТК остаётся принятое в её документе. */
+  autoBuild: (cardId: string, version: number, config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>,
+    accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build`, {
       method: "POST",
-      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}) }),
+      body: JSON.stringify({ version, config, ...(draftId ? { draft_id: draftId } : {}), ...(generatorOrigin ? { generator_origin: generatorOrigin } : {}),
+        ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  /** Схема ПФ генератора: та же сборка, что «Создать», без записи — техкарта, какой она станет (ревизии нет). */
-  buildPreview: (cardId: string, version: number, config: Record<string, unknown>) =>
+  /** Схема ПФ и «Проверка» генератора: та же сборка без записи — техкарта, какой она станет (ревизии нет); у выданной —
+   *  `changes`, что изменит «Выпустить ревизию N». */
+  buildPreview: (cardId: string, version: number, config: Record<string, unknown>, accepted?: Array<{ key: string; text: string; reason: string }>) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/build/preview`, {
       method: "POST",
-      body: JSON.stringify({ version, config }),
+      body: JSON.stringify({ version, config, ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  issue: (cardId: string, version: number) =>
+  /** accepted — «Выпустить с N предупреждениями» листа ЭТК: непринятые предупреждения с одной причиной (кто и когда —
+   *  ставит сервер). */
+  issue: (cardId: string, version: number, accepted: Array<{ key: string; text: string; reason: string }> = []) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/issue`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, ...(accepted.length ? { accepted_warnings: accepted } : {}) }),
     }),
   revisions: (cardId: string) =>
     api<{ items: TechcardRevision[] }>(`/api/techcards/projects/${cardId}/revisions`),

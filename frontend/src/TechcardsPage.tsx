@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
+import { usePendingGeneratorDraft } from "./useGeneratorDraft";
+import { formatServerMoment } from "./serverTime";
 import { OperationCard } from "./OperationCard";
 import { NewOperationDialog, type NewOperationResult } from "./NewOperationDialog";
 import { StatusChip } from "./StatusChip";
@@ -282,19 +284,34 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   // Лист ЭТК сообщает о несохранённом сам (onDirtyChange); правка операции открыта на его месте — шапка окна и
   // генератор скрыты, × и Esc у правки свои (назад к листу).
   const etkDirty = useRef(false);
+  const genDirty = useRef(false);
   const [editing, setEditing] = useState(false);
-  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box, () => etkDirty.current);
+  const { guard, dialog: ask, fieldProps, saved } = useWindowGuard(box, () => etkDirty.current || genDirty.current);
   const guardedClose = () => guard(close);
   // Сохранение в окне вернуло карточку — набранное записано, флаг ввода сбрасывается.
   const changed = (updated: ProjectTechcard) => { saved(); onChange(updated); };
   const card = opened.card;
   const issued = card?.status === "Выдана";
-  // ЭТК-3: под выданной ЭТК генератор свёрнут, пока не нажали «Пересобрать».
-  const [rebuilding, setRebuilding] = useState(false);
+  // Тело окна — лист ЭТК или генератор (RD9: генератор живёт в теле окна, не под листом). Не собранная ЭТК открывается
+  // генератором, собранная (черновик или выданная) — листом. Генератор, раз открытый, остаётся в памяти.
+  const [view, setView] = useState<"sheet" | "generator">("sheet");
+  const [genOpened, setGenOpened] = useState(false);
+  const [seenId, setSeenId] = useState("");
+  if (card && card.id !== seenId) {
+    setSeenId(card.id);
+    // Нечего показать листом (ЭТК ещё не собрана) — сразу генератор; собранный черновик и выданная — листом.
+    const toGenerator = canGenerate && card.status !== "Выдана" && !card.document;
+    setView(toGenerator ? "generator" : "sheet");
+    setGenOpened(toGenerator);
+  }
+  const openGenerator = () => { setView("generator"); setGenOpened(true); box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); };
+  const pending = usePendingGeneratorDraft({ user: canGenerate ? principal.user.id : undefined, project: card?.project ?? "", index: card?.item_index ?? "", document: card?.document });
   const [notice, setNotice] = useState("");
   const setupUnits = useCardSetupUnits(card?.id ?? "");
   const head = card ?? row;
   const label = head ? `ЭТК ${head.project} · ${head.item_index}` : "ЭТК";
+  const genTab = issued ? "Пересборка" : "Генератор";
+  // Окно ЭТК и генератор — окно-таблица (провода, разъёмы, операции): по ширине таблицы, до 96 % экрана (PRINCIPLES «Ширина»).
   return <PageWindow label={label} size="table" close={guardedClose}>
     <div ref={box} className="panel tc-window" {...fieldProps}>
       {!editing && <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
@@ -303,17 +320,27 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
       </WindowHead>}
       {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
       {!card && !opened.error && <p className="empty">Загрузка…</p>}
-      {notice && !editing && <div className="success-banner">{notice}</div>}
+      {notice && !editing && <div className="success-banner" role="status">{notice}</div>}
+      {card && canGenerate && !editing && <div className="tc-window-views">
+        <div className="seg-tabs sub" role="tablist" aria-label="ЭТК или генератор">
+          <button type="button" role="tab" aria-selected={view === "sheet"} className={view === "sheet" ? "on" : ""} onClick={() => setView("sheet")}>
+            {issued ? `Лист ЭТК · ревизия ${card.revision}` : "Лист ЭТК"}</button>
+          <button type="button" role="tab" aria-selected={view === "generator"} className={view === "generator" ? "on" : ""} onClick={openGenerator}>{genTab}</button>
+        </div>
+        {issued && pending && view === "sheet" && <span className="tc-window-pending" role="status">
+          Черновик пересборки от {formatServerMoment(pending)}, не выпущен · <button type="button" className="link-button" onClick={openGenerator}>Открыть</button></span>}
+      </div>}
       {card && <article className="project-etk tc-etk">
-        <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued ? () => setRebuilding(true) : undefined}
-          onDirtyChange={(dirty) => { etkDirty.current = dirty; }}
-          onEditingChange={(value) => { setEditing(value); if (value) box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); }} />
-        {canGenerate && (!issued || rebuilding) && <div className="etk-part" hidden={editing}>
-          {issued && <div className="tc-gen-head"><strong>Пересборка ЭТК</strong><button className="secondary small" onClick={() => setRebuilding(false)}>Свернуть генератор</button></div>}
-          <GeneratorPane key={card.id} card={card} principal={principal} onChange={changed} onDone={(updated) => {
-            // Выданная ЭТК снова сворачивает генератор; итог сборки остаётся строкой наверху окна.
-            setRebuilding(false);
-            setNotice(updated.status !== "Выдана" ? "Черновик ЭТК собран — выдаёт технолог" : updated.revision > 1 ? `Техкарта пересобрана · ревизия ${updated.revision}` : "Техкарта создана");
+        <div className="etk-part" hidden={view !== "sheet" && canGenerate}>
+          <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued && canGenerate ? openGenerator : undefined}
+            onDirtyChange={(dirty) => { etkDirty.current = dirty; }}
+            onEditingChange={(value) => { setEditing(value); if (value) box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); }} />
+        </div>
+        {canGenerate && genOpened && <div className="etk-part" hidden={editing || view !== "generator"}>
+          <GeneratorPane key={card.id} card={card} principal={principal} onChange={changed} onDirtyChange={(dirty) => { genDirty.current = dirty; }} onDone={(updated, message) => {
+            // Выпущенная ЭТК открывается листом; итог — строкой наверху окна. Черновик остаётся в генераторе.
+            if (updated.status === "Выдана") setView("sheet");
+            setNotice(message);
             box.current?.closest(".page-window")?.scrollTo({ top: 0 });
           }} />
         </div>}

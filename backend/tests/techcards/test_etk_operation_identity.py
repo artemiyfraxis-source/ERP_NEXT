@@ -159,7 +159,10 @@ def test_save_api_rejects_shrink_before_label_without_changing_revision(project_
         "project": "708К.1", "item_index": "КБ1", "product_name": "Кабель", "source_calculation": "",
     }).json()
     base = f"/api/techcards/projects/{created['id']}"
-    built = client.put(f"{base}/etk", json={"version": created["version"], "document": document})
+    # The technologist accepted the document's warnings as they are: issuing is refused otherwise (RD9).
+    accepted = [{"key": text, "text": text, "reason": "Проверено"} for text in document.get("warnings") or []]
+    built = client.put(f"{base}/etk", json={"version": created["version"],
+                                            "document": {**document, "accepted_warnings": accepted}})
     assert built.status_code == 200
     issued = client.post(f"{base}/issue", json={"version": built.json()["version"]})
     assert issued.status_code == 200

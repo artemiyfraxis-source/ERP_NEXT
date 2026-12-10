@@ -752,12 +752,13 @@ it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the gene
   const list = await screen.findByRole("region", { name: "Техкарты проектов" });
   expect(list.querySelector(".status-chip")?.textContent).toBe("Выдана");
   await screen.findByText("Собрать");
-  expect(screen.queryByText("Свернуть генератор")).toBeNull();
+  expect(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1", selected: true })).toBeInTheDocument();
 
+  // RD9: «Пересобрать» открывает генератор в теле окна (вкладка «Пересборка»), лист — соседней вкладкой.
   fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
-  expect(await screen.findByText("Свернуть генератор")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Свернуть генератор" }));
-  expect(screen.queryByText("Свернуть генератор")).toBeNull();
+  expect(await screen.findByRole("tab", { name: "Пересборка", selected: true })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1" }));
+  expect(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1", selected: true })).toBeInTheDocument();
 });
 
 const opRows = [

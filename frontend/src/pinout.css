@@ -114,15 +114,7 @@
 .tcgen .pin-board-notes:empty { display: none; }
 @media (pointer: coarse) { .tcgen .pin-chip-wire, .tcgen .pin-tools > button, .tcgen .pin-hand button, .tcgen .pin-hand select { min-height: 40px; } }
 
-.pin-ask { width: min(620px, 100%); }
-.pin-ask > p { margin: 0; font-size: 13px; }
-.pin-ask-list { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
-.pin-ask-list li { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto; align-items: center; gap: 8px 12px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
-.pin-ask-list li:last-child { border-bottom: 1px solid var(--border); }
-.pin-ask .ep-badge { min-width: 30px; border-radius: 6px; padding: 1px 7px; background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); font-size: 12.5px; text-align: center; }
-.pin-ask-conn { font-weight: 600; white-space: nowrap; }
-.pin-ask-sum { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
-@media (pointer: coarse) { .pin-ask-list button, .tcgen .pin-panel-head button { min-height: 40px; } }
+@media (pointer: coarse) { .tcgen .pin-panel-head button { min-height: 40px; } }
 
 /* Соединения списком: источник, линия провода (прямая или «Y» при ответвлении) и выводы. */
 .pin-diagram .pin-routes { display: grid; margin: 8px 0 0; padding: 0; list-style: none; }

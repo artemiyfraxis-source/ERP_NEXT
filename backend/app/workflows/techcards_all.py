@@ -45,13 +45,14 @@ from app.modules.requests.application import CalcSheetError
 from app.modules.requests.domain import spreadsheet_id_from_url
 from app.modules.techcards.application import (
     AutoBuildProjectTechcardCommand,
-    ChangeProjectTechcardCommand,
     CreateProjectTechcardCommand,
+    IssueProjectTechcardCommand,
     auto_build_project_techcard,
     create_project_techcard,
     issue_project_techcard,
 )
 from app.modules.techcards.etk_builder import ETK_REBUILD_VERSION
+from app.modules.techcards.etk_derive import open_warnings
 from app.modules.techcards.kitsets import KitAssembly, Kitset, item_id, project_key
 from app.modules.techcards.partner_feed import CALC_SOURCE_PREFIX
 from app.modules.techcards.project_cards import ProjectTechcard, TechcardStatus, TechcardValidationError
@@ -298,8 +299,15 @@ def generate(
             # Как «Создать без них» формы, но без человека: черновик остаётся, выдаёт технолог после правки.
             report.held.append(f"{label}: собран черновик ({summary}), не выдан — {result['hold']}")
             continue
+        left = open_warnings(document)
+        if left:
+            # ЭТК не выходит с предупреждением, которое никто не принял (координатор, 10.12.2026): черновик остаётся,
+            # технолог исправляет или принимает с причиной на шаге «Проверка» генератора и выпускает сам.
+            report.held.append(f"{label}: собран черновик ({summary}), не выдан — непринятые предупреждения "
+                               f"({len(left)}): {'; '.join(left)}")
+            continue
         try:
-            issue_project_techcard(ChangeProjectTechcardCommand(
+            issue_project_techcard(IssueProjectTechcardCommand(
                 card_id=built.id, expected_version=built.version, actor=actor, now=now,
             ), techcards())
         except TechcardValidationError as error:

@@ -160,7 +160,7 @@ it("the layout is the person's own: read from the server, a change is saved ther
   render(<WarehousePage />);
   await screen.findByText("Amphenol RF");
   // The lot stays in the first screen: ГРН, «Свободно» and «Место» come just before the name, whatever the saved order.
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Наименование", "Производитель"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Наименование", "Производитель", "Принято"]);
 
   fireEvent.click(openChooser().getByLabelText("Склад"));
   await waitFor(() => expect(writes(calls)).toHaveLength(1), { timeout: 2000 });
@@ -242,7 +242,7 @@ it("the server's layout wins over this browser's; without the server the browser
   vi.restoreAllMocks();
   mockServer([lot], { "stock.grouped": { order: ["grn", "name"], hidden: ["type", "available", "reserved", "lots", "place", "article", "warehouse"] } });
   render(<WarehousePage />);
-  await waitFor(() => expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Наименование"]));
+  await waitFor(() => expect(headerNames()).toEqual(["ГРН", "Свободно", "Место", "Принято", "Наименование"]));
 });
 
 it("«По умолчанию» drops the person's layout on the server", async () => {
@@ -251,7 +251,7 @@ it("«По умолчанию» drops the person's layout on the server", async 
   await waitFor(() => expect(headerNames().slice(0, 3)).toEqual(["Свободно", "Место", "Наименование"]));
   await screen.findByText(lot.article);
   fireEvent.click(openChooser().getByRole("button", { name: "По умолчанию" }));
-  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Артикул номенклатуры", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["Тип", "ГРН", "Свободно", "Резерв", "Место", "Принято", "Артикул номенклатуры", "Наименование", "Склад"]);
   await waitFor(() => expect(writes(calls)).toEqual([{ method: "DELETE", path: "/api/auth/ui-settings/stock.grouped", body: undefined }]));
 });
 
@@ -273,7 +273,7 @@ it.each(["grouped", "flat"] as const)("restores required quantity and place in a
   await screen.findByText(lot.name);
   if (kind === "flat") fireEvent.click(screen.getByRole("button", { name: "Таблица склада" }));
   const place = "Место";
-  expect(headerNames()).toEqual(["ГРН", "Свободно", place, "Наименование"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", place, "Принято", "Наименование"]);
   expect(screen.getByText("0 шт")).toBeInTheDocument();
   const chooser = openChooser();
   for (const title of ["Наименование", "Свободно", place]) {
@@ -287,7 +287,7 @@ it.each(["grouped", "flat"] as const)("restores required quantity and place in a
   // The checkbox is locked; the keyboard-friendly move controls still change the order.
   // Pass the optional quantities (flat has no lot count), then the other required column.
   for (let step = 0; step < (kind === "flat" ? 3 : 4); step += 1) fireEvent.click(chooser.getByRole("button", { name: `Выше: ${place}` }));
-  expect(headerNames()).toEqual(["ГРН", place, "Свободно", "Наименование"]);
+  expect(headerNames()).toEqual(["ГРН", place, "Свободно", "Принято", "Наименование"]);
   await waitFor(() => expect(writes(calls)).toHaveLength(1), { timeout: 2000 });
   expect(writes(calls)[0].path).toBe(`/api/auth/ui-settings/stock.${kind}`);
 });
@@ -301,7 +301,7 @@ it("omits every empty optional column even if the saved view enables it, while n
   const calls = mockServer([empty], { "stock.grouped": { ...layout, hidden: [] } });
   render(<WarehousePage />);
   await screen.findByText(lot.name);
-  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Наименование", "Склад"]);
+  expect(headerNames()).toEqual(["ГРН", "Свободно", "Резерв", "Остаток", "Партий", "Место", "Принято", "Наименование", "Склад"]);
   const chooser = openChooser();
   for (const label of ["Тип", "Серия", "Артикул номенклатуры", "Артикул производителя", "Артикул поставщика", "Назначение", "Производитель", "Наим. по УПД", "Наим. по счёту", "№ счёта", "Дата счёта", "№ УПД", "Дата УПД", "№ ПРД", "Дата ПРД", "Файл УПД"]) {
     expect(chooser.queryByLabelText(label)).not.toBeInTheDocument();

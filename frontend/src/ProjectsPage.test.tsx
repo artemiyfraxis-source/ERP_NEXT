@@ -880,10 +880,10 @@ describe("ProjectsPage", () => {
     fireEvent.click(await screen.findByText("Жгут питания"));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
     expect(screen.getByRole("tab", { name: "КБ1", selected: true })).toBeTruthy();
-    // Одна кнопка: ТК ещё нет — «Создать»; блока «Ещё» в генераторе нет.
-    expect(await screen.findByRole("button", { name: "Создать" })).toBeTruthy();
+    // RD9: «Проверить ЭТК» → «Проверка» → «Выпуск»; сборка сама ничего не выпускает, блока «Ещё» в генераторе нет.
+    expect(await screen.findByRole("button", { name: "Проверить ЭТК" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Создать техкарты" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Выдать ЭТК" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Выпустить ЭТК" })).toBeNull();
     expect(screen.queryByText("Ещё")).toBeNull();
     expect(new URLSearchParams(window.location.search).get("tab")).toBe("gen");
   });
@@ -935,7 +935,7 @@ describe("ProjectsPage", () => {
     expect(await screen.findByText("Отрезать")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
     expect(await screen.findByRole("tab", { name: "Генератор", selected: true })).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Пересобрать" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Проверить ЭТК" })).toBeTruthy();
   });
 
   it("deletes a project only from «Ещё» through the confirm window and reports back in the list (ПР-2)", async () => {

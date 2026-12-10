@@ -75,7 +75,7 @@ it("keeps the typed form through a tab switch, restores it with a note and clear
   render(<TcGenerator card={card} kit={kit} busy={false} onBuild={onBuild} onDiscard={vi.fn()} userId="user-1" />);
   await screen.findByRole("tab", { name: "Межплатная", selected: true });
   expect(sheetSwitch()).toBeChecked();
-  expect(screen.getByText(/Восстановлен несохранённый черновик от/)).toBeInTheDocument();
+  expect(screen.getByText(/Черновик формы от .*, не выпущен/)).toBeInTheDocument();
 
   vi.spyOn(window, "confirm").mockReturnValue(true);
   pressBuild();
@@ -96,7 +96,7 @@ it("opens on another computer what was typed here (the draft on the server)", as
   render(<TcGenerator card={card} kit={kit} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} userId="user-1" />);
   await screen.findByRole("tab", { name: "Межплатная", selected: true });
   await waitFor(() => expect(sheetSwitch()).toBeChecked());
-  expect(screen.getByText(/Восстановлен несохранённый черновик от/)).toBeInTheDocument();
+  expect(screen.getByText(/Черновик формы от .*, не выпущен/)).toBeInTheDocument();
 });
 
 it("keeps the draft when the build fails", async () => {

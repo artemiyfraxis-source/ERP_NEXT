@@ -4,6 +4,7 @@ import { useState } from "react";
 import { TcGenerator } from "./TcGenerator";
 import { PendingLesson } from "./AssemblyDrafts";
 import type { AssemblyDraft, KitsetBom, ProjectTechcard } from "./api";
+import { backToInput, pressBuild } from "./test/pressBuild";
 
 /* «Чертёж → схема» (владелец 05.10): «Поправить вручную» из «Типовой» и «Черновики с чертежей» в ручной сборке. */
 const card: ProjectTechcard = {
@@ -118,7 +119,7 @@ it("«Поправить вручную» opens the typical assembly in the manu
   expect(screen.queryByLabelText(/^На изделие:/)).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Подготовка, мин: Резка с разделкой"), { target: { value: "2" } });
   fireEvent.click(screen.getByRole("button", { name: "Удалить операцию 2: Опрессовка терминалов" }));
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   const [config, draftId, origin] = onBuild.mock.calls[0];
   expect(draftId).toBeUndefined();
@@ -165,7 +166,7 @@ it("lists the drafts of the position, opens one into the manual assembly and bui
   expect(blockNames()).toContain("Заготовка");
   expect(within(section).getByRole("button", { name: /^Открыть черновик от 05\.10\.2026 10:30/ })).toHaveTextContent("Открыт");
 
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(onBuild.mock.calls[0][1]).toBe("d1");
   expect(onBuild.mock.calls[0][0].ops.map((op: { label: string }) => op.label)).toEqual(["Резка по чертежу", "Пайка по чертежу"]);
@@ -190,9 +191,10 @@ it("does not finalise the draft when the build fails", async () => {
   await openManual();
   fireEvent.click(await screen.findByRole("button", { name: /^Открыть черновик/ }));
   await screen.findByLabelText("Название операции 2");
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
   expect(screen.queryByRole("group", { name: "Собрано по черновику" })).not.toBeInTheDocument();
+  backToInput();
   expect(screen.getByRole("button", { name: /^Открыть черновик/ })).toHaveTextContent("Открыт");
 });
 
@@ -268,7 +270,7 @@ it("keeps the pending lesson across the tab switch and saves it on the ТК tab"
   await openManual();
   fireEvent.click(await screen.findByRole("button", { name: /^Открыть черновик/ }));
   await screen.findByLabelText("Название операции 2");
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
 
   const strip = await screen.findByRole("group", { name: "Собрано по черновику" });
   expect(strip).toHaveTextContent("Собрано по черновику от 05.10.2026 — запишите, что поправили");
@@ -277,13 +279,15 @@ it("keeps the pending lesson across the tab switch and saves it on the ТК tab"
   await waitFor(() => expect(lessons).toEqual([{ lesson: "Поменяли порядок" }]));
 });
 
-it("shows the manual-assembly validation error as a banner above the footer, not inside it", async () => {
+it("shows the manual-assembly validation error as a blocking line of «Проверка», not inside the footer", async () => {
   mockApi([], (path, init) => (path === "/api/techcards/assembly/from-generator" && init?.method === "POST" ? json(fromGenerator()) : undefined));
   const onBuild = vi.fn().mockRejectedValue(new Error("Не заполнено: название блока"));
   render(<TcGenerator card={card} busy={false} onBuild={onBuild} onDiscard={vi.fn()} kit={kit()} />);
   fireEvent.click(await screen.findByText("Ручная сборка", { selector: "[role=tab]" }, { timeout: 10000 }));
-  fireEvent.click(await screen.findByRole("button", { name: "Создать" }));
-  const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("Ручная сборка: добавьте хотя бы одну операцию");
-  expect(alert.closest(".gen-foot")).toBeNull();
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  pressBuild();
+  const line = within(screen.getByRole("region", { name: "Проверка перед выпуском" })).getByText(/Ручная сборка: добавьте хотя бы одну операцию/);
+  expect(line.closest(".gen-foot")).toBeNull();
+  expect(screen.getByRole("button", { name: "Выпустить ЭТК" })).toBeDisabled();
+  expect(onBuild).not.toHaveBeenCalled();
 });

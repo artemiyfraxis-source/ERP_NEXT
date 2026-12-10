@@ -6,6 +6,7 @@ import { resetPreviewTemplates } from "./GenDrawingPreview";
 import { genSnapshot } from "./genBuildState";
 import { DSA, FULL_OPS, FULL_TEMPLATES, harness } from "./tcGenRealHarness.fixture";
 import type { KitsetBom, ProjectTechcard } from "./api";
+import { pressIssue, toCheck } from "./test/pressBuild";
 
 vi.setConfig({ testTimeout: 150_000 });
 
@@ -91,13 +92,11 @@ it("«Наконечник» on the free ends: type from the reference, a lug pe
   await waitFor(() => expect(rows()[2][2]).not.toContain("нет наконечника"));
   expect(rows()[2][3]).toBe("3 ммнет в БД");
   // Сборка: зачистка и опрессовка втулочных, зачистка и опрессовка кабельных; синий 0,12 без наконечника — предупреждение.
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-  fireEvent.click([...document.querySelectorAll("button")].find((el) => el.textContent === "Создать")!);
-  if (document.querySelector('[role="dialog"][aria-label="Распиновка не проверена"]')) {
-    fireEvent.click([...document.querySelectorAll("button")].find((el) => el.textContent === "Создать всё равно")!);
-  }
+  // «Проверка»: предупреждение строкой списка (не окном браузера), выпуск оно не держит.
+  toCheck();
+  expect(screen.getByText(/Свободные концы «НВ4 0,12 синий»: нет наконечника под сечение/)).toBeInTheDocument();
+  pressIssue();
   await waitFor(() => expect(onBuild).toHaveBeenCalled());
-  expect(String(confirm.mock.calls[0][0])).toContain("Свободные концы «НВ4 0,12 синий»: нет наконечника под сечение");
   const config = onBuild.mock.calls[0][0] as { ops: Array<{ opKey: string; label?: string; templateId: string; ep?: { termArt: string } }> };
   const lugOps = config.ops.filter((o) => /Lug/.test(o.opKey));
   expect(lugOps.map((o) => [o.opKey, o.ep?.termArt ?? ""])).toEqual([

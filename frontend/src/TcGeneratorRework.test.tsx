@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
 import { draftKey } from "./useGeneratorDraft";
+import { backToInput, checkList, pressBuild } from "./test/pressBuild";
 
 const card: ProjectTechcard = {
   id: "40000000-0000-0000-0000-000000000013", version: 1, project: "P-1", item_index: "КБ13", product_name: "Доработанное изделие",
@@ -39,7 +40,7 @@ it("builds only rework operations and restores the issued form with its input an
   fireEvent.click(screen.getByRole("radio", { name: "Оба конца" }));
   expect(screen.getByText("Расход входного изделия: 2,5 м")).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Кабели" })).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalledOnce());
   const cfg = onBuild.mock.calls[0][0];
   expect(cfg).toMatchObject({ mode: "rework", partQty: 10, rework: { input: { id: "kit-0" }, ends: "AB" } });
@@ -62,10 +63,10 @@ it("blocks invalid length visibly before calling build", async () => {
   fireEvent.click(await screen.findByRole("tab", { name: "Доработка давальческого изделия" }));
   fireEvent.change(screen.getByLabelText("Входное изделие, м"), { target: { value: "kit-0" } });
   fireEvent.change(screen.getByLabelText("Длина реза"), { target: { value: "-250" } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   // Минус — не число: поле красное с подсказкой, полоса сверху называет поле (обход 08.12).
   expect(screen.getByLabelText("Длина реза")).toHaveAttribute("aria-invalid", "true");
-  expect(document.querySelector(".gen-error")).toHaveTextContent("Поле «Длина реза»: «-250» — не число");
+  expect(checkList()).toHaveTextContent("Поле «Длина реза»: «-250» — не число");
   expect(onBuild).not.toHaveBeenCalled();
 });
 
@@ -97,11 +98,11 @@ it("allows the length of a marking tube whose kit article does not name its type
   fireEvent.click(screen.getByRole("switch", { name: "Маркировка жгута" }));
   fireEvent.click(screen.getByRole("button", { name: "+ Метка" }));
   fireEvent.change(screen.getByLabelText("Надпись 1"), { target: { value: "ДИ-1" } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("длину трубки");
+  pressBuild();
+  expect(checkList()).toHaveTextContent("длину трубки");
   expect(onBuild).not.toHaveBeenCalled();
   fireEvent.change(screen.getByLabelText("Длина трубки 1"), { target: { value: "25" } });
-  fireEvent.click(screen.getByRole("button", { name: "Создать" }));
+  pressBuild();
   await waitFor(() => expect(onBuild).toHaveBeenCalledOnce());
   expect(onBuild.mock.calls[0][0].ops.at(-1).marks).toEqual([expect.objectContaining({ art: "MK-1", lengthMm: 25 })]);
 });

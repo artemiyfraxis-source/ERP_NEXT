@@ -39,7 +39,9 @@ import { canSee, hasFullAccess } from "./navigation";
 import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
-import { changesByOperation, changeValue, revisionActor, revisionChanges } from "./etkRevisions";
+import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges } from "./etkRevisions";
+import { openDocumentWarnings, type AcceptedEntry } from "./tcGenCheck";
+import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPfList } from "./EtkPfList";
@@ -1008,6 +1010,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   // «Что изменилось» раскрыто в строке журнала (id ревизии); правка операции на месте листа.
   const [changed, setChanged] = useState("");
   const [editing, setEditing] = useState(false);
+  const [issueAsk, setIssueAsk] = useState(false);
   const reportEditing = useRef(onEditingChange);
   reportEditing.current = onEditingChange;
   const editingChanged = useCallback((value: boolean) => { setEditing(value); reportEditing.current?.(value); }, []);
@@ -1030,12 +1033,21 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     if (cardVersion !== undefined && cardVersion !== card.version) void techcardsApi.get(card.id).then(onChange).catch(() => undefined);
   };
 
-  async function issue() {
+  // ЭТК не выходит с предупреждением, которое не исправили и не приняли: «Выпустить ЭТК» листа открывает то же окно,
+  // что генератор (одна причина на все), и выпускает с этими принятыми — без похода в генератор.
+  const openWarnings = openDocumentWarnings(card.document);
+  function issueClick() {
+    if (openWarnings.length) { setIssueAsk(true); return; }
+    void issue();
+  }
+
+  async function issue(accepted: AcceptedEntry[] = []) {
     if (busy) return;
+    setIssueAsk(false);
     setBusy(true); setError(""); setNotice("");
     try {
-      onChange(await techcardsApi.issue(card.id, card.version));
-      setNotice("ЭТК выдана, ревизия 1 зафиксирована");
+      onChange(await techcardsApi.issue(card.id, card.version, accepted));
+      setNotice(accepted.length ? `ЭТК выпущена · ревизия 1 · принято как есть: ${accepted.length}` : "ЭТК выпущена · ревизия 1");
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "ЭТК не выдана");
     } finally { setBusy(false); }
@@ -1059,14 +1071,21 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     <div className="etk-part" hidden={editing}>
     <div className="etk-top">
       <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
-        <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? `ревизия ${card.revision}${card.issued_at ? ` · выдана ${stamp(card.issued_at)}` : ""}` : "черновик, не выдана"}</span></div>
+        <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? `ревизия ${card.revision}${card.issued_at ? ` · выдана ${stamp(card.issued_at)}` : ""}` : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
       {canPrint && list.length > 0 && <button className="secondary small etk-print-btn" onClick={() => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
         stdFigures ? { index: stdFigures, base: window.location.origin } : null, units))}>Печать / PDF</button>}
       {canPrint && taskId && labelsPage && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMarkingOpen(true)}>Печать надписей</button>}
       {canGenerate && onRebuild && <button className="secondary small" onClick={onRebuild}>Пересобрать</button>}
       {canEdit && !issued && card.document && <button className="primary small" disabled={busy || goneProject}
-        title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выдать` : undefined} onClick={() => void issue()}>Выдать ЭТК</button>}
+        title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : undefined} onClick={issueClick}>Выпустить ЭТК</button>}
     </div>
+    {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}
+      onIssue={(reason) => void issue(openWarnings.map((item) => ({ key: item.id, text: `${item.title}. ${item.text}`, reason })))} />}
+    {/* Выданная ЭТК с предупреждением, которое появилось при автоматической ревизии и никем не принято. */}
+    {issued && !task && readsJournal && openWarnings.length > 0 && <div className="warning-inline etk-open-warnings" role="status">
+      <strong>Есть непринятые предупреждения: {openWarnings.length}.</strong> Исправьте их или примите с причиной: «Пересобрать» → «Проверить ЭТК».
+      <ul>{openWarnings.map((item) => <li key={item.id}>{item.title}. {item.text}</li>)}</ul>
+    </div>}
     {goneProject && <div className="warning-inline etk-gone" role="status"><p>Проект {card.project} удалён — черновик ЭТК {card.item_index} можно только посмотреть: выдать или пересобрать его нельзя. Удалить черновик — кнопкой «Удалить черновик ЭТК» в блоке генератора.</p></div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     {notice && <div className="success-banner">{notice}</div>}
@@ -1098,11 +1117,12 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     <div className="etk-part" hidden={editing}>
     {bench && <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} />}
-    {!list.length && <div className="etk-empty">ЭТК ещё не собрана — откройте «Генератор» и нажмите «Создать».</div>}
+    {!list.length && <div className="etk-empty">ЭТК ещё не собрана: в генераторе — «Проверить ЭТК», затем «Выпустить ЭТК».</div>}
     {revisions.length > 0 && <EtkFold block="revs" className="etk-revs" summary={`Журнал ревизий · ${revisions.length}`}>
       {revisions.map((revision) => {
         const open = changed === revision.id;
         const listed = revisionChanges(revision.diff).length > 0;
+        const accepted = revisionAccepted(revision.diff);
         return <div key={revision.id} className="etk-rev">
           <div className="etk-rev-row">
             <span><strong>Ревизия {revision.revision}</strong> · {revision.reason}</span>
@@ -1110,6 +1130,11 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
             {listed && <button type="button" className="secondary small" aria-expanded={open} aria-controls={`etk-rev-changes-${revision.id}`}
               onClick={() => setChanged(open ? "" : revision.id)}>{open ? "Свернуть" : "Что изменилось"}</button>}
           </div>
+          {/* Принятое как есть этой ревизией — строкой журнала: что, почему, кто и когда (ставит сервер). */}
+          {accepted.length > 0 && <ul className="etk-rev-accepted" aria-label={`Принято как есть в ревизии ${revision.revision}`}>
+            {accepted.map((item, index) => <li key={index}>Принято как есть: {item.text} — {item.reason}
+              {(item.by || item.at) && <span className="muted"> — {[item.by, item.at ? stamp(item.at) : ""].filter(Boolean).join(", ")}</span>}</li>)}
+          </ul>}
           {listed && open && <RevisionChanges id={`etk-rev-changes-${revision.id}`} revision={revision} />}
         </div>;
       })}
@@ -1134,20 +1159,26 @@ function RevisionChanges({ id, revision }: { id: string; revision: TechcardRevis
   </div>;
 }
 
-/** «Генератор» сборки: форма и ОДНА кнопка. Нет ТК — «Создать» (сборка ЭТК и выдача сразу, как файл техкарты в
-    SUPPLYMAP: отдельного шага утверждения там нет). ТК уже выдана — «Пересобрать» с подтверждением, новой ревизией. */
-export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBuiltChange, onOpenDrawing }: {
-  card: ProjectTechcard; principal: Principal; onChange: (card: ProjectTechcard) => void; onDone?: (card: ProjectTechcard) => void;
+/** «Генератор» сборки: «Исходные данные → Проверка → Выпуск» (RD9). Сборка ничего не выпускает сама: «Сохранить черновик
+    ЭТК» пишет черновик (карта остаётся «Черновик»), «Выпустить ЭТК» — черновик и выдача ревизии 1, у выданной ЭТК
+    «Выпустить ревизию N» — новая ревизия, только если ЭТК изменилась (сервер сравнивает с выданной). */
+export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBuiltChange, onOpenDrawing, onDirtyChange }: {
+  card: ProjectTechcard; principal: Principal; onChange: (card: ProjectTechcard) => void;
+  /** Сборка записана: карта после неё и итог словами («ЭТК выпущена · ревизия 1», «Изменений нет — ревизия не выпущена»). */
+  onDone?: (card: ProjectTechcard, message: string) => void;
   /** Черновик, по которому собрали и чей урок ещё не записан (хранит владелец вкладок). */
   builtId?: string; onBuiltChange?: (draftId: string) => void;
   /** «Открыть чертёж» после «Построить чертёж» в генераторе. */
   onOpenDrawing?: () => void;
+  /** Генератор сообщает окну, что его ввод может пропасть (черновик формы не сохранился). */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [kit, setKit] = useState<{ data: KitsetBom | null; error: string }>({ data: null, error: "" });
-  const canIssue = principal.permissions.techcards === "edit";
+  // Как сервер (`section_allowed`): «Техкарты проектов» на правку или полный доступ.
+  const canIssue = canSee(principal, "techcards", "edit");
   // Дописать комплектующее в состав — правка набора проекта, как строки спецификации в «Проектах».
   const canKit = hasFullAccess(principal) || principal.permissions.projects === "edit";
   useEffect(() => {
@@ -1161,33 +1192,44 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
     return () => { live = false; };
   }, [card.project, card.item_index]);
 
-  // Схема ПФ генератора — сборка ЭТК без записи; версия карты — та, что открыта (сервер её не сверяет).
-  const buildPreview = useCallback((config: Record<string, unknown>) => techcardsApi.buildPreview(card.id, card.version, config), [card.id, card.version]);
+  // Схема ПФ и «Проверка» генератора — сборка ЭТК без записи; версия карты — та, что открыта (сервер её не сверяет).
+  const buildPreview = useCallback((config: Record<string, unknown>, accepted?: AcceptedEntry[]) =>
+    techcardsApi.buildPreview(card.id, card.version, config, accepted), [card.id, card.version]);
 
-  /** true — техкарта собрана (в том числе черновиком), false — нет; от этого зависит, завершён ли черновик с чертежа. */
-  async function build(config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>): Promise<boolean> {
+  /** true — записано (черновик или выпуск); отказ сервера — исключением: генератор показывает его строкой «Проверки». */
+  async function build(config: Record<string, unknown>, draftId?: string, generatorOrigin?: Record<string, unknown>, mode: "draft" | "issue" = "issue",
+    accepted?: AcceptedEntry[]): Promise<boolean> {
     if (busy) return false;
     setBusy(true); setError(""); setNotice("");
     try {
-      let updated = await techcardsApi.autoBuild(card.id, card.version, config, draftId, generatorOrigin);
-      const rebuilt = updated.status === "Выдана";
-      if (!rebuilt && canIssue) {
+      const wasIssued = card.status === "Выдана";
+      let updated = await techcardsApi.autoBuild(card.id, card.version, config, draftId, generatorOrigin, accepted);
+      let message: string;
+      if (wasIssued) {
+        message = updated.revision > card.revision ? `Выпущена ревизия ${updated.revision}` : `Изменений нет — ревизия ${card.revision} остаётся, новая не выпущена`;
+      } else if (mode === "issue" && canIssue) {
         try { updated = await techcardsApi.issue(updated.id, updated.version); }
         catch (reason) {
           onChange(updated);
-          setError(`Техкарта собрана черновиком, но не выдана: ${reason instanceof Error ? reason.message : "ошибка"}`);
-          return true;
+          throw new Error(`Черновик ЭТК сохранён, но не выпущен: ${reason instanceof Error ? reason.message : "ошибка"}`);
         }
+        message = `ЭТК выпущена · ревизия ${updated.revision}`;
+      } else {
+        message = `Черновик ЭТК сохранён ${formatDateTime(updated.updated_at)}, не выпущен`;
       }
       onChange(updated);
       const warningCount = warnings(updated.document).length;
-      setNotice(`${rebuilt ? `Техкарта пересобрана · ревизия ${updated.revision}` : updated.status === "Выдана" ? "Техкарта создана" : "Черновик ЭТК собран — выдаёт технолог"}${warningCount ? ` · предупреждений: ${warningCount}` : ""}`);
-      onDone?.(updated);
+      const text = `${message}${warningCount ? ` · предупреждений сборки: ${warningCount}` : ""}`;
+      setNotice(text);
+      onDone?.(updated, text);
       return true;
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "ЭТК не собрана");
-      return false;
     } finally { setBusy(false); }
+  }
+
+  /** «Открыть свежую ЭТК» после отказа «ЭТК изменилась…»: карта перечитывается, форма генератора остаётся. */
+  async function reload() {
+    try { onChange(await techcardsApi.get(card.id)); }
+    catch (reason) { setError(failureText(reason, "ЭТК не перечитана")); }
   }
 
   async function discardDraft() {
@@ -1202,7 +1244,9 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
   }
 
   return <div className="gen-pane">
+    {notice && <div className="success-banner" role="status">{notice}</div>}
     <TcGenerator card={card} kit={kit.data} kitError={kit.error} busy={busy} onBuild={build} onDiscard={discardDraft} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={onOpenDrawing}
+      canIssue={canIssue} onReload={reload} onDirtyChange={onDirtyChange}
       kitEdit={canKit ? {
         add: (row) => kitsetsApi.addComponent(card.project, card.item_index, row),
         remove: async (art) => (await kitsetsApi.removeComponent(card.project, card.item_index, art)).bom,
@@ -1210,7 +1254,6 @@ export function GeneratorPane({ card, principal, onChange, onDone, builtId, onBu
       } : undefined}
       userId={principal.user.id} buildPreview={buildPreview} />
     {error && <div className="error-banner" role="alert">{error}</div>}
-    {notice && <div className="success-banner">{notice}</div>}
   </div>;
 }
 
