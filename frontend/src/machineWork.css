@@ -1,7 +1,8 @@
 /* Рабочая карточка станка без управления (MachineWorkCard.tsx). Цвета — токены :root. */
 .mw-card { display: grid; gap: 10px; padding: 16px; }
 .mw-head { display: flex; align-items: center; gap: 8px; }
-.mw-head h2 { flex: 1; margin: 0; font-size: 18px; }
+.mw-head h2 { margin: 0; font-size: 18px; }
+.mw-x { min-width: 44px; min-height: 44px; font-size: 20px; line-height: 1; }
 .mw-h { margin: 4px 0 0; font-size: 14px; font-weight: 600; }
 .mw-sub { color: var(--muted-foreground); font-size: 12px; font-weight: 400; }
 .mw-hint { margin: 0; color: var(--muted-foreground); font-size: 13px; }
@@ -12,15 +13,49 @@
 .mw-status.tone-bar-warn { border-left-color: var(--tone-warn); background: color-mix(in srgb, var(--tone-warn) 10%, var(--card)); }
 .mw-status.tone-bar-neutral { border-left-color: var(--border); }
 .mw-status-act { margin-left: auto; }
+.mw-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tone-neutral); }
+.mw-dot.tone-ok { background: var(--tone-ok); }
+.mw-dot.tone-warn { background: var(--tone-warn); }
+.mw-state { font-size: 16px; }
+.mw-state-text { min-width: 0; overflow-wrap: anywhere; }
+/* Строка наладки: подпись · что стоит и подходит ли (переносится) · кнопка справа — кнопка не уходит на вторую строку. */
+.mw-setup { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 12px; padding: 6px 12px;
+  border: 1px solid var(--border); border-radius: 6px; font-size: 14px; }
+.mw-setup-body { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.mw-setup.is-needed { border-color: var(--tone-warn); }
+.mw-setup-label { font-weight: 600; }
+.mw-setup-verdict { font-weight: 600; }
+.mw-now { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid var(--primary); border-radius: 8px; background: var(--card); }
+.mw-now-what h3 { margin: 0; font-size: 18px; }
+.mw-now-facts { display: flex; flex-wrap: wrap; gap: 4px 20px; margin: 6px 0 0; font-size: 13px; }
+.mw-now-facts dt { color: var(--muted-foreground); font-size: 12px; }
+.mw-now-facts dd { margin: 0; font-weight: 600; }
+.mw-count { margin: 0; font-size: 15px; }
+.mw-count b { font-size: 28px; font-variant-numeric: tabular-nums; }
+.mw-count-field { display: grid; gap: 2px; }
+.mw-main-act { min-height: 48px; padding-inline: 20px; font-size: 16px; }
+.mw-field-error { margin: 0; color: var(--tone-danger); font-size: 13px; }
+.mw-danger { color: var(--tone-danger); border-color: color-mix(in srgb, var(--tone-danger) 40%, var(--border)); }
+.mw-danger-fill { background: var(--tone-danger); border-color: var(--tone-danger); }
+.mw-queue { display: grid; gap: 6px; }
+.mw-table-wrap { max-width: 100%; }
+.mw-what { min-width: 120px; }
+.mw-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.mw-next { white-space: nowrap; margin-left: 8px; padding: 1px 6px; border-radius: 8px; background: var(--accent); color: var(--muted-foreground); font-size: 11px; }
+.mw-why { display: block; color: var(--muted-foreground); font-size: 12px; white-space: normal; }
+.mw-done { display: flex; align-items: center; gap: 6px; }
+.mw-done input { width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
 .mw-table { font-size: 13px; }
 .mw-table th, .mw-table td { padding: 4px 8px; vertical-align: middle; }
-.mw-table thead th { white-space: nowrap; font-size: 12px; font-weight: 500; color: var(--muted-foreground); }
+/* Заголовки переносятся по словам («Зачистка / А, мм»): на планшете 1024 колонка «Готово» остаётся в окне. */
+.mw-table thead th { font-size: 12px; font-weight: 500; line-height: 1.25; color: var(--muted-foreground); vertical-align: bottom; }
 .mw-table .num { text-align: right; font-variant-numeric: tabular-nums; }
 .mw-table tbody tr { cursor: pointer; }
 .mw-table tbody tr:hover > td { background: var(--accent); }
 .mw-table tr.mw-current > td { background: color-mix(in srgb, var(--primary) 12%, transparent); }
 .mw-table tr.mw-current > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
-.mw-table .mw-warn { min-width: 160px; color: var(--tone-warn); }
+.mw-table .mw-warn { color: var(--tone-warn); font-size: 12px; }
 .mw-table .mw-act { white-space: nowrap; }
 .mw-badge { font-weight: 600; color: var(--tone-ok); }
 .mw-etk { display: grid; gap: 6px; }
@@ -32,11 +67,12 @@
 .mw-main { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
 .mw-counter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .mw-counter button { min-height: 44px; min-width: 56px; }
-.mw-counter input { width: 96px; min-height: 44px; font-size: 20px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-counter input { width: 110px; min-height: 48px; font-size: 26px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .mw-plan { font-size: 15px; font-variant-numeric: tabular-nums; }
 .mw-spacer { flex: 1; }
 .mw-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; }
 .mw-inline input[type="number"] { width: 80px; text-align: right; font-variant-numeric: tabular-nums; }
+.mw-inline .mw-over { flex-basis: 100%; margin: 0; }
 .mw-cancel { margin: 0; }
 .mw-fold > summary { cursor: pointer; font-size: 13px; color: var(--muted-foreground); }
 .mw-log { margin: 6px 0 0; padding-left: 16px; display: grid; gap: 2px; font-size: 13px; font-variant-numeric: tabular-nums; }
@@ -44,4 +80,4 @@
 .mw-facts > div { display: flex; gap: 8px; }
 .mw-facts dt { min-width: 90px; color: var(--muted-foreground); }
 .mw-facts dd { margin: 0; }
-@media (pointer: coarse) { .mw-card button, .mw-card input, .mw-card select { min-height: 40px; } }
+@media (pointer: coarse) { .mw-card button, .mw-card input, .mw-card select { min-height: 44px; } }

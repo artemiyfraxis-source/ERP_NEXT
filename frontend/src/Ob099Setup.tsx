@@ -6,6 +6,7 @@ import { EMPTY, formatMoment, formatNumber } from "./format";
 import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
+import { inBounds, MARGIN, toleranceBounds } from "./setupTolerance";
 
 /** Наладка пресса ОБ.099 (владелец 23.11.2026: «тут не готов всё ещё экран настройки»; навык erp-machine-hmi):
  *  одна главная команда — «Подтвердить наладку» с результатом рядом, «Что обжимаем» (задание наладки, операция из
@@ -60,28 +61,18 @@ function sameName(required: string, live: string | null): boolean | null {
 const decimal = (text: string) => Number(text.replace(",", "."));
 
 /** Высота в норме: «1,10–1,20», «1,15 ± 0,05»; одно число «1,15» — только с допуском (`tolerance`, допуск пресса), без
- *  допуска не сравнивается; другой вид (по сечениям) — тоже. */
+ *  допуска не сравнивается; другой вид (по сечениям) — тоже. Разбор допуска — общий (`setupTolerance.ts`), как у сервера. */
 export function heightFits(required: string, live: number | null, tolerance: number | null = null): boolean | null {
   const bounds = heightBounds(required, tolerance);
   if (!bounds || live === null) return null;
-  return live >= bounds[0] - EPS && live <= bounds[1] + EPS;
+  return inBounds(live, bounds[0], bounds[1]);
 }
 
-const EPS = 0.0005;
+const EPS = MARGIN;
 
-/** Допуск высоты числами: «1,10–1,20» → [1,10; 1,20]; «1,15 ± 0,05» → [1,10; 1,20]; «1,15» — только с допуском пресса;
- *  другой вид (по сечениям) — null. */
-export function heightBounds(required: string, tolerance: number | null = null): [number, number] | null {
-  if (!required) return null;
-  const text = required.replace(/\s*мм\s*$/, "").trim();
-  const number = "(\\d+(?:[.,]\\d+)?)";
-  let match = new RegExp(`^${number}\\s*[–-]\\s*${number}$`).exec(text);
-  if (match) return [decimal(match[1]), decimal(match[2])];
-  match = new RegExp(`^${number}\\s*±\\s*${number}$`).exec(text);
-  if (match) return [decimal(match[1]) - decimal(match[2]), decimal(match[1]) + decimal(match[2])];
-  match = new RegExp(`^${number}$`).exec(text);
-  return match && tolerance !== null ? [decimal(match[1]) - tolerance, decimal(match[1]) + tolerance] : null;
-}
+/** Допуск высоты числами — общий разбор `toleranceBounds` (дефис, короткое и длинное тире, «±»; одно число — только с
+ *  допуском пресса); другой вид (по сечениям) — null. */
+const heightBounds = (required: string, tolerance: number | null = null) => toleranceBounds(required, tolerance);
 
 const plural = (count: number) => count % 10 === 1 && count % 100 !== 11 ? "параметр"
   : count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 12 || count % 100 > 14) ? "параметра" : "параметров";
@@ -359,7 +350,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
     const need = requiredOf(item.id);
     const own = item.id === "crimp_height_mm" ? heightBounds(need.value) : null;
     const borrowed = item.id === "crimp_height_mm" && !own ? heightBounds(need.value, live?.crimp.tolerance_mm ?? null) : null;
-    const words = own && !/^\d+(?:[.,]\d+)?\s*[–-]\s*\d/.test(need.value) ? `допуск ${deviation(own[0])}–${deviation(own[1])}`
+    const words = own && !/^\d+(?:[.,]\d+)?\s*[–—-]\s*\d/.test(need.value) ? `допуск ${deviation(own[0])}–${deviation(own[1])}`
       : borrowed ? `допуск пресса ${deviation(borrowed[0])}–${deviation(borrowed[1])}` : "";
     return [need.from ? needSource(need.from) : "", words].filter(Boolean).join(" · ");
   }

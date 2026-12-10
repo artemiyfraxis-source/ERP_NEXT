@@ -318,26 +318,27 @@ it("records the machine setup by the task from its card, by hand only with a rea
   });
   render(<MachinesPage canWrite />);
   fireEvent.click(await screen.findByText("ОБ.005"));
-  // A machine without control opens its work card; «Наладка» (the setup table) is a window over it.
+  // A machine without control opens its work card; «Наладка…» takes its place (no window over a window).
   const card = await screen.findByRole("dialog", { name: /ОБ\.005/ });
-  fireEvent.click(within(card).getByRole("button", { name: "Наладка" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Наладка…" }));
   const dialog = await screen.findByRole("dialog", { name: "Наладка ОБ.005" });
-  const part = await within(dialog).findByRole("region", { name: "Наладка" });
-  expect(await within(part).findByText("Требует наладки: простая")).toBeTruthy();
-  expect(within(part).getByRole("radio", { name: /П-104 · Жгут · Свивка · ЭТК 4/ })).toHaveProperty("checked", true);
-  const pitch = within(part).getByRole("textbox", { name: "Шаг скрутки, настроено" }) as HTMLInputElement;
+  expect(screen.queryByRole("dialog", { name: /^ОБ\.005/ })).toBeNull();
+  // One window (RD7): own setup task first, «Настроено» next to «Стоит сейчас», one button bottom-right.
+  expect(await within(dialog).findByText("Наладка: простая")).toBeTruthy();
+  const purpose = within(dialog).getByRole("combobox", { name: "Для чего" }) as HTMLSelectElement;
+  expect(purpose.value).toBe("task:t1");
+  expect((within(dialog).getByRole("option", { name: /П-105/ }) as HTMLOptionElement).disabled).toBe(true);
+  const pitch = within(dialog).getByRole("textbox", { name: "Шаг скрутки, настроено" }) as HTMLInputElement;
   expect(pitch.value).toBe("20");
   fireEvent.change(pitch, { target: { value: "22" } });
-  fireEvent.click(within(part).getByRole("button", { name: "Настроено по заданию" }));
-  expect(await within(part).findByText("Настройка записана по заданию — задание наладки готово")).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Настроено по заданию" }));
+  expect(await within(dialog).findByText("Записано")).toBeTruthy();
   expect(posts[0]).toEqual({ url: "/api/production/setup-model/ОБ.005/configuration",
-    body: { expected_version: 3, task_id: "t1", task_version: 1, values: { twist_pitch_mm: "22" }, reason: "" } });
-  // Another technician's task is visible but «Настроено по заданию» is not theirs to press.
-  expect(within(part).getByRole("radio", { name: /П-105/ })).toHaveProperty("disabled", true);
-  fireEvent.click(within(part).getByRole("radio", { name: /Без задания/ }));
-  const byHand = within(part).getByRole("button", { name: "Настроено вручную" }) as HTMLButtonElement;
+    body: { expected_version: 3, task_id: "t1", task_version: 1, values: { twist_pitch_mm: "22" }, wire: "", contact: "", reason: "" } });
+  fireEvent.change(purpose, { target: { value: "manual" } });
+  const byHand = within(dialog).getByRole("button", { name: "Записать наладку" }) as HTMLButtonElement;
   expect(byHand.disabled).toBe(true);
-  fireEvent.change(within(part).getByRole("textbox", { name: "Причина" }), { target: { value: "смена ролика" } });
+  fireEvent.change(within(dialog).getByRole("textbox", { name: "Причина" }), { target: { value: "смена ролика" } });
   expect(byHand.disabled).toBe(false);
 });
 
@@ -502,7 +503,7 @@ it("opens the work card only for a machine without control that is in БД.ОБ;
   const card = await screen.findByRole("dialog", { name: /ОБ\.070\.1/ });
   expect(within(card).getByRole("status", { name: "Состояние станка" }).textContent).toContain("Свободен");
   expect(within(card).queryByRole("button", { name: "Ручная работа" })).toBeNull();
-  fireEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(card).getByRole("button", { name: "Закрыть окно" }));
   // Without a БД.ОБ record the old facts window stays (nothing to start a job on).
   fireEvent.click(screen.getByText("ОБ.037"));
   const info = await screen.findByRole("dialog", { name: /ОБ\.037/ });

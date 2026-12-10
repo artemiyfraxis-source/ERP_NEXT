@@ -144,6 +144,7 @@ it("a machine without control starts work outside a task from its work card", as
   fireEvent.click(await screen.findByText("ОБ.037"));
   // A machine without control opens its normal start form.
   const card = await screen.findByRole("dialog", { name: /ОБ\.037/ });
+  fireEvent.click(await within(card).findByRole("button", { name: "Работа без задания…" }));
   expect((await within(card).findByRole("combobox", { name: "Станок" }) as HTMLInputElement).value).toBe("ОБ.037 · BZW-880");
 });
 
@@ -168,8 +169,9 @@ it("the work card shows the job already running on the machine", async () => {
   fireEvent.click(await screen.findByText("ОБ.019"));
   // The work card shows the job already running on the machine, not a new start.
   const card = await screen.findByRole("dialog", { name: /ОБ\.019/ });
-  expect(await within(card).findByText(/Работает: Р-000001/)).toBeTruthy();
-  expect(within(card).getByRole("button", { name: "Готово" })).toBeTruthy();
+  const state = within(card).getByRole("status", { name: "Состояние станка" });
+  await waitFor(() => expect(state.textContent).toMatch(/Работает.*Р-000001/));
+  expect(within(card).getByRole("button", { name: "Закончить…" })).toBeTruthy();
   expect(calls.some((url) => url.includes("/manual-jobs?") && url.endsWith("equipment_id=u19"))).toBe(true);
 });
 
