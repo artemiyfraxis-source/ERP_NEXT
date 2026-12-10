@@ -1,7 +1,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { EMPTY, formatDay, formatMoment, formatNumber } from "./format";
+import { EMPTY, formatDay, formatMoment, formatNumber, plural } from "./format";
 import { MachineSpeedReport } from "./MachineSpeedReport";
 import { openPlace } from "./navigation";
 import { PageWindow } from "./PageWindow";
@@ -75,7 +75,7 @@ function count(value: number) {
 
 function noSuggestion(enough: boolean, minFacts: number) {
   return enough ? <span className="nf-muted">{EMPTY}</span>
-    : <span className="nf-few" title="Фактов меньше, чем нужно для предложения">мало данных — нужно {minFacts} фактов</span>;
+    : <span className="nf-few" title="Фактов меньше, чем нужно для предложения">мало данных — нужно {minFacts} {plural(minFacts, ["факт", "факта", "фактов"])}</span>;
 }
 
 function go(event: MouseEvent, section: string, params: Record<string, string>) {

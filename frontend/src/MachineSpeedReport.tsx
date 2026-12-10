@@ -126,27 +126,27 @@ export function MachineSpeedReport() {
   const columns: DataColumn<MachineSpeedRow>[] = [
     { key: "machine", title: "Станок", width: 70, filter: true, value: (row) => row.inventory_number, render: (row) => <b>{row.inventory_number}</b> },
     // Операция по-русски; код БД.ОП — серой второй строкой. Без строки БД.ОП название даёт код настройки (F11).
-    { key: "op", title: "Операция", wrap: true, width: 120, maxWidth: 150, value: (row) => `${row.operation.name} ${row.operation.code}`,
+    { key: "op", title: "Операция", wrap: true, width: 110, maxWidth: 130, value: (row) => `${row.operation.name} ${row.operation.code}`,
       render: (row) => row.operation.name
         ? <span title={row.operation.record_id ? undefined : "Строки в БД.ОП нет — норма по ЭТК или не задана"}><b>{row.operation.name}</b><small className="nf-code">{row.operation.code}</small></span>
         : <span className="nf-muted" title={row.operation.code}>нет в БД.ОП{row.operation.code && <small className="nf-code">{row.operation.code}</small>}</span> },
     // «Настройка» — по колонкам (F11): провод, длина, зачистка, маркировка; одно значение в ячейке.
-    { key: "wire", title: "Провод", width: 80, filter: true, value: (row) => setupPart(row.setup.wire),
+    { key: "wire", title: "Провод", width: 70, filter: true, value: (row) => setupPart(row.setup.wire),
       render: (row) => setupPart(row.setup.wire) || <span className="nf-muted">{EMPTY}</span> },
     { key: "length", title: "Длина, мм", numeric: true, width: 70, value: (row) => Number(setupPart(row.setup.length_mm) || -1),
       render: (row) => setupPart(row.setup.length_mm) ? formatNumber(row.setup.length_mm) : <span className="nf-muted">{EMPTY}</span> },
     { key: "strip", title: "Зачистка, мм", width: 80, hidden: true, hint: "Спереди / сзади", value: (row) => `${row.setup.strip_front_mm || 0}/${row.setup.strip_back_mm || 0}` },
-    { key: "marking", title: "Маркировка", width: 80, filter: true, value: (row) => markingShort(row.setup.marking) },
-    { key: "runs", title: "Прогонов", numeric: true, width: 70, value: (row) => row.runs },
-    { key: "pieces", title: "Штук", numeric: true, width: 60, value: (row) => row.pieces, render: (row) => formatNumber(row.pieces) },
+    { key: "marking", title: "Маркировка", width: 70, filter: true, value: (row) => markingShort(row.setup.marking) },
+    { key: "runs", title: "Прогонов", numeric: true, width: 60, value: (row) => row.runs },
+    { key: "pieces", title: "Штук", numeric: true, width: 50, value: (row) => row.pieces, render: (row) => formatNumber(row.pieces) },
     { key: "running", title: "В работе", numeric: true, width: 80, hidden: true, value: (row) => row.running_seconds, render: (row) => secondsText(row.running_seconds) },
-    { key: "fact", title: "Факт, с/шт", numeric: true, width: 70, value: (row) => Number(row.fact_seconds_per_piece ?? -1), render: (row) => perPiece(row.fact_seconds_per_piece) },
-    { key: "norm", title: "Норма, с/шт", numeric: true, width: 70, hint: "По циклограмме БД.ОП для этой длины", value: (row) => Number(row.norm_seconds_per_piece ?? -1), render: (row) => perPiece(row.norm_seconds_per_piece) },
-    { key: "ratio", title: "Факт / норма", numeric: true, width: 70, hint: "До 1,10 — в норме, до 1,25 — внимание, дальше — медленно", value: (row) => Number(row.ratio ?? -1), render: (row) => <Ratio value={row.ratio} /> },
-    { key: "setupfact", title: "Наладка факт", numeric: true, width: 90, hidden: true, value: (row) => Number(row.setup_fact_seconds ?? -1), render: (row) => duration(row.setup_fact_seconds) },
+    { key: "fact", title: "Факт, с/шт", numeric: true, width: 60, value: (row) => Number(row.fact_seconds_per_piece ?? -1), render: (row) => perPiece(row.fact_seconds_per_piece) },
+    { key: "norm", title: "Норма, с/шт", numeric: true, width: 60, hint: "По циклограмме БД.ОП для этой длины", value: (row) => Number(row.norm_seconds_per_piece ?? -1), render: (row) => perPiece(row.norm_seconds_per_piece) },
+    { key: "ratio", title: "Факт / норма", numeric: true, width: 60, hint: "До 1,10 — в норме, до 1,25 — внимание, дальше — медленно", value: (row) => Number(row.ratio ?? -1), render: (row) => <Ratio value={row.ratio} /> },
+    { key: "setupfact", title: "Наладка факт", numeric: true, width: 70, value: (row) => Number(row.setup_fact_seconds ?? -1), render: (row) => duration(row.setup_fact_seconds) },
     { key: "setupnorm", title: "Наладка по норме", numeric: true, width: 90, hidden: true, value: (row) => Number(row.setup_norm_seconds ?? -1), render: (row) => duration(row.setup_norm_seconds) },
     { key: "stops", title: "Простои", wrap: true, width: 100, maxWidth: 140, hidden: true, value: (row) => stopsText(row.stops), render: (row) => stopsText(row.stops) || <span className="nf-muted">{EMPTY}</span> },
-    { key: "suggestion", title: "Предложение", wrap: true, grow: true, minWidth: 160, maxWidth: 360, value: (row) => row.suggestion?.cells.map((cell) => cell.label).join(" ") ?? "",
+    { key: "suggestion", title: "Предложение", wrap: true, grow: true, minWidth: 120, maxWidth: 360, value: (row) => row.suggestion?.cells.map((cell) => cell.label).join(" ") ?? "",
       render: (row) => row.suggestion
         ? <span className="nf-suggest">{row.suggestion.cells.map((cell) => `${cell.label.split(",")[0]} ${formatNumber(cell.old)} → ${formatNumber(cell.new)}`).join("; ")}{" "}
           {report?.can_accept && <button type="button" className="secondary small" onClick={(event) => { event.stopPropagation(); setNotice(""); setAccepting(row); }}>Принять</button>}</span>
@@ -173,7 +173,8 @@ export function MachineSpeedReport() {
     {!report && !error && <div className="empty">Загрузка…</div>}
     {report && !report.rows.length && <div className="empty">Нет истории станков за период — она пишется, когда ОБ.019 на связи.</div>}
     {report && report.rows.length > 0 && <DataTable rows={report.rows} columns={columns} label="Станки: скорость" hideSearch phoneCards={false}
-      storageKey="production:machine-speed"
+      storageKey="production:machine-speed" exportAll
+      toolbar={<small className="nf-muted">в Excel — все строки и колонки</small>}
       // Настройки без единого прогона (только набрали на станке) — под «Все», по умолчанию не мешают (F11).
       presets={[{ label: "С прогонами", test: (row) => row.runs > 0 }]} defaultPreset="С прогонами"
       rowKey={(row) => `${row.equipment_id}:${row.setup_key}:${row.operation.code}`} exportName={`Станки — скорость ${label}`}

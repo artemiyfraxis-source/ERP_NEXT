@@ -110,10 +110,11 @@ it("counts the summary and the week strip by the picked site (F12)", async () =>
   expect(summary()).toHaveTextContent("ЦАР 4 чел.");
   expect(strip()).toEqual(["ЦАР · 4 чел."]);
 
-  // «Не распределено» — своя строка: его спрос против мощности всего цеха (а не полоса «Весь цех»).
+  // «Не распределено» — своя строка: его спрос против свободной мощности участков (а не полоса «Весь цех»):
+  // ЦАР 140 − 40 = 100 ч свободно, ЖУК перегружен (300 при 70) — свободного нет; 20 ч из 100 — 20 %.
   fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
-  expect(strip()).toEqual(["Не распределено · мощность всего цеха"]);
-  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("10 %");
+  expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
+  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 %");
 });
 
 it("explains the late projects when the week strip has no overload (F12)", () => {

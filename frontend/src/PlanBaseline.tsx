@@ -157,9 +157,11 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
   // Всё закрыто (выполнено или отменено) и отклонений не осталось — таблица не нужна; панель с заголовком остаётся (F10):
   // одна строка о снимке и «Зафиксировать новый базовый план».
   const settled = loaded && header !== null && data.rows.every((row) => row.status !== "Запущено" && !deviates(row));
+  // Короткая подпись — шапка с итогами помещается в одну строку на 1366; полное имя — для чтения с экрана и в подсказке.
+  const fixName = settled ? "Зафиксировать новый план" : "Зафиксировать план";
   const fixButton = canEdit && <button type="button" className="secondary small baseline-fix" disabled={busy || !loaded} onClick={() => void fix()}
-    title="Снимок сроков и тиражей запущенных заданий на сейчас; прежние снимки остаются">
-    {busy ? "Фиксирую…" : settled ? "Зафиксировать новый базовый план" : "Зафиксировать базовый план"}
+    aria-label={busy ? undefined : fixName} title={`${fixName}: снимок сроков и тиражей запущенных заданий на сейчас; прежние снимки остаются`}>
+    {busy ? "Фиксирую…" : "Зафиксировать"}
   </button>;
   if (settled && header) {
     return <section className="panel plan-baseline" aria-label="План и факт">
@@ -191,7 +193,7 @@ export function PlanBaseline({ canEdit }: { canEdit: boolean }) {
     </div>
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!loaded ? <div className="empty">Загрузка…</div>
-      : !header ? <div className="empty">Базовый план не зафиксирован — {canEdit ? "нажмите «Зафиксировать базовый план», и факт заданий сравнится с этим снимком" : "его фиксирует мастер планирования"}.</div>
+      : !header ? <div className="empty">Базовый план не зафиксирован — {canEdit ? "нажмите «Зафиксировать», и факт заданий сравнится с этим снимком" : "его фиксирует мастер планирования"}.</div>
         : <DataTable rows={data.rows} columns={columns} rowKey={(row) => row.task_id} label="Отклонения от базового плана"
           storageKey="production:baseline" presets={[{ label: "С отклонениями", test: deviates }]} defaultPreset="С отклонениями"
           rowClassName={(row) => deviates(row) ? "baseline-row-off" : ""} exportName={`План и факт №${header.number}`}

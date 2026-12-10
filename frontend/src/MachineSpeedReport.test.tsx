@@ -104,6 +104,27 @@ it("splits the setup into columns, names a code without a reference row and hide
   expect(markingShort("Маркировка без текста")).toBe("без текста");
 });
 
+it("exports every setup and every column to Excel whatever the chip and «Колонки» show; setup time stays visible", async () => {
+  let blob: Blob | null = null;
+  vi.spyOn(URL, "createObjectURL").mockImplementation((value) => { blob = value as Blob; return "blob:x"; });
+  vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  const idle = row({ setup_key: "пвам 0,35|L120|S3/3|P0/0|M0", runs: 0, pieces: 0, setup_fact_seconds: "2400",
+    setup: { wire: "ПВАМ 0,35", length_mm: "120", strip_front_mm: "3", strip_back_mm: "3", pull: "0/0", marking: "Без маркировки" } });
+  serve(() => json(report({ rows: [row(), idle] })));
+  render(<MachineSpeedReport />);
+  const table = await screen.findByRole("region", { name: "Станки: скорость" });
+  expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toContain("Наладка факт");
+  expect(within(table).getByText("в Excel — все строки и колонки")).toBeInTheDocument();
+  fireEvent.click(within(table).getByRole("button", { name: "Excel" }));
+  const text = new TextDecoder("utf-16le").decode(new Uint8Array(await blob!.arrayBuffer()).slice(2));
+  const [head, ...lines] = text.trim().split("\r\n");
+  expect(head.split("\t")).toEqual(expect.arrayContaining(["Зачистка, мм", "В работе", "Наладка факт", "Наладка по норме", "Простои"]));
+  // Настройка без прогонов (по умолчанию скрыта чипом) — в файле есть.
+  expect(lines).toHaveLength(2);
+  expect(lines.some((line) => line.split("\t").includes("120"))).toBe(true);
+});
+
 it("shows the empty hint when there is no history", async () => {
   serve(() => json(report({ rows: [] })));
   render(<MachineSpeedReport />);

@@ -176,22 +176,25 @@ function KbTable({ row, kinds }: { row: WorkloadProject; kinds: string[] }) {
   </table>;
 }
 
-function cellTitle(name: string, week: { start: string; end: string }, cell: WorkloadWeekSite, kinds: string[]): string {
+function cellTitle(name: string, week: { start: string; end: string }, cell: WorkloadWeekSite, kinds: string[], free = false): string {
   const top = kindsText(cell.kinds, kinds);
   return [
     `${name}, неделя ${formatDay(week.start)}–${formatDay(week.end)}`,
     `Нужно к срокам: ${formatNumber(cell.demand, { digits: 1 })} ч`,
-    `Мощность: ${formatNumber(cell.capacity, { digits: 1 })} ч`,
+    `${free ? "Свободная мощность участков" : "Мощность"}: ${formatNumber(cell.capacity, { digits: 1 })} ч`,
     `По прогнозу занято: ${formatNumber(cell.planned, { digits: 1 })} ч`,
     ...(top ? [`Больше всего: ${top}`] : []),
   ].join("\n");
 }
 
-/** Ячейка недели: «не распределено» берёт свободную мощность любого участка — его спрос против мощности всего цеха. */
+/** Ячейка недели: «не распределено» берёт свободную мощность любого участка — его спрос против того, что осталось у
+ *  участков после их собственного спроса (перегруженный участок свободной мощности не даёт). */
 function weekCell(data: ShopWorkload, week: ShopWorkload["weeks"][number], name: string): WorkloadWeekSite {
   const empty = { capacity: 0, demand: 0, planned: 0, kinds: {} };
   const cell = week.sites[name] ?? empty;
-  return name === data.unassigned ? { ...cell, capacity: (week.sites[data.shop] ?? empty).capacity } : cell;
+  if (name !== data.unassigned) return cell;
+  const free = data.sites.reduce((sum, site) => sum + Math.max((week.sites[site]?.capacity ?? 0) - (week.sites[site]?.demand ?? 0), 0), 0);
+  return { ...cell, capacity: Math.round(free * 10) / 10 };
 }
 
 /** «Не успевают» при спокойной полосе — почему (F12): срок уже прошёл или готовность по прогнозу позже срока. */
@@ -213,14 +216,14 @@ function WeekStrip({ data, sites, late, pastDeadline }: { data: ShopWorkload; si
       <table className="wl-strip">
         <thead><tr><th scope="col">Участок</th>{data.weeks.map((week) => <th scope="col" key={week.start} className="num">{weekText(week.start, week.end)}</th>)}</tr></thead>
         <tbody>{sites.map((name) => <tr key={name}>
-          <th scope="row">{name === data.unassigned ? <>Не распределено<small> · мощность всего цеха</small></> : name}
+          <th scope="row">{name === data.unassigned ? <>Не распределено<small> · свободная мощность цеха</small></> : name}
             {name !== data.shop && name !== data.unassigned && <small> · {data.people[name] ?? 0} чел.</small>}</th>
           {data.weeks.map((week) => {
             const cell = weekCell(data, week, name);
             const over = cell.demand > cell.capacity;
             const share = cell.capacity > 0 ? Math.min(cell.demand / cell.capacity, 1) : cell.demand > 0 ? 1 : 0;
             const percent = cell.capacity > 0 ? Math.round((cell.demand / cell.capacity) * 100) : null;
-            const title = cellTitle(name, week, cell, data.kinds);
+            const title = cellTitle(name, week, cell, data.kinds, name === data.unassigned);
             return <td key={week.start} title={title} aria-label={title} className={over ? "over" : undefined}>
               <span className="wl-track"><i style={{ width: `${share * 100}%` }} /></span>
               <span className="wl-pct num">{cell.capacity <= 0 && cell.demand <= 0 ? "—" : percent === null ? "нет мощности" : `${percent} %`}</span>

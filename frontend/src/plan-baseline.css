@@ -1,5 +1,5 @@
 /* «План и факт» производственного плана (PlanBaseline.tsx): шапка со снимком и итогами, таблица отклонений. */
-.plan-baseline .plan-section-head { row-gap: 6px; }
+.plan-baseline .plan-section-head { row-gap: 6px; column-gap: 8px; }
 .plan-baseline .baseline-meta { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--muted-foreground); font-size: 13px; }
 .plan-baseline .baseline-meta b { color: var(--foreground); font-weight: 600; font-variant-numeric: tabular-nums; }
 .plan-baseline .baseline-summary { display: inline-flex; gap: 6px; flex-wrap: wrap; }

@@ -69,7 +69,7 @@ it("fixes a new baseline with one click and shows it", async () => {
   render(<PlanBaseline canEdit />);
 
   expect(await screen.findByText(/Базовый план не зафиксирован/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Зафиксировать базовый план" }));
+  fireEvent.click(screen.getByRole("button", { name: "Зафиксировать план" }));
 
   await waitFor(() => expect(screen.getByText(/Базовый план №2 от/)).toBeInTheDocument());
   expect(fetch).toHaveBeenCalledWith("/api/production/plan/baseline", expect.objectContaining({ method: "POST" }));
@@ -80,13 +80,13 @@ it("shows the refusal of an empty fix and hides the button from a viewer", async
     ? json({ detail: "Фиксировать нечего: у запущенных заданий нет плановых сроков — сначала назначьте операции" }, 422)
     : json({ tolerance_minutes: 60, baseline: null, rows: [] }));
   const { unmount } = render(<PlanBaseline canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: "Зафиксировать базовый план" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Зафиксировать план" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Фиксировать нечего");
   unmount();
 
   render(<PlanBaseline canEdit={false} />);
   expect(await screen.findByText(/его фиксирует мастер планирования/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Зафиксировать базовый план" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Зафиксировать план" })).toBeNull();
 });
 
 it("keeps the titled panel with one line when every task is closed (F10)", async () => {
@@ -97,7 +97,7 @@ it("keeps the titled panel with one line when every task is closed (F10)", async
   };
   vi.spyOn(globalThis, "fetch").mockResolvedValue(json(closed));
   render(<PlanBaseline canEdit />);
-  expect(await screen.findByRole("button", { name: "Зафиксировать новый базовый план" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Зафиксировать новый план" })).toBeTruthy();
   const panel = screen.getByRole("region", { name: "План и факт" });
   expect(panel).toHaveTextContent("План и факт");
   expect(panel).toHaveTextContent(/Базовый план №2 от .*: все задания закрыты, отклонений нет/);
