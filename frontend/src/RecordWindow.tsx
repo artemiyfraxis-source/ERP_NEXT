@@ -15,7 +15,7 @@ import "./recordWindow.css";
 export type RecordEdit = { field: string; old: string; value: string };
 export type RecordFieldGroup = { title: string; fields: string[] };
 
-export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false }: {
+export function RecordWindow({ label, title, crumb, values: current, isNew, groups, fieldTitle, hint, locked, required, onSave, onStale, close, extra, note, danger, onCopy, pending = 0, pendingLabel, disabled = false, options }: {
   /** Имя окна для чтения с экрана. */
   label: string;
   title: ReactNode;
@@ -49,6 +49,8 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
   /** Главная кнопка, когда правок полей нет, а есть только это изменение («Перенести в «Терминалы»»). */
   pendingLabel?: string;
   disabled?: boolean;
+  /** Поле с выбором из слов («Тип контакта»: гнездо / штырь): значение хранится как прежде, на экране — слова списка. */
+  options?: (field: string) => Array<{ value: string; label: string }> | undefined;
 }) {
   const id = useId();
   const fields = groups.flatMap((group) => group.fields);
@@ -178,16 +180,22 @@ export function RecordWindow({ label, title, crumb, values: current, isNew, grou
               const meaning = hint?.(field);
               const edited = !isNew && (values[field] ?? "").trim() !== (base[field] ?? "").trim();
               const readOnly = locked?.(field) ?? false;
+              const own = options?.(field);
+              // a stored value outside the words stays selectable as it is, so opening the window never rewrites it
+              const choices = own && (own.some((choice) => choice.value === (values[field] ?? "")) ? own : [{ value: values[field] ?? "", label: values[field] ?? "" }, ...own]);
               return <div key={field} className={["rw-field", wideField(caption) ? "wide" : "", error ? "invalid" : "", theirs !== undefined ? "conflict" : "", edited ? "changed" : ""].filter(Boolean).join(" ")}>
                 <span className="rw-label"><label htmlFor={fieldId} title={meaning}>{caption}{isNew && required?.(field) ? <span className="rw-required" aria-hidden="true"> *</span> : null}</label>
                   {/^https?:\/\/\S+$/i.test((values[field] ?? "").trim()) && <a href={(values[field] ?? "").trim()} target="_blank" rel="noreferrer"
                     aria-label={`Открыть: ${caption}`}>открыть ↗</a>}</span>
-                <input id={fieldId} value={values[field] ?? ""} readOnly={readOnly} autoComplete="off" spellCheck={false}
+                {choices && !readOnly ? <select id={fieldId} value={values[field] ?? ""} aria-invalid={error ? true : undefined}
+                  onChange={(event) => set(field, event.target.value)}>
+                  {choices.map((choice) => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+                </select> : <input id={fieldId} value={values[field] ?? ""} readOnly={readOnly} autoComplete="off" spellCheck={false}
                   aria-required={isNew && required?.(field) ? true : undefined}
                   title={readOnly ? "Переименовывать может только редактор справочника" : undefined}
                   aria-invalid={error ? true : undefined}
                   aria-describedby={[error ? `${fieldId}-error` : "", theirs !== undefined ? `${fieldId}-conflict` : ""].filter(Boolean).join(" ") || undefined}
-                  onChange={(event) => set(field, event.target.value)} />
+                  onChange={(event) => set(field, event.target.value)} />}
                 {error && <small id={`${fieldId}-error`} className="rw-error">{error}</small>}
                 {theirs !== undefined && <small id={`${fieldId}-conflict`} className="rw-conflict">
                   у коллеги: «{theirs || "—"}» · у вас: «{values[field] || "—"}»

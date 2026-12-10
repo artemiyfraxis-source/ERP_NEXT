@@ -63,3 +63,14 @@ export function refusedFields(message: string, keys: string[], title: (key: stri
   }
   return { fields, rest: rest.filter(Boolean).join("; "), stale };
 }
+
+/** «Копировать»: что новая запись НЕ берёт у исходной — всё, что опознаёт её или принадлежит ей: артикулы (ключевой,
+ *  «пакет», поставщика), поставка (поставщик, цена, дата цены, ссылка — один артикул поставщика у одной строки) и
+ *  аппликатор (коды аппликаторов назначает только владелец). У «Расходников» ключ — «Наименование». Ссылка на datasheet —
+ *  свойство типа, остаётся. */
+export function clearedInCopy(tab: string, key: string, title: string): boolean {
+  const text = `${key} ${title}`.toLowerCase().replace(/ё/g, "е");
+  if (/datasheet|даташит/.test(text)) return false;
+  if (/артикул|article|^art(isl|sag)\b|поставщик|supplier|цен[аы]|price|ссылк|аппликатор|applicator/.test(text)) return true;
+  return tab === "mat" && /^наименование$/.test(title.trim().toLowerCase());
+}

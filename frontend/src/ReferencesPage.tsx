@@ -21,7 +21,7 @@ import { COAX_CARD_ONLY, CoaxConnectors } from "./CoaxConnectors";
 import { StockLinksJournal } from "./StockLinksJournal";
 import { useReferenceRoundtrip } from "./ReferenceRoundtrip";
 import { RecordWindow, type RecordEdit } from "./RecordWindow";
-import { groupRecordFields } from "./recordFields";
+import { clearedInCopy, groupRecordFields } from "./recordFields";
 import { countLabel } from "./format";
 import { ReferenceTabsHeader } from "./ReferenceFrame";
 import { EQUIPMENT_TYPES, isEquipmentTab, isIdentityField, REFERENCE_TAB_GROUPS, referenceRights, referenceTabKey, type CableTab, type DbTab, type MapTab, type TabDef } from "./referenceTabs";
@@ -759,7 +759,8 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
           onSave={saveRecord}
           onStale={() => loadTech(techTab)}
           onCopy={(copied) => setEditing({ id: null, copy: (editing.copy ?? 0) + 1,
-            values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, NATURAL_KEY[techTab]?.test(fieldTitle(field)) && /артикул|article/i.test(fieldTitle(field)) ? "" : value])) })}
+            values: Object.fromEntries(Object.entries(copied).map(([field, value]) => [field, clearedInCopy(techTab, field, fieldTitle(field)) ? "" : value])) })}
+          options={(field) => headerKey(fieldTitle(field)) === "тип контакта" ? CONTACT_TYPES : undefined}
           close={() => setEditing(null)}
           extra={editing.id !== null ? <div className="rw-extra">
             {!addOnly && terLike && editing.moveTo && <MoveSelect current={techTab} value={editing.moveTo} onChange={(moveTo) => setEditing({ ...editing, moveTo })} />}
@@ -798,7 +799,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         wireDiameter={wireDiameter}
         canEdit={canRemove}
         onEdit={startEdit}
-        editOnClick={canEdit}
+        editOnClick={canRemove}
         ownColumns={tech.custom_columns}
         removeColumn={techRemoval.removeOf}
         onEdited={() => loadTech("coax")}
@@ -829,7 +830,7 @@ function ReferencesPageBody({ principal, initialTab }: { principal: Principal; i
         rowClassName={contactTab ? (record) => (record.id === terminal?.id ? "eq-selected" : "") : undefined}
         frame
         sortHint={sortHint || undefined}
-        primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => setEditing({ id: null, values: Object.fromEntries(fieldColumns.map((key) => [key, ""])) })}>+ Запись</button> : undefined}
+        primary={canEdit ? <button type="button" className="primary small" disabled={!fieldColumns.length} onClick={() => startCreate()}>+ Запись</button> : undefined}
         columnTools={canRemove && OWN_COLUMN_TABS.includes(techTab) ? <AddColumnButton tab={techTab} onAdded={async (name) => { await loadTech(techTab); setError(""); setNotice(`Столбец «${name}» добавлен`); }} /> : undefined}
       /></div>{terminal && <TerminalCard record={terminal} canEdit={canEdit} onEdit={(record) => { openTerminal(""); startEdit(record); }} onClose={() => openTerminal("")} />}</div>}
       {techRemoval.dialog}
@@ -930,6 +931,10 @@ function MapTable({ tab, rows, disabled, onChange, primary }: {
   </>;
 }
 
+// «Тип контакта»: the list shows the shop's words (referenceLabels valueLabel), the window offers the same ones and stores the
+// sheet's value as before.
+const CONTACT_TYPES = [{ value: "", label: "—" }, { value: "Female", label: valueLabel("Тип контакта", "Female") }, { value: "Male", label: valueLabel("Тип контакта", "Male") },
+  { value: "Male (tab)", label: valueLabel("Тип контакта", "Male (tab)") }];
 const MOVE_LABELS: Partial<Record<TechOperationTab, string>> = { ter: "Терминалы", lug: "Наконечники" };
 // The field a new record is found and told apart by (the server's natural key, #1290): without it the window does not save.
 const NATURAL_KEY: Partial<Record<TechOperationTab, RegExp>> = {

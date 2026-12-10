@@ -30,7 +30,7 @@ describe("порядок списков", () => {
     ];
     render(<CableTable kind="multi" data={dataOf(rows)} canEdit={false} onSaved={noop} onError={noop} />);
     expect(marks()).toEqual(["КДВВГ 4x0,35", "КДВВГ 4x0,5", "КДВВГ 2x1,5", "КДВВГ 10x1,5", "КДВВГ без размера"]);
-    expect(screen.getByText("Сортировка: сечение, затем число жил и марка")).toBeInTheDocument();
+    expect(screen.getByText(/порядок: сечение, затем число жил и марка/)).toBeInTheDocument();
   });
 
   it("Ethernet: категория Cat5 < Cat5e < Cat6 < Cat6A < Cat7 < Cat7A < Cat8 → число пар → марка внутри группы", () => {
@@ -39,7 +39,7 @@ describe("порядок списков", () => {
       .concat([lan("X Cat5e 10", "Cat5e", "10"), lan("X Cat5e 2", "Cat5e", "2")]);
     render(<CableTable kind="lan" data={dataOf(rows)} canEdit={false} onSaved={noop} onError={noop} />);
     expect(marks()).toEqual(["X Cat5 4", "X Cat5e 2", "X Cat5e 4", "X Cat5e 10", "X Cat6 4", "X Cat6A 4", "X Cat7 4", "X Cat7A 4", "X Cat8 4"]);
-    expect(screen.getByText("Сортировка: категория, затем число пар и марка")).toBeInTheDocument();
+    expect(screen.getByText(/порядок: категория, затем число пар и марка/)).toBeInTheDocument();
   });
 
   it("коаксиальные кабели: наружный диаметр → марка, пустой диаметр в конце", () => {
@@ -52,7 +52,7 @@ describe("порядок списков", () => {
     ];
     render(<CableTable kind="coax" data={dataOf(rows)} canEdit={false} onSaved={noop} onError={noop} />);
     expect(marks()).toEqual(["RG-58 C", "RG-58 A", "RG-58 Z", "RG-58 B", "RG-58 D"]);
-    expect(screen.getByText("Сортировка: наружный диаметр, затем марка")).toBeInTheDocument();
+    expect(screen.getByText(/порядок: наружный диаметр, затем марка/)).toBeInTheDocument();
   });
 
   it("монтажные провода: сечение → марка → цвет внутри серии, без сечения в конце; щелчок по заголовку сортирует иначе", () => {
@@ -63,7 +63,7 @@ describe("порядок списков", () => {
     render(<HookupWireTable data={dataOf(rows, gauges)} canEdit={false} onSaved={noop} onError={noop} kindSelect={() => null} />);
     const order = () => [...document.querySelectorAll("tbody tr:not(.group-row)")].map((tr) => `${tr.querySelector("td.key")?.textContent}|${tr.textContent?.match(/белый|синий|красный|чёрный/)?.[0] ?? ""}`);
     expect(order()).toEqual(["UL1 0,35|чёрный", "UL1 0,5|белый", "UL1 0,5|синий", "UL1 6|красный", "UL1 ?|белый"]);
-    expect(screen.getByText("Сортировка: сечение, затем марка и цвет")).toBeInTheDocument();
+    expect(screen.getByText(/порядок: сечение, затем марка и цвет/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Марка провода/ }));
     expect(marks()[0]).toBe("UL1 ?"); // the header sort overrides the default order
   });
@@ -77,7 +77,7 @@ describe("разъёмы и контакты", () => {
     render(<CoaxConnectors records={records} canEdit={false} onEdit={noop} wireDiameter={(wire) => diameters[wire] ?? null} />);
     const articles = [...document.querySelectorAll("tbody tr:not(.group-row) td.key")].map((cell) => cell.textContent);
     expect(articles).toEqual(["A-1", "A-3", "A-2", "A-9", "A-0"]);
-    expect(screen.getByText("Сортировка: серия, затем Ø кабеля и артикул")).toBeInTheDocument();
+    expect(screen.getByText(/порядок: серия, затем Ø кабеля и артикул/)).toBeInTheDocument();
   });
 
   it("БД.ТЕР: внутри серии наименьшее сечение диапазона (мм², иначе AWG), затем артикул", () => {

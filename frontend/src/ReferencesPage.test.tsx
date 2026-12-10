@@ -698,3 +698,101 @@ it("a link from the global search opens its tab and fills the search with the wo
   openDbTab(/^Терминалы/);
   await waitFor(() => expect(window.location.search).not.toContain("q="));
 });
+
+/* RD8, fix round (reviewer 10.12.2026): copy, rights of coax, «Расходники» create, «Тип контакта» words. */
+const terColumns = ["Product Name", "Series", "Тип контакта", "Артикул контакта (REEL)", "Артикул контакта (BAG)", "Аппликатор", "Поставщик", "Артикул поставщика", "Цена", "Дата цены", "Ссылка"];
+const terRecord = { id: "t1", tab: "ter", display_text: "DS1070", source_sheet: "БД.ТЕР", fields: {
+  "Product Name": "DS1070", Series: "I-DS1070", "Тип контакта": "Female", "Артикул контакта (REEL)": "T-DS1070-SC600", "Артикул контакта (BAG)": "T-DS1070-B",
+  Аппликатор: "A-12", Поставщик: "Платан", "Артикул поставщика": "PL-77", Цена: "3,5", "Дата цены": "01.12.2026", Ссылка: "https://example.test/p" } };
+
+it("«Копировать» does not take the article, the bag article, the supply or the applicator of the source", async () => {
+  const posted: Array<{ tab: string; fields: Record<string, string> }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations" && init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return json(terRecord); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [terRecord] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  fireEvent.click(await screen.findByRole("button", { name: "Копировать" }));
+  const form = await screen.findByRole("form", { name: /^Новая запись/ });
+  for (const label of [/^Артикул контакта \(катушка\)/, /^Артикул контакта \(пакет\)/, /^Аппликатор/, /^Поставщик/, /^Артикул поставщика/, /^Цена/, /^Дата цены/, /^Ссылка/]) {
+    expect(within(form).getByLabelText(label)).toHaveValue("");
+  }
+  expect(within(form).getByLabelText(/^Серия/)).toHaveValue("I-DS1070"); // the type's own data is kept
+  fireEvent.change(within(form).getByLabelText(/^Артикул контакта \(катушка\)/), { target: { value: "T-NEW" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  const sent = posted[0].fields;
+  expect(sent["Артикул контакта (REEL)"]).toBe("T-NEW");
+  for (const key of ["Артикул контакта (BAG)", "Аппликатор", "Поставщик", "Артикул поставщика", "Цена", "Дата цены", "Ссылка"]) expect(sent[key]).toBe("");
+  expect(sent.Series).toBe("I-DS1070");
+});
+
+it("«Тип контакта» in the window is a choice of the list's words and stores the sheet's value", async () => {
+  const patched: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path.startsWith("/api/references/tech-operations/") && init?.method === "PATCH") { patched.push(JSON.parse(String(init.body))); return json(terRecord); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [terRecord] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  const type = await screen.findByLabelText(/^Тип контакта/) as HTMLSelectElement;
+  expect(type.tagName).toBe("SELECT");
+  expect(within(type).getByRole("option", { name: "гнездо" })).toBeInTheDocument();
+  expect(type.selectedOptions[0].textContent).toBe("гнездо");
+  fireEvent.change(type, { target: { value: "Male" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  await waitFor(() => expect(patched).toEqual([{ edits: [{ field: "Тип контакта", old: "Female", value: "Male" }] }]));
+});
+
+it("coax connectors: «Справочник: добавление» opens the card on a click, only the full editor opens the window", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/cables") return json({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+    if (path.startsWith("/api/references/tech-operations?tab=kab_coax")) return json({ metadata: null, columns: ["Кабель"], records: [] });
+    if (path.startsWith("/api/references/tech-operations?tab=coax")) return json({ metadata: null, columns: ["Артикул", "Провод", "L1"],
+      records: [{ id: "c1", tab: "coax", display_text: "BNC", source_sheet: "БД.КОАКС", fields: { Артикул: "BNC-C58P", Провод: "RG-58", L1: "5" } }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const setter: Principal = { ...admin, roles: ["operator"], access_level: "operator", permissions: { erpref: "view", erprefadd: "edit" } };
+  const { unmount } = render(<ReferencesPage principal={setter} initialTab="coax" />);
+  fireEvent.click(await screen.findByText("BNC-C58P"));
+  expect(screen.queryByRole("form", { name: /^Запись/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "+ Запись" })).toBeInTheDocument(); // adding stays
+  unmount();
+  render(<ReferencesPage principal={admin} initialTab="coax" />);
+  fireEvent.click(await screen.findByText("BNC-C58P"));
+  expect(await screen.findByRole("form", { name: /^Запись/ })).toBeInTheDocument();
+});
+
+it("«Расходники»: «+ Запись» from the toolbar fills «Группа» with the list's group", async () => {
+  let created: { fields: Record<string, string> } | undefined;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations" && init?.method === "POST") { created = JSON.parse(String(init.body)); return json({ id: "m2", tab: "mat", display_text: "Х", source_sheet: "", fields: {} }); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: ["Наименование", "Группа"],
+      records: [{ id: "m1", tab: "mat", display_text: "Лента", source_sheet: "", fields: { Наименование: "Лента", Группа: "припой/флюс" } }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="mat_use" />);
+  const add = await screen.findByRole("button", { name: "+ Запись" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  const form = await screen.findByRole("form", { name: /^Новая запись/ });
+  expect(within(form).getByLabelText(/^Группа/)).toHaveValue("припой/флюс");
+  fireEvent.change(within(form).getByLabelText(/^Наименование/), { target: { value: "Трубка" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(created?.fields).toEqual({ Наименование: "Трубка", Группа: "припой/флюс" }));
+});

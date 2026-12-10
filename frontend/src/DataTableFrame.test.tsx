@@ -52,6 +52,16 @@ describe("DataTable `frame`", () => {
     expect(offered).not.toContain("Примечание"); // empty everywhere — nowhere
   });
 
+  it("shows a hidden almost-empty column when a search finds the row whose value is in it", () => {
+    render(list());
+    const heads = () => screen.getAllByRole("columnheader").map((head) => head.textContent?.replace(/[▲▼]/g, "").trim());
+    expect(heads()).not.toContain("Редкая колонка");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "редкое" } });
+    expect(heads()).toContain("Редкая колонка");
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+    expect(heads()).not.toContain("Редкая колонка");
+  });
+
   it("keeps every column of a short list (a few rows say little by their gaps)", () => {
     render(list({ rows: rows.slice(0, 5) }));
     expect(screen.getAllByRole("columnheader").map((head) => head.textContent)).toContain("Примечание");

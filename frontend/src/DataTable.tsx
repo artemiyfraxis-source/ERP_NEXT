@@ -765,7 +765,6 @@ export function DataTable<T>({
     const title = titles[column.key]?.trim();
     return title && title !== column.title ? { ...column, title, hint: column.hint ?? column.title } : column;
   }), [ordered, titles]);
-  const visible = arranged.filter((column) => column.key === lockedKey || !hidden.includes(column.key));
   const activePreset = presets.find((item) => item.label === preset);
 
   const searched = useMemo(() => searchRows(rows.filter((row) => {
@@ -798,6 +797,16 @@ export function DataTable<T>({
       .map((item) => item.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `grouping` is `groupBy`, or the list's one block
   }, [searched, columns, sort, activePreset, groupSort, groupBy, groupParent, blocks, label]);
+
+  // A narrowed list (search, filter or chip) shows a column that the sparse rule hid by default when one of the found rows
+  // has a value in it: the match must not sit in a column nobody sees.
+  const found = sparse && sparse.rare.size > 0 && (query.trim() || activePreset || Object.values(filters).some((value) => value.trim())) ? filtered : null;
+  const revealed = useMemo(() => {
+    const keys = new Set<string>();
+    if (found && found.length < rows.length) for (const column of columns) if (sparse!.rare.has(column.key) && found.some((row) => filledCell(column.value(row)))) keys.add(column.key);
+    return keys;
+  }, [found, columns, sparse, rows.length]);
+  const visible = arranged.filter((column) => column.key === lockedKey || !hidden.includes(column.key) || revealed.has(column.key));
 
   // A search, a column filter or a chip opens every group of a folded-by-default list (the rows found are seen at once);
   // the user's flips start over whenever that changes.
