@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, generatorDraftApi, type GeneratorDraftRecord } from "./api";
+import { formatServerClock, formatServerDateTime, parseServerTime } from "./serverTime";
 
 /*
  * Черновик генератора ТК (владелец 10.10: «ввёл данные и переключился — всё слетело»; 11.10 — и на другом компьютере).
@@ -85,10 +86,8 @@ function mergeSeed<T>(seed: T, stored: T): T {
   return out as T;
 }
 
-export const clockText = (iso: string) => new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-export const stampText = (iso: string) => new Date(iso).toLocaleString("ru-RU", {
-  day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
-});
+export const clockText = (iso: string) => formatServerClock(iso);
+export const stampText = (iso: string) => formatServerDateTime(iso);
 
 const serverConflictText = (at: string | null | undefined) =>
   `Черновик изменён на другом устройстве${at ? ` в ${clockText(at)}` : ""} — на сервере оставлен он, правки здесь сохраняются только на этом компьютере. Откройте генератор заново: откроется более новый.`;
@@ -318,7 +317,7 @@ export function useGeneratorDraft<T>({ user, project, index, document, value, ap
         return;
       }
       // Сервер ушёл вперёд с тех пор, как этот компьютер видел его (или здесь копии нет).
-      const localNewer = !!local && !local.synced && Date.parse(local.savedAt) > Date.parse(remote.updated_at);
+      const localNewer = !!local && !local.synced && (parseServerTime(local.savedAt)?.getTime() ?? 0) > (parseServerTime(remote.updated_at)?.getTime() ?? 0);
       if (armed.current || localNewer) {
         // Форма здесь новее (или её уже правят): она уходит на сервер поверх только что прочитанной версии.
         state.base = remote.version;

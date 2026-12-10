@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ApiError, failureText, productionApi, rfInterfacesApi, vnaCaptureApi, type ProductionInstrument, type VnaAgent, type VswrTaskOverview } from "./api";
 import { formatMoment, formatNumber, glueUnits, toNumber } from "./format";
+import { formatServerClock } from "./serverTime";
 import { VswrChart } from "./VswrChart";
 import { ArinstPartialChart } from "./vnaCapture";
 import { CalibrationProgress, InstrumentCheckLine, TaskTiles, nextSerial, otkTarget } from "./VnaWizard";
@@ -60,8 +61,7 @@ const num = (value: number | null | undefined, digits = 2) =>
 /** КСВН: две-три цифры после запятой — 1,06 и 1,065 различимы у нормы 1,06. */
 const vswr = (value: number | null | undefined) =>
   value === null || value === undefined ? "—" : formatNumber(value, { digits: 3, minDigits: 2 });
-const clock = (value: string | null) => value
-  ? new Date(value).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }) : "";
+const clock = (value: string | null) => formatServerClock(value);
 
 export const STEP_TITLES: Record<VnaBenchStepKey, string> = {
   calibration: "Калибровка АКМ",

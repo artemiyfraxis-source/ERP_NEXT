@@ -12,7 +12,7 @@ import { DowntimeControl, StopDowntimeButton } from "./DowntimeControl";
 import { useOpenDowntimes } from "./downtimeApi";
 import { isFirst, requiredNote, requiredOf, taskItemLabel, windowText } from "./productionGraph";
 import { hours, stepKey } from "./productionShared";
-import { parseServerTime } from "./serverTime";
+import { parseServerTime, serverDay } from "./serverTime";
 import { SubmitWorkForm, StartWorkForm, OperationEtk } from "./ProductionWorkForms";
 import "./productionQueue.css";
 
@@ -27,18 +27,13 @@ export function instant(value: string | null | undefined): string | null {
 const sessionAt = (session: ProductionWorkSession): ProductionWorkSession =>
   ({ ...session, started_at: instant(session.started_at) ?? session.started_at, pause_started_at: instant(session.pause_started_at) });
 
-const SHOP_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" });
-
 /** День цеха «2026-12-09». Заголовки дней очереди («Сегодня», «Завтра · 09.12, среда») — по календарю цеха (Москва), а не
  *  по часам смотрящего: у владельца в Берлине после 22:00 «Сегодня» то же, что у монтажника в цехе. Только дата — тот же
  *  календарный день, без поясов. */
 export function shopDay(value: string | Date | null | undefined): string | null {
   if (!value) return null;
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return value.trim();
-  const moment = typeof value === "string" ? parseServerTime(value) : value;
-  if (!moment || Number.isNaN(moment.getTime())) return null;
-  const parts = Object.fromEntries(SHOP_DAY.formatToParts(moment).map((part) => [part.type, part.value]));
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  return serverDay(value) || null;
 }
 
 const dayNumber = (day: string) => Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10))) / 86_400_000;

@@ -89,7 +89,7 @@ it("keeps what was typed through a tab switch (unmount before the debounce) and 
 
   render(<Form seed="засев" />);
   expect(screen.getByLabelText("Поле")).toHaveValue("введено");
-  expect(screen.getByText(/Восстановлен несохранённый черновик от \d\d\.\d\d\.\d{4}, \d\d:\d\d/)).toBeInTheDocument();
+  expect(screen.getByText(/Восстановлен несохранённый черновик от \d\d\.\d\d\.\d{4} \d\d:\d\d/)).toBeInTheDocument();
 
   fireEvent.click(screen.getByRole("button", { name: "Отбросить" }));
   expect(screen.getByLabelText("Поле")).toHaveValue("засев");

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { failureText } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
 import { presetPeriod } from "./DowntimeReport";
-import { countLabel, EMPTY, formatDay, formatWallMoment } from "./format";
+import { countLabel, EMPTY, formatDay } from "./format";
+import { formatServerMoment } from "./serverTime";
 import { ManualJobMaterial } from "./ManualJobMaterial";
 import { ManualJobWindow } from "./ManualJobWindow";
 import { manualJobsApi, type ManualJob, type ManualJobsList } from "./manualJobsApi";
@@ -26,8 +27,8 @@ const dash = (value: string | number | null | undefined) => (value === null || v
 const COLUMNS: DataColumn<ManualJob>[] = [
   { key: "number", title: "№", width: 88, value: (row) => row.number, render: (row) => <b className="mj-number">{row.number}</b> },
   { key: "machine", title: "Станок", filter: true, width: 80, value: (row) => row.inventory, render: (row) => <span title={row.machine}>{row.inventory}</span> },
-  { key: "started", title: "Начата", width: 96, value: (row) => row.started_at, render: (row) => <span className="mj-num">{formatWallMoment(row.started_at)}</span> },
-  { key: "finished", title: "Завершена", hidden: true, width: 96, value: (row) => row.finished_at ?? "", render: (row) => <span className="mj-num">{row.finished_at ? formatWallMoment(row.finished_at) : EMPTY}</span> },
+  { key: "started", title: "Начата", width: 96, value: (row) => row.started_at, render: (row) => <span className="mj-num">{formatServerMoment(row.started_at)}</span> },
+  { key: "finished", title: "Завершена", hidden: true, width: 96, value: (row) => row.finished_at ?? "", render: (row) => <span className="mj-num">{row.finished_at ? formatServerMoment(row.finished_at) : EMPTY}</span> },
   { key: "status", title: "Состояние", filter: true, width: 96, value: (row) => row.status_text, render: (row) => <span className={`mj-status tone-${row.tone}`}>{row.status_text}</span> },
   { key: "purpose", title: "Зачем", grow: true, wrap: true, value: (row) => row.purpose },
   { key: "wire", title: "Провод", filter: true, width: 120, value: (row) => row.wire, render: (row) => dash(row.wire) },

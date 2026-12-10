@@ -1,5 +1,6 @@
 import type { FulfillmentArrival, FulfillmentLine, FulfillmentRequest } from "./api";
 import { formatDayMonth } from "./format";
+import { serverDay } from "./serverTime";
 import { matchesWords } from "./DataTable";
 import { absentMark, isOffBook } from "./FulfillmentBulkLots";
 import { positionStats } from "./fulfillmentShared";
@@ -67,7 +68,8 @@ const DAY = /^(\d{4})-(\d{2})-(\d{2})/;
 /** «2026-12-07T…» → «2026-12-07»; не дата — пусто. */
 export const dayOf = (value?: string | null) => DAY.exec(value ?? "")?.[0] ?? "";
 /** Сегодня по часам зрителя, «ГГГГ-ММ-ДД». */
-export const todayOf = (now: Date) => `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+/** Сегодня по календарю цеха: сроки заявок — московские даты. */
+export const todayOf = (now: Date) => serverDay(now);
 /** Целых дней от `from` до `to` («ГГГГ-ММ-ДД»); положительное — `to` позже. */
 export function daysBetween(from: string, to: string) {
   const parse = (value: string) => { const [y, m, d] = value.split("-").map(Number); return Date.UTC(y, m - 1, d); };

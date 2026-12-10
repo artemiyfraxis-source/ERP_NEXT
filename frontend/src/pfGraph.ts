@@ -1,6 +1,7 @@
 /** Схема ПФ из данных доски: блоки (операции-ПФ) со входами, уровни сети, «кому быстрее всего». Чистые функции, без React.
  *  Время — миллисекунды эпохи; расчёт окон — те же функции, что у доски мастера (loadWindow / firstFreeStart / workFinish). */
 import type { BoardTask, ProductionShare, ProductionSkill } from "./api";
+import { formatServerMoment } from "./serverTime";
 import { firstFreeStart, loadWindow, workFinish, type LoadClock } from "./masterBoardModel";
 import type { PfCandidate, PfKey, PfNode, PfSlot, PfState, PlanContext } from "./resourceBoardTypes";
 
@@ -11,10 +12,9 @@ export function pfKey(task: BoardTask, position: number, operationId?: string | 
 
 const pad = (value: number) => String(value).padStart(2, "0");
 
-/** «08.12 09:00» — день.месяц и время в поясе браузера (как плановые окна на Ганте). */
+/** «08.12 09:00» — день.месяц и время по часам смотрящего (как плановые окна на Ганте). */
 export function momentText(value: number): string {
-  const date = new Date(value);
-  return `${pad(date.getDate())}.${pad(date.getMonth() + 1)} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  return formatServerMoment(value);
 }
 
 const isoDay = (date: Date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;

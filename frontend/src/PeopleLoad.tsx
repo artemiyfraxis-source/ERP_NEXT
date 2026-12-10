@@ -4,6 +4,7 @@ import { kbLabel } from "./format";
 import { DEFAULT_SHIFT, loadWindow, serverMoment, sharesOf, windowDayHours, workingDay, type LoadClock } from "./masterBoardModel";
 import { periodWords } from "./PlanLoadSheet";
 import { feedsText } from "./productionGraph";
+import { formatServerClock } from "./serverTime";
 
 /** Дней в сетке: две недели, на широком блоке (27") — четыре, как шкала листа цеха над ней. */
 export const LOAD_DAYS = 14;
@@ -172,7 +173,7 @@ const ABSENCE_SHORT: Record<string, string> = { "Больничный": "бол�
 export const absenceLabel = (kind: string) => ABSENCE_SHORT[kind] ?? kind.toLowerCase();
 
 const minuteOf = (value: string) => { const [h, m] = value.split(":").map(Number); return (h || 0) * 60 + (m || 0); };
-const clockOf = (value: number) => new Date(value).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const clockOf = (value: number) => formatServerClock(value);
 
 /** Часть окна операции внутри смены этого дня; «продолжение»/«с» — день, куда или откуда окно уходит за смену. */
 export function dayPart(item: LoadItem, day: string, shift: ProductionShift) {

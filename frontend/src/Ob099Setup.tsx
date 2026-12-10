@@ -7,6 +7,7 @@ import type { MachineQueue } from "./machineQueueApi";
 import { machinesApi, type MachineTaskContext, type Ob099Live, type UnitSetup } from "./machinesApi";
 import { applicatorCodes, applicatorKey, nameCodes, Ob099Queue, plainKey, pressOptions, rowKeyOf } from "./Ob099Queue";
 import { inBounds, MARGIN, toleranceBounds } from "./setupTolerance";
+import { formatServerClock } from "./serverTime";
 
 /** Наладка пресса ОБ.099 (владелец 23.11.2026: «тут не готов всё ещё экран настройки»; навык erp-machine-hmi):
  *  одна главная команда — «Подтвердить наладку» с результатом рядом, «Что обжимаем» (задание наладки, операция из
@@ -391,7 +392,7 @@ export function Ob099Setup({ inventory, live, fresh, canWrite = false, incoming,
           values: { ...draft, ...Object.fromEntries(rows.map((item) => [item.key, asIs(item)]).filter(([, text]) => text)) },
           wire: wire || asIs(IDENTITY_ROWS[1]), contact: contact || asIs(IDENTITY_ROWS[0]),
         } : { values: draft, wire, contact }) });
-      const at = new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+      const at = formatServerClock(new Date());
       setResult({ tone: "ok", text: `Записано в ERP ${at}${answer.task_status === "Ready" ? " · задание наладки готово" : ""}` });
       setValues({}); setReason(null); setChoice(null); setPicked(""); setAsIsReason("");
       await reload();

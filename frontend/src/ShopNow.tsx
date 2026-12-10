@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { failureText, type Principal } from "./api";
 import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import { downtimeApi } from "./downtimeApi";
-import { EMPTY, formatDayMonth, formatNumber, formatWallMoment, formatWallTime, kbLabel } from "./format";
+import { EMPTY, formatDayMonth, formatNumber, kbLabel } from "./format";
+import { formatServerMoment, formatServerClock } from "./serverTime";
 import { openPlace, setUrlParam, urlParam, visibleNav } from "./navigation";
 import { shopNowApi, type ShopMachine, type ShopNow as ShopNowData, type ShopNowPerson, type ShopWaiting } from "./shopNowApi";
 import "./shopNow.css";
@@ -60,8 +61,8 @@ function personKb(person: ShopNowPerson): { label: string; taskId: string | null
 }
 
 function personSince(person: ShopNowPerson): string {
-  if (person.state === "простой" && person.downtime) return formatWallTime(person.downtime.since);
-  if (person.work) return formatWallTime(person.work.paused_since ?? person.work.since);
+  if (person.state === "простой" && person.downtime) return formatServerClock(person.downtime.since);
+  if (person.work) return formatServerClock(person.work.paused_since ?? person.work.since);
   return "";
 }
 
@@ -182,7 +183,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
           ? <button type="button" className="link-button" title="Карточка задания" onClick={() => openTask(kb.taskId!, kb.operationId)}>{kb.label}</button>
           : kb.label;
       } },
-    { key: "since", title: "С", value: personSince, hint: "С какого времени (по Москве): простой, пауза или начало работы" },
+    { key: "since", title: "С", value: personSince, hint: "С какого времени: простой, пауза или начало работы" },
     { key: "done", title: "Сдано, шт", numeric: true,
       value: (row) => (row.work?.quantity ? `${formatNumber(row.work.done ?? 0)} из ${formatNumber(row.work.quantity)}` : null),
       hint: "Сдано по текущей работе из доли монтажника в этой операции" },
@@ -190,7 +191,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
       hint: "Операций монтажника на сегодня: сделано из запланированных" },
     { key: "next", title: "Следующая", value: (row) => row.next?.stage ?? null, wrap: true, grow: true, minWidth: 160, hidden: narrow,
       render: (row) => row.next
-        ? <span title={[kbLabel(row.next.project, row.next.item), row.next.planned_start ? `начало ${formatWallMoment(row.next.planned_start)}` : ""].filter(Boolean).join(" · ")}>{row.next.stage}</span>
+        ? <span title={[kbLabel(row.next.project, row.next.item), row.next.planned_start ? `начало ${formatServerMoment(row.next.planned_start)}` : ""].filter(Boolean).join(" · ")}>{row.next.stage}</span>
         : <span className="muted">{EMPTY}</span> },
     { key: "action", title: "Действие", value: () => null, export: false, render: (row) => personAction(row) },
   ];
@@ -232,9 +233,9 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
     { key: "stage", title: "Этап", value: (row) => (row.stage ? `${row.position ?? ""}. ${row.stage}`.replace(/^\. /, "") : null), wrap: true,
       ...(mid ? { maxWidth: narrow ? 150 : 170 } : { grow: true, minWidth: 200 }) },
     { key: "who", title: "Кто", value: (row) => row.operator_name || null, wrap: true, maxWidth: mid ? 120 : 200 },
-    { key: "since", title: "С", value: (row) => (row.since ? formatWallMoment(row.since) : null),
-      hint: "С какого времени стоит (по Москве): простой, блокер" },
-    { key: "due", title: "Срок", value: (row) => (row.due ? (row.due.length > 10 ? formatWallMoment(row.due) : formatDayMonth(row.due)) : null),
+    { key: "since", title: "С", value: (row) => (row.since ? formatServerMoment(row.since) : null),
+      hint: "С какого времени стоит: простой, блокер" },
+    { key: "due", title: "Срок", value: (row) => (row.due ? (row.due.length > 10 ? formatServerMoment(row.due) : formatDayMonth(row.due)) : null),
       hint: "Какой срок прошёл: плановый конец операции или срок задания" },
     { key: "reason", title: "Причина", value: (row) => row.reason, wrap: true, ...(mid ? { maxWidth: narrow ? 200 : 260 } : { grow: true, minWidth: 320 }) },
     { key: "action", title: "Действие", value: () => null, export: false, render: (row) => waitingAction(row) },
@@ -270,7 +271,7 @@ export function ShopNow({ principal, openTask, openPlan, openSkills }: ShopNowPr
           className={data.site === name ? "on" : ""} onClick={() => setSite(name)}>{name}</button>)}
       </div>}
       <span className="muted">{data.working_day ? `смена ${data.shift.start}–${data.shift.finish}` : "сегодня не рабочий день"}</span>
-      <span className="muted">на {formatWallTime(data.now)} по Москве</span>
+      <span className="muted">на {formatServerClock(data.now)}</span>
       <button type="button" className="secondary small" onClick={() => void load(site)}>Обновить</button>
     </div>
     {loadError && <div className="error-banner load-error" role="alert"><span>{loadError}</span><button type="button" className="secondary" onClick={() => void load(site)}>Повторить</button></div>}

@@ -1,5 +1,6 @@
 import type { ProductionOperation, ProductionOperationInput, ProductionTask } from "./api";
 import { formatDay, formatDayMonth, formatMoment, kbLabel } from "./format";
+import { serverDay } from "./serverTime";
 import { deadlineTone, type Tone } from "./statusTone";
 
 // Сетевой график задания на экранах цеха: что операция берёт на вход и куда идёт её выход. Вместо арифметики
@@ -115,10 +116,11 @@ export function operationPlanText(operation: ProductionOperation): string {
   return windowText(operation.planned_start, operation.planned_finish);
 }
 
-/** Целых дней от сегодня до даты (ISO); прошлое — минус. */
+/** Целых дней от сегодня (по календарю цеха) до даты (ISO); прошлое — минус. */
 export function daysUntil(day: string, now: Date = new Date()): number {
   const [y, m, d] = day.slice(0, 10).split("-").map(Number);
-  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const [ty, tm, td] = serverDay(now).split("-").map(Number);
+  const today = Date.UTC(ty, tm - 1, td);
   return Math.round((Date.UTC(y, m - 1, d) - today) / 86_400_000);
 }
 

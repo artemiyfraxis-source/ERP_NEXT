@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { failureText } from "./api";
 import { ComboBox, type ComboOption } from "./ComboBox";
-import { EMPTY, formatWallMoment } from "./format";
+import { EMPTY } from "./format";
+import { formatServerMoment } from "./serverTime";
 import { ManualJobMaterial } from "./ManualJobMaterial";
 import { manualJobsApi, type ManualJob, type ManualJobOptions } from "./manualJobsApi";
 import type { MachineQueueRow } from "./machineQueueApi";
@@ -24,8 +25,8 @@ function Facts({ job }: { job: ManualJob }) {
     ["Зачем", job.purpose],
     ["Провод", job.wire], ["Контакт", job.contact], ["Длина, мм", job.length_mm ?? ""],
     ["План, шт", job.quantity_planned === null ? "" : String(job.quantity_planned)],
-    ["Начата", `${formatWallMoment(job.started_at)} · ${job.operator}`],
-    ["Завершена", job.finished_at ? [formatWallMoment(job.finished_at), job.finished_by].filter(Boolean).join(" · ") : ""],
+    ["Начата", `${formatServerMoment(job.started_at)} · ${job.operator}`],
+    ["Завершена", job.finished_at ? [formatServerMoment(job.finished_at), job.finished_by].filter(Boolean).join(" · ") : ""],
     ["Счёт", job.count_text],
   ];
   if (job.status === "done") {

@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { formatServerClock, formatServerMoment, localInputMoment, nextLocalWorkingDay, parseServerTime } from "./serverTime";
+import {
+  formatServerClock, formatServerDateTime, formatServerMoment, localInputMoment, nextLocalWorkingDay, parseServerTime, serverDay, toLocalInput,
+  toServerWall, viewerDay,
+} from "./serverTime";
 
 const at = (value: string) => parseServerTime(value)?.getTime();
 
@@ -50,5 +53,61 @@ describe("machine card and setup times (09.12.2026: one clock on one screen)", (
     expect(localInputMoment("2026-12-10T08:00")).toBe("2026-12-10T08:00:00+03:00");
     expect(localInputMoment("2026-12-10")).toBe("");
     expect(nextLocalWorkingDay(new Date(2026, 11, 11, 23, 30))).toBe("2026-12-14");
+  });
+});
+
+/* Один момент — одни часы на всех экранах (10.12.2026, «Время на всех экранах»): считаем от верного момента,
+   поясом смотрящего. Пояс тестов закреплён за Москвой (vite.config), поэтому смотрящего подставляем аргументом. */
+const BERLIN = "Europe/Berlin", YEKATERINBURG = "Asia/Yekaterinburg";
+
+describe("один момент по часам смотрящего", () => {
+  const NAIVE = "2026-12-10T16:32:00"; // наивная строка сервера — Москва, UTC+3: 13:32 UTC
+  it("Берлин (UTC+1) и Екатеринбург (UTC+5) видят свои часы того же момента", () => {
+    expect(formatServerMoment(NAIVE, BERLIN)).toBe("10.12 14:32");
+    expect(formatServerMoment(NAIVE, YEKATERINBURG)).toBe("10.12 18:32");
+    expect(formatServerClock(NAIVE, BERLIN)).toBe("14:32");
+    expect(formatServerDateTime(NAIVE, YEKATERINBURG)).toBe("10.12.2026 18:32");
+    expect(formatServerDateTime(NAIVE, "Europe/Moscow")).toBe("10.12.2026 16:32");
+  });
+  it("строка с поясом, Z и число — тот же момент, что наивная московская", () => {
+    for (const same of ["2026-12-10T13:32:00Z", "2026-12-10T16:32:00+03:00", "2026-12-10T14:32:00+01:00", "2026-12-10 13:32:00.123456+00:00"]) {
+      expect(formatServerMoment(same, BERLIN)).toBe("10.12 14:32");
+    }
+    expect(formatServerMoment(Date.parse("2026-12-10T13:32:00Z"), BERLIN)).toBe("10.12 14:32");
+    expect(formatServerMoment(new Date("2026-12-10T13:32:00Z"), YEKATERINBURG)).toBe("10.12 18:32");
+  });
+  it("момент около полуночи меняет и день: 23:30 Берлина — уже 01:30 Москвы", () => {
+    expect(formatServerMoment("2026-12-10T22:30:00Z", BERLIN)).toBe("10.12 23:30");
+    expect(formatServerMoment("2026-12-10T22:30:00Z", "Europe/Moscow")).toBe("11.12 01:30");
+    expect(viewerDay("2026-12-10T22:30:00Z", BERLIN)).toBe("2026-12-10");
+    expect(serverDay("2026-12-10T22:30:00Z")).toBe("2026-12-11");
+  });
+  it("календарная дата не сдвигается ни в каком поясе", () => {
+    for (const zone of [BERLIN, YEKATERINBURG, "America/Los_Angeles", "Pacific/Kiritimati"]) {
+      expect(viewerDay("2026-12-11", zone)).toBe("2026-12-11");
+      expect(formatServerMoment("2026-12-11", zone)).toBe("11.12");
+      expect(formatServerDateTime("2026-12-11", zone)).toBe("11.12.2026");
+      expect(formatServerClock("2026-12-11", zone)).toBe("");
+    }
+    expect(serverDay("2026-12-11")).toBe("2026-12-11");
+  });
+  it("нераспознанное — как есть или пусто, никогда Invalid Date", () => {
+    expect(formatServerMoment("вчера", BERLIN)).toBe("вчера");
+    expect(formatServerMoment(null)).toBe("");
+    expect(formatServerClock("вчера", BERLIN)).toBe("");
+    expect(viewerDay("вчера")).toBe("");
+    expect(toLocalInput("вчера")).toBe("");
+  });
+  it("поле datetime-local: показ и отправка обратны друг другу (08:00 → момент → 08:00)", () => {
+    for (const typed of ["2026-12-10T08:00", "2026-12-10T23:45", "2026-07-01T00:15"]) {
+      expect(toLocalInput(localInputMoment(typed))).toBe(typed);
+    }
+    // Московское время сервера в поле Берлина: 08:00 МСК — 06:00 у смотрящего.
+    expect(toLocalInput("2026-12-10T08:00:00", BERLIN)).toBe("2026-12-10T06:00");
+    expect(toLocalInput("2026-12-10T08:00:00", YEKATERINBURG)).toBe("2026-12-10T10:00");
+  });
+  it("наивное время для сервера считается от момента, а не от часов смотрящего", () => {
+    expect(toServerWall(Date.parse("2026-12-10T05:00:00Z"))).toBe("2026-12-10T08:00");
+    expect(toServerWall("2026-12-10T08:00:00+01:00")).toBe("2026-12-10T10:00");
   });
 });

@@ -13,6 +13,7 @@ import { DataTable, type DataColumn } from "./DataTable";
 import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
+import { formatServerClock } from "./serverTime";
 
 /** «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока не добавляется — как `SCRAP_APPLIED` на сервере. */
 export const KIT_SCRAP_APPLIED = false;
@@ -69,7 +70,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         index: assembly.index, art: component.art, per: draft.per, scrap: draft.scrap,
         name: draft.name, link: draft.link, lot: draft.lot,
       }]);
-      setAutosave(`сохранено ${new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}`);
+      setAutosave(`сохранено ${formatServerClock(new Date())}`);
       if (patch.lot !== undefined) await reload();  // резерв под выбранный ГРН уже стоит: ячейка покажет его
       return "";
     } catch (reason) {

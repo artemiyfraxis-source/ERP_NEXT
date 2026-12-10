@@ -4,7 +4,8 @@ import react from "@vitejs/plugin-react";
 
 // Цех в Москве: даты и время в тестах — по Москве, иначе CI (UTC) показывает другое время, чем экран у людей.
 declare const process: { env: Record<string, string | undefined> };
-process.env.TZ = "Europe/Moscow";
+// ERP_TEST_TZ — только чтобы вручную прогнать тесты времени в чужом поясе: `ERP_TEST_TZ=Europe/Berlin npx vitest run src/serverTime.test.ts`.
+process.env.TZ = process.env.ERP_TEST_TZ ?? "Europe/Moscow";
 
 const RESOLVE_CHECK = 'if(!import.meta.resolve)throw Error("import.meta.resolve not supported")';
 

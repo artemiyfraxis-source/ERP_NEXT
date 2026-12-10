@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { failureText, type ProductionShift } from "./api";
 import { formatDayMonth } from "./format";
+import { parseServerTime, toServerWall } from "./serverTime";
 import { machineLoadApi, type MachineConflict, type MachineLoad, type MachineLoadDay, type MachineLoadItem, type MachineLoadRow } from "./machineLoadApi";
 import { DEFAULT_SHIFT, workingDay } from "./masterBoardModel";
 import { LOAD_DAYS, LOAD_DAYS_WIDE, LOAD_THRESHOLDS, isoOf, loadDays } from "./PeopleLoad";
@@ -173,7 +174,7 @@ function MachineDay({ row, day, onClose }: { row: MachineLoadRow; day: string; o
   const value = row.days.find((item) => item.day === day);
   const lower = new Date(`${day}T00:00:00`).getTime();
   const upper = lower + 86_400_000;
-  const items = row.items.filter((item) => new Date(item.start).getTime() < upper && new Date(item.finish).getTime() > lower);
+  const items = row.items.filter((item) => (parseServerTime(item.start)?.getTime() ?? NaN) < upper && (parseServerTime(item.finish)?.getTime() ?? NaN) > lower);
   return <div className="pl-detail" role="group" aria-label={`Что на станке: ${row.machine}, ${formatDayMonth(day)}`}>
     <div className="pl-detail-head"><b>{row.label} · {weekdayOf(day)} {formatDayMonth(day)}</b>
       {value && <span>{row.units > 0 ? `${hoursOf(value.busy_seconds)} из ${hoursOf(value.capacity_seconds)} ч · ${row.units} ед.` : `${hoursOf(value.busy_seconds)} ч · Количество станков не указано`}</span>}
@@ -195,12 +196,8 @@ function MachineLegend() {
   </div>;
 }
 
-const pad = (value: number) => String(value).padStart(2, "0");
-/** Момент в часах цеха «2026-10-17T10:00» — как назначение доли на доске мастера. */
-export const wallTime = (value: number) => {
-  const date = new Date(value);
-  return `${isoOf(date)}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-};
+/** Момент в часах цеха (Москва) «2026-10-17T10:00» — так сервер читает наивное время; из верного момента, а не из часов смотрящего. */
+export const wallTime = (value: number) => toServerWall(value);
 
 /** Предупреждение для ручной постановки: станки операции в этом окне уже заняты всеми единицами. Не запрещает. */
 export function MachineWarning({ taskId, operationId, operatorId, quantity, start, finish }: {

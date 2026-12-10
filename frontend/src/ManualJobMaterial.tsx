@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { failureText } from "./api";
-import { EMPTY, formatNumber, formatQty, formatWallMoment, plural, toNumber, unitLabel } from "./format";
+import { EMPTY, formatNumber, formatQty, plural, toNumber, unitLabel } from "./format";
+import { formatServerMoment } from "./serverTime";
 import { manualJobsApi, type ManualJob, type ManualJobLot, type ManualJobMaterialView } from "./manualJobsApi";
 import { PageWindow } from "./PageWindow";
 import "./manualJobs.css";
@@ -78,7 +79,7 @@ function Issued({ view }: { view: ManualJobMaterialView }) {
       <tbody>{view.issues.map((item) => <tr key={item.writeoff_id}>
         <td>{item.warehouse}</td><td className="mj-num">{item.grn}{item.package ? `-${item.package}` : ""}</td>
         <td>{item.name || EMPTY}</td><td className="num mj-num">{formatQty(item.quantity, item.unit)}</td>
-        <td>{item.by || EMPTY}</td><td className="mj-num">{item.at ? formatWallMoment(item.at) : EMPTY}</td>
+        <td>{item.by || EMPTY}</td><td className="mj-num">{item.at ? formatServerMoment(item.at) : EMPTY}</td>
       </tr>)}</tbody>
     </table>
   </div>;

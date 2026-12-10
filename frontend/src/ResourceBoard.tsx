@@ -22,6 +22,7 @@ import { ResourceProjects } from "./ResourceProjects";
 import { ResourceScheme } from "./ResourceScheme";
 import { DRAG_PF, type AutoplanScope, type KbRef, type PfCandidate, type PfKey, type PlanContext, type UndoStep } from "./resourceBoardTypes";
 import { useBoardAutoplan } from "./useBoardAutoplan";
+import { formatServerClock } from "./serverTime";
 import "./resourceBoard.css";
 
 /* «Ресурсное планирование» мастера (владелец 07.12.2026, прототип): Гант по людям слева, проекты справа, схема ПФ выбранной КБ
@@ -58,7 +59,7 @@ const REFRESH_MS = 60_000;
 const STALE = "Доска изменилась — обновите";
 
 function hhmm(moment: number) {
-  return new Date(moment).toTimeString().slice(0, 5);
+  return formatServerClock(moment);
 }
 
 export function ResourceBoard({ tasks, operators, site: viewerSite = "", skills, absences, shift, holidays = [], projectDeadlines = {}, canEdit, busy, mutate, openTask, openProject }: ResourceBoardProps) {

@@ -1,4 +1,5 @@
 import { api } from "./api";
+import { formatServerClock } from "./serverTime";
 import type { Tone } from "./machinesApi";
 import type { ManualJob } from "./manualJobsApi";
 
@@ -379,12 +380,9 @@ export function operatorText(text: string): string {
   return PULT_SIGNS.test(text) ? PULT_OPEN : text;
 }
 
-/** «14:05» по часам этого компьютера; пусто — пустая строка. */
+/** «14:05» по часам смотрящего; пусто — пустая строка. */
 export function clock(value: string | null | undefined): string {
-  if (!value) return "";
-  const moment = new Date(value);
-  if (Number.isNaN(moment.getTime())) return "";
-  return `${String(moment.getHours()).padStart(2, "0")}:${String(moment.getMinutes()).padStart(2, "0")}`;
+  return formatServerClock(value);
 }
 
 /** Итог команды рядом с кнопкой: «отправлено…», «выполнено 14:05», «отказ: причина». */

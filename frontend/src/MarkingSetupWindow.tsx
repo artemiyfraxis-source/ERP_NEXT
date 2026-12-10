@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { ApiError, failureText } from "./api";
 import { formatNumber } from "./format";
+import { formatServerClock, viewerDay } from "./serverTime";
 import { MachineSetupPart } from "./MachineSetup";
 import { NewProfile, PrinterClear, sourceProfiles, workplaceName } from "./MarkingProfilesWindow";
 import { PageWindow } from "./PageWindow";
@@ -14,16 +15,15 @@ import "./markingSetup.css";
 
 const TRIAL_TEXT = "АБВ 123";
 const pct = (value: number, total: number) => `${Math.round((value / total) * 1e6) / 1e4}%`;
-const clockNow = () => new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+const clockNow = () => formatServerClock(new Date());
 
 /** «откалибрована 08.12» — день подтверждения калибровки (с годом, если он не текущий). */
 export function calibratedLabel(at: string | null | undefined, today = new Date()): string {
   // The server sends the journal time with its zone: the day is the operator's local one, not the UTC prefix.
-  const moment = at ? new Date(at) : null;
-  if (!moment || Number.isNaN(moment.getTime())) return "откалибрована";
-  const two = (value: number) => String(value).padStart(2, "0");
-  const year = moment.getFullYear();
-  return `откалибрована ${two(moment.getDate())}.${two(moment.getMonth() + 1)}${year === today.getFullYear() ? "" : `.${year}`}`;
+  const day = viewerDay(at);
+  if (!day) return "откалибрована";
+  const year = Number(day.slice(0, 4));
+  return `откалибрована ${day.slice(8, 10)}.${day.slice(5, 7)}${year === today.getFullYear() ? "" : `.${year}`}`;
 }
 
 export function MarkingSetupWindow({ equipmentId, inventory, title, canEdit, canWrite, pendingSetup, close, sampleText }: {

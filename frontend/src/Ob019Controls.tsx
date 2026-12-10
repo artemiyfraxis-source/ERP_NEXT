@@ -6,6 +6,7 @@ import {
   type PultCommand,
 } from "./machineControlApi";
 import { formatMoment } from "./format";
+import { parseServerTime } from "./serverTime";
 import { usePolled, type MachineCard, type Tone } from "./machinesApi";
 
 /** Команды ОБ.019 одной строкой вверху карточки (навык erp-machine-hmi): Стоп · Сброс · Пуск · Сброс аварии · ролики.
@@ -93,7 +94,7 @@ export function Ob019Pult({ card, control }: { card: MachineCard; control: Machi
   const failed = last && last.command === command && last.status === "failed" ? last : undefined;
   // «Закрыть принудительно» only as the answer to a close that stayed open in the last 5 minutes (the server: the same).
   const stuck = pult && failed?.reason === PULT_STILL_OPEN && !!failed.finished_at
-    && Date.now() - new Date(failed.finished_at).getTime() <= FORCE_WINDOW_MS ? failed : undefined;
+    && Date.now() - (parseServerTime(failed.finished_at)?.getTime() ?? 0) <= FORCE_WINDOW_MS ? failed : undefined;
   const pending = sent && !row ? pultResult({ command: sent.command, force: sent.force, status: "queued", status_text: "",
     error: "", finished_at: null }) : null;
   const result: Note | null = refused ? { text: `отказ: ${refused}`, tone: "danger" } : row ? pultResult(row)

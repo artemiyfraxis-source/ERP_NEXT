@@ -6,6 +6,7 @@ import {
   type AutoplanContext, type AutoplanMode, type AutoplanPreview, type AutoplanProposal, type AutoplanRequest,
 } from "./api";
 import { formatDay, formatDayMonth, kbLabel } from "./format";
+import { formatServerClock, viewerDay } from "./serverTime";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { ShipDatePlan } from "./ShipDatePlan";
 import { LeftoverHint, SemiLeftoversList, leftoverMatches, useSemiLeftovers } from "./SemiLeftovers";
@@ -22,10 +23,10 @@ function isoDay(date: Date) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
-/** Время из строки как записано (московское), без пересчёта в часовой пояс браузера. */
+/** Момент плана по часам смотрящего: день, «дд.мм» и «чч:мм». */
 function parts(value: string) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(value);
-  return match ? { day: `${match[1]}-${match[2]}-${match[3]}`, short: `${match[3]}.${match[2]}`, time: `${match[4]}:${match[5]}` } : { day: value, short: value, time: "" };
+  const day = viewerDay(value);
+  return day ? { day, short: `${day.slice(8, 10)}.${day.slice(5, 7)}`, time: formatServerClock(value) } : { day: value, short: value, time: "" };
 }
 
 function minutesText(seconds: number) {

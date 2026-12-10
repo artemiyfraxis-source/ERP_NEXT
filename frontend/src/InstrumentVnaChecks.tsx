@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
 import { failureText, vnaChecksApi, type VnaCheckDue, type VnaCheckRecord, type VnaChecksSnapshot } from "./api";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatDateTime, formatNumber } from "./format";
+import { formatDateTime, formatDay, formatNumber } from "./format";
+import { viewerDay } from "./serverTime";
 
 const dueTone = (due: VnaCheckDue) => due.status === "ok" ? "tone-ok" : due.status === "failed" ? "tone-danger" : "tone-warn";
-const localDay = (value: string | null) => value ? new Date(value).toLocaleDateString("ru-RU") : "";
+const localDay = (value: string | null) => value ? formatDay(viewerDay(value)) : "";
 const num = (value: number | null, digits: number) => value === null ? "" : formatNumber(value, { digits, minDigits: digits });
 const confidenceText = (row: VnaCheckRecord) => row.confidence_passed === null ? "" : row.confidence_passed ? "Годен" : "Не годен";
 const kindShort: Record<VnaCheckRecord["kind"], string> = {
