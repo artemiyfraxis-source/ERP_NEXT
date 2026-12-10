@@ -230,7 +230,7 @@ describe("ProjectsPage", () => {
     expect(calls[0]).toEqual({ action: "marker", field: "kit_picked", value: "да" });
   });
 
-  it("shows both marks per КБ in the project card table", async () => {
+  it("«Состав» has no marks column: the marks live once, in the header (PJ-CARD F-11)", async () => {
     window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     const marked = { ...card, assemblies: [{ ...card.assemblies[0], stage: { ...card.assemblies[0].stage, tc: true, kit: false } }] };
     vi.mocked(fetch).mockImplementation(async (input) => {
@@ -240,9 +240,8 @@ describe("ProjectsPage", () => {
     });
     render(<ProjectsPage principal={editor} />);
     const table = await screen.findByRole("table", { name: "Состав проекта" });
-    expect(within(table).getByRole("columnheader", { name: "Отметки" })).toBeTruthy();
-    expect(within(table).getByText("ТК готова").getAttribute("data-tone")).toBe("success");
-    expect(within(table).getByText("КБ не набрана").getAttribute("data-tone")).toBe("neutral");
+    expect(within(table).queryByRole("columnheader", { name: "Отметки" })).toBeNull();
+    expect(within(table).queryByText("ТК готова")).toBeNull();
   });
 
   it("edits only the selected КБ quantities and refreshes its stage and counts after saving", async () => {
@@ -458,36 +457,31 @@ describe("ProjectsPage", () => {
       return json({});
     });
     render(<ProjectsPage principal={editor} />);
-    const run = await screen.findByLabelText("Кол-во КБ1") as HTMLInputElement;
-    expect(run.value).toBe("10");
     expect(screen.queryByText("вручную")).toBeNull();
-
-    fireEvent.change(run, { target: { value: "2,5" } });
-    fireEvent.blur(run);
-    expect(await screen.findByText("Тираж — целое число от 1.")).toBeTruthy();
-    expect(vi.mocked(fetch).mock.calls.some(([url]) => decodeURIComponent(String(url)).endsWith("/run"))).toBe(false);
-
-    fireEvent.change(run, { target: { value: "90" } });
-    fireEvent.keyDown(run, { key: "Enter" });
-    fireEvent.blur(run);
+    fireEvent.click(await screen.findByRole("button", { name: "Изменить тираж КБ1: 10" }));
+    const dialog = screen.getByRole("dialog", { name: "Изменить тираж КБ1" });
+    expect((within(dialog).getByLabelText("Было") as HTMLInputElement).value).toBe("10");
+    const next = within(dialog).getByLabelText("Станет");
+    fireEvent.change(next, { target: { value: "2,5" } });
+    expect(within(dialog).getByText("Тираж — целое число от 1.")).toBeTruthy();
+    fireEvent.change(next, { target: { value: "90" } });
+    // Что пересчитается: на партию по строкам спецификации, ожидаемая отгрузка, запись в «Историю».
+    expect(within(dialog).getByText("135")).toBeTruthy(); // UL1007: 1,5 × 90
+    expect(within(dialog).getByText(/Ожидаемая отгрузка КБ1: 10 → 90 шт/)).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" })).toBeDisabled(); // без причины
+    fireEvent.change(within(dialog).getByLabelText("Причина"), { target: { value: "заказчик добавил 80 шт" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Изменить тираж 10 → 90" }));
     expect(await screen.findByText("КБ1: тираж 10 → 90; заявка на комплектацию REQ.26.0000142 — Недоукомплектован")).toBeTruthy();
     const saved = vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run"));
     expect(saved).toHaveLength(1);
     expect(saved[0][1]?.method).toBe("PUT");
-    expect(JSON.parse(String(saved[0][1]?.body))).toEqual({ index: "КБ1", run: 90, version: 2 });
+    expect(JSON.parse(String(saved[0][1]?.body))).toEqual({ index: "КБ1", run: 90, version: 2, reason: "заказчик добавил 80 шт" });
     expect(screen.getByText("Резерв ГРН пересчитан не полностью: нет связи со складом")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "Изменить тираж КБ1" })).toBeNull();
     const marker = await screen.findByText("вручную");
     expect(marker.getAttribute("title")).toBe("Тираж введён вручную — «Обновить из расчёта» его не меняет");
-    expect((screen.getByLabelText("Кол-во КБ1") as HTMLInputElement).value).toBe("90");
-
-    // Резерв не пересчитался — то же число можно отправить ещё раз; после чистого ответа то же число не уходит.
-    const runCalls = () => vi.mocked(fetch).mock.calls.filter(([url]) => decodeURIComponent(String(url)).endsWith("/run"));
-    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
-    await waitFor(() => expect(runCalls()).toHaveLength(2));
-    await waitFor(() => expect(screen.queryByText(/Резерв ГРН пересчитан не полностью/)).toBeNull());
-    fireEvent.blur(screen.getByLabelText("Кол-во КБ1"));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(runCalls()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Изменить тираж КБ1: 90" })).toBeTruthy();
+    expect(runs).toBe(1);
   });
 
   it("shows the run as a plain number with its «вручную» mark to a viewer", async () => {
@@ -517,9 +511,10 @@ describe("ProjectsPage", () => {
     expect(await screen.findByRole("button", { name: "Статус проекта 708К.4: В работе, блокер СТОП" })).toBeTruthy();
     expect(screen.getByText("с 28.09.2026 · ждём оплату — РП")).toBeTruthy();
     expect(document.querySelector(".kit-blocker .status-chip")?.textContent).toBe("СТОП");
-    fireEvent.click(screen.getByRole("tab", { name: "Журнал · 1" }));
-    // Текст записи — растущее поле; Enter записывает, как раньше в однострочном.
-    const text = screen.getByLabelText("Текст записи");
+    fireEvent.click(screen.getByRole("tab", { name: "История · 1" }));
+    // Комментарий — растущее поле; Enter записывает, как раньше в однострочном; вида записи «Дедлайн» здесь больше нет.
+    expect(screen.queryByLabelText("Вид записи")).toBeNull();
+    const text = screen.getByLabelText("Комментарий");
     expect(text.tagName).toBe("TEXTAREA");
     fireEvent.change(text, { target: { value: "позвонили заказчику" } });
     fireEvent.keyDown(text, { key: "Enter" });
@@ -554,7 +549,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(marks).toEqual([{ kb: "КБ1", kind: "stage", value: "Новый", text: "", reason: "ошибка", preview_token: "tok-kit" }]));
 
-    fireEvent.click(screen.getByRole("tab", { name: "Журнал · 1" }));
+    fireEvent.click(screen.getByRole("tab", { name: "История · 1" }));
     expect(screen.getByText("В работе → Отгружено · пропущены: КБ на складе · причина: сделали вживую")).toBeTruthy();
   });
 
@@ -878,7 +873,7 @@ describe("ProjectsPage", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "Удалить проект…" }));
     fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Удалить проект 708К.4" }));
     await waitFor(() => expect(deleted).toHaveLength(1));
-    expect(await screen.findByText("Проект «708К.4» удалён. Снесено строк: спецификация 3, проект 1")).toBeTruthy();
+    expect(await screen.findByText("Проект «708К.4» удалён. Удалено строк: спецификация 3, проект 1")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Проекты" })).toBeTruthy();
   });
 
@@ -1395,7 +1390,7 @@ describe("ProjectsPage", () => {
     expect(screen.queryByRole("button", { name: "Удалить" })).toBeNull();
   });
 
-  it("opens the track of the project only on the «Трек» tab", async () => {
+  it("opens the section events only on the «История» tab, under the project journal", async () => {
     const trackCalls: string[] = [];
     const base = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (input, init) => {
@@ -1411,7 +1406,7 @@ describe("ProjectsPage", () => {
     });
     window.history.replaceState({}, "", "/?section=projects&project=708К.4&tab=sostav");
     render(<ProjectsPage principal={editor} />);
-    const tab = await screen.findByRole("tab", { name: "Трек" });
+    const tab = await screen.findByRole("tab", { name: "История" });
     expect(trackCalls).toHaveLength(0);
     fireEvent.click(tab);
     expect(await screen.findByText("04.10.2026 14:30")).toBeTruthy();
@@ -1464,7 +1459,7 @@ describe("ProjectsPage", () => {
     expect(kitBatch("0.1", "30", "0", "шт")).toBe(3);
     expect(kitBatch("", "10", "5", "шт")).toBe(0);
     expect(deleteSummary({ project: "708К.4", deleted: 3, erp: { "Проекты": 1 }, cards: { cards: 2, revisions: 1 }, gp: { deleted: 2, kept: 1 } }))
-      .toBe("Снесено строк: спецификация 3, проекты 1, техкарты 2, склад ГП 2. На складе ГП осталось с движением: 1");
+      .toBe("Удалено строк: спецификация 3, проекты 1, техкарты 2, склад ГП 2. На складе ГП осталось с движением: 1");
     const tails = {
       fulfillment: { deleted: 12, kept: 1 }, production: { deleted: 1, kept: 0 }, requests: { deleted: 3, kept: 0 },
       journal: { deleted: 4, kept: 0 },
@@ -1474,10 +1469,10 @@ describe("ProjectsPage", () => {
     };
     // Журнал проекта (`journal.deleted`) назван в итоге сервера — вместе с хвостами, отдельной строки у него нет.
     expect(deleteSummary({ project: "719К.2", deleted: 3, erp: {}, cards: { cards: 0, revisions: 0 }, gp: { deleted: 0, kept: 0 }, journal: { deleted: 4 }, tails, tails_error: "" }))
-      .toBe("Снесено строк: спецификация 3. " + tails.message);
+      .toBe("Удалено строк: спецификация 3. " + tails.message);
     expect(deleteSummary({ project: "719К.2", deleted: 3, erp: {}, cards: { cards: 0, revisions: 0 }, gp: { deleted: 0, kept: 0 }, journal: { deleted: 0 }, tails: null, tails_error: "" }))
-      .toBe("Снесено строк: спецификация 3");
+      .toBe("Удалено строк: спецификация 3");
     expect(deleteSummary({ project: "719К.2", deleted: 3, erp: {}, cards: { cards: 0, revisions: 0 }, gp: { deleted: 0, kept: 0 }, tails: null, tails_error: "Задания не удалены: сбой" }))
-      .toBe("Снесено строк: спецификация 3. Задания не удалены: сбой");
+      .toBe("Удалено строк: спецификация 3. Задания не удалены: сбой");
   });
 });

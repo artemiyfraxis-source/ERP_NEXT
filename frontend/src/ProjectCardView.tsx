@@ -19,6 +19,8 @@ import { ProjectNowTab } from "./ProjectNowTab";
 import { projectNowApi, type ProjectNow } from "./projectsApi";
 import { PackingPermissionWindow } from "./PackingPermissionWindow";
 import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
+import { DeadlineWindow } from "./ProjectEditWindows";
+import { ItemDeliveryWindow } from "./ProjectData";
 import { PendingLesson } from "./AssemblyDrafts";
 import { EtkSheet, GeneratorPane, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
@@ -93,7 +95,7 @@ export function deleteSummary(res: KitsetDeleteResult) {
   for (const [name, count] of Object.entries(res.erp || {})) parts.push(`${name.toLowerCase()} ${count}`);
   if (res.cards?.cards) parts.push(`техкарты ${res.cards.cards}`);
   if (res.gp?.deleted) parts.push(`склад ГП ${res.gp.deleted}`);
-  const card = `Снесено строк: ${parts.join(", ")}` + (res.gp?.kept ? `. На складе ГП осталось с движением: ${res.gp.kept}` : "")
+  const card = `Удалено строк: ${parts.join(", ")}` + (res.gp?.kept ? `. На складе ГП осталось с движением: ${res.gp.kept}` : "")
     + (res.reserve_error ? `. Резерв ГРН вернулся не полностью: ${res.reserve_error}` : "");
   // Журнал проекта и хвосты без движения: итог по-русски собирает сервер («Удалено: 4 записи журнала проекта, …») —
   // тот же текст печатает команда purge_project_tails.
@@ -123,9 +125,9 @@ const DELETE_TEXT = "Проект уйдёт целиком: состав и с�
   + "комплект, работа в цеху или задание, отданное в ЖУК, заявка в закупке, приход или отгрузка готовой продукции. "
   + "После удаления будет видно, что осталось и почему.";
 
-type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "journal" | "track" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
+type Tab = "now" | "sostav" | "supply" | "spec" | "gen" | "history" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
-const TABS = /^(now|sostav|supply|spec|gen|journal|track|(tc|hn|rt):.+)$/;
+const TABS = /^(now|sostav|supply|spec|gen|history|(tc|hn|rt):.+)$/;
 
 export function KitsetCardView({ project, principal, canEdit, canRequest, back = backToProjects }: {
   project: string; principal: Principal; canEdit: boolean; canRequest: boolean; back?: (result?: Flash) => void;
@@ -137,7 +139,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [missing, setMissing] = useState(false);
   // Вкладка — в адресе (`&tab=spec`): F5 и ссылка открывают ту же вкладку.
   const [tab, setTabState] = useState<Tab>(() => {
-    const wanted = projectsPlace().tab;
+    // Старые ссылки на «Журнал» и «Трек» ведут в «Историю».
+    const wanted = ["journal", "track"].includes(projectsPlace().tab) ? "history" : projectsPlace().tab;
     return (TABS.test(wanted) ? wanted : "now") as Tab;
   });
   const setTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "now" ? "" : next); };
@@ -152,6 +155,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   const [requesting, setRequesting] = useState(false);
   const [permitting, setPermitting] = useState(false);
   const [issuing, setIssuing] = useState(false);
+  const [deadlineOpen, setDeadlineOpen] = useState(false);
+  const [deliveryOpen, setDeliveryOpen] = useState(false);
   // «Генератор» — редактор техкарты технолога: только с правом на него (PJ-CARD PRJ-03 / F-02 / M4).
   const canGen = canSee(principal, "tcgen");
   const [error, setError] = useState("");
@@ -263,8 +268,8 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     // «Маршрут КБn» — рядом с чертежом: карточки полуфабрикатов, построенные по нему.
     ...card.assemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness") || tab === `hn:${assembly.index}` || tab === `rt:${assembly.index}`)
       .flatMap((assembly) => [[`hn:${assembly.index}` as Tab, `Чертёж ${assembly.index}`], [`rt:${assembly.index}` as Tab, `Маршрут ${assembly.index}`]] as Array<[Tab, string]>),
-    ["journal", `Журнал${card.journal?.length ? ` · ${card.journal.length}` : ""}`],
-    ["track", "Трек"],
+    // «Журнал» и «Трек» — одна «История» (UX 09.12.2026): записи проекта и события разделов.
+    ["history", `История${card.journal?.length ? ` · ${card.journal.length}` : ""}`],
   ];
   const blockerInfo = card.blocker_info;
 
@@ -304,12 +309,16 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       </span>
     </header>
     <ProjectFactsStrip now={now} customer={card.customer} delivery={seesShipping ? delivery : null} principal={principal}
-      openGenerator={canGen ? () => setTab("gen") : undefined} />
+      openGenerator={canGen ? () => setTab("gen") : undefined}
+      editDeadline={canEdit ? () => setDeadlineOpen(true) : undefined}
+      editDelivery={managesShipping && delivery?.length ? () => setDeliveryOpen(true) : undefined} />
     {blockerInfo && <p className="kit-blocker"><StatusChip status={blockerInfo.type} /> <span>с {formatDay(blockerInfo.since)} · {blockerInfo.text} — {blockerInfo.who}</span></p>}
     {note && <div className="kit-actions"><span className="muted" role="status">{note}</span></div>}
     {folderOpen && <FolderDialog project={card.project} current={card.folder_url || ""} onClose={() => setFolderOpen(false)}
       onSaved={(next) => { setCard(next); setFolderOpen(false); }} />}
     {printing && <ProjectPrintWindow project={card.project} close={() => setPrinting(false)} />}
+    {deadlineOpen && <DeadlineWindow project={card.project} current={now?.deadline ?? card.deadline} close={() => setDeadlineOpen(false)} saved={load} />}
+    {deliveryOpen && delivery && <ItemDeliveryWindow project={card.project} items={delivery} close={() => setDeliveryOpen(false)} onSaved={loadNow} />}
     {requesting && <ShipmentRequestWindow initialProject={card.project} close={() => setRequesting(false)} reload={() => void loadNow()} />}
     {permitting && <PackingPermissionWindow project={card.project} editable={managesShipping} close={() => setPermitting(false)} saved={loadNow} />}
     {issuing && <IssueKitWindow project={card.project} deadline={now?.deadline ?? card.deadline} close={() => setIssuing(false)} done={(text, reserveError) => {
@@ -325,15 +334,18 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     </div>
     {tab === "now" && (now ? <ProjectNowTab now={now} canManage={managesShipping} permitPacking={() => setPermitting(true)} refreshKey={refreshKey} />
       : <div className="empty">Загрузка…</div>)}
-    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} />}
+    {tab === "sostav" && <SostavTab card={card} canEdit={canEdit} reload={load} setNote={setNote} setError={setError} setWarning={setWarning} openGen={openGen} openTc={(index) => setTab(`tc:${index}`)} openDrawing={(index) => setTab(`hn:${index}`)} nowKbs={now?.kbs} />}
     {tab === "supply" && <SupplyTab project={card.project} canOrder={canEdit && canRequest} deadline={card.deadline}
       canSeeStock={canSee(principal, "warehouse") || canSee(principal, "fulfillment", "edit")} />}
     {tab === "spec" && <SpecTab card={card} canEdit={canEdit} setNote={setNote} setWarning={setWarning} reload={load} />}
     {tab === "gen" && canGen && <GenTab card={card} principal={principal} openDrawing={(index) => setTab(`hn:${index}`)} index={genIndex} pick={setGenIndex} builtId={builtDrafts[genIndex] || ""}
       onBuiltChange={(id) => setBuiltDrafts((current) => ({ ...current, [genIndex]: id }))}
       done={(index) => { void load(); setTab(`tc:${index}`); setNote(`Техкарта ${index} готова — открыта вкладка «ТК ${index}».`); }} />}
-    {tab === "journal" && <JournalTab card={card} canEdit={canEdit} changed={setCard} />}
-    {tab === "track" && <ProjectTrack project={card.project} />}
+    {tab === "history" && <>
+      <JournalTab card={card} canEdit={canEdit} changed={setCard} />
+      <h2 className="kit-history-head">События разделов</h2>
+      <ProjectTrack project={card.project} />
+    </>}
     {tab.startsWith("hn:") && <div className="kit-pane kit-pane-harness">
       <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
@@ -465,18 +477,16 @@ export function journalText(event: KitsetJournalEvent) {
 /** Журнал проекта в карточке — то, что раньше было только в нижней панели «Производственного плана»:
  *  комментарий, дедлайн и история (блокеры, этапы, проверка ТК, статус). Блокер и статус — меню статуса в шапке. */
 function JournalTab({ card, canEdit, changed }: { card: KitsetCard; canEdit: boolean; changed: (card: KitsetCard) => void }) {
-  const [kind, setKind] = useState<"note" | "deadline">("note");
   const [text, setText] = useState("");
-  const [deadline, setDeadline] = useState(card.deadline || "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const valid = kind === "deadline" ? Boolean(deadline) : Boolean(text.trim());
+  const valid = Boolean(text.trim());
 
   async function submit() {
     if (busy || !valid) return;
     setBusy(true); setError("");
     try {
-      const result = await kitsetsApi.journal(card.project, { kind, text, deadline: kind === "deadline" ? deadline : null });
+      const result = await kitsetsApi.journal(card.project, { kind: "note", text, deadline: null });
       setText(""); changed(result.card);
     } catch (reason) { setError(message(reason, "Запись не добавлена")); }
     finally { setBusy(false); }
@@ -484,15 +494,11 @@ function JournalTab({ card, canEdit, changed }: { card: KitsetCard; canEdit: boo
 
   const events = card.journal || [];
   return <div className="kit-pane kit-journal">
-    {/* Одна строка: [вид][дедлайн][текст][Записать] (аудит 10.10, ПР-5); Enter в тексте записывает. */}
+    {/* Комментарий сверху, Enter записывает; дедлайн правится из строки фактов (окно «Дедлайн»). */}
     {canEdit && <form className="kit-journal-form" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <select aria-label="Вид записи" value={kind} onChange={(event) => setKind(event.target.value as typeof kind)}>
-        <option value="note">Комментарий</option><option value="deadline">Дедлайн</option>
-      </select>
-      {kind === "deadline" && <input type="date" aria-label="Дедлайн" value={deadline} onChange={(event) => setDeadline(event.target.value)} />}
-      <AutoTextarea aria-label="Текст записи" maxRows={4} placeholder={kind === "deadline" ? "почему сдвинули (необязательно)" : "что происходит с проектом"} value={text} onChange={setText}
+      <AutoTextarea aria-label="Комментарий" maxRows={4} placeholder="что происходит с проектом" value={text} onChange={setText}
         onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); void submit(); } }} />
-      <button type="submit" className="primary small" disabled={busy || !valid}>Записать</button>
+      <button type="submit" className="secondary small" disabled={busy || !valid}>Записать комментарий</button>
     </form>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <ul className="kit-journal-list">

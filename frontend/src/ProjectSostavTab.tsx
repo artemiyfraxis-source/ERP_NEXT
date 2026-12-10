@@ -7,17 +7,22 @@ import {
   type KitsetCard,
 } from "./api";
 import { formatDate } from "./format";
-import { ProjectMarks } from "./ProjectStatus";
+import { ReviewDefectsWindow, RunChangeWindow } from "./ProjectEditWindows";
+import { projectEditApi, type ProjectNowKb } from "./projectsApi";
 import { StageChangeDialog, STAGE_AUTO } from "./StageChangeDialog";
 import { message, readFileBase64 } from "./projectsShared";
 
 const REVIEW_TONE: Record<string, string> = { "проверена": "ok", "с погрешностями": "danger", "не проверена": "neutral" };
 
-export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing }: {
+export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning, openGen, openTc, openDrawing, nowKbs }: {
   card: KitsetCard; canEdit: boolean; reload: () => Promise<void>; setNote: (text: string) => void;
   setError: (text: string) => void; setWarning: (text: string) => void;
   openGen: (index: string) => void; openTc: (index: string) => void; openDrawing: (index: string) => void;
+  /** Строки «Где сейчас»: задания и заявка на комплект КБ — для «что изменится» в окне тиража. */
+  nowKbs?: ProjectNowKb[];
 }) {
+  const [runPick, setRunPick] = useState<KitsetAssembly | null>(null);
+  const [defectsPick, setDefectsPick] = useState<KitsetAssembly | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const [kdIndex, setKdIndex] = useState("");
   const [stagePick, setStagePick] = useState<{ assembly: KitsetAssembly; value: string } | null>(null);
@@ -29,15 +34,14 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
     await reload();
   }
 
-  /** Тираж КБ вручную (владелец 02.12.2026, 115К.5): следом идут «Заказано», заявка на комплектацию и резерв ГРН —
-      что не пошло, показывается предупреждением, тираж при этом сохранён. */
-  // КБ, у которых после сохранения тиража что-то не пошло следом: то же число можно отправить ещё раз.
-  const [runRetry, setRunRetry] = useState<Record<string, boolean>>({});
-  async function saveRun(assembly: KitsetAssembly, run: number): Promise<boolean> {
+  /** Тираж КБ вручную (владелец 02.12.2026, 115К.5) — окном «Изменить тираж» с причиной (UX 09.12.2026): следом идут
+      «Заказано», заявка на комплектацию и резерв ГРН — что не пошло, показывается предупреждением, тираж при этом
+      сохранён; причина уходит записью «было → стало» в журнал проекта. Возвращает текст ошибки или null. */
+  async function saveRun(assembly: KitsetAssembly, run: number, reason: string): Promise<string | null> {
     setError(""); setWarning(""); setNote("");
-    let saved = false;
+    let failed: string | null = null;
     try {
-      const { res } = await kitsetsApi.setRun(card.project, assembly.index, run, card.version);
+      const { res } = await projectEditApi.setRun(card.project, assembly.index, run, card.version, reason);
       const kit = res.kit?.changed ? `; заявка на комплектацию ${res.kit.no} — ${res.kit.status}` : "";
       setNote(`${assembly.index}: тираж ${res.run_from} → ${res.run}${kit}`);
       setWarning([
@@ -45,20 +49,19 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         res.kit_error && `Заявка на комплектацию не изменена: ${res.kit_error}`,
         res.kit?.note && `Заявка на комплектацию ${res.kit.no}: ${res.kit.note}`,
         res.reserve_error && `Резерв ГРН пересчитан не полностью: ${res.reserve_error}`,
+        res.journal_error && `Запись в «Историю» не добавлена: ${res.journal_error}`,
       ].filter(Boolean).join(" "));
-      setRunRetry((current) => ({ ...current, [assembly.index]: Boolean(res.ship_error || res.kit_error || res.reserve_error) }));
-      saved = true;
-    } catch (reason) { setError(message(reason, "Тираж не сохранён")); }
+    } catch (reason) { failed = message(reason, "Тираж не сохранён"); }
     await reload();
-    return saved;
+    return failed;
   }
 
   async function markKb(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string) {
-    let text = "";
-    if (kind === "tcReview" && value === "с погрешностями") {
-      text = window.prompt(`ТК ${assembly.index}: какие погрешности? Агент прочитает этот текст и исправит карту.`) || "";
-      if (!text.trim()) return;
-    }
+    if (kind === "tcReview" && value === "с погрешностями") { setDefectsPick(assembly); return; }
+    await writeMark(assembly, kind, value, "");
+  }
+
+  async function writeMark(assembly: KitsetAssembly, kind: "stage" | "tcReview", value: string, text: string) {
     try {
       await kitsetsApi.mark(card.project, { kb: assembly.index, kind, value, text });
       setNote(`${assembly.index}: ${kind === "stage" ? `этап — ${value === "авто" ? "по фактам" : value}` : `ТК ${value}`}`);
@@ -159,7 +162,7 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
   return <div className="kit-pane">
     <input ref={fileRef} type="file" hidden data-testid="kd-file" onChange={(event) => { void upload(event.target.files?.[0]); event.target.value = ""; }} />
     {!card.assemblies.length ? <div className="empty">В проекте нет сборок.</div> : <div className="table-wrap kit-sostav"><table className="grid" aria-label="Состав проекта">
-      <thead><tr><th>КБ</th><th>Наименование</th><th className="num">Кол-во</th><th className="num">Позиций</th><th>КД</th><th>Техкарта</th><th>Этап</th><th>Отметки</th><th>Проверка ТК</th></tr></thead>
+      <thead><tr><th>КБ</th><th>Наименование</th><th className="num">Кол-во</th><th className="num">Позиций</th><th>КД</th><th>Техкарта</th><th>Этап</th><th>Проверка ТК</th></tr></thead>
       <tbody>{card.assemblies.map((assembly) => <tr key={assembly.index} title={`Открыть генератор ${assembly.index}`} onClick={(event) => {
         // Внутри строки свои кликабельные вещи — ссылка на КД, «＋ файл», выпадающие списки.
         if ((event.target as HTMLElement).closest("a, button, input, select, label")) return;
@@ -168,7 +171,8 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         <td data-label="КБ"><strong>{assembly.index}</strong></td>
         <td className="wrap" data-label="Наименование">{assembly.name}</td>
         <td className="num" data-label="Кол-во">{canEdit
-          ? <RunInput key={`${assembly.index}:${assembly.run}`} assembly={assembly} retry={!!runRetry[assembly.index]} save={(run) => saveRun(assembly, run)} invalid={() => setError("Тираж — целое число от 1.")} />
+          ? <button type="button" className="link-button kit-run-edit" aria-label={`Изменить тираж ${assembly.index}: ${assembly.run}`} title="Изменить тираж…"
+            onClick={() => setRunPick(assembly)}>{assembly.run} ✎</button>
           : assembly.run}
           {assembly.run_manual && <span className="muted kit-run-manual" title="Тираж введён вручную — «Обновить из расчёта» его не меняет"> вручную</span>}</td>
         <td className="num" data-label="Позиций">{assembly.components.length}</td>
@@ -183,7 +187,6 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
           </div>}
           {canEdit && <button className="link-button" aria-label={`Количества ${assembly.index}`} onClick={() => setProgressPick(assembly.index)}>Количества</button>}
         </td>
-        <td data-label="Отметки"><span className="kb-marks"><ProjectMarks tcReady={!!assembly.stage?.tc} kitPicked={!!assembly.stage?.kit} /></span></td>
         <td data-label="Проверка ТК">{reviewCell(assembly)}</td>
       </tr>)}</tbody>
     </table></div>}
@@ -191,6 +194,14 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
       current={stagePick.assembly.stage?.status || "—"} value={stagePick.value}
       loadPreview={() => kitsetsApi.stagePreview(card.project, stagePick.value, stagePick.assembly.index)}
       apply={(reason, token, confirmCancel, confirmNotReady) => applyKbStage(stagePick.assembly, stagePick.value, reason, token, confirmCancel, confirmNotReady)} onClose={() => setStagePick(null)} />}
+    {runPick && <RunChangeWindow project={card.project} assembly={runPick} kb={nowKbs?.find((kb) => kb.index === runPick.index)}
+      close={() => setRunPick(null)} save={(run, reason) => saveRun(runPick, run, reason)} />}
+    {defectsPick && <ReviewDefectsWindow index={defectsPick.index} close={() => setDefectsPick(null)}
+      save={async (text) => {
+        await kitsetsApi.mark(card.project, { kb: defectsPick.index, kind: "tcReview", value: "с погрешностями", text });
+        setNote(`${defectsPick.index}: ТК с погрешностями`);
+        await reload();
+      }} />}
     {progressPick && <StageChangeDialog progressOnly project={card.project} kb={progressPick}
       loadProgress={() => kitsetsApi.kbProgress(card.project, progressPick)}
       applyProgress={async (changes, sequence, run) => {
@@ -199,26 +210,4 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
         return result;
       }} onClose={() => setProgressPick(null)} />}
   </div>;
-}
-
-/** «Кол-во» КБ — тираж: целое от 1, сохраняется по уходу из поля или Enter; Esc возвращает прежнее. То же число
-    уходит снова только после сохранения, за которым что-то не пошло (`retry`). */
-function RunInput({ assembly, retry, save, invalid }: {
-  assembly: KitsetAssembly; retry: boolean; save: (run: number) => Promise<boolean>; invalid: () => void;
-}) {
-  const [draft, setDraft] = useState(assembly.run);
-  const [busy, setBusy] = useState(false);
-  async function commit() {
-    const text = draft.trim();
-    if (busy || (text === assembly.run && !retry)) return;
-    if (!/^\d+$/.test(text) || Number(text) < 1) { invalid(); setDraft(assembly.run); return; }
-    setBusy(true);
-    try { if (!await save(Number(text))) setDraft(assembly.run); } finally { setBusy(false); }
-  }
-  return <input className="kit-run-input" aria-label={`Кол-во ${assembly.index}`} inputMode="numeric" value={draft} disabled={busy}
-    onChange={(event) => setDraft(event.target.value)} onBlur={() => void commit()}
-    onKeyDown={(event) => {
-      if (event.key === "Enter") event.currentTarget.blur();
-      if (event.key === "Escape") setDraft(assembly.run);
-    }} />;
 }

@@ -1,4 +1,4 @@
-import { api, type KitsetTile } from "./api";
+import { api, type KitsetRunResult, type KitsetTile } from "./api";
 
 /** Строка таблицы «Проекты» (UX-проход 09.12.2026, макет manager 01): плитка проекта плюс срок, остаток рабочих дней,
  *  тираж / изготовлено (принято на склад ГП) / отгружено (уехало) и ожидаемый приход комплектующих. Числа — строками
@@ -71,4 +71,12 @@ export interface ProjectNow {
 
 export const projectNowApi = {
   now: (project: string) => api<ProjectNow>(`/api/techcards/kitsets/${encodeURIComponent(project)}/now`),
+};
+
+/** Тираж КБ с причиной (окно «Изменить тираж»): причина уходит записью «было → стало» в журнал проекта. */
+export const projectEditApi = {
+  setRun: (project: string, index: string, run: number, version: number, reason: string) =>
+    api<{ res: KitsetRunResult & { journal_error?: string } }>(`/api/techcards/kitsets/${encodeURIComponent(project)}/run`, {
+      method: "PUT", body: JSON.stringify({ index, run, version, reason }),
+    }),
 };

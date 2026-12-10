@@ -1647,3 +1647,22 @@ def test_where_now_and_the_card_read_one_project_with_a_fixed_number_of_statemen
         assert measure()[:2] == (now_reads, card_reads)
     finally:
         event.remove(Engine, "before_cursor_execute", count)
+
+
+def test_a_run_change_with_a_reason_lands_in_the_project_journal(kitset_api):
+    """Окно «Изменить тираж» (UX 09.12.2026): было → стало и причина — записью в журнал проекта («История»)."""
+    client, _lot = kitset_api
+    _load(client)
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    changed = client.put("/api/techcards/kitsets/708К.4/run", json={
+        "index": "КБ1", "run": 12, "version": card["version"], "reason": "заказчик  добавил 2 шт",
+    })
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["res"]["journal_error"] == ""
+    journal = client.get("/api/techcards/kitsets/708К.4").json()["journal"]
+    assert [event["text"] for event in journal if event["text"].startswith("Тираж")] == ["Тираж КБ1: 10 → 12 · причина: заказчик добавил 2 шт"]
+    # Без причины (старый экран) — как раньше, без записи.
+    card = client.get("/api/techcards/kitsets/708К.4").json()
+    assert client.put("/api/techcards/kitsets/708К.4/run", json={"index": "КБ1", "run": 13, "version": card["version"]}).status_code == 200
+    journal = client.get("/api/techcards/kitsets/708К.4").json()["journal"]
+    assert len([event for event in journal if event["text"].startswith("Тираж")]) == 1

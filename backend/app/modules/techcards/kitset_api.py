@@ -486,6 +486,8 @@ class RunPayload(BaseModel):
     index: str = Field(min_length=1, max_length=64)
     run: StrictInt | Annotated[str, Field(min_length=1, max_length=32)]
     version: StrictInt
+    # Почему меняют тираж (окно «Изменить тираж», UX 09.12.2026): уходит записью «было → стало» в журнал проекта.
+    reason: str = Field(default="", max_length=500)
 
 
 @router.put("/{project}/run")
@@ -513,7 +515,21 @@ def change_run(
         logging.exception("kitset run %s: reserve resync", project)
         reserve_error = str(error) or "справочник единиц недоступен"
     assembly = result.kitset.assembly(payload.index)
+    journal_error = ""
+    why = " ".join(payload.reason.split())
+    factory = production_factory(request)
+    if why and factory is not None and assembly.run != result.run_from:
+        try:  # the run is saved: a journal failure is reported, never undoes it
+            add_plan_event(AddPlanEventCommand(
+                project=result.kitset.project, kind="note", blocker="",
+                text=f"Тираж {assembly.index}: {_number(result.run_from)} → {_number(assembly.run)} · причина: {why}",
+                deadline=None, known_projects=(result.kitset.project,), actor=principal.actor, now=now,
+            ), factory())
+        except Exception as error:  # noqa: BLE001
+            logging.exception("kitset run %s: journal", project)
+            journal_error = str(error) or "журнал проекта недоступен"
     return {"res": {
+        "journal_error": journal_error,
         "project": result.kitset.project, "index": assembly.index, "run": _number(assembly.run),
         "run_from": _number(result.run_from), "version": result.kitset.version,
         "ship": result.ship, "ship_error": result.ship_error,

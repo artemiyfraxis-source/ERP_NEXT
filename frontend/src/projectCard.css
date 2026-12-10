@@ -33,3 +33,7 @@
 @media (pointer: coarse) { .now-link, .pf-edit { min-height: 44px; } }
 .kit-more .more-menu-list a { display: flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 6px; color: var(--foreground); font-size: 13px; text-decoration: none; white-space: nowrap; }
 .kit-more .more-menu-list a:hover, .kit-more .more-menu-list a:focus-visible { background: var(--accent); }
+/* «История»: записи проекта, затем события разделов; пустой журнал — одной строкой во всю ширину (PJ-CARD PRJ-17). */
+.kit-journal-list li.empty { display: block; grid-column: 1 / -1; }
+.kit-history-head { margin: 16px 0 8px; font-size: 15px; font-weight: 600; }
+.kit-run-edit { font-variant-numeric: tabular-nums; }
