@@ -2,6 +2,8 @@
 называются с причиной; точный артикул КД — совпадение, а не «похоже»; окно заявки знает, что строка лежит на складе."""
 
 from decimal import Decimal
+
+import pytest
 from uuid import uuid4
 
 from app.shared import article_match
@@ -257,3 +259,29 @@ def test_a_scanned_lot_counted_for_the_kb_above_names_that_kb(env):
         "versions": {kb2["id"]: kb2["version"]},
     }).json()
     assert body["lines"][0]["refused"] == "партия уже посчитана для КБ1 — снимите её там или возьмите другую"
+
+
+
+@pytest.mark.parametrize("twin", ["XHP4", "XHP 4"])
+def test_the_same_article_written_without_a_hyphen_or_with_a_space_is_not_another_part(env, twin):
+    """Ревью RD3 (`settle`): «XHP-4» и «XHP4» / «XHP 4» на складе — одна деталь: позиция остаётся «найдено»."""
+    client, factory, _sessions = env
+    xhp = lot(factory, "PPM.26.000013", "50", article=XHP[0], name=XHP[1])
+    lot(factory, "PPM.26.000015", "50", article=twin, name=XHP[1])
+    kit(client, "КБ1", (*XHP, "40"))
+    [position] = client.get(f"/api/issues/projects/{PROJECT}/found").json()["positions"]
+    assert position["group"] == "found" and position["lots"][0]["grn"] == xhp.grn
+
+
+def test_a_scanned_lot_counted_for_two_kb_above_names_both(env):
+    client, factory, _sessions = env
+    first = lot(factory, "PPM.26.000013", "50", article=XHP[0], name=XHP[1])
+    lot(factory, "PPM.26.000014", "50", article=XHP[0], name=XHP[1])
+    kit(client, "КБ1", (*XHP, "20"))
+    kit(client, "КБ2", (*XHP, "30"))
+    kb3 = kit(client, "КБ3", (*XHP, "40"))
+    body = client.post("/api/issues/take-lines", json={
+        "lines": [{"request_id": kb3["id"], "line_id": kb3["lines"][0]["id"], "lots": [{"lot_id": str(first.id)}]}],
+        "versions": {kb3["id"]: kb3["version"]},
+    }).json()
+    assert body["lines"][0]["refused"] == "партия уже посчитана для КБ1, КБ2 — снимите её там или возьмите другую"

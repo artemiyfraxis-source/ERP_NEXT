@@ -348,3 +348,21 @@ it("project window: two fast scans go to the server one after another, never in 
     "FRX.26.0000091", "FRX.26.0000092",
   ]));
 });
+
+it("project window: «Взять» in the row's «Берём» cell takes just that line; the chip says the state, the reason is quiet; «Выдать комплекты» says why it is off", async () => {
+  serve();
+  render(<FulfillmentPage principal={principal} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: /^Открыть 663К\.1( · |$)/ }));
+  const dialog = await screen.findByRole("dialog", { name: "663К.1" });
+  const row = (await within(dialog).findAllByRole("row")).find((item) => item.getAttribute("data-kit-line") === "2-1")!;
+  expect(row.querySelector(".status-chip")).toHaveTextContent("найдено · тот же артикул");
+  const similar = within(dialog).getAllByRole("row").find((item) => item.getAttribute("data-kit-line") === "1-2")!;
+  expect(similar.querySelector(".status-chip")).toHaveTextContent("не хватает: есть 5 шт");
+  expect(within(similar).queryByRole("button", { name: /^Взять/ })).not.toBeInTheDocument();
+  const issue = within(dialog).getByRole("button", { name: "Выдать комплекты" });
+  expect(issue).toBeDisabled();
+  expect(document.getElementById(issue.getAttribute("aria-describedby")!)).toHaveTextContent("нечего выдавать");
+  fireEvent.click(within(row).getByRole("button", { name: "Взять 49 м: Кабель RG316, КБ2" }));
+  await waitFor(() => expect(posts.find((post) => post.path.endsWith("/take-lines"))).toBeTruthy());
+  expect(posts.find((post) => post.path.endsWith("/take-lines"))!.body).toEqual({ lines: [{ request_id: "2", line_id: "2-1" }], versions: { "1": 3, "2": 3 } });
+});
