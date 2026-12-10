@@ -58,6 +58,6 @@ describe("размер окон PageWindow", () => {
   it("границы видов лежат в одном месте — styles.css", () => {
     const css = readFileSync(`${dir}/styles.css`, "utf8");
     for (const kind of ["confirm", "s", "m", "l", "table"]) expect(css).toContain(`.page-window[data-size="${kind}"]`);
-    expect(css).toContain(`.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(60rem, 66vw)); }`);
+    expect(css).toContain(`.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(72rem, 66vw)); }`);
   });
 });
