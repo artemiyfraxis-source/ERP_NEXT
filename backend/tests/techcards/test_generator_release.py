@@ -248,6 +248,156 @@ def test_accepting_a_warning_alone_is_a_change_of_an_issued_card(drafts_api):  #
     assert [item["key"] for item in latest["diff"]["accepted"]] == ["Нет схемы ПФ"]
 
 
+# ── an acceptance is valid only while its warning exists (review 2) ──
+
+WARNED = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала 39000038 для провода 16AWG"
+
+
+def _switchable_warning(monkeypatch) -> list[bool]:
+    """The build gives WARNED while the returned flag is on (the terminal norm is missing)."""
+    from app.modules.techcards import application
+
+    present = [True]
+    real = application.build_etk
+
+    def build(*args, **kwargs):
+        built = real(*args, **kwargs)
+        return {**built, "warnings": [*built.get("warnings", []), WARNED]} if present[0] else built
+
+    monkeypatch.setattr(application, "build_etk", build)
+    return present
+
+
+def test_a_stale_acceptance_does_not_cover_the_warning_when_it_comes_back(drafts_api, monkeypatch):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    present = _switchable_warning(monkeypatch)
+    card = _card(admin)
+    accepted = _accept_all(admin, card, GENERATOR)
+    built = _build(admin, card, GENERATOR, accepted)
+    assert {item["key"]: item["origin"] for item in built["document"]["accepted_warnings"]}[WARNED] == "server"
+
+    present[0] = False  # the norm is added: the warning is gone; an old screen still sends its acceptance
+    fixed = _build(admin, built, GENERATOR, accepted)
+    assert WARNED not in {item["key"] for item in fixed["document"]["accepted_warnings"]}
+
+    present[0] = True  # the norm is removed again: the warning is open, the old reason does not cover it
+    again = _build(admin, fixed, GENERATOR, None)
+    assert open_warnings(again["document"]) == [WARNED]
+    refused = admin.post(f"/api/techcards/projects/{card['id']}/issue", headers=_csrf(admin), json={"version": again["version"]})
+    assert refused.status_code == 422 and WARNED in refused.json()["detail"]
+
+
+def test_a_screen_only_acceptance_lives_while_the_screen_sends_it(drafts_api):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    card = _card(admin)
+    accepted = _accept_all(admin, card, GENERATOR)
+    pinout = {"key": "Распиновка не проверена: А1", "text": "Распиновка не проверена. А1", "reason": "прямая"}
+    built = _build(admin, card, GENERATOR, [*accepted, pinout])
+    assert {item["key"]: item["origin"] for item in built["document"]["accepted_warnings"]}[pinout["key"]] == "screen"
+
+    kept = _build(admin, built, GENERATOR, None)  # an automatic path sends nothing: kept as it was
+    assert pinout["key"] in {item["key"] for item in kept["document"]["accepted_warnings"]}
+
+    gone = _build(admin, kept, GENERATOR, accepted)  # the screen no longer shows it
+    assert pinout["key"] not in {item["key"] for item in gone["document"]["accepted_warnings"]}
+
+
+# ── «Выпустить ЭТК» on the ETK sheet with the warnings accepted in its window ──
+
+def test_issue_with_accepted_warnings_stamps_them_and_keeps_the_earlier_ones(drafts_api):  # noqa: F811
+    _sessions, clock, admin = drafts_api
+    card = _card(admin)
+    warnings = _accept_all(admin, card, GENERATOR)
+    assert len(warnings) >= 1
+    built = _build(admin, card, GENERATOR, warnings[:-1])  # one left open
+    last = warnings[-1]["key"]
+    assert open_warnings(built["document"]) == [last]
+
+    issued = admin.post(f"/api/techcards/projects/{card['id']}/issue", headers=_csrf(admin), json={
+        "version": built["version"],
+        "accepted_warnings": [{"key": last, "text": last, "reason": "проверено по чертежу", "by": "Кто-то", "at": "2000-01-01"}],
+    })
+
+    assert issued.status_code == 200, issued.text
+    document = issued.json()["document"]
+    assert issued.json()["status"] == "Выдана" and open_warnings(document) == []
+    stored = {item["key"]: item for item in document["accepted_warnings"]}
+    assert stored[last]["reason"] == "проверено по чертежу" and stored[last]["by"] == "Admin"
+    assert stored[last]["at"] == clock().isoformat(timespec="minutes")
+    assert len(stored) == len(warnings)
+    assert {item["key"] for item in _latest(admin, issued.json())["diff"]["accepted"]} == set(stored)
+
+
+# ── PUT …/etk cannot erase the server's warnings ──
+
+def _put(admin, card: dict, document: dict):
+    return admin.put(f"/api/techcards/projects/{card['id']}/etk", headers=_csrf(admin),
+                     json={"version": card["version"], "document": document})
+
+
+def test_put_of_a_generator_card_keeps_the_servers_warnings(drafts_api):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    card = _card(admin)
+    built = _build(admin, card, GENERATOR, [])
+    server = built["document"]["warnings"]
+    assert server
+
+    put = _put(admin, built, {**deepcopy(built["document"]), "warnings": []})
+
+    assert put.status_code == 200, put.text
+    assert put.json()["document"]["warnings"] == server
+    refused = admin.post(f"/api/techcards/projects/{card['id']}/issue", headers=_csrf(admin), json={"version": put.json()["version"]})
+    assert refused.status_code == 422
+
+
+def test_put_revision_of_an_issued_card_follows_the_issue_rule(drafts_api):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    issued, _accepted = _issued(admin)
+    document = deepcopy(issued["document"])
+
+    kept = _put(admin, issued, {key: value for key, value in document.items() if key != "accepted_warnings"})
+    assert kept.status_code == 200, kept.text  # no list sent: the card keeps what it accepted
+    assert open_warnings(kept.json()["document"]) == []
+
+    refused = _put(admin, kept.json(), {**document, "warnings": [], "accepted_warnings": []})
+
+    assert refused.status_code == 422 and "не исправлены и не приняты" in refused.json()["detail"]
+    assert [item["revision"] for item in _revisions(admin, issued)] == [1, 2]
+
+
+def test_put_of_a_hand_built_card_sends_its_own_warnings(drafts_api):  # noqa: F811
+    _sessions, _clock, admin = drafts_api
+    card = _card(admin)
+    built = _build(admin, card, GENERATOR, None)
+    hand = admin.put(f"/api/techcards/projects/{card['id']}/etk", headers=_csrf(admin), json={
+        "version": built["version"], "document": {**deepcopy(built["document"]), "warnings": ["Проверить вручную"]},
+    })
+    assert hand.status_code == 200
+    # A card with inputs keeps the server's — a fresh card without inputs takes the document's own warnings.
+    fresh = _card(admin, "КБ2")
+    own = _put(admin, fresh, {**deepcopy(built["document"]), "warnings": ["Проверить вручную"]})
+    assert own.status_code == 200, own.text
+    assert own.json()["document"]["warnings"] == ["Проверить вручную"]
+    assert admin.post(f"/api/techcards/projects/{fresh['id']}/issue", headers=_csrf(admin),
+                      json={"version": own.json()["version"]}).status_code == 422
+    cleared = _put(admin, own.json(), {**deepcopy(built["document"]), "warnings": []})
+    assert cleared.json()["document"]["warnings"] == []
+
+
+# ── the machine of an operation is part of the document ──
+
+def test_another_machine_of_an_operation_is_a_named_change():
+    def doc(model: str) -> dict:
+        return {"operations": [{"code": "CUT", "side": "", "title": "Резка", "card": {"tooling": [
+            {"section": "Оборудование", "name": "Автомат резки", "inventory_number": "", "equipment_model_id": model}]}}]}
+
+    changes = issued_document_changes(doc("m-1"), doc("m-2"))
+
+    assert [(item["field"], item["old"], item["new"]) for item in changes] == [
+        ("Станок операции 1", "Автомат резки (m-1)", "Автомат резки (m-2)")]
+    assert issued_document_changes(doc("m-1"), doc("m-1")) == []
+
+
 # ── who may write a revision ──
 
 def _generator_only() -> Principal:

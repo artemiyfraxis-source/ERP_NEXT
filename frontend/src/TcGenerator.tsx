@@ -1021,15 +1021,21 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   // конфиг (с составом вне операций) и то же принятое как есть, что уйдут при сохранении: у выданной ЭТК сервер
   // сравнивает с ним. Форма ещё не собирается (нет шаблона, длины) или ручная схема не подходит — запроса нет. Ручная
   // сборка проверяется на шаге «Проверка» (её предупреждения сервера).
+  // Принятое уходит в предпросмотр ровно так, как при выпуске (`acceptedEntries` по строкам «Проверки» и предупреждениям
+  // сервера): строки считаются ниже из ответа предпросмотра, поэтому список прошлой отрисовки сверяется после неё и,
+  // если стал другим, запрос повторяется (второй ответ даёт те же строки — дальше не идёт).
+  const sentAcceptedRef = useRef("[]");
+  const [sentAcceptedKey, setSentAcceptedKey] = useState("[]");
+  useEffect(() => { if (sentAcceptedRef.current !== sentAcceptedKey) setSentAcceptedKey(sentAcceptedRef.current); });
   const previewBody = useMemo(() => {
     if (!buildPreview) return null;
-    const sentAccepted = acceptedEntries(accepted);
+    const sentAccepted = JSON.parse(sentAcceptedKey) as AcceptedEntry[];
     if (manualTab) return step === "check" && !manualProblem(manual, finalName) ? { config: manualCfg, accepted: sentAccepted } : null;
     const { cfg, error, unusedKit } = gen.validate();
     if (error || (!reworkTab && routeOverride && routeProblem(routeOverride, routeOps, finalName))) return null;
     const skipped = unusedKit || [];
     return { config: typicalConfig(skipped.length ? { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: skipped } : cfg), accepted: sentAccepted };
-  }, [buildPreview, manualTab, step, manual, manualCfg, accepted, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [buildPreview, manualTab, step, manual, manualCfg, sentAcceptedKey, gen, routeOverride, routeOps, finalName, components, terEdits, coaxAdd]); // eslint-disable-line react-hooks/exhaustive-deps
   const previewLoad = useCallback((body: Record<string, unknown>) =>
     buildPreview!(body.config as Record<string, unknown>, body.accepted as AcceptedEntry[]), [buildPreview]);
   const pf = useBuildPreview(previewBody, buildPreview ? previewLoad : undefined);
@@ -1510,6 +1516,8 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     // Номера операций сервера — по операциям с карточкой (они и уходят в сборку).
     opLabels: routeSpecs.map((spec) => spec.label),
   });
+  // Что уйдёт принятым при выпуске — то же уходит в предпросмотр (эффект выше сверит и повторит запрос).
+  sentAcceptedRef.current = JSON.stringify(acceptedEntries(accepted, checks, serverWarnings));
   const blocking = blockingCount(checks);
   const left = openCount(checks, accepted);
   const changes = issuedCard && previewCard && Array.isArray(previewCard.changes) ? previewCard.changes : null;

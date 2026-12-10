@@ -288,15 +288,39 @@ it("RD9: принятое в выданной ЭТК — «Принято: пр�
     busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
   await screen.findByRole("button", { name: "Проверить ЭТК" });
   toCheck();
-  await waitFor(() => expect(buildPreview).toHaveBeenCalled());
-  expect(buildPreview.mock.calls.at(-1)![1]).toEqual([{ key: "Нет схемы ПФ", text: "Нет схемы ПФ", reason: "старая" }]);
+  // Принятое уходит, когда его строка есть в «Проверке» — так же, как при выпуске (подпись — из строки).
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)?.[1]).toEqual([
+    { key: "Нет схемы ПФ", text: expect.stringMatching(/^Нет схемы ПФ\. Собранная ЭТК без схемы/), reason: "старая" }]));
   const row = (await screen.findByText("Нет схемы ПФ.")).closest("li")!;
   expect(row).toHaveTextContent(/Принято: старая — Анна Петрова, 10\.12 \d\d:\d\d/);
   fireEvent.click(within(row).getByRole("button", { name: "Вернуть" }));
   fireEvent.click(within(row).getByRole("button", { name: "Принять как есть…" }));
   fireEvent.change(within(row).getByLabelText("Причина: Нет схемы ПФ"), { target: { value: "одна операция" } });
   fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
-  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toContainEqual({ key: "Нет схемы ПФ", text: "Нет схемы ПФ", reason: "одна операция" }));
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toContainEqual(expect.objectContaining({ key: "Нет схемы ПФ", reason: "одна операция" })));
+});
+
+it("RD9: предпросмотр шлёт принятое как выпуск — по строкам «Проверки»; исчезло предупреждение — принятое по нему не уходит", async () => {
+  mockApi();
+  const norm = "Операция 2 (PRS_TERM): нет нормы терминала XHP-T 0.5 для 0,5 мм² (20 AWG)";
+  let calls = 0;
+  const buildPreview = vi.fn(async (config: Record<string, unknown>, _accepted?: Array<{ key: string }>) => {
+    calls += 1;
+    // Первый ответ — без нормы терминала; дальше норму добавили, предупреждения нет.
+    return { ...card, changes: null, document: { operations: [{ code: "X" }], route: { blocks: [], edges: [] }, build_config: config,
+      warnings: calls === 1 ? [norm] : [] } } as unknown as ProjectTechcard;
+  });
+  render(<TcGenerator card={card} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} buildPreview={buildPreview} kit={kitOf("Жгут XHP 150мм", XH)} />);
+  await screen.findByRole("button", { name: "Проверить ЭТК" });
+  toCheck();
+  const row = (await screen.findByText("Нет нормы обжима.")).closest("li")!;
+  fireEvent.click(within(row).getByRole("button", { name: "Принять как есть…" }));
+  fireEvent.change(within(row).getByLabelText("Причина: Нет нормы обжима"), { target: { value: "норма будет" } });
+  fireEvent.click(within(row).getByRole("button", { name: "Принять" }));
+  await waitFor(() => expect(buildPreview.mock.calls.some((call) => (call[1] ?? []).some((item) => item.key === norm))).toBe(true));
+  // Ответ без предупреждения: строки нет — следующий предпросмотр принятое по ней не шлёт.
+  await waitFor(() => expect(buildPreview.mock.calls.at(-1)![1]).toEqual([]));
+  expect(screen.queryByText("Нет нормы обжима.")).toBeNull();
 });
 
 it("RD9: «Нет нормы обжима» — «Открыть терминал…» в строке открывает «Базу данных» → «Терминалы» в новой вкладке", async () => {

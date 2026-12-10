@@ -220,15 +220,18 @@ export function acceptedFromDocument(document: unknown): { accepted: Accepted; s
   return { accepted, stamps };
 }
 
-/** Что уходит на сервер как принятое: каждая принятая строка (подпись — из списка, если строка в нём) и ключи
+/** Что уходит на сервер как принятое: принятые строки, которые сейчас есть в «Проверке» или среди предупреждений сервера
+ *  (принятое по исчезнувшему предупреждению не уходит — вернётся предупреждение, оно снова откроется), и ключи
  *  предупреждений сервера, показанных на экране другой строкой: предупреждение формы с тем же текстом;
  *  «Состав КБ не вошёл…» — строками состава (принято, когда приняты все они). */
 export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], serverWarnings: string[] = []): AcceptedEntry[] {
   const byId = new Map(items.map((item) => [item.id, item]));
+  const server = new Set(serverWarnings.map(checkId));
   const out = new Map<string, AcceptedEntry>();
   for (const [key, reason] of Object.entries(accepted)) {
     if (!reason.trim()) continue;
     const item = byId.get(key);
+    if (!item && !server.has(key)) continue;
     out.set(key, { key, text: item ? `${item.title}. ${item.text}` : key, reason: reason.trim() });
   }
   const kit = items.filter((item) => item.level === "warn" && item.id.startsWith("Состав вне операций:"));
@@ -245,6 +248,29 @@ export function acceptedEntries(accepted: Accepted, items: CheckItem[] = [], ser
     if (reason) out.set(key, { key, text: key, reason });
   }
   return [...out.values()];
+}
+
+/** Предупреждения сборки в записанной ЭТК, которые никто не исправил и не принял (`document.warnings` без
+ *  `accepted_warnings`, то же правило, что у сервера `open_warnings`): строками, как в «Проверке». */
+export function openDocumentWarnings(document: unknown): CheckItem[] {
+  const doc = document && typeof document === "object" ? document as Record<string, unknown> : {};
+  const { accepted } = acceptedFromDocument(doc);
+  // Операция — по-русски («PRS_TERMINAL_auto | Опрессовка терминалов (А)» → «Опрессовка терминалов (А)»), не кодом.
+  const labels = (Array.isArray(doc.operations) ? doc.operations : []).map((op) => {
+    const row = op && typeof op === "object" ? op as Record<string, unknown> : {};
+    return String(row.title ?? "").split(" | ").pop()!.trim();
+  });
+  const seen = new Set<string>();
+  const items: CheckItem[] = [];
+  for (const raw of Array.isArray(doc.warnings) ? doc.warnings : []) {
+    const text = String(raw ?? "").trim();
+    const key = checkId(text);
+    if (!key || accepted[key] || seen.has(key)) continue;
+    seen.add(key);
+    const item = serverWarning(text, labels);
+    items.push({ id: key, level: "warn", title: item.title, text: item.text });
+  }
+  return items;
 }
 
 /** Что изменится в выданной ЭТК (сервер, предпросмотр): [{label, field, old, new}]. */

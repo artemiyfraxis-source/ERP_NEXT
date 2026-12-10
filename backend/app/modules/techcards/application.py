@@ -29,7 +29,7 @@ from .operation_cards import (
 from .etk_builder import _route_ops, build_etk
 from .etk_derive import (
     ACCEPTED_KEY, ACCEPTED_LABEL, accepted_warnings, issued_document_changes, newly_accepted, normalized_key,
-    open_warnings,
+    open_warnings, with_accepted,
 )
 from .etk_live import (
     VIEW_KEYS, fresh_card, load_templates, seen_versions, stamp_templates, template_for, template_record,
@@ -131,8 +131,12 @@ class AutoBuildProjectTechcardCommand(ChangeProjectTechcardCommand):
 
 @dataclass(frozen=True)
 class IssueProjectTechcardCommand(ChangeProjectTechcardCommand):
-    # A person's «Выпустить ЭТК» (API): refused while a server-side warning is neither fixed nor accepted.
-    refuse_open_warnings: bool = False
+    # «Выпустить ЭТК» (the API and the bulk generation): refused while a server-side warning is neither fixed nor
+    # accepted. Off only for a caller that checked `open_warnings` itself.
+    refuse_open_warnings: bool = True
+    # «Выпустить с N предупреждениями» of the ETK sheet: the warnings accepted with one reason ({key, text, reason}),
+    # added to the ones the document has; the server stamps who and when.
+    accepted_warnings: tuple[Mapping[str, Any], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -419,13 +423,21 @@ def recheck_sketch_sizes(uow: UnitOfWork, card: ProjectTechcard, now: datetime,
 def rebuild_project_techcard(command: RebuildProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
     with uow:
         current = _current(command, uow)
-        # A raw document never brings its own «who and when» of accepted warnings: the server stamps them.
-        raw = command.document.get(ACCEPTED_KEY) if isinstance(command.document, dict) else None
-        accepted = stamped_accepted(raw if isinstance(raw, list) else None, current.document, command.actor, command.now)
-        document = {key: value for key, value in command.document.items() if key != ACCEPTED_KEY} \
-            if isinstance(command.document, dict) else command.document
-        if accepted and isinstance(document, dict):
-            document[ACCEPTED_KEY] = accepted
+        document = command.document
+        if isinstance(document, dict):
+            document = dict(document)
+            if current.inputs:
+                # The server derives this card itself (`etk_derive`): its warnings are the server's, a client cannot
+                # send them away. A hand-built document (no inputs) brings its own `warnings`.
+                document["warnings"] = list((current.document or {}).get("warnings") or [])
+            # A raw document never brings its own «who and when» of accepted warnings: the server stamps them, and
+            # keeps only those whose warning the document still has.
+            raw = document.get(ACCEPTED_KEY)
+            accepted = stamped_accepted(raw if isinstance(raw, list) else None, current.document, command.actor, command.now)
+            document = with_accepted(document, accepted)
+            if current.status is TechcardStatus.ISSUED:
+                # A revision of an issued card by this route follows the rule of «Выпустить ЭТК».
+                _refuse_open_warnings(document)
         updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
         _validate_saved_sketches(uow, updated)
         updated = _with_size_check(uow, current.document, updated)
@@ -468,7 +480,9 @@ def stamped_accepted(entries: Sequence[Mapping[str, Any]] | None, previous: Mapp
         kept = old is not None and old["reason"] == reason and old["by"] and old["at"]
         stamped[key] = {"key": key, "text": text, "reason": reason,
                         "by": old["by"] if kept else actor.name,
-                        "at": old["at"] if kept else now.isoformat(timespec="minutes")}
+                        "at": old["at"] if kept else now.isoformat(timespec="minutes"),
+                        # Where it came from stays known: a stale «server» acceptance sent again is dropped.
+                        **({"origin": old["origin"]} if old is not None and old.get("origin") else {})}
     return list(stamped.values())
 
 
@@ -485,9 +499,8 @@ def _auto_built(
         ), library)
     except ValueError as error:
         raise TechcardValidationError(str(error)) from error
-    accepted = _stamped_accepted(command, current.document)
-    if accepted:
-        document = {**document, ACCEPTED_KEY: accepted}
+    # Only acceptances whose warning this build still has (or the screen still shows) are kept.
+    document = with_accepted(document, _stamped_accepted(command, current.document))
     updated = _with_inputs(current.rebuild(_keep_hand_route(current.document, document), command.now), command.inputs)
     _validate_saved_sketches(uow, updated)
     return _with_size_check(uow, current.document, updated), document
@@ -590,10 +603,16 @@ def auto_build_project_techcard(command: AutoBuildProjectTechcardCommand, uow: U
 
 
 def issue_project_techcard(command: ChangeProjectTechcardCommand, uow: UnitOfWork) -> ProjectTechcard:
-    """«Выпустить ЭТК»: revision 1. A person's issue (`IssueProjectTechcardCommand.refuse_open_warnings`) is refused
-    while a server-side warning is neither fixed nor accepted; the batch generation (`techcards_all`) is not."""
+    """«Выпустить ЭТК»: revision 1. Refused (`IssueProjectTechcardCommand.refuse_open_warnings`, the API and the batch
+    generation) while a server-side warning is neither fixed nor accepted; the warnings accepted with the issue
+    (`accepted_warnings`, the sheet's window) are stamped and stored first. Acceptances whose warning is gone are
+    dropped."""
     with uow:
         current = _current(command, uow)
+        if isinstance(current.document, dict):
+            entries = [*accepted_warnings(current.document), *getattr(command, "accepted_warnings", ())]
+            accepted = stamped_accepted(entries, current.document, command.actor, command.now)
+            current = replace(current, document=with_accepted(current.document, accepted))
         if getattr(command, "refuse_open_warnings", False):
             _refuse_open_warnings(current.document)
         updated = current.issue(command.now)

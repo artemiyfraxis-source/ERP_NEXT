@@ -129,7 +129,9 @@ def derive(
         document["operation_key_aliases"] = aliases
     document = _apply_operations(document, overrides.get("operations"), conflicts)
     document = _apply_route(document, overrides.get("route"), conflicts)
-    return document, conflicts
+    # The technologist's «Принято как есть» survives an automatic rebuild — with its original who/when — while its
+    # warning is still there; one whose warning is gone goes with it (`valid_accepted`).
+    return with_accepted(document, accepted_warnings(previous_document)), conflicts
 
 
 def _apply_operations(document: dict[str, Any], edits: object, conflicts: list[dict[str, str]]) -> dict[str, Any]:
@@ -426,8 +428,13 @@ def title_diff(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> 
 # Accepted warnings of the «Проверка» step: [{key, text, reason, by, at}] — `by`/`at` stamped by the server.
 ACCEPTED_KEY = "accepted_warnings"
 ACCEPTED_LABEL = "Принято как есть"
-# Service marks at any depth: build fingerprints, the view-only keys, edit stamps (who/when), the equipment identity.
-_VOLATILE_KEYS = frozenset({"operation_fingerprint", "edited", etk_builder.EQUIPMENT_ID, *VIEW_KEYS})
+# Where an accepted warning came from: «server» — the document's own `warnings` (valid only while the rebuilt document
+# still has it), «screen» — a check only the generator screen makes (pinout, wire range…; valid while the client sends it).
+ORIGIN_SERVER = "server"
+ORIGIN_SCREEN = "screen"
+# Service marks at any depth: build fingerprints, the view-only keys, edit stamps (who/when). The machine of a tool
+# (`equipment_model_id`) is NOT one: the cutting queue picks the machine by it when there is no inventory number.
+_VOLATILE_KEYS = frozenset({"operation_fingerprint", "edited", *VIEW_KEYS})
 # Top-level service marks: the provenance (template versions, library commit, reference snapshot), the engine versions
 # and the key aliases a rebuild records.
 _VOLATILE_TOP = frozenset({"source", "schema_version", "output_version", "operation_key_aliases"})
@@ -466,10 +473,40 @@ def _plain(value: Any) -> Any:
 
 
 def accepted_warnings(document: Mapping[str, Any] | None) -> list[dict[str, str]]:
-    """The document's accepted warnings ({key, text, reason, by, at}); entries without a key are not counted."""
+    """The document's accepted warnings ({key, text, reason, by, at, origin}); entries without a key are not counted."""
     raw = document.get(ACCEPTED_KEY) if isinstance(document, Mapping) else None
-    return [{name: str(item.get(name) or "") for name in ("key", "text", "reason", "by", "at")}
+    return [{name: str(item.get(name) or "") for name in ("key", "text", "reason", "by", "at", "origin")}
             for item in raw or [] if isinstance(item, Mapping) and normalized_key(item.get("key"))]
+
+
+def server_warning_keys(document: Mapping[str, Any] | None) -> set[str]:
+    raw = document.get("warnings") if isinstance(document, Mapping) else None
+    return {key for item in raw or [] if (key := normalized_key(item))}
+
+
+def valid_accepted(document: Mapping[str, Any] | None, entries: Sequence[Mapping[str, Any]]) -> list[dict[str, str]]:
+    """An acceptance is valid only while its warning exists (coordinator, 10.12.2026): of `entries`, those whose key is a
+    warning of `document` (origin «server»), plus screen-only ones (a key the document never had as its own warning —
+    the generator screen's checks; the caller passes only what the screen still shows). A «server» acceptance whose
+    warning the rebuilt document no longer has is dropped: when that warning comes back it is open again."""
+    present = server_warning_keys(document)
+    kept: list[dict[str, str]] = []
+    for item in entries:
+        key = normalized_key(item.get("key"))
+        if not key:
+            continue
+        if key in present:
+            kept.append({**dict(item), "origin": ORIGIN_SERVER})
+        elif item.get("origin") != ORIGIN_SERVER:
+            kept.append({**dict(item), "origin": ORIGIN_SCREEN})
+    return kept
+
+
+def with_accepted(document: dict[str, Any], entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """`document` carrying the valid ones of `entries` (`valid_accepted`); none — without the key."""
+    kept = valid_accepted(document, entries)
+    rest = {key: value for key, value in document.items() if key != ACCEPTED_KEY}
+    return {**rest, ACCEPTED_KEY: kept} if kept else rest
 
 
 def comparable_document(document: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -521,6 +558,32 @@ def _accepted_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | No
     return changes
 
 
+def _machines(op: Mapping[str, Any]) -> str:
+    """The machines of an operation's tooling by `equipment_model_id` («Оборудование» rows), in card order."""
+    card = op.get("card")
+    tooling = card.get("tooling") if isinstance(card, Mapping) else None
+    return ", ".join(
+        f"{_text(tool.get('name'))} ({_text(tool.get(etk_builder.EQUIPMENT_ID)) or 'без станка'})"
+        for tool in tooling or [] if isinstance(tool, Mapping) and _text(tool.get("section")) == "Оборудование")
+
+
+def equipment_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None) -> list[dict[str, str]]:
+    """«Станок операции N»: the machine (`equipment_model_id`) of an operation's tooling differs — the cutting queue
+    picks the machine by it when the tool has no inventory number."""
+    before = _by_key(old)
+    changes = []
+    for position, op_new in enumerate((new or {}).get("operations") or [], start=1):
+        key = _key(op_new) if isinstance(op_new, Mapping) else None
+        op_old = before.get(key) if key is not None else None
+        if op_old is None:
+            continue
+        left, right = _machines(op_old), _machines(op_new)
+        if left != right:
+            changes.append({"operation_key": key, "label": _label(op_new), "field": f"Станок операции {position}",
+                            "old": left, "new": right})
+    return changes
+
+
 def issued_document_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any] | None, *,
                             norm_loss: Callable[[Mapping[str, Any]], float | None] | None = None) -> list[dict[str, str]]:
     """What «Выпустить ревизию N» of the generator changes in an issued ETK ([{operation_key, label, field, old, new}]):
@@ -528,7 +591,7 @@ def issued_document_changes(old: Mapping[str, Any] | None, new: Mapping[str, Any
     left, right = comparable_document(old), comparable_document(new)
     if left == right:
         return []
-    changes = [*document_diff(left, right, norm_loss=norm_loss), *title_diff(left, right)]
+    changes = [*document_diff(left, right, norm_loss=norm_loss), *title_diff(left, right), *equipment_changes(left, right)]
     named = {item["field"] for item in changes}
     if _otk_text(left) != _otk_text(right):
         changes.append(_line(OTK_FIELD, _otk_text(left), _otk_text(right)))

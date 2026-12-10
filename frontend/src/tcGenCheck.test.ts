@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, kitArt, openCount } from "./tcGenCheck";
+import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, kitArt, openCount, openDocumentWarnings } from "./tcGenCheck";
 
 describe("шаг «Проверка» генератора (RD9)", () => {
   it("блокирующее сверху, предупреждения — с полем, куда вести «Исправить…»", () => {
@@ -86,5 +86,27 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     ] });
     expect(accepted).toEqual({ "Нет схемы ПФ": "одна операция" });
     expect(stamps["Нет схемы ПФ"]).toMatchObject({ by: "Анна", at: "2026-12-10T14:30" });
+  });
+
+  it("принятое по исчезнувшему предупреждению не уходит на сервер", () => {
+    const norm = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SXH-001T-P0.6 для провода 0.5";
+    const accepted = { [norm]: "норма будет позже", "Распиновка не проверена: А1": "прямая" };
+    // Норму добавили, распиновку проверили: строк нет — принятое по ним не отправляется.
+    expect(acceptedEntries(accepted, [], [])).toEqual([]);
+    // Предупреждение сервера снова есть: уходит; строка экрана есть — уходит.
+    const items = collectChecks({ pinout: [{ id: "ep1", key: "А1", conn: "" }] });
+    expect(acceptedEntries(accepted, items, [norm]).map((entry) => entry.key).sort()).toEqual([norm, "Распиновка не проверена: А1"].sort());
+  });
+
+  it("непринятые предупреждения записанной ЭТК — по тому же правилу, что у сервера", () => {
+    const open = openDocumentWarnings({
+      warnings: ["Операция 1 (Резка): не задана норма времени", "Нет нормы  X", "Нет нормы X"],
+      accepted_warnings: [{ key: "Нет нормы X", reason: "так", by: "Анна", at: "" }],
+    });
+    expect(open.map((item) => [item.id, item.title])).toEqual([["Операция 1 (Резка): не задана норма времени", "Нет нормы времени"]]);
+    expect(openDocumentWarnings(null)).toEqual([]);
+    const named = openDocumentWarnings({ operations: [{ title: "CUT_WIRE_auto | Резка" }, { title: "PRS_TERMINAL_auto | Опрессовка терминалов (А)" }],
+      warnings: ["Операция 2 (PRS_TERMINAL_auto): нет нормы терминала XHP-T для 0,5 мм²"] });
+    expect(named[0].text).toMatch(/^Операция 2 «Опрессовка терминалов \(А\)»/);
   });
 });

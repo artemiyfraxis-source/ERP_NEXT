@@ -5537,10 +5537,12 @@ export const techcardsApi = {
       method: "POST",
       body: JSON.stringify({ version, config, ...(accepted ? { accepted_warnings: accepted } : {}) }),
     }),
-  issue: (cardId: string, version: number) =>
+  /** accepted — «Выпустить с N предупреждениями» листа ЭТК: непринятые предупреждения с одной причиной (кто и когда —
+   *  ставит сервер). */
+  issue: (cardId: string, version: number, accepted: Array<{ key: string; text: string; reason: string }> = []) =>
     api<ProjectTechcard>(`/api/techcards/projects/${cardId}/issue`, {
       method: "POST",
-      body: JSON.stringify({ version }),
+      body: JSON.stringify({ version, ...(accepted.length ? { accepted_warnings: accepted } : {}) }),
     }),
   revisions: (cardId: string) =>
     api<{ items: TechcardRevision[] }>(`/api/techcards/projects/${cardId}/revisions`),

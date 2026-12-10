@@ -146,6 +146,56 @@ def test_a_coax_depth_edit_issues_the_next_revision_with_the_diff(base):
     assert _pending(base) == []
 
 
+# ── «Принято как есть» across an automatic refresh (RD9 review 2, coordinator 10.12.2026) ──
+WARNED = "Операция 2 (PRS_TERMINAL_auto): нет нормы терминала SMA-C174P для провода RG316"
+ACCEPTED = {"key": WARNED, "text": "Нет нормы обжима", "reason": "норма будет в БД.ТЕР", "by": "Анна",
+            "at": "2026-10-19T09:00", "origin": "server"}
+
+
+def _warned(monkeypatch) -> None:
+    """The builder gives one more server warning — the one the technologist accepted."""
+    real = etk_derive.build_etk
+
+    def build(*args, **kwargs):
+        built = real(*args, **kwargs)
+        return {**built, "warnings": [*built.get("warnings", []), WARNED]}
+
+    monkeypatch.setattr(etk_derive, "build_etk", build)
+
+
+@pytest.mark.parametrize("issued", [True, False])
+def test_an_accepted_warning_survives_an_automatic_refresh_with_its_stamp(base, monkeypatch, issued):
+    _warned(monkeypatch)
+    _store(base, {**_derive(base), "accepted_warnings": [ACCEPTED]}, issued=issued)
+    _settle(base)
+    _set_depth(base, "0,9")
+
+    run_refresh(base, now=T1)
+
+    row = _row(base)
+    assert "0,9" in _depths(row.document) and row.revision == (2 if issued else 0)
+    assert row.document["accepted_warnings"] == [ACCEPTED]
+    assert etk_derive.open_warnings(row.document) == []
+    if issued:
+        assert _revisions(base)[-1].document["accepted_warnings"] == [ACCEPTED]
+
+
+def test_an_acceptance_goes_with_its_warning_and_the_warning_that_comes_back_is_open(base, monkeypatch):
+    _store(base, {**_derive(base), "warnings": [WARNED], "accepted_warnings": [ACCEPTED]})
+
+    run_refresh(base, now=T1, everything=True)  # the norm is there now: the warning is gone
+
+    row = _row(base)
+    assert row.revision == 2 and WARNED not in row.document["warnings"]
+    assert "accepted_warnings" not in row.document
+
+    _warned(monkeypatch)  # the norm is removed again
+    run_refresh(base, now=T1, everything=True)
+
+    row = _row(base)
+    assert row.revision == 3 and etk_derive.open_warnings(row.document) == [WARNED]
+
+
 def test_a_rerun_is_a_no_op(base):
     _store(base, _derive(base))
     _settle(base)

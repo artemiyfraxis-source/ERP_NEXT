@@ -127,6 +127,10 @@ class VersionPayload(BaseModel):
 
 
 class RebuildTechcardPayload(VersionPayload):
+    # A card the server derives itself (built by the generator: it has inputs) keeps its stored `warnings` whatever the
+    # document sends; a hand-built one (no inputs) sends its own. `accepted_warnings` [{key, text, reason}]: who and when
+    # are stamped by the server; only those whose warning the document has (or a screen-only key) stay. A revision of an
+    # issued card through this route is refused while a warning is neither fixed nor accepted, as «Выпустить ЭТК».
     document: dict[str, Any]
 
 
@@ -146,6 +150,12 @@ class AutoBuildTechcardPayload(VersionPayload):
     # «Проверка» генератора: предупреждения, принятые как есть, с причиной; кто и когда — ставит сервер. Нет поля —
     # у ЭТК остаются принятые в её документе.
     accepted_warnings: list[AcceptedWarningPayload] | None = Field(default=None, max_length=200)
+
+
+class IssueTechcardPayload(VersionPayload):
+    # «Выпустить с N предупреждениями» листа ЭТК: непринятые предупреждения, принятые одной причиной (кто и когда —
+    # ставит сервер); к принятым в документе добавляются.
+    accepted_warnings: list[AcceptedWarningPayload] = Field(default_factory=list, max_length=200)
 
 
 class EditOperationPayload(VersionPayload):
@@ -910,7 +920,7 @@ def _draft_run(operation):
 @router.post("/techcards/projects/{card_id}/issue")
 def issue_project_etk(
     card_id: UUID,
-    payload: VersionPayload,
+    payload: IssueTechcardPayload,
     principal: Annotated[Principal, Depends(techcards_edit_principal)],
     now: Annotated[datetime, Depends(moscow_now)],
     uow_factory: Annotated[Callable[[], UnitOfWork], Depends(techcards_uow_factory)],
@@ -922,6 +932,7 @@ def issue_project_etk(
         actor=principal.actor,
         now=now,
         refuse_open_warnings=True,
+        accepted_warnings=tuple(item.model_dump() for item in payload.accepted_warnings),
     ), uow_factory()))
     return etk.one(card)
 
