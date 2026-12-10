@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ShopWorkloadView } from "./ShopWorkload";
+import { ShopWorkloadView, lateText } from "./ShopWorkload";
 import type { ShopWorkload, WorkloadProject } from "./api";
 
 function json(body: unknown, status = 200) {
@@ -87,6 +87,41 @@ it("names the sheet's projects without hours and counts the ETK projects outside
   const stray = screen.getAllByRole("row").find((row) => row.textContent?.includes("716К.1"))!;
   expect(stray).toHaveTextContent("нет в реестре");
   expect(document.querySelector(".wl-summary")).toHaveTextContent("в 3 проектах");
+});
+
+it("counts the summary and the week strip by the picked site (F12)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
+    ...DATA, unassigned: "не распределено",
+    weeks: [{ ...DATA.weeks[0], sites: { ...DATA.weeks[0].sites,
+      "не распределено": { capacity: 0, demand: 20, planned: 20, kinds: {} },
+      "Весь цех": { capacity: 210, demand: 340, planned: 110, kinds: {} } } }],
+  }));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  const summary = () => document.querySelector(".wl-summary")!;
+  const strip = () => Array.from(document.querySelectorAll(".wl-strip tbody th")).map((head) => head.textContent);
+  expect(summary()).toHaveTextContent("осталось 340 ч в 2 проектах");
+  expect(summary()).toHaveTextContent("не успевают: 1");
+  expect(strip()).toEqual(["Весь цех", "ЦАР · 4 чел.", "ЖУК · 2 чел."]);
+
+  fireEvent.click(screen.getByRole("radio", { name: "ЦАР" }));
+  expect(summary()).toHaveTextContent("ЦАР: на 29.10.2026 · осталось 40 ч в 1 проекте");
+  expect(summary()).not.toHaveTextContent("не успевают");
+  expect(summary()).toHaveTextContent("ЦАР 4 чел.");
+  expect(strip()).toEqual(["ЦАР · 4 чел."]);
+
+  // «Не распределено» — своя строка: его спрос против свободной мощности участков (а не полоса «Весь цех»):
+  // ЦАР 140 − 40 = 100 ч свободно, ЖУК перегружен (300 при 70) — свободного нет; 20 ч из 100 — 20 %.
+  fireEvent.click(screen.getByRole("radio", { name: "Не распределено" }));
+  expect(strip()).toEqual(["Не распределено · свободная мощность цеха"]);
+  expect(screen.getByLabelText(/^не распределено, неделя/)).toHaveTextContent("20 %");
+});
+
+it("explains the late projects when the week strip has no overload (F12)", () => {
+  expect(lateText(0, 0)).toBe("");
+  expect(lateText(5, 5)).toBe("не успевают 5 проектов — срок уже прошёл");
+  expect(lateText(2, 1)).toBe("не успевают 2 проекта — у 1 срок уже прошёл, у остальных готовность по прогнозу позже срока");
+  expect(lateText(1, 0)).toBe("не успевают 1 проект — готовность по прогнозу позже срока");
 });
 
 it("says what went wrong when the server fails", async () => {

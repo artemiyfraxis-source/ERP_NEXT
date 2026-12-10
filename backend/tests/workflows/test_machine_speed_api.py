@@ -260,6 +260,20 @@ def test_rights_view_needs_machines_and_accept_needs_the_references_edit(speed_a
     assert _fields(linear)[ROLL] == "3"
 
 
+def test_a_marking_setup_without_a_bd_op_row_is_named_in_russian(speed_api):
+    """F11 (обход 08.12): CUT_WIRE+1mark / +2mark нет в БД.ОП — строка отчёта всё равно называет операцию."""
+    sessions, admin, ob019, _, _ = speed_api
+    key, moment = "пвам 0,35|L7100|S0/0|P0/0|M1/F-B/0", NOW - timedelta(days=1)
+    with sessions.begin() as session:
+        for seq, (seconds, counter, state, reason) in enumerate(
+                [(0, 0, 102, "setup"), (30, 0, 103, "state"), (55, 10, 103, "counter"), (80, 20, 107, "counter")], 200):
+            session.add(MachineSpeedRow(equipment_id=ob019, recorded_at=moment + timedelta(seconds=seconds), boot="b3",
+                                        seq=seq, counter_total=counter, counter_batch=0, counter_order=0, uph=0,
+                                        state_code=state, alarm_code=0, setup_key=key, reason=reason))
+    [row] = [item for item in admin.get(URL).json()["rows"] if item["setup_key"] == key]
+    assert row["operation"] == {"code": "CUT_WIRE+2mark", "name": "Резка с маркировкой", "record_id": None}
+
+
 def test_a_cutting_run_names_its_etk_operation_and_its_timing_is_the_norm_without_a_bd_op_row(speed_api):
     sessions, admin, ob019, _, _ = speed_api
     group_id, write_id, key = uuid4(), uuid4(), "пвам 0,35|L500|S5/0|P0/0|M0"

@@ -161,6 +161,8 @@ export interface DataTableProps<T> {
   rowLabel?: (row: T) => string;
   /** Имя файла выгрузки без расширения; без него кнопки «Excel» нет. */
   exportName?: string;
+  /** «Excel» — все строки и все колонки, без поиска, чипов, фильтров и выбора «Колонок» (отчёт, где вид по умолчанию урезан). */
+  exportAll?: boolean;
   emptyText?: string;
   pageSize?: number;
   /** Every row at once: no «Показать ещё» page cap and no block windowing (the lists of «База данных»: Ctrl+F finds any row). */
@@ -489,6 +491,7 @@ export function DataTable<T>({
   rowTitle,
   rowLabel,
   exportName,
+  exportAll = false,
   emptyText = "Ничего не найдено.",
   pageSize = 200,
   renderAll = false,
@@ -831,7 +834,8 @@ export function DataTable<T>({
   }
 
   function download() {
-    const blob = new Blob([utf16Bytes(tableText(filtered, arranged.filter((column) => column.export || visible.includes(column))))], { type: "text/tab-separated-values" });
+    const columnsOut = exportAll ? arranged : arranged.filter((column) => column.export || visible.includes(column));
+    const blob = new Blob([utf16Bytes(tableText(exportAll ? rows : filtered, columnsOut))], { type: "text/tab-separated-values" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -1658,7 +1662,8 @@ export function DataTable<T>({
           })()}
           {blocks && hasEditing && <span className="dt-help" tabIndex={0} role="note" aria-label={`Правка в таблице: ${EDIT_HINT}`} data-hint={EDIT_HINT}>?</span>}
           <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>
-          {exportName && <button type="button" className="secondary small" onClick={download}>Excel</button>}
+          {exportName && <button type="button" className="secondary small" onClick={download}
+            title={exportAll ? "В файле — все строки и колонки, без отбора" : undefined}>Excel</button>}
         </div>
       </div>}
       {activeFilters.length > 0 && (

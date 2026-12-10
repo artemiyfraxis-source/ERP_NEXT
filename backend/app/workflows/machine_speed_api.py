@@ -223,8 +223,10 @@ def report(session, refs: Callable[[], Any] | None, equipment_id: UUID | None, s
             "setup": {"wire": setup.wire or parsed["wire"], "length_mm": parsed["length_mm"],
                       "strip_front_mm": parsed["strip_front_mm"], "strip_back_mm": parsed["strip_back_mm"],
                       "pull": parsed["pull"], "marking": speed.marking_text(parsed["marking"])},
+            # Нет строки БД.ОП (CUT_WIRE+1mark) — название по коду настройки, код остаётся второй строкой (F11).
             "operation": {"code": setup.code,
-                          "name": str(record.fields.get("opName") or record.fields.get("Название") or "") if record else "",
+                          "name": (str(record.fields.get("opName") or record.fields.get("Название") or "") if record else "")
+                          or speed.setup_code_name(setup.code),
                           "record_id": str(record.id) if record else None},
             "runs": len(fact.runs), "pieces": fact.pieces, "running_seconds": round(fact.running_seconds, 1),
             "fact_seconds_per_piece": speed.seconds_text(fact.fact),

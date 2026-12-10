@@ -2720,6 +2720,9 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .plan-section-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
 .plan-section-head h2 { margin: 0; font-size: 16px; }
 .plan-section-head .plan-filters { flex: 1; margin: 0; }
+.plan-section-head .plan-section-act { margin-left: auto; }
+.plan-section-head > .muted { font-size: 13px; }
+.plan-section-head.plan-section-head-last { margin-bottom: 0; }
 .plan-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .plan-table th { text-align: left; font-size: 11.5px; color: var(--muted-foreground); font-weight: 600; padding: 6px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
 .plan-table td { padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }

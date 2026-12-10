@@ -158,8 +158,10 @@ export function ProductionPlanPage({ principal, openProjectCard }: {
     {canSee(principal, "production") && <ProductionNormFact machines={canSee(principal, "production") || canSee(principal, "myops")} />}
 
     {canSee(principal, "production") && <section className="panel plan-load" aria-label="Простои">
-      <div className="plan-section-head"><h2>Простои</h2>
-        <button type="button" className="small" onClick={() => setShowDowntime(true)}>Открыть отчёт</button></div>
+      {/* Шапка как у соседних блоков: заголовок, что внутри, действие справа (обход 08.12). */}
+      <div className="plan-section-head plan-section-head-last"><h2>Простои</h2>
+        <span className="muted">по причинам и по сотрудникам, доля от работы — за выбранный период</span>
+        <button type="button" className="secondary small plan-section-act" onClick={() => setShowDowntime(true)}>Открыть отчёт о простоях</button></div>
     </section>}
     {showDowntime && canSee(principal, "production") && <PageWindow label="Простои" dismissable close={() => setShowDowntime(false)}><DowntimeReport close={() => setShowDowntime(false)} /></PageWindow>}
   </section>;
