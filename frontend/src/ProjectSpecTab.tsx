@@ -263,7 +263,7 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
     : loadFailed ? "список КБ не загрузился — закройте окно и откройте снова"
     : kbs === null ? "загружаю список КБ"
     : nothingLeft ? "отправлять нечего" : "отметьте КБ";
-  return <ProjectWindow title={`Отправить на комплектацию · ${project}`} label="Отправить на комплектацию" busy={busy} close={close}
+  return <ProjectWindow title={`Отправить на комплектацию · ${project}`} label="Отправить на комплектацию" size="m" busy={busy} close={close}
     onSubmit={() => void submit()} primary={{ label: busy ? "Отправляю…" : label, disabled: !chosen.length, hint }}>
     <p className="page-sub">По заявке на каждую отмеченную КБ. Позиции с ГРН встают в резерв, остальные ждут поставки.</p>
     {kbs === null && !loadFailed && <div className="empty" role="status">Загрузка…</div>}
