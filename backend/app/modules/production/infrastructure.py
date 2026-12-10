@@ -23,6 +23,7 @@ from app.shared.persistence import AuditEventRow, Base, SqlAlchemyAuditRepositor
 
 from .application import Absence, ConcurrentProductionUpdate, DuplicateLaunch, Operator
 from .cutting_infrastructure import SqlAlchemyCuttingRepository
+from .downtime_infrastructure import SqlAlchemyDowntimeRepository
 from .instrument_serials import InstrumentSerialContext
 from . import instrument_number_history
 from .passport_documents import SqlAlchemyBatchPassportDocumentRepository, SqlAlchemyPassportDocumentRepository
@@ -3218,6 +3219,8 @@ class SqlAlchemyProductionUnitOfWork:
     def _bind_repositories(self) -> None:
         self.production = SqlAlchemyProductionRepository(self.session, self.resources)
         self.cutting = SqlAlchemyCuttingRepository(self.session)
+        # Простои (0117): «Начать» заканчивает открытый простой исполнителя (execution.end_own_downtime).
+        self.downtimes = SqlAlchemyDowntimeRepository(self.session)
         self.operators = SqlAlchemyOperatorRepository(self.session)
         self.calendar = SqlAlchemyCalendarRepository(self.session)
         self.skills = SqlAlchemySkillRepository(self.session)
