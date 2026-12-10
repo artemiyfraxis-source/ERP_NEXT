@@ -1,8 +1,10 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import golden from "./fixtures/gen713k4Rev17.json";
-import { restoreCoaxFromConfig, restoreFromSnapshot, snapshotFromConfig } from "./genBuildState";
-import { comparableConfig, formConfig, restoreCheck, restoreNote, stateFromConfig } from "./genConfigRestore";
+import { genSnapshot, restoreCoaxFromConfig, restoreFromSnapshot, snapshotFromConfig } from "./genBuildState";
+import releaseFixture from "./__fixtures__/tcN01RestoreRelease.json";
+import { FIT_STOPPED, comparableConfig, formConfig, restoreCheck, restoreLosses, restoreNote, stateFromConfig } from "./genConfigRestore";
+import ENRICHED from "./genEnrichedKeys.json";
 import { addCustomOp, addLibraryOp, emptyManual, manualConfig, manualFromConfig, updateOp, type LibraryCard } from "./manualLogic";
 import { harness663, harness708k5, harnessKb14, D663 } from "./tcGenComplex663.fixture";
 import { D, DSA, fullHarness, harness } from "./tcGenRealHarness.fixture";
@@ -46,7 +48,9 @@ describe("round trip by tab", () => {
     });
   }
 
-  it("713К.4 КБ1 (prod revision 17) without its snapshot", () => {
+  // Форма 713К.4 КБ1 (снимок ревизии 17) собрана нынешним генератором, снимок убран — круговая проверка на большом жгуте;
+  // сохранённая сборка с прода здесь не участвует (реальные старые сборки 663К.2 — синтетическая «старая форма» ниже).
+  it("713К.4 КБ1 form (rev. 17 snapshot) built by today's generator, restored without its snapshot", () => {
     const data: GenData = { ...DSA, components: golden.components as Comp[] };
     const snap = snapshotFromConfig({ gen_state: golden.gen_state })!;
     const S = ensureSeparateLengths(restoreFromSnapshot(data.components, initState(data), snap).S);
@@ -145,7 +149,8 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const { cfg, back, again } = roundTrip(data, kb6(data));
     expect(back.lost).toEqual([]);
     expect(again).toEqual(cfg);
-    expect(restoreNote(back.lost)).toBe("Форма восстановлена из выданной ЭТК: сборка совпадает с выданной.");
+    expect(restoreNote(back.lost)).toEqual({ warn: false, items: [],
+      text: "Форма восстановлена из выданной ЭТК: параметры формы совпадают. Данные справочников и нормы сверит „Проверка“." });
   });
 
   it("the server's reference data in the stored config (wire Ø by refOwned, crimp norms) is not a loss", () => {
@@ -156,6 +161,76 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     stored.refOwned = { "wires/0/outerDiameter": 2.5, "wires/0/conductorDiameter": 1.29 };
     (stored.ops as Row[]).forEach((op) => { op.terminalNorm = { applicator: "⚠ НЕТ ДАННЫХ" }; op.shrinkRequirements = []; });
     expect(stateFromConfig(data, stored)!.lost).toEqual([]);
+  });
+
+  it("an older stored shape without a snapshot: equipment of the card templates, linear timing, machine identity — all from the references", () => {
+    // Синтетика по форме выданных до 14.10 карт (663К.2): сервер дописал оборудование карт операций (`equipmentTools`), узлы
+    // погонной резки (`linearTiming`), модель станка резки, трубки операций; снимка формы нет. Демо-названия.
+    const { cfg } = roundTrip(data, kb6(data));
+    const stored = JSON.parse(JSON.stringify(cfg)) as Row;
+    (stored.ops as Row[]).forEach((op, i) => {
+      op.equipmentTools = [{ position: 0, tool: "EW-DEMO | Автомат демо", inventory_number: "ОБ.900", equipment_model_id: `m${i}`, name: "EW-DEMO | Автомат демо", inventory: "ОБ.900" }];
+      op.linearTiming = { rollSpeed: "0,5", toolSeconds: "0,2", toolOps: "2" };
+      op.markKit = { equipment: {}, norms: {} };
+    });
+    expect("gen_state" in stored).toBe(false);
+    const back = stateFromConfig(data, stored)!;
+    expect(back.lost).toEqual([]);
+    expect(restoreNote(back.lost).text).toMatch(/параметры формы совпадают/);
+    // Станок, который сервер переименовал по модели БД.ОБ или убрал (обеспечивающее оборудование), — тоже справочные данные.
+    const machine = (extra: Row) => ({ ...cfg, ops: (cfg.ops as Row[]).map((op, i) => (i ? op : { ...op, machine: { model: "EW-DEMO", name: "Автомат", inventory: "ОБ.900", ...extra } })) });
+    expect(restoreLosses(comparableConfig(machine({})), comparableConfig(machine({ name: "Автомат новый", equipment_model_id: "m1" })))).toEqual([]);
+    const coax = { ...cfg, coax: { sideA: { article: "A", crimpHex: "5,41" }, vswrNorm: { max: 1.3 } } };
+    expect(restoreLosses(comparableConfig({ ...cfg, coax: { sideA: { article: "A" } } }), comparableConfig(coax))).toEqual([]);
+  });
+
+  it("every key the server's enrichers write is dropped before the comparison (genEnrichedKeys.json)", () => {
+    const { cfg } = roundTrip(data, kb6(data));
+    const stored = JSON.parse(JSON.stringify(cfg)) as Row;
+    (stored.ops as Row[]).forEach((op) => ENRICHED.op.forEach((key) => { op[key] = { from: "references" }; }));
+    expect(stateFromConfig(data, stored)!.lost).toEqual([]);
+  });
+
+  it("names every difference in Russian: unknown keys are «прочие параметры», never a code; order is named with other lines", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const op = (key: string, extra: Row = {}) => ({ opKey: key, label: `Операция ${key}`, ...extra });
+    const target = { ops: [op("a", { wrapLen: "10", tutParts: [1], sleeves: [1], mystery: 1 }), op("b"), op("c")], topology: { x: 1 }, oddTop: 1 };
+    const built = { ops: [op("c"), op("b", { tPrep: "5" }), op("a", { wrapLen: "20", tutParts: [2], sleeves: [2], mystery: 2 })], topology: { x: 2 }, oddTop: 2 };
+    const lost = restoreLosses(built, target);
+    expect(lost).toEqual([
+      "операция «Операция a»: длина ленты/оплётки, отрезки трубок, гильзы сростков, прочие параметры операции",
+      "операция «Операция b»: время ПЗ",
+      "порядок операций",
+      "раскладка жгута",
+      "прочие параметры сборки",
+    ]);
+    expect(lost.join(" ")).not.toMatch(/[a-z]{3,}/);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("«mystery»"));
+    warn.mockRestore();
+  });
+
+  it("the notice lists every item: up to six in the sentence, more as a full list", () => {
+    const six = Array.from({ length: 6 }, (_, i) => `пункт ${i + 1}`);
+    expect(restoreNote(six)).toEqual({ warn: true, items: [],
+      text: `Форма восстановлена из выданной ЭТК; не восстановлено: ${six.join("; ")} — проверьте перед выпуском.` });
+    const nine = [...six, "пункт 7", "пункт 8", "пункт 9"];
+    expect(restoreNote(nine)).toEqual({ warn: true, items: nine,
+      text: "Форма восстановлена из выданной ЭТК; не восстановлено — 9 пунктов (список ниже), проверьте перед выпуском." });
+    expect(restoreNote(["пункт 1"], true).text).toBe("Форма восстановлена из выданной ЭТК и изменена; при открытии не восстановлено: пункт 1 — проверьте перед выпуском.");
+  });
+
+  it("the backend release test sends the config of the RESTORED form (__fixtures__/tcN01RestoreRelease.json)", () => {
+    // test_generator_release.py выпускает `issued` (сборка без снимка, как у старых карт) и шлёт `restored` — то, что шлёт
+    // «Пересборка» после восстановления формы: конфигурацию формы из stateFromConfig со свежим снимком.
+    expect(releaseFixtureNow()).toEqual(releaseFixture);
+  });
+
+  it("the fitting is capped: a spent budget says so, the residue stays in the list", () => {
+    const { cfg } = roundTrip(data, kb6(data));
+    const stored = { ...cfg, ops: [...(cfg.ops as Row[]), { type: "custom", opKey: "demoExtra", label: "Операция демо" }] };
+    const back = stateFromConfig(data, stored, { builds: 0 })!;
+    expect(back.lost[0]).toBe(FIT_STOPPED);
+    expect(back.lost).toContain("операция «Операция демо» не повторяется");
   });
 
   it("one edit — one wire length — changes only that wire's lengths", () => {
@@ -180,7 +255,8 @@ describe("КБ6-shaped card: lugs, strip 6/6, printed marks", () => {
     const { cfg } = roundTrip(data, kb6(data));
     const back = stateFromConfig({ ...data, components: KB6.filter((c) => c.id !== "kit-0") }, cfg)!;
     expect(back.lost[0]).toBe("кабеля «НВ4 1,5 красный» нет в составе");
-    expect(restoreNote(back.lost)).toMatch(/^Форма восстановлена из выданной ЭТК; не восстановлено: кабеля «НВ4 1,5 красный» нет в составе;.* — проверьте перед выпуском\.$/);
+    expect(restoreNote(back.lost).text).toMatch(/^Форма восстановлена из выданной ЭТК; не восстановлено: кабеля «НВ4 1,5 красный» нет в составе;.* — проверьте перед выпуском\.$/);
+    expect(back.lost.filter((line) => line.includes("НВ4 1,5 красный") && line.includes("составе"))).toHaveLength(1);
   });
 
   it("old marks shape (an «insMark» op with its marks, no TP80E print) comes back as mark rows", () => {
@@ -231,3 +307,23 @@ describe("other tabs", () => {
     expect(comparableConfig({ route: { source: "generated" } })).toEqual({ route: { source: "generated" } });
   });
 });
+
+/** Общий с бэкендом фикстур (test_generator_release.py): выпущенная КБ6-подобная сборка без снимка и сборка её
+ *  восстановленной формы со снимком. Обновить: `releaseFixtureNow()` → __fixtures__/tcN01RestoreRelease.json. */
+function releaseFixtureNow() {
+  // Коды операций — из БД.ОП (демо-нормы): сервер не выпускает операцию без кода.
+  const codes = ["CUT_WIRE+2strip", "PRINT_MARK", "INS_TUT", "PRS_НКИ/НВИ/РПИ", "HEAT_TYT_short"];
+  const data: GenData = { ...base(KB6, "Кабельная сборка демо"), templates: [...TEMPLATES, { id: "cut2", title: "CUT_WIRE+2strip | Резка с разделкой", category: "Резка" }],
+    ops: codes.map((code) => ({ opNumber: code, opName: code, tOp: "10", tPrep: "60", tMachine: "0" })) };
+  const { cfg } = roundTrip(data, kb6(data));
+  // Выпущенная сборка без снимка. Сервер хранит её с оборудованием карт и узлами погонной резки — форма из такой сборки та же
+  // (тестовый сервер справочников не держит и выдуманные ключи не убрал бы — поэтому в фикстуре сборка как её прислал генератор).
+  const issued = cfg;
+  const stored = { ...cfg, ops: (cfg.ops as Row[]).map((op) => ({ ...op,
+    equipmentTools: [{ position: 0, tool: "EW-DEMO | Автомат демо", inventory_number: "ОБ.900", equipment_model_id: "demo", name: "EW-DEMO | Автомат демо", inventory: "ОБ.900" }],
+    linearTiming: { rollSpeed: "0,5", toolSeconds: "0,2", toolOps: "2" } })) };
+  const back = stateFromConfig(data, stored)!;
+  expect(back.lost).toEqual([]);
+  expect(formConfig(data, back.S)).toEqual(formConfig(data, stateFromConfig(data, issued)!.S));
+  return { issued, restored: { ...formConfig(data, back.S)!, gen_state: genSnapshot(data.components, back.S, {}, {}) } };
+}

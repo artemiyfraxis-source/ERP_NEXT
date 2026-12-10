@@ -7,6 +7,8 @@ accepted; a revision of an issued card needs the issue right; a save over an old
 from __future__ import annotations
 
 from copy import deepcopy
+import json
+from pathlib import Path
 from uuid import UUID
 
 from app.main import app
@@ -20,6 +22,8 @@ from tests.techcards.test_build_preview import _accept_all, _build, _build_accep
 from tests.techcards.test_scheme_corrections import CORRECTED, GENERATOR
 
 LINKS = [{"wire": "W1", "from": {"end": "X1", "pin": 1}, "to": {"end": "X2", "pin": 1}}]
+RESTORE_FIXTURE = json.loads((Path(__file__).resolve().parents[3] / "frontend" / "src" / "__fixtures__" / "tcN01RestoreRelease.json")
+                             .read_text(encoding="utf-8"))
 SWAPPED = [{"wire": "W1", "from": {"end": "X1", "pin": 1}, "to": {"end": "X2", "pin": 2}}]
 
 
@@ -198,17 +202,17 @@ def test_rebuild_with_a_route_change_issues_one_revision_that_says_what_changed(
 
 
 def test_a_card_issued_without_a_form_snapshot_rebuilt_from_its_restored_form(drafts_api):  # noqa: F811
-    """TC-N01: the generator restores the form of an old card (no `gen_state`) from its build_config and sends that
-    config back with a fresh snapshot — no change, no revision; one edited length is one named change, and the revision
-    it issues keeps the snapshot, so the next rebuild takes the normal path."""
+    """TC-N01: a card issued without a form snapshot (`gen_state`) is rebuilt from the config of the form the generator
+    RESTORED from it (`frontend/src/__fixtures__/tcN01RestoreRelease.json`, kept current by genConfigRestore.test.ts, which
+    also checks that the server's equipment and linear timing in the stored operations restore the same form): no change, no revision;
+    one edited length is one named change, and the revision it issues keeps the snapshot, so the next rebuild takes the
+    normal path."""
     sessions, _clock, admin = drafts_api
-    keyed = deepcopy(GENERATOR)
-    for op, key in zip(keyed["ops"], ["cutWire", "cutTut", "insTut", "prsTermA1"]):
-        op["opKey"] = key
-    issued, accepted = _issued(admin, keyed)
-    stored = admin.get(f"/api/techcards/projects/{issued['id']}").json()["document"]["build_config"]
-    assert "gen_state" not in stored
-    restored = {**deepcopy(stored), "gen_state": {"v": 1, "kit": [], "S": {"wires": [], "endpoints": []}, "terEdits": {}, "coaxAdd": {}}}
+    head = {key: GENERATOR[key] for key in ("projectNo", "assemblyIndex")}
+    issued_config, restored = ({**deepcopy(RESTORE_FIXTURE[key]), **head} for key in ("issued", "restored"))
+    assert "gen_state" not in issued_config and restored["gen_state"]["v"] == 1
+    issued, accepted = _issued(admin, issued_config)
+    assert "gen_state" not in admin.get(f"/api/techcards/projects/{issued['id']}").json()["document"]["build_config"]
 
     same = admin.post(f"/api/techcards/projects/{issued['id']}/build/preview", headers=_csrf(admin), json={
         "version": issued["version"], "config": restored, "accepted_warnings": accepted,

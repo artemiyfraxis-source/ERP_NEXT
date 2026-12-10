@@ -1,0 +1,927 @@
+{
+ "issued": {
+  "tab": "complex",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Кабельная сборка демо",
+  "partQty": 60,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "НВ4 1,5 красный",
+    "art": "НВ4 1,5 красный",
+    "qty": 1,
+    "length": 420
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": true,
+   "b": true,
+   "lenA": "6",
+   "lenB": "6"
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "cut2",
+    "opNum": "CUT_WIRE+2strip",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Резка с разделкой (2 ст.) — НВ4 1,5 красный",
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "6",
+     "b": true,
+     "lenB": "6"
+    }
+   },
+   {
+    "type": "cutTut",
+    "opKey": "cutKdMark",
+    "templateId": "pm",
+    "opNum": "PRINT_MARK",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Печать маркировки на трубке TP80E — «FRX.663К.2.КБ6.{№} / DC24V» Ø 6 × 30 мм, «DCIN / 02.207» Ø 6 × 15 мм",
+    "tutArt": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+    "tutName": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+    "tutCount": 2,
+    "tutSegs": [
+     {
+      "len": "30",
+      "count": 1
+     },
+     {
+      "len": "15",
+      "count": 1
+     }
+    ],
+    "markTube": true,
+    "kdPrint": true,
+    "marks": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS26",
+      "text": "FRX.663К.2.КБ6.{№} / DC24V",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 30,
+      "row": 0,
+      "autoLen": true
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS9",
+      "text": "DCIN / 02.207",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 15,
+      "row": 1,
+      "autoLen": true
+     }
+    ],
+    "markTexts": [
+     "FRX.663К.2.КБ6.{№} / DC24V",
+     "DCIN / 02.207"
+    ],
+    "tutParts": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "count": 1,
+      "len": "30"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "count": 1,
+      "len": "15"
+     }
+    ]
+   },
+   {
+    "type": "insTut",
+    "opKey": "onMark",
+    "templateId": "it",
+    "opNum": "INS_TUT",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Надеть метки — «FRX.663К.2.КБ6.{№} / DC24V», «DCIN / 02.207»",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 2,
+    "markTube": true,
+    "marks": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS26",
+      "text": "FRX.663К.2.КБ6.{№} / DC24V",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 30,
+      "row": 0,
+      "autoLen": true
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS9",
+      "text": "DCIN / 02.207",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 15,
+      "row": 1,
+      "autoLen": true
+     }
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermA1",
+    "templateId": "nvi",
+    "opNum": "PRS_НКИ/НВИ/РПИ",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Опрессовка наконечников А1",
+    "side": "A",
+    "firstTerm": true,
+    "ep": {
+     "connArt": "",
+     "connName": "",
+     "termArt": "НВИ 1,5-4",
+     "termName": "НВИ 1,5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": "XS26"
+    },
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermB1",
+    "templateId": "nvi",
+    "opNum": "PRS_НКИ/НВИ/РПИ",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Опрессовка наконечников В1",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "",
+     "connName": "",
+     "termArt": "НВИ 1,5-4",
+     "termName": "НВИ 1,5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": "XS9"
+    },
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "heatTut",
+    "opKey": "heatMark",
+    "templateId": "ht",
+    "opNum": "HEAT_TYT_short",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Усадка маркировки — 2 шт",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 2,
+    "markTube": true
+   }
+  ],
+  "route": {
+   "source": "generated",
+   "blocks": [
+    {
+     "key": "pf-cutWire",
+     "name": "Резка + зачистка — X1, X2",
+     "ops": [
+      1
+     ],
+     "final": false,
+     "kit": true
+    },
+    {
+     "key": "pf-wmprint",
+     "name": "Напечатанная маркировка",
+     "ops": [
+      2
+     ],
+     "final": false,
+     "kit": true
+    },
+    {
+     "key": "pf-final",
+     "name": "Кабельная сборка демо",
+     "ops": [
+      3,
+      4,
+      5,
+      6
+     ],
+     "final": true
+    }
+   ],
+   "edges": [
+    {
+     "from": "pf-cutWire",
+     "to": "pf-final",
+     "per_unit": 1,
+     "item": "НВ4 1,5 красный — 1 шт"
+    },
+    {
+     "from": "pf-wmprint",
+     "to": "pf-final",
+     "per_unit": 1,
+     "item": "Маркировка «FRX.663К.2.КБ6.{№} / DC24V» — 1 шт; Маркировка «DCIN / 02.207» — 1 шт"
+    }
+   ]
+  }
+ },
+ "restored": {
+  "tab": "complex",
+  "assemblyIndex": "КБ1",
+  "assemblyName": "Кабельная сборка демо",
+  "partQty": 60,
+  "bigAssembly": false,
+  "wires": [
+   {
+    "name": "НВ4 1,5 красный",
+    "art": "НВ4 1,5 красный",
+    "qty": 1,
+    "length": 420
+   }
+  ],
+  "twist": {
+   "enabled": false,
+   "mode": "pairs",
+   "pairs": [],
+   "wireIndices": [
+    0
+   ],
+   "pitch": "",
+   "wireDia": ""
+  },
+  "tin": {
+   "enabled": false,
+   "wireIndices": [
+    0
+   ],
+   "stripLen": "5"
+  },
+  "strip": {
+   "a": true,
+   "b": true,
+   "lenA": "6",
+   "lenB": "6"
+  },
+  "ops": [
+   {
+    "type": "cutWireStrip",
+    "opKey": "cutWire",
+    "templateId": "cut2",
+    "opNum": "CUT_WIRE+2strip",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Резка с разделкой (2 ст.) — НВ4 1,5 красный",
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "strip": {
+     "a": true,
+     "lenA": "6",
+     "b": true,
+     "lenB": "6"
+    }
+   },
+   {
+    "type": "cutTut",
+    "opKey": "cutKdMark",
+    "templateId": "pm",
+    "opNum": "PRINT_MARK",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Печать маркировки на трубке TP80E — «FRX.663К.2.КБ6.{№} / DC24V» Ø 6 × 30 мм, «DCIN / 02.207» Ø 6 × 15 мм",
+    "tutArt": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+    "tutName": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+    "tutCount": 2,
+    "tutSegs": [
+     {
+      "len": "30",
+      "count": 1
+     },
+     {
+      "len": "15",
+      "count": 1
+     }
+    ],
+    "markTube": true,
+    "kdPrint": true,
+    "marks": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS26",
+      "text": "FRX.663К.2.КБ6.{№} / DC24V",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 30,
+      "row": 0,
+      "autoLen": true
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS9",
+      "text": "DCIN / 02.207",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 15,
+      "row": 1,
+      "autoLen": true
+     }
+    ],
+    "markTexts": [
+     "FRX.663К.2.КБ6.{№} / DC24V",
+     "DCIN / 02.207"
+    ],
+    "tutParts": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "count": 1,
+      "len": "30"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "count": 1,
+      "len": "15"
+     }
+    ]
+   },
+   {
+    "type": "insTut",
+    "opKey": "onMark",
+    "templateId": "it",
+    "opNum": "INS_TUT",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Надеть метки — «FRX.663К.2.КБ6.{№} / DC24V», «DCIN / 02.207»",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 2,
+    "markTube": true,
+    "marks": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS26",
+      "text": "FRX.663К.2.КБ6.{№} / DC24V",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 30,
+      "row": 0,
+      "autoLen": true
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "qty": 1,
+      "target": "Разъём XS9",
+      "text": "DCIN / 02.207",
+      "place": "20 мм от конца",
+      "placeKind": "dist",
+      "placeMm": "20",
+      "lengthMm": 15,
+      "row": 1,
+      "autoLen": true
+     }
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermA1",
+    "templateId": "nvi",
+    "opNum": "PRS_НКИ/НВИ/РПИ",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Опрессовка наконечников А1",
+    "side": "A",
+    "firstTerm": true,
+    "ep": {
+     "connArt": "",
+     "connName": "",
+     "termArt": "НВИ 1,5-4",
+     "termName": "НВИ 1,5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": "XS26"
+    },
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "prsTerm",
+    "opKey": "prsTermB1",
+    "templateId": "nvi",
+    "opNum": "PRS_НКИ/НВИ/РПИ",
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Опрессовка наконечников В1",
+    "side": "B",
+    "firstTerm": false,
+    "ep": {
+     "connArt": "",
+     "connName": "",
+     "termArt": "НВИ 1,5-4",
+     "termName": "НВИ 1,5-4",
+     "sdrTmpl": null,
+     "double": false,
+     "perTerm": 2,
+     "fold": false,
+     "label": "XS9"
+    },
+    "wires": [
+     {
+      "name": "НВ4 1,5 красный",
+      "art": "НВ4 1,5 красный",
+      "qty": 1,
+      "length": 420
+     }
+    ],
+    "wireSources": [
+     ""
+    ]
+   },
+   {
+    "type": "heatTut",
+    "opKey": "heatMark",
+    "templateId": "ht",
+    "opNum": "HEAT_TYT_short",
+    "shrinkMaterials": [
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     },
+     {
+      "art": "Трубка термоусаживаемая маркировочная Ø 6 мм",
+      "name": "Трубка термоусаживаемая маркировочная Ø 6 мм"
+     }
+    ],
+    "tPrep": "60",
+    "tOp": "10",
+    "tMachine": "0",
+    "label": "Усадка маркировки — 2 шт",
+    "tutArt": "",
+    "tutName": "",
+    "tutCount": 2,
+    "markTube": true
+   }
+  ],
+  "route": {
+   "source": "generated",
+   "blocks": [
+    {
+     "key": "pf-cutWire",
+     "name": "Резка + зачистка — X1, X2",
+     "ops": [
+      1
+     ],
+     "final": false,
+     "kit": true
+    },
+    {
+     "key": "pf-wmprint",
+     "name": "Напечатанная маркировка",
+     "ops": [
+      2
+     ],
+     "final": false,
+     "kit": true
+    },
+    {
+     "key": "pf-final",
+     "name": "Кабельная сборка демо",
+     "ops": [
+      3,
+      4,
+      5,
+      6
+     ],
+     "final": true
+    }
+   ],
+   "edges": [
+    {
+     "from": "pf-cutWire",
+     "to": "pf-final",
+     "per_unit": 1,
+     "item": "НВ4 1,5 красный — 1 шт"
+    },
+    {
+     "from": "pf-wmprint",
+     "to": "pf-final",
+     "per_unit": 1,
+     "item": "Маркировка «FRX.663К.2.КБ6.{№} / DC24V» — 1 шт; Маркировка «DCIN / 02.207» — 1 шт"
+    }
+   ]
+  },
+  "gen_state": {
+   "v": 1,
+   "kit": [
+    {
+     "id": "kit-0",
+     "key": "провод|нв4 1,5 красный"
+    },
+    {
+     "id": "kit-1",
+     "key": "терминал|нви 1,5-4"
+    },
+    {
+     "id": "kit-2",
+     "key": "тут|трубка термоусаживаемая маркировочная ø 3,2 мм"
+    }
+   ],
+   "S": {
+    "tab": "complex",
+    "wires": [
+     {
+      "idx": 0,
+      "compId": "kit-0",
+      "length": 420,
+      "qty": 1
+     }
+    ],
+    "nextWireIdx": 1,
+    "endpoints": [
+     {
+      "id": "a1",
+      "side": "A",
+      "connId": "",
+      "method": "crimp",
+      "methodAuto": false,
+      "sdrTmpl": null,
+      "termId": "kit-1",
+      "termAuto": false,
+      "wireIdxs": [
+       0
+      ],
+      "otp": true,
+      "double": false,
+      "label": "XS26",
+      "solderStrip": "",
+      "tutLen": "",
+      "stripLen": "6"
+     },
+     {
+      "id": "b1",
+      "side": "B",
+      "connId": "",
+      "method": "crimp",
+      "methodAuto": false,
+      "sdrTmpl": null,
+      "termId": "kit-1",
+      "termAuto": false,
+      "wireIdxs": [
+       0
+      ],
+      "otp": true,
+      "double": false,
+      "label": "XS9",
+      "solderStrip": "",
+      "tutLen": "",
+      "stripLen": "6"
+     }
+    ],
+    "nextEndpointId": 3,
+    "advancedLength": true,
+    "measureMode": "inner",
+    "drawingLength": 0,
+    "sharedLengthText": "",
+    "lenFromCalc": false,
+    "rotor": true,
+    "crimpCut": false,
+    "crimpCutManual": false,
+    "crimpCutSide": "",
+    "twist": {
+     "enabled": false,
+     "mode": "pairs",
+     "pairs": [],
+     "wires": null,
+     "pitch": "",
+     "z0": "",
+     "dia": "",
+     "diaManual": false
+    },
+    "spl": {
+     "enabled": false,
+     "count": "1",
+     "wires": "3",
+     "tut": "",
+     "tutMat": "",
+     "strip": "",
+     "fold": false,
+     "method": "sleeve"
+    },
+    "hs": {
+     "enabled": false,
+     "manual": false,
+     "rows": [
+      {
+       "compId": "kit-2",
+       "len": "50",
+       "cnt": "1",
+       "auto": true
+      }
+     ]
+    },
+    "mark": true,
+    "markRows": [
+     {
+      "target": "Разъём XS26",
+      "text": "FRX.663К.2.КБ6.{№} / DC24V",
+      "material": "Термотрубка TP80E (авто Ø)",
+      "place": "dist",
+      "mm": "20",
+      "where": "",
+      "qty": "1"
+     },
+     {
+      "target": "Разъём XS9",
+      "text": "DCIN / 02.207",
+      "material": "Термотрубка TP80E (авто Ø)",
+      "place": "dist",
+      "mm": "20",
+      "where": "",
+      "qty": "1"
+     }
+    ],
+    "freeStrip": {
+     "enabled": false,
+     "len": ""
+    },
+    "cap": {
+     "enabled": false,
+     "tut": "kit-2",
+     "len": ""
+    },
+    "tailTin": {
+     "enabled": false,
+     "strip": "3"
+    },
+    "wrap": {
+     "enabled": false,
+     "slots": [
+      {
+       "mat": "",
+       "kind": "tape",
+       "len": ""
+      },
+      {
+       "mat": "",
+       "kind": "tape",
+       "len": ""
+      },
+      {
+       "mat": "",
+       "kind": "tape",
+       "len": ""
+      },
+      {
+       "mat": "",
+       "kind": "tape",
+       "len": ""
+      }
+     ]
+    },
+    "seal": {
+     "enabled": false,
+     "mat": "",
+     "places": ""
+    },
+    "tin": {
+     "enabled": false,
+     "wires": null,
+     "stripLen": "5"
+    },
+    "coax": {
+     "len": "420",
+     "tutEnabled": true,
+     "tutLen": "",
+     "pinA": "пайка",
+     "pinB": "пайка",
+     "coverA": "",
+     "coverB": "",
+     "stripB": false,
+     "shield": "обжим",
+     "sideA": null,
+     "sideB": null,
+     "stripMode": "machine",
+     "machine": "",
+     "vswrMode": "all",
+     "vswrEvery": "50"
+    },
+    "selectedTemplates": {
+     "cutWire": "cut2",
+     "cutKdMark": "pm",
+     "onMark": "it",
+     "prsTermA1": "nvi",
+     "prsTermB1": "nvi",
+     "heatMark": "ht"
+    },
+    "manualTemplates": [],
+    "times": {
+     "cutWire": {
+      "tmpl": "cut2",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     },
+     "cutKdMark": {
+      "tmpl": "pm",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     },
+     "onMark": {
+      "tmpl": "it",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     },
+     "prsTermA1": {
+      "tmpl": "nvi",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     },
+     "prsTermB1": {
+      "tmpl": "nvi",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     },
+     "heatMark": {
+      "tmpl": "ht",
+      "tPrep": "60",
+      "tOp": "10",
+      "tMachine": "0"
+     }
+    },
+    "opOrder": [],
+    "coaxLenFrom": "bom",
+    "branches": [],
+    "splices": [],
+    "tails": []
+   },
+   "terEdits": {},
+   "coaxAdd": {}
+  }
+ }
+}

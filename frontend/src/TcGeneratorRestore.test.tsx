@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TcGenerator } from "./TcGenerator";
 import type { KitsetBom, ProjectTechcard } from "./api";
@@ -43,11 +43,26 @@ function mockApi() {
   });
 }
 
-it("an issued card without a form snapshot opens from its own build and says so", async () => {
+const SAME = "Форма восстановлена из выданной ЭТК: параметры формы совпадают. Данные справочников и нормы сверит „Проверка“.";
+
+it("an issued card without a form snapshot opens from its own build and says so; the line follows the first edit", async () => {
   mockApi();
   const config = formConfig(data, issuedForm())!;
   render(<TcGenerator card={card(config)} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
-  expect(await screen.findByText("Форма восстановлена из выданной ЭТК: сборка совпадает с выданной.")).toBeInTheDocument();
+  expect(await screen.findByText(SAME)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Длина кабеля 1"), { target: { value: "500" } });
+  expect(screen.queryByText(SAME)).not.toBeInTheDocument();
+  expect(screen.getByText(/^Форма восстановлена из выданной ЭТК и изменена\. Что изменится в ЭТК/)).toBeInTheDocument();
+});
+
+it("a long not-restored list is shown in full, never «и ещё N»", async () => {
+  mockApi();
+  const config = formConfig(data, issuedForm())!;
+  const extra = Array.from({ length: 8 }, (_, i) => ({ type: "custom", opKey: `extra${i}`, label: `Операция демо ${i + 1}` }));
+  render(<TcGenerator card={card({ ...config, ops: [...(config.ops as object[]), ...extra] })} busy={false} onBuild={vi.fn()} onDiscard={vi.fn()} kit={kit} />);
+  expect(await screen.findByText(/не восстановлено — 8 пунктов \(список ниже\), проверьте перед выпуском\.$/)).toBeInTheDocument();
+  for (let i = 1; i <= 8; i++) expect(screen.getByText(`операция «Операция демо ${i}» не повторяется`)).toBeInTheDocument();
+  expect(screen.queryByText(/и ещё/)).not.toBeInTheDocument();
 });
 
 it("a card with a form snapshot opens as before, without the line", async () => {
