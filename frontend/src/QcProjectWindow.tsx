@@ -5,6 +5,7 @@ import { formatDayMonth, formatMoment, formatNumber } from "./format";
 import { PageWindow } from "./PageWindow";
 import { projectLabel } from "./QcBoard";
 import { QcBatchAcceptWindow } from "./QcBatchAcceptWindow";
+import { QcBatchFilesWindow } from "./QcBatchFilesWindow";
 import { QcItemPanel } from "./QcItemWindow";
 import { qualityApi, type QcBatchInspection, type QcBoard, type QcBoardGroup, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
@@ -175,6 +176,7 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
   const [cardError, setCardError] = useState("");
   const [picked, setPicked] = useState<Picked | null>(highlight ? { kind: "serial", id: highlight } : null);
   const [acceptTask, setAcceptTask] = useState("");
+  const [filesTask, setFilesTask] = useState("");
   const [bump, setBump] = useState(0);
   const [scan, setScan] = useState("");
   const [scanNote, setScanNote] = useState("");
@@ -318,17 +320,18 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <nav className="qcwp-kbs" aria-label="КБ проекта">
           {project.kbs.map((entry) => <KbButton key={entry.task_id} kb={entry} suffix={(perKb.get(entry.kb) ?? 0) > 1}
             selected={entry.task_id === kb?.task_id} onSelect={() => selectKb(entry.task_id)} />)}
+          {kb && <button type="button" className="link-button qcwp-task" onClick={() => onOpenTask(kb.task_id)}>Карточка задания {kb.kb}</button>}
         </nav>
         {kb ? <section className="qcwp-list" aria-label={`${kb.kb} ${kb.name}`}>
           <div className="qcwp-bar">
             <b className="kb" title={kb.name}>{kb.kb}</b>
             <span className="sp" />
             <form className="qcwp-scan" role="search" onSubmit={(event) => void submitScan(event)}>
-              <input name="qcwp-scan" type="search" autoComplete="off" aria-label="Скан или номер в проекте" placeholder={kb.batch ? "Скан коробки или изделия" : "Скан или зав. номер"}
+              <input name="qcwp-scan" type="search" autoComplete="off" aria-label="Скан или номер в проекте" placeholder={kb.batch ? "Скан коробки" : "Скан или зав. №"}
                 value={scan} onChange={(event) => { setScan(event.target.value); setScanNote(""); }} />
             </form>
+            {canQuality && serialKb && kb.vswr_mode !== "none" && <button type="button" className="secondary" onClick={() => setFilesTask(kb.task_id)}>Загрузить замеры…</button>}
             {canQuality && !kb.batch && waiting > 0 && <button type="button" className="secondary" onClick={() => setAcceptTask(kb.task_id)}>Принять партию ({waiting} шт)</button>}
-            <button type="button" className="link-button" onClick={() => onOpenTask(kb.task_id)}>Карточка задания</button>
           </div>
           {scanNote && <p className="danger-text qcwp-scan-note" role="alert">{scanNote}</p>}
           <div className="qcwp-table qcp-table">
@@ -343,6 +346,8 @@ export function QcProjectWindow({ project, board, canQuality, highlight = "", hi
         <aside className="qcwp-pane" aria-label="Выбранное">{pane}</aside>
       </div>
     </div>
+    {filesTask && kb && <QcBatchFilesWindow taskId={filesTask} label={`${projectLabel(project.project)} · ${kb.kb}`} instruments={instruments}
+      close={() => setFilesTask("")} onSaved={async (message) => { setLocalNotice(message); await changed(); }} />}
     {acceptTask && <QcBatchAcceptWindow taskId={acceptTask} close={() => setAcceptTask("")} onAccepted={() => void changed()} />}
   </PageWindow>;
 }

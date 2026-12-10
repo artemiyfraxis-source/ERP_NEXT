@@ -24,7 +24,7 @@ import { VnaCapture, VnaSettings, captureRefusals } from "./vnaCapture";
    прибора, норма — из ЭТК задания на сервере. Общего журнала замеров в ОТК больше нет: он — в карточке ВАЦ «Оборудования».
    Здесь же — общие подписи нормы, контроля и вердикта КСВН для экранов ОТК.  */
 
-const FILE_ACCEPT = ".s1p,.csv,.txt";
+export const FILE_ACCEPT = ".s1p,.csv,.txt";
 const num = (value: number | null | undefined, digits = 2) => (value === null || value === undefined ? "" : formatNumber(value, { digits }));
 /** КСВН замера — всегда два знака и запятая, как в паспорте и на приборе: «1,30», а не «1,3». */
 export const vswr2 = (value: number | null | undefined) => (value === null || value === undefined ? "" : formatNumber(value, { digits: 2, minDigits: 2 }));
@@ -131,7 +131,7 @@ export function resolveScan(text: string, tasks: VswrTaskListItem[], selected: s
   return null;
 }
 
-function readBase64(file: File): Promise<string> {
+export function readBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("Файл замера не прочитан"));

@@ -1061,3 +1061,39 @@ def test_a_stand_limited_upload_without_a_loss_norm_at_the_stand_top_is_refused(
     _stand(monkeypatch)
     refused = client.post("/api/production/vswr", json=_body(task, analyser, STOPS_AT_TOP))
     assert refused.status_code == 422 and "Норма затухания" in refused.json()["detail"], refused.text
+
+
+def test_preview_judges_a_file_like_the_upload_and_writes_nothing(production_api):
+    """«Замеры КСВН партии» (обход ОТК 09.12.2026): проверка до записи идёт тем же путём, что запись, и ничего не пишет."""
+    client, _ = production_api
+    _, task, instrument = _setup(client)
+    good = client.post("/api/production/vswr/preview", json=_body(task, instrument, GOOD))
+    bad = client.post("/api/production/vswr/preview", json=_body(task, instrument, BAD, position=2, name="sn2.csv"))
+    assert good.status_code == 200, good.text
+    assert good.json()["measurement"]["verdict"] == "pass" and good.json()["recorded"] is False
+    assert bad.json()["measurement"]["verdict"] == "fail"
+    assert bad.json()["measurement"]["max_vswr"] == pytest.approx(1.42, abs=0.005)
+    overview = client.get(f"/api/production/vswr/tasks/{task['id']}").json()
+    assert all(row["latest"] is None and row["attempts"] == 0 for row in overview["serials"])
+    # Запись после проверки даёт тот же вердикт; та же проверка теперь говорит «уже записан».
+    written = client.post("/api/production/vswr", json=_body(task, instrument, BAD, position=2, name="sn2.csv"))
+    assert written.json()["measurement"]["verdict"] == bad.json()["measurement"]["verdict"]
+    again = client.post("/api/production/vswr/preview", json=_body(task, instrument, BAD, position=2, name="sn2.csv"))
+    assert again.json()["recorded"] is True
+
+
+def test_preview_refuses_with_the_upload_refusal(production_api):
+    client, _ = production_api
+    _, task, instrument = _setup(client)
+    created = client.post("/api/production/instruments", json={
+        "inventory_number": "ШЦ-01", "name": "Штангенциркуль ШЦ-150", "instrument_type": "Штангенциркуль",
+        "verification_number": "ПВ-1", "verified_at": "2026-09-01T00:00:00", "verification_due": "2027-09-01T00:00:00",
+    })
+    assert created.status_code == 200, created.text
+    caliper = created.json()["instrument"]
+    refused = client.post("/api/production/vswr/preview", json=_body(task, caliper, GOOD))
+    upload = client.post("/api/production/vswr", json=_body(task, caliper, GOOD))
+    assert refused.status_code == upload.status_code == 422
+    assert refused.json()["detail"] == upload.json()["detail"]
+    outside = client.post("/api/production/vswr/preview", json=_body(task, instrument, GOOD, position=9))
+    assert outside.status_code == 422 and "изделия с 1 по 3" in outside.json()["detail"]

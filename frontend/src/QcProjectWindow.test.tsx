@@ -12,6 +12,7 @@ vi.mock("./QcItemWindow", () => ({
       <button type="button" onClick={() => props.onToolPicked?.("dimensions", "si-1")}>прибор</button>
       <button type="button" onClick={() => { props.onDecided?.("КБ4.3 — брак записан"); props.onNavigate?.("s4"); }}>брак</button></div>,
 }));
+import { productionApi } from "./api";
 import { qualityApi, type QcBoard, type QcCounts, type QcProject, type QcProjectKb, type QcTaskCard } from "./qualityApi";
 
 const counts = (extra: Partial<QcCounts> = {}): QcCounts => ({ items: 0, idle: 0, waiting: 0, rework: 0, rejected: 0, accepted: 0, scrapped: 0, ...extra });
@@ -145,7 +146,7 @@ it("loads a КБ with a handed moment but some items still idle", async () => {
 
 it("flags an escalated КБ and shows the ПЗ number only when the КБ has several tasks", async () => {
   show({ project: project([kb({ escalated: true }), kb({ task_id: "t5", task_number: "ПЗ-0500" })]) });
-  const buttons = within(screen.getByRole("navigation", { name: "КБ проекта" })).getAllByRole("button");
+  const buttons = within(screen.getByRole("navigation", { name: "КБ проекта" })).getAllByRole("button").filter((button) => button.hasAttribute("aria-pressed"));
   expect(buttons).toHaveLength(2);
   expect(buttons[0]).toHaveTextContent("КБ4 (ПЗ-0412)");
   expect(buttons[0]).toHaveTextContent("сплошной — выборка не прошла");
@@ -306,4 +307,19 @@ it("says the reject was recorded after the selection moved on, until the next pi
   fireEvent.click(rowOf(1));
   expect(screen.queryByText("КБ4.3 — брак записан")).not.toBeInTheDocument();
   expect(onPick).toHaveBeenCalledTimes(1);
+it("opens the batch measurement files of a VSWR КБ and the task card of the chosen КБ", async () => {
+  const task = vi.spyOn(productionApi, "vswrTask").mockReturnValue(new Promise(() => {}));
+  const { onOpenTask } = show();
+  await table();
+  fireEvent.click(screen.getByRole("button", { name: "Загрузить замеры…" }));
+  expect(screen.getByRole("dialog", { name: "Замеры КСВН партии · 831К. · КБ4" })).toBeInTheDocument();
+  expect(task).toHaveBeenCalledWith("t4");
+  fireEvent.click(within(screen.getByRole("navigation", { name: "КБ проекта" })).getByRole("button", { name: "Карточка задания КБ4" }));
+  expect(onOpenTask).toHaveBeenCalledWith("t4");
+});
+
+it("offers no batch files for a КБ without VSWR control or without the inspector's right", async () => {
+  show({ project: project([kb({ vswr_mode: "none", vswr_norm: null })]) });
+  await table();
+  expect(screen.queryByRole("button", { name: "Загрузить замеры…" })).not.toBeInTheDocument();
 });
