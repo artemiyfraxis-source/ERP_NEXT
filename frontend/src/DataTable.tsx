@@ -6,9 +6,10 @@ import { LoadMore } from "./LoadMore";
 import { useColumnViews } from "./ColumnViews";
 import { loadPersonalViews, migrateLocalView, resetPersonalView, savePersonalView } from "./personalViews";
 import {
-  CELL_PAD, CHUNK_ROWS, HEAD_HEIGHT, ROW_HEIGHT, SELECT_WIDTH, canvasMeasure, captionFloors, chunksOf, levelWidths, naturalWidths,
+  CELL_PAD, CHUNK_ROWS, HEAD_HEIGHT, ROW_HEIGHT, SELECT_WIDTH, canvasMeasure, captionFloors, chunksOf, fullWidths, levelWidths, naturalWidths,
   type LevelColumn, type LevelTable,
 } from "./blockLayout";
+import { RowActionMenu } from "./RowActionMenu";
 
 /* Общая таблица разделов — то, что в SUPPLYMAP давал лист Google и портальные таблицы (portalGetView,
    portalSaveUserCols): поиск по всем словам, фильтр по значениям колонки, сортировка по заголовку,
@@ -216,7 +217,27 @@ export interface DataTableProps<T> {
   /** Раскрыть строку `key` (`renderDetail`): каждый новый объект — снова (единственная находка точного поиска: новый
       ответ сервера раскрывает её, даже если человек свернул ту же строку). */
   openRow?: { key: string };
+  /** Стандарт списка (PRINCIPLES §4, «База данных» RD8 10.12.2026): одна строка инструментов в одном порядке — поиск ·
+      «Фильтры» · чипы-счётчики · справа «Колонки» · «Excel ▾» · главная кнопка (`primary`) крайней справа; ничего
+      сверх этого над таблицей. Пустые, почти пустые (≤ 5 %) и одинаковые во всех строках колонки не показываются и не
+      предлагаются в «Колонках» (junkColumns.ts, владелец 23.10); внизу — «Показано N из M», порядок строк (`sortHint`). */
+  frame?: boolean;
+  /** `frame`: главная кнопка списка («+ Запись») — последней справа в строке инструментов. */
+  primary?: ReactNode;
+  /** `frame`: то, что меняет состав колонок («+ Столбец»), — в окне «Колонки», а не в строке инструментов. */
+  columnTools?: ReactNode;
+  /** `frame`: порядок строк по умолчанию — в строке под списком («серия, затем сечение и артикул»). */
+  sortHint?: string;
+  /** `frame`: своё в строке под списком (итог вкладки: «91 модель · 130 шт.»). */
+  footNote?: ReactNode;
+  /** `frame`: свои чипы-отборы экрана после чипов `presets` (переключатель вида «Без привязки · 140»). */
+  chips?: ReactNode;
 }
+
+/** Пункт меню «Excel ▾» из рамки экрана (`frame`): «Скачать для правки», «Загрузить исправленную», журнал. */
+export type FrameMenuItem = { label: string; onSelect: () => void; disabled?: boolean };
+/** Рамка экрана для списков `frame`: что экран добавляет в меню «Excel ▾» каждого своего списка. */
+export const TableFrameContext = createContext<{ exportItems: FrameMenuItem[] }>({ exportItems: [] });
 
 type Sort = { key: string; direction: 1 | -1 } | null;
 
@@ -465,12 +486,18 @@ function identity(value: object | null | undefined): number {
   return id;
 }
 
+/** `frame`: a list this long or longer hides its almost empty columns; below 5 % of the rows a column is «almost empty». */
+const SPARSE_MIN_ROWS = 20;
+const SPARSE_SHARE = 0.05;
+const SUPPLY_COLUMN = /поставщик|ссылк|цена|дата цены/i;
+const filledCell = (value: CellValue) => { const text = String(value ?? "").trim(); return text !== "" && text !== "—" && text !== "-"; };
+
 /** Слово, с которым открываются таблицы раздела (ссылка из общего поиска: `&q=`); раздел задаёт его провайдером. */
 export const SearchSeedContext = createContext("");
 
 export function DataTable<T>({
   rows,
-  columns,
+  columns: columnsIn,
   rowKey,
   storageKey,
   personalKey,
@@ -525,7 +552,53 @@ export function DataTable<T>({
   loading = false,
   countText,
   openRow,
+  frame = false,
+  primary,
+  columnTools,
+  sortHint,
+  footNote,
+  chips,
 }: DataTableProps<T>) {
+  // `frame` (a list of 20 rows and more): a column empty in every row is neither shown nor offered in «Колонки», a column
+  // filled in less than 5 % of the rows is hidden by default (still in «Колонки»); supply columns (поставщик, цена,
+  // ссылка) only go when empty (owner 23.10, sparse-columns-are-junk). Measured once per rows and column set; the
+  // record's name column and action columns (`export: false`) always stay. A short list says little by its gaps.
+  const columnSig = columnsIn.map((column) => `${column.key}\u0001${column.title}\u0001${column.hidden ? 1 : 0}`).join("\u0002");
+  const sparse = useMemo(() => {
+    if (!frame || rows.length < SPARSE_MIN_ROWS) return null;
+    const keep = new Set([columnsIn[0]?.key, ...columnsIn.filter((column) => column.export === false).map((column) => column.key)]);
+    const empty = new Set<string>();
+    const rare = new Set<string>();
+    for (const column of columnsIn) {
+      if (keep.has(column.key) || column.remove) continue;
+      // a column of some blocks only (`blockColumns`: «Ø до усадки» of the tubes) is judged by the rows of those blocks
+      const own = blocks && blockColumns && groupBy ? rows.filter((row) => { const keys = blockColumns(groupBy(row)); return !keys || keys.includes(column.key); }) : rows;
+      if (!own.length) continue;
+      const filled = own.reduce((sum, row) => sum + (filledCell(column.value(row)) ? 1 : 0), 0);
+      if (filled === 0) empty.add(column.key);
+      else if (!column.hidden && filled / own.length < SPARSE_SHARE && !SUPPLY_COLUMN.test(column.title)) rare.add(column.key);
+    }
+    return empty.size || rare.size ? { empty, rare } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `columnSig` stands for `columnsIn`
+  }, [frame, rows, columnSig]);
+  const columns = useMemo(() => !sparse ? columnsIn : columnsIn.filter((column) => !sparse.empty.has(column.key))
+    .map((column) => sparse.rare.has(column.key) ? { ...column, hidden: true } : column), [columnsIn, sparse]);
+  const frameMenu = useContext(TableFrameContext);
+  // `frame`: the search is the scan target — a scanner (or typing) with nothing focused and no window open lands in it.
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!frame) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      const input = searchInput.current;
+      if (!input || event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey || event.key.length !== 1) return;
+      const focused = document.activeElement;
+      if (focused && focused !== document.body && focused !== document.documentElement) return;
+      if (document.querySelector("[data-page-window]") || input.closest("[hidden]")) return;
+      input.focus();
+    };
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [frame]);
   // Blocks always sort inside every group (the groups keep the screen's order); a list without groups is one block.
   const groupSort = groupSortProp || blocks;
   const grouping = groupBy ?? (blocks ? () => label : undefined);
@@ -692,7 +765,6 @@ export function DataTable<T>({
     const title = titles[column.key]?.trim();
     return title && title !== column.title ? { ...column, title, hint: column.hint ?? column.title } : column;
   }), [ordered, titles]);
-  const visible = arranged.filter((column) => column.key === lockedKey || !hidden.includes(column.key));
   const activePreset = presets.find((item) => item.label === preset);
 
   const searched = useMemo(() => searchRows(rows.filter((row) => {
@@ -725,6 +797,16 @@ export function DataTable<T>({
       .map((item) => item.row);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `grouping` is `groupBy`, or the list's one block
   }, [searched, columns, sort, activePreset, groupSort, groupBy, groupParent, blocks, label]);
+
+  // A narrowed list (search, filter or chip) shows a column that the sparse rule hid by default when one of the found rows
+  // has a value in it: the match must not sit in a column nobody sees.
+  const found = sparse && sparse.rare.size > 0 && (query.trim() || activePreset || Object.values(filters).some((value) => value.trim())) ? filtered : null;
+  const revealed = useMemo(() => {
+    const keys = new Set<string>();
+    if (found && found.length < rows.length) for (const column of columns) if (sparse!.rare.has(column.key) && found.some((row) => filledCell(column.value(row)))) keys.add(column.key);
+    return keys;
+  }, [found, columns, sparse, rows.length]);
+  const visible = arranged.filter((column) => column.key === lockedKey || !hidden.includes(column.key) || revealed.has(column.key));
 
   // A search, a column filter or a chip opens every group of a folded-by-default list (the rows found are seen at once);
   // the user's flips start over whenever that changes.
@@ -1011,11 +1093,11 @@ export function DataTable<T>({
       keys: own.filter((column) => natural.has(column.key)).map((column) => column.key),
       taken: (selectable ? SELECT_WIDTH : 0) + own.reduce((sum, column) => sum + (natural.has(column.key) ? 0 : taken(column)), 0),
     }));
-    const result = levelWidths(natural, whole, tables, room, captionFloors(measured, measure));
+    const result = levelWidths(natural, whole, tables, room, captionFloors(measured, measure), frame ? fullWidths(measured, measure) : undefined);
     const wide = new Map(tableColumns.map((own, index) => [own.map((column) => column.key).join(","), result.wide[index]]));
     return { widths: result.widths, wide };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `visibleSig`/`widthsSig` stand for `visible`/`widths`
-  }, [blocks, room, rows, visibleSig, widthsSig, tableColumns, selectable]);
+  }, [blocks, room, rows, visibleSig, widthsSig, tableColumns, selectable, frame]);
 
   /* Blocks put only the rows near the screen in the page: a block goes in by pieces of `CHUNK_ROWS` rows; a piece (or a
      whole block) far from the screen is empty space of its height (measured once it was shown). An IntersectionObserver
@@ -1630,48 +1712,87 @@ export function DataTable<T>({
   const filterColumns = arranged.filter((column) => column.filter);
   // A filter is on when a value is chosen; "" means «все».
   const activeFilters = filterColumns.filter((column) => (filters[column.key] ?? "") !== "");
+  const presetChips = presets.length > 0 || chips ? <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
+    {presets.length > 0 && <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>}
+    {presets.map((item, index) => (
+      <button type="button" key={item.label} className={`calendar-chip${preset === item.label ? " active" : ""}`} aria-pressed={preset === item.label} onClick={() => setPreset(preset === item.label ? "" : item.label)}>
+        {item.label} · {presetCounts[index]}
+      </button>
+    ))}
+    {chips}
+  </div> : null;
+  const foldNames = blocks ? [...blockTotals.keys()] : groups.map(([name]) => name);
+  const foldShown = blocks ? blockTotals.size > 1 : Boolean(collapsibleGroups && foldedByDefault && groups.length > 1);
+  const allOpen = foldNames.every((name) => !isFolded(name) && (!blocks || !isSectionFolded(blockSection?.(name))));
+  // «open all» / «fold all» as flips from the default of the moment (folded, or open while searching)
+  const foldAllButton = foldShown ? <button type="button" className="secondary small" aria-pressed={allOpen}
+    onClick={() => {
+      if (!blocks) { setFlipped(new Set(allOpen !== foldAll ? foldNames : [])); return; }
+      changeBlockFolds((current) => {
+        const next = new Set(current.blocks);
+        const sections = new Set(current.sections);
+        for (const name of foldNames) {
+          if (allOpen) next.add(name); else next.delete(name);
+          const section = blockSection?.(name);
+          if (section !== undefined) sections.delete(section);
+        }
+        return { blocks: next, sections };
+      });
+    }}>{allOpen ? (frame ? "Свернуть все блоки" : "Свернуть все") : (frame ? "Развернуть все блоки" : "Развернуть все")}</button> : null;
+  const searchForm = !hideSearch && <form className="table-search" role="search" onSubmit={(event) => { event.preventDefault(); onSearch?.(query.trim()); }}>
+    <input ref={searchInput} className="search" type="search" aria-label={searchLabel ?? `Поиск: ${label}`} placeholder={searchPlaceholder ?? searchHint(visible)} value={query}
+      data-scan-target={frame ? "" : undefined} autoComplete="off" spellCheck={false} onChange={(event) => { setQuery(event.target.value); setLimit(pageSize); }} />
+    {onSearch && <button type="submit" className="secondary small">{searchButton}</button>}
+  </form>;
+  const filtersButton = filterColumns.length > 0 && (
+    <button type="button" className={activeFilters.length ? "secondary small filter-toggle active" : "secondary small filter-toggle"} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}>
+      Фильтры{activeFilters.length ? ` · ${activeFilters.length}` : ""}
+    </button>
+  );
+  const bulkButtons = filteredActions.filter((action) => !action.hidden?.(filtered)).map((action) => (
+    <button type="button" key={action.label} className="secondary small" disabled={Boolean(running) || filtered.length === 0 || action.disabled?.(filtered)} onClick={() => void runBulk(action, filtered)}>
+      {running === action.label ? "Выполнение…" : action.label}
+    </button>
+  ));
+  // `frame`: the line under the list — how many a search or chip left (the whole count is on the tab and in the block
+  // headings, 25.10), the screen's own note, the order of the rows, what a row click does.
+  const frameFoot: ReactNode[] = [
+    ...(countText && filtered.length === rows.length ? [] : shown.length < filtered.length
+      ? [`Показано ${shown.length} из ${filtered.length}${filtered.length !== rows.length ? ` (всего ${rows.length})` : ""}`]
+      : filtered.length !== rows.length ? [`Найдено ${filtered.length} из ${rows.length}`] : []),
+    ...(footNote ? [footNote] : []),
+    ...(sortHint ? [`порядок: ${sortHint}`] : []),
+    ...(onRowClick ? ["щелчок по строке открывает запись"] : []),
+  ];
+  const columnsButton = <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>;
+  // `frame`: one «Excel ▾» — the list as it is shown, then what the screen adds (a file for editing, its upload, a journal).
+  const exportMenu = exportName ? <RowActionMenu label={`Excel: ${label}`} caption="Excel ▾" buttonClass="secondary small dt-excel-menu"
+    items={[{ label: exportAll ? "Выгрузить в Excel — все строки и колонки" : "Выгрузить в Excel — как на экране", run: download },
+      ...frameMenu.exportItems.map((item) => ({ label: item.label, run: item.onSelect, disabled: item.disabled }))]} /> : null;
 
   return (
     <section ref={rootRef} className={[phoneCards ? "data-table dt-cards" : "data-table", blocks ? "dt-blocks" : ""].filter(Boolean).join(" ")} aria-label={label}
       onMouseOver={blocks ? cutTitle : undefined}>
-      {(!compact || blocks) && <div className="filters table-toolbar">
-        {!hideSearch && <form className="table-search" role="search" onSubmit={(event) => { event.preventDefault(); onSearch?.(query.trim()); }}>
-          <input className="search" type="search" aria-label={searchLabel ?? `Поиск: ${label}`} placeholder={searchPlaceholder ?? searchHint(visible)} value={query} onChange={(event) => { setQuery(event.target.value); setLimit(pageSize); }} />
-          {onSearch && <button type="submit" className="secondary small">{searchButton}</button>}
-        </form>}
-        {filterColumns.length > 0 && (
-          <button type="button" className={activeFilters.length ? "secondary small filter-toggle active" : "secondary small filter-toggle"} aria-expanded={filtersOpen} onClick={() => setFiltersOpen((open) => !open)}>
-            Фильтры{activeFilters.length ? ` · ${activeFilters.length}` : ""}
-          </button>
-        )}
+      {frame ? <div className="filters table-toolbar dt-frame-bar">
+        {searchForm}
+        {filtersButton}
+        {presetChips}
         <div className="toolbar-end">
           {toolbar}
-          {filteredActions.filter((action) => !action.hidden?.(filtered)).map((action) => (
-            <button type="button" key={action.label} className="secondary small" disabled={Boolean(running) || filtered.length === 0 || action.disabled?.(filtered)} onClick={() => void runBulk(action, filtered)}>
-              {running === action.label ? "Выполнение…" : action.label}
-            </button>
-          ))}
-          {(blocks ? blockTotals.size > 1 : collapsibleGroups && foldedByDefault && groups.length > 1) && (() => {
-            const names = blocks ? [...blockTotals.keys()] : groups.map(([name]) => name);
-            const allOpen = names.every((name) => !isFolded(name) && (!blocks || !isSectionFolded(blockSection?.(name))));
-            // «open all» / «fold all» as flips from the default of the moment (folded, or open while searching)
-            return <button type="button" className="secondary small" aria-pressed={allOpen}
-              onClick={() => {
-                if (!blocks) { setFlipped(new Set(allOpen !== foldAll ? names : [])); return; }
-                changeBlockFolds((current) => {
-                  const next = new Set(current.blocks);
-                  const sections = new Set(current.sections);
-                  for (const name of names) {
-                    if (allOpen) next.add(name); else next.delete(name);
-                    const section = blockSection?.(name);
-                    if (section !== undefined) sections.delete(section);
-                  }
-                  return { blocks: next, sections };
-                });
-              }}>{allOpen ? "Свернуть все" : "Развернуть все"}</button>;
-          })()}
+          {bulkButtons}
+          {columnsButton}
+          {exportMenu}
+          {primary}
+        </div>
+      </div> : (!compact || blocks) && <div className="filters table-toolbar">
+        {searchForm}
+        {filtersButton}
+        <div className="toolbar-end">
+          {toolbar}
+          {bulkButtons}
+          {foldAllButton}
           {blocks && hasEditing && <span className="dt-help" tabIndex={0} role="note" aria-label={`Правка в таблице: ${EDIT_HINT}`} data-hint={EDIT_HINT}>?</span>}
-          <button type="button" className="secondary small" aria-expanded={choosingColumns} onClick={() => setChoosingColumns((current) => !current)}>Колонки</button>
+          {columnsButton}
           {exportName && <button type="button" className="secondary small" onClick={download}
             title={exportAll ? "В файле — все строки и колонки, без отбора" : undefined}>Excel</button>}
         </div>
@@ -1701,6 +1822,8 @@ export function DataTable<T>({
             <span>Показано <b>{visible.length}</b> из {columns.length}. Порядок — перетаскиванием строки; ширину можно менять и в заголовке.</span>
             <span className="column-actions">
               {sharing && <span className={sharing.tone === "ok" ? "tone-ok" : "tone-danger"} role="status">{sharing.text}</span>}
+              {frame && columnTools}
+              {frame && foldAllButton}
               <button type="button" className="secondary small" disabled={hidden.length === 0} onClick={() => setHidden([])}>Показать все</button>
               <button type="button" className="secondary small" onClick={onlyNeeded}>Только нужные</button>
               {sharedKey && columnViews?.canEdit && <button type="button" className="primary small" onClick={() => void publishView()}>Сохранить для всех</button>}
@@ -1742,16 +1865,7 @@ export function DataTable<T>({
           </ol>
         </fieldset>
       )}
-      {presets.length > 0 && (
-        <div className="calendar-chips" role="group" aria-label="Быстрый отбор">
-          <button type="button" className={`calendar-chip${preset ? "" : " active"}`} aria-pressed={!preset} onClick={() => setPreset("")}>Все · {counted.length}</button>
-          {presets.map((item, index) => (
-            <button type="button" key={item.label} className={`calendar-chip${preset === item.label ? " active" : ""}`} aria-pressed={preset === item.label} onClick={() => setPreset(preset === item.label ? "" : item.label)}>
-              {item.label} · {presetCounts[index]}
-            </button>
-          ))}
-        </div>
-      )}
+      {!frame && presetChips}
       {selectable && selectedRows.length > 0 && (
         <div className="bulk-bar" role="toolbar" aria-label="Действия с выбранными">
           <span>Выбрано: {selectedRows.length}</span>
@@ -1906,7 +2020,15 @@ export function DataTable<T>({
         {filtered.length > shown.length && <LoadMore token={shown.length} onMore={() => setLimit((current) => current + pageSize)} />}
       </div>}
       {/* Blocks: the counts are in the block headings and the keys under the toolbar's «?» — only an edit's result shows here. */}
-      {!compact && (!blocks || note) && (
+      {/* `frame`: the count only when a search, filter or chip narrowed the list (the whole list's count is on its tab and in
+          the block headings — 25.10), then the order of the rows and what a row click does. */}
+      {frame && !(loading && !rows.length) && <div className="table-footer dt-frame-foot">
+        <span>{frameFoot.map((part, index) => <Fragment key={index}>{index ? " · " : ""}{part}</Fragment>)}</span>
+        {countText && filtered.length === rows.length ? <span>{countText(shown.length)}</span> : null}
+        {note ? <span className={`dt-edit-note tone-${note.tone}`} role="status">{note.text}</span>
+          : hasEditing ? <span className="dt-edit-hint">Правка в ячейке: {EDIT_HINT}</span> : null}
+      </div>}
+      {!frame && !compact && (!blocks || note) && (
         <div className="table-footer">
           {!blocks && !(loading && !rows.length) && <span>{countText && filtered.length === rows.length ? countText(shown.length)
             : <>Показано {shown.length} из {filtered.length}{filtered.length !== rows.length ? ` (всего ${rows.length})` : ""}</>}</span>}

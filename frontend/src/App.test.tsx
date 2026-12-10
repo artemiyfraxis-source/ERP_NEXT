@@ -815,7 +815,7 @@ it("preserves the scanned inventory link through login and opens its passport ca
   const query = new URLSearchParams(window.location.search);
   expect(query.get("section")).toBe("references");
   expect(query.get("tab")).toBe("ob_measuring");
-  const tabs = within(screen.getByRole("navigation", { name: "Вкладки базы данных" })).getAllByRole("button");
+  const tabs = within(screen.getByRole("navigation", { name: "Вкладки группы" })).getAllByRole("button");
   expect(tabs).toHaveLength(1);
   expect(tabs[0]).toHaveTextContent("Средства измерений");
 });

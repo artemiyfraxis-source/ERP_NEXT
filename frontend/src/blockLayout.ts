@@ -119,7 +119,7 @@ export interface Levelled {
     name) keep their width. A table that does not fit even with the cap at `CAP_FLOOR` keeps the cap at `CAP_READABLE`
     and scrolls sideways. */
 export function levelWidths(natural: Map<string, number>, whole: Set<string>, tables: LevelTable[], room: number,
-  floors: Map<string, number> = new Map()): Levelled {
+  floors: Map<string, number> = new Map(), full?: Map<string, number>): Levelled {
   // a cut column keeps at least its caption's longest word (`floors`): a caption is never broken inside a word
   const cut = (key: string, cap: number) => { const width = natural.get(key) ?? 0; return Math.max(Math.min(width, cap), Math.min(width, floors.get(key) ?? 0)); };
   const texts = (table: LevelTable) => table.keys.filter((key) => !whole.has(key));
@@ -144,11 +144,46 @@ export function levelWidths(natural: Map<string, number>, whole: Set<string>, ta
   if (tooWide) cap = Math.min(cap, CAP_READABLE);
   const widths = new Map<string, number>();
   for (const [key, width] of natural) widths.set(key, whole.has(key) ? width : cut(key, cap));
+  const tableWidth = (table: LevelTable) => table.taken + table.keys.reduce((sum, key) => sum + (widths.get(key) ?? 0), 0);
+  // The slack of a list that fits (`full` given — the «База данных» standard, RD8 10.12.2026: «таблица на всю ширину, запас —
+  // текстовым колонкам»): first the text columns cut at their typical width get room up to their longest text, then what
+  // is left goes to the text columns in proportion to their width — numbers keep theirs, nothing is cut while there is room.
+  if (full && !tooWide && cap === Infinity && tables.length) {
+    let slack = Math.min(...tables.map((table) => room - tableWidth(table))) - 1;
+    const textKeys = [...new Set(tables.flatMap(texts))];
+    if (slack > 0 && textKeys.length) {
+      // (the record's name column too: it is never cut to fit, but a name longer than `LEVEL_MAX` was)
+      const short = [...new Set(tables.flatMap((table) => table.keys))].filter((key) => full.has(key)).map((key) => [key, Math.max(0, (full.get(key) ?? 0) - (widths.get(key) ?? 0))] as const).filter(([, gap]) => gap > 0);
+      // the smallest gaps first, each up to an even share of what is left: as many columns as possible show their whole
+      // text, the longest one takes what remains
+      let left = slack;
+      [...short].sort((a, b) => a[1] - b[1]).forEach(([key, gap], at, all) => {
+        const give = Math.floor(Math.min(gap, left / (all.length - at)));
+        widths.set(key, (widths.get(key) ?? 0) + give);
+        left -= give;
+      });
+      slack = Math.min(...tables.map((table) => room - tableWidth(table))) - 1;
+      const base = textKeys.reduce((sum, key) => sum + (widths.get(key) ?? 0), 0);
+      if (slack > 0 && base > 0) for (const key of textKeys) widths.set(key, (widths.get(key) ?? 0) + Math.floor(slack * (widths.get(key) ?? 0) / base));
+    }
+  }
   const wide = tables.map((table) => {
-    const width = table.taken + table.keys.reduce((sum, key) => sum + (widths.get(key) ?? 0), 0);
+    const width = tableWidth(table);
     return width > room + 1 ? Math.ceil(width) : null;
   });
   return { widths, wide };
+}
+
+/** The width of each text column's longest text (not the typical one, no cap): what a column takes when the list has room. */
+export function fullWidths(columns: LevelColumn[], measure: Measure): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const column of columns) {
+    if (column.numeric) continue;
+    const kind = column.first ? "key" : "cell";
+    const text = Math.max(0, ...longestTexts(column.texts).map((value) => measure(value, kind)));
+    result.set(column.key, Math.ceil(text + (column.rendered ? RENDER_ROOM : 0) + CELL_PAD));
+  }
+  return result;
 }
 
 /** Text widths on a canvas in the table's fonts, cached; without a canvas (tests) — by the number of characters. */

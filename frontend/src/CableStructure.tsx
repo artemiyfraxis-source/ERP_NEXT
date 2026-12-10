@@ -18,7 +18,7 @@ import { canonicalColor, colorBackground, parseColors } from "./wireColors";
 import { ColorPicker, MakersInput } from "./WireFieldWidgets";
 import { MAKERS, STANDARD, makerSuggestions } from "./wireMakers";
 import { arrangeCableColumns, knownCableColumn } from "./cableColumnOrder";
-import { CABLE_SORT_HINT, SortHint, compareNames, compareNumbers } from "./refSort";
+import { CABLE_SORT_HINT, compareNames, compareNumbers } from "./refSort";
 
 /* Structured cable reference (owner 10.10.2026: «наведи порядок в базах коаксиалов, монтажных проводов и сечений»):
    «Сечения AWG ↔ мм²» (one row per conductor size), «Монтажные провода» (series + conductor as a size row + insulation,
@@ -141,7 +141,9 @@ export function GaugeTable({ gauges, canEdit, onSaved, onError }: {
       presets={gauges.some((gauge) => gauge.conductor_d_mm === null) ? [{ label: "Без Ø жилы", test: (gauge) => gauge.conductor_d_mm === null }] : undefined}
       onEdited={() => onSaved("")}
       emptyText="Таблица сечений пуста — добавьте сечение."
-      toolbar={<><SortHint text="сечение, затем AWG" />{canEdit && !adding && <button type="button" className="secondary small" onClick={() => setAdding(true)}>+ Сечение</button>}</>}
+      frame
+      sortHint="сечение, затем AWG"
+      primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
 }
@@ -362,7 +364,10 @@ export function HookupWireTable({ data, canEdit, onSaved, onError, kindSelect, t
       ].filter((preset) => rows.some(preset.test))}
       onEdited={() => onSaved("")}
       emptyText="Монтажных проводов нет — добавьте провод."
-      toolbar={<><SortHint text={CABLE_SORT_HINT.wire} />{toolbar}{canEdit && !adding && <button type="button" className="secondary small" onClick={() => setAdding(true)}>+ Провод</button>}</>}
+      frame
+      sortHint={CABLE_SORT_HINT.wire}
+      columnTools={toolbar}
+      primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
 }

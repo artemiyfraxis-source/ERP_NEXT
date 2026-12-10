@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import type { Principal, ProductionInstrument } from "./api";
+import { dbTab, findDbTab, openDbTab } from "./test/dbTabs";
 
 const admin: Principal = {
   user: {
@@ -61,7 +62,7 @@ it("loads the measuring tab from the canonical registry and resolves a legacy eq
   expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("СИ.118 · Линейка поверочная");
   expect(within(dialog).queryByLabelText("Наименование")).not.toBeInTheDocument();
   expect(new URLSearchParams(window.location.search).get("equipment")).toBe(canonical.id);
-  expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("1 записей · 1 шт.");
+  expect(dbTab("Средства измерений")).toHaveTextContent(/1$/);
   expect(requests).toContain("/api/references/instruments");
   expect(requests).toContain("/api/references/instruments/old-equipment-unit");
   expect(requests.some((path) => path.includes("tab=ob_measuring") || path.startsWith("/api/production"))).toBe(false);
@@ -142,11 +143,11 @@ it("edits and atomically saves all reference maps", async () => {
   render(<ReferencesPage principal={admin} initialTab="suppliers" />);
   typeInCell((await screen.findByText("Поставщик", { selector: "td" })), "Новый поставщик");
   await screen.findByText("Новый поставщик", { selector: "td" });
-  expect(screen.getByText("Есть несохранённые изменения")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Изготовитель → страна" }));
+  expect(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ })).toBeInTheDocument();
+  openDbTab("Изготовитель → страна");
   typeInCell(await screen.findByText("Россия", { selector: "td" }), "Китай");
   await screen.findByText("Китай", { selector: "td" });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить справочники" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 2\sправки$/ }));
 
   await waitFor(() => expect(payload).toEqual({
     suppliers: [{ key: "example.ru", value: "Новый поставщик" }],
@@ -180,7 +181,7 @@ it("shows the versioned technology snapshot as a table of its own columns", asyn
   });
 
   render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: /^Терминалы/ }));
+  fireEvent.click(await findDbTab(/^Терминалы/));
 
   expect(await screen.findByText("ОП-01")).toBeInTheDocument();
   expect(screen.queryByText(/Схема v14/)).toBeNull(); // the one-time import line is gone (owner 29.09.2026)
@@ -188,8 +189,8 @@ it("shows the versioned technology snapshot as a table of its own columns", asyn
   // «Операции» is the erptctpl tab; БД.ОБ / БД.ПРОВ / БД.МАТ are working bases (owner: «с оборудованием то же самое»).
   expect(screen.queryByRole("button", { name: /^Операции/ })).toBeNull();
   // «Прочие кабели» are closed (20.10.2026); «Материалы» is dissolved into purpose tabs
-  for (const kept of [/^Оборудование операционное/, /^Монтажные провода/, /^Термоусадка/, /^Оболочки/, /^Расходники/]) expect(screen.getByRole("button", { name: kept })).toBeInTheDocument();
-  const materialTabs = screen.getAllByRole("button").filter((button) => /^(Термоусадка|Оболочки|Расходники)/.test(button.textContent ?? ""));
+  for (const kept of [/^Оборудование операционное/, /^Монтажные провода/, /^Термоусадка/, /^Оболочки/, /^Расходники/]) expect(dbTab(kept)).toBeInTheDocument();
+  const materialTabs = screen.getAllByRole("menuitemradio").filter((button) => /^(Термоусадка|Оболочки|Расходники)/.test(button.textContent ?? ""));
   expect(materialTabs.map((button) => button.firstChild?.textContent)).toEqual(["Термоусадка", "Оболочки", "Расходники"]);
   expect(screen.queryByRole("button", { name: /^Материалы/ })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Провода и кабели/ })).toBeNull();
@@ -212,14 +213,13 @@ it("edits a technology row with the old value and hides editing for non-admins",
   });
 
   const { unmount } = render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Терминалы" }));
-  fireEvent.click((await screen.findAllByText("МГТФ"))[0]); // строка «Терминалов» открывает карточку контакта, правка — из неё
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.click(await findDbTab("Терминалы"));
+  fireEvent.click((await screen.findAllByText("МГТФ"))[0]); // RD8: у того, кто правит, строка сразу открывает окно записи
+  fireEvent.change(screen.getByLabelText(/^Сечение/), { target: { value: "0,5" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
 
   await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));
-  expect(await screen.findByText("Запись сохранена")).toBeInTheDocument();
+  expect(await screen.findByText(/^Сохранено: 1\sправка$/)).toBeInTheDocument();
   unmount();
 
   render(<ReferencesPage principal={{ ...admin, roles: ["foreman"], access_level: "foreman", permissions: { erpref: "view" } }} />);
@@ -243,15 +243,14 @@ it("«Справочник: добавление» (наладчик): adds rows
   });
 
   render(<ReferencesPage principal={{ ...admin, roles: ["operator"], access_level: "operator", permissions: { erpref: "view", erprefadd: "edit" } }} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Терминалы" }));
+  fireEvent.click(await findDbTab("Терминалы"));
   expect(await screen.findByRole("button", { name: "+ Запись" })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   fireEvent.click((await screen.findAllByText("МГТФ"))[0]);
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  expect(screen.getByLabelText("Поле Марка")).toHaveAttribute("readonly");
+  expect(screen.getByLabelText(/^Марка/)).toHaveAttribute("readonly");
   expect(screen.queryByLabelText("Перенести в")).toBeNull();  // a move to «Наконечники» is the editor's
-  fireEvent.change(screen.getByLabelText("Поле Сечение"), { target: { value: "0,5" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.change(screen.getByLabelText(/^Сечение/), { target: { value: "0,5" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(patched).toEqual({ edits: [{ field: "Сечение", old: "0,35", value: "0,5" }] }));
 });
 
@@ -272,12 +271,13 @@ it("offers the create form on an empty tab from the known column schema", async 
   });
 
   render(<ReferencesPage principal={admin} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Коаксиальные разъёмы" }));
+  fireEvent.click(await findDbTab("Коаксиальные разъёмы"));
   const add = await screen.findByRole("button", { name: "+ Запись" });
   await waitFor(() => expect(add).toBeEnabled());
   fireEvent.click(add);
-  fireEvent.change(screen.getByLabelText("Поле Наименование"), { target: { value: "Трубка" } });
-  expect(screen.getByLabelText("Поле Группа")).toBeInTheDocument();
+  const form = screen.getByRole("form", { name: /^Новая запись/ });
+  fireEvent.change(within(form).getByLabelText(/^Наименование/), { target: { value: "Трубка" } });
+  expect(within(form).getByLabelText(/^Группа/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
 
   await waitFor(() => expect(created).toEqual({ tab: "coax", fields: { Наименование: "Трубка", Группа: "" } }));
@@ -294,7 +294,7 @@ it("opens the retired «Ø изоляции по маркам» key (kab_awg) on
   });
 
   render(<ReferencesPage principal={admin} initialTab="kab_awg" />);
-  expect(await screen.findByRole("button", { name: /^Монтажные провода/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Монтажные провода/)).toHaveAttribute("aria-pressed", "true");
   expect(screen.queryByRole("button", { name: /Ø изоляции по маркам/ })).toBeNull();
   expect(screen.queryByLabelText("Артикул провода")).toBeNull();
 });
@@ -315,7 +315,7 @@ it("shows record counts on the tabs and opens a base from its tab", async () => 
   });
 
   render(<ReferencesPage principal={admin} />);
-  const prov = await screen.findByRole("button", { name: "Коаксиальные разъёмы" });
+  const prov = await findDbTab("Коаксиальные разъёмы");
   await waitFor(() => expect(prov).toHaveTextContent("42"));
   expect(screen.queryByRole("button", { name: "Операции" })).toBeNull(); // no erptctpl grant
   fireEvent.click(prov);
@@ -338,7 +338,7 @@ it("opens the templates tab by its own key without the reference book (ID-3)", a
   expect(await screen.findByText("CUT_WIRE_auto")).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "База данных", level: 1 })).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Терминалы" })).toBeNull();
-  await waitFor(() => expect(screen.getByRole("button", { name: /^Операции/ })).toHaveTextContent("1"));
+  await waitFor(() => expect(dbTab(/^Операции/)).toHaveTextContent("1"));
   expect(paths.every((path) => path.startsWith("/api/techcards/"))).toBe(true); // nothing of the reference book
 });
 
@@ -356,7 +356,7 @@ it("lets the buyer edit supplier maps and shows no separate ГОСТ→AWG map (
   render(<ReferencesPage principal={{ ...admin, roles: ["tech_lead"], access_level: "tech_lead", permissions: { erpref: "view", procurement: "edit" } }} initialTab="suppliers" />);
   expect(await screen.findByText("Склад", { selector: "td" })).toHaveClass("dt-editable");
   expect(screen.queryByRole("button", { name: "ГОСТ → AWG" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Сохранить справочники" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "+ Запись" })).toBeInTheDocument(); // saving appears with the first edit
 });
 
 it("shows no D1–D3 at the connectors (they are the cable's) and keeps them out of the edit form", async () => {
@@ -383,11 +383,10 @@ it("shows no D1–D3 at the connectors (they are the cable's) and keeps them out
   expect(await screen.findByText("BNC-C58P")).toBeInTheDocument();
   expect(screen.queryByText(/2,95/)).toBeNull(); // D кабеля в таблице разъёмов нет (владелец 17.10)
   expect(screen.queryByRole("columnheader", { name: /D1/ })).toBeNull();
-  // Строка открывает карточку разъёма, правка — кнопкой в ней.
+  // RD8: у того, кто правит, строка сразу открывает окно записи (карточка разъёма — для чтения).
   fireEvent.click(screen.getByText("BNC-C58P"));
-  fireEvent.click(screen.getByRole("button", { name: "Править запись" }));
-  expect(screen.getByLabelText("Поле L1")).toBeInTheDocument();
-  expect(screen.queryByLabelText("Поле D1")).toBeNull();
+  expect(screen.getByLabelText(/^L1/)).toBeInTheDocument();
+  expect(screen.queryByLabelText(/^D1/)).toBeNull();
 });
 
 it("shows БД.ОБ as cards by type with every column and the БД.ОП operations that use the unit", async () => {
@@ -407,8 +406,8 @@ it("shows БД.ОБ as cards by type with every column and the БД.ОП operati
 
   render(<ReferencesPage principal={admin} initialTab="ob" />);
   expect(await screen.findByText("ОБ.015")).toBeInTheDocument();
-  expect(screen.getAllByText("2 моделей · 2 шт.").length).toBeGreaterThan(0);
-  expect(screen.getByRole("button", { name: "Инструмент" })).toBeInTheDocument();
+  expect(screen.getAllByText(/2 модели · 2 шт\./).length).toBeGreaterThan(0);
+  expect(dbTab("Инструмент")).toBeInTheDocument();
   // «Операций» — число операций БД.ОП, что ссылаются на единицу.
   await waitFor(() => expect(within(screen.getByText("ОБ.015").closest("tr") as HTMLElement).getAllByRole("cell").map((cell) => cell.textContent)).toContain("1"));
 
@@ -539,7 +538,7 @@ it("the new record form asks for the essentials first, proposes the inventory nu
     throw new Error(`Unexpected request: ${path}`);
   });
   render(<ReferencesPage principal={admin} initialTab="ob" />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Новая запись" }));
+  fireEvent.click(await screen.findByRole("button", { name: "+ Запись" }));
   await waitFor(() => expect(screen.getByLabelText("Инв. номер")).toHaveValue("ОБ.105"));
   expect(screen.getByLabelText("Тип")).toHaveValue("Оборудование");
   expect(screen.queryByLabelText("Поле Стоимость")).not.toBeVisible();
@@ -655,7 +654,7 @@ it("«Аппликаторы» is a tab of its own; «＋» at an A-code of «К
   });
   window.history.replaceState({}, "", "/");
   render(<ReferencesPage principal={admin} initialTab="ob_applicators" />);
-  expect(await screen.findByRole("button", { name: /^Аппликаторы$/ })).toBeInTheDocument();
+  expect(await findDbTab(/^Аппликаторы$/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Создать запись для кода A8" }));
   expect(await screen.findByLabelText("Тип")).toHaveValue("Аппликаторы");
   expect(screen.getByLabelText("Код в базе терминалов")).toHaveValue("A8");
@@ -676,7 +675,7 @@ it("an M-code and an S-code are applicators too (owner 29.10: M — ОТП, A �
   });
   window.history.replaceState({}, "", "/");
   render(<ReferencesPage principal={admin} initialTab="ob_applicators" />);
-  expect(await screen.findByRole("button", { name: /^Аппликаторы$/ })).toBeInTheDocument();
+  expect(await findDbTab(/^Аппликаторы$/)).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("button", { name: "Создать запись для кода M10" }));
   expect(await screen.findByLabelText("Тип")).toHaveValue("Аппликаторы");
   expect(screen.getByLabelText("Код в базе терминалов")).toHaveValue("M10");
@@ -694,8 +693,106 @@ it("a link from the global search opens its tab and fills the search with the wo
   });
 
   render(<ReferencesPage principal={admin} />);
-  expect(await screen.findByRole("button", { name: /^Коаксиальные разъёмы/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Коаксиальные разъёмы/)).toHaveAttribute("aria-pressed", "true");
   await waitFor(() => expect(screen.getByRole("searchbox")).toHaveValue("sma"));
-  fireEvent.click(screen.getByRole("button", { name: /^Терминалы/ }));
+  openDbTab(/^Терминалы/);
   await waitFor(() => expect(window.location.search).not.toContain("q="));
+});
+
+/* RD8, fix round (reviewer 10.12.2026): copy, rights of coax, «Расходники» create, «Тип контакта» words. */
+const terColumns = ["Product Name", "Series", "Тип контакта", "Артикул контакта (REEL)", "Артикул контакта (BAG)", "Аппликатор", "Поставщик", "Артикул поставщика", "Цена", "Дата цены", "Ссылка"];
+const terRecord = { id: "t1", tab: "ter", display_text: "DS1070", source_sheet: "БД.ТЕР", fields: {
+  "Product Name": "DS1070", Series: "I-DS1070", "Тип контакта": "Female", "Артикул контакта (REEL)": "T-DS1070-SC600", "Артикул контакта (BAG)": "T-DS1070-B",
+  Аппликатор: "A-12", Поставщик: "Платан", "Артикул поставщика": "PL-77", Цена: "3,5", "Дата цены": "01.12.2026", Ссылка: "https://example.test/p" } };
+
+it("«Копировать» does not take the article, the bag article, the supply or the applicator of the source", async () => {
+  const posted: Array<{ tab: string; fields: Record<string, string> }> = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations" && init?.method === "POST") { posted.push(JSON.parse(String(init.body))); return json(terRecord); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [terRecord] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  fireEvent.click(await screen.findByRole("button", { name: "Копировать" }));
+  const form = await screen.findByRole("form", { name: /^Новая запись/ });
+  for (const label of [/^Артикул контакта \(катушка\)/, /^Артикул контакта \(пакет\)/, /^Аппликатор/, /^Поставщик/, /^Артикул поставщика/, /^Цена/, /^Дата цены/, /^Ссылка/]) {
+    expect(within(form).getByLabelText(label)).toHaveValue("");
+  }
+  expect(within(form).getByLabelText(/^Серия/)).toHaveValue("I-DS1070"); // the type's own data is kept
+  fireEvent.change(within(form).getByLabelText(/^Артикул контакта \(катушка\)/), { target: { value: "T-NEW" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(posted).toHaveLength(1));
+  const sent = posted[0].fields;
+  expect(sent["Артикул контакта (REEL)"]).toBe("T-NEW");
+  for (const key of ["Артикул контакта (BAG)", "Аппликатор", "Поставщик", "Артикул поставщика", "Цена", "Дата цены", "Ссылка"]) expect(sent[key]).toBe("");
+  expect(sent.Series).toBe("I-DS1070");
+});
+
+it("«Тип контакта» in the window is a choice of the list's words and stores the sheet's value", async () => {
+  const patched: unknown[] = [];
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path.startsWith("/api/references/tech-operations/") && init?.method === "PATCH") { patched.push(JSON.parse(String(init.body))); return json(terRecord); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: terColumns, records: [terRecord] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  fireEvent.click(await screen.findByText("T-DS1070-SC600"));
+  const type = await screen.findByLabelText(/^Тип контакта/) as HTMLSelectElement;
+  expect(type.tagName).toBe("SELECT");
+  expect(within(type).getByRole("option", { name: "гнездо" })).toBeInTheDocument();
+  expect(type.selectedOptions[0].textContent).toBe("гнездо");
+  fireEvent.change(type, { target: { value: "Male" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
+  await waitFor(() => expect(patched).toEqual([{ edits: [{ field: "Тип контакта", old: "Female", value: "Male" }] }]));
+});
+
+it("coax connectors: «Справочник: добавление» opens the card on a click, only the full editor opens the window", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/cables") return json({ columns: [], counts: { coax: 0, wire: 0, multi: 0, lan: 0 }, rows: [], gauges: [] });
+    if (path.startsWith("/api/references/tech-operations?tab=kab_coax")) return json({ metadata: null, columns: ["Кабель"], records: [] });
+    if (path.startsWith("/api/references/tech-operations?tab=coax")) return json({ metadata: null, columns: ["Артикул", "Провод", "L1"],
+      records: [{ id: "c1", tab: "coax", display_text: "BNC", source_sheet: "БД.КОАКС", fields: { Артикул: "BNC-C58P", Провод: "RG-58", L1: "5" } }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  const setter: Principal = { ...admin, roles: ["operator"], access_level: "operator", permissions: { erpref: "view", erprefadd: "edit" } };
+  const { unmount } = render(<ReferencesPage principal={setter} initialTab="coax" />);
+  fireEvent.click(await screen.findByText("BNC-C58P"));
+  expect(screen.queryByRole("form", { name: /^Запись/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "+ Запись" })).toBeInTheDocument(); // adding stays
+  unmount();
+  render(<ReferencesPage principal={admin} initialTab="coax" />);
+  fireEvent.click(await screen.findByText("BNC-C58P"));
+  expect(await screen.findByRole("form", { name: /^Запись/ })).toBeInTheDocument();
+});
+
+it("«Расходники»: «+ Запись» from the toolbar fills «Группа» with the list's group", async () => {
+  let created: { fields: Record<string, string> } | undefined;
+  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === "/api/references/maps") return json({ suppliers: [], countries: [], gost_awg: [] });
+    if (path === "/api/references/bases") return json({ bases: [] });
+    if (path === "/api/references/tech-operations" && init?.method === "POST") { created = JSON.parse(String(init.body)); return json({ id: "m2", tab: "mat", display_text: "Х", source_sheet: "", fields: {} }); }
+    if (path.startsWith("/api/references/tech-operations?")) return json({ metadata: null, columns: ["Наименование", "Группа"],
+      records: [{ id: "m1", tab: "mat", display_text: "Лента", source_sheet: "", fields: { Наименование: "Лента", Группа: "припой/флюс" } }] });
+    throw new Error(`Unexpected request: ${path}`);
+  });
+  render(<ReferencesPage principal={admin} initialTab="mat_use" />);
+  const add = await screen.findByRole("button", { name: "+ Запись" });
+  await waitFor(() => expect(add).toBeEnabled());
+  fireEvent.click(add);
+  const form = await screen.findByRole("form", { name: /^Новая запись/ });
+  expect(within(form).getByLabelText(/^Группа/)).toHaveValue("припой/флюс");
+  fireEvent.change(within(form).getByLabelText(/^Наименование/), { target: { value: "Трубка" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  await waitFor(() => expect(created?.fields).toEqual({ Наименование: "Трубка", Группа: "припой/флюс" }));
 });

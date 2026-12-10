@@ -15,7 +15,7 @@ import {
   type TechOperationRecord,
 } from "./api";
 import { CATEGORIES, CATEGORY_CELL, cableCategory, cableFamily, compareFamilyGroups } from "./cableCategory";
-import { CABLE_SORT_HINT, SortHint, compareNames, compareNumbers, ethernetCategoryRank, firstNumber } from "./refSort";
+import { CABLE_SORT_HINT, compareNames, compareNumbers, ethernetCategoryRank, firstNumber } from "./refSort";
 import { coaxGroupOf, coaxOtherNames, compareCoaxGroups } from "./coaxFamilies";
 import { coaxArticle, coaxSeries, coaxSupplier, coaxType, seriesRank } from "./CoaxConnectors";
 import { cellFailure, fieldCellEdit, ownCellEdit } from "./CustomColumn";
@@ -299,7 +299,10 @@ export function CableTable({ kind, data, canEdit, onSaved, onError, toolbar, rem
       presets={kind === "coax" ? [{ label: "Без D1–D3", test: (row) => !row.dia }, { label: "Без карточки", test: (row) => !row.card }]
         : rows.some((row) => !field(row, "Наружный диаметр, мм").trim()) ? [{ label: "Без Ø", test: (row) => !field(row, "Наружный диаметр, мм").trim() }] : undefined}
       emptyText={kind === "coax" ? "Коаксиальных кабелей нет — загрузите зеркало БД.ПРОВ и СПР.КАБ или добавьте запись." : "Записей нет."}
-      toolbar={<><SortHint text={CABLE_SORT_HINT[kind]} />{toolbar}{canEdit && !adding && <button type="button" className="secondary small" onClick={() => setAdding(true)}>+ Запись</button>}</>}
+      frame
+      sortHint={CABLE_SORT_HINT[kind]}
+      columnTools={toolbar}
+      primary={canEdit ? <button type="button" className="primary small" disabled={adding} onClick={() => setAdding(true)}>+ Запись</button> : undefined}
     />
   </>;
 }

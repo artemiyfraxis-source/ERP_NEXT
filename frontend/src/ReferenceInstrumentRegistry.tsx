@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { failureText, referencesApi, type InstrumentCategory, type InstrumentKind, type MatingStatus, type ProductionInstrument, type ReferenceInstrumentsResult } from "./api";
 import { AddColumnButton, useColumnRemoval } from "./CustomColumn";
 import { compareCells, DataTable, type DataColumn, type DataPreset } from "./DataTable";
-import { formatDay, formatNumber } from "./format";
+import { countLabel, formatDay, formatNumber } from "./format";
+import { RowActionMenu } from "./RowActionMenu";
 import { InstrumentLabelPrint } from "./InstrumentLabelPrint";
 import { findByNumber, InstrumentWindow, instrumentCategory, instrumentCategoryTitles, previousNumbers } from "./InstrumentWindow";
 import { StatusChip } from "./StatusChip";
@@ -181,25 +182,23 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
     bulkActions: [{ label: "Печать выбранных этикеток", run: (items: InstrumentRow[]) => setLabels([...items]) }],
     filteredActions: [{ label: "Печать этикеток", run: (items: InstrumentRow[]) => setLabels([...items]) }],
   } : {};
-  const toolbar = data?.can_edit_custom ? <AddColumnButton tab="ob_measuring" onAdded={reload} />
-    : <span title="Нужно право правки базы данных"><button type="button" className="secondary small" disabled>+ Столбец</button></span>;
+  // «+ Столбец» — в окне «Колонки» (стандарт списка, RD8); без права правки его там нет.
+  const columnTools = data?.can_edit_custom ? <AddColumnButton tab="ob_measuring" onAdded={reload} /> : undefined;
   // «Прежний номер» — только когда в реестре есть перенумерованные средства (иначе столбец пуст у всех).
   const renamed = instruments.some((item) => previousNumbers(item).length > 0);
   const baseColumns = renamed ? columns : columns.filter((column) => column.key !== "previous_numbers");
 
-  return <div className="panel instrument-registry">
-    <div className="manual-stock-head"><h2>Средства измерений</h2>
-      {data && <span className="tnum">{formatNumber(data.count)} записей · {formatNumber(data.quantity)} шт.</span>}
-      {canEditIdentity && <div className="header-actions">
-        <button type="button" className="secondary small" onClick={() => openNew("Средство измерений")}>+ Средство измерений</button>
-        <button type="button" className="secondary small" onClick={() => openNew("Средство измерений", null, "ИО")}>+ Испытательное оборудование</button>
-        <button type="button" className="secondary small" onClick={() => openNew("Принадлежность")}>+ Общая принадлежность</button>
-      </div>}
-    </div>
+  // «+ Запись ▾»: средство измерений, испытательное оборудование или общая принадлежность — одна главная кнопка списка.
+  const primary = canEditIdentity ? <RowActionMenu label="Новая запись: что добавить" caption="+ Запись ▾" buttonClass="primary small" items={[
+    { label: "Средство измерений", run: () => openNew("Средство измерений") },
+    { label: "Испытательное оборудование", run: () => openNew("Средство измерений", null, "ИО") },
+    { label: "Общая принадлежность", run: () => openNew("Принадлежность") },
+  ]} /> : undefined;
+
+  return <div className="instrument-registry">
     {error && <div className="error-banner" role="alert">{error}
       {!data && <button type="button" className="secondary small" onClick={() => { setLoading(true); void reload().catch(() => undefined); }}>Повторить</button>}
     </div>}
-    <div className="instrument-legend">Поверка или аттестация до: <span className="is-overdue">просрочена</span> · <span className="is-soon">осталось до 30 дней</span></div>
     <DataTable label="Средства измерений" storageKey={tableKey} sharedKey="ob_measuring"
         rows={rows} {...labelActions}
         columns={[...baseColumns, ...ownColumns]}
@@ -208,8 +207,10 @@ export function ReferenceInstrumentRegistry({ onCount }: { onCount?: (count: num
         searchLabel="Найти средство измерений" searchPlaceholder="Инв. №, наименование, заводской №…"
         searchText={(item) => [item.instrument_type, item.manufacturer, item.doc_designation, item.warehouse_grn, item.parentLabel, ...previousNumbers(item)]}
         exportName="Средства измерений"
-        emptyText={canEditIdentity ? "Средств измерений нет — добавьте первое кнопкой «+ Средство измерений»." : "Средств измерений нет."}
-        toolbar={toolbar} />
+        emptyText={canEditIdentity ? "Средств измерений нет — добавьте первое кнопкой «+ Запись»." : "Средств измерений нет."}
+        frame primary={primary} columnTools={columnTools}
+        footNote={<>{data ? `${countLabel(data.count, ["запись", "записи", "записей"])} · ${formatNumber(data.quantity)} шт. · ` : ""}
+          поверка или аттестация до: <span className="is-overdue">просрочена</span>, <span className="is-soon">осталось до 30 дней</span></>} />
     {removal.dialog}
     {data && !data.can_edit_custom && <p className="muted-text">Столбцы и их значения доступны для просмотра. Для изменения нужно право правки базы данных.</p>}
     {opened && data && <InstrumentWindow key={opened.record?.id ?? `new:${opened.kind}:${opened.category}:${opened.parentId}`} instrument={opened.record}

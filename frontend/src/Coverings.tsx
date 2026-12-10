@@ -4,7 +4,6 @@ import { DataTable, type CellValue, type DataCellEdit, type DataColumn, type Dat
 import { AddColumnButton, fieldCellEdit, filledIn, ownCellEdit, useColumnRemoval } from "./CustomColumn";
 import { PageWindow } from "./PageWindow";
 import { fieldTitle } from "./referenceLabels";
-import { SortHint } from "./refSort";
 import { failureText, referencesApi, type CoveringGroup, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord, type TechOperationResult } from "./api";
 
 /* Independent «Термоусадка» and «Оболочки» storage catalogs share the block layout and record editor.
@@ -376,10 +375,10 @@ export function CoveringsTable({ tab = "cov", revision = 0, canEdit, onCount, on
           <button type="button" className="secondary small" disabled={busy || !records.has(row.id)} onClick={() => startEdit(records.get(row.id)!)}>Править запись</button></>}
       </> : undefined}
       emptyText="Ничего не найдено"
-      toolbar={<><SortHint text={tab === "heat_shrink" ? "вид, размер, затем наименование" : "размер, затем наименование"} />{canEdit && <>
-        <AddColumnButton tab={tab} onAdded={changed} />
-        <button type="button" className="secondary small" onClick={() => startEdit(null)}>+ Запись</button>
-      </>}</>}
+      frame
+      sortHint={tab === "heat_shrink" ? "вид, размер, затем наименование" : "размер, затем наименование"}
+      columnTools={canEdit ? <AddColumnButton tab={tab} onAdded={changed} /> : undefined}
+      primary={canEdit ? <button type="button" className="primary small" onClick={() => startEdit(null)}>+ Запись</button> : undefined}
     />
     {removal.dialog}
     {editing && <PageWindow label={editing.original ? "Правка записи" : "Новая запись"} width={920} close={closeEditor}>

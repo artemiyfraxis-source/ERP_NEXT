@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage, type DbTab } from "./ReferencesPage";
 import type { Principal, TechOperationRecord } from "./api";
 import { blockLines } from "./test/blocks";
+import { dbTab, inColumns } from "./test/dbTabs";
 
 /* «База данных» по всей базе (владелец 14.10: «пройдись по базе в целом, улучши её»): правка ячеек по месту тем же
    путём, что окно записи (со старым значением), «+ Столбец» и «Удалить столбец», быстрые отборы «Без …», порядок по
@@ -107,9 +108,9 @@ it("Терминалы: plain cells are edited in place with the old value; the 
   // После записи таблица перечитывается с сервера.
   await waitFor(() => expect(calls.filter((call) => call.path.startsWith("/api/references/tech-operations?tab=ter")).length).toBe(2));
 
-  // Щелчок по ключевой ячейке по-прежнему открывает карточку контакта.
+  // RD8: щелчок по строке у того, кто правит, открывает окно записи.
   fireEvent.click(screen.getByText("39000038"));
-  expect(await screen.findByRole("button", { name: "Править запись" })).toBeInTheDocument();
+  expect(await screen.findByRole("dialog", { name: /^Запись:/ })).toBeInTheDocument();
 });
 
 it("Терминалы: grouped by connector series (catalogue, else the row's «Series»), chips «Без высоты обжима» and «Без аппликатора»", async () => {
@@ -132,12 +133,11 @@ it("Терминалы: «+ Столбец» is offered; an own column shows at 
   const calls = mockDb({ terOwn: ["Полка"], ter: TER.map((item) => ({ ...item, fields: { ...item.fields, Полка: item.id === "t1" ? "А-1" : "" } })) });
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("39000038");
-  expect(screen.getByRole("button", { name: "+ Столбец" })).toBeInTheDocument();
+  expect(inColumns("+ Столбец")).toBeInTheDocument();
   expect(headers()).toContain("Полка");
   expect(cellOf("39000038", "Полка")).toHaveClass("dt-editable");
 
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Полка" }));
+  fireEvent.click(inColumns("Удалить столбец: Полка"));
   const dialog = screen.getByRole("dialog", { name: "Удалить столбец" });
   expect(within(dialog).getByText(/записей — 1/)).toBeInTheDocument();
   expect(dialog.textContent).toContain("в журнале");
@@ -151,7 +151,7 @@ it("Терминалы: an empty own column is removed after the confirm and the
   const calls = mockDb({ terOwn: ["Полка"], ter: TER.map((item) => ({ ...item, fields: { ...item.fields, Полка: "" } })) });
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("39000038");
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+  inColumns("Удалить столбец: Полка");
   // Свой столбец — единственный с «Удалить»: колонки листа не удаляются.
   expect(screen.getAllByRole("button", { name: /^Удалить столбец:/ })).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Полка" }));
@@ -167,8 +167,8 @@ it("Терминалы: a viewer gets no editable cells, no «+ Столбец»
   render(<ReferencesPage principal={viewer} initialTab="ter" />);
   await screen.findByText("39000038");
   expect(document.querySelector("td.dt-editable")).toBeNull();
-  expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
+  expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^Удалить столбец/ })).toBeNull();
 });
 
@@ -182,7 +182,7 @@ it("«Расходники» — only solders and fluxes (owner 17.10): other gr
 
   expect(headers()).not.toContain("Группа"); // группа — заголовок группы строк, не колонка
   for (const fixed of ["Наименование", "Закупок"]) expect(cellOf("Припой ПОС61 1,0 мм", fixed)).not.toHaveClass("dt-editable");
-  expect(screen.getByRole("button", { name: "+ Столбец" })).toBeInTheDocument();
+  expect(inColumns("+ Столбец")).toBeInTheDocument();
   typeInCell(cellOf("Припой ПОС61 1,0 мм", "Производитель"), "Изагри");
   await waitFor(() => expect(calls.find((call) => call.method === "PATCH")?.body).toEqual({ edits: [{ field: "Производитель", old: "Felder", value: "Изагри" }] }));
 
@@ -190,12 +190,11 @@ it("«Расходники» — only solders and fluxes (owner 17.10): other gr
   expect(screen.getByText("Флюс ФКСп")).toBeInTheDocument();
   expect(screen.queryByText("Припой ПОС61 1,0 мм")).toBeNull();
 
-  const nav = screen.getByRole("navigation", { name: "Вкладки базы данных" });
-  const count = (name: string) => within(nav).getByRole("button", { name: new RegExp(`^${name}`) }).querySelector(".db-tab-count")?.textContent;
+  const count = (name: string) => dbTab(new RegExp(`^${name}`)).querySelector(".rf-tab-count")?.textContent;
   await waitFor(() => expect(count("Оболочки")).toBe("1"));
   expect(count("Термоусадка")).toBe("2");
   expect(count("Расходники")).toBe("2");
-  expect(within(nav).queryByRole("button", { name: /^Крепёж и тройники/ })).toBeNull();
+  expect(() => dbTab(/^Крепёж и тройники/)).toThrow();
 });
 
 it("Домен → поставщик: sorted by domain with new empty rows last; a column pasted from Excel fills every row before one save", async () => {
@@ -221,7 +220,7 @@ it("Домен → поставщик: sorted by domain with new empty rows last
   Object.defineProperty(paste, "clipboardData", { value: { getData: () => "Альфа-М\r\nЧипДип ООО\r\nЗета-Т\r\n" } });
   fireEvent(first, paste);
   await screen.findByText("Зета-Т", { selector: "td" });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить справочники" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить \d+\sправ/ }));
   await waitFor(() => expect(payload).toEqual({
     suppliers: [{ key: "zeta.ru", value: "Зета-Т" }, { key: "", value: "" }, { key: "alfa.ru", value: "Альфа-М" }, { key: "chipdip.ru", value: "ЧипДип ООО" }],
     countries: [], gost_awg: [],

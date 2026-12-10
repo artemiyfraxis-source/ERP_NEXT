@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, expect, it, vi } from "vitest";
 import { ReferencesPage } from "./ReferencesPage";
 import type { Principal } from "./api";
+import { openDbTab } from "./test/dbTabs";
 
 const admin: Principal = {
   user: { id: "10000000-0000-0000-0000-000000000001", email: "admin@example.test", name: "Администратор", department: "ERP" },
@@ -59,7 +60,7 @@ it("БД.ОБ: the card shows the kind, a supporting unit lists what it serves, 
   expect(within(card).getByText("Обслуживают")).toBeInTheDocument();
   fireEvent.click(within(card).getByRole("button", { name: "Закрыть карточку" }));
 
-  fireEvent.click(screen.getByRole("button", { name: /^Оборудование обеспечивающее$/ }));
+  openDbTab(/^Оборудование обеспечивающее$/);
   await waitFor(() => expect(screen.queryByText("ОБ.010")).toBeNull());
   fireEvent.click(await screen.findByText("ОБ.200"));
   card = screen.getByRole("dialog", { name: "Карточка оборудования" });
@@ -77,7 +78,7 @@ it("БД.ОБ: the kind and «Обслуживает» are written by id", async
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/equipment-models/m1/role", method: "PUT", body: { role: "supporting" } }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "Карточка оборудования" })).getByRole("button", { name: "Закрыть карточку" }));
 
-  fireEvent.click(screen.getByRole("button", { name: /^Оборудование обеспечивающее$/ }));
+  openDbTab(/^Оборудование обеспечивающее$/);
   fireEvent.click(await screen.findByText("ОБ.200"));
   const card = screen.getByRole("dialog", { name: "Карточка оборудования" });
   fireEvent.click(within(card).getByRole("button", { name: "Выбрать машины" }));
@@ -95,8 +96,9 @@ it("БД.ОБ: «Без привязки» lists the unresolved cells and the un
     roles_unconfirmed: [modelInfo("m2", "supporting", false, { name: "Компрессор", display: "Компрессор", unit_ids: ["c1"], inventory_numbers: ["ОБ.200"] })],
   });
   render(<ReferencesPage principal={admin} initialTab="ob" />);
-  const tab = await screen.findByRole("checkbox", { name: /Без привязки/ });
-  await waitFor(() => expect(tab.parentElement).toHaveTextContent("2"));
+  // RD8: «Без привязки · N» — a chip in the list's toolbar
+  const tab = await screen.findByRole("button", { name: /^Без привязки/ });
+  await waitFor(() => expect(tab).toHaveTextContent("2"));
   fireEvent.click(tab);
   expect(screen.getByText("Неведомый станок")).toBeInTheDocument();
   expect(screen.getByText("нет такой модели")).toBeInTheDocument();

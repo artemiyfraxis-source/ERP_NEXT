@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { api, failureText, type Principal } from "./api";
-import { DataTable, type DataColumn } from "./DataTable";
+import { DataTable, type DataColumn, type FrameMenuItem } from "./DataTable";
 import { hasAccess } from "./navigation";
 import { PageWindow } from "./PageWindow";
 import { fieldTitle } from "./referenceLabels";
@@ -90,16 +90,18 @@ function fileBase64(file: File): Promise<string> {
   });
 }
 
-/** Кнопки вкладки: «Скачать для правки» — всем, кто видит базу; «Загрузить исправленную» — тем, кто её правит. */
-export function ReferenceRoundtrip({ tab, principal, onApplied }: {
+/** «Скачать для правки» — всем, кто видит базу; «Загрузить исправленную» — тем, кто её правит. Пункты для меню
+ *  «Excel ▾» списка (`items`, RD8) и то, что должно оставаться на странице (`element`: поле выбора файла, ошибка, окно
+ *  проверки файла), — отдельно: меню закрывается, окно проверки остаётся. */
+export function useReferenceRoundtrip({ tab, principal, onApplied }: {
   tab: string; principal: Principal; onApplied: () => void;
-}) {
+}): { items: FrameMenuItem[]; element: ReactNode } {
   const input = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [upload, setUpload] = useState<{ name: string; content: string } | null>(null);
   const target = TARGETS[tab];
-  if (!target || !hasAccess(principal.permissions, "erpref")) return null;
+  if (!target || !hasAccess(principal.permissions, "erpref")) return { items: [], element: null };
   const { table, kind = "" } = target;
   const canLoad = principal.permissions.erpref === "edit"
     && (!BUYER_TABLES.includes(table) || principal.permissions.procurement === "edit");
@@ -130,16 +132,29 @@ export function ReferenceRoundtrip({ tab, principal, onApplied }: {
     }
   }
 
-  return <>
-    <button type="button" className="secondary small" disabled={busy} onClick={() => void download()}
-      title="Таблица .xlsx: все поля вкладки и «ID записи» — поправьте и загрузите обратно">{busy ? "Готовлю файл…" : "Скачать для правки"}</button>
-    {canLoad && <>
-      <button type="button" className="secondary small" onClick={() => input.current?.click()}>Загрузить исправленную</button>
-      <input ref={input} type="file" hidden aria-label="Исправленная таблица .xlsx" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void pick(event)} />
-    </>}
-    {error && <span className="tone-danger" role="alert">{error}</span>}
+  const items: FrameMenuItem[] = [
+    { label: busy ? "Готовлю файл…" : "Скачать для правки (.xlsx)", disabled: busy, onSelect: () => void download() },
+    ...(canLoad ? [{ label: "Загрузить исправленную…", onSelect: () => input.current?.click() }] : []),
+  ];
+  return { items, element: <>
+    {canLoad && <input ref={input} type="file" hidden aria-label="Исправленная таблица .xlsx" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onChange={(event) => void pick(event)} />}
+    {error && <div className="error-banner" role="alert">{error}</div>}
     {upload && <RoundtripWindow table={table} fileName={upload.name} content={upload.content}
       close={() => setUpload(null)} onApplied={onApplied} />}
+  </> };
+}
+
+const BUTTON_WORDS: Record<string, string> = { "Скачать для правки (.xlsx)": "Скачать для правки", "Загрузить исправленную…": "Загрузить исправленную" };
+
+/** Те же действия кнопками (там, где у списка нет меню «Excel ▾»). */
+export function ReferenceRoundtrip(props: { tab: string; principal: Principal; onApplied: () => void }) {
+  const { items, element } = useReferenceRoundtrip(props);
+  if (!items.length) return null;
+  return <>
+    {items.map((item) => <button key={item.label} type="button" className="secondary small" disabled={item.disabled} onClick={item.onSelect}
+      title={item.label.startsWith("Скачать") ? "Таблица .xlsx: все поля вкладки и «ID записи» — поправьте и загрузите обратно" : undefined}>
+      {BUTTON_WORDS[item.label] ?? item.label}</button>)}
+    {element}
   </>;
 }
 

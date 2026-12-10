@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProductionInstrument, ReferenceInstrumentsResult } from "./api";
 import { ReferenceInstrumentRegistry } from "./ReferenceInstrumentRegistry";
+import { inColumns } from "./test/dbTabs";
 
 const base = "/api/references/instruments";
 const instrument: ProductionInstrument = {
@@ -81,14 +82,14 @@ it("lists all 118 canonical records without collapsing repeated models and count
     inventory_number: `СИ.${String(index + 1).padStart(3, "0")}`, quantity: index === 0 ? 2 : 1,
   }));
   const { onCount, requests } = setup({ instruments: rows, count: 118, quantity: "119" });
-  expect(await screen.findByText("118 записей · 119 шт.")).toBeInTheDocument();
+  expect(await screen.findByText(/118 записей · 119 шт\./)).toBeInTheDocument();
   expect(screen.getAllByRole("row")).toHaveLength(119);
   expect(screen.getByText("СИ.118")).toBeInTheDocument();
   expect(screen.getAllByText("Линейка", { selector: "td .instrument-name" })).toHaveLength(118);
   expect(onCount).toHaveBeenCalledWith(118, 119);
-  expect(screen.getByRole("button", { name: "+ Столбец" })).toBeEnabled();
+  expect(inColumns("+ Столбец")).toBeEnabled();
   expect(screen.getByRole("button", { name: /Колонки/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Excel" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Excel/ })).toBeInTheDocument();
   expect(requests.every((request) => !request.path.startsWith("/api/production"))).toBe(true);
 });
 
@@ -165,7 +166,9 @@ it("disables passport editing for a reference editor while retaining editable cu
 
 it("keeps all editing disabled with visible reasons when both capabilities are absent", async () => {
   setup({ can_edit_custom: false, can_edit_identity: false });
-  expect(await screen.findByRole("button", { name: "+ Столбец" })).toBeDisabled();
+  // RD8: without the right «+ Столбец» is not offered in «Колонки»
+  fireEvent.click(await screen.findByRole("button", { name: "Колонки" }));
+  expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   fireEvent.click(await screen.findByText("СИ.001"));
   const dialog = screen.getByRole("dialog", { name: "Средство измерений: Линейка" });
   expect(within(dialog).queryByRole("button", { name: "Изменить" })).not.toBeInTheDocument();
@@ -313,15 +316,16 @@ it("saves a custom-only change without revalidating an incomplete imported passp
 it("offers adding and label printing only to who edits the passport («ОТК»), and shows one flat list to everyone", async () => {
   const view = setup({ can_edit_identity: false });
   await screen.findByText("СИ.001");
-  expect(screen.queryByRole("button", { name: "+ Средство измерений" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "+ Общая принадлежность" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Новая запись: что добавить" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Печать этикеток" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "По приборам" })).not.toBeInTheDocument();
   expect(screen.getByText("просрочена")).toBeInTheDocument();
   view.unmount();
   setup({ can_edit_identity: true });
   await screen.findByText("СИ.001");
-  expect(screen.getByRole("button", { name: "+ Средство измерений" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "+ Общая принадлежность" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Новая запись: что добавить" }));
+  expect(screen.getByRole("menuitem", { name: "Средство измерений" })).toBeEnabled();
+  expect(screen.getByRole("menuitem", { name: "Общая принадлежность" })).toBeEnabled();
+  fireEvent.keyDown(document, { key: "Escape" });
   expect(screen.getByRole("button", { name: "Печать этикеток" })).toBeInTheDocument();
 });

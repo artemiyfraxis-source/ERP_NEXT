@@ -6,6 +6,7 @@ import type { DataColumn } from "./DataTable";
 import type { Principal, TechOperationRecord } from "./api";
 import { lugFamily, lugRows, mergeLugColumns } from "./lugList";
 import { blockLines, listHeads } from "./test/blocks";
+import { inColumns } from "./test/dbTabs";
 
 /* «Наконечники» (владелец 26.10.2026: «тип наконечник, а не терминал… в другую БД — наконечники»): своя вкладка сразу
    за «Терминалами», только строки БД.ТЕР со списком «lug» и их столбцы; «Терминалы» просят у сервера только контакты;
@@ -62,7 +63,7 @@ it("«Наконечники» stands right after «Терминалы» with it
   render(<ReferencesPage principal={admin} initialTab="ter" />);
   await screen.findByText("SXH-001T-P0.6");
 
-  const chips = within(screen.getByRole("navigation", { name: "Вкладки базы данных" })).getAllByRole("button").map((button) => button.textContent);
+  const chips = within(screen.getByRole("navigation", { name: "Вкладки группы" })).getAllByRole("button").map((button) => button.textContent);
   const at = chips.findIndex((text) => text?.startsWith("Терминалы"));
   expect(chips[at + 1]).toBe("Наконечники3");
   expect(calls.some((call) => call.path.includes("tab=ter") && !call.path.includes("ter_kind"))).toBe(true);
@@ -88,7 +89,7 @@ it("«Наконечники»: only lugs, in blocks by family, size then articl
   expect(within(rows[0]).getAllByRole("cell")[3].textContent).toBe("0,5–1,5");
   expect(within(rows[0]).getAllByRole("cell")[4].textContent).toBe("20–16");
   // its own «+ Столбец»: «Наконечники» is its own table (owner 28.10.2026), a column added here is not the terminals'
-  expect(screen.getByRole("button", { name: "+ Столбец" })).toBeInTheDocument();
+  expect(inColumns("+ Столбец")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Без аппликатора · 1/ })).toBeInTheDocument();
 });
 
@@ -135,11 +136,12 @@ it("legacy personal and shared lug layouts cannot restore the packaging split; b
   expect(listHeads().map((head) => head.textContent?.trim())).toEqual(["Производитель", "Артикул"]);
   expect(window.localStorage.getItem("erp-table:db:lug")).toBe(JSON.stringify(legacy));
   fireEvent.click(article);
-  expect(screen.getByRole("textbox", { name: "Поле terArticle" })).toHaveValue("НКИ-1");
-  expect(screen.getByRole("textbox", { name: "Поле terArticleBag" })).toHaveValue("НКИ-2");
-  expect(screen.queryByRole("textbox", { name: "Поле __article" })).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "Поле terArticleBag" }), { target: { value: "НКИ-3" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  // RD8: the record window — fields under their captions, grouped
+  expect(screen.getByRole("textbox", { name: "Артикул контакта" })).toHaveValue("НКИ-1");
+  expect(screen.getByRole("textbox", { name: "Артикул BAG (россыпь)" })).toHaveValue("НКИ-2");
+  expect(screen.queryByRole("textbox", { name: /__article/ })).toBeNull();
+  fireEvent.change(screen.getByRole("textbox", { name: "Артикул BAG (россыпь)" }), { target: { value: "НКИ-3" } });
+  fireEvent.click(screen.getByRole("button", { name: /^Сохранить 1\sправку$/ }));
   await waitFor(() => expect(calls.find((call) => call.method === "PATCH")).toEqual({
     path: "/api/references/tech-operations/both", method: "PATCH", body: { edits: [{ field: "terArticleBag", old: "НКИ-2", value: "НКИ-3" }] },
   }));
@@ -153,11 +155,21 @@ it("«Наконечники»: a row opens its window, «Перенести в�
   const select = await screen.findByRole("combobox", { name: "Перенести в" });
   fireEvent.change(select, { target: { value: "ter" } });
   expect(screen.getByText("Строка перейдёт в «Терминалы», её значения сохранятся; у базы свои столбцы.")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить запись" }));
+  fireEvent.click(screen.getByRole("button", { name: "Перенести в «Терминалы»" }));
 
   await waitFor(() => expect(calls.find((call) => call.method === "PUT")).toEqual({
     path: "/api/references/tech-operations/l2/tab", method: "PUT", body: { tab: "ter" } }));
   expect(await screen.findByText("Запись перенесена в «Терминалы»")).toBeInTheDocument();
+});
+
+it("the address keeps the open tab (REFA-08): a reload or a copied link opens the same tab", async () => {
+  mockDb();
+  window.history.replaceState({}, "", "/?section=references&tab=ter");
+  render(<ReferencesPage principal={admin} initialTab="ter" />);
+  await screen.findByText("SXH-001T-P0.6");
+  fireEvent.click(screen.getByRole("button", { name: "Наконечники" }));
+  await waitFor(() => expect(new URLSearchParams(window.location.search).get("tab")).toBe("lug"));
+  expect(new URLSearchParams(window.location.search).get("section")).toBe("references");
 });
 
 it("lugRows: family, then the smaller section, then the article; a row without a family goes last", () => {

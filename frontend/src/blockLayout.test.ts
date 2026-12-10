@@ -88,3 +88,23 @@ describe("column widths of a list in blocks", () => {
     expect(chunksOf([], 2)).toEqual([]);
   });
 });
+
+describe("the slack of a list that fits (RD8: «таблица на всю ширину, запас — текстовым колонкам»)", () => {
+  it("gives the text columns room up to their longest text first, then the rest in proportion; numbers keep their width", () => {
+    const natural = new Map([["name", 200], ["note", 100], ["num", 60]]);
+    const full = new Map([["name", 300], ["note", 100]]);
+    const { widths, wide } = levelWidths(natural, new Set(["name", "num"]), [{ keys: ["name", "note", "num"], taken: 0 }], 1000, new Map(), full);
+    expect(widths.get("num")).toBe(60);
+    expect(widths.get("name")).toBeGreaterThanOrEqual(300); // the name cut at its typical width gets its whole text
+    expect((widths.get("name") ?? 0) + (widths.get("note") ?? 0) + 60).toBeGreaterThan(990);
+    expect((widths.get("name") ?? 0) + (widths.get("note") ?? 0) + 60).toBeLessThanOrEqual(1000);
+    expect(wide).toEqual([null]);
+  });
+
+  it("leaves a list that has to be cut as it was", () => {
+    const natural = new Map([["a", 600], ["b", 600]]);
+    const plain = levelWidths(natural, new Set(), [{ keys: ["a", "b"], taken: 0 }], 900);
+    const filled = levelWidths(natural, new Set(), [{ keys: ["a", "b"], taken: 0 }], 900, new Map(), new Map([["a", 800], ["b", 800]]));
+    expect([...filled.widths]).toEqual([...plain.widths]);
+  });
+});
