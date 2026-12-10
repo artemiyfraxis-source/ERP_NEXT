@@ -1,49 +1,107 @@
-import { useEffect, useState } from "react";
-import { productionApi, type ProductionAbsence, type ProductionOperator, type ProductionShift, type ProductionSkill } from "./api";
-import { formatDay } from "./format";
+import { useEffect, useMemo, useState } from "react";
+import { ApiError, failureText, productionApi, type ProductionAbsence, type ProductionOperator, type ProductionShift, type ProductionSkill } from "./api";
+import { parseDecimal } from "./decimalInput";
+import { formatDay, formatNumber, plural } from "./format";
 import { PageWindow } from "./PageWindow";
+import { saveSkillsTogether, type SkillRow } from "./productionSkillsApi";
+import "./productionSkills.css";
+
+const DEFAULT_SHIFT: ProductionShift = {
+  weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30",
+  breaks: [["13:00", "13:30"]], effective_hours: "7",
+};
+
+/** «7,5» / «7.5» → 7.5; иначе текст ошибки под полем (сервер: больше 0, не больше 24, два знака). */
+export function hoursError(text: string): string {
+  const value = parseDecimal(text);
+  if (value === null) return "Введите число часов, например 7,5";
+  if (value <= 0 || value > 24) return "Больше 0 и не больше 24 ч";
+  if (Math.round(value * 100) !== value * 100) return "Не больше двух знаков после запятой";
+  return "";
+}
+
+/** Коэффициент скорости: «1,2» / «1.2» → 1.2; иначе текст ошибки (сервер: больше 0, не больше 100, шесть знаков). */
+export function coefficientError(text: string): string {
+  const value = parseDecimal(text);
+  if (value === null) return "не число";
+  if (value <= 0 || value > 100) return "больше 0, до 100";
+  if (Math.round(value * 1e6) !== value * 1e6) return "много знаков";
+  return "";
+}
+
+/** Отсутствия одного человека, которые пересекаются по датам (проход 08.12, M3: предупредить до сохранения). */
+export function overlappingAbsences(absences: ProductionAbsence[]): Array<[ProductionAbsence, ProductionAbsence]> {
+  const pairs: Array<[ProductionAbsence, ProductionAbsence]> = [];
+  absences.forEach((left, index) => absences.slice(index + 1).forEach((right) => {
+    if (left.operator_id === right.operator_id && left.from_date <= right.to_date && right.from_date <= left.to_date) {
+      pairs.push(left.from_date <= right.from_date ? [left, right] : [right, left]);
+    }
+  }));
+  return pairs;
+}
+
+const calendarSnapshot = (holidays: string[], absences: ProductionAbsence[], shift: ProductionShift) => JSON.stringify([holidays, absences, shift]);
 
 export function CalendarForm({ operators, close }: { operators: ProductionOperator[]; close: () => void }) {
   const [holidays, setHolidays] = useState<string[]>([]);
   const [absences, setAbsences] = useState<ProductionAbsence[]>([]);
   const [holiday, setHoliday] = useState("");
-  const [operatorId, setOperatorId] = useState(operators[0]?.id ?? "");
+  const [picked, setOperatorId] = useState("");
+  // Список людей может прийти позже окна: пока ничего не выбрано — первый из списка.
+  const operatorId = picked || operators[0]?.id || "";
   const [kind, setKind] = useState("Отпуск");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
-  const [shift, setShift] = useState<ProductionShift>({
-    weekdays: [0, 1, 2, 3, 4], start: "09:00", finish: "17:30",
-    breaks: [["13:00", "13:30"]], effective_hours: "7",
-  });
+  const [stale, setStale] = useState(false);
+  const [shift, setShift] = useState<ProductionShift>(DEFAULT_SHIFT);
+  // «Чистое время» набирается текстом: «7,5» — семь с половиной часов в любом браузере (type=number терял запятую).
+  const [hoursText, setHoursText] = useState(formatNumber(DEFAULT_SHIFT.effective_hours, { digits: 2 }));
+  const hoursProblem = hoursError(hoursText);
 
   // Walk 09.12: an absence added and the window closed without «Сохранить календарь» was lost silently — closing with
   // changes asks in an ERP window.
   const [loaded, setLoaded] = useState("");
   const [asking, setAsking] = useState(false);
-  const snapshot = JSON.stringify([holidays, absences, shift]);
-  const dirty = loaded !== "" && snapshot !== loaded;
+  const dirty = loaded !== "" && (calendarSnapshot(holidays, absences, shift) !== loaded || Boolean(hoursProblem));
   const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
-  useEffect(() => {
+
+  function load() {
+    setBusy(true); setError(""); setStale(false);
     productionApi.calendar()
       .then((result) => {
-        const shiftNow = result.shift ?? shift;
+        const shiftNow = result.shift ?? DEFAULT_SHIFT;
         setHolidays(result.holidays); setAbsences(result.absences); setShift(shiftNow);
-        setLoaded(JSON.stringify([result.holidays, result.absences, shiftNow]));
+        setHoursText(formatNumber(shiftNow.effective_hours, { digits: 2 }));
+        setLoaded(calendarSnapshot(result.holidays, result.absences, shiftNow));
       })
-      .catch((reason) => { setLoaded(JSON.stringify([[], [], shift])); setError(reason instanceof Error ? reason.message : "Календарь не загружен"); })
+      .catch((reason) => { setLoaded(calendarSnapshot([], [], DEFAULT_SHIFT)); setError(failureText(reason, "Календарь не загружен")); })
       .finally(() => setBusy(false));
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }
+  useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function changeHours(text: string) {
+    setHoursText(text);
+    const value = parseDecimal(text);
+    if (!hoursError(text) && value !== Number(shift.effective_hours)) setShift((current) => ({ ...current, effective_hours: String(value) }));
+  }
 
   async function save() {
-    setBusy(true);
-    setError("");
+    if (hoursProblem) return;
+    setBusy(true); setError(""); setStale(false);
     try {
+      // Другой компьютер мог записать календарь, пока окно было открыто: тогда не затираем его правки.
+      const fresh = await productionApi.calendar();
+      if (loaded && calendarSnapshot(fresh.holidays, fresh.absences, fresh.shift ?? DEFAULT_SHIFT) !== loaded) {
+        setStale(true);
+        setError("Календарь изменён на другом компьютере — ваши правки не записаны. Загрузите календарь заново.");
+        return;
+      }
       await productionApi.saveCalendar(holidays, absences, shift);
       close();
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Календарь не сохранён");
+      setError(failureText(reason, "Календарь не сохранён"));
     } finally {
       setBusy(false);
     }
@@ -62,118 +120,294 @@ export function CalendarForm({ operators, close }: { operators: ProductionOperat
   const sortedAbsences = absences.map((absence, index) => ({ absence, index }))
     .sort((left, right) => left.absence.from_date.localeCompare(right.absence.from_date));
   const operatorName = (id: string) => operators.find((operator) => operator.id === id)?.name ?? "Сотрудник не в списке";
+  const absenceName = (absence: ProductionAbsence) => absence.operator_name ?? operatorName(absence.operator_id);
+  const period = (absence: ProductionAbsence) => absence.from_date === absence.to_date
+    ? formatDay(absence.from_date) : `${formatDay(absence.from_date)}–${formatDay(absence.to_date)}`;
+  const overlaps = overlappingAbsences(absences);
   const toggleDay = (day: number) => setShift({ ...shift, weekdays: shift.weekdays.includes(day) ? shift.weekdays.filter((value) => value !== day) : [...shift.weekdays, day].sort() });
 
-  return <PageWindow label="Календарь цеха" close={requestClose}><div className="panel production-calendar">
-    <div className="manual-stock-head"><h2>Календарь цеха</h2><button className="link-button" onClick={requestClose}>Закрыть</button></div>
-    {error && <div className="error-banner" role="alert">{error}</div>}
-    <section className="calendar-block" aria-label="Смена">
-      <h3>Смена</h3>
-      <div className="form-grid">
-        <label>Начало<input aria-label="Начало смены" type="time" value={shift.start} onChange={(event) => setShift({ ...shift, start: event.target.value })} /></label>
-        <label>Конец<input aria-label="Конец смены" type="time" value={shift.finish} onChange={(event) => setShift({ ...shift, finish: event.target.value })} /></label>
-        <label>Перерыв с<input aria-label="Перерыв с" type="time" value={shift.breaks[0]?.[0] ?? ""} onChange={(event) => setShift({ ...shift, breaks: event.target.value || shift.breaks[0]?.[1] ? [[event.target.value, shift.breaks[0]?.[1] ?? ""]] : [] })} /></label>
-        <label>Перерыв до<input aria-label="Перерыв до" type="time" value={shift.breaks[0]?.[1] ?? ""} onChange={(event) => setShift({ ...shift, breaks: shift.breaks[0]?.[0] || event.target.value ? [[shift.breaks[0]?.[0] ?? "", event.target.value]] : [] })} /></label>
-        <label title="Без обеда и мелких перерывов: они размазываются по всей смене">Чистое время, ч<input aria-label="Эффективные часы" type="number" min="0.25" max="24" step="0.25" value={shift.effective_hours} onChange={(event) => setShift({ ...shift, effective_hours: event.target.value })} /></label>
-        <div className="field-group weekdays" role="group" aria-label="Рабочие дни"><span>Рабочие дни</span>
-          <div className="seg-tabs weekday-toggles">{["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((label, day) => <button type="button" key={label} className={shift.weekdays.includes(day) ? "on" : undefined} aria-pressed={shift.weekdays.includes(day)} onClick={() => toggleDay(day)}>{label}</button>)}</div>
+  return <PageWindow label="Календарь цеха" width={960} close={requestClose}><div className="psk-window production-calendar">
+    <header className="psk-head"><div><h2>Календарь цеха</h2></div><button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button></header>
+    <div className="pcal-body">
+      <section className="calendar-block" aria-label="Смена">
+        <h3>Смена</h3>
+        <div className="form-grid">
+          <label>Начало<input aria-label="Начало смены" type="time" value={shift.start} onChange={(event) => setShift({ ...shift, start: event.target.value })} /></label>
+          <label>Конец<input aria-label="Конец смены" type="time" value={shift.finish} onChange={(event) => setShift({ ...shift, finish: event.target.value })} /></label>
+          <label>Перерыв с<input aria-label="Перерыв с" type="time" value={shift.breaks[0]?.[0] ?? ""} onChange={(event) => setShift({ ...shift, breaks: event.target.value || shift.breaks[0]?.[1] ? [[event.target.value, shift.breaks[0]?.[1] ?? ""]] : [] })} /></label>
+          <label>Перерыв до<input aria-label="Перерыв до" type="time" value={shift.breaks[0]?.[1] ?? ""} onChange={(event) => setShift({ ...shift, breaks: shift.breaks[0]?.[0] || event.target.value ? [[shift.breaks[0]?.[0] ?? "", event.target.value]] : [] })} /></label>
+          <label title="Без обеда и мелких перерывов: они размазываются по всей смене">Чистое время, ч
+            <input inputMode="decimal" autoComplete="off" value={hoursText} aria-invalid={hoursProblem ? true : undefined} aria-describedby={hoursProblem ? "pcal-hours-error" : undefined} onChange={(event) => changeHours(event.target.value)} />
+            {hoursProblem && <small id="pcal-hours-error" className="field-error">{hoursProblem}</small>}
+          </label>
+          <div className="field-group weekdays" role="group" aria-label="Рабочие дни"><span>Рабочие дни</span>
+            <div className="seg-tabs weekday-toggles">{["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((label, day) => <button type="button" key={label} className={shift.weekdays.includes(day) ? "on" : undefined} aria-pressed={shift.weekdays.includes(day)} onClick={() => toggleDay(day)}>{label}</button>)}</div>
+          </div>
         </div>
-      </div>
-    </section>
-    <section className="calendar-block" aria-label="Нерабочие дни и отсутствия">
-      <h3>Нерабочие дни и отсутствия</h3>
-      <div className="calendar-add"><label>Нерабочий день<input aria-label="Нерабочий день" type="date" value={holiday} onChange={(event) => setHoliday(event.target.value)} /></label><button className="secondary small cal-add" disabled={!holiday} onClick={() => { setHolidays((current) => current.includes(holiday) ? current : [...current, holiday].sort()); setHoliday(""); }}>Добавить праздник</button></div>
-      <div className="holiday-chips" aria-label="Нерабочие дни">
-        {sortedHolidays.map((day) => <span key={day} className="holiday-chip">{formatDay(day)}<button type="button" aria-label={`Удалить нерабочий день ${formatDay(day)}`} onClick={() => setHolidays((current) => current.filter((value) => value !== day))}>×</button></span>)}
-        {!sortedHolidays.length && !busy && <small className="cal-empty">Нерабочих дней нет — выберите день и добавьте.</small>}
-      </div>
-      <div className="form-grid">
-        <label>Оператор<select value={operatorId} onChange={(event) => setOperatorId(event.target.value)}>{operators.map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
-        <label>Вид<select value={kind} onChange={(event) => setKind(event.target.value)}>{["Отпуск", "Больничный", "Отгул", "Командировка", "Учёба"].map((value) => <option key={value}>{value}</option>)}</select></label>
-        <label>С<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
-        <label>По<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
-      </div>
-      <div className="form-actions"><button className="secondary small cal-add" disabled={!operatorId || !fromDate || Boolean(toDate && toDate < fromDate)} onClick={addAbsence}>Добавить отсутствие</button></div>
-      {sortedAbsences.length > 0
-        ? <div className="table-wrap calendar-absences"><table className="grid"><thead><tr><th>Оператор</th><th>Вид</th><th>С</th><th>По</th><th></th></tr></thead><tbody>
-          {sortedAbsences.map(({ absence, index }) => <tr key={absence.id ?? `${absence.operator_id}:${absence.from_date}:${index}`}>
-            <td>{absence.operator_name ?? operatorName(absence.operator_id)}</td><td>{absence.kind}</td><td>{formatDay(absence.from_date)}</td><td>{formatDay(absence.to_date)}</td>
-            <td className="row-end">{absence.leave_request_id
-              ? <small className="cal-leave" title="Зарегистрированное заявление: снимается отзывом заявления в «Моей карточке»">по заявлению</small>
-              : <button type="button" className="link-button danger-link" aria-label={`Удалить отсутствие: ${operatorName(absence.operator_id)}, ${formatDay(absence.from_date)}`} onClick={() => setAbsences((current) => current.filter((_, position) => position !== index))}>Удалить</button>}</td>
-          </tr>)}
-        </tbody></table></div>
-        : !busy && <small className="cal-empty">Отсутствий нет — отпуска и больничные добавляются выше.</small>}
-    </section>
-    <div className="form-actions"><button className="primary" disabled={busy} onClick={() => void save()}>Сохранить календарь</button></div>
-    {asking && <PageWindow label="Несохранённые изменения календаря" width={580} close={() => setAsking(false)}><div className="panel">
+      </section>
+      <section className="calendar-block" aria-label="Нерабочие дни и отсутствия">
+        <h3>Нерабочие дни и отсутствия</h3>
+        <div className="calendar-add"><label>Нерабочий день<input aria-label="Нерабочий день" type="date" value={holiday} onChange={(event) => setHoliday(event.target.value)} /></label><button className="secondary small cal-add" disabled={!holiday} onClick={() => { setHolidays((current) => current.includes(holiday) ? current : [...current, holiday].sort()); setHoliday(""); }}>Добавить праздник</button></div>
+        <div className="holiday-chips" aria-label="Нерабочие дни">
+          {sortedHolidays.map((day) => <span key={day} className="holiday-chip">{formatDay(day)}<button type="button" aria-label={`Удалить нерабочий день ${formatDay(day)}`} onClick={() => setHolidays((current) => current.filter((value) => value !== day))}>×</button></span>)}
+          {!sortedHolidays.length && !busy && <small className="cal-empty">Нерабочих дней нет — выберите день и добавьте.</small>}
+        </div>
+        <div className="form-grid">
+          <label>Оператор<select value={operatorId} onChange={(event) => setOperatorId(event.target.value)}>{operators.map((operator) => <option key={operator.id} value={operator.id}>{operator.name}</option>)}</select></label>
+          <label>Вид<select value={kind} onChange={(event) => setKind(event.target.value)}>{["Отпуск", "Больничный", "Отгул", "Командировка", "Учёба"].map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>С<input type="date" value={fromDate} onChange={(event) => setFromDate(event.target.value)} /></label>
+          <label>По<input type="date" value={toDate} onChange={(event) => setToDate(event.target.value)} /></label>
+        </div>
+        <div className="form-actions"><button className="secondary small cal-add" disabled={!operatorId || !fromDate || Boolean(toDate && toDate < fromDate)} onClick={addAbsence}>Добавить отсутствие</button></div>
+        {overlaps.length > 0 && <div className="pcal-overlap" role="status">Отсутствия пересекаются — проверьте даты перед сохранением:
+          <ul>{overlaps.map(([left, right], index) => <li key={index}>{absenceName(left)}: {left.kind.toLowerCase()} {period(left)} и {right.kind.toLowerCase()} {period(right)}</li>)}</ul>
+        </div>}
+        {sortedAbsences.length > 0
+          ? <div className="table-wrap calendar-absences"><table className="grid"><thead><tr><th>Оператор</th><th>Вид</th><th>С</th><th>По</th><th></th></tr></thead><tbody>
+            {sortedAbsences.map(({ absence, index }) => <tr key={absence.id ?? `${absence.operator_id}:${absence.from_date}:${index}`}>
+              <td>{absenceName(absence)}</td><td>{absence.kind}</td><td>{formatDay(absence.from_date)}</td><td>{formatDay(absence.to_date)}</td>
+              <td className="row-end">{absence.leave_request_id
+                ? <small className="cal-leave" title="Зарегистрированное заявление: снимается отзывом заявления в «Моей карточке»">по заявлению</small>
+                : <button type="button" className="link-button danger-link" aria-label={`Удалить отсутствие: ${operatorName(absence.operator_id)}, ${formatDay(absence.from_date)}`} onClick={() => setAbsences((current) => current.filter((_, position) => position !== index))}>Удалить</button>}</td>
+            </tr>)}
+          </tbody></table></div>
+          : !busy && <small className="cal-empty">Отсутствий нет — отпуска и больничные добавляются выше.</small>}
+      </section>
+    </div>
+    <footer className="psk-foot">
+      {error ? <span className="psk-status error" role="alert">{error}</span> : hoursProblem ? <span className="psk-status error">Не сохранено: исправьте «Чистое время»</span> : null}
+      {stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново</button>}
+      <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
+      <button type="button" className="primary" disabled={busy || stale || Boolean(hoursProblem)} onClick={() => void save()}>Сохранить календарь</button>
+    </footer>
+    {asking && <PageWindow label="Несохранённые изменения календаря" width={560} close={() => setAsking(false)}><div className="panel">
       <h2>Закрыть без сохранения?</h2><p>Изменения календаря цеха (смена, нерабочие дни, отсутствия) будут потеряны.</p>
-      <div className="form-actions"><button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться к календарю</button>
-        <button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
-        <button type="button" className="primary" disabled={busy} onClick={() => { setAsking(false); void save(); }}>Сохранить календарь</button></div>
+      <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
+        <button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться к календарю</button>
+        <button type="button" className="primary" disabled={busy || Boolean(hoursProblem)} onClick={() => { setAsking(false); void save(); }}>Сохранить календарь</button></div>
     </div></PageWindow>}
   </div></PageWindow>;
 }
 
-// Компетенции (prodSkillsModal_): коды операций выданных техкарт; «—» — строки нет, допуск по коду не проверяется.
+// ── Компетенции ──────────────────────────────────────────────────────────────────────────────────────────────────────
+// Таблица операции × монтажники (операций ~30, людей ~14: люди — колонки, чтобы влезть в 1366 без прокрутки вбок).
+// Клетка «Допуск и звёзды»: «—» не задано (допуск по коду не проверяется, пока на операцию никто не заведён), «нет» — не
+// допущен, 0–5 — допущен, звёзды мастерства. Клетка «Коэффициент»: скорость, 1 — норма, «1,2» — на 20 % быстрее.
+// Правки у нескольких людей сохраняются одной кнопкой вместе (проход 08.12: сохранялся только выбранный оператор).
+
+type Cell = { allowed: boolean; stars: number; coefficient: string };
+const cellKey = (operatorId: string, code: string) => `${operatorId}|${code}`;
+const sameCell = (left?: Cell, right?: Cell) => (!left && !right) || (Boolean(left && right)
+  && left!.allowed === right!.allowed && left!.stars === right!.stars && Number(left!.coefficient) === Number(right!.coefficient));
+
+/** «CUT_WIRE_auto | Резка» → «Резка»: код операции не заменяет русское название (он — в подсказке). */
+export function operationLabel(name: string, code: string): string {
+  const bar = name.indexOf(" | ");
+  const bare = (bar >= 0 ? name.slice(bar + 3) : name).trim();
+  return bare || code;
+}
+
+/** «Волков Дмитрий» → «Волков Д.» — заголовок колонки; полное имя — в подсказке. */
+export function shortName(name: string): string {
+  const [surname, ...rest] = name.trim().split(/\s+/);
+  return rest.length ? `${surname} ${rest.map((part) => `${part[0]}.`).join(" ")}` : surname;
+}
+
+const without = (record: Record<string, string>, key: string) => Object.fromEntries(Object.entries(record).filter(([name]) => name !== key));
+
+const changesWord = (count: number) => `${count} ${plural(count, ["изменение", "изменения", "изменений"])}`;
+
 export function SkillsForm({ operators, close }: {
   operators: ProductionOperator[];
   close: () => void;
 }) {
-  const [operatorId, setOperatorId] = useState(operators[0]?.id ?? "");
-  const [skills, setSkills] = useState<ProductionSkill[]>([]);
+  const [server, setServer] = useState<Map<string, Cell>>(new Map());
+  const [cells, setCells] = useState<Map<string, Cell>>(new Map());
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [codes, setCodes] = useState<Array<{ code: string; name: string }>>([]);
+  const [mode, setMode] = useState<"level" | "coefficient">("level");
+  const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(true);
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState("");
+  const [status, setStatus] = useState<{ tone: "error" | "ok"; text: string; stale?: boolean } | null>(null);
+  const [asking, setAsking] = useState(false);
 
-  useEffect(() => {
+  function load() {
+    setBusy(true); setStatus(null);
     productionApi.skills()
-      .then((result) => { setSkills(result.skills); setCodes(result.operation_codes ?? []); })
-      .catch((reason) => setError(reason instanceof Error ? reason.message : "Компетенции не загружены"))
+      .then((result) => {
+        const loaded = new Map(result.skills.map((item: ProductionSkill) => [cellKey(item.operator_id, item.operation_code), {
+          allowed: item.allowed, stars: item.stars, coefficient: item.coefficient,
+        }]));
+        setServer(loaded); setCells(new Map(loaded)); setDrafts({}); setCodes(result.operation_codes ?? []);
+      })
+      .catch((reason) => setStatus({ tone: "error", text: failureText(reason, "Компетенции не загружены") }))
       .finally(() => setBusy(false));
-  }, []);
-
-  function row(code: string) {
-    return skills.find((item) => item.operator_id === operatorId && item.operation_code === code);
   }
+  useEffect(load, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function update(code: string, patch: Partial<ProductionSkill> | null) {
-    setSaved("");
-    setSkills((current) => {
-      const other = current.filter((item) => !(item.operator_id === operatorId && item.operation_code === code));
-      if (patch === null) return other;
-      const base = row(code) ?? { operator_id: operatorId, operation_code: code, allowed: false, stars: 0, coefficient: "1" };
-      return [...other, { ...base, ...patch, operator_id: operatorId, operation_code: code }];
+  // Люди по площадкам (ЦАР, ЖУК): заголовок площадки — одна строка над колонками её людей.
+  const people = useMemo(() => {
+    const sites = [...new Set(operators.map((operator) => operator.site))];
+    return [...operators].sort((left, right) => sites.indexOf(left.site) - sites.indexOf(right.site));
+  }, [operators]);
+  const siteGroups = useMemo(() => people.reduce<Array<{ site: string; count: number }>>((groups, operator) => {
+    const last = groups[groups.length - 1];
+    if (last && last.site === operator.site) last.count += 1; else groups.push({ site: operator.site, count: 1 });
+    return groups;
+  }, []), [people]);
+  const showSites = siteGroups.length > 1;
+
+  const changed = useMemo(() => {
+    const keys = new Set([...server.keys(), ...cells.keys()]);
+    return [...keys].filter((key) => !sameCell(server.get(key), cells.get(key)));
+  }, [server, cells]);
+  const invalid = Object.entries(drafts).filter(([key, text]) => cells.has(key) && coefficientError(text));
+  const touchedPeople = [...new Set(changed.map((key) => key.split("|")[0]))];
+  const dirty = changed.length > 0 || invalid.length > 0;
+  const nameOf = (id: string) => operators.find((operator) => operator.id === id)?.name ?? "";
+
+  function setCell(operatorId: string, code: string, next: Cell | null) {
+    setStatus((current) => (current?.stale ? current : null));
+    setCells((current) => {
+      const copy = new Map(current);
+      if (next === null) copy.delete(cellKey(operatorId, code)); else copy.set(cellKey(operatorId, code), next);
+      return copy;
     });
   }
 
+  function pickLevel(operatorId: string, code: string, value: string) {
+    const key = cellKey(operatorId, code);
+    const base = cells.get(key) ?? { allowed: false, stars: 0, coefficient: "1" };
+    if (value === "") {
+      setCell(operatorId, code, null);
+      setDrafts((current) => without(current, key));
+    } else if (value === "no") setCell(operatorId, code, { ...base, allowed: false });
+    else setCell(operatorId, code, { ...base, allowed: true, stars: Number(value) });
+  }
+
+  function typeCoefficient(operatorId: string, code: string, text: string) {
+    const key = cellKey(operatorId, code);
+    setDrafts((current) => ({ ...current, [key]: text }));
+    const base = cells.get(key);
+    if (base && !coefficientError(text)) setCell(operatorId, code, { ...base, coefficient: String(parseDecimal(text)) });
+    else setStatus((current) => (current?.stale ? current : null));
+  }
+
   async function save() {
-    setBusy(true); setError(""); setSaved("");
+    if (invalid.length || !changed.length) return;
+    setBusy(true); setStatus(null);
+    const rows = (source: Map<string, Cell>, operatorId: string): SkillRow[] => codes.flatMap(({ code }) => {
+      const cell = source.get(cellKey(operatorId, code));
+      return cell ? [{ operation_code: code, allowed: cell.allowed, stars: cell.stars, coefficient: cell.coefficient }] : [];
+    });
+    // Коды, которых нет в списке операций, но есть у человека на сервере, тоже уходят в «было» и «стало» как есть.
+    const extra = (source: Map<string, Cell>, operatorId: string): SkillRow[] => [...source.entries()]
+      .filter(([key]) => key.startsWith(`${operatorId}|`) && !codes.some(({ code }) => key === cellKey(operatorId, code)))
+      .map(([key, cell]) => ({ operation_code: key.slice(operatorId.length + 1), allowed: cell.allowed, stars: cell.stars, coefficient: cell.coefficient }));
+    const done = { cells: changed.length, people: touchedPeople.length };
     try {
-      await productionApi.saveSkills(operatorId, codes.flatMap(({ code }) => {
-        const item = row(code);
-        return item ? [{ operation_code: code, allowed: item.allowed, stars: item.stars, coefficient: String(item.coefficient).replace(",", ".") }] : [];
-      }));
-      setSaved("Сохранено.");
+      await saveSkillsTogether(touchedPeople.map((operatorId) => ({
+        operator_id: operatorId,
+        expected: [...rows(server, operatorId), ...extra(server, operatorId)],
+        skills: [...rows(cells, operatorId), ...extra(cells, operatorId)],
+      })));
+      const result = await productionApi.skills();
+      const loaded = new Map(result.skills.map((item) => [cellKey(item.operator_id, item.operation_code), {
+        allowed: item.allowed, stars: item.stars, coefficient: item.coefficient,
+      }]));
+      setServer(loaded); setCells(new Map(loaded)); setDrafts({}); setCodes(result.operation_codes ?? []);
+      setStatus({ tone: "ok", text: `Сохранено: ${changesWord(done.cells)} у ${done.people} ${plural(done.people, ["монтажника", "монтажников", "монтажников"])}.` });
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Компетенции не сохранены");
+      const stale = reason instanceof ApiError && reason.status === 409;
+      setStatus({ tone: "error", text: failureText(reason, "Компетенции не сохранены"), stale });
     } finally { setBusy(false); }
   }
 
-  return <div className="panel skills-editor">
-    <div className="manual-stock-head"><div><h2>Компетенции</h2><small>Допуск, звёзды (мастерство 0–5) и коэффициент скорости по операциям выданных техкарт. «—» — не задано. Пока на операцию не заведён ни один оператор, допуск к ней не проверяется. Коэффициент 1 — норма, 1,2 — на 20% быстрее. Без допуска назначить можно — план предупредит.</small></div><button className="link-button" onClick={close}>Закрыть</button></div>
-    {error && <div className="error-banner" role="alert">{error}</div>}
-    <label>Оператор<select aria-label="Оператор компетенций" value={operatorId} onChange={(event) => { setOperatorId(event.target.value); setSaved(""); }}>{operators.map((operator) => <option key={operator.id} value={operator.id}>{operator.name}{operator.site ? ` · ${operator.site}` : ""}</option>)}</select></label>
-    <div className="skills-grid">
-      {codes.map(({ code, name }) => { const item = row(code); return <div key={code} className="skill-row">
-        <div><strong>{name || code}</strong>{name ? <small>{code}</small> : null}</div>
-        <label>Допуск<select aria-label={`Допуск ${code}`} value={item ? (item.allowed ? "yes" : "no") : ""} onChange={(event) => update(code, event.target.value ? { allowed: event.target.value === "yes" } : null)}><option value="">—</option><option value="yes">допущен</option><option value="no">не допущен</option></select></label>
-        <label>Звёзды<select aria-label={`Звёзды ${code}`} disabled={!item} value={item?.stars ?? 0} onChange={(event) => update(code, { stars: Number(event.target.value) })}>{[0, 1, 2, 3, 4, 5].map((value) => <option key={value} value={value}>{value}</option>)}</select></label>
-        <label>Коэф.<input aria-label={`Коэффициент ${code}`} disabled={!item} type="number" min="0.1" max="100" step="0.1" value={item?.coefficient ?? "1"} onChange={(event) => update(code, { coefficient: event.target.value })} /></label>
-      </div>; })}
+  const requestClose = () => { if (busy) return; if (dirty) setAsking(true); else close(); };
+  const needle = query.trim().toLowerCase();
+  const rows = codes
+    .map(({ code, name }) => ({ code, label: operationLabel(name, code) }))
+    .filter((row) => !needle || row.label.toLowerCase().includes(needle) || row.code.toLowerCase().includes(needle));
+  const width = operators.length <= 2 ? 560 : operators.length <= 7 ? 960 : 1280;
+  const saveLabel = changed.length ? `Сохранить ${changesWord(changed.length)}` : "Сохранить";
+
+  const cellView = (operator: ProductionOperator, code: string, label: string) => {
+    const key = cellKey(operator.id, code);
+    const cell = cells.get(key);
+    const draft = drafts[key];
+    const problem = cell && draft !== undefined ? coefficientError(draft) : "";
+    const className = [problem ? "invalid" : "", !sameCell(server.get(key), cell) ? "dirty" : ""].filter(Boolean).join(" ") || undefined;
+    if (mode === "level") {
+      const value = cell ? (cell.allowed ? String(cell.stars) : "no") : "";
+      return <td key={operator.id} className={className}>
+        <select aria-label={`Допуск и звёзды: ${label} — ${operator.name}`} className={value === "no" ? "psk-no" : value === "" ? "psk-none" : undefined}
+          disabled={busy} value={value} onChange={(event) => pickLevel(operator.id, code, event.target.value)}>
+          <option value="">—</option><option value="no">нет</option>
+          {[0, 1, 2, 3, 4, 5].map((stars) => <option key={stars} value={String(stars)}>{stars}</option>)}
+        </select>
+      </td>;
+    }
+    if (!cell) return <td key={operator.id}><span className="psk-none" title="Сначала задайте допуск">—</span></td>;
+    return <td key={operator.id} className={className}>
+      <input aria-label={`Коэффициент: ${label} — ${operator.name}`} inputMode="decimal" autoComplete="off" disabled={busy}
+        aria-invalid={problem ? true : undefined}
+        value={draft ?? formatNumber(cell.coefficient, { digits: 6 })}
+        onChange={(event) => typeCoefficient(operator.id, code, event.target.value)}
+        onBlur={() => { if (draft !== undefined && !problem) setDrafts((current) => without(current, key)); }} />
+      {problem && <small className="psk-cell-error">{problem}</small>}
+    </td>;
+  };
+
+  return <PageWindow label="Компетенции" width={width} close={requestClose}><div className="psk-window">
+    <header className="psk-head">
+      <div><h2>Компетенции</h2><small>Пока на операцию не заведён ни один монтажник, допуск к ней не проверяется. Без допуска назначить можно — план предупредит.</small></div>
+      <button type="button" className="psk-x" aria-label="Закрыть" onClick={requestClose}>×</button>
+    </header>
+    <div className="psk-tools">
+      <div className="seg-tabs" role="group" aria-label="Что показать в клетках">
+        <button type="button" className={mode === "level" ? "on" : undefined} aria-pressed={mode === "level"} onClick={() => setMode("level")}>Допуск и звёзды</button>
+        <button type="button" className={mode === "coefficient" ? "on" : undefined} aria-pressed={mode === "coefficient"} onClick={() => setMode("coefficient")}>Коэффициент</button>
+      </div>
+      <input type="search" aria-label="Найти операцию" placeholder="Название или код операции" value={query} onChange={(event) => setQuery(event.target.value)} />
+      <div className="psk-legend">{mode === "level"
+        ? <><span><b>0–5</b> допущен, звёзды мастерства</span><span><b>нет</b> не допущен</span><span><b>—</b> не задано</span></>
+        : <><span><b>1</b> норма</span><span><b>1,2</b> на 20 % быстрее</span><span><b>0,8</b> медленнее</span></>}</div>
     </div>
-    {!codes.length && !busy && <div className="empty">Нет выданных техкарт — операций для матрицы пока нет.</div>}
-    <div className="form-actions">{saved && <span>{saved}</span>}<button className="primary" disabled={busy || !operatorId || !codes.length} onClick={() => void save()}>Сохранить</button></div>
-  </div>;
+    <div className="psk-body">
+      {busy && !codes.length ? <div className="psk-empty">Загрузка…</div>
+        : !codes.length ? <div className="psk-empty">Нет выданных техкарт — операций для таблицы пока нет.</div>
+          : !operators.length ? <div className="psk-empty">Нет монтажников — заведите сотрудников цеха в «Сотрудниках».</div>
+            : <div className="psk-wrap"><table className={showSites ? "psk-table has-sites" : "psk-table"}>
+              <thead>
+                {showSites && <tr className="psk-sites"><th className="psk-op" rowSpan={2} scope="col">Операция</th>
+                  {siteGroups.map((group) => <th key={group.site} colSpan={group.count} scope="colgroup">{group.site || "Без площадки"}</th>)}</tr>}
+                <tr className="psk-people">{!showSites && <th className="psk-op" scope="col">Операция</th>}
+                  {people.map((operator) => <th key={operator.id} scope="col" title={`${operator.name}${operator.site ? ` · ${operator.site}` : ""}`}>{shortName(operator.name)}</th>)}</tr>
+              </thead>
+              <tbody>
+                {rows.map(({ code, label }) => <tr key={code}>
+                  <th className="psk-op" scope="row" title={code}>{label}</th>
+                  {people.map((operator) => cellView(operator, code, label))}
+                </tr>)}
+                {!rows.length && <tr><td className="psk-none" colSpan={people.length + 1}>Ничего не найдено — измените поиск.</td></tr>}
+              </tbody>
+            </table></div>}
+    </div>
+    <footer className="psk-foot">
+      {invalid.length > 0
+        ? <span className="psk-status error" role="alert">Не сохранено: исправьте {invalid.length} {plural(invalid.length, ["поле", "поля", "полей"])} коэффициента</span>
+        : status ? <span className={`psk-status ${status.tone}`} role={status.tone === "error" ? "alert" : "status"}>{status.text}</span>
+          : changed.length ? <span className="psk-status">Изменено: {touchedPeople.map((id) => shortName(nameOf(id))).join(", ")}</span> : null}
+      {status?.stale && <button type="button" className="secondary" disabled={busy} onClick={load}>Загрузить заново</button>}
+      <button type="button" className="secondary" onClick={requestClose}>Отмена</button>
+      <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0 || Boolean(status?.stale)} onClick={() => void save()}>{saveLabel}</button>
+    </footer>
+    {asking && <PageWindow label="Несохранённые изменения компетенций" width={560} close={() => setAsking(false)}><div className="panel">
+      <h2>Закрыть без сохранения?</h2>
+      <p>{changed.length ? `Не сохранено ${changesWord(changed.length)}: ${touchedPeople.map((id) => nameOf(id)).join(", ")}.` : "Есть поля с ошибкой."} Они будут потеряны.</p>
+      <div className="form-actions"><button type="button" className="secondary danger-text" onClick={() => { setAsking(false); close(); }}>Закрыть без сохранения</button>
+        <button type="button" className="secondary" onClick={() => setAsking(false)}>Вернуться</button>
+        <button type="button" className="primary" disabled={busy || !changed.length || invalid.length > 0} onClick={() => { setAsking(false); void save(); }}>{saveLabel}</button></div>
+    </div></PageWindow>}
+  </div></PageWindow>;
 }

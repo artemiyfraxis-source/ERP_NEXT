@@ -276,7 +276,7 @@ it("applies schedule bindings by operation id only after explicit machine select
 it("keeps «—» in the competency matrix: only set codes are saved", async () => {
   let payload: unknown;
   masterFetch((path, init) => {
-    if (path.startsWith("/api/production/skills/") && init?.method === "PUT") {
+    if (path === "/api/production/skills" && init?.method === "PUT") {
       payload = JSON.parse(String(init.body));
       return new Response(null, { status: 204 });
     }
@@ -285,12 +285,15 @@ it("keeps «—» in the competency matrix: only set codes are saved", async () 
 
   render(<ProductionPage principal={principal} />);
   fireEvent.click(await screen.findByRole("button", { name: "Компетенции" }));
-  expect(await screen.findByLabelText("Допуск OP-02")).toHaveValue("");
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  expect(await screen.findByLabelText("Допуск и звёзды: Сборка — Оператор")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Сохранить" })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Допуск и звёзды: Сборка — Новичок"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить 1 изменение" }));
 
-  await waitFor(() => expect(payload).toEqual({ skills: [
-    { operation_code: "OP-01", allowed: true, stars: 3, coefficient: "1.2" },
-  ] }));
+  await waitFor(() => expect(payload).toEqual({ operators: [{
+    operator_id: "10000000-0000-0000-0000-000000000003", expected: [],
+    skills: [{ operation_code: "OP-02", allowed: true, stars: 2, coefficient: "1" }],
+  }] }));
 });
 
 it("saves shop holidays through the production calendar", async () => {
