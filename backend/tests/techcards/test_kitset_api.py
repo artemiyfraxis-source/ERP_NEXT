@@ -1466,3 +1466,22 @@ def test_a_calc_refresh_of_a_project_led_from_the_partner_is_refused_and_an_unli
         assert refused.status_code == 409, refused.text
         assert refused.json()["detail"] == "проект ведётся из ERP партнёра"
     assert client.get("/api/techcards/kitsets/708К.4").json() == before
+
+
+def test_the_projects_table_gets_deadline_work_days_and_quantities(kitset_api):
+    """Таблица «Проекты» (UX 09.12.2026): срок журнала, рабочие дни до него по графику цеха, тираж / изготовлено /
+    отгружено и блокер с причиной — в той же строке списка, без похода в план."""
+    client, _lot = kitset_api
+    _load(client)
+    tile = client.get("/api/techcards/kitsets").json()["items"][0]
+    assert (tile["deadline"], tile["work_days_left"], tile["made"], tile["shipped"], tile["kit_eta"], tile["terminal"]) == (
+        None, None, "0", "0", None, False,
+    )
+    runs = [assembly["run"] for assembly in client.get("/api/techcards/kitsets/708К.4").json()["assemblies"]]
+    assert tile["ordered"] == str(sum(Decimal(run) for run in runs).normalize())
+
+    client.post("/api/techcards/kitsets/708К.4/journal", json={"kind": "deadline", "text": "", "deadline": "2026-10-09"})
+    client.post("/api/techcards/kitsets/708К.4/status", json={"action": "block", "value": "СТОП", "text": "ждём оплату"})
+    tile = client.get("/api/techcards/kitsets").json()["items"][0]
+    # Сегодня вт 29.09: ср–пт и пн–пт следующей недели — 8 рабочих дней.
+    assert (tile["deadline"], tile["work_days_left"], tile["blocker"], tile["blocker_text"]) == ("2026-10-09", 8, "СТОП", "ждём оплату")

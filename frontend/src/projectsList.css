@@ -1,0 +1,6 @@
+/* «Проекты» плотной таблицей (UX-проход 09.12.2026, макет manager 01). */
+.projects-stage { display: inline-flex; }
+.projects-left { font-weight: 600; font-variant-numeric: tabular-nums; }
+.projects-blocker { display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
+.projects-blocker .muted { min-width: 0; max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+tr.projects-row-closed td { color: var(--muted-foreground); }

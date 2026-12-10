@@ -59,7 +59,7 @@ const MARKER_VALUES: ProjectMarkerValue[] = ["да", "нет", "авто"];
  *  «Отменён» закрывает проект — через окно с обязательной причиной; этап или «Вернуть в работу» возвращают его в работу.
  *  Закрыть и вернуть может только тот, кому «Проекты» открыты на правку (`canClose`). «Отгружено» по факту
  *  отгрузки ставится само. */
-export function ProjectStatus({ project, status, blocker, canEdit, canClose = true, tcReady, kitPicked, tcManual, kitManual, stages = FALLBACK_STAGES, terminals = PROJECT_TERMINALS, blockers = PROJECT_BLOCKERS, api = kitsetStatusApi, floating = false, onChanged, onError }: {
+export function ProjectStatus({ project, status, blocker, canEdit, canClose = true, tcReady, kitPicked, tcManual, kitManual, stages = FALLBACK_STAGES, terminals = PROJECT_TERMINALS, blockers = PROJECT_BLOCKERS, api = kitsetStatusApi, floating = false, showBlocker = true, onChanged, onError }: {
   project: string;
   status: string;
   blocker: string;
@@ -79,6 +79,8 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
   api?: ProjectStatusApi;
   /** Меню поверх таблицы с прокруткой (лист «Загрузка цеха»): позиция по кнопке, а не внутри ячейки, чтобы не обрезалось. */
   floating?: boolean;
+  /** Чип блокера рядом с этапом; `false` — блокер показан своей колонкой (таблица «Проекты»), меню его всё равно снимает. */
+  showBlocker?: boolean;
   /** Получает карточку проекта, если адаптер её вернул; без неё (план) список перечитывает сам экран. */
   onChanged: (card: KitsetCard | null) => void;
   onError?: (text: string) => void;
@@ -152,7 +154,7 @@ export function ProjectStatus({ project, status, blocker, canEdit, canClose = tr
 
   const marks = <ProjectMarks tcReady={tcReady} kitPicked={kitPicked} tcManual={tcManual} kitManual={kitManual} />;
   const manualOf = (field: ProjectMarkerField) => (field === "tc_ready" ? tcManual : kitManual) ?? "авто";
-  const blockChip = blocker ? <StatusChip status={blocker} title="Активный блокер из журнала проекта" /> : null;
+  const blockChip = blocker && showBlocker ? <StatusChip status={blocker} title="Активный блокер из журнала проекта" /> : null;
   if (!canEdit) return <span className="proj-status"><StatusChip status={status} />{marks}{blockChip}</span>;
   // Закрытый проект без права его вернуть: смена этапа вернула бы его в работу — показываем только чип.
   if (closed && !canClose) return <span className="proj-status"><StatusChip status={status} title="Вернуть в работу может тот, кому «Проекты» открыты на правку" />{marks}{blockChip}</span>;

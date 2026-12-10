@@ -18,7 +18,7 @@ import { formatDay, formatMoment } from "./format";
 import { StatusChip } from "./StatusChip";
 import { ProjectStatus } from "./ProjectStatus";
 import { ProjectTrack } from "./ProjectTrack";
-import { stored, message, gone, openSection, type Flash } from "./projectsShared";
+import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
 import { SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { SpecTab } from "./ProjectSpecTab";
@@ -117,15 +117,22 @@ const DELETE_TEXT = "Проект уйдёт целиком: состав и с�
 
 type Tab = "sostav" | "supply" | "spec" | "gen" | "journal" | "track" | `tc:${string}` | `hn:${string}` | `rt:${string}`;
 
-export function KitsetCardView({ project, principal, canEdit, canRequest, back }: {
-  project: string; principal: Principal; canEdit: boolean; canRequest: boolean; back: (result?: Flash) => void;
+const TABS = /^(sostav|supply|spec|gen|journal|track|(tc|hn|rt):.+)$/;
+
+export function KitsetCardView({ project, principal, canEdit, canRequest, back = backToProjects }: {
+  project: string; principal: Principal; canEdit: boolean; canRequest: boolean; back?: (result?: Flash) => void;
 }) {
   const [genIndex, setGenIndex] = useState("");
   // Собрано по черновику с чертежа, урок не записан: по индексу сборки, переживает переход «Генератор» → «ТК КБn».
   const [builtDrafts, setBuiltDrafts] = useState<Record<string, string>>({});
   const [card, setCard] = useState<KitsetCard | null>(null);
   const [missing, setMissing] = useState(false);
-  const [tab, setTab] = useState<Tab>("sostav");
+  // Вкладка — в адресе (`&tab=spec`): F5 и ссылка открывают ту же вкладку.
+  const [tab, setTabState] = useState<Tab>(() => {
+    const wanted = projectsPlace().tab;
+    return (TABS.test(wanted) ? wanted : "sostav") as Tab;
+  });
+  const setTab = (next: Tab) => { setTabState(next); setCardTabInUrl(project, next === "sostav" ? "" : next); };
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
   const [warning, setWarning] = useState("");
