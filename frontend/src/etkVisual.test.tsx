@@ -90,3 +90,11 @@ it("shows the sheet without service codes, in hours, with «Основание»
   expect(block).toHaveTextContent("Принятые предупреждения сборки · 1");
   expect(block).toHaveTextContent("принято: так надо");
 });
+
+it("prints the date of the current revision in the cover subtitle", async () => {
+  const { etkPrintPages } = await import("./etkPrint");
+  const journal = [{ id: "r35", revision: 35, occurred_at: "2026-12-05T09:00:00+03:00", reason: "правка", actor_name: "Орлова", diff: {} }] as never;
+  const cover = etkPrintPages(card, journal, {})[0];
+  expect(cover.subtitle).toMatch(/ревизия 35 от 05\.12\.2026/);
+  expect(etkPrintPages({ ...card, status: "Черновик" }, [], {})[0].subtitle).toMatch(/ревизия 35$/);
+});

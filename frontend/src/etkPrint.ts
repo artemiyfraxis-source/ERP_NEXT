@@ -182,11 +182,13 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
   const harness = linkSvg || physical ? "" : etkDrawHarness(document.topology as EtkTopologyData | undefined, harnessPinsOf(operations));
   const connections = linkSvg && !physical ? [] : etkDocumentConnectionRows(document);
   const tubes = etkTubePlacementRows(document);
+  // Дата текущей ревизии (как на экране): из журнала, нет записи — обновление карты выданной ЭТК.
+  const revisionDate = card.status === "Выдана" ? formatDateTime(revisions.find((item) => item.revision === revision)?.occurred_at || card.updated_at) : "";
   const route = etkRouteOf(card.document);
   const batch = Number(String(object(document.kit).part_quantity ?? "").replace(",", ".")) || 1;
   const cover: PrintPage = {
     title: "Технологическая карта сборки",
-    subtitle: `${text(kit.name)} · ${text(kit.project)} ${text(kit.index)} · ревизия ${revision}`,
+    subtitle: `${text(kit.name)} · ${text(kit.project)} ${text(kit.index)} · ревизия ${revision}${revisionDate ? ` от ${revisionDate}` : ""}`,
     blocks: [
       ...head(kit, revision, ""),
       // Полуфабрикаты — таблицей под шапкой, как боксы схемы ПФ на экране.

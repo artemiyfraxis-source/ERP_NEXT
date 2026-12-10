@@ -386,7 +386,7 @@ it("lays an ETK operation out in production order with the soldering mode and pi
   expect(within(result).getByText(/^1\sшт$/)).toBeInTheDocument();
   // Время — отдельной цифрой, без повтора наименования полуфабриката.
   const time = screen.getByLabelText("Расчётное время");
-  expect(time).toHaveTextContent("Расчётное время1,5 мин");
+  expect(time).toHaveTextContent("Расчётное время1 мин 30 с");
   expect(time).not.toHaveTextContent("Провод с XT60");
 });
 
@@ -409,8 +409,8 @@ it("shows per-wire times beside their rows and no «— Шт.» for a missing no
   openLinked(cutting);
   render(<TechcardsPage principal={engineer} view="projects" />);
   const time = await screen.findByLabelText("Расчётное время");
-  expect(time).toHaveTextContent("Расчётное время, итого170 мин · 2 ч 50 мин");
-  expect(screen.getByRole("row", { name: /^ПВ3 250мм, обжатый терминал T1 200\sшт 100,5$/ })).toBeInTheDocument();
+  expect(time).toHaveTextContent("Расчётное время, итого2 ч 50 мин");
+  expect(screen.getByRole("row", { name: /^ПВ3 250мм, обжатый терминал T1 200\sшт 1 ч 41 мин$/ })).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent(/^Автомат резка \+ опрессовка/);
   expect(document.querySelector(".etk-op")).not.toHaveTextContent("— Шт.");
   expect(document.querySelector(".etk-op")).not.toHaveTextContent("cutWireCrimp");
