@@ -1,4 +1,5 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { PageWindow } from "./PageWindow";
 
 /* Блок с правкой «всё сразу» (владелец 26.11, v2): «Редактировать» в шапке блока — все поля блока становятся полями
    ввода, «Сохранить» / «Отмена», пока есть несохранённое — метка «● не сохранено» и вопрос при уходе со страницы.
@@ -15,8 +16,39 @@ export const useSection = () => useContext(SectionContext);
 /** Блоки с несохранённой правкой (по области: id отправки) — экран спрашивает перед сворачиванием и сменой вкладки. */
 const unsaved = new Map<symbol, string>();
 export const hasUnsaved = (scope?: string) => [...unsaved.values()].some((value) => scope === undefined || value === scope);
-/** true — можно уходить: несохранённого нет или человек согласился его потерять. */
-export const leaveUnsaved = (scope?: string) => !hasUnsaved(scope) || window.confirm("Есть несохранённые правки — закрыть без сохранения?");
+/** Вопрос при уходе от несохранённой правки — окно ERP, не `confirm`: «Вернуться к правкам» / «Уйти без сохранения».
+    `leave(proceed, scope)` вызывает `proceed` сразу, если несохранённого нет, иначе спрашивает; окно (второй элемент)
+    экран ставит у себя. Спрашивают только действия человека (клик по меню, «Закрыть»); программные переходы
+    (выход по окончании сеанса, переход после действия) идут мимо вопроса. */
+export function useLeaveAsk(): [leave: (proceed: () => void, scope?: string) => void, window: ReactNode] {
+  const [pending, setPending] = useState<(() => void) | null>(null);
+  const leave = useCallback((proceed: () => void, scope?: string) => {
+    if (hasUnsaved(scope)) setPending(() => proceed);
+    else proceed();
+  }, []);
+  const node = pending && <PageWindow label="Несохранённые правки" width={560} close={() => setPending(null)}><div className="panel">
+    <h2>Уйти без сохранения?</h2>
+    <p>Есть несохранённые правки: если уйти сейчас, они будут потеряны.</p>
+    <div className="form-actions">
+      <button type="button" className="primary" onClick={() => setPending(null)}>Вернуться к правкам</button>
+      <button type="button" className="secondary danger-text" onClick={() => { const run = pending; setPending(null); run(); }}>Уйти без сохранения</button>
+    </div>
+  </div></PageWindow>;
+  return [leave, node];
+}
+
+/** Экран с несохранённой правкой сообщает об этом оболочке: смена раздела (`go` в App) и закрытие вкладки спрашивают
+    «закрыть без сохранения?». `scope` — область, как у `EditSection`. */
+export function useUnsavedGuard(dirty: boolean, title: string, scope = "") {
+  useEffect(() => {
+    if (!dirty) return;
+    const key = Symbol(title);
+    unsaved.set(key, scope);
+    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+    window.addEventListener("beforeunload", guard);
+    return () => { unsaved.delete(key); window.removeEventListener("beforeunload", guard); };
+  }, [dirty, scope, title]);
+}
 
 /** Изменённые поля черновика относительно сохранённых значений (пробелы по краям не считаются правкой). */
 export function changedValues(draft: Record<string, string>, values: Record<string, string>): Record<string, string> {
@@ -45,14 +77,7 @@ export function EditSection({ title, editable, values, onSave, children, extra, 
   const changed = changedValues(draft, values);
   const dirty = editing && Object.keys(changed).length > 0;
 
-  useEffect(() => {
-    if (!dirty) return;
-    const key = Symbol(title);
-    unsaved.set(key, scope);
-    const guard = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
-    window.addEventListener("beforeunload", guard);
-    return () => { unsaved.delete(key); window.removeEventListener("beforeunload", guard); };
-  }, [dirty, scope, title]);
+  useUnsavedGuard(dirty, title, scope);
 
   const start = () => { setDraft({}); setError(""); setEditing(true); };
   const cancel = () => { setDraft({}); setError(""); setEditing(false); };

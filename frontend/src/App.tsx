@@ -46,6 +46,7 @@ import {
 } from "./navigation";
 import { LoginPage, SessionChangedDialog, SessionExpiredDialog } from "./LoginPage";
 import { UpdateFailure } from "./UpdateBanner";
+import { useLeaveAsk } from "./EditSection";
 import { SectionErrorBoundary } from "./ErrorBoundary";
 import { BlockIcon } from "./BlockIcon";
 import { countLabel } from "./format";
@@ -322,30 +323,37 @@ export function App() {
     // and the closed drawer; pages that keep a tab in the address (`useUrlChoice`) re-read it too.
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
-  const navigate = (section: Section) => go({ section, block: null });
-  const openItem = (item: NavItem) => go({ section: item.id, block: null, tab: item.tab ?? null });
+  // A person's click on the menu, a tile or «Моя карточка» asks first when the open screen holds unsaved edits (the access
+  // matrix, an «EditSection» block); `go` itself is for programmatic moves (session switch, redirects) and never asks.
+  const [leave, leaveWindow] = useLeaveAsk();
+  const goAsk = (next: Place) => leave(() => go(next));
+  const navigate = (section: Section) => goAsk({ section, block: null });
+  const openItem = (item: NavItem) => goAsk({ section: item.id, block: null, tab: item.tab ?? null });
   // «Карточка проекта» from the production plan (SUPPLYMAP planAct_ 'card' → openKitsetCard): the kitset card
   // in «Проекты».
   function openProjectCard(project: string) {
-    go({ section: "projects", block: null });
-    const url = new URL(window.location.href);
-    url.searchParams.set("project", project);
-    window.history.replaceState({}, "", url);
+    leave(() => {
+      go({ section: "projects", block: null });
+      const url = new URL(window.location.href);
+      url.searchParams.set("project", project);
+      window.history.replaceState({}, "", url);
+    });
   }
   // «Личная карточка»: own (no id) or someone else's (staffdir view); the edit form of «Сотрудники» opens on the card's «Редактировать».
-  const openCard = (user?: string) => go({ section: "card", block: null, user: user ?? null });
-  const openStaffEdit = (user: string) => go({ section: "staff", block: null, user });
+  const openCard = (user?: string) => goAsk({ section: "card", block: null, user: user ?? null });
+  const openStaffEdit = (user: string) => goAsk({ section: "staff", block: null, user });
   // A block with a single visible section opens that section directly: a screen with one card is a
   // wasted click (SUPPLYMAP openHomeBlock).
   function openBlock(id: BlockId) {
     const block = blocks.find((item) => item.id === id);
     if (block?.items.length === 1) openItem(block.items[0]);
-    else go({ section: "cabinet", block: id });
+    else goAsk({ section: "cabinet", block: id });
   }
 
   // «Режим админа» (SUPPLYMAP toggleAdmin → portalToggleAdmin): the role and sections change, so back to the home screen.
   const [switching, setSwitching] = useState(false);
-  async function toggleAdmin() {
+  const toggleAdmin = () => leave(() => void switchAdminMode());
+  async function switchAdminMode() {
     if (!principal || switching) return;
     setShellError("");
     setSwitching(true);
@@ -450,7 +458,7 @@ export function App() {
   if (place.tsd) {
     return <>
       <TsdScreen key={principal.user.id} principal={principal} onSignOut={() => void signOut()}
-        onLeave={() => go({ section: "cabinet", block: null })} />
+        onLeave={() => goAsk({ section: "cabinet", block: null })} />
       {expired && <div className="tsd-relogin"><TsdLogin onLogin={signInAgain}
         title={changedTo ? `Вошёл другой сотрудник (${changedTo.user.name}) — войдите снова` : "Сессия истекла — войдите снова"} /></div>}
     </>;
@@ -496,6 +504,7 @@ export function App() {
   return (
     <DraftProvider store={drafts} userId={principal.user.id}>
     <div key={principal.user.id} className={navOpen ? "app-shell shell nav-open" : "app-shell shell"} inert={expired}>
+      {leaveWindow}
       <div className="topbar">
         <button className="nav-toggle" aria-label="Меню" aria-expanded={navOpen} onClick={() => setNavOpen((open) => !open)}>☰</button>
         <strong className="wordmark">FRAXIS</strong>
@@ -558,7 +567,7 @@ export function App() {
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {activeSection === "cabinet" && !activeBlock && <Home principal={principal} blocks={blocks} openBlock={openBlock} />}
-        {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => go({ section: "cabinet", block: null })} />}
+        {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => goAsk({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}
         {activeSection === "tctemplates" && <ReferencesPage principal={principal} initialTab="templates" />}

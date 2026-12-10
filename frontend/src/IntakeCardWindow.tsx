@@ -13,7 +13,7 @@ import { lineGrns, type ActShare } from "./dispatchPositionRows";
 import type { DispatchShipment, IntakeAct, IntakeRow } from "./productionIntakeApi";
 import { shipmentGaps } from "./intakeBoard";
 import { shipmentTitle } from "./shipmentTitle";
-import { leaveUnsaved } from "./EditSection";
+import { useLeaveAsk } from "./EditSection";
 
 /* Окно карточки доски (владелец 27.11: «как сейчас — удобно»): сверху — что это, главная кнопка и «почему нельзя дальше»,
    у отправки — шаги документов по порядку (PL → DN → УПД → трек), ниже — строки по КБ и правка данных на месте
@@ -69,7 +69,8 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     else pencilOf(field)?.click();
   };
   useEffect(() => { if (focus) focusField(focus); }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const guardedClose = () => { if (leaveUnsaved(shipment?.id)) close(); };
+  const [leave, leaveWindow] = useLeaveAsk();
+  const guardedClose = () => leave(close, shipment?.id);
 
   const head = <header className="page-head board-window-head">
     <div><h2>{title}</h2></div>
@@ -87,6 +88,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
     const production = card.column === "production";
     return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
       {head}
+      {leaveWindow}
       <div className="board-table-wrap"><table className="board-table">
         <thead><tr>{takeable.length > 0 && <th aria-label="Принять"></th>}<th>КБ</th><th>Наименование</th>{production
           ? <><th className="num">Заказано</th><th className="num">Запущено</th><th className="num">Сдано цехом</th><th className="num">Принято</th><th className="num">Остаток</th><th>Задания</th></>
@@ -124,6 +126,7 @@ export function IntakeCardWindow({ card, rights, focus, busy, docLink, shares, p
   const trackNeeded = needsTrack(shipment);
   return <PageWindow label={`Карточка ${title}`} close={guardedClose} width={1280}><div ref={box}><section className="panel intake-window board-window">
     {head}
+    {leaveWindow}
     <ol className="board-steps" aria-label="Документы по порядку">
       <Step index={1} title="PL" done={Boolean(shipment.pl_number)} value={docLink(shipment, "pl")}
         button={active ? <button type="button" className="secondary small" disabled={busy} onClick={() => onAction(card, { id: "make-pl", label: "Сформировать PL" })}>Сформировать PL</button> : undefined} />

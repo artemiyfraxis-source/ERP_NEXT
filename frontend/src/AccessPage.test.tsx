@@ -1,6 +1,8 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AccessPage, levelModes } from "./AccessPage";
+import { hasUnsaved, useLeaveAsk } from "./EditSection";
 import type { AccessOverview } from "./api";
 
 const LEVELS = [
@@ -135,7 +137,7 @@ it("groups existing permission keys by navigation and lists their shared screens
     { key: "operations", label: "Системный журнал" },
   ] });
   render(<AccessPage viewerId="viewer-a" />);
-  expect(await screen.findByText("Ресурсное планирование · Оборудование · Реестр изделий · Производственный план")).toBeInTheDocument();
+  expect(await screen.findByText("Планирование и производственный план")).toBeInTheDocument();
   expect(screen.getByText("Снабжение · Первичная документация · Закупка")).toBeInTheDocument();
   const table = screen.getByRole("table");
   for (const group of ["Производство", "Снабжение", "Администрирование"]) {
@@ -189,14 +191,14 @@ it("the existing sections have one editable row for the six matrix levels", asyn
   render(<AccessPage viewerId="viewer-a" />);
   await screen.findByLabelText("Склад · Бригадир");
   const table = screen.getByRole("table");
-  for (const name of ["Оборудование · Задания", "ОТК · Реестр изделий", "Приёмка с производства — складские действия"]) {
+  for (const name of ["Задания (мои операции)", "ОТК · Реестр изделий", "Приёмка с производства — складские действия"]) {
     const row = within(table).getByText(name).closest("tr") as HTMLElement;
     expect(within(row).getAllByRole("combobox")).toHaveLength(6);
     for (const level of ["Коммерческое руководство", "Технический руководитель", "Менеджер по проектам", "Кладовщик", "Бригадир", "Оператор"]) {
       expect(screen.getByLabelText(`${name} · ${level}`)).toBeInTheDocument();
     }
   }
-  expect((screen.getByLabelText("Оборудование · Задания · Бригадир") as HTMLSelectElement).value).toBe("edit");
+  expect((screen.getByLabelText("Задания (мои операции) · Бригадир") as HTMLSelectElement).value).toBe("edit");
   expect((screen.getByLabelText("Приёмка с производства — складские действия · Оператор") as HTMLSelectElement).value).toBe("");
 });
 
@@ -236,8 +238,8 @@ it("shows each cell as a chip in the tone of its mode; an empty or stored «за
   render(<AccessPage viewerId="viewer-a" />);
   await screen.findByLabelText("Склад · Бригадир");
   const chip = (label: string) => screen.getByLabelText(label).parentElement as HTMLElement;
-  expect(chip("Оборудование · Задания · Бригадир")).toHaveTextContent(/^полный/);
-  expect(chip("Оборудование · Задания · Бригадир")).toHaveClass("tone-ok", "access-set");
+  expect(chip("Задания (мои операции) · Бригадир")).toHaveTextContent(/^полный/);
+  expect(chip("Задания (мои операции) · Бригадир")).toHaveClass("tone-ok", "access-set");
   // Склад: a stored «none» and Заявки: nothing stored both read as a closed section, and neither is a change.
   for (const label of ["Склад · Бригадир", "Заявки · Бригадир"]) {
     expect(chip(label)).toHaveTextContent(/^закрыт/);
@@ -271,7 +273,7 @@ it("saves the whole level matrix to /access/levels, without the rows that open n
   fireEvent.change(screen.getByLabelText("Заявки · Коммерческое руководство"), { target: { value: "" } }); // the only cell of the row
   fireEvent.change(screen.getByLabelText("ОТК · Реестр изделий · Технический руководитель"), { target: { value: "view" } });
   fireEvent.change(screen.getByLabelText("Склад · Бригадир"), { target: { value: "edit" } });
-  fireEvent.change(screen.getByLabelText("Оборудование · Задания · Оператор"), { target: { value: "edit" } });
+  fireEvent.change(screen.getByLabelText("Задания (мои операции) · Оператор"), { target: { value: "edit" } });
   expect(save).toBeEnabled();
   fireEvent.click(save);
 
@@ -369,7 +371,7 @@ it("edits one person's exceptions against what the level gives", async () => {
 
   fireEvent.change(screen.getByLabelText("Исключение: Склад"), { target: { value: "view" } });
   fireEvent.change(screen.getByLabelText("Исключение: ОТК · Реестр изделий"), { target: { value: "" } });
-  fireEvent.change(screen.getByLabelText("Исключение: Оборудование · Задания"), { target: { value: "none" } });
+  fireEvent.change(screen.getByLabelText("Исключение: Задания (мои операции)"), { target: { value: "none" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить исключения" }));
 
   await waitFor(() => expect(saved).toEqual([{ access: { warehouse: "view", myops: "none" } }]));
@@ -385,4 +387,64 @@ it("a person of a full level has only the padlock: nothing to edit, nothing to s
   expect(screen.queryByLabelText("Исключение: Склад")).toBeNull();
   expect(screen.getAllByTitle("Всегда полный доступ")).toHaveLength(SECTIONS.length);
   expect(screen.queryByRole("button", { name: "Сохранить исключения" })).toBeNull();
+});
+
+it("names the two kitting rights and the shared-screen rights by what they allow, never by a repeated screen name", async () => {
+  const sections = [
+    { key: "fulfillment", label: "Запросы на комплектацию (набор)" }, { key: "handout", label: "Выдача со списанием" },
+    { key: "myops", label: "Задания" }, { key: "production", label: "Планирование и производственный план" },
+    { key: "shipping", label: "Отгрузка" },
+  ];
+  serve({ ...OVERVIEW, sections, matrix: {}, defaults: { ...OVERVIEW.defaults, superadmin: {} } });
+  render(<AccessPage viewerId="viewer-names" />);
+  await screen.findByLabelText("Комплектация — набор (резерв) · Бригадир");
+  for (const name of ["Выдача и возвраты со списанием", "Задания (мои операции)", "Планирование и производственный план"]) {
+    expect(screen.getByLabelText(`${name} · Бригадир`)).toBeInTheDocument();
+  }
+  const labels = screen.getAllByLabelText(/ · Бригадир$/).map((element) => element.getAttribute("aria-label"));
+  expect(new Set(labels).size).toBe(labels.length);
+});
+
+it("asks in an ERP window before leaving an access matrix with unsaved cells, not after cancelling", async () => {
+  serve();
+  function Shell() {
+    const [leave, leaveWindow] = useLeaveAsk();
+    const [left, setLeft] = useState(false);
+    return <><button onClick={() => leave(() => setLeft(true))}>Меню</button>{left && <p>ушли</p>}{leaveWindow}<AccessPage viewerId="viewer-guard" /></>;
+  }
+  render(<Shell />);
+  await screen.findByLabelText("Склад · Бригадир");
+  const confirm = vi.spyOn(window, "confirm");
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  expect(screen.getByText("ушли")).toBeInTheDocument(); // nothing unsaved: no question
+  cleanup();
+  render(<Shell />);
+  await screen.findByLabelText("Склад · Бригадир");
+  fireEvent.change(screen.getByLabelText("Склад · Оператор"), { target: { value: "edit" } });
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  expect(screen.queryByText("ушли")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+  expect(screen.queryByText("ушли")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Уйти без сохранения" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Меню" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+  expect(screen.getByText("ушли")).toBeInTheDocument();
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Отменить правки" }));
+  expect(hasUnsaved()).toBe(false);
+});
+
+it("asks in a window when another employee is chosen over changed exceptions", async () => {
+  serve();
+  render(<AccessPage viewerId="viewer-person" />);
+  fireEvent.click(await screen.findByRole("button", { name: "Исключения по сотрудникам" }));
+  const select = screen.getByLabelText("Сотрудник");
+  fireEvent.change(select, { target: { value: "u2" } });
+  fireEvent.change(await screen.findByLabelText("Исключение: Склад"), { target: { value: "edit" } });
+  fireEvent.change(select, { target: { value: "u3" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Вернуться к правкам" }));
+  expect((select as HTMLSelectElement).value).toBe("u2");
+  fireEvent.change(select, { target: { value: "u3" } });
+  fireEvent.click(await screen.findByRole("button", { name: "Уйти без сохранения" }));
+  expect((select as HTMLSelectElement).value).toBe("u3");
 });
