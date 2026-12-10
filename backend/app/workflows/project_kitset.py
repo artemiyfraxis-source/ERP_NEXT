@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 import logging
-from typing import Any, Iterable, Protocol
+from typing import Any, Iterable, Mapping, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -1051,19 +1051,25 @@ def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
 def kitset_stages(kitsets: Iterable[Kitset], facts: KitsetFacts) -> dict[str, tuple[ProjectStage, str]]:
     """{project: (stage, active blocker type)} — the same ladder and the same КБ (`project_kits`: the kitset's
     assemblies plus the project's techcard КБ) the production plan uses."""
+    return project_stages(((kitset.project, [assembly.index for assembly in kitset.assemblies]) for kitset in kitsets), facts)
+
+
+def project_stages(projects: Iterable[tuple[str, Iterable[str]]], facts: KitsetFacts) -> dict[str, tuple[ProjectStage, str]]:
+    """`kitset_stages` for (project, КБ of its card) pairs: a project of the plan without a project card has no КБ of its
+    own, only its techcard КБ (as in `build_production_plan`)."""
     stage_facts, marks = _stage_marks(facts, facts.events)
     journal = summarize_journal(facts.events)
     snapshots = {normalize_project_number(item.project): item for item in facts.projects}
     result = {}
-    for kitset in kitsets:
-        canon = normalize_project_number(kitset.project)
+    for project, assemblies in projects:
+        canon = normalize_project_number(project)
         stage = project_stage(
-            kitset.project, project_kits(kitset.project, (assembly.index for assembly in kitset.assemblies), facts.cards),
+            project, project_kits(project, assemblies, facts.cards),
             stage_facts, project_terminal(snapshots.get(canon), journal.get(canon)), marks,
         )
         entry = journal.get(canon)
         blocker = entry.blocker.type if entry is not None and entry.blocker is not None else ""
-        result[kitset.project] = (stage, blocker)
+        result[project] = (stage, blocker)
     return result
 
 
@@ -1081,7 +1087,11 @@ def closed_kb_keys(techcards, production=None, fulfillment=None, shipping=None) 
         kitsets = tuple(uow.kitsets.list()) if hasattr(uow, "kitsets") else ()
     if not kitsets:
         return frozenset()
-    stages = kitset_stages(kitsets, kitset_facts(techcards, production, fulfillment, shipping))
+    return closed_from_stages(kitset_stages(kitsets, kitset_facts(techcards, production, fulfillment, shipping)))
+
+
+def closed_from_stages(stages: Mapping[str, tuple[ProjectStage, str]]) -> frozenset[str]:
+    """`closed_kb_keys` из уже посчитанных этапов (`kitset_stages`): кто их прочитал сам, второй раз проекты не читает."""
     closed = (*CLOSED_KB_STAGES, *TERMINAL_STATUSES)
     keys: set[str] = set()
     for project, (stage, _blocker) in stages.items():

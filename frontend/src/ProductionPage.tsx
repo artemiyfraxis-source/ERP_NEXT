@@ -2,9 +2,10 @@ import { cuttingRows, type CuttingGroup } from "./cuttingGroups";
 import { useEffect, useRef, useState } from "react";
 import { refreshOpenDowntimes } from "./downtimeApi";
 import { ApiError, failureText, productionApi, productionPlanApi, type Principal, type ProductionAbsence, type ProductionBox, type ProductionOperator, type ProductionShift, type ProductionSkill, type ProductionTask, type ProductionWorkSession } from "./api";
-import { canAct, canSee, hasFullAccess, openPlace, urlParam, useUrlChoice } from "./navigation";
+import { canAct, canSee, hasFullAccess, openPlace, setUrlParam, urlParam, useUrlChoice } from "./navigation";
 import { ResourceBoard } from "./ResourceBoard";
 import { ShopNow } from "./ShopNow";
+import { ProjectDeadlines as DeadlinesTab } from "./ProjectDeadlines";
 import type { ProjectDeadlines } from "./masterBoardModel";
 import { CalendarForm, SkillsForm } from "./ProductionCalendarSkills";
 import { MyQueue, isDoneCard } from "./ProductionQueue";
@@ -264,6 +265,8 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
     {!mine && !selectedTask && canOverview && view === "now" && <ShopNow principal={principal}
       openTask={(taskId, operationId) => { setSelectedTaskId(taskId); setSelectedOperationId(operationId ?? ""); }}
       openPlan={() => setView("plan")} openSkills={canEdit ? () => setShowSkills(true) : undefined} />}
+    {!mine && !selectedTask && canOverview && view === "deadlines" && <DeadlinesTab principal={principal}
+      openPlan={(project) => { setUrlParam("project", project); setView("plan"); }} />}
     {!mine && !selectedTask && loaded && canOverview && view === "plan" && <ResourceBoard
       tasks={tasks} operators={operators} site={viewerSite} skills={skills} absences={absences}
       shift={shift} holidays={holidays} projectDeadlines={projectDeadlines}
@@ -275,9 +278,11 @@ export function ProductionPage({ principal, mine = false }: { principal: Princip
   </section>;
 }
 
-type ResourceView = "now" | "plan";
-const RESOURCE_VIEWS: readonly ResourceView[] = ["now", "plan"];
-const RESOURCE_TABS: ReadonlyArray<readonly [ResourceView, string]> = [["now", "Цех сейчас"], ["plan", "План по людям"]];
+type ResourceView = "now" | "plan" | "deadlines";
+const RESOURCE_VIEWS: readonly ResourceView[] = ["now", "plan", "deadlines"];
+const RESOURCE_TABS: ReadonlyArray<readonly [ResourceView, string]> = [
+  ["now", "Цех сейчас"], ["plan", "План по людям"], ["deadlines", "Сроки проектов"],
+];
 
 // Поиск родословной отложен владельцем 29.09: сначала распределение задач из техкарт, прослеживаемость — потом.
 // Бэкенд и данные на месте; вернуть блок — поставить true.
