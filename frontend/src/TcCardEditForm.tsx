@@ -11,6 +11,9 @@ import { DefectPicture } from "./EtkStdFigure";
 import { defectsDraft, defectsStructured, serializeDefects, type DefectsEdit } from "./etkDefectEdit";
 import { TOOLING_ORDER } from "./etkOperation";
 import { RowMenu, type MenuItem } from "./ProcurementRowMenu";
+import { PageWindow } from "./PageWindow";
+import { useUnsavedGuard } from "./EditSection";
+import "./etkEdit.css";
 
 export const TOOL_SECTIONS = ["Инструмент", "Матрицы", "Оснастка", "Оборудование", "Расходники"];
 export const SAFETY_HEAD = /^ВАЖНО!\s*ТРЕБОВАНИЕ БЕЗОПАСНОСТИ:\s*/i;
@@ -31,7 +34,31 @@ const SECTION_FIELDS: Record<string, ToolField[]> = {
 /** Что считает генератор: чипы параметров шапки, вход, эскиз, результат — в форме на своих местах, без правки. */
 export type EditContext = { chips?: ReactNode; input?: ReactNode; sketch?: ReactNode; result?: ReactNode };
 
-export function TcCardEditForm({ code, initial, nameEditable = true, number, saveNote, extra, context, onCancel, onSave }: {
+/** Что форма считает правкой: тексты без пробелов по краям и повторных пробелов, «0,5» = «0.5», допуск «-» = пусто,
+ *  пустые шаги и строки оснастки не считаются (сервер их отбрасывает), оснастка — по разделам (номер считается внутри
+ *  раздела). Та же нормализация, что у сервера (techcards/application.py `operation_changes`): одинаковое здесь не
+ *  станет ревизией и там. */
+export function effectiveEdit(draft: OperationRecordEdit): string {
+  const canon = (value: string | undefined) => String(value ?? "").replace(/\r\n?/g, "\n").split("\n")
+    .map((line) => line.replace(/[ \t\u00a0]+/g, " ").trim()).join("\n").trim().replace(/(\d),(\d)/g, "$1.$2");
+  const tolerance = (value: string) => (canon(value) === "-" ? "" : canon(value));
+  const tools: Record<string, string[][]> = {};
+  for (const tool of draft.tooling) {
+    if (!canon(tool.name)) continue;
+    (tools[tool.section || "Инструмент"] ??= []).push([tool.name, tool.inventory_number, tool.program, tool.parameters, tool.norm, tool.unit].map(canon));
+  }
+  return JSON.stringify({
+    name: canon(draft.name), safety: canon(draft.safety.replace(SAFETY_HEAD, "")), defects: canon(draft.defects),
+    steps: draft.steps.filter((step) => canon(step.text)).map((step) => [step.kind || "Операция", canon(step.text), tolerance(step.tolerance)]),
+    tooling: Object.keys(tools).sort().map((section) => [section, tools[section]]),
+  });
+}
+
+/** Окно правки (ЭТК): заголовок с × и закреплённая строка действий; без него — форма на странице (шаблон операции). */
+export type EditWindow = { title: string; subtitle?: ReactNode };
+
+export function TcCardEditForm({ code, initial, nameEditable = true, number, saveNote, saveLabel = "Сохранить", extra, extraChanged = false,
+  requireChange = false, confirmSave = "", window: frame, context, onCancel, onSave, onDirtyChange }: {
   code: string;
   initial: OperationRecordEdit;
   nameEditable?: boolean;
@@ -39,29 +66,58 @@ export function TcCardEditForm({ code, initial, nameEditable = true, number, sav
   number?: number;
   /** Короткая строка у кнопок: «Сохранение — ревизия 2». */
   saveNote?: string;
+  /** Главная кнопка — глагол с объектом: «Сохранить ревизию 3». */
+  saveLabel?: string;
   /** Своё у кнопок сохранения (ЭТК: «Сохранить также в шаблон»). */
   extra?: ReactNode;
+  /** Своё у кнопок тоже правка (отмечено «Сохранить также в шаблон») — сохранить можно и без правки текста. */
+  extraChanged?: boolean;
+  /** Без правки сохранять нечего: «Сохранить» недоступна, рядом «Изменений нет» (ЭТК: пустая правка — не ревизия). */
+  requireChange?: boolean;
+  /** Вопрос перед сохранением окном ERP (ЭТК: «…и в шаблон операции?»); пусто — без вопроса. */
+  confirmSave?: string;
+  /** Окно правки с заголовком (ЭТК); без него — форма на странице. */
+  window?: EditWindow;
   /** Разделы ЭТК, которые считает генератор: показываются на своих местах без правки. */
   context?: EditContext;
   onCancel: () => void;
   onSave: (draft: OperationRecordEdit) => Promise<void>;
+  /** Есть ли набранная несохранённая правка: true, пока она есть; false после сохранения, отмены и закрытия формы. */
+  onDirtyChange?: (dirty: boolean) => void;
 }) {
   const [draft, setDraft] = useState<OperationRecordEdit>(() => JSON.parse(JSON.stringify(initial)) as OperationRecordEdit);
   const [defects, setDefects] = useState<DefectsEdit | null>(() => defectsStructured(initial.defects) ? defectsDraft(initial.defects) : null);
-  const [dirty, setDirty] = useState(false);
+  const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [base] = useState(() => effectiveEdit(initial));
+  const changed = touched && effectiveEdit(draft) !== base;
+  const dirty = changed || extraChanged;
+  // Смена раздела в меню и закрытие вкладки спрашивают, пока правка не сохранена (EditSection.useUnsavedGuard).
+  useUnsavedGuard(dirty, "Правка операции");
+  const reportDirty = useRef(onDirtyChange);
+  reportDirty.current = onDirtyChange;
+  useEffect(() => { reportDirty.current?.(dirty); }, [dirty]);
+  useEffect(() => () => reportDirty.current?.(false), []);
 
-  function change(next: OperationRecordEdit) { setDraft(next); setDirty(true); }
+  function change(next: OperationRecordEdit) { setDraft(next); setTouched(true); setMessage(""); }
   function changeDefects(next: DefectsEdit) {
     setDefects(next);
     change({ ...draft, defects: serializeDefects(next, initial.defects) });
   }
+  /** «Отмена», ×, Esc: с несохранённой правкой — вопрос окном ERP, правка не пропадает молча. */
   function cancel() {
-    if (dirty && !window.confirm("Выйти без сохранения? Правки пропадут.")) return;
+    if (saving) return;
+    if (dirty) { setAsking(true); return; }
     onCancel();
   }
-  async function save() {
+  async function save(confirmed = false) {
+    if (saving) return;
+    if (requireChange && !dirty) { setMessage(""); return; }
+    if (confirmSave && !confirmed) { setConfirming(true); return; }
+    setConfirming(false);
     setSaving(true); setMessage("");
     try {
       await onSave(draft);
@@ -74,16 +130,12 @@ export function TcCardEditForm({ code, initial, nameEditable = true, number, sav
   // Номера разделов подряд по показанным блокам — как в просмотре ЭТК.
   let shown = 0;
   const next = () => ++shown;
-  return <article className="etk-op tc-edit" aria-label="Правка операции">
-    <header className="etk-op-head">
-      {number ? <span className="operation-number">{number}</span> : null}
-      <div>
-        {nameEditable
-          ? <input className="tc-title" aria-label="Наименование операции" value={draft.name} onChange={(event) => change({ ...draft, name: event.target.value })} />
-          : <h3>{draft.name}</h3>}
-        {code && <small>{code}</small>}
-      </div>
-    </header>
+  const empties = touched && (draft.steps.some((step) => !step.text.trim()) || draft.tooling.some((tool) => !tool.name.trim()));
+  const status = message ? null
+    : requireChange && !dirty ? <span className="tc-note" role="status">{empties ? "Изменений нет — пустые строки не сохраняются" : "Изменений нет"}</span>
+    : requireChange ? <span className="tc-note" role="status">Правка не сохранена{empties ? " · пустые строки не сохранятся" : ""}</span>
+    : saveNote ? <span className="tc-note">{saveNote}</span> : null;
+  const sections = <>
     {context?.chips}
     <SafetyEditor value={draft.safety} onChange={(safety) => change({ ...draft, safety })} />
     {context?.input && <ReadOnlySection number={next()} title="Вход">{context.input}</ReadOnlySection>}
@@ -103,13 +155,74 @@ export function TcCardEditForm({ code, initial, nameEditable = true, number, sav
     </section>
     {context?.sketch && <ReadOnlySection number={next()} title="Эскиз" collapsed>{context.sketch}</ReadOnlySection>}
     {context?.result && <ReadOnlySection number={next()} title="Результат">{context.result}</ReadOnlySection>}
-    <div className="tc-bar">
-      {saveNote && <span className="tc-note">{saveNote}</span>}
-      {extra}
-      {message && <span className="error-banner tc-error" role="alert">{message}</span>}
-      <button className="secondary" type="button" onClick={cancel}>Отмена</button>
-      <button className="primary" type="button" disabled={saving} onClick={() => void save()}>{saving ? "Сохраняю…" : "Сохранить"}</button>
+  </>;
+  const buttons = <>
+    <button className="secondary" type="button" disabled={saving} onClick={cancel}>Отмена</button>
+    <button className="primary" type="button" disabled={saving || (requireChange && !dirty)} onClick={() => void save()}>{saving ? "Сохраняю…" : saveLabel}</button>
+  </>;
+  const actions = <>
+    {extra}
+    {status}
+    {message && <span className="error-banner tc-error" role="alert">Не сохранено: {message}</span>}
+    {buttons}
+  </>;
+  const ask = asking && <PageWindow label="Несохранённая правка операции" width={560} close={() => setAsking(false)}>
+    <div className="panel tc-ask">
+      <h2>Выйти без сохранения?</h2>
+      <p>Правки операции пропадут.</p>
+      <div className="tc-ask-foot">
+        <button type="button" className="secondary danger-text tc-ask-drop" onClick={() => { setAsking(false); onCancel(); }}>Выйти без сохранения</button>
+        <button type="button" className="primary" autoFocus onClick={() => setAsking(false)}>Вернуться к правке</button>
+      </div>
     </div>
+  </PageWindow>;
+  const confirm = confirming && <PageWindow label="Подтверждение сохранения" width={560} close={() => setConfirming(false)}>
+    <div className="panel tc-ask">
+      <h2>{saveLabel}?</h2>
+      <p>{confirmSave}</p>
+      <div className="tc-ask-foot">
+        <button type="button" className="secondary" onClick={() => setConfirming(false)}>Отмена</button>
+        <button type="button" className="primary" autoFocus onClick={() => void save(true)}>{saveLabel}</button>
+      </div>
+    </div>
+  </PageWindow>;
+
+  if (frame) {
+    return <PageWindow label={frame.title} width={1280} close={cancel}>
+      <div className="panel tc-edit-win">
+        <header className="tc-edit-win-head">
+          <div><h2>{frame.title}</h2>{frame.subtitle && <small>{frame.subtitle}</small>}</div>
+          <button type="button" className="tc-edit-x" aria-label="Закрыть правку" onClick={cancel}>×</button>
+        </header>
+        <article className="etk-op tc-edit tc-edit-win-body" aria-label="Правка операции">{sections}</article>
+        <div className="tc-edit-win-foot">
+          {/* Слева — что сохраняется и как (на месте при любом состоянии), справа — «Отмена» и главная кнопка. */}
+          <span className="tc-edit-win-left">{extra}{status}</span>
+          {message && <span className="error-banner tc-error" role="alert">Не сохранено: {message}</span>}
+          {buttons}
+        </div>
+        {ask}{confirm}
+      </div>
+    </PageWindow>;
+  }
+  return <article className="etk-op tc-edit" aria-label="Правка операции" onKeyDown={(event) => {
+    // Esc = «Отмена» (с вопросом при правке); открытое меню строки закрывается своим Esc.
+    if (event.key !== "Escape" || event.nativeEvent.isComposing || (event.target as HTMLElement).closest?.("[role=menu]")) return;
+    event.stopPropagation();
+    cancel();
+  }}>
+    <header className="etk-op-head">
+      {number ? <span className="operation-number">{number}</span> : null}
+      <div>
+        {nameEditable
+          ? <input className="tc-title" aria-label="Наименование операции" value={draft.name} onChange={(event) => change({ ...draft, name: event.target.value })} />
+          : <h3>{draft.name}</h3>}
+        {code && <small>{code}</small>}
+      </div>
+    </header>
+    {sections}
+    <div className="tc-bar">{actions}</div>
+    {ask}{confirm}
   </article>;
 }
 

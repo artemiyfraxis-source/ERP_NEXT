@@ -65,7 +65,7 @@ it("the journal names the author («автоматически» for an auto rev
   expect(within(window).getByText("±1 мм")).toBeInTheDocument();
   expect(within(window).getByText("1,2")).toBeInTheDocument();
 
-  fireEvent.click(within(window).getByRole("button", { name: "Закрыть" }));
+  fireEvent.click(within(window).getByRole("button", { name: "Закрыть окно" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
 

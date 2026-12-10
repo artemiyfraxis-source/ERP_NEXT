@@ -155,13 +155,73 @@ it("shows the generator's sections read-only in the ETK order", () => {
   ]);
 });
 
-it("asks before dropping edits on «Отмена»", () => {
+it("asks before dropping edits on «Отмена» and on Esc — in an ERP window, not the browser's", () => {
   const onCancel = vi.fn();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const confirm = vi.spyOn(window, "confirm");
   render(<TcCardEditForm code="X" initial={card()} onCancel={onCancel} onSave={vi.fn()} />);
   fireEvent.change(screen.getByLabelText("Наименование операции"), { target: { value: "Резка" } });
   fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
-  expect(confirm).toHaveBeenCalled();
+  const ask = screen.getByRole("dialog", { name: "Несохранённая правка операции" });
+  expect(within(ask).getByText("Выйти без сохранения?")).toBeInTheDocument();
+  fireEvent.click(within(ask).getByRole("button", { name: "Вернуться к правке" }));
   expect(onCancel).not.toHaveBeenCalled();
+  expect(screen.getByLabelText("Наименование операции")).toHaveValue("Резка");
+
+  fireEvent.keyDown(screen.getByLabelText("Шаг 1"), { key: "Escape" });
+  fireEvent.click(within(screen.getByRole("dialog", { name: "Несохранённая правка операции" })).getByRole("button", { name: "Выйти без сохранения" }));
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  expect(confirm).not.toHaveBeenCalled();
   confirm.mockRestore();
+});
+
+it("closes at once without a change, and a change typed back is no change", () => {
+  const onCancel = vi.fn();
+  render(<TcCardEditForm code="X" initial={card()} onCancel={onCancel} onSave={vi.fn()} requireChange saveLabel="Сохранить ревизию 2" />);
+  const save = screen.getByRole("button", { name: "Сохранить ревизию 2" });
+  expect(save).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Изменений нет");
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Включить  станок. " } });
+  expect(save).toBeDisabled();  // spaces only
+  fireEvent.click(screen.getByRole("button", { name: "＋ Шаг" }));
+  expect(save).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("пустые строки не сохраняются");
+  fireEvent.change(screen.getByLabelText("Допуск 3"), { target: { value: "1.14 – 1.24 мм" } });
+  expect(save).toBeDisabled();  // decimal point for a comma
+  fireEvent.keyDown(screen.getByLabelText("Шаг 1"), { key: "Escape" });
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+it("saves a real change once, and keeps the typed text with the refusal when the server says no", async () => {
+  const onSave = vi.fn(async () => { throw new Error("ЭТК 614К.1 КБ2 изменилась после того, как вы открыли форму: сейчас ревизия 3"); });
+  render(<TcCardEditForm code="X" initial={card()} onCancel={vi.fn()} onSave={onSave} requireChange saveLabel="Сохранить ревизию 2" />);
+  fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Включить станок и проверить нож." } });
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ревизию 2" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Не сохранено: ЭТК 614К.1 КБ2 изменилась после того, как вы открыли форму");
+  expect(onSave).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText("Шаг 1")).toHaveValue("Включить станок и проверить нож.");
+});
+
+it("opens as a window with the title, × and one primary button; × asks on unsaved input", () => {
+  const onCancel = vi.fn();
+  render(<TcCardEditForm code="CUT_WIRE_auto" initial={card()} onCancel={onCancel} onSave={vi.fn()} requireChange
+    saveLabel="Сохранить ревизию 2" window={{ title: "Правка операции 1 «Резка»", subtitle: "614К.1 · КБ2 · ревизия 1" }} />);
+  const win = screen.getByRole("dialog", { name: "Правка операции 1 «Резка»" });
+  expect(within(win).getByRole("heading", { level: 2, name: "Правка операции 1 «Резка»" })).toBeInTheDocument();
+  expect(within(win).queryByRole("button", { name: "Закрыть" })).not.toBeInTheDocument();
+  fireEvent.change(within(win).getByLabelText("Шаг 2"), { target: { value: "Тестовый рез." } });
+  fireEvent.click(within(win).getByRole("button", { name: "Закрыть правку" }));
+  expect(screen.getByRole("dialog", { name: "Несохранённая правка операции" })).toBeInTheDocument();
+  expect(onCancel).not.toHaveBeenCalled();
+});
+
+it("asks in an ERP window before saving into the template too", async () => {
+  const onSave = vi.fn(async () => undefined);
+  render(<TcCardEditForm code="X" initial={card()} onCancel={vi.fn()} onSave={onSave} requireChange extraChanged
+    saveLabel="Сохранить ревизию 2 и шаблон" confirmSave="Изменение сразу увидят все ЭТК с этой операцией." />);
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ревизию 2 и шаблон" }));
+  expect(onSave).not.toHaveBeenCalled();
+  const ask = screen.getByRole("dialog", { name: "Подтверждение сохранения" });
+  fireEvent.click(within(ask).getByRole("button", { name: "Сохранить ревизию 2 и шаблон" }));
+  await vi.waitFor(() => expect(onSave).toHaveBeenCalledTimes(1));
 });

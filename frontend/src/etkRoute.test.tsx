@@ -158,7 +158,7 @@ function pfCard(): ProjectTechcard {
   ] } } as unknown as ProjectTechcard;
 }
 
-const principal: Principal = { user: { id: "u", email: "t@x.ru", name: "Технолог", department: "" }, roles: [], permissions: {} };
+const principal: Principal = { user: { id: "u", email: "t@x.ru", name: "Технолог", department: "" }, roles: [], permissions: { techcards: "view" } };
 
 async function renderSheet(route?: EtkRoute) {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>

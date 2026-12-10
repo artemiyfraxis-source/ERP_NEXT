@@ -1,0 +1,38 @@
+/* «Править операцию» ЭТК — окно 1280 (стандарт окна 09.12): заголовок с ×, прокручиваемое тело, закреплённая строка
+   действий: слева «Сохранить также в шаблон» и состояние, справа «Отмена» и одна главная кнопка. */
+.page-window > .tc-edit-win { display: flex; flex-direction: column; max-height: calc(100vh - 32px); margin: 0; padding: 0; }
+.tc-edit-win-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 14px 18px 12px; border-bottom: 1px solid var(--border); background: var(--card); }
+.tc-edit-win-head h2 { margin: 0; font-size: 16px; }
+.tc-edit-win-head small { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12.5px; }
+.tc-edit-win-head small code { font-size: 12px; }
+.tc-edit-x { flex: none; min-width: 40px; min-height: 40px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: var(--foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.tc-edit-x:hover { background: var(--accent); }
+.tc-edit-x:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.tc-edit-win > .tc-edit-win-body { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; margin: 0; padding: 14px 18px 18px; border: 0; border-radius: 0; box-shadow: none; }
+/* Тело — сетка листа ЭТК: строки по содержимому, не сжимаются под высоту окна (иначе параметры шапки сплющивает). */
+.tc-edit-win > .tc-edit-win-body { grid-auto-rows: max-content; align-content: start; }
+.tc-edit-win-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--border); background: var(--card); border-radius: 0 0 12px 12px; }
+.tc-edit-win-left { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-right: auto; }
+.tc-edit-win-left .tc-note { margin: 0; }
+.tc-edit-win-foot .tc-error { margin: 0; padding: 6px 10px; }
+.tc-edit-win-foot .primary, .tc-edit-win-foot .secondary { min-width: 110px; padding: 8px 16px; }
+
+/* Вопрос «Выйти без сохранения?» — подтверждение поверх окна правки: отказ от правки слева красным, «Вернуться» справа. */
+.page-window > .tc-ask { padding: 18px; }
+.tc-ask h2 { margin: 0 0 6px; font-size: 16px; }
+.tc-ask p { margin: 0 0 16px; color: var(--muted-foreground); }
+.tc-ask-foot { display: flex; justify-content: flex-end; gap: 10px; }
+.tc-ask-foot .tc-ask-drop { margin-right: auto; }
+
+/* «Что изменилось» в ревизии: длинный шаг и список оснастки переносятся по строкам, а не уходят за край окна. */
+.etk-changes table th:first-child { width: 22%; }
+.etk-changes table td { white-space: pre-line; overflow-wrap: anywhere; }
+
+/* Проект набора удалён: черновик ЭТК только смотрят, пересборки нет. */
+.etk-gone { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0 0 12px; }
+.etk-gone p { margin: 0; }
+
+@media (pointer: coarse) {
+  .tc-edit-win-foot button, .tc-ask-foot button { min-height: 44px; }
+  .tc-edit-x { min-width: 44px; min-height: 44px; }
+}

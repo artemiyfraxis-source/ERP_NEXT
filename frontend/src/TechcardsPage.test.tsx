@@ -296,11 +296,11 @@ it("edits an issued ETK operation from the UI and shows the new revision (portal
   openLinked(issuedEtk);
   render(<TechcardsPage principal={engineer} view="projects" />);
   fireEvent.click(await screen.findByRole("button", { name: /Править/ }));
-  expect(screen.getByText("Сохранение — ревизия 2")).toBeInTheDocument();
+  expect(screen.getByRole("dialog", { name: /^Правка операции 1/ })).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Шаг 1"), { target: { value: "Отрезать провод по КД" } });
   fireEvent.click(screen.getByRole("button", { name: "＋ Контроль" }));
   fireEvent.change(screen.getByLabelText("Шаг 2"), { target: { value: "Измерить длину" } });
-  fireEvent.click(screen.getByRole("button", { name: "Сохранить" }));
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить ревизию 2" }));
 
   expect(await screen.findByText("Операция сохранена · ревизия 2")).toBeInTheDocument();
   expect(sent!.path).toBe(`/api/techcards/projects/${card.id}/operations/${encodeURIComponent("CUT_WIRE_auto::1::")}`);
