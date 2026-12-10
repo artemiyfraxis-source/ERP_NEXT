@@ -4,7 +4,7 @@ import { requestsApi, warehouseApi, type WarehouseDestination, type WarehouseJou
 import { parseDecimal } from "./decimalInput";
 import { changedValues, useLeaveAsk, useUnsavedGuard } from "./EditSection";
 import { countLabel, formatNumber } from "./format";
-import { LotLabel } from "./LabelPrint";
+import { LotLabel, labelsApi } from "./LabelPrint";
 import { LotQuality } from "./MaterialOwners";
 import { MisreceiptToFinishedWindow } from "./MisreceiptToFinished";
 import { PageWindow } from "./PageWindow";
@@ -368,15 +368,18 @@ function LotDocuments({ lot }: { lot: WarehouseLot }) {
 function LotHistory({ lot }: { lot: WarehouseLot }) {
   const [journal, setJournal] = useState<WarehouseJournal | null>(null);
   const [error, setError] = useState("");
+  // prints made before every print was journaled: from the print queue, this lot only (no record — no row otherwise)
+  const [queued, setQueued] = useState<WarehouseJournal["rows"]>([]);
   useEffect(() => {
     let live = true;
     warehouseApi.journal(lot.grn).then(
       (loaded) => { if (live) setJournal(loaded); },
       (reason) => { if (live) setError(dialogError(reason, "Не удалось загрузить историю")); },
     );
+    labelsApi.lotHistory(lot.id).then((answer) => { if (live) setQueued(Array.isArray(answer?.rows) ? answer.rows : []); }, () => undefined);
     return () => { live = false; };
-  }, [lot.grn, lot.version]);
-  const rows = lotJournalRows(journal, lot);
+  }, [lot.grn, lot.id, lot.version]);
+  const rows = [...lotJournalRows(journal, lot), ...queued].sort((a, b) => (parseServerTime(b.occurred_at)?.getTime() ?? 0) - (parseServerTime(a.occurred_at)?.getTime() ?? 0));
   return <section className="lot-window-history" aria-label="История партии">
     <h3>История</h3>
     {error ? <p className="error-banner" role="alert">{error}</p>

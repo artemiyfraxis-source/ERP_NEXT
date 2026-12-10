@@ -62,15 +62,29 @@ def test_the_ordinal_counts_jobs_made_anywhere_and_every_print_is_journaled(stan
         assert len(session.scalars(select(LabelJobRow)).all()) == 3
 
 
-def test_a_job_queued_by_the_accept_counts_as_the_first_print(stand):
+def test_a_job_queued_by_the_accept_is_journaled_and_counts_as_the_first_print(stand):
     client, sessions = stand
     lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]
     with sessions() as session:
         assert len(session.scalars(select(LabelJobRow)).all()) == 1
+    assert [(event.details["ordinal"], event.details["source"]) for event in _events(sessions)] == [(1, "delivery")]
     assert client.get(f"/api/stock/batches/{lot_id}/label/prints").json() == {"prints": 1}
     _print(client, lot_id, source="lot_card")
-    [event] = _events(sessions)
-    assert (event.details["repeat"], event.details["ordinal"]) == (True, 2)
+    assert [(event.details["repeat"], event.details["ordinal"]) for event in _events(sessions)] == [(False, 1), (True, 2)]
+
+
+def test_a_finished_goods_act_label_never_makes_a_stock_lot_a_repeat(stand):
+    client, sessions = stand
+    lot_id = _lot(client)
+    _print(client, lot_id, source="delivery")
+    with sessions() as session:  # an act label: a `kind="lot"` job whose `lot_id` is the act's id, not a stock lot
+        job = session.scalars(select(LabelJobRow)).one()
+        act = {column.name: getattr(job, column.name) for column in LabelJobRow.__table__.columns}
+        session.add(LabelJobRow(**{**act, "id": uuid4(), "lot_id": uuid4()}))
+        session.commit()
+    assert client.get(f"/api/stock/batches/{lot_id}/label/prints").json() == {"prints": 1}
+    _print(client, lot_id, source="lot_card")
+    assert [(event.details["repeat"], event.details["ordinal"]) for event in _events(sessions)] == [(False, 1), (True, 2)]
 
 
 def test_a_retry_with_the_same_key_is_the_same_job_on_every_path(stand):
@@ -98,19 +112,44 @@ def test_the_history_line_says_how_many_who_and_from_where(stand):
         "Этикетки напечатаны: 8 шт · Кладовщик · Поставка"]
 
 
-def test_old_jobs_without_a_journal_record_show_in_the_history_read_only(stand):
+def test_old_jobs_without_a_journal_record_show_in_the_lot_history_read_only(stand):
     client, sessions = stand
-    lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]  # the accept's job has no record
-    with sessions() as session:  # the old job is older than the print that follows it
+    lot_id = _accept(client, _receipt(client)["id"], labels=3).json()["lot"]["id"]
+    with sessions() as session:  # a job of before every print was journaled: its record is gone, and it is older
+        session.execute(AuditEventRow.__table__.delete().where(AuditEventRow.event_type == "warehouse.lot_label_requested"))
         job = session.scalars(select(LabelJobRow)).one()
         job.created_at = NOW - timedelta(days=1)
         session.commit()
     _print(client, lot_id, source="lot_card")
-    grn = client.get("/api/stock/journal").json()["rows"][0]["lot"].split(" / ")[0]
-    assert sorted(_history(client, grn)) == [
-        "Этикетки напечатаны повторно: 8 шт · 2-й раз · Кладовщик · карточка партии",
-        "Этикетки напечатаны: 3 шт · Кладовщик"]
+    rows = client.get(f"/api/stock/batches/{lot_id}/label/history").json()["rows"]
+    assert [row["event"] for row in rows] == ["Этикетки напечатаны: 3 шт · Кладовщик"]
+    assert rows[0]["kind"] == "Этикетки" and rows[0]["who"] == "Кладовщик"
     assert len(_events(sessions)) == 1  # nothing was written back for the old job
+
+
+def test_the_general_journal_never_reads_the_print_queue_and_a_lot_history_reads_one_lot(stand):
+    from sqlalchemy import event
+
+    client, sessions = stand
+    lot_id = _lot(client)
+    _print(client, lot_id, source="delivery")
+    statements: list[str] = []
+    engine = sessions.kw["bind"]
+
+    def record(_connection, _cursor, statement, *_args):
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        assert client.get("/api/stock/journal").status_code == 200
+        assert client.get("/api/stock/journal", params={"q": "PPM"}).status_code == 200
+        assert not [text for text in statements if "warehouse_label_jobs" in text]
+        statements.clear()
+        assert client.get(f"/api/stock/batches/{lot_id}/label/history").status_code == 200
+        assert len(statements) <= 6 and all("warehouse_label_jobs" in text or "warehouse_lots" in text
+                                            or "audit_events" in text for text in statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
 
 
 def test_two_parallel_prints_get_different_ordinals(tmp_path):

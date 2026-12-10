@@ -63,6 +63,7 @@ from .labels_application import (
     label_settings,
     lot_label_data,
     lot_label_prints_of,
+    lot_print_history,
     preview_png,
     preview_template_png,
     print_label,
@@ -232,6 +233,17 @@ def lot_label_print_count(
 ) -> dict:
     """`{prints}` — how many label print jobs the lot has: the screens ask «Ещё раз…» when it is above zero."""
     return {"prints": lot_label_prints_of(uow_factory(), lot_id)}
+
+
+@router.get("/batches/{lot_id}/label/history")
+def lot_label_history(
+    lot_id: UUID,
+    _principal: Annotated[Principal, Depends(warehouse_view_principal)],
+    uow_factory: UowFactory,
+) -> dict:
+    """`{rows}` — the lot's print jobs without a journal record, as history rows (the lot window merges them into its
+    history). One lot, read only when its history is opened."""
+    return {"rows": lot_print_history(uow_factory(), lot_id)}
 
 
 @router.post("/batches/{lot_id}/label")

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import "./labelPrint.css";
-import { ApiError, api, failureText } from "./api";
+import { ApiError, api, failureText, type WarehouseJournal } from "./api";
 import { RepeatConfirm, repeatAsk, type PrintSource, type RepeatAsk } from "./LabelRepeat";
 
 /* «Печать этикеток ГРН», ported from Roller_Buyer `components/LabelPrint.tsx`: the printer settings card, a lot's label
@@ -48,6 +48,8 @@ export const labelsApi = {
       body: JSON.stringify({ copies, ...(key ? { idempotency_key: key } : {}), ...(repeat ? { repeat: true } : {}),
         ...(source ? { source } : {}) }) }),
   /** How many label print jobs the lot has, whichever screen made them. */
+  /** The lot's earlier prints that have no journal record, as history rows (read when the lot's history is opened). */
+  lotHistory: (lotId: string) => api<{ rows: WarehouseJournal["rows"] }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label/history`),
   lotPrints: (lotId: string) => api<{ prints: number }>(`/api/stock/batches/${encodeURIComponent(lotId)}/label/prints`),
   findLot: (warehouse: string, grn: string, packageName: string) =>
     api<{ lot_id: string }>(`/api/stock/labels/lot?${new URLSearchParams({ warehouse, grn, package: packageName })}`),

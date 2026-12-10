@@ -464,7 +464,7 @@ class SqlAlchemyWarehouseJournalReader:
         )
         if limit is not None:
             statement = statement.limit(limit)
-        events = [
+        return [
             JournalEvent(
                 occurred_at=occurred_at, event_type=event_type, actor_name=actor_name,
                 details=details or {}, grn=grn or "", package=package or "", name=name or "",
@@ -474,38 +474,6 @@ class SqlAlchemyWarehouseJournalReader:
                 statement
             )
         ]
-        if limit is not None:
-            events = events[:limit]
-        merged = events + self._unjournaled_prints()
-        merged.sort(key=lambda event: as_utc(event.occurred_at), reverse=True)
-        return merged[:limit] if limit is not None else merged
-
-    def _unjournaled_prints(self) -> list[JournalEvent]:
-        """Lot label print jobs that have no journal record (made before every print was journaled): shown from the
-        queue itself, read-only, nothing is written back. Their ordinal is the job's place among the lot's prints."""
-        from .label_jobs import LabelJobRow
-
-        covered = {str((details or {}).get("job_id")) for (details,) in self.session.execute(
-            select(AuditEventRow.details).where(AuditEventRow.event_type == "warehouse.lot_label_requested"))}
-        jobs = self.session.execute(
-            select(LabelJobRow.id, LabelJobRow.created_at, LabelJobRow.created_by, LabelJobRow.copies, LabelJobRow.lot_id,
-                   StockLotRow.grn, StockLotRow.package, StockLotRow.name, StockLotRow.warehouse)
-            .join(StockLotRow, StockLotRow.id == LabelJobRow.lot_id)
-            .where(LabelJobRow.kind == "lot", LabelJobRow.status.not_in(("failed", "cancelled")))
-            .order_by(LabelJobRow.created_at, LabelJobRow.id)).all()
-        seen: dict[UUID, int] = {}
-        found: list[JournalEvent] = []
-        for job_id, created_at, created_by, copies, lot_id, grn, package, name, warehouse in jobs:
-            seen[lot_id] = seen.get(lot_id, 0) + 1
-            if str(job_id) in covered:
-                continue
-            ordinal = seen[lot_id]
-            found.append(JournalEvent(
-                occurred_at=created_at, event_type="warehouse.lot_label_requested", actor_name=created_by or "",
-                details={"copies": copies, "repeat": ordinal > 1, "ordinal": ordinal, "job_id": str(job_id),
-                         "by": created_by or ""},
-                grn=grn or "", package=package or "", name=name or "", warehouse=warehouse or ""))
-        return found
 
     def writeoff_entries(self) -> list[WriteOffEntry]:
         rows = self.session.scalars(
@@ -526,7 +494,7 @@ class SqlAlchemyWarehouseJournalReader:
         """How many rows the whole journal has: listed audit events + write-off rows."""
         events = self.session.scalar(select(func.count()).select_from(AuditEventRow).where(*self._event_filters()))
         writeoffs = self.session.scalar(select(func.count()).select_from(WriteOffEntryRow))
-        return int(events or 0) + int(writeoffs or 0) + len(self._unjournaled_prints())
+        return int(events or 0) + int(writeoffs or 0)
 
 
 class WarehouseSequenceRow(Base):

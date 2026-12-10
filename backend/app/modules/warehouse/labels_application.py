@@ -222,7 +222,7 @@ def sample_print_journal(kind: str, sample: str | None, content: LabelContent, a
     except ValueError:
         aggregate = UUID(int=0)
     number = content.value("inventory_number") or content.value("grn") or content.code
-    return lambda job_id: AuditEvent(
+    return lambda job_id, _earlier: AuditEvent(
         id=uuid4(), aggregate_id=aggregate, event_type=source.journal, actor=actor, occurred_at=now,
         details={"sample": sample, "number": number, "job_id": str(job_id),
                  "message": f"Пробная этикетка {number} из редактора шаблонов — в очереди принтера"})
@@ -598,9 +598,46 @@ def lot_label_prints(session, lot_id: UUID) -> int:
     from sqlalchemy import func, select
 
     from .label_jobs import LabelJobRow
+    # only jobs of a STOCK lot: a finished-goods act label is a `kind="lot"` job too, with the act's id as `lot_id`
     return int(session.scalar(select(func.count()).select_from(LabelJobRow).where(
-        LabelJobRow.lot_id == lot_id, LabelJobRow.kind == "lot",
+        LabelJobRow.lot_id == lot_id, LabelJobRow.kind == "lot", _is_stock_lot(lot_id),
         LabelJobRow.status.not_in(("failed", "cancelled")))) or 0)
+
+
+def _is_stock_lot(lot_id: UUID):
+    from sqlalchemy import exists, select
+
+    from .infrastructure import StockLotRow
+    return exists(select(StockLotRow.id).where(StockLotRow.id == lot_id))
+
+
+def lot_print_history(uow, lot_id: UUID) -> list[dict]:
+    """The lot's print jobs that have no journal record (made before every print was journaled), as history rows: read-only,
+    nothing is written back. Read for one lot, only when its history is opened."""
+    from sqlalchemy import select
+
+    from app.shared.persistence import AuditEventRow
+    from .infrastructure import StockLotRow
+    from .journal import event_text
+    from .label_jobs import LabelJobRow
+    with uow:
+        lot = uow.session.get(StockLotRow, lot_id)
+        if lot is None:
+            return []
+        covered = {str((details or {}).get("job_id")) for (details,) in uow.session.execute(select(AuditEventRow.details).where(
+            AuditEventRow.aggregate_id == lot_id, AuditEventRow.event_type == LOT_LABEL_REQUESTED))}
+        jobs = uow.session.execute(select(LabelJobRow.id, LabelJobRow.created_at, LabelJobRow.created_by, LabelJobRow.copies).where(
+            LabelJobRow.lot_id == lot_id, LabelJobRow.kind == "lot", LabelJobRow.status.not_in(("failed", "cancelled")))
+            .order_by(LabelJobRow.created_at, LabelJobRow.id)).all()
+        rows = []
+        for ordinal, (job_id, created_at, created_by, copies) in enumerate(jobs, start=1):
+            if str(job_id) in covered:
+                continue
+            details = {"copies": copies, "repeat": ordinal > 1, "ordinal": ordinal, "by": created_by or ""}
+            rows.append({"occurred_at": created_at.isoformat(), "kind": "Этикетки",
+                         "lot": lot.grn + (f" / {lot.package}" if lot.package else ""), "name": lot.name,
+                         "event": event_text(LOT_LABEL_REQUESTED, details), "who": created_by or "", "warehouse": lot.warehouse})
+        return rows
 
 
 def lot_label_prints_of(uow, lot_id: UUID) -> int:

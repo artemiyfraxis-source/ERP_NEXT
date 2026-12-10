@@ -276,6 +276,11 @@ def _queue_labels(uow, lot: StockLot, copies: int, actor: Actor, now: datetime) 
             tspl = tspl_job(lot_layout_in(session, lot, now, settings), settings, copies)
             job_id = add_job(session, tspl=tspl, copies=copies, kind="lot", lot_id=lot.id, created_by=actor.name,
                              now=now)
+            # the first print of the lot, journaled like every other print (the lot's history reads it from here)
+            uow.audit.add(AuditEvent(
+                id=uuid4(), aggregate_id=lot.id, event_type="warehouse.lot_label_requested", actor=actor, occurred_at=now,
+                details={"lot_id": str(lot.id), "copies": copies, "job_id": str(job_id), "repeat": False, "ordinal": 1,
+                         "by": actor.name, "source": "delivery"}))
             session.flush()
         return job_id, ""
     except Exception as error:  # noqa: BLE001 — a label (fonts, settings, layout) must never cost the accepted lot
