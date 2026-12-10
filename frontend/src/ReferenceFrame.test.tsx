@@ -1,0 +1,51 @@
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ReferenceTabsHeader, type TabGroup } from "./ReferenceFrame";
+
+/* Шапка «Базы данных» одной строкой (RD8): название, группа, вкладки группы с числами, «Ещё N ▾» для не поместившихся. */
+
+const groups: TabGroup[] = [
+  { title: "Разъёмы и контакты", tabs: [{ id: "connectors", label: "Разъёмы" }, { id: "coax", label: "Коаксиальные разъёмы" }, { id: "ter", label: "Терминалы" }, { id: "lug", label: "Наконечники" }] },
+  { title: "Соответствия", tabs: [{ id: "suppliers", label: "Домен → поставщик" }, { id: "gauges", label: "Сечения AWG ↔ мм²" }] },
+];
+const counts: Record<string, number> = { connectors: 140, coax: 222, ter: 413, lug: 115, suppliers: 32, gauges: 24 };
+const count = (def: { id: string }) => counts[def.id] ?? null;
+
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+describe("ReferenceTabsHeader", () => {
+  it("shows the title, the open group and its tabs with their counts; another group's tab is one menu away", () => {
+    const pick = vi.fn();
+    render(<ReferenceTabsHeader groups={groups} tab="ter" count={count} onPick={pick} />);
+    expect(screen.getByRole("heading", { name: "База данных" })).toBeInTheDocument();
+    const row = screen.getByRole("navigation", { name: "Вкладки группы" });
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Разъёмы140", "Коаксиальные разъёмы222", "Терминалы413", "Наконечники115"]);
+    expect(within(row).getByRole("button", { name: "Терминалы" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(screen.getByRole("button", { name: "Группа вкладок: Разъёмы и контакты" }));
+    const menu = screen.getByRole("menu", { name: "Вкладки базы данных" });
+    expect(within(menu).getAllByRole("group").map((group) => group.getAttribute("aria-label"))).toEqual(["Разъёмы и контакты", "Соответствия"]);
+    expect(within(menu).getByRole("menuitemradio", { name: "Терминалы" })).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(within(menu).getByRole("menuitemradio", { name: "Сечения AWG ↔ мм²" }));
+    expect(pick).toHaveBeenCalledWith("gauges");
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("puts the tabs that do not fit into «Ещё N ▾» and keeps the open tab a button", () => {
+    // 4 tabs of 150 px in a row of 420: two fit with room for «Ещё»; the open «Наконечники» takes the second place
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("rf-tab") ? 150 : 0; });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("rf-tabs") ? 420 : 0; });
+    const pick = vi.fn();
+    render(<ReferenceTabsHeader groups={groups} tab="lug" count={count} onPick={pick} />);
+    const row = screen.getByRole("navigation", { name: "Вкладки группы" });
+    expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Разъёмы140", "Наконечники115", "Ещё 2 ▾"]);
+    fireEvent.click(within(row).getByRole("button", { name: "Ещё вкладки: 2" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Терминалы · 413" }));
+    expect(pick).toHaveBeenCalledWith("ter");
+  });
+
+  it("a person with one tab (ОТК: «Средства измерений») gets no group menu", () => {
+    render(<ReferenceTabsHeader groups={[{ title: "Техкарты", tabs: [{ id: "ob_measuring", label: "Средства измерений" }] }]} tab="ob_measuring" count={() => 14} onPick={() => undefined} />);
+    expect(screen.queryByRole("button", { name: /^Группа вкладок/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Средства измерений" })).toHaveTextContent("14");
+  });
+});

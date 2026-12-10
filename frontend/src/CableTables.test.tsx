@@ -6,6 +6,7 @@ import { CableTable, coaxMaxGhz } from "./CableTables";
 import { CATEGORIES } from "./cableCategory";
 import { plainRender, render, blockHeadings, blockLine, blockLines, blockRows, blockTables, listHead, listHeads } from "./test/blocks";
 import type { CableRow, Principal } from "./api";
+import { findDbTab, inColumns, openDbTab } from "./test/dbTabs";
 
 /* «База данных» → «Кабели и провода» (owner 04.10.2026): coax / hookup / multi-core cables, D1–D3 edited in the coax tab,
    a row moved between the lists, and the regrouped tab bar with a count on every chip. */
@@ -119,10 +120,12 @@ const showAllCoax = (hidden: string[] = []) => window.localStorage.setItem("erp-
 it("groups the tabs by what the shop picks from and shows a count on every chip", async () => {
   mockApi();
   render(<ReferencesPage principal={admin} initialTab="mat" />);
-  const nav = screen.getByRole("navigation", { name: "Вкладки базы данных" });
-  const groups = [...nav.querySelectorAll(".db-tab-group")].map((group) => ({
-    title: group.querySelector(".db-tab-group-title")?.textContent,
-    tabs: [...group.querySelectorAll("button")].map((button) => button.firstChild?.textContent),
+  // RD8: the header shows the open group's tabs; every group with its tabs is in the menu «Группа вкладок ▾».
+  fireEvent.click(screen.getByRole("button", { name: /^Группа вкладок/ }));
+  const nav = screen.getByRole("menu", { name: "Вкладки базы данных" });
+  const groups = within(nav).getAllByRole("group").map((group) => ({
+    title: group.getAttribute("aria-label"),
+    tabs: within(group).getAllByRole("menuitemradio").map((button) => button.firstChild?.textContent),
   }));
   expect(groups).toEqual([
     // БД.ОБ split into six own catalogs (PR #844)
@@ -134,26 +137,26 @@ it("groups the tabs by what the shop picks from and shows a count on every chip"
     { title: "Материалы", tabs: ["Термоусадка", "Оболочки", "Расходники"] },
     { title: "Соответствия", tabs: ["Домен → поставщик", "Изготовитель → страна", "Сечения AWG ↔ мм²"] },
   ]);
-  const chip = (name: string) => within(nav).getByRole("button", { name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
+  const chip = (name: string) => within(nav).getByRole("menuitemradio", { name });
   const expected: Array<[string, string]> = [
     ["Операции", "3"], // CUT_WIRE_auto (A/B — one card), STRIP_WIRE, SDR_PCB from БД.ОП
-    ["Оборудование операционное", "0 моделей · 0 шт."], ["Разъёмы", "2"], ["Коаксиальные разъёмы", "181"], ["Терминалы", "528"],
+    ["Оборудование операционное", "0"], ["Разъёмы", "2"], ["Коаксиальные разъёмы", "181"], ["Терминалы", "528"],
     ["Коаксиальные кабели", "47"], ["Монтажные провода", "52"], ["Сечения AWG ↔ мм²", "24"], ["Многожильные кабели", "9"],
     ["Домен → поставщик", "1"], ["Изготовитель → страна", "0"],
     ["Термоусадка", "0"], ["Оболочки", "0"], ["Расходники", "0"],
   ];
-  for (const [name, n] of expected) await waitFor(() => expect(chip(name).querySelector(".db-tab-count")).toHaveTextContent(new RegExp(`^${n}$`)));
+  for (const [name, n] of expected) await waitFor(() => expect(chip(name).querySelector(".rf-tab-count")).toHaveTextContent(new RegExp(`^${n}$`)));
   expect(screen.queryByText("СПР.КАБ")).toBeNull();
 });
 
 it("opens the old tab keys on the tabs that replaced them", async () => {
   mockApi();
   const { unmount } = render(<ReferencesPage principal={admin} initialTab="kab_coax" />);
-  expect(await screen.findByRole("button", { name: /^Коаксиальные кабели/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Коаксиальные кабели/)).toHaveAttribute("aria-pressed", "true");
   unmount();
   window.localStorage.setItem("erp-db-tab", "prov");
   render(<ReferencesPage principal={admin} />);
-  expect(await screen.findByRole("button", { name: /^Монтажные провода/ })).toHaveAttribute("aria-pressed", "true");
+  expect(await findDbTab(/^Монтажные провода/)).toHaveAttribute("aria-pressed", "true");
 });
 
 it("shows each cable in its own list with the parameters of that list", async () => {
@@ -177,7 +180,7 @@ it("shows each cable in its own list with the parameters of that list", async ()
   }
 
   // hook-up wires: the conductor comes from the size table; an unparsed wire says so
-  fireEvent.click(screen.getByRole("button", { name: /^Монтажные провода/ }));
+  openDbTab(/^Монтажные провода/);
   expect(await screen.findByText("UL1061 22AWG")).toBeInTheDocument();
   expect(screen.queryByText("RG316")).toBeNull();
   const cell = (cable: string, header: string) => {
@@ -193,7 +196,7 @@ it("shows each cable in its own list with the parameters of that list", async ()
   expect(cell("AGR2 Core 0,3", "Марка провода")).toHaveTextContent("не разобран");
   expect(screen.getByRole("button", { name: /Не разобраны · 2/ })).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: /^Многожильные кабели/ }));
+  openDbTab(/^Многожильные кабели/);
   expect(await screen.findByText("КСПВГ 4x0,20")).toBeInTheDocument();
   expect(screen.getByText("КСПВГ")).toBeInTheDocument(); // owner 15.10.2026: one group per mark, not «КСПВ / КСПВГ»
   expect(listHead().getByRole("columnheader", { name: "Число жил" })).toBeInTheDocument();
@@ -264,7 +267,7 @@ describe("coax column order (owner 23.10: «сделай сортировку н
     withColumns([...BASE, ...OWN, "Материал изоляции жилы"], [...OWN, "Материал изоляции жилы"]);
     render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
     await screen.findByText("RG316");
-    fireEvent.click(screen.getByRole("button", { name: /^Многожильные кабели/ }));
+    openDbTab(/^Многожильные кабели/);
     await screen.findByText("КСПВГ 4x0,20");
     expect(heads()).toEqual([
       "Марка кабеля", "Тип провода", "Стандарт", "Производители", "AWG", "Сечение, мм2", "Число жил", "Материал жилы", "Материал изоляции жилы", "Экран",
@@ -518,7 +521,7 @@ it("structures a hook-up wire from its БД.ПРОВ suggestion and edits a size
   }));
   expect(calls.some((call) => call.method === "PATCH")).toBe(false); // the mirrored cells are written by the server
 
-  fireEvent.click(screen.getByRole("button", { name: /^Сечения AWG/ }));
+  openDbTab(/^Сечения AWG/);
   fireEvent.click(await screen.findByText("только ГОСТ"));
   fireEvent.change(screen.getByLabelText("Ø жилы, мм"), { target: { value: "0,3" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить сечение" }));
@@ -731,7 +734,7 @@ describe("«+ Столбец» (owner 14.10: «добавить свои сто�
     await screen.findByText("RG316");
     expect(screen.queryByRole("columnheader", { name: "Полка" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "+ Столбец" }));
+    fireEvent.click(inColumns("+ Столбец"));
     const dialog = screen.getByRole("dialog", { name: "Новый столбец" });
     expect(within(dialog).getByRole("button", { name: "Добавить столбец" })).toBeDisabled();
     fireEvent.change(within(dialog).getByLabelText("Название столбца"), { target: { value: "Полка" } });
@@ -763,7 +766,7 @@ describe("«+ Столбец» (owner 14.10: «добавить свои сто�
       : answer(input, init));
     render(<ReferencesPage principal={admin} initialTab="cab_coax" />);
     await screen.findByText("RG316");
-    fireEvent.click(screen.getByRole("button", { name: "+ Столбец" }));
+    fireEvent.click(inColumns("+ Столбец"));
     fireEvent.change(screen.getByLabelText("Название столбца"), { target: { value: "Цвета" } });
     fireEvent.click(screen.getByRole("button", { name: "Добавить столбец" }));
 
@@ -777,11 +780,12 @@ describe("«+ Столбец» (owner 14.10: «добавить свои сто�
     await screen.findByText("RG316");
     for (const list of ["Монтажные провода", "Многожильные кабели", "Коаксиальные кабели"]) {
       fireEvent.click(screen.getByRole("button", { name: new RegExp(`^${list}`) }));
-      await waitFor(() => expect(screen.getByRole("button", { name: "+ Столбец" })).toBeInTheDocument());
+      await waitFor(() => expect(inColumns("+ Столбец")).toBeInTheDocument());
     }
     unmount();
     render(<ReferencesPage principal={{ ...admin, roles: ["foreman"], access_level: "foreman", permissions: { erpref: "view" } }} initialTab="cab_coax" />);
     await screen.findByText("RG316");
+    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
     expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   });
 });
@@ -947,7 +951,7 @@ describe("«Монтажные провода» and the other cable lists across
     expect(screen.queryByText("UL1061 22AWG", { selector: "td.key strong" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /^Без цвета · 2/ }));
     expect(screen.getByText("ПВАМ 0,50", { selector: "td.key strong" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /^Многожильные кабели/ }));
+    openDbTab(/^Многожильные кабели/);
     await screen.findByText("КСПВГ 4x0,20", { selector: "td.key strong" });
     expect(screen.queryByRole("button", { name: /^Без Ø/ })).toBeNull(); // у всех многожильных Ø есть — чипа нет
   });
@@ -1008,14 +1012,14 @@ describe("columns of each cable list (БД.ПРОВ cable_kind)", () => {
     expect(names).toContain("Полка проводов");
     for (const alien of ["Полка коакса", "Полка многожильных", "Материал диэлектрика", "Материал изоляции жилы"]) expect(names).not.toContain(alien);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Многожильные кабели/ }));
+    openDbTab(/^Многожильные кабели/);
     await screen.findByText("КСПВГ 4x0,20");
     fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
     names = chooser();
     expect(names).toContain("Полка многожильных");
     for (const alien of ["Полка проводов", "Полка коакса", "Цвета", "Материал оболочки"]) expect(names).not.toContain(alien);
 
-    fireEvent.click(screen.getByRole("button", { name: /^Коаксиальные кабели/ }));
+    openDbTab(/^Коаксиальные кабели/);
     await screen.findByText("RG316");
     fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
     names = chooser();
@@ -1051,13 +1055,12 @@ describe("columns of each cable list (БД.ПРОВ cable_kind)", () => {
     });
     render(<ReferencesPage principal={admin} initialTab="cab_multi" />);
     await screen.findByText("КСПВГ 4x0,20");
-    fireEvent.click(screen.getByRole("button", { name: "+ Столбец" }));
+    fireEvent.click(inColumns("+ Столбец"));
     const dialog = screen.getByRole("dialog", { name: "Новый столбец" });
     fireEvent.change(within(dialog).getByLabelText("Название столбца"), { target: { value: "Полка Х" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Добавить столбец" }));
     await waitFor(() => expect(calls.find((call) => call.path.endsWith("/columns"))?.body).toEqual({ tab: "cab_multi", name: "Полка Х" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
     fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Полка многожильных" }));
     fireEvent.click(within(screen.getByRole("dialog", { name: "Удалить столбец" })).getByRole("button", { name: "Удалить столбец" }));
     await waitFor(() => expect(calls.find((call) => call.path.endsWith("/columns/remove"))?.body).toEqual({ tab: "cab_multi", name: "Полка многожильных" }));

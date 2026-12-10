@@ -4,7 +4,7 @@ import { DataTable, type DataColumn, type DataPreset } from "./DataTable";
 import type { TechOperationRecord } from "./api";
 import { fieldCellEdit, ownCellEdit } from "./CustomColumn";
 import { coaxShieldKind_ } from "./tcGenLogic";
-import { SortHint, compareNames, compareNumbers, firstNumber } from "./refSort";
+import { compareNames, compareNumbers, firstNumber } from "./refSort";
 import { vswrBandsLabel, vswrBandsProblem } from "./coaxCableCard";
 import "./coaxConnectors.css";
 
@@ -174,11 +174,14 @@ export const hasHex = (fields: Record<string, string>) => {
   return kind === "" || kind === "обжим";
 };
 
-export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns = [], onEdited, removeColumn, wireDiameter }: {
+export function CoaxConnectors({ records, canEdit, onEdit, primary, columnTools, ownColumns = [], onEdited, removeColumn, wireDiameter }: {
   records: TechOperationRecord[];
   canEdit: boolean;
   onEdit: (record: TechOperationRecord) => void;
-  toolbar?: ReactNode;
+  /** «+ Запись» — последней справа в строке инструментов списка (стандарт списка, RD8). */
+  primary?: ReactNode;
+  /** «+ Столбец» — в окне «Колонки». */
+  columnTools?: ReactNode;
   /** Столбцы, добавленные владельцем («+ Столбец»): видны сразу, правятся в ячейках. */
   ownColumns?: string[];
   onEdited?: () => Promise<unknown> | void;
@@ -279,7 +282,10 @@ export function CoaxConnectors({ records, canEdit, onEdit, toolbar, ownColumns =
         emptyText="Разъёмов нет — загрузите их или добавьте «+ Запись»."
         pageSize={1000}
         onEdited={onEdited}
-        toolbar={<><SortHint text="серия, затем Ø кабеля и артикул" />{toolbar}</>}
+        frame
+        sortHint="серия, затем Ø кабеля и артикул"
+        primary={primary}
+        columnTools={columnTools}
       />
     </div>
     {selected && <CoaxCard

@@ -4,6 +4,7 @@ import { ReferencesPage } from "./ReferencesPage";
 import { StockLinksJournal } from "./StockLinksJournal";
 import type { Principal } from "./api";
 import type { StockLinkEntry } from "./stockLinksApi";
+import { pickFromMenu } from "./test/dbTabs";
 
 const admin: Principal = {
   user: { id: "10000000-0000-0000-0000-000000000001", email: "admin@example.test", name: "Администратор", department: "ERP" },
@@ -86,7 +87,9 @@ it("«База данных»: the record card shows «Со склада», the 
   const card = await screen.findByRole("region", { name: "Со склада" });
   expect(await within(card).findByText("Производитель: — → JST")).toBeInTheDocument();
 
-  fireEvent.click(screen.getByRole("button", { name: "Журнал «Склад → база»" }));
+  // RD8: the journal is an item of the list's «Excel ▾»; open, it says so and leads back to the tab
+  pickFromMenu(/^Excel/, "Журнал «Склад → база»");
   await waitFor(() => expect(screen.getByText("Другая")).toBeInTheDocument());
-  expect(screen.getByRole("button", { name: "Журнал «Склад → база»" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("heading", { name: "Журнал «Склад → база»" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Вернуться к/ })).toBeInTheDocument();
 });

@@ -110,7 +110,7 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     const row = await seriesRow("SMA");
     expect(cellOf(row, "Состояние")).toHaveTextContent("по MIL-STD-348B");
     expect(cellOf(row, "Корпусов")).toHaveTextContent(/^2$/);
-    expect(screen.getByText("2 серий · 2 корпусов")).toBeInTheDocument();
+    expect(screen.getByText(/2 серии · 2 корпуса/)).toBeInTheDocument();
     fireEvent.click(row);
     const view = document.querySelector(".conn-series-view") as HTMLElement;
     expect(within(view).getByText("по MIL-STD-348B")).toHaveClass("order-chip");
@@ -173,7 +173,7 @@ describe("ConnectorGallery — разъёмы по сериям", () => {
     expect(["Шаг, мм", "Контактов", "Корпусов", "Состояние"].map((header) => cellOf(row, header).textContent))
       .toEqual(["1,25", "2–4", "3", "по каталогу JST"]);
     expect(cellOf(rowOf("Molex Mini-Fit Jr."), "Состояние")).toHaveTextContent("диапазон не сверен");
-    expect(screen.getByText("3 серий · 4 корпусов")).toBeInTheDocument();
+    expect(screen.getByText(/3 серии · 4 корпуса/)).toBeInTheDocument();
     expect(screen.queryByText("GHR-03V-S")).toBeNull();
   });
 
@@ -306,7 +306,7 @@ describe("ConnectorGallery — каталоги производителей (12
     // the maker is a column of the table (25.10.2026), in the server's order inside the block
     expect(["JST GH", "Molex Mini-Fit Jr.", "Hirose DF1B"].map((title) => cellOf(rowOf(title), "Производитель").textContent)).toEqual(["JST", "Molex", "Hirose"]);
     // GH and DF1B share the article list of the fixture: a housing in two series is counted once
-    expect(screen.getByText("3 серий · 4 корпусов")).toBeInTheDocument();
+    expect(screen.getByText(/3 серии · 4 корпуса/)).toBeInTheDocument();
 
     fireEvent.click(rowOf("Hirose DF1B"));
     const doc = await screen.findByRole("link", { name: "Hirose DF1B, каталог 01.07.2020" });

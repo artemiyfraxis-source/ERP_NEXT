@@ -4,6 +4,7 @@ import { CoveringsTable, rangeText, shrinkTemperatureText, tempText } from "./Co
 import { referencesApi, type CoveringRow, type CoveringsResult, type CoveringTab, type ShrinkTemperature, type TechOperationRecord } from "./api";
 import { blockLines, blockTables } from "./test/blocks";
 import { ColumnViewsProvider } from "./ColumnViews";
+import { inColumns } from "./test/dbTabs";
 
 /* «Оболочки» (owner 12.10.2026, 15.10.2026): a table per kind with its own fields in the owner's order (термоусадка,
    кембрик, гофра, оплётки, ленты), «Прочее» only when not empty, a manual move. Since 25.10.2026 one list in blocks, as
@@ -64,7 +65,7 @@ it("shows only non-shrink coverings with the shared block layout and their own c
     "Гофра · 1", "Оплётки · 1", "Ленты · 1"]);
   // one toolbar for the whole list (25.10): one search, one «Колонки», one «Excel»
   expect(screen.getAllByRole("button", { name: "Колонки" })).toHaveLength(1);
-  expect(screen.getAllByRole("button", { name: "Excel" })).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: /^Excel/ })).toHaveLength(1);
   const heads = (group: string) => within(section(group) as HTMLElement).getAllByRole("columnheader").map((head) => head.textContent);
   expect(heads("Оплётки")).toEqual(expect.arrayContaining(["Ø номинал, мм", "Диапазон Ø, мм"]));
   expect(heads("Оплётки")).not.toContain("Ø до усадки, мм"); // a block shows only the fields of its kind
@@ -202,7 +203,8 @@ it("creates a row in an empty heat-shrink table and can add its own columns", as
   const create = vi.spyOn(referencesApi, "createRecord").mockResolvedValue({ id: "new", tab: "heat_shrink", display_text: "ТУТ 6/3", source_sheet: "", fields: {} });
   const add = vi.spyOn(referencesApi, "addColumn").mockResolvedValue({ tab: "heat_shrink", name: "Полка", records: 0 });
   render(<CoveringsTable tab="heat_shrink" canEdit />);
-  fireEvent.click(await screen.findByRole("button", { name: "+ Столбец" }));
+  await screen.findByRole("button", { name: "Колонки" });
+  fireEvent.click(inColumns("+ Столбец"));
   fireEvent.change(screen.getByLabelText("Название столбца"), { target: { value: "Полка" } });
   fireEvent.click(screen.getByRole("button", { name: "Добавить столбец" }));
   await waitFor(() => expect(add).toHaveBeenCalledWith("heat_shrink", "Полка"));
@@ -237,8 +239,7 @@ it("shows independent custom columns to viewers and removes one only from its ow
   await screen.findByText("А-1");
   expect(screen.queryByRole("button", { name: "+ Столбец" })).toBeNull();
   view.rerender(<CoveringsTable tab="heat_shrink" canEdit />);
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Полка" }));
+  fireEvent.click(inColumns("Удалить столбец: Полка"));
   expect(screen.getByText(/Значения останутся в карточках/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("heat_shrink", "Полка"));
@@ -257,8 +258,7 @@ it("removes a computed column only from the active list while preserving its val
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   await screen.findByText(tube.name);
   expect(screen.getByRole("columnheader", { name: "Стенка, мм" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Стенка, мм" }));
+  fireEvent.click(inColumns("Удалить столбец: Стенка, мм"));
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("heat_shrink", "Стенка, мм"));
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Стенка, мм" })).toBeNull());
@@ -415,13 +415,12 @@ it.each(["Температура, °C", "Рабочая температура, 
   render(<CoveringsTable tab="heat_shrink" canEdit />);
   await screen.findByText(DATA.rows[0].name);
   expect(screen.queryByRole("columnheader", { name: "Рабочая температура, °C" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "+ Столбец" }));
+  fireEvent.click(inColumns("+ Столбец"));
   fireEvent.change(screen.getByLabelText("Название столбца"), { target: { value: "Рабочая температура, °C" } });
   fireEvent.click(screen.getByRole("button", { name: "Добавить столбец" }));
   await waitFor(() => expect(add).toHaveBeenCalledWith("heat_shrink", "Рабочая температура, °C"));
   expect(await screen.findByRole("columnheader", { name: "Рабочая температура, °C" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
-  fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Рабочая температура, °C" }));
+  fireEvent.click(inColumns("Удалить столбец: Рабочая температура, °C"));
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец" }));
   await waitFor(() => expect(remove).toHaveBeenCalledWith("heat_shrink", "Рабочая температура, °C"));
   await waitFor(() => expect(screen.queryByRole("columnheader", { name: "Рабочая температура, °C" })).toBeNull());

@@ -4,6 +4,7 @@ import { ReferencesPage } from "./ReferencesPage";
 import { EquipmentForm } from "./EquipmentForm";
 import { EQUIPMENT_TABS } from "./referenceTabs";
 import type { Principal, ReferenceInstrumentsResult, TechOperationRecord } from "./api";
+import { findDbTab, inColumns, openDbTab } from "./test/dbTabs";
 
 const principal: Principal = {
   user: { id: "tester", email: "test@example.test", name: "Технолог", department: "ERP" },
@@ -63,12 +64,12 @@ it("six catalogs keep columns and counts separate, add/remove columns in the sel
   });
   render(<ReferencesPage principal={principal} initialTab="ob" />);
   for (const [tab, label] of Object.entries(EQUIPMENT_TABS)) {
-    fireEvent.click(await screen.findByRole("button", { name: new RegExp(`^${label}(?: |$)`) }));
+    fireEvent.click(await findDbTab(new RegExp(`^${label}$`)));
     if (tab === "ob_measuring") {
       // The СИ tab is the registry: its own columns and «записей · шт.», none of the БД.ОБ catalog columns.
       expect(await screen.findByRole("columnheader", { name: "Зав. №" })).toBeInTheDocument();
       expect(screen.queryAllByRole("columnheader", { name: /^Поле / })).toHaveLength(0);
-      expect(screen.getAllByText("1 записей · 1 шт.").length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/1 запись · 1 шт\./).length).toBeGreaterThan(0);
       expect(reads.some((path) => path.includes("tab=ob_measuring"))).toBe(false);
       continue;
     }
@@ -76,13 +77,12 @@ it("six catalogs keep columns and counts separate, add/remove columns in the sel
     for (const other of Object.keys(EQUIPMENT_TABS).filter((key) => key !== tab)) {
       expect(screen.queryByRole("columnheader", { name: `Поле ${other}` })).toBeNull();
     }
-    expect(screen.getAllByText("1 моделей · 1 шт.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/1 модель · 1 шт\./).length).toBeGreaterThan(0);
   }
-  fireEvent.click(screen.getByRole("button", { name: "+ Столбец" }));
+  fireEvent.click(inColumns("+ Столбец")); // RD8: «+ Столбец» is in «Колонки», which stays open
   fireEvent.change(screen.getByLabelText("Название столбца"), { target: { value: "Новый столбец" } });
   fireEvent.click(screen.getByRole("button", { name: "Добавить столбец" }));
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/tech-operations/columns", method: "POST", body: { tab: "ob_tools", name: "Новый столбец" } }));
-  fireEvent.click(screen.getByRole("button", { name: "Колонки" }));
   fireEvent.click(screen.getByRole("button", { name: "Удалить столбец: Свой столбец" }));
   fireEvent.click(within(screen.getByRole("dialog", { name: "Удалить столбец" })).getByRole("button", { name: /Удалить/ }));
   await waitFor(() => expect(calls).toContainEqual({ path: "/api/references/tech-operations/columns/remove", method: "POST", body: { tab: "ob_tools", name: "Свой столбец" } }));
@@ -106,9 +106,9 @@ it("hides the previous catalog while the next catalog is loading", async () => {
   });
   render(<ReferencesPage principal={principal} initialTab="ob" />);
   expect(await screen.findByText("ОБ.1")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /^Средства измерений/ }));
+  openDbTab(/^Средства измерений/);
   expect(screen.queryByText("ОБ.1")).toBeNull();
-  expect(screen.queryByRole("button", { name: "+ Новая запись" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "+ Запись" })).toBeNull();
   await waitFor(() => expect(resolveMeasuring).toBeDefined());
   resolveMeasuring!(json(instruments));
   expect(await screen.findByText("СИ.001")).toBeInTheDocument();
