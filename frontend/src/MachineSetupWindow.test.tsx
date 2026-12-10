@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import type { CuttingQueueRow } from "./cuttingQueueApi";
 import type { MachineRow, UnitSetup } from "./machinesApi";
 import { MachineSetupWindow } from "./MachineSetupWindow";
 
@@ -22,20 +23,24 @@ const SETUP: UnitSetup = {
   references: [], open_tasks: [], history: [{ at: "2026-12-09T13:20:00+03:00", by: "Наладчик", operation: "", reason: "смена ножа", values: { length_mm: "4855" } }],
   online: false,
 };
-const CUT = { key: "c1", task_id: "t3", operation_id: "o3", task_number: "ПЗ-0003", project: "716К.1", item: "КБ1", group_number: null, wire: null,
+const CUT: CuttingQueueRow = { key: "c1", task_id: "t3", operation_id: "o3", task_number: "ПЗ-0003", project: "716К.1", item: "КБ1", group_number: null, wire: null,
   wire_name: "RTK 031", length_mm: "4855", planned: "12", done: "0", left: "12", strip_a: null, strip_a_mode: null, strip_b: null, strip_b_mode: null,
   laser_mark: null, marking_mode: null, operator_names: [], warnings: [], blocked: null, setup_change: false, setup_text: "" };
 const DOCUMENT = { operations: [{ position: 1, code: "CUT_COAX+2strip", fields: { lengthKd: "4855мм", cutTolerance: "0…+5 мм" } }] };
 
 type Post = { url: string; body: Record<string, unknown> };
-function mock(posts: Post[], setup: UnitSetup = SETUP) {
+function mock(posts: Post[], setup: UnitSetup = SETUP, options: { cuts?: CuttingQueueRow[]; etk?: "ok" | "missing" | "pending" } = {}) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     const url = decodeURIComponent(String(input));
     if (init?.method === "POST") { posts.push({ url, body: JSON.parse(String(init.body)) }); return json({ ok: true, version: 4, values: {} }); }
     if (url.includes("/setup-model/")) return json(setup);
     if (url.includes("/machine-queue")) return json({ equipment_id: "u94", inventory: "ОБ.094", version: "v", rows: [] });
-    if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: [CUT] });
-    if (url.includes("/etk")) return json({ card: { document: DOCUMENT }, revision: {}, focus: { position: 1, positions: [1], code: "CUT_COAX+2strip" }, serial: null });
+    if (url.includes("/cutting-queue")) return json({ machine_id: null, version: "v", rows: options.cuts ?? [CUT] });
+    if (url.includes("/etk")) {
+      if (options.etk === "pending") return new Promise<Response>(() => undefined);
+      if (options.etk === "missing") return json({ detail: "нет выданной ЭТК" }, 404);
+      return json({ card: { document: DOCUMENT }, revision: {}, focus: { position: 1, positions: [1], code: "CUT_COAX+2strip" }, serial: null });
+    }
     return json({});
   });
 }
@@ -49,6 +54,7 @@ it("one window: the next job is chosen, its ETK gives the norm and the tolerance
   await waitFor(() => expect(within(length).getByText(/^4.855–4.860 мм$/)).toBeTruthy());
   expect(within(length).getByText(/^4.855 мм$/)).toBeTruthy();
   expect((screen.getByRole("combobox", { name: "Для чего" }) as HTMLSelectElement).value).toBe("cut:c1");
+  expect(screen.getByRole("option", { name: "Следующая · Под работу · 716К.1 КБ1 · RTK 031 · 4\u202f855 мм" })).toBeTruthy();
   const field = within(length).getByRole("textbox", { name: "Длина реза, настроено" }) as HTMLInputElement;
   expect(field.value).toBe("");  // measured with a ruler, never pre-filled
   fireEvent.change(field, { target: { value: "4857,5" } });
@@ -72,7 +78,12 @@ it("out of tolerance cannot be recorded as fitting: only «Подтвердит�
   fireEvent.change(within(length).getByRole("textbox", { name: "Длина реза, настроено" }), { target: { value: "4853,5" } });
   expect(within(length).getByText("вне допуска")).toBeTruthy();
   expect(screen.getByRole("status", { name: "Состояние наладки" }).textContent).toContain("1 вне допуска");
-  expect(screen.queryByRole("button", { name: "Записать наладку" })).toBeNull();
+  // The acceptance of a deviation is not the recommended action: the main button stays, disabled, with the reason under it.
+  const main = screen.getByRole("button", { name: "Записать наладку" });
+  expect(main).toBeDisabled();
+  expect(main.className).toContain("primary");
+  expect(screen.getByText("1 вне допуска: длина реза — поправьте и сделайте пробную")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Подтвердить, как есть…" }).className).not.toContain("primary");
   fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть…" }));
   const group = screen.getByRole("group", { name: "Подтвердить, как есть" });
   const confirm = screen.getByRole("button", { name: "Подтвердить, как есть" });
@@ -117,4 +128,95 @@ it("a setup task of this technician is chosen first and recorded by task", async
   fireEvent.click(screen.getByRole("button", { name: "Настроено по заданию" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0].body).toMatchObject({ task_id: "s1", task_version: 2, reason: "" });
+});
+
+it("while the job's ETK is read nothing can be recorded — a quick value cannot pass as an ordinary setup", async () => {
+  const posts: Post[] = [];
+  mock(posts, SETUP, { etk: "pending" });
+  open();
+  const length = await screen.findByRole("row", { name: /Длина реза/ });
+  expect(screen.getByText("Читаю ЭТК работы…")).toBeTruthy();
+  fireEvent.change(within(length).getByRole("textbox", { name: "Длина реза, настроено" }), { target: { value: "4853" } });
+  const main = screen.getByRole("button", { name: "Записать наладку" });
+  expect(main).toBeDisabled();
+  expect(screen.getByText("читаю ЭТК…")).toBeTruthy();
+  fireEvent.click(main);
+  expect(posts).toEqual([]);
+});
+
+it("ETK not readable: said in the window, the length is not carried from «стоит сейчас», the record is marked «не сверено с ЭТК»", async () => {
+  const posts: Post[] = [];
+  mock(posts, SETUP, { etk: "missing" });
+  open();
+  await screen.findByText(/ЭТК работы не прочитана/);
+  const length = screen.getByRole("row", { name: /Длина реза/ });
+  const field = within(length).getByRole("textbox", { name: "Длина реза, настроено" }) as HTMLInputElement;
+  expect(field.value).toBe("");
+  // The row's nominal stays the need (no tolerance known): an empty value is «не записано».
+  expect(within(length).getByText("не записано")).toBeTruthy();
+  fireEvent.change(field, { target: { value: "4856" } });
+  fireEvent.click(screen.getByRole("button", { name: "Записать наладку" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ values: { length_mm: "4856", blades: "под RTK 031" }, wire: "RTK 031" });
+  expect(String(posts[0].body.reason)).toMatch(/^под работу ПЗ-0003 · резка .* · не сверено с ЭТК: /);
+});
+
+it("«Нужно» comes from the chosen row: wire and strips fill the column; the wire to confirm is the row's, measured fields start empty", async () => {
+  const posts: Post[] = [];
+  const setup: UnitSetup = { ...SETUP, parameters: [...SETUP.parameters, { key: "strip_front_mm", label: "Зачистка начала", unit: "мм", source: "ЭТК", source_field: "", register: "" },
+    { key: "strip_back_mm", label: "Зачистка конца", unit: "мм", source: "ЭТК", source_field: "", register: "" }],
+  configuration: { values: { length_mm: "3200", blades: "под ПВАМ", strip_front_mm: "4" }, wire: "ПВАМ 0,5", contact: "", set_by: "Наладчик", set_at: null, version: 3 } };
+  mock(posts, setup, { cuts: [{ ...CUT, strip_a: "6", strip_b: "5" }] });
+  open();
+  const strip = await screen.findByRole("row", { name: /Зачистка начала/ });
+  await waitFor(() => expect(within(strip).getAllByText(/^6 мм$/).length).toBeGreaterThan(0));
+  expect((within(strip).getByRole("textbox") as HTMLInputElement).value).toBe("");
+  const wire = screen.getByRole("row", { name: /Провод/ });
+  expect(within(wire).getAllByText("RTK 031").length).toBeGreaterThan(0);
+  expect(within(wire).getByText("ПВАМ 0,5")).toBeTruthy();
+  expect((within(wire).getByRole("textbox") as HTMLInputElement).value).toBe("RTK 031");
+  expect(within(wire).getByText("совпадает")).toBeTruthy();
+  fireEvent.change(within(wire).getByRole("textbox"), { target: { value: "ПВАМ 0,5" } });
+  expect(within(wire).getByText("не совпадает")).toBeTruthy();
+});
+
+it("an empty required value is «не записано» under the field and in the deviations, so «как есть» names it (the server counts it too)", async () => {
+  const posts: Post[] = [];
+  const setup: UnitSetup = { ...SETUP, parameters: [...SETUP.parameters, { key: "strip_front_mm", label: "Зачистка начала", unit: "мм", source: "ЭТК", source_field: "", register: "" }] };
+  mock(posts, setup, { cuts: [{ ...CUT, strip_a: "6", strip_b: null }] });
+  open();
+  const length = await screen.findByRole("row", { name: /Длина реза/ });
+  await waitFor(() => expect(within(length).getByText(/^4.855–4.860 мм$/)).toBeTruthy());
+  fireEvent.change(within(length).getByRole("textbox"), { target: { value: "4856" } });
+  const strip = screen.getByRole("row", { name: /Зачистка начала/ });
+  expect(within(strip).getByText("не записано")).toBeTruthy();
+  expect(screen.getByText("1 не записано: зачистка начала — впишите")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть…" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Почему принимаете" }), { target: { value: "зачистку ставит другой станок" } });
+  fireEvent.click(screen.getByRole("button", { name: "Подтвердить, как есть" }));
+  await waitFor(() => expect(posts).toHaveLength(1));
+  expect(posts[0].body).toMatchObject({ as_is: true, deviations: [{ parameter: "Зачистка начала", required: "6 мм", recorded: "" }] });
+});
+
+it("«Для чего» lists every row that can be taken, the card's «следующая» first; a blocked row is not offered", async () => {
+  const cuts = Array.from({ length: 8 }, (_, index) => ({ ...CUT, key: `k${index}`, operation_id: `o${index}`, item: `КБ${index + 1}`, blocked: index === 0 ? "группа начата" : null }));
+  mock([], SETUP, { cuts });
+  open();
+  const select = await screen.findByRole("combobox", { name: "Для чего" });
+  const options = within(select).getAllByRole("option").map((item) => item.textContent);
+  expect(options[0]).toMatch(/^Следующая · Под работу · 716К.1 КБ2/);
+  expect(options.filter((text) => text?.includes("Под работу"))).toHaveLength(7);
+  expect(options.some((text) => text?.includes("КБ1 "))).toBe(false);
+  expect(options[options.length - 1]).toBe("Без задания — нужна причина");
+});
+
+it("parameters without a norm and without a value fold under «Ещё параметры»", async () => {
+  const setup: UnitSetup = { ...SETUP, parameters: [...SETUP.parameters, { key: "jacket_od_mm", label: "Ø по оболочке", unit: "мм", source: "провод", source_field: "", register: "" },
+    { key: "conductor_d_mm", label: "Ø центральной жилы", unit: "мм", source: "провод", source_field: "", register: "" }] };
+  mock([], setup);
+  open();
+  const more = await screen.findByText("Ещё параметры");
+  expect(more.closest("summary")?.textContent).toContain("· 2");
+  const rows = screen.getAllByRole("row").map((item) => item.querySelector("th[scope=row]")?.textContent).filter(Boolean);
+  expect(rows.slice(0, 3)).toEqual(["Провод", "Длина реза, мм", "Ножи"]);
 });

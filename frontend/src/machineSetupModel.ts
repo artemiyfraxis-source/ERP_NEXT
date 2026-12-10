@@ -1,99 +1,27 @@
 import { parseDecimal } from "./decimalInput";
 import { etkDocOperations } from "./etkDocOps";
 import { formatNumber } from "./format";
-import { etkPressRequired, heightBounds } from "./Ob099Setup";
+import { lineNeeds, type LineEtk, type Need, type QueueLine } from "./machineWorkModel";
+import { etkPressRequired } from "./Ob099Setup";
 import { applicatorCodes, applicatorKey, nameCodes, plainKey } from "./Ob099Queue";
+import { boundsText, inBounds, parseNorm } from "./setupTolerance";
 
-/** Наладка станка без связи одним окном (RD7, 10.12.2026; макет technology/03): у каждого параметра — что нужно по ЭТК
- *  задания (норма и допуск), что стоит на станке и что настроено; итог — одним словом, пока набирают. Чистые правила;
- *  экран — `MachineSetupWindow.tsx`. Допуск берётся только из ЭТК: резка — «Длина по КД» и «Допуск реза»
- *  (`lengthKd`, `cutTolerance`), пресс — высота обжима, клемма и аппликатор из записей обжима (`etkPressRequired`).
- *  Без допуска значение не судится (как на сервере: `press_setup_check` «nominal_only»). */
+/** Наладка станка без связи одним окном (RD7, 10.12.2026; макет technology/03): у каждого параметра — что нужно
+ *  выбранной работе (норма и допуск), что стоит на станке и что настроено; итог — одним словом, пока набирают. Чистые
+ *  правила; экран — `MachineSetupWindow.tsx`. «Нужно» — от строки очереди (провод, клемма, длина, разделка А/Б, диаметры
+ *  слоёв, высота обжима — `lineNeeds`, то же, что сверяет карточка станка), допуск — из ЭТК её операции; без строки
+ *  (задание наладки) — из самой ЭТК. Разбор допуска — общий с сервером (`setupTolerance.ts`). Без допуска число не
+ *  судится (как на сервере: «только номинал»), но пустое там, где норма есть, — «не записано» (сервер считает так же). */
 
-const EPS = 0.0005;
-/** Границы без хвостов двоичной арифметики: 9,7 − 0,2 = 9,5, а не 9,4999…. */
-const round = (value: number) => Math.round(value * 1e6) / 1e6;
+export { boundsText, parseNorm } from "./setupTolerance";
+export type { Need } from "./machineWorkModel";
 
-/** Норма числом: номинал и границы (обе или одна), единица и текст «как в ЭТК». */
-export interface Norm { nominal: number | null; min: number | null; max: number | null; unit: string; text: string }
-/** Что требует ЭТК для одного параметра: число с допуском или имя (клемма, аппликатор). */
-export type Need = { kind: "number"; norm: Norm } | { kind: "name"; text: string; applicator: boolean };
-
-const NUMBER = "([+-]?\\d+(?:[.,]\\d+)?)";
-/** Число со знаком: «+5», «-0,2», «−0,2» (parseDecimal знака не берёт). */
-const number = (text: string) => {
-  const plain = text.replace(/\s+/g, "").replace(/^\u2212/, "-");
-  const negative = plain.startsWith("-");
-  const value = parseDecimal(plain.replace(/^[+-]/, ""));
-  return value === null ? null : negative ? -value : value;
-};
-const stripUnit = (text: string) => text.replace(/\s*(мм|mm)\.?\s*$/i, "").trim();
-
-/** «4855мм» + «0…+5 мм» → 4855, 4855…4860; «±0,2» → ±; «2,45–2,55» и «2,50 ± 0,05» — сами по себе. Не разобрать — null. */
-export function parseNorm(nominalText: string, toleranceText = "", unit = "мм"): Norm | null {
-  const nominalClean = stripUnit(nominalText ?? "");
-  const range = new RegExp(`^${NUMBER}\\s*[–—-]\\s*${NUMBER}$`).exec(nominalClean);
-  if (range) {
-    const min = number(range[1]), max = number(range[2]);
-    return min === null || max === null ? null : { nominal: null, min, max, unit, text: `${nominalClean} ${unit}`.trim() };
-  }
-  const plusMinus = new RegExp(`^${NUMBER}\\s*±\\s*${NUMBER}$`).exec(nominalClean);
-  if (plusMinus) {
-    const base = number(plusMinus[1]), delta = number(plusMinus[2]);
-    return base === null || delta === null ? null : { nominal: base, min: round(base - delta), max: round(base + delta), unit, text: `${nominalClean} ${unit}`.trim() };
-  }
-  const nominal = number(nominalClean);
-  if (nominal === null) return null;
-  const tolerance = stripUnit(toleranceText ?? "");
-  const shown = (value: number) => formatNumber(value, { digits: 3 });
-  if (!tolerance) return { nominal, min: null, max: null, unit, text: `${shown(nominal)} ${unit}`.trim() };
-  const symmetric = new RegExp(`^±\\s*${NUMBER}$`).exec(tolerance);
-  if (symmetric) {
-    const delta = number(symmetric[1]);
-    return delta === null ? null : { nominal, min: round(nominal - delta), max: round(nominal + delta), unit, text: `${shown(nominal)} ± ${shown(delta)} ${unit}`.trim() };
-  }
-  const span = new RegExp(`^${NUMBER}\\s*(?:…|\\.\\.\\.|\\.\\.|[–—])\\s*${NUMBER}$`).exec(tolerance);
-  if (span) {
-    const low = number(span[1]), high = number(span[2]);
-    if (low === null || high === null) return null;
-    return { nominal, min: round(nominal + low), max: round(nominal + high), unit, text: `${shown(nominal)} ${unit} (${tolerance})` };
-  }
-  return { nominal, min: null, max: null, unit, text: `${shown(nominal)} ${unit}` };
-}
-
-/** «4 855,0–4 860,0 мм», «от 2,45 мм», «—» без допуска. */
-export function boundsText(norm: Norm): string {
-  const shown = (value: number) => formatNumber(value, { digits: 3 });
-  if (norm.min !== null && norm.max !== null) return `${shown(norm.min)}–${shown(norm.max)} ${norm.unit}`.trim();
-  if (norm.min !== null) return `от ${shown(norm.min)} ${norm.unit}`.trim();
-  if (norm.max !== null) return `до ${shown(norm.max)} ${norm.unit}`.trim();
-  return "";
-}
-
-export type Verdict = "в допуске" | "вне допуска" | "совпадает" | "не совпадает" | "";
-
-/** Итог одного поля по набранному: число — по границам (без границ не судится), имя — по списку ЭТК
- *  (аппликатор — любой код «S5/M5/A2», кириллица = латиница). Пусто или не число — без итога. */
-export function judge(need: Need | null, typed: string): Verdict {
-  const text = (typed ?? "").trim();
-  if (!need || !text) return "";
-  if (need.kind === "name") {
-    if (!need.text || need.text.includes(":")) return "";
-    const fits = need.applicator ? applicatorCodes(need.text).has(applicatorKey(text)) : nameCodes(need.text).has(plainKey(text));
-    return fits ? "совпадает" : "не совпадает";
-  }
-  const value = parseDecimal(text);
-  const { min, max } = need.norm;
-  if (value === null || (min === null && max === null)) return "";
-  return (min === null || value >= min - EPS) && (max === null || value <= max + EPS) ? "в допуске" : "вне допуска";
-}
-
-export const isBad = (verdict: Verdict) => verdict === "вне допуска" || verdict === "не совпадает";
-
-/** Параметр модели наладки → что требует ЭТК операции `position` документа. Только то, что ЭТК говорит однозначно. */
-export function needsFromEtk(document: Record<string, unknown> | null | undefined, position: number): Record<string, Need> {
+/** Что требует ЭТК операции `position` сама по себе (задание наладки без строки очереди): длина реза с допуском,
+ *  у пресса — высота обжима, клемма и аппликатор из записей обжима. Только однозначное. */
+export function needsFromEtk(document: Record<string, unknown> | null | undefined, position: number | null): Record<string, Need> {
   const result: Record<string, Need> = {};
-  const operation = etkDocOperations(document ?? null).find((item) => item.position === position) as { fields?: Record<string, unknown> } | undefined;
+  if (position === null) return result;
+  const operation = etkDocOperations((document ?? null) as never).find((item) => item.position === position) as { fields?: Record<string, unknown> } | undefined;
   const fields = (operation?.fields ?? {}) as Record<string, unknown>;
   const lengthKd = typeof fields.lengthKd === "string" || typeof fields.lengthKd === "number" ? String(fields.lengthKd) : "";
   if (lengthKd) {
@@ -102,9 +30,7 @@ export function needsFromEtk(document: Record<string, unknown> | null | undefine
   }
   const press = etkPressRequired(document, position);
   if (press) {
-    const bounds = heightBounds(press.crimpHeight);
-    if (bounds) result.crimp_height_mm = { kind: "number", norm: { nominal: null, min: bounds[0], max: bounds[1], unit: "мм", text: press.crimpHeight } };
-    else if (press.crimpHeight && !press.crimpHeight.includes(":")) {
+    if (press.crimpHeight && !press.crimpHeight.includes(":")) {
       const norm = parseNorm(press.crimpHeight);
       if (norm) result.crimp_height_mm = { kind: "number", norm };
     }
@@ -114,6 +40,32 @@ export function needsFromEtk(document: Record<string, unknown> | null | undefine
   return result;
 }
 
+/** «Нужно» выбранной работы: от строки очереди (с допуском из ЭТК), чего строка не задаёт — из ЭТК операции. */
+export function sourceNeeds(line: QueueLine | null, keys: ReadonlySet<string>, etk: LineEtk | null): Record<string, Need> {
+  return { ...needsFromEtk(etk?.document, etk?.position ?? null), ...lineNeeds(line, keys, etk).needs };
+}
+
+export type Verdict = "в допуске" | "вне допуска" | "совпадает" | "не совпадает" | "не записано" | "";
+
+/** Итог одного поля по набранному: число — по границам (без границ не судится), имя — по списку ЭТК (аппликатор — любой
+ *  код «S5/M5/A2», кириллица = латиница). Пусто там, где норма есть, — «не записано»; не число — без итога. */
+export function judge(need: Need | null, typed: string): Verdict {
+  const text = (typed ?? "").trim();
+  if (!need) return "";
+  if (need.kind === "name" && (!need.text || need.text.includes(":"))) return "";
+  if (!text) return "не записано";
+  if (need.kind === "name") {
+    const fits = need.applicator ? applicatorCodes(need.text).has(applicatorKey(text)) : nameCodes(need.text).has(plainKey(text));
+    return fits ? "совпадает" : "не совпадает";
+  }
+  const value = parseDecimal(text);
+  const { min, max } = need.norm;
+  if (value === null || (min === null && max === null)) return "";
+  return inBounds(value, min, max) ? "в допуске" : "вне допуска";
+}
+
+export const isBad = (verdict: Verdict) => verdict === "вне допуска" || verdict === "не совпадает" || verdict === "не записано";
+
 /** Отличие для «как есть»: что требовалось (с допуском), что стояло, что записано — то, что ждёт сервер. */
 export interface Deviation { parameter: string; required: string; on_machine: string; recorded: string }
 
@@ -121,4 +73,28 @@ export function needText(need: Need): string {
   if (need.kind === "name") return need.text;
   const bounds = boundsText(need.norm);
   return bounds && need.norm.nominal !== null ? `${need.norm.text}, ${bounds}` : need.norm.text || bounds;
+}
+
+/** Нужно по ЭТК в ячейке: номинал числом («4 855 мм») или как в ЭТК («2,45–2,55 мм»), имя — как есть. */
+export function needShown(need: Need): string {
+  if (need.kind === "name") return need.text;
+  return need.norm.nominal !== null ? `${formatNumber(need.norm.nominal, { digits: 3 })} ${need.norm.unit}`.trim() : need.norm.text;
+}
+
+/** Порядок строк таблицы (ревью 10.12): сначала то, что нужно выбранной работе, потом то, что стоит на станке; без
+ *  нормы и без значения — свёрнуто внизу («Ещё параметры · N»). Внутри групп — порядок модели наладки. */
+export function orderRows<T extends { key: string }>(rows: T[], hasNeed: (row: T) => boolean, hasValue: (row: T) => boolean): { shown: T[]; more: T[] } {
+  const needed = rows.filter(hasNeed);
+  const valued = rows.filter((row) => !hasNeed(row) && hasValue(row));
+  return { shown: [...needed, ...valued], more: rows.filter((row) => !hasNeed(row) && !hasValue(row)) };
+}
+
+/** Почему «Записать» недоступна при отличиях: «1 вне допуска: длина реза — поправьте и сделайте пробную». */
+export function badText(bad: { label: string; verdict: Verdict }[]): string {
+  if (!bad.length) return "";
+  const kinds = new Set(bad.map((item) => item.verdict));
+  const head = kinds.size === 1 ? `${bad.length} ${bad[0].verdict}` : `${bad.length} не по ЭТК`;
+  const list = bad.map((item) => `${item.label.toLocaleLowerCase("ru")}${kinds.size > 1 ? ` (${item.verdict})` : ""}`).join(", ");
+  const what = kinds.has("не записано") && kinds.size === 1 ? "впишите" : "поправьте и сделайте пробную";
+  return `${head}: ${list} — ${what}`;
 }
