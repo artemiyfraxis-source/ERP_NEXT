@@ -41,9 +41,11 @@ from app.modules.production.plan import (
     supply_bucket,
 )
 from app.modules.production.plan_sheet import (
+    KitSupply,
     SheetCalendar,
     SheetCell,
     calendar_span,
+    kit_supply,
     ready_percent,
     sheet_calendar,
     sheet_cells,
@@ -102,6 +104,39 @@ class ProductionPlanRow:
     markers: ProjectMarkers | None = None
     # Откуда срок и что останется без дедлайна журнала (окно «Дедлайн» листа, проверка плана 08.12).
     deadline_from: DeadlineSource | None = None
+    # Комплектующие: ждём / на складе / набран (F7) — что стоит за «Приход комплектующих» и «Комплект на складе».
+    kit: KitSupply | None = None
+
+
+def plan_projects(
+    projects: Iterable[PlanProjectSnapshot],
+    kitsets: Iterable[Kitset],
+    cards: Iterable[ProjectTechcard],
+    journal: Mapping[str, ProjectJournal],
+) -> dict[str, PlanProjectSnapshot]:
+    """Проекты производственного плана — один набор для листа «Загрузка цеха» и для «Загрузки в нормочасах» (F17).
+
+    ProdPlan.gs prodPlanData_: только проект реестра «Проекты», у которого есть состав (КБ карточки набора или карточка
+    техкарты) или записи журнала; голая строка реестра и карточка ТК без строки реестра в план не попадают.
+    Номер — `normalize_project_number`; закрытые проекты тоже здесь (лист показывает их отдельной группой).
+    """
+    with_kits = {
+        normalize_project_number(kitset.project) for kitset in kitsets if any(True for _ in kitset.assemblies)
+    }
+    with_cards = {normalize_project_number(card.project) for card in cards}
+    result = {}
+    for snapshot in projects:
+        project = normalize_project_number(snapshot.project)
+        if project in with_kits or project in with_cards or journal.get(project):
+            result[project] = snapshot
+    return result
+
+
+def plan_project_closed(snapshot: PlanProjectSnapshot | None, journal: ProjectJournal | None) -> bool:
+    """Проект закрыт (Отказ / Слился / Отменён): запись журнала сильнее снимка реестра — как у строки листа."""
+    return bool(project_terminal(snapshot, journal)) or (
+        (journal is None or journal.status is None) and bool(snapshot and snapshot.terminal)
+    )
 
 
 def _project_for_request(request: Request) -> str:
@@ -438,11 +473,8 @@ def build_production_plan(
         )
 
     rows = []
-    # ProdPlan.gs prodPlanData_: только проект реестра «Проекты», у которого есть состав (КБ) или записи
-    # журнала; голая строка реестра и карточка ТК без строки реестра в план не попадают.
-    for project in sorted(project_snapshots):
-        if not (kit_indexes.get(project) or cards_by_project.get(project) or journal.get(project)):
-            continue
+    # Набор проектов — `plan_projects`, тот же у «Загрузки в нормочасах».
+    for project in sorted(plan_projects(project_snapshots.values(), kitsets, cards, journal)):
         project_cards = cards_by_project.get(project, [])
         item_indexes = project_kits(project, kit_indexes.get(project, []), project_cards)
         snapshot = project_snapshots.get(project)
@@ -467,7 +499,7 @@ def build_production_plan(
         project_tasks = tasks_by_project.get(project, [])
         project_marks = plan_marks.get(project, {})
         project_plan = task_plan.get(project)
-        is_terminal = bool(terminal) or (project_journal.status is None and bool(snapshot and snapshot.terminal))
+        is_terminal = plan_project_closed(snapshot, project_journal)
         cells = _safe("sheet", lambda: sheet_cells(
             stage=stage,
             blocker=project_journal.blocker.type if project_journal.blocker else "",
@@ -475,7 +507,9 @@ def build_production_plan(
             assigned=project_plan.assigned if project_plan else 0,
             ready=ready_percent(stage.status, project_tasks, processed),
             marks=project_marks,
+            today=today,
         ))
+        markers = project_markers(stage, project_marks)
         rows.append(ProductionPlanRow(
             project=project, customer=customer, opened_on=opened_on,
             deadline=deadline, days_left=days_left(deadline, today), deadline_from=deadline_from,
@@ -490,7 +524,8 @@ def build_production_plan(
                 "calendar", lambda: sheet_calendar(project_tasks, project_marks, first_day, last_day),
                 SheetCalendar(),
             ),
-            markers=project_markers(stage, project_marks),
+            markers=markers,
+            kit=kit_supply(picked=markers.kit_picked, stage=stage, supply=supply.get(project), today=today),
         ))
     return tuple(sorted(rows, key=lambda row: (
         row.journal.blocker is None,

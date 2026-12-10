@@ -44,7 +44,8 @@ def _seed(client):
         uow.commit()
     with app.state.production_uow_factory() as uow:
         uow.plan_projects.replace((PlanProjectSnapshot(
-            "801К.1", customer="Заказчик А", deadline=date(2026, 9, 23), imported_at=NOW),))
+            "801К.1", customer="Заказчик А", deadline=date(2026, 9, 23), imported_at=NOW),
+            PlanProjectSnapshot("802К.1", imported_at=NOW)))
         operator = next(item for item in uow.operators.list() if item.shop_worker)
         # Пятница 25.09 — праздник, в понедельник 28.09 монтажник в отпуске.
         uow.calendar.replace(frozenset({date(2026, 9, 25)}), (
@@ -98,6 +99,43 @@ def test_workload_counts_hours_done_sources_sites_capacity_and_forecast(producti
         assert uow.session.scalar(select(func.count()).select_from(AuditEventRow)) == audit_before
 
 
+def _registry(*projects, closed=()):
+    """Реестр «Проекты»: «Загрузка в нормочасах» считает только проекты листа (`plan_projects`, F17)."""
+    with app.state.production_uow_factory() as uow:
+        uow.plan_projects.replace(tuple(
+            PlanProjectSnapshot(project, status="Отменён" if project in closed else "Новый", terminal=project in closed,
+                                imported_at=NOW)
+            for project in (*projects, *closed)))
+        uow.commit()
+
+
+def test_workload_counts_the_projects_of_the_plan_sheet(production_api):  # noqa: F811
+    """F17 (обход 08.12): лист «Загрузка цеха» и «Загрузка в нормочасах» берут проекты из одного набора."""
+    client, _operator = production_api
+    issue_card("806К.1", "КБ1", OPS)  # в реестре, ЭТК выдана — и в листе, и в часах
+    issue_card("807К.1", "КБ1", OPS)  # ЭТК выдана, проекта в реестре нет — ни в листе, ни в часах; назван отдельно
+    issue_card("809К.1", "КБ1", OPS)  # отменён — закрытый проект нагрузкой не считается
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(Kitset(  # в реестре, состав есть, ЭТК не выдана — в листе есть, часов нет
+            project="808К.1", customer="Заказчик Б", calc_source="", updated_at=NOW, updated_by="Технолог", created_at=NOW,
+            assemblies=(KitAssembly("КБ1", "Жгут", run=Decimal(10)),),
+        ))
+        uow.commit()
+    _registry("806К.1", "808К.1", "810К.1", closed=("809К.1",))  # 810К.1 — голая строка реестра: нет нигде
+
+    body = client.get("/api/production/workload").json()
+    plan = client.get("/api/production/plan").json()
+
+    assert [row["project"] for row in body["projects"]] == ["806К.1"]
+    assert body["no_etk"] == ["808К.1"]
+    assert body["outside"] == [{"project": "807К.1", "hours": 0.1}]
+    sheet = {row["project"]: row["terminal"] for row in plan["rows"]}
+    assert sheet == {"806К.1": False, "808К.1": False, "809К.1": True}
+    # Каждый открытый проект листа — или строкой часов, или в «нет ЭТК»; ничего лишнего.
+    assert {project for project, closed in sheet.items() if not closed} == {
+        *(row["project"] for row in body["projects"]), *body["no_etk"]}
+
+
 def test_workload_without_issued_techcards_is_empty(production_api):  # noqa: F811
     client, _operator = production_api
 
@@ -111,6 +149,7 @@ def test_workload_without_issued_techcards_is_empty(production_api):  # noqa: F8
 def test_issued_legacy_zero_is_visible_in_planning_and_launches_with_norm_warning(production_api, source, unknown, launch_path):
     client, operator = production_api
     card = issue_card("805К.1", "КБ1", [("CUT_WIRE", "Резка", 900, 0), ("INS_x", "Монтаж", source, 0)])
+    _registry("805К.1")
     card.document["operations"][1].update(time=[{"norm": "0"}], times={"operation_seconds": source})
     with app.state.techcards_uow_factory() as uow:
         uow.techcards.save(card)
@@ -150,6 +189,7 @@ def test_workload_keeps_unknown_only_kbs_and_preserves_piece_factors_in_partial_
     client, _operator = production_api
     partial = issue_card("803К.1", "КБ1", [("CUT_WIRE", "Резка", 900, 0), ("INS_x", "Монтаж", None, 0)])
     issue_card("804К.1", "КБ1", [("INS_x", "Монтаж", None, 0)])
+    _registry("803К.1", "804К.1")
     document = dict(partial.document)
     document["route"] = {
         "source": "manual", "final": "finish",

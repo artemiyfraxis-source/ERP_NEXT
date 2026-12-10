@@ -74,6 +74,16 @@ it("keeps the picked site in the address and reopens it after F5 (SHELL-21)", as
   window.history.replaceState({}, "", "/");
 });
 
+it("names the sheet's projects without hours and the ETK projects outside the registry (F17)", async () => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({
+    ...DATA, no_etk: ["621К.2"], outside: [{ project: "716К.1", hours: 0 }, { project: "717К.1", hours: 12.5 }],
+  }));
+  render(<ShopWorkloadView />);
+  await screen.findByText("713К.4");
+  expect(screen.getByText(/Без выданной ЭТК — часов нет/)).toHaveTextContent("621К.2");
+  expect(screen.getByText(/Нет в реестре «Проекты»/)).toHaveTextContent("часы не в расчёте: 716К.1, 717К.1 (12,5 ч)");
+});
+
 it("says what went wrong when the server fails", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ detail: "нет доступа" }, 403));
   render(<ShopWorkloadView />);

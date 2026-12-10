@@ -29,13 +29,22 @@ from app.modules.production.plan import (
     validate_plan_note,
 )
 from app.modules.production.plan_sheet import (
+    KIT_ARRIVAL_PICKED,
+    KIT_NONE,
+    KIT_PICKED,
+    KIT_STOCK,
+    KIT_WAITING,
     calendar_span,
+    kit_supply,
     ready_percent,
     sheet_calendar,
     sheet_cells,
     sheet_group,
     shop_status_auto,
 )
+
+
+TODAY = date(2026, 10, 5)  # «сегодня» по Москве (`moscow_today`)
 
 
 def _operation(norm=60, start=None, finish=None, shares=()):
@@ -158,7 +167,7 @@ def test_sheet_cells_compute_sheet_columns_from_erp_facts():
         KitStage("КБ1", "В работе", tc=True, kit=True), KitStage("КБ2", "Новый", tc=True),
     )
     supply = SupplySummary(total=4, stock=2, transit=2, customer_supplied=1, purchased=3, eta="09.10.2026")
-    cells = sheet_cells(stage=stage, blocker="ОЖИД КОМПЛ", supply=supply, assigned=2, ready="40", marks={})
+    cells = sheet_cells(stage=stage, blocker="ОЖИД КОМПЛ", supply=supply, assigned=2, ready="40", marks={}, today=TODAY)
     values = {name: cell.value for name, cell in cells.items()}
     assert values == {
         "comment": "", "status": "ОЖИД КОМПЛ, В работе", "ready": "40", "in_plan": "да",
@@ -169,26 +178,27 @@ def test_sheet_cells_compute_sheet_columns_from_erp_facts():
 
 
 def test_sheet_cells_edge_cases_without_supply_and_all_in_stock():
-    bare = sheet_cells(stage=_stage(status="Новый"), blocker="", supply=None, assigned=0, ready="", marks={})
+    bare = sheet_cells(stage=_stage(status="Новый"), blocker="", supply=None, assigned=0, ready="", marks={}, today=TODAY)
     assert (bare["customer_supplied"].value, bare["kit_arrival"].value, bare["zkp"].value) == ("НЕТ", "", "нет")
     assert (bare["tc_ready"].value, bare["kit_picked"].value, bare["in_plan"].value) == ("нет", "нет", "нет")
     stocked = sheet_cells(
         stage=_stage(KitStage("КБ1", "Принято складом", tc=True, kit=True)), blocker="",
         supply=SupplySummary(total=3, stock=3, customer_supplied=3, customer_supplied_stock=3),
-        assigned=0, ready="100", marks={},
+        assigned=0, ready="100", marks={}, today=TODAY,
     )
-    assert stocked["kit_arrival"].value == "Склад"
+    # КБ уже набрана (и принята складом) — комплект «Набран», а не «Склад» (F7).
+    assert stocked["kit_arrival"].value == "Набран"
     assert stocked["kit_present"].value == "да"
     assert stocked["customer_supplied"].value == "ДА"
     # A KB past the start of work counts as picked even without the fulfilment fact (`project_stage` sets `kit`).
     assert stocked["kit_picked"].value == "да"
     waiting = sheet_cells(stage=_stage(), blocker="", supply=SupplySummary(total=2, buying=2),
-                          assigned=0, ready="", marks={})
+                          assigned=0, ready="", marks={}, today=TODAY)
     assert waiting["kit_arrival"].value == "Ждем"
     # ЗКП — куплено, а не «есть заявки»: заявки в закупке ещё не оплачены.
     assert waiting["zkp"].value == "нет"
     part = sheet_cells(stage=_stage(), blocker="", supply=SupplySummary(total=3, transit=1, buying=1, stock=1, purchased=2),
-                       assigned=0, ready="", marks={})
+                       assigned=0, ready="", marks={}, today=TODAY)
     assert part["zkp"].value == "нет"
     # Только давальческое — покупать нечего, ЗКП не ставится.
     assert stocked["zkp"].value == "нет"
@@ -196,11 +206,77 @@ def test_sheet_cells_edge_cases_without_supply_and_all_in_stock():
 
 def test_manual_mark_overrides_and_keeps_the_auto_value():
     cells = sheet_cells(stage=_stage(), blocker="", supply=None, assigned=0, ready="",
-                        marks={"in_plan": "да", "status": "ПРВ КОМПЛ", "comment": "срочно"})
+                        marks={"in_plan": "да", "status": "ПРВ КОМПЛ", "comment": "срочно"}, today=TODAY)
     assert (cells["in_plan"].value, cells["in_plan"].auto, cells["in_plan"].manual) == ("да", "нет", True)
     # The status is derived only: even a mark that slipped in does not override it.
     assert (cells["status"].value, cells["status"].manual) == ("В работе", False)
     assert cells["comment"].value == "срочно"
+
+
+def _kit_cells(stage, supply, marks=None, today=TODAY):
+    cells = sheet_cells(stage=stage, blocker="", supply=supply, assigned=0, ready="", marks=marks or {}, today=today)
+    return cells["kit_present"].value, cells["kit_arrival"].value
+
+
+def test_kit_columns_tell_waiting_stock_and_picked_apart():
+    """F7 (обход 08.12, 614К.1): «КБ набрана ✓», а рядом «Комплект на складе —» и «Приход 29.12». Три состояния."""
+    not_picked = _stage(KitStage("КБ1", "Новый", tc=True), KitStage("КБ2", "Новый"))
+    picked = _stage(KitStage("КБ1", "В работе", kit=True), KitStage("КБ2", "Новый", kit=True), status="В работе")
+    waiting = SupplySummary(total=7, stock=4, transit=1, buying=2, eta="29.12.2026")
+    # 1. Ждём: заявки ещё не на складе — дата последнего прихода, на складе «нет».
+    assert _kit_cells(not_picked, waiting) == ("нет", "2026-12-29")
+    assert _kit_cells(not_picked, SupplySummary(total=2, buying=2)) == ("нет", "Ждем")
+    # 2. На складе: всё пришло, КБ ещё не набраны.
+    assert _kit_cells(not_picked, SupplySummary(total=3, stock=3)) == ("да", "Склад")
+    # 3. Набран: комплект КБ набран — комплектующие уже в КБ; открытые заявки даты в колонку не дают.
+    assert _kit_cells(picked, waiting) == ("да", KIT_ARRIVAL_PICKED)
+    assert _kit_cells(picked, SupplySummary(total=3, stock=3)) == ("да", "Набран")
+    # Набран и без заявок вовсе (всё взяли со склада) — не «—».
+    assert _kit_cells(picked, None) == ("да", "Набран")
+    # Ни заявок, ни набора — пусто, как раньше.
+    assert _kit_cells(not_picked, None) == ("нет", "")
+
+
+def test_kit_state_carries_open_positions_and_picked_kbs():
+    picked = _stage(KitStage("КБ1", "В работе", kit=True), KitStage("КБ2", "Новый", kit=True), status="В работе")
+    kit = kit_supply(picked=True, stage=picked, supply=SupplySummary(total=7, stock=4, transit=1, buying=2, eta="29.12.2026"),
+                     today=TODAY)
+    assert (kit.state, kit.open, kit.eta, kit.overdue, kit.picked_kbs, kit.kbs) == (KIT_PICKED, 3, date(2026, 12, 29), False, 2, 2)
+    partly = _stage(KitStage("КБ1", "Новый", kit=True), KitStage("КБ2", "Новый"))
+    kit = kit_supply(picked=False, stage=partly, supply=SupplySummary(total=2, buying=2, eta="09.10.2026"), today=TODAY)
+    assert (kit.state, kit.open, kit.picked_kbs, kit.kbs) == (KIT_WAITING, 2, 1, 2)
+    stocked = kit_supply(picked=False, stage=partly, supply=SupplySummary(total=2, stock=2, eta="09.10.2026"), today=TODAY)
+    # Всё на складе — открытых позиций нет, и прошлый срок заявки ничего не значит.
+    assert (stocked.state, stocked.open, stocked.eta, stocked.overdue) == (KIT_STOCK, 0, None, False)
+    assert kit_supply(picked=False, stage=partly, supply=None, today=TODAY).state == KIT_NONE
+
+
+@pytest.mark.parametrize(("eta", "overdue"), [
+    ("04.10.2026", True),   # вчера по Москве — приход просрочен
+    ("05.10.2026", False),  # сегодня — ещё не просрочен
+    ("06.10.2026", False),  # завтра
+    ("", False),            # срока нет — «Ждем», просрочки нет
+])
+def test_kit_arrival_overdue_boundary_is_today_in_moscow(eta, overdue):
+    stage = _stage(KitStage("КБ1", "Новый"))
+    kit = kit_supply(picked=False, stage=stage, supply=SupplySummary(total=1, buying=1, eta=eta), today=TODAY)
+    assert kit.overdue is overdue
+    # Набранный комплект с той же открытой позицией: просрочка остаётся сведением, а не датой в колонке.
+    kit = kit_supply(picked=True, stage=stage, supply=SupplySummary(total=1, buying=1, eta=eta), today=TODAY)
+    assert (kit.arrival, kit.overdue) == ("Набран", overdue)
+
+
+def test_kit_state_follows_the_manual_kit_mark_and_the_manual_arrival_stays_on_top():
+    facts_picked = _stage(KitStage("КБ1", "В работе", kit=True), status="В работе")
+    supply = SupplySummary(total=2, stock=1, buying=1, eta="29.12.2026")
+    # «Комплект набран» снят вручную — снова ждём приход.
+    assert _kit_cells(facts_picked, supply, {"kit_picked": "нет"}) == ("нет", "2026-12-29")
+    # Набран вручную (факта набора нет) — строка не спорит сама с собой.
+    assert _kit_cells(_stage(KitStage("КБ1", "Новый")), supply, {"kit_picked": "да"}) == ("да", "Набран")
+    # Ручная дата прихода остаётся поверх расчёта (по замыслу), расчёт — «Набран».
+    cells = sheet_cells(stage=facts_picked, blocker="", supply=supply, assigned=0, ready="",
+                        marks={"kit_arrival": "2026-12-01"}, today=TODAY)
+    assert (cells["kit_arrival"].value, cells["kit_arrival"].auto, cells["kit_arrival"].manual) == ("2026-12-01", "Набран", True)
 
 
 def test_calendar_marks_planned_days_quantity_on_first_day_and_day_notes():

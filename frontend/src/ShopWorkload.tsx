@@ -114,6 +114,10 @@ export function ShopWorkloadView() {
     <WeekStrip data={data} sites={stripSites} />
 
     {data.no_run.length > 0 && <div className="warning-inline wl-note">Без тиража КБ — часы не посчитаны: {data.no_run.join(", ")}. Задайте тираж в наборе проекта.</div>}
+    {(data.no_etk?.length ?? 0) > 0 && <div className="warning-inline wl-note">Без выданной ЭТК — часов нет: {data.no_etk!.join(", ")}.</div>}
+    {(data.outside?.length ?? 0) > 0 && <div className="warning-inline wl-note">
+      Нет в реестре «Проекты» и в листе «Загрузка цеха» — часы не в расчёте: {data.outside!.map((item) => item.hours > 0 ? `${item.project} (${hours(item.hours)} ч)` : item.project).join(", ")}. Заведите проект в «Проектах».
+    </div>}
 
     <DataTable
       label="Загрузка по проектам"

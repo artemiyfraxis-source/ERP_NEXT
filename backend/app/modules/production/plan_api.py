@@ -252,6 +252,12 @@ def production_plan(
                 "customer_supplied_stock": row.supply.customer_supplied_stock,
                 "eta": row.supply.eta,
             },
+            # Комплектующие (F7): waiting / stock / picked / none, открытые позиции заявок и их приход (eta ISO).
+            "kit_supply": None if row.kit is None else {
+                "state": row.kit.state, "open": row.kit.open,
+                "eta": row.kit.eta.isoformat() if row.kit.eta else None, "overdue": row.kit.overdue,
+                "picked_kbs": row.kit.picked_kbs, "kbs": row.kit.kbs,
+            },
             "plan": None if row.plan is None else {
                 "tasks": row.plan.tasks, "assigned": row.plan.assigned,
                 "total": row.plan.total,
