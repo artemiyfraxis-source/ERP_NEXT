@@ -209,3 +209,27 @@ def test_work_started_while_the_cancel_waited_for_the_lock_refuses_it(production
     assert "Сначала завершите или отмените начатую работу" in refused.json()["detail"]
     after = _tasks(client)[task["id"]]
     assert (after["status"], after["version"]) == ("Запущено", task["version"])
+
+
+def test_cancel_inside_another_transaction_refuses_a_task_with_started_work(production_api):  # noqa: F811
+    """`cancel_task_in` (каскад этапов КБ, снятие последнего исполнителя) — тот же отказ, что у «Отменить»."""
+    import pytest
+
+    from app.modules.production.application import cancel_task_in
+    from app.modules.production.resource_claims import ResourceConflict
+    from tests.factories import Actor
+
+    client, operator_id = production_api
+    task = _chain(client, operator_id, "cancel-in", stages=("Монтаж",))
+    _as_operator(operator_id)
+    started = client.post(
+        f"/api/production/tasks/{task['id']}/operations/{task['operations'][0]['id']}/work/start", json={})
+    assert started.status_code == 200, started.text
+    master = Actor(name="Мастер", department="Производство")
+
+    with app.state.production_uow_factory() as uow:
+        uow.production.lock(UUID(task["id"]))
+        with pytest.raises(ResourceConflict, match="^Сначала завершите или отмените начатую работу: Оператор — этап 1$"):
+            cancel_task_in(uow.production.get(UUID(task["id"])), master, datetime(2026, 9, 22, 9, 0), uow)
+    _as_master()
+    assert _tasks(client)[task["id"]]["status"] == "Запущено"

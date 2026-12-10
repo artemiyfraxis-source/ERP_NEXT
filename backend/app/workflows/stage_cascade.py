@@ -53,6 +53,7 @@ from app.modules.fulfillment.domain import (
 )
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository, SqlAlchemyKitReserveRepository
 from app.modules.production.application import cancel_task_in
+from app.modules.production.resource_claims import ResourceConflict
 from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.infrastructure import (
     ProductionBoxRow,
@@ -779,7 +780,8 @@ def apply_stage_change(
         ), uow)
         try:
             _close(cascade, facts, project, command, uow)
-        except (FulfillmentValidationError, WarehouseValidationError) as error:
+        except (FulfillmentValidationError, WarehouseValidationError, ResourceConflict) as error:
+            # ResourceConflict — по заданию начали работу после чтения (cancel_task_in): закрывать его нельзя.
             raise StageCascadeError(f"Не удалось закрыть пропущенное: {error}") from error
         except StaleDataError as error:  # a lot changed between this transaction's read and its write
             raise StageChangeConflict(CASCADE_CONFLICT) from error

@@ -1137,9 +1137,7 @@ def set_production_cancelled(command: SetProductionCancelledCommand, uow: UnitOf
         uow.production.lock(command.task_id)
         task = _task(command.task_id, command.expected_version, uow)
         if command.cancelled:
-            started = open_work((task,), uow).get(task.id)
-            if started:
-                raise ResourceConflict(f"Сначала завершите или отмените начатую работу: {open_work_text(started)}")
+            refuse_open_work(task, uow)
         if not command.cancelled and command.kb_runs is not None:
             _check_run_on_restore(task, command.kb_runs, uow)
         updated = task.set_cancelled(command.cancelled)
@@ -1172,9 +1170,19 @@ def _check_run_on_restore(task: ProductionTask, kb_runs: Mapping[str, int], uow:
         )
 
 
+def refuse_open_work(task: ProductionTask, uow) -> None:
+    """Задание с работой «В работе» / «Пауза» не отменяется (ревью #1284): работа сдаётся или отменяется исполнителем.
+    Вызывать под замком задания (`uow.production.lock`), иначе «Начать» проскочит между проверкой и записью."""
+    started = open_work((task,), uow).get(task.id)
+    if started:
+        raise ResourceConflict(f"Сначала завершите или отмените начатую работу: {open_work_text(started)}")
+
+
 def cancel_task_in(task: ProductionTask, actor: Actor, now: datetime, uow, details: dict | None = None) -> ProductionTask:
     """«Отменено» inside the caller's transaction (the caller commits) — the same transition and audit event as
-    `set_production_cancelled`, with the caller's ``details`` (why it was cancelled)."""
+    `set_production_cancelled`, with the caller's ``details`` (why it was cancelled). The caller holds the task lock;
+    started work refuses the cancel here as there (`refuse_open_work`)."""
+    refuse_open_work(task, uow)
     updated = task.set_cancelled(True)
     uow.production.add(updated)
     _audit(updated, "production.cancelled", actor, now, dict(details or {}), uow)

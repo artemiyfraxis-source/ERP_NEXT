@@ -132,17 +132,25 @@ def test_completion_and_manual_close_release_actual_holds(setup, manual):
 
 
 def test_cancelling_plan_does_not_release_actual_execution(setup):
+    """Задание с начатой работой не отменяется (ревью #1284): работа и её занятые ресурсы целы. После «Отменить» работы
+    исполнителем отмена задания проходит, ресурсы свободны."""
     sessions, _, factory, master, operator, task, now = setup
     task = assign(factory, master, task, [operator.id], now)
     work = begin(factory, operator, task, now)
     with factory() as uow:
         current = uow.production.get(task.id)
-    set_production_cancelled(SetProductionCancelledCommand(current.id, current.version, True, master, now), factory())
+    with pytest.raises(ResourceConflict, match="Сначала завершите или отмените начатую работу"):
+        set_production_cancelled(SetProductionCancelledCommand(current.id, current.version, True, master, now), factory())
     with sessions() as session:
         assert len(list(session.scalars(select(ActiveResourceRow)))) == 2
     cancel_work(SessionCommand(work.id, operator, now + timedelta(minutes=1)), factory())
+    with factory() as uow:
+        current = uow.production.get(task.id)
+    set_production_cancelled(SetProductionCancelledCommand(current.id, current.version, True, master, now), factory())
     with sessions() as session:
         assert list(session.scalars(select(ActiveResourceRow))) == []
+    with factory() as uow:
+        assert uow.production.get(task.id).status.value == "Отменено"
 
 
 def test_stage_cascade_propagates_same_transaction_resource_factory(setup):
