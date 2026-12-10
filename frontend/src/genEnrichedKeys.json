@@ -1,0 +1,9 @@
+{
+  "source": "backend/app/workflows/techcard_build.py with_technology: enrich_terminal_norms, enrich_marking, enrich_linear_timing, enrich_wire_diameters (refOwned), enrich_coax_hex, enrich_coax_depth, enrich_coax_diameters, enrich_coax_vswr_norm, enrich_equipment, enrich_shrink_temperatures. Checked by backend/tests/workflows/test_enriched_keys_contract.py.",
+  "top": ["refOwned"],
+  "op": ["terminalNorm", "terminalNormB", "markKit", "linearTiming", "equipmentTools", "shrinkRequirements"],
+  "opWhenBuildHasNone": ["shrinkMaterials"],
+  "opMachine": ["equipment_model_id", "model", "name", "inventory"],
+  "coax": ["vswrNorm"],
+  "coaxEnd": ["crimpHex", "contactDepth", "d1", "d2", "d3"]
+}

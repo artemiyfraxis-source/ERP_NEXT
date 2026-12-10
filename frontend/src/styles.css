@@ -2351,6 +2351,11 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .tcgen .gen-draft .link-button { padding: 0; font-size: inherit; }
 .tcgen > .gen-error { margin: 0 0 10px; }
 .tcgen .gen-status { flex: 1; color: var(--muted-foreground); font-size: 12.5px; }
+.tcgen .gen-restored { margin: 0 0 10px; font-size: 13px; color: var(--muted-foreground); }
+.tcgen .gen-restored.warning-inline { color: var(--fg-orange-8); }
+.tcgen .gen-restored-list { margin-top: 6px; white-space: normal; }
+.tcgen .gen-restored-list summary { cursor: pointer; font-weight: 600; }
+.tcgen .gen-restored-list ul { margin: 6px 0 0; padding-left: 18px; max-height: 240px; overflow-y: auto; }
 .tcgen .gen-foot-sum { display: none; margin-right: auto; color: var(--muted-foreground); font-size: 12.5px; }
 
 /* Операции — таблица: № · операция (код серым) · карточка · три времени. Узкий итог — карточка второй строкой. */

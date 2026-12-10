@@ -139,6 +139,7 @@ import {
 } from "./pinoutCheck";
 import { setCustomColors } from "./wireColors";
 import { GEN_STATE_KEY, genSnapshot, restoreFromSnapshot, restoreCoaxFromConfig, snapshotFromConfig } from "./genBuildState";
+import { formConfig, restorable, restoreCheck, restoreDistance, restoreNote, stateFromConfig } from "./genConfigRestore";
 import { GeneratorDraftNote, useGeneratorDraft } from "./useGeneratorDraft";
 import { GenChanges, GenCheckList, GenSteps, GenWindowHead, IssueWarningsWindow, type GenStep } from "./GenCheck";
 import { acceptedEntries, acceptedFromDocument, blockingCount, collectChecks, openCount, type Accepted, type AcceptedEntry, type AcceptedStamp, type CheckItem, type CheckTarget, type PreviewChange } from "./tcGenCheck";
@@ -450,6 +451,12 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const seededFor = useRef<{ card: string; kit: KitsetBom } | null>(null);
   /** Карта, для которой форма уже засеяна (layout-эффект ниже): по нему применяется выбор маркировки проекта. */
   const [seededCard, setSeededCard] = useState("");
+  /** Форма выданной карты без снимка восстановлена из её сборки (TC-N01): строка на «Исходных данных»; `json` — форма, как
+   *  открыта (после первой правки строка говорит, что форма изменена). */
+  const [restoredFrom, setRestoredFrom] = useState<{ card: string; lost: string[]; json: string } | null>(null);
+  /** Карта, форма которой ещё подбирается по выданной сборке (подгонка идёт после первой отрисовки). */
+  const [restoring, setRestoring] = useState("");
+  const restoreJob = useRef(0);
   // Дописанное технологом комплектующее меняет состав, но форму не пересевает: введённое остаётся, новая строка
   // появляется в выборе компонентов.
   const [kitAdding, setKitAdding] = useState(false);
@@ -494,21 +501,60 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     const oldSplMethod = splMethodFromConfig(card.document?.build_config);
     const fromPinout = (S0: GenState) => (oldSplMethod ? { ...S0, spl: { ...S0.spl, method: oldSplMethod } } : S0);
     // Контроль КСВН коакса — из build_config.coax.vswrControl; коакс-карта до настройки остаётся без режима.
-    const fromBuild = withOtkFromConfig(back && snap?.S.coax?.vswrMode ? back.S
+    const legacy = withOtkFromConfig(back && snap?.S.coax?.vswrMode ? back.S
       : withCoaxVswrFromConfig(restored ? switchGenTab(seeded, "manual") : back ? back.S : restoreCoaxFromConfig(fromPinout(restorePinout(D, seeded, card.document?.build_config)), card.document?.build_config),
         card.document?.build_config), card.document?.build_config);
     // Принятое как есть в записанной ЭТК (`document.accepted_warnings`, кто и когда — от сервера).
     const saved = acceptedFromDocument(card.document);
+    const seedOf = (S0: GenState) => ({ S: S0, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {},
+      complexTopology: undefined as PhysicalTopology | undefined, accepted: saved.accepted as Accepted });
+    const apply = (form: typeof draftValue, from: GenState) => {
+      const next = ensureSeparateLengths({ ...form.S, coax: restoreCoaxState(from.coax, form.S.coax) });
+      setComplexTopology(form.complexTopology);
+      setAccepted(form.accepted ?? {}); setStamps(saved.stamps); setStep("input"); setFailure(null); setIssueAsk(null);
+      setManual(form.manual); setS(next); setTerEdits(form.terEdits); setCoaxAdd(form.coaxAdd);
+      return next;
+    };
     // Несохранённый черновик поверх текущей сборки возвращается вместо засева.
-    const form = draft.open({ S: fromBuild, manual: restored ?? emptyManual(), terEdits: back?.terEdits ?? {}, coaxAdd: back?.coaxAdd ?? {}, complexTopology: undefined,
-      accepted: saved.accepted });
-    setComplexTopology(form.complexTopology);
-    setAccepted(form.accepted ?? {}); setStamps(saved.stamps); setStep("input"); setFailure(null); setIssueAsk(null);
-    setManual(form.manual); setS(ensureSeparateLengths({ ...form.S, coax: restoreCoaxState(fromBuild.coax, form.S.coax) })); setTerEdits(form.terEdits); setCoaxAdd(form.coaxAdd);
+    const form = draft.open(seedOf(legacy));
+    const opened = apply(form, legacy);
     setStatus({ text: back?.note || "", error: false });
     setSeededCard(card.id);
+    const job = ++restoreJob.current;
+    setRestoring("");
+    setRestoredFrom(null);
+    const config = card.document?.build_config;
+    if (restored || snap || !config || form.S !== legacy) return; // ручная сборка, снимок формы, черновик с правками
+    if (!restorable(config)) {
+      // Коакс без снимка (restoreCoaxFromConfig) — сверяется со своей сборкой одной сборкой формы.
+      if (legacy.tab === "coax") setRestoredFrom({ card: card.id, lost: restoreCheck(formConfig(D, legacy), config), json: JSON.stringify(opened) });
+      return;
+    }
+    // Собранная карта без снимка (выдана до 14.10, TC-N01): форма — из её сборки (кабели, разъёмы, разделка, операции), подогнанная
+    // по ней; что не сошлось — строкой на «Исходных данных». Подгонка тяжёлая (сотни сборок конфигурации) — после первой
+    // отрисовки, под строкой «Восстанавливаю форму…»; ничего не пишется: только форма в браузере.
+    setRestoring(card.id);
+    window.setTimeout(() => {
+      if (job !== restoreJob.current) return;
+      const started = performance.now();
+      const candidate = stateFromConfig(D, config);
+      // Из двух начальных форм — засева по составу и формы из сборки — открывается та, что ближе к выданной сборке.
+      const fromCfg = candidate && restoreDistance(D, candidate.S, config) <= restoreDistance(D, legacy, config) ? candidate : null;
+      if (import.meta.env.DEV) console.info(`TC-N01: форма ${card.item_index} подобрана за ${Math.round(performance.now() - started)} мс`);
+      setRestoring("");
+      if (job !== restoreJob.current) return;
+      const from = fromCfg ? fromCfg.S : legacy;
+      // Черновик, пришедший с сервера за время подгонки, открывается вместо формы (open читает его из браузера).
+      const again = fromCfg ? draft.open(seedOf(from)) : form;
+      const shown = fromCfg ? apply(again, from) : opened;
+      if (again.S !== from) return;
+      setRestoredFrom({ card: card.id, lost: fromCfg ? fromCfg.lost : restoreCheck(formConfig(D, legacy), config), json: JSON.stringify(shown) });
+    }, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refs, card.id, kit]);
+  // После первой правки строка о восстановлении говорит, что форма изменена (что изменится — покажет «Проверка»).
+  const restoreLine = useMemo(() => (restoredFrom && restoredFrom.card === card.id
+    ? restoreNote(restoredFrom.lost, JSON.stringify(S) !== restoredFrom.json) : null), [restoredFrom, S, card.id]);
 
   // Правка формы снимает прошлый отказ сервера (он был о прежней форме); отказ «ЭТК изменилась» — только «Открыть свежую ЭТК».
   useEffect(() => { setFailure((current) => (current && !current.conflict ? null : current)); }, [S, manual]);
@@ -1396,6 +1442,7 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     </div>;
   }
   if (!refs || !kit) return <div className="tcgen"><div className="empty">Читаю состав {card.item_index}…</div></div>;
+  if (restoring === card.id) return <div className="tcgen"><div className="empty" role="status">Восстанавливаю форму из выданной ЭТК…</div></div>;
 
   const wrapOpts = gen.wrapCandidates().list;
   const capTubes = gen.capTubes();
@@ -2163,6 +2210,9 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
     <GenSteps step={step} onStep={(next) => (next === "check" ? toCheck() : setStep("input"))} input={summary}
       check={checkSub} checkTone={blocking ? "block" : left ? "warn" : "ok"} issue={issueSub} issueDone={issuedCard} />
     {step === "input" && status.text && status.error && <div className="error-banner gen-error" role="alert" ref={errorBanner}>{status.text}</div>}
+    {step === "input" && restoreLine && <div className={restoreLine.warn ? "warning-inline gen-restored" : "gen-restored"} role="status">{restoreLine.text}
+      {restoreLine.items.length > 0 && <details className="gen-restored-list"><summary>Не восстановлено — {restoreLine.items.length} {plural(restoreLine.items.length, "пункт", "пункта", "пунктов")}</summary>
+        <ul>{restoreLine.items.map((item) => <li key={item}>{item}</li>)}</ul></details>}</div>}
     {step === "input" && topologyInvalid && <div className="error-banner" role="alert">{topologyProblems.map((text) => <div key={text}>{(S.topology?.tubes || []).reduce((message, tube, i) => message.replace(`Трубка ${tube.id}`, `Трубка ${i + 1}`), text)}</div>)}</div>}
 
     <div className="gen-layout">
