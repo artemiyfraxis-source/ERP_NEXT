@@ -39,8 +39,8 @@
 .kit-run-edit { font-variant-numeric: tabular-nums; }
 /* Телефон-проход 10.12.2026 (PHONE-PROJ): строка фактов, «Ещё ▾», меню статуса, кнопка тиража. */
 @media (max-width: 720px) {
-  .pf-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; overflow: hidden; background: var(--border); }
-  .pf-fact { background: var(--card); border-right: 0; }
+  .pf-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: hidden; }
+  .pf-fact, .pf-fact:last-child { margin: 0 -1px -1px 0; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); }
   .pf-wide { grid-column: 1 / -1; max-width: none; }
   .pf-value { white-space: normal; overflow-wrap: anywhere; }
   /* Меню «Ещё ▾» привязано к шапке, а не к кнопке: список не выходит за левый край экрана. */
