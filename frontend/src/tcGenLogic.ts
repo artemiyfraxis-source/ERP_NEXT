@@ -3707,16 +3707,20 @@ export function makeGen(D: GenData, S: GenState) {
   function kitMarkCutOp_(tubes: MarkTube[]): OpSpec {
     const { parts, segs, one, count } = markTubeParts_(tubes);
     const sizes = tubes.map((t) => `«${t.spec.text || t.spec.target}» ${t.spec.qty > 1 ? `${t.spec.qty}×` : ""}${t.len ? t.len.replace(".", ",") : "?"} мм`).join(", ");
+    // Надписи печати (ревью 10.12): по одной на метку изделия, в порядке таблицы — их печатает очередь маркиратора.
+    const texts = tubes.flatMap((t) => { const text = (t.spec.text || t.spec.target).trim(); return text ? Array<string>(Math.max(1, t.spec.qty)).fill(text) : []; });
     // «Чем печатаем» (10.12): портативный TP80E — карта PRINT_MARK (печать на трубке); маркиратор ZCUT-RT660 — печать и резка
-    // (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше.
+    // (PRINT_MARK_TUBE); нет карты в библиотеке — резка трубки, как раньше. TP80E несёт метки (`marks`): ЭТК даёт печати
+    // `fields.marks` — окно печати этикеток; надевание показывает те же метки только таблицей мест (`markPlaces`), второй раз
+    // они не считаются. Маркиратор — только надписи (`markTexts`) для строки очереди, без меток в окне этикеток.
     if (markPrinter_() === "portable" && hasTemplateCode_(PRINT_MARK_CODE_)) {
       return { type: "cutTut", opKey: "cutMark", tmplHint: PRINT_MARK_CODE_, tmplWant: PRINT_MARK_CODE_, cat: "Резка", markTube: true,
-        label: `Печать маркировки на TP80E — ${sizes}`,
+        label: `Печать маркировки на TP80E — ${sizes}`, marks: tubes.map((t) => t.spec), markTexts: texts,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
     }
     const markCode = [MARK_CUT_CODE_, MARK_CUT_CODE_OLD_].find(hasTemplateCode_), printed = !!markCode;
     return { type: "cutTut", opKey: "cutMark", tmplHint: markCode || "CUT_TUT_short", tmplWant: markCode || MARK_CUT_CODE_, cat: "Резка", markTube: true,
-      label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`,
+      label: `${printed ? "Печать и резка" : "Резка"} маркировки — ${sizes}`, ...(printed && texts.length ? { markTexts: texts } : {}),
       tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: count, tutSegs: segs, tutParts: parts };
   }
   /** Печать меток по КД на трубке TP80E (владелец 07.12): Supvan TP80E ОБ.057, карта PRINT_MARK — всегда она (нет карты в
@@ -4887,6 +4891,11 @@ export function makeGen(D: GenData, S: GenState) {
         if (spec.kdPrint) { op.kdPrint = true; op.marks = spec.marks; if (spec.markTexts) op.markTexts = spec.markTexts; }
         // «Надеть метки» (10.12, G09): метки, что надевает операция, — сервер кладёт их таблицей мест (fields.markPlaces).
         if (spec.type === "insTut" && spec.markTube && spec.marks?.length) op.marks = spec.marks;
+        // Печать меток состава (ревью 10.12): TP80E — метки (сервер даёт печати fields.marks) и надписи; маркиратор — надписи очереди.
+        if (spec.type === "cutTut" && spec.opKey === "cutMark" && !spec.kdPrint && !spec.wireMarks) {
+          if (spec.marks?.length) op.marks = spec.marks;
+          if (spec.markTexts?.length) op.markTexts = spec.markTexts;
+        }
         // Резка оплётки ветвей (CUT_NEYLON): отрезки — по `tutParts`, материал в метрах — у этой операции.
         if (spec.type === "cutTut" && spec.wrapKind) op.wrapKind = spec.wrapKind;
         if (spec.tutParts) op.tutParts = spec.tutParts;

@@ -28,7 +28,8 @@ it("keeps the complete existing matched config byte-identical", async () => {
   // 10.12 (G09): «Надеть маркировку …» is now «Надеть метки …» and carries its marks table (`marks` on the markTube put-on op) —
   // mapped back here; the rest of the config stays byte-identical.
   const bytes = new TextEncoder().encode(JSON.stringify(rebuilt().buildConfig(), function (this: Record<string, unknown>, key, value) {
-    if (key === "shrinkMaterials" || (key === "marks" && this.markTube)) return undefined;
+    // Review 10.12: the printed kit marks carry their texts (`markTexts` on cutMark) for the printer queue — mapped back too.
+    if (key === "shrinkMaterials" || (key === "marks" && this.markTube) || (key === "markTexts" && this.opKey === "cutMark")) return undefined;
     return key === "label" && typeof value === "string" ? value.replace(/^Надеть метки/, "Надеть маркировку") : value;
   }));
   const digest = await crypto.subtle.digest("SHA-256", bytes);

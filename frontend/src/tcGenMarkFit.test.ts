@@ -136,6 +136,25 @@ it("G13: «Чем печатаем» — the calc's PRINT_MARK picks the portabl
   expect([markPrinterOfCalc(["PRINT_MARK_TUBE"]), markPrinterOfCalc(["CUT_WIRE"])]).toEqual(["tube", null]);
 });
 
+it("review 10.12: the print operation carries the texts — TP80E as marks (the label window), ZCUT as queue texts only", () => {
+  const templates = [...DSA.templates, { id: "print-mark", title: "PRINT_MARK | Печать маркировки на трубке и ленте", category: "Монтаж маркировки" }];
+  const calc: GenData = { ...DM, templates, calcOps: [{ code: "PRINT_MARK", comp: "", n: "4", l: "", req: "" }] };
+  const S = withMarks(harness(calc));
+  type Saved = { opKey: string; marks?: Array<{ text: string }>; markTexts?: string[] };
+  const saved = (S2: GenState) => (makeGen(calc, S2).buildConfig().ops as Saved[]);
+  const portable = saved(S).find((o) => o.opKey === "cutMark")!;
+  expect(portable.marks!.map((m) => m.text)).toEqual(["5", "I3", "C", "A6"]);
+  expect(portable.markTexts).toEqual(["5", "I3", "C", "A6"]);
+  // The fitting operation keeps its marks for the places table (server: fields.markPlaces, never counted as labels).
+  expect(saved(S).find((o) => o.opKey === "onMark")!.marks!.map((m) => m.text)).toEqual(["5", "I3", "C", "A6"]);
+  const tube = saved({ ...S, markPrint: "tube" }).find((o) => o.opKey === "cutMark")!;
+  expect(tube.marks).toBeUndefined();
+  expect(tube.markTexts).toEqual(["5", "I3", "C", "A6"]);
+  // Two marks of one text per item — printed twice.
+  const two = withMarks(harness(calc), markRowsFromKit(KIT_MARKS, MATS).map((row, i) => (i === 0 ? { ...row, qty: "2" } : row)));
+  expect(saved(two).find((o) => o.opKey === "cutMark")!.markTexts).toEqual(["5", "5", "I3", "C", "A6"]);
+});
+
 it("an old card keeps its printer on rebuild: taken from its own print card, not from today's calc", () => {
   const config = { ops: [{ opKey: "cutMark", opNum: "PRINT_MARK_TUBE" }], gen_state: genSnapshot(DM.components, harness(DM), {}, {}) };
   expect(markPrinterFromConfig(config)).toBe("tube");
