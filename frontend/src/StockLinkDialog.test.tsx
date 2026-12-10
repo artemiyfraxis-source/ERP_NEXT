@@ -90,18 +90,21 @@ it("opens on the base that fits the lot name", () => {
 
 async function openLotCard() {
   fireEvent.click(await screen.findByText("GHR-04V-S"));
-  return screen.findByLabelText("Партия FRX.26.0000001");
+  const card = await screen.findByRole("dialog", { name: "Партия FRX.26.0000001" });
+  // «В базу данных…» is a rare action: it sits behind the lot window's «Ещё ▾».
+  fireEvent.click(within(card).getByRole("button", { name: /^Ещё/ }));
+  return card;
 }
 
-it("offers «В базу данных…» on the lot card only to a user who edits the reference", async () => {
+it("offers «В базу данных…» in the lot window only to a user who edits the reference", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => String(input).startsWith("/api/references") ? json({ metadata: null, records: [] }) : json({ lots: [lot], total: 1, truncated: 0, next_cursor: null }));
   const { unmount } = render(<WarehousePage canEditReferences />);
   const card = await openLotCard();
-  fireEvent.click(within(card).getByRole("button", { name: "В базу данных…" }));
+  fireEvent.click(within(card).getByRole("menuitem", { name: "В базу данных…" }));
   await waitFor(() => expect(screen.getByRole("dialog", { name: "В базу данных" })).toBeInTheDocument());
   unmount();
 
   render(<WarehousePage />);
   const plain = await openLotCard();
-  expect(within(plain).queryByRole("button", { name: "В базу данных…" })).toBeNull();
+  expect(within(plain).queryByRole("menuitem", { name: "В базу данных…" })).toBeNull();
 });

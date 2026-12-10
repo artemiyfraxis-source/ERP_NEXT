@@ -1,0 +1,68 @@
+/* The lot window and «Правка партии» (lane ST-3, window standard of 09.12.2026): sticky title with «×», facts on top,
+   one pinned action row at the bottom with the main button rightmost. */
+.page-window > .lot-window { display: grid; gap: 12px; margin: 0; padding: 0 18px; }
+.lot-window-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: flex-start; gap: 12px; margin: 0 -18px; padding: 14px 18px 12px; background: var(--card); border-bottom: 1px solid var(--border); }
+.lot-window-title { flex: 1 1 auto; min-width: 0; }
+.lot-window-title h2 { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; overflow-wrap: anywhere; }
+.lot-window-grn { font-family: var(--font-mono); font-variant-numeric: tabular-nums slashed-zero; }
+.lot-window-sub { margin: 2px 0 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.lot-window-quality { display: flex; flex: none; align-items: center; gap: 8px; padding-top: 2px; }
+.lot-window-x { flex: none; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted-foreground); font-size: 20px; line-height: 1; cursor: pointer; }
+.lot-window-x:hover, .lot-window-x:focus-visible { background: var(--accent); color: var(--foreground); }
+
+.lot-window-facts { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; border: 1px solid var(--border); border-radius: 8px; }
+.lot-window-facts > div { min-width: 0; padding: 8px 12px; border-left: 1px solid var(--border); }
+.lot-window-facts > div:first-child { border-left: 0; }
+.lot-window-facts dt { color: var(--muted-foreground); font-size: 12px; }
+.lot-window-facts dd { margin: 2px 0 0; font-size: 15px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.lot-window-facts dd.big { font-size: 20px; font-weight: 700; line-height: 1.2; }
+.lot-window-facts dd.dim { color: var(--muted-foreground); }
+.lot-window-notes { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 0; color: var(--muted-foreground); font-size: 12px; line-height: 1.4; }
+.lot-window .lot-docs { margin: 0; }
+
+.lot-window-history h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.lot-window-history .table-wrap { max-height: 240px; overflow: auto; }
+.lot-window-history table { width: 100%; }
+.lot-window-when { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.lot-window-history .empty { margin: 0; }
+.lot-window-undo { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+
+.lot-window-foot { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 8px; margin: 0 -18px; padding: 12px 18px; background: var(--card); border-top: 1px solid var(--border); }
+.lot-window-foot-note { margin-right: auto; color: var(--muted-foreground); font-size: 12px; }
+.lot-window-foot .more-menu-list { top: auto; right: auto; left: 0; bottom: calc(100% + 4px); }
+
+/* «Правка партии»: four columns, a field's error right under it. */
+.lot-edit-group { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px 12px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.lot-edit-group > h3 { grid-column: 1 / -1; margin: 4px 0 -2px; font-size: 13px; font-weight: 600; }
+.lot-edit-field { display: grid; align-content: start; gap: 4px; min-width: 0; }
+.lot-edit-field.span-2 { grid-column: span 2; }
+.lot-edit-field.span-3 { grid-column: span 3; }
+.lot-edit-field.span-4 { grid-column: 1 / -1; }
+.lot-edit-field > label { color: var(--muted-foreground); font-size: 12px; }
+.lot-edit-field.invalid input { border-color: var(--tone-danger); }
+.lot-edit-error { color: var(--tone-danger); font-size: 12px; line-height: 1.35; }
+.lot-edit-field > .lot-edit-check { display: inline-flex; align-items: center; gap: 6px; color: var(--foreground); }
+.lot-edit-check input { width: auto; margin: 0; }
+
+.lot-dialog-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lot-dialog-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
+
+@media (max-width: 900px) {
+  .lot-window-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .lot-window-facts > div:nth-child(4) { border-left: 0; }
+  .lot-window-facts > div:nth-child(n + 4) { border-top: 1px solid var(--border); }
+  .lot-edit-group { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lot-edit-field.span-3 { grid-column: span 2; }
+  .lot-window-foot { flex-wrap: wrap; }
+}
+@media (pointer: coarse) {
+  .lot-window-x { width: 44px; height: 44px; }
+  .lot-window-foot button, .lot-window-foot .more-menu-trigger { min-height: 44px; }
+}
+
+/* «Списать» / «Вернуть» / «Позиция номенклатуры» / «Этикетка»: the narrow window of the standard. */
+.dialog-overlay .move-dialog.lot-dialog { width: min(560px, 100%); }
+.lot-edit-behind { display: grid; gap: 4px; margin: 0; padding: 8px 12px; border-radius: 8px; }
+.lot-edit-behind p, .lot-edit-behind ul { margin: 0; }
+.lot-edit-behind ul { padding-left: 18px; }
+.lot-window > .warning-inline, .lot-window > .success-banner { margin: 0; }
