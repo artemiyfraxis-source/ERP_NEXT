@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { ApiError } from "./api";
 import type { KbProgressChanges, KbProgressField, KbProgressState, StageCloseItem, StageKeepItem, StageNotReadyItem, StagePreview, StageWorkedConflict } from "./api";
 import { AutoTextarea } from "./AutoTextarea";
+import { ProjectWindow } from "./ProjectWindow";
 
 export const STAGE_AUTO = "авто";
 
@@ -13,20 +13,6 @@ export function stageValueLabel(value: string) {
 
 function failure(reason: unknown, fallback: string) {
   return reason instanceof Error && reason.message ? reason.message : fallback;
-}
-
-/** Esc закрывает окно и тогда, когда фокус ушёл на страницу (кнопку выключили на время записи): клавиша из окна
- *  ловится его оверлеем и дальше не идёт, а с `body` — сюда. */
-function useEscapeFromPage(onClose: () => void) {
-  const close = useRef(onClose);
-  close.current = onClose;
-  useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && (event.target === document.body || event.target === document.documentElement)) close.current();
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, []);
 }
 
 const CLOSE_GROUPS: Array<{ kind: string; title: string }> = [
@@ -152,8 +138,6 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   }, []);
   useEffect(() => { setConflict(null); void load(); }, [load, project, kb, value]);
 
-  useEscapeFromPage(onClose);
-
   const worked = workedLines(preview, conflict);
   const notReady = notReadyRows(preview, conflict);
   const needReason = Boolean(preview?.reason_required);
@@ -194,10 +178,11 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
   const title = reopening ? `Этап после возврата: ${stageValueLabel(value)}` : `${current || "—"} → ${stageValueLabel(value)}`;
   const heading = reopening ? "Вернуть проект в работу" : "Смена этапа";
 
-  return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label={heading}
-      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h2>{heading} · {project}{kb ? ` · ${kb}` : ""}</h2>
+  const hint = needReason && !reason.trim() ? "нужна причина" : worked.length > 0 && !confirmed ? "подтвердите отмену заданий"
+    : notReady.length > 0 && !readyConfirmed ? "подтвердите перевод в ОТК" : !preview ? "считаю, что изменится" : preview.direction === "none" && !reopening ? "этап не меняется" : undefined;
+  const verb = forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}` : reopening ? "Вернуть в работу" : "Сменить этап";
+  return <ProjectWindow title={`${heading} · ${project}${kb ? ` · ${kb}` : ""}`} label={heading} width="wide" busy={busy} close={onClose}
+    dirty={Boolean(reason.trim()) || confirmed || readyConfirmed} onSubmit={() => void submit()} primary={{ label: verb, disabled: blocked, hint }}>
       <div className="stage-dialog-change" aria-label="Что меняется">{title}</div>
       {!preview && !loadError && <div className="empty">Загрузка…</div>}
       {loadError && <div className="error-banner" role="alert">{loadError}</div>}
@@ -239,19 +224,12 @@ function StageDialog({ project, kb = "", current, value, loadPreview, apply, onC
         </label>
       </div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="move-actions page-actions">
-        <button type="submit" className="primary" disabled={busy || blocked}>{forward && closeCount > 0 ? `Сменить этап и закрыть ${closeCount}`
-          : reopening ? "Вернуть в работу" : "Сменить этап"}</button>
-        <button type="button" className="secondary" onClick={onClose}>Отмена</button>
-      </div>
-    </form>
-  </div>, document.body);
+  </ProjectWindow>;
 }
 
 const PROGRESS_FIELDS: Array<[KbProgressField, string]> = [["started", "Начато"], ["done", "Готово"], ["qc", "На ОТК"], ["passed", "ОТК прошло"]];
 
 function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }: KbProgressDialogProps) {
-  const dialog = useRef<HTMLFormElement>(null);
   const [state, setState] = useState<KbProgressState | null>(null);
   const [inputs, setInputs] = useState<Record<KbProgressField, string>>({ started: "", done: "", qc: "", passed: "" });
   const [error, setError] = useState("");
@@ -260,16 +238,6 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
   const [saved, setSaved] = useState("");
   const loader = useRef(loadProgress);
   loader.current = loadProgress;
-  useEscapeFromPage(onClose);
-  // Кнопка «Сохранить количества» гаснет после записи — фокус с неё возвращается в окно, а не на страницу.
-  useEffect(() => {
-    if (!busy && (document.activeElement === document.body || document.activeElement === null)) dialog.current?.focus();
-  }, [busy, saved]);
-  useEffect(() => {
-    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    dialog.current?.focus();
-    return () => { if (opener?.isConnected) opener.focus(); };
-  }, []);
   function show(result: KbProgressState) {
     setState(result);
     setInputs({ started: String(result.counts.started ?? ""), done: String(result.counts.done ?? ""), qc: String(result.counts.qc ?? ""), passed: String(result.counts.passed ?? "") });
@@ -330,12 +298,8 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
     } finally { setBusy(false); }
   }
   const messages = [...new Set([...(state?.warnings ?? []), ...(changed ? notices : state?.notices ?? []), ...warnings])];
-  return createPortal(<div className="dialog-overlay" onKeyDown={(event) => {
-    if (event.key === "Escape") { event.stopPropagation(); onClose(); }
-  }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form ref={dialog} tabIndex={-1} className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label="Количества КБ"
-      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h2>Количества · {project} · {kb}</h2>
+  return <ProjectWindow title={`Количества · ${project} · ${kb}`} label="Количества КБ" busy={busy} close={onClose} dirty={changed}
+    onSubmit={() => void submit()} primary={{ label: busy ? "Сохраняю…" : "Сохранить количества", disabled, hint: validation && !state?.unavailable ? "поправьте числа" : !changed && state ? "ничего не изменено" : undefined }}>
       {!state && !error && <div className="empty">Загрузка…</div>}
       {state && <div className="stage-dialog-body">
         <div className="page-sub">Тираж КБ: {state.run ?? "—"}</div>
@@ -352,12 +316,7 @@ function KbProgressDialog({ project, kb, loadProgress, applyProgress, onClose }:
         {validation && !state.unavailable && <div className="error-banner" role="alert">{validation}</div>}
       </div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="move-actions page-actions">
-        <button type="submit" className="primary" disabled={disabled}>Сохранить количества</button>
-        <button type="button" className="secondary" onClick={onClose}>Закрыть</button>
-      </div>
-    </form>
-  </div>, document.body);
+  </ProjectWindow>;
 }
 
 /** Закрытие проекта («Отменён») — только через это окно: подтверждение и обязательная причина, она уходит в журнал
@@ -372,7 +331,6 @@ export function ProjectCloseDialog({ project, value, apply, onClose }: {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  useEscapeFromPage(onClose);
   const action = value === "Отменён" ? "Отменить проект" : `Закрыть проект: ${value}`;
 
   async function submit() {
@@ -383,10 +341,9 @@ export function ProjectCloseDialog({ project, value, apply, onClose }: {
     finally { setBusy(false); }
   }
 
-  return createPortal(<div className="dialog-overlay" onKeyDown={(event) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <form className="move-dialog stage-dialog panel" role="dialog" aria-modal="true" aria-label={`${action} ${project}`}
-      onSubmit={(event) => { event.preventDefault(); void submit(); }}>
-      <h2>{action} {project}?</h2>
+  const verb = value === "Отменён" ? `Отменить проект ${project}` : `Закрыть проект ${project}: ${value}`;
+  return <ProjectWindow title={`${action} ${project}?`} label={`${action} ${project}`} busy={busy} close={onClose} dirty={Boolean(reason.trim())}
+    onSubmit={() => void submit()} primary={{ label: busy ? "Закрываю…" : verb, disabled: !reason.trim(), hint: "нужна причина", danger: true }}>
       <div className="page-sub">Проект уйдёт в «Закрытые». Вернуть его можно в меню статуса: «Вернуть в работу».</div>
       <div className="stage-dialog-body">
         <label className="wide">Причина (обязательно)
@@ -395,10 +352,5 @@ export function ProjectCloseDialog({ project, value, apply, onClose }: {
         </label>
       </div>
       {error && <div className="error-banner" role="alert">{error}</div>}
-      <div className="move-actions page-actions">
-        <button type="submit" className="primary" disabled={busy || !reason.trim()}>{action}</button>
-        <button type="button" className="secondary" onClick={onClose}>Не отменять</button>
-      </div>
-    </form>
-  </div>, document.body);
+  </ProjectWindow>;
 }
