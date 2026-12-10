@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ApiError, productionApi, type Principal, type ProductionBox, type ProjectTechcard, type EtkSetupUnit, type TaskMachineActions, type ProductionMaterialSource, type EtkRevisionNotice, type ProductionOperation, type ProductionOutput, type ProductionTask, type ProductionWorkSession } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import type { MarkSerialRange } from "./markSerial";
@@ -21,7 +21,9 @@ export function etkRevisionNotice(revision: EtkRevisionNotice | undefined): stri
   return revision.fallback ?? "";
 }
 
-export function OperationEtk({ principal, task, operation, title, close, allowMachineLoad }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void }) {
+export function OperationEtk({ principal, task, operation, title, close, allowMachineLoad, children }: { allowMachineLoad: boolean; principal: Principal; task: Pick<ProductionTask, "id">; operation: Pick<ProductionOperation, "id">; title: string; close: () => void;
+  /** Подробности работы из «Моих заданий» (план, срок, «вместе с», версия шаблона) — над картой. */
+  children?: ReactNode }) {
   const [view, setView] = useState<{ card: ProjectTechcard; focus: { position: number; code: string }; revision?: EtkRevisionNotice; serial?: MarkSerialRange } | undefined>(undefined);
   const [units, setUnits] = useState<EtkSetupUnit[]>([]);
   const [machineActions, setMachineActions] = useState<TaskMachineActions | null>(null);
@@ -48,6 +50,7 @@ export function OperationEtk({ principal, task, operation, title, close, allowMa
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !view && <div className="empty">Загрузка…</div>}
     {view && etkRevisionNotice(view.revision) && <div className="warning-inline" role="status">{etkRevisionNotice(view.revision)}</div>}
+    {children}
     {view && <EtkSheet card={view.card} principal={viewer} onChange={() => undefined} focus={view.focus} task taskId={task.id} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} serial={view.serial} units={units} sketchSource={{
       list: () => productionApi.operationEtkSketches(task.id, operation.id),
       url: (key, at) => productionApi.operationEtkSketchUrl(task.id, operation.id, key, at),
@@ -90,6 +93,19 @@ export function handInCheck(good: string, defect: string, { limit = null, left =
   // Своя доля — ориентир, а не запрет (владелец 29.10: пока цех пробует, лишнее предупреждает).
   if (share !== null && sum > share) return { block: "", warn: `Больше вашей доли: вам осталось ${pcs(share)} шт` };
   return { block: "", warn: "" };
+}
+
+/** Сколько штук останется для «Продолжаю эту работу» после этой сдачи: во взятых коробках (нет коробок — по этапу);
+ *  null — продолжать нечего (числа неверны, всё сдаётся или своя доля сдана). */
+export function continueAfter(good: string, defect: string, { limit = null, left = null, share = null }: { limit?: number | null; left?: number | null; share?: number | null }): number | null {
+  const goodValue = wholePieces(good, null), defectValue = wholePieces(defect, 0);
+  if (goodValue === null || defectValue === null || goodValue + defectValue <= 0) return null;
+  const sum = goodValue + defectValue;
+  const base = limit ?? left;
+  if (base === null || base - sum <= 0) return null;
+  if (left !== null && left - sum <= 0) return null;
+  if (share !== null && share - sum <= 0) return null;
+  return base - sum;
 }
 
 const finite = (value: string | number | null | undefined): number | null => {
@@ -159,11 +175,16 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     limits.share !== null ? ["ваша доля: осталось", limits.share] as const : null,
   ].filter((fact) => fact !== null);
   const fillable = wholePieces(fill, null);
+  const after = continueAfter(good, defect, limits);
+  // «Продолжаю эту работу» (редизайн 10.12): сдача части не заканчивает работу. По умолчанию включено, пока в коробках
+  // (у первой операции — по этапу) после этой сдачи что-то остаётся; монтажник может снять галочку.
+  const [keep, setKeep] = useState<boolean | null>(null);
+  const continuing = after !== null && (keep ?? true);
   const submit = () => void run(session.id, async () => {
     // Брак 0 — поля брака скрыты и не уходят на сервер, даже если в них что-то набрали раньше.
     const goodValue = String(wholePieces(good, null) ?? good), defectValue = String(wholePieces(defect, 0) ?? defect);
     const result = await productionApi.submitWork(session.id, goodValue, defectValue,
-      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit` });
+      withDefect ? defectCharacter.trim() : "", withDefect ? defectDescription.trim() : "", { ...work, key: `${session.id}:submit`, continueWork: continuing });
     onSubmitted(result.box.number ?? "", result.box);
     setGood(""); setDefect("0"); setDefectCharacter(""); setDefectDescription("");
     return result;
@@ -183,6 +204,8 @@ export function SubmitWorkForm({ session, operation, busy, mutate, onBehalfOf = 
     </div>}
     {withDefect && <><label className="defect-text">Характер брака<input aria-label="Характер брака" maxLength={255} value={defectCharacter} onChange={(event) => edit(setDefectCharacter)(event.target.value)} /></label><label className="defect-text">Описание брака<AutoTextarea aria-label="Описание брака" multiline maxLength={5000} value={defectDescription} onChange={edit(setDefectDescription)} /></label></>}
     {/* Пока спрашиваем «Отменить начало?», старый отказ по числам не мешает; ошибка самой отмены — видна. */}
+    {after !== null && <label className="mw-keep"><input type="checkbox" checked={continuing} onChange={(event) => setKeep(event.target.checked)} />
+      <span>Продолжаю эту работу — {limits.limit !== null ? "в коробке" : "по этапу"} останется {pcs(after)} шт</span></label>}
     {(error || (check.block && good.trim() && !confirmCancel)) && <div className="error-banner mw-alert" role="alert">{error || check.block}</div>}
     {!error && !confirmCancel && check.warn && <div className="warning-inline mw-alert" role="status">{check.warn}</div>}
     {confirmCancel
@@ -359,8 +382,10 @@ function BoxCorrection({ box, stage, busy, mutate, onDone, onCancel, onBehalfOf 
 // входных коробок с предыдущего этапа — сданных (подтверждения мастером нет с 13.10); штуки из них берутся при сдаче.
 // Владелец 20.10 («как-то сложно»): заголовок говорит, что это шаг перед началом; без «×0,142857» и «сданные» — этап
 // написан на самой коробке; с каждого этапа одна готовая коробка — она отмечена сразу, остаётся «Начать работу».
-export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", onStarted }: {
+export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", onStarted, onCancel }: {
   task: ProductionTask;
+  /** Окно «Начать работу»: «Отмена» слева от главной кнопки. */
+  onCancel?: () => void;
   operation: ProductionOperation;
   busy: boolean;
   onBehalfOf?: string;
@@ -415,11 +440,14 @@ export function StartWorkForm({ task, operation, busy, mutate, onBehalfOf = "", 
         ? <button type="button" className="link-button sw-manual-toggle" onClick={() => setManual(true)}>Ввести код вручную</button>
         : <label className="sw-manual">Ввести код вручную<textarea aria-label="Номера коробок" rows={2} placeholder="код с коробки или номер 000001-8; несколько — через запятую" value={numbers} onChange={(event) => setNumbers(event.target.value)} /></label>}
     </>}
-    <button className="primary sw-go" disabled={busy || needBox || wrongMaterial} onClick={() => void mutate(operation.id, async () => {
-      const result = await productionApi.startWork(task.id, operation.id, inputs, materialInputs, { onBehalfOf, key: key.current });
-      onStarted?.();
-      return result;
-    })}>Начать работу</button>
-    {why && <small className="sw-why">{why}</small>}
+    <div className="win-foot">
+      {why && <small className="sw-why win-why">{why}</small>}
+      {onCancel && <button type="button" className="secondary" disabled={busy} onClick={onCancel}>Отмена</button>}
+      <button className="primary sw-go" disabled={busy || needBox || wrongMaterial} onClick={() => void mutate(operation.id, async () => {
+        const result = await productionApi.startWork(task.id, operation.id, inputs, materialInputs, { onBehalfOf, key: key.current });
+        onStarted?.();
+        return result;
+      })}>Начать работу</button>
+    </div>
   </div>;
 }

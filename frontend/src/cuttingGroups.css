@@ -64,3 +64,14 @@ table.cutting-batch-table { width: 100%; border-collapse: collapse; font-size: 1
 }
 .cutting-defect-form output { display: block; padding: 8px 0; font-weight: 600; }
 .cutting-machine-wait { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
+/* Tablet redesign (10.12, mockup 07): ticks and one «Отметить готовыми · N»; the ticked row is tinted. */
+.cutting-batch-filter { display: inline-flex; gap: 4px; margin-left: auto; }
+.cutting-batch-scroll { overflow-x: auto; }
+.cutting-batch-table .cutting-tick { width: 40px; text-align: center; }
+.cutting-batch-table .cutting-tick input { width: 22px; height: 22px; accent-color: var(--primary); cursor: pointer; }
+.cutting-batch-table tr.cutting-line-on td { background: var(--sheet-selected); }
+.cutting-batch-table tbody tr:not(.cutting-setup):not(.cutting-line-done) { cursor: pointer; }
+@media (pointer: coarse) {
+  .cutting-batch-bar > button { min-height: 44px; }
+  .cutting-batch-table .cutting-tick input { width: 28px; height: 28px; }
+}

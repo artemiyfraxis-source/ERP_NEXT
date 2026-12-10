@@ -3,12 +3,13 @@ import { failureText } from "./api";
 import { DOWNTIME_REASONS, downtimeApi, downtimeDuration, refreshOpenDowntimes, useOpenDowntimes, type DowntimeReason } from "./downtimeApi";
 import { formatMoment } from "./format";
 import { parseServerTime } from "./serverTime";
+import { PageWindow } from "./PageWindow";
 import "./downtime.css";
 
 /** Простой по заданию: «Простой…» → причина (+ комментарий, у «Другое» обязателен) → «Начать простой»; открытый
  *  простой задания — полосой с причиной и временем и «Закончить простой». У задания открыт не больше одного простоя.
  *  Монтажник отмечает свой простой по операции; мастер на экране задания — простой задания целиком. */
-export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "" }: {
+export function DowntimeControl({ taskId, operationId = null, primary = true, taskOperationIds, performerId, wholeTask = false, master = false, readOnly = false, onBehalfOf = "", windowed = false, title = "" }: {
   taskId: string;
   operationId?: string | null;
   /** Первая карточка задания в очереди: на ней — полоса простоя задания целиком или простоя операции, которой в очереди
@@ -25,6 +26,10 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
   master?: boolean;
   readOnly?: boolean;
   onBehalfOf?: string;
+  /** Полоса «Сейчас» (редизайн 10.12): «Простой…» открывает окно ERP, а не раскрытие в карточке. */
+  windowed?: boolean;
+  /** Подзаголовок окна простоя: какая работа стоит. */
+  title?: string;
 }) {
   const { items } = useOpenDowntimes();
   const [form, setForm] = useState(false);
@@ -79,6 +84,32 @@ export function DowntimeControl({ taskId, operationId = null, primary = true, ta
     </div>;
   }
   if (readOnly) return null;
+  const close = () => { if (!busy) { setForm(false); setError(""); } };
+  if (windowed) return <>
+    <button type="button" className="secondary" aria-haspopup="dialog" onClick={() => setForm(true)}>{wholeTask ? "Простой задания…" : "Простой…"}</button>
+    {form && <PageWindow label="Простой" width={560} close={close}>
+      <div className="panel dwn-window">
+        <div className="manual-stock-head"><div><h2>Простой</h2>{title && <small>{title}</small>}</div>
+          <button type="button" className="win-x" aria-label="Закрыть" onClick={close}>×</button></div>
+        <div className="seg-tabs dwn-reasons" role="radiogroup" aria-label="Причина простоя">
+          {DOWNTIME_REASONS.map((item) => <button key={item.key} type="button" role="radio" aria-checked={reason === item.key}
+            className={reason === item.key ? "on" : undefined} onClick={() => setReason(item.key)}>{item.name}</button>)}
+        </div>
+        <label className="dwn-comment-label">Комментарий{reason === "other" ? "" : " (по желанию)"}
+          <input className="dwn-comment" aria-label="Комментарий к простою" maxLength={500} value={comment}
+            placeholder={reason === "other" ? "Что случилось — обязательно" : "Например: нет терминалов Molex"} onChange={(event) => setComment(event.target.value)} /></label>
+        {error && <div className="error-banner" role="alert">{error}</div>}
+        <div className="win-foot">
+          {(!reason || needComment) && <small className="win-why">{!reason ? "Выберите причину" : "Напишите, что случилось"}</small>}
+          <button type="button" className="secondary" disabled={busy} onClick={close}>Отмена</button>
+          <button type="button" className="primary" disabled={busy || !reason || needComment}
+            onClick={() => reason && void act(() => downtimeApi.start({ task_id: taskId, operation_id: operationId, reason, comment: comment.trim(), whole_task: wholeTask }, onBehalfOf))}>
+            Начать простой
+          </button>
+        </div>
+      </div>
+    </PageWindow>}
+  </>;
   return <div className="dwn-bar">
     {!form && <button type="button" className="secondary small" aria-expanded={false} onClick={() => setForm(true)}>{wholeTask ? "Простой задания…" : "Простой…"}</button>}
     {form && <div className="dwn-form" role="group" aria-label={wholeTask ? "Простой задания" : "Простой"}>

@@ -16,3 +16,90 @@
 @media (pointer: coarse) {
   .mo-card button.primary, .mo-card button.secondary, .execution-boxes button, .load-error button, .mo-returned { min-height: 44px; }
 }
+
+/* Редизайн «Мои задания» (10.12, макет 01): полоса «Сейчас» — текущая или следующая работа крупно, одна главная кнопка
+   справа вверху; ниже — плотная таблица «Дальше», строка — одна работа. */
+.my-queue { gap: 12px; }
+.mo-now { display: grid; grid-template-columns: minmax(0, 1fr) 224px; gap: 16px; padding: 16px 20px; border: 1px solid var(--primary);
+  border-left-width: 4px; border-radius: 12px; background: var(--card); }
+.mo-now.paused, .mo-now.stopped, .mo-now-group.paused { border-color: var(--warn-border); background: var(--warn-soft); }
+.mo-now-main { display: grid; gap: 4px; min-width: 0; align-content: start; }
+.mo-now-kicker { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--tone-ok); font-variant-numeric: tabular-nums; }
+.mo-now.paused .mo-now-kicker, .mo-now.stopped .mo-now-kicker, .mo-now-group.paused .mo-now-kicker { color: var(--tone-warn); }
+.mo-now:not(.run) .mo-now-kicker { color: var(--muted-foreground); }
+.mo-now-title { margin: 0; font-size: 22px; font-weight: 600; line-height: 1.25; }
+.mo-now-title .link-button { font: inherit; color: var(--foreground); text-align: left; }
+.mo-now-sub { font-size: 13px; color: var(--muted-foreground); }
+.mo-now-sub b { color: var(--foreground); }
+.mo-now-facts { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 8px 0 0; }
+.mo-now-facts div { display: grid; gap: 2px; }
+.mo-now-facts dt { font-size: 12px; color: var(--muted-foreground); }
+.mo-now-facts dd { margin: 0; font-variant-numeric: tabular-nums; }
+.mo-now-big { font-size: 32px; font-weight: 600; line-height: 1.1; }
+.mo-now-mid { font-size: 24px; font-weight: 500; line-height: 1.15; padding-top: 6px; }
+.mo-now-box { font-family: var(--font-mono); font-size: 15px; font-weight: 600; padding-top: 12px; }
+.mo-now-state { font-size: 15px; font-weight: 600; padding-top: 12px; }
+.mo-now-actions { display: grid; gap: 8px; align-content: start; }
+.mo-now-actions > button, .mo-now-pair > button { width: 100%; min-height: 44px; }
+.mo-now-actions .mo-now-go { min-height: 52px; font-size: 16px; }
+.mo-now-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mo-now .dwn-bar { margin-top: 8px; }
+.mo-now-group .mo-now-kicker { margin-bottom: 4px; }
+.mo-card.mo-now-group { border-color: var(--primary); border-left-width: 4px; padding: 16px 20px; }
+.mo-now-pair > button:only-child { grid-column: 1 / -1; }
+.mo-table .mo-col-op .link-button { padding: 0; min-height: 0; line-height: inherit; vertical-align: baseline; }
+.mo-next { display: grid; gap: 4px; }
+.mo-next-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+.mo-next-head h2 { margin: 0; font-size: 16px; }
+.mo-next-head .mo-why { color: var(--tone-warn); font-size: 13px; font-weight: 600; }
+.mo-table-wrap { border: 1px solid var(--border); border-radius: 8px; background: var(--card); overflow: hidden; }
+table.mo-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.mo-table thead th { padding: 6px 12px; font-size: var(--table-head-size); font-weight: 500; color: var(--table-head-fg); text-align: left; background: var(--table-head); border-bottom: 1px solid var(--border); }
+.mo-table td { padding: 6px 12px; height: 44px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.mo-table tr.mo-row { cursor: pointer; }
+.mo-table tr.mo-row:hover td { background: var(--sheet-selected); }
+.mo-table tr.mo-row:last-child td { border-bottom: 0; }
+.mo-table .mo-day-row th { padding: 6px 12px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .03em; color: var(--muted-foreground);
+  text-align: left; background: var(--panel-soft); border-bottom: 1px solid var(--border); margin: 0; }
+.mo-table .mo-col-time { width: 64px; white-space: nowrap; }
+.mo-table .mo-col-qty { width: 96px; text-align: right; }
+.mo-table td.mo-col-qty { font-weight: 600; }
+.mo-table .mo-col-act { width: 120px; text-align: right; }
+.mo-table .mo-col-kb { white-space: nowrap; }
+.mo-table .mo-col-op .link-button { font: inherit; font-weight: 600; color: var(--foreground); text-align: left; }
+.mo-table .mo-col-state { font-size: 13px; font-weight: 500; }
+.mo-table tr.late td.mo-col-time { color: var(--tone-danger); font-weight: 600; box-shadow: inset 3px 0 0 var(--tone-danger); }
+.mo-table tr.waiting td, .mo-table tr.done td { color: var(--muted-foreground); }
+.mo-table tr.waiting .mo-col-op .link-button, .mo-table tr.done .mo-col-op .link-button { font-weight: 400; color: var(--muted-foreground); }
+.mo-table tr.returned td.mo-col-time { box-shadow: inset 3px 0 0 var(--warn-border); }
+.mo-returned-chip { display: inline-block; margin-left: 8px; padding: 2px 8px; border: 1px solid var(--warn-border); border-radius: 999px; background: var(--warn-soft);
+  color: var(--tone-warn); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.mo-finished .mo-table-wrap { margin-top: 8px; }
+.mo-job-facts { display: grid; gap: 4px; margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-soft); font-size: 13px; }
+.mo-group-window > .mo-card { margin: 0; border: 0; }
+/* Окна «Начать работу», «Простой», «Сдать работу»: крестик справа вверху, строка действий внизу — главная справа. */
+.win-x { min-width: 44px; min-height: 44px; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); font-size: 20px; line-height: 1; cursor: pointer; }
+.win-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin: 16px -18px -18px; padding: 12px 18px;
+  border-top: 1px solid var(--border); background: var(--card); position: sticky; bottom: -18px; }
+.win-foot .win-why { margin-right: auto; color: var(--muted-foreground); font-size: 13px; }
+.win-foot > button { min-width: 120px; }
+.page-window .manual-stock-head:first-child { align-items: flex-start; }
+.mo-start-window .start-work { margin-top: 12px; }
+.dwn-window { display: grid; gap: 12px; }
+.dwn-window .dwn-reasons { flex-wrap: wrap; }
+.dwn-comment-label { display: grid; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.mw-keep { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: 14px; color: var(--foreground); cursor: pointer; }
+.mw-keep input { width: 22px; height: 22px; accent-color: var(--primary); }
+/* Планшет 1024: полоса в одну колонку кнопок справа уже, таблица без прокрутки вбок. */
+@media (max-width: 1100px) {
+  .mo-now { grid-template-columns: minmax(0, 1fr) 196px; padding: 12px 16px; }
+  .mo-table td, .mo-table thead th { padding-left: 8px; padding-right: 8px; }
+  .mo-table .mo-col-act { width: 104px; }
+}
+@media (max-width: 700px) {
+  .mo-now { grid-template-columns: 1fr; }
+  .mo-table .mo-col-kb, .mo-table thead th:nth-child(3) { display: none; }
+}
+@media (pointer: coarse) {
+  .mo-table button, .win-foot button, .dwn-window button { min-height: 44px; }
+}

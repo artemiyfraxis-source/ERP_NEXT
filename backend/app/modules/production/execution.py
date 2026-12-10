@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Protocol, Sequence
@@ -203,6 +203,9 @@ class SubmitWorkCommand(SessionCommand):
     defect_quantity: Decimal
     defect_character: str = ""
     defect_description: str = ""
+    # «Продолжаю эту работу» (редизайн «Мои задания», 10.12.2026): сдача части не заканчивает работу — в той же
+    # транзакции начинается новая с теми же входными коробками, в которых ещё есть штуки.
+    continue_work: bool = False
 
 
 @dataclass(frozen=True)
@@ -542,6 +545,16 @@ def _shop_day(now: datetime) -> date:
 
 
 def submit_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) -> tuple[WorkSession, ProductionBox, ProductionOutput, DefectRecord | None]:
+    return submit_and_continue(command, uow)[:4]
+
+
+def _continue_key(command) -> str | None:
+    key = str(command.idempotency_key or "").strip()
+    return f"{key}:continue" if key else None
+
+
+def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) -> tuple[WorkSession, ProductionBox, ProductionOutput, DefectRecord | None, WorkSession | None]:
+    """Сдача; с `continue_work` — и новая работа той же операции (None — продолжать нечего: этап или коробки кончились)."""
     with uow:
         worker = _worker(command)
         replayed = _replayed(command, WorkEvent.FINISH, uow, command.session_id)
@@ -550,14 +563,58 @@ def submit_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) -> tuple[W
             box = uow.boxes.get(output.output_box_id) if output is not None else None
             if output is None or box is None:
                 raise ConcurrentProductionUpdate("Сдача по этому ключу не найдена — обновите страницу")
-            return replayed, box, output, uow.defects.active_for_outputs((output.id,))
+            entry = uow.work_log.by_key(key) if (key := _continue_key(command)) else None
+            continued = uow.work.get(entry.session_id) if entry is not None else None
+            return replayed, box, output, uow.defects.active_for_outputs((output.id,)), continued
         session = _session(command, uow)
         lock_reflow_projects(uow, (session.task_id,), command.now)
         task, operation = _task_operation(session.task_id, session.operation_id, worker, uow)
+        done = uow.outputs.total_for_operation(operation.id)
+        mine = sum((
+            item.good_quantity + item.defect_quantity for item in uow.outputs.active_for_tasks((task.id,))
+            if item.operation_id == operation.id and item.operator_id == worker.id
+        ), Decimal(0))
         result = record_work_output(command, uow, session, task, operation,
                                     materials=tuple(uow.work.material_inputs(session.id)))
+        continued = None
+        if command.continue_work:
+            handed = Decimal(command.good_quantity) + Decimal(command.defect_quantity)
+            continued = _continue_work(command, uow, session, task, operation, done=done + handed, mine=mine + handed)
         uow.commit()
-        return result
+        return (*result, continued)
+
+
+def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session: WorkSession, task: ProductionTask,
+                   operation: ProductionOperation, *, done: Decimal, mine: Decimal) -> WorkSession | None:
+    """«Продолжаю эту работу»: новая работа той же операции с входными коробками сданной, в которых ещё есть штуки.
+    Не начинается, если этап сдан целиком, своя доля сдана или во входных коробках ничего не осталось. Складские
+    партии первой операции не переносятся: их расход уже записан этой сдачей (вторая сдача записала бы его ещё раз)."""
+    worker = _worker(command)
+    if done >= operation_quantity(task, operation):
+        return None
+    share = operation.share_of(worker.id)
+    if share is not None and share.quantity is not None and mine / unit_factor(task, operation) >= share.quantity:
+        return None
+    stages = input_stages(task, operation)
+    inputs: tuple[WorkInput, ...] = ()
+    if stages:
+        positions = tuple(stage.position for stage in stages)
+        boxes = [box for item in uow.work.inputs(session.id) if (box := uow.boxes.get(item.box_id)) is not None
+                 and box.available > 0 and not box.input_error(item=task.item, previous_position=positions, task_id=task.id)]
+        if not boxes or (len(stages) > 1 and missing_stages(stages, boxes)):
+            return None
+        inputs = tuple(WorkInput(box.id, box.available) for box in boxes)
+    started = WorkSession.start(task.id, operation.id, worker.id, command.now)
+    if getattr(uow, "cutting", None) is not None:
+        uow.cutting.freeze(operation.id, command.now)
+    uow.work.save(started)
+    uow.work.add_inputs(started.id, inputs)
+    _audit(started.id, "production.work_started", command.actor, command.now, {
+        "task_id": str(task.id), "operation_id": str(operation.id),
+        "inputs": [str(item.box_id) for item in inputs], "materials": {}, "continued_from": str(session.id),
+    }, uow, worker)
+    _log(uow, replace(command, idempotency_key=_continue_key(command)), started, WorkEvent.START, task, operation)
+    return started
 
 
 def record_work_output(command, uow, session, task, operation, *, materials=(), close_session=True, running=None):

@@ -46,15 +46,20 @@ it("shows the КБ on every row, separators, header facts and progress", () => {
   expect(screen.getByText("ПЗ-004…ПЗ-009")).toBeTruthy();
 });
 
-it("«Готово» sends the line key and the left quantity with an Idempotency-Key; «Вернуть» sends a negative one", async () => {
-  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group }));
+it("«Отметить готовыми» sends the ticked line key and the left quantity with an Idempotency-Key; «Вернуть» sends a negative one", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ group }));
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} performerId="operator" />);
-  fireEvent.click(screen.getByRole("button", { name: "Готово КБ9 HB4 1,5 · красный" }));
+  // Редизайн 10.12 (макет 07): галочка в строке и одна кнопка над таблицей вместо колонки «Готово».
+  expect(screen.queryByRole("button", { name: /^Готово КБ/ })).toBeNull();
+  fireEvent.click(screen.getByRole("checkbox", { name: "Выбрать КБ9 HB4 1,5 · красный" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отметить готовыми · 1" }));
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
   const [url, init] = fetch.mock.calls[0];
   expect(String(url)).toContain("/cutting-groups/g3/line");
   expect(JSON.parse(String(init?.body))).toEqual({ version: 5, member_id: "m2", line_key: "2:0", quantity: 4 });
   expect(new Headers(init?.headers).get("Idempotency-Key")).toBeTruthy();
+  // Готовые строки — под «Все».
+  fireEvent.click(screen.getByRole("button", { name: "Все · 3" }));
   fireEvent.click(screen.getByRole("button", { name: "Вернуть КБ4 HB4 0,75 · белый" }));
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
   expect(JSON.parse(String(fetch.mock.calls[1][1]?.body))).toMatchObject({ member_id: "m1", line_key: "1:0", quantity: -4 });
@@ -64,14 +69,40 @@ it("takes a partial quantity from the input", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group }));
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} performerId="operator" />);
   fireEvent.change(screen.getByLabelText("Сделано КБ9 HB4 0,75 · белый"), { target: { value: "2" } });
-  fireEvent.click(screen.getByRole("button", { name: "Готово КБ9 HB4 0,75 · белый" }));
+  // Нажатие на строку ставит галочку.
+  fireEvent.click(screen.getByLabelText("Сделано КБ9 HB4 0,75 · белый").closest("tr")!.querySelector("td.num")!);
+  fireEvent.click(screen.getByRole("button", { name: "Отметить готовыми · 1" }));
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   expect(JSON.parse(String(fetch.mock.calls[0][1]?.body))).toMatchObject({ line_key: "1:0", quantity: 2 });
 });
 
 it("is read-only for someone who does not hold the session", () => {
   render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} performerId="other" />);
-  expect(screen.getAllByRole("button", { name: /^Готово КБ/ }).every((button) => (button as HTMLButtonElement).disabled)).toBe(true);
+  expect(screen.getAllByRole("checkbox").every((box) => (box as HTMLInputElement).disabled)).toBe(true);
+  expect(screen.getByRole("button", { name: "Отметить готовыми" })).toBeDisabled();
+  expect(screen.getByText("Группу ведёт Макарова Полина", { selector: ".warning-inline" })).toBeTruthy();
+});
+
+it("«Выбрать все» and one «Отметить готовыми · 2» mark every open line, each with the group's fresh version", async () => {
+  let version = 5;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => json({ group: { ...group, version: ++version } }));
+  render(<CuttingGroupCard group={group} readOnly={false} renderInstruction={() => null} performerId="operator" />);
+  fireEvent.click(screen.getByRole("button", { name: "Выбрать все" }));
+  fireEvent.click(screen.getByRole("button", { name: "Отметить готовыми · 2" }));
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  const bodies = fetch.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+  expect(bodies).toEqual([
+    { version: 5, member_id: "m2", line_key: "1:0", quantity: 3 },
+    { version: 6, member_id: "m2", line_key: "2:0", quantity: 4 },
+  ]);
+});
+
+it("a one-КБ group shows the КБ once in the header, not in a column", () => {
+  const one = { ...group, rows: [member("m2", 9)], lines: lines.filter((line) => line.member_id === "m2") };
+  render(<CuttingGroupCard group={one} readOnly={false} renderInstruction={() => null} performerId="operator" />);
+  const table = screen.getByRole("table", { name: "Провода по КБ" });
+  expect(within(table).queryByRole("columnheader", { name: "КБ" })).toBeNull();
+  expect(within(table).queryByText("КБ9")).toBeNull();
 });
 
 it("assign window sends the operator, the date and machine_id", async () => {
@@ -97,6 +128,7 @@ it("«Вернуть» gives back only what is above the handed-in sets and says
   const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ group }));
   const handed = [{ ...lines[0], returnable: 0 }, { ...lines[1], done: 4, left: 0, returnable: 2 }, lines[2]];
   render(<CuttingGroupCard group={{ ...group, lines: handed }} readOnly={false} renderInstruction={() => null} performerId="operator" />);
+  fireEvent.click(screen.getByRole("button", { name: "Все · 3" }));
   expect(screen.queryByRole("button", { name: "Вернуть КБ4 HB4 0,75 · белый" })).toBeNull();
   expect(screen.getByText("сдано в КБ")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Вернуть КБ9 HB4 0,75 · белый" }));

@@ -56,6 +56,14 @@ function json(body: unknown) {
 
 afterEach(() => { vi.restoreAllMocks(); window.history.replaceState({}, "", "/"); });
 
+/** Редизайн 10.12: подробности работы (план, срок, «вместе с», норма) — в окне ЭТК, которое открывает название работы. */
+async function openJob(name: string | RegExp) {
+  fireEvent.click((await screen.findAllByRole("button", { name }))[0]);
+  return screen.findByRole("dialog", { name: /^(ЭТК|Инструкция): / });
+}
+/** Работы очереди: полоса «Сейчас» и строки таблиц «Дальше» / «Выполнено». */
+const jobs = () => document.querySelectorAll(".mo-now, .mo-now-group, .mo-row");
+
 const connectedAction: TaskMachineAction = {
   etk_position: 2, equipment_id: "equipment-uuid", inventory_number: "ОБ.019", display_name: "Резка кабеля", model: "Станок резки",
   card_kind: "ob019", connectivity: { state: "ok", fresh: true, last_seen: null },
@@ -454,8 +462,11 @@ it("starts the first operation from an issued GRN and package", async () => {
   });
 
   render(<ProductionPage principal={{ ...operatorPrincipal, permissions: { myops: "edit", production: "view" } }} mine />);
-  expect(await screen.findByText("норма 0,2 ч на 10 шт (подготовка 2 мин + 1 мин на изделие)")).toBeInTheDocument();
+  const details = await openJob(task.operations[0].stage);
+  expect(within(details).getByText("норма 0,2 ч на 10 шт (подготовка 2 мин + 1 мин на изделие)")).toBeInTheDocument();
   expect(screen.queryByText("Ещё не сдавали")).not.toBeInTheDocument();
+  fireEvent.keyDown(details, { key: "Escape" });
+  // Первая операция с выданными партиями: «Начать» открывает окно выбора партий (без партий — начала бы сразу).
   fireEvent.click(await screen.findByRole("button", { name: "Начать" }));
   fireEvent.change(await screen.findByLabelText("Количество из партии PPM.26.0000001 П1"), { target: { value: "3" } });
   fireEvent.click(screen.getByRole("button", { name: "Начать работу" }));
@@ -586,12 +597,16 @@ it("groups the operator queue by plan day and hides start for a completed operat
 
   render(<ProductionPage principal={operatorPrincipal} mine />);
 
-  expect(await screen.findByText(/^Завтра · /)).toBeInTheDocument();
-  expect(screen.getByText(/вместе с: Мастер/)).toBeInTheDocument();
+  // Единственная невыполненная — в полосе «Сейчас» с днём плана.
+  expect(await screen.findByText(/^Следующая работа · Завтра · /)).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(1);
   // Сделанное свёрнуто под невыполненным: «Начать» не ищут среди готового.
   expect(screen.getByText("Выполнено · 1")).toBeInTheDocument();
-  expect(screen.getByText(/^Завтра · /).closest("details")).toBeNull();
+  expect(screen.getByText(/^Следующая работа · Завтра · /).closest("details")).toBeNull();
+  // «Вместе с» — в подробностях выполненной работы (окно ЭТК), не строкой в очереди.
+  expect(screen.queryByText(/вместе с: Мастер/)).not.toBeInTheDocument();
+  fireEvent.click(document.querySelector(".mo-finished .mo-col-op button") as HTMLElement);
+  expect(await screen.findByText(/вместе с: Мастер/)).toBeInTheDocument();
   // В «Выполнено» — без заголовков дней (walk 08.12: «Сегодня · …» повторялся внутри свёрнутого): сегодня сделано всё,
   // поэтому заголовка «Сегодня» нет вовсе.
   expect(screen.queryByText(/^Сегодня · /)).not.toBeInTheDocument();
@@ -620,7 +635,7 @@ it("shows each cutting assignment once as a card", async () => {
   render(<ProductionPage principal={operatorPrincipal} mine />);
 
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(2));
-  expect(document.querySelectorAll(".mo-card")).toHaveLength(2);
+  expect(jobs()).toHaveLength(2);
   expect(document.querySelector(".cq")).toBeNull();
   expect(screen.queryByText("Операции вам пока не назначены", { exact: false })).toBeNull();
 });
@@ -862,7 +877,7 @@ it("lets a planner view a fitter's queue read-only", async () => {
   fireEvent.change(select, { target: { value: fitterId } });
 
   expect(await screen.findByText("Вид сотрудника Оператор — только просмотр")).toBeInTheDocument();
-  expect(await screen.findByText("ПЗ-0001", { exact: false, selector: ".mo-s" })).toBeInTheDocument();
+  expect(await screen.findByText("ПЗ-0001", { exact: false, selector: ".mo-now-sub" })).toBeInTheDocument();
   expect(screen.queryByText("Ещё не сдавали")).not.toBeInTheDocument();
   expect(requested).toContain(`/api/production/my?operator_id=${fitterId}`);
   expect(screen.getByText("000009-6")).toBeInTheDocument();
@@ -890,10 +905,9 @@ it("keeps the viewed employee in the address and puts a returned box above the q
     expect(await screen.findByText("Вид сотрудника Оператор — только просмотр")).toBeInTheDocument();
     expect(requested).toContain(`/api/production/my?operator_id=${fitterId}`);
     expect(await screen.findByText(/Коробку 000009-6 вернули с ОТК: Пересчитать/)).toBeInTheDocument();
-    expect(container.querySelector(".mo-card.returned")).not.toBeNull();
     // Коробка на исправление — над очередью и в счётчике.
     const panel = screen.getByRole("heading", { name: "Коробки на исправление: Оператор" });
-    const card = container.querySelector(".mo-card") as HTMLElement;
+    const card = container.querySelector(".mo-now") as HTMLElement;
     expect(panel.compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(container.querySelector(".page-count")).toHaveTextContent("к выполнению: 2");
     fireEvent.click(screen.getByRole("button", { name: "Вернуться к моим заданиям" }));
@@ -917,7 +931,7 @@ it("renders no boxes panel when the operator has nothing to correct", async () =
   });
   const { container } = render(<ProductionPage principal={{ ...principal, roles: ["operator"], access_level: "operator", permissions: { myops: "edit" } }} mine />);
   await screen.findByRole("heading", { level: 1, name: "Мои задания" });
-  await waitFor(() => expect(container.querySelector(".execution-current, .mo-s")).toBeInTheDocument());
+  await waitFor(() => expect(container.querySelector(".execution-current, .mo-now")).toBeInTheDocument());
   expect(container.querySelector(".execution-boxes")).not.toBeInTheDocument();
   expect(screen.queryByText("000011-6")).not.toBeInTheDocument();
 });
@@ -1149,11 +1163,9 @@ it("greys out «Начать» on a stage waiting for its input with the reason 
   });
   render(<ProductionPage principal={fitter} mine />);
 
-  const start = await screen.findByRole("button", { name: "Начать" });
-  expect(start).toBeDisabled();
-  const reason = screen.getByText("ждёт этап 1 «Разделка»: сдано 0 из 10");
-  expect(start).toHaveAttribute("aria-describedby", reason.id);
-  fireEvent.click(start);
+  // Ждёт вход: в полосе «Сейчас» вместо «Начать» — причина словами (на планшете подсказок нет).
+  expect(await screen.findByText("ждёт этап 1 «Разделка»: сдано 0 из 10")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Начать" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Начать работу" })).not.toBeInTheDocument();
   expect(screen.getByText("к выполнению: 1", { selector: ".page-count" })).toBeInTheDocument();
   expect(screen.getByText("Выполнено · 1")).toBeInTheDocument();
@@ -1167,19 +1179,22 @@ it("shows the fitter's own share, what was handed of it and how many pieces can 
     { my_share: share, remaining: "3", fact: { good: "5", defect: "0", processed: "5" }, state: "в работе" }));
   render(<ProductionPage principal={masterFitter} mine />);
 
-  expect(await screen.findByText("ваша доля 4 из 10")).toBeInTheDocument();
-  expect(screen.getByText("сдано вами 1 из 4 · по этапу 5 из 10")).toBeInTheDocument();
-  // Коробки дают 10 шт, своих осталось 3 — начать можно на 3.
-  expect(screen.getByText("можно начать: 3 шт · коробок: 2")).toBeInTheDocument();
+  // Полоса «Сейчас»: своих осталось 3, сдано 1 из своих 4; коробки дают 10 шт — начать можно на 3.
+  expect(await screen.findByText("можно начать: 3 шт · коробок: 2")).toBeInTheDocument();
+  expect(screen.getByText("1 из 4")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Начать" })).toBeEnabled();
+  const details = await openJob("Разделка");
+  expect(within(details).getByText("ваша доля 4 из 10")).toBeInTheDocument();
+  expect(within(details).getByText("сдано вами 1 из 4 · по этапу 5 из 10")).toBeInTheDocument();
   // Норма — на свою долю: 2 мин подготовки + 1 мин × 4 шт.
-  expect(screen.getByText("норма 0,1 ч на 4 шт (подготовка 2 мин + 1 мин на изделие)")).toBeInTheDocument();
+  expect(within(details).getByText("норма 0,1 ч на 4 шт (подготовка 2 мин + 1 мин на изделие)")).toBeInTheDocument();
 });
 
 it("says once that the work was started earlier than planned", async () => {
   const share = { operator_id: fitter.user.id, quantity: null, planned_start: "2026-09-22T09:00:00+03:00", planned_finish: "2026-09-22T11:50:00+03:00", started_at: "2026-09-22T06:22:00+03:00", finished_at: null };
   fitterFetch(readyTask({ state: "ready", text: "можно начинать", boxes: [] }, { my_share: share }));
   render(<ProductionPage principal={fitter} mine />);
+  await openJob("Разделка");
   expect(await screen.findByText("— начато раньше на 2 ч 38 мин")).toBeInTheDocument();
   expect(screen.getAllByText(/начато раньше/)).toHaveLength(1);
   expect(screen.getByText(/^взял 22.09/)).toBeInTheDocument();
@@ -1251,6 +1266,7 @@ it("lets a master work for a fitter: banner, start on her behalf with a replay k
       return json({ session: {} });
     }
     calls.push({ path, key: null });
+    if (path.includes("/etk")) throw new Error(`ЭТК не нужна: ${path}`);
     if (path.startsWith("/api/production/my/execution")) return json({ session: null, boxes: [] });
     if (path.startsWith("/api/production/my")) return path.includes("operator_id")
       ? json({ tasks: [{ ...task, operations: [{ ...task.operations[0], readiness: { state: "ready", text: "можно начинать", boxes: [] } }] }], can_act: true })
@@ -1266,11 +1282,13 @@ it("lets a master work for a fitter: banner, start on her behalf with a replay k
   expect(screen.queryByText(/только просмотр/)).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Вернуться к моим заданиям" })).toBeInTheDocument();
   expect(await screen.findByText("можно начинать")).toBeInTheDocument();
-  expect(screen.getByText(/^план /, { selector: ".mo-window" })).toHaveTextContent(/^план 22\.09 \d\d:00–\d\d:12$/);
+  const details = await openJob("Разделка");
+  expect(within(details).getByText(/^план /, { selector: ".mo-window" })).toHaveTextContent(/^план 22\.09 \d\d:00–\d\d:12$/);
   // Мастеру код операции виден (монтажнику — нет).
-  expect(screen.getByText("OP-01", { selector: ".op-code" })).toBeInTheDocument();
+  expect(within(details).getByText("OP-01", { selector: ".op-code" })).toBeInTheDocument();
+  fireEvent.keyDown(details, { key: "Escape" });
+  // Первая операция без выданных партий — «Начать» начинает сразу, одним нажатием.
   fireEvent.click(screen.getByRole("button", { name: "Начать" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Начать работу" }));
 
   await waitFor(() => expect(calls.some((call) => call.path.endsWith(`/work/start?on_behalf_of=${fitterId}`))).toBe(true));
   expect(calls.find((call) => call.path.includes("/work/start"))?.key).toBeTruthy();
@@ -1298,13 +1316,15 @@ it("puts pause and «Сдать…» on the running card with its timer, and the
   render(<ProductionPage principal={masterFitter} mine />);
 
   // Начало 42 мин назад: после полуночи это вчера — тогда с датой («в работе с 16.10 23:58»).
-  expect(await screen.findByText(/^в работе с (\d\d\.\d\d )?\d\d:\d\d · 0:4[12]$/)).toBeInTheDocument();
+  expect(await screen.findByText(/^Сейчас в работе · с (\d\d\.\d\d )?\d\d:\d\d · 0:4[12]$/)).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: /Идёт работа/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Начать" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Сдать…" })).toBeInTheDocument();
-  expect(screen.getByText("факт 1:38 · норма 1:30 · 109 %")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Пауза" }));
   await waitFor(() => expect(posted).toEqual([{ path: `/api/production/work/${session.id}/pause`, key: `${session.id}:pause:0:` }]));
+  // Факт против нормы — в подробностях выполненной работы.
+  fireEvent.click(document.querySelector(".mo-finished .mo-col-op button") as HTMLElement);
+  expect(await screen.findByText("факт 1:38 · норма 1:30 · 109 %")).toBeInTheDocument();
 });
 
 it.each([null, "cutting-group"])("shows orphan session controls only for standalone work (%s)", async (cuttingGroupId) => {
@@ -1370,10 +1390,11 @@ it("shows a semi-finished task card: ПФ name, operation numbers, inputs and co
     etk_ops: [{ position: 5, code: "OP-5", stage: "Зачистка" }, { position: 6, code: "OP-6", stage: "Опрессовка" }, { position: 7, code: "OP-7", stage: "Контроль" }] });
   render(<ProductionPage principal={pfPrincipal} mine />);
   expect(await screen.findByText("ПФ-3 · Опрессовка")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Инструкция" })).toBeInTheDocument();
+  await openJob("ПФ-3 · Опрессовка");
   expect(screen.getByText("оп. 05–07")).toBeInTheDocument();
   expect(await screen.findByText(/Получить от предыдущей задачи/)).toBeInTheDocument();
   expect(await screen.findByText(/180К\.11·КБ1·13\.10·Б07·3/)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Инструкция" })).toBeInTheDocument();
   fireEvent.click(screen.getByText("Требования"));
   expect(await screen.findByText(/Контроль: Высота обжима \(допуск: 1,2 мм\)/)).toBeInTheDocument();
 });
@@ -1441,10 +1462,10 @@ function mockCutQueue(tasks: ProductionTask[], session: unknown = null) {
 it("shows every PF assignment as its own card without preloading instructions or machine actions", async () => {
   const fetch = mockCutQueue(cutListTasks());
   render(<ProductionPage principal={pfPrincipal} mine />);
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Инструкция" })).toHaveLength(3));
-  expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(3);
-  expect(document.querySelectorAll(".mo-card")).toHaveLength(3);
-  expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  // Полоса «Сейчас» — первая, две другие — строками «Дальше», у каждой своя «Начать».
+  await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(3));
+  expect(jobs()).toHaveLength(3);
+  expect(screen.getByRole("table", { name: "Дальше" })).toBeInTheDocument();
   expect(fetch.mock.calls.some(([url]) => String(url).includes("/etk"))).toBe(false);
 });
 
@@ -1454,8 +1475,10 @@ it("keeps the running PF card and prevents starting another assignment", async (
     operator_id: pfPrincipal.user.id, status: "В работе", started_at: new Date().toISOString(), pause_seconds: 0, pause_started_at: null, input_limit: null });
   render(<ProductionPage principal={pfPrincipal} mine />);
   await screen.findByRole("button", { name: "Сдать…" });
-  expect(document.querySelectorAll(".mo-card")).toHaveLength(3);
-  for (const button of screen.getAllByRole("button", { name: "Начать" })) expect(button).toBeDisabled();
+  expect(jobs()).toHaveLength(3);
+  // Пока идёт работа, другие не начинаются: «Начать» в строках нет, причина — над таблицей.
+  expect(screen.queryByRole("button", { name: "Начать" })).not.toBeInTheDocument();
+  expect(screen.getByText("Следующую работу можно начать после «Сдать…»")).toBeInTheDocument();
 });
 
 it("hides the norm and the fact/norm from the operator, but keeps the plan window", async () => {
@@ -1463,6 +1486,7 @@ it("hides the norm and the fact/norm from the operator, but keeps the plan windo
     { time_fact: { actual_seconds: 98 * 60, norm_seconds: 90 * 60, percent: 109, finishes: 1 } }));
   render(<ProductionPage principal={fitter} mine />);
   expect(await screen.findByRole("button", { name: "Начать" })).toBeInTheDocument();
+  await openJob("Разделка");
   expect(screen.getAllByText(/^план /).length).toBeGreaterThan(0);
   expect(screen.queryByText(/норма \d/)).not.toBeInTheDocument();
   expect(screen.queryByText(/факт .* норма/)).not.toBeInTheDocument();
@@ -1492,7 +1516,7 @@ it("renders assigned cards without consulting the cutting queue or machine actio
   });
   render(<ProductionPage principal={operatorPrincipal} mine />);
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(2));
-  expect(document.querySelectorAll(".mo-card")).toHaveLength(2);
+  expect(jobs()).toHaveLength(2);
   expect(fetch.mock.calls.some(([url]) => /cutting-queue|machine-actions|\/etk/.test(String(url)))).toBe(false);
 });
 
@@ -1511,7 +1535,7 @@ it("restores own assignment cards after viewing another employee", async () => {
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(2));
   fireEvent.change(screen.getByRole("combobox", { name: "Сотрудник" }), { target: { value: fitterId } });
   await screen.findByText("Вид сотрудника Монтажник — только просмотр");
-  await waitFor(() => expect(document.querySelectorAll(".mo-card")).toHaveLength(1));
+  await waitFor(() => expect(jobs()).toHaveLength(1));
   expect(screen.queryByRole("button", { name: "Начать" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Вернуться к моим заданиям" }));
   await waitFor(() => expect(screen.getAllByRole("button", { name: "Начать" })).toHaveLength(2));
@@ -1540,7 +1564,7 @@ it("keeps the typed quantity and the open hand-in window through the automatic r
   fireEvent.change(input, { target: { value: "5" } });
   const before = myCalls(spy);
   refresh();
-  await screen.findByText("Осталось: 6 шт");
+  await screen.findByText(/^6\sшт$/, { selector: ".mo-now-big" });
   expect(myCalls(spy)).toBeGreaterThan(before);
   expect(screen.getByRole("dialog", { name: "Сдать работу" })).toBeInTheDocument();
   expect(screen.getByLabelText("Годные изделия")).toBe(input);
@@ -1579,7 +1603,7 @@ it("keeps the box-correction window and its typed quantity through the automatic
   fireEvent.change(good, { target: { value: "8" } });
   const before = myCalls(spy);
   refresh();
-  await screen.findByText("Осталось: 3 шт");
+  await screen.findByText(/^3\sшт$/, { selector: ".mo-now-big" });
   expect(myCalls(spy)).toBeGreaterThan(before);
   expect(screen.getByLabelText("Годные в коробке 000002-6")).toBe(good);
   expect(good).toHaveValue("8");
@@ -1675,7 +1699,7 @@ it("a failed staff request with a valid ?operator= keeps the employee's queue an
   render(<ProductionPage principal={{ ...principal, roles: ["foreman"], access_level: "foreman", permissions: { production: "view", myops: "view" } }} mine />);
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("Не удалось загрузить список сотрудников");
-  expect(await screen.findByText("ПЗ-0001", { exact: false, selector: ".mo-s" })).toBeInTheDocument();
+  expect(await screen.findByText("ПЗ-0001", { exact: false, selector: ".mo-now-sub" })).toBeInTheDocument();
   expect(screen.queryByText("Сотрудник не найден")).not.toBeInTheDocument();
   expect(screen.getByText("Вид сотрудника — только просмотр")).toBeInTheDocument();
   staffFails = false;
