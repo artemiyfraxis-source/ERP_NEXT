@@ -306,7 +306,7 @@ function ScreenWindow({ screen, canEdit, canShow, showHint, onClose, onSaved, sh
     if (refusal) setError(refusal); else setNotice(`«${screen.name}» отправлен на ВАЦ — S2VNA покажет его через несколько секунд`);
   });
 
-  return <PageWindow label={screen ? `Экран ВАЦ ${screen.name}` : "Новый экран ВАЦ"} size="l" close={requestClose}>
+  return <PageWindow label={screen ? `Экран ВАЦ ${screen.name}` : "Новый экран ВАЦ"} size="table" close={requestClose}>
     <form className="panel vna-screen-window" onSubmit={(event) => { event.preventDefault(); if (canEdit) save(); }}>
       <div className="vna-screen-head">
         <h2>{screen ? `Экран «${screen.name}»` : "Новый экран"}</h2>

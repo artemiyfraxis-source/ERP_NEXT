@@ -93,7 +93,7 @@ export function FinishedStockIntakeWindow({ close, onPrintLabel, onSaved }: {
   }
 
   const locked = busy || Boolean(saved);
-  return <PageWindow label="Приход готовой продукции" close={close} size="s">
+  return <PageWindow label="Приход готовой продукции" close={close} size="m">
     <form className="panel ship-request" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <header className="page-head"><h2>Приход готовой продукции</h2><button type="button" className="secondary small" onClick={close}>Закрыть</button></header>
       {error && <div className="error-banner" role="alert">{error}</div>}

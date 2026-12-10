@@ -33,17 +33,18 @@ const EnclosingWindow = createContext<{ hold: () => () => void } | null>(null);
 /** Размер окна задаёт его ВИД (стандарт окон 10.12.2026, PRINCIPLES «Ширина»); ширин в пикселях у окон нет.
  *  confirm — вопрос (30 % экрана, 400–520 px); s — форма в одну колонку (30 %, 440–640); m — две колонки (50 %, 720–1100);
  *  l — три колонки или форма с небольшой таблицей (70 %, 1000–1500); table — окно с таблицей, очередью, доской или листом:
- *  по ширине своего содержимого (`fit-content`), не уже общего пола `clamp(60rem, 66vw, 96vw)` (растёт с экраном) и не шире 96 %, без потолка в пикселях.
+ *  по ширине своего содержимого (`fit-content`), не уже общего пола `min(96vw, max(60rem, 66vw))` (растёт с экраном) и не шире 96 %, без потолка в пикселях.
  *  Все границы — в styles.css (`.page-window[data-size]`), единственное место; здесь только вид и его запись в DOM. */
 export type PageWindowSize = "confirm" | "s" | "m" | "l" | "table";
 
 /** УСТАРЕЛО: прежняя ширина в пикселях принимается и переводится в вид (для открытых PR и окон чужих полос); новый код
- *  пишет `size`. Число: ≤ 480 — confirm, ≤ 760 — s, ≤ 1100 — m, больше — l. Строка CSS (`min(1760px, 100%)`,
- *  `calc(…)`) — окна с таблицей, их было только такие — table. Охраняет `pageWindowSize.test.ts`. */
+ *  пишет `size`. Число: ≤ 520 — s, ≤ 760 — m, ≤ 1199 — l, от 1200 — table; любая строка CSS (`min(1760px, 100%)`,
+ *  `max-content`, `calc(…)`) — table (так задавали только окна с таблицей); без ширины — m. Вопрос (confirm) —
+ *  только явным `size`. Охраняет `pageWindowSize.test.ts` / `PageWindow.test.tsx`. */
 export function sizeOfWidth(width: number | string | undefined): PageWindowSize {
   if (width === undefined) return "m";
   if (typeof width === "string") return "table";
-  return width <= 480 ? "confirm" : width <= 760 ? "s" : width <= 1100 ? "m" : "l";
+  return width <= 520 ? "s" : width <= 760 ? "m" : width < 1200 ? "l" : "table";
 }
 
 /** Окно поверх страницы (владелец 14.10: «тут все должно окнами открываться»): панель страницы внутри, Esc закрывает.

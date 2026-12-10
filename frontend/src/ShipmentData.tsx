@@ -455,7 +455,7 @@ function ShipmentHistoryWindow({ shipment: opened, close, onSaved }: {
     catch (failure) { setError(failureText(failure, "Исправление сохранено, но список не обновлён. Закройте окно и обновите страницу.")); }
     finally { setBusy(false); }
   };
-  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} size="m" close={() => { if (!busy) close(); }}>
+  return <PageWindow label={`Исправление истории ${shipmentTitle(shipment)}`} size="l" close={() => { if (!busy) close(); }}>
     <form className="panel ship-data" onSubmit={(event) => { event.preventDefault(); void submit(); }}>
       <h2>Исправление истории {shipmentTitle(shipment)}</h2>
       <p className="ship-data-sub">{shipment.status} · дата отгрузки: {formatDate(shipment.shipped_at ?? "") || "не указана"}

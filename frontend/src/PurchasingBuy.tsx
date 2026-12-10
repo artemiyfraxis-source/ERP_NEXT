@@ -493,7 +493,7 @@ function PayWindow({ card, withFile, onClose, onPaid, onConflict }: {
 
   const title = withFile ? "Внести ПП" : "Оплачено";
   return (
-    <PageWindow label={`${title} · ${number}`} close={() => { if (!busy) onClose(); }} size="m">
+    <PageWindow label={`${title} · ${number}`} close={() => { if (!busy) onClose(); }} size="l">
       <form className="panel buy-window" onSubmit={(event) => void submit(event)}>
         <div className="buy-window-head">
           <h2>{title} · {number}</h2>

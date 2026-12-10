@@ -70,7 +70,7 @@ export function Ob019CountFix({ inventory, row, close, changed }: {
     }
   }
 
-  return <PageWindow label="Исправить счёт" close={() => { if (!busy) close(); }} size="s">
+  return <PageWindow label="Исправить счёт" close={() => { if (!busy) close(); }} size="m">
     <section className="panel machine-card ob019-countfix ob019-touch">
       <h2>Исправить счёт · {row.number}</h2>
       <p className="machine-muted">Прогоны, где «Сколько нарезано» вводили вручную. Исправление остаётся в журнале с причиной.</p>

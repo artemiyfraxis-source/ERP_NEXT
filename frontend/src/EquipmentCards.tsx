@@ -266,7 +266,7 @@ export function EquipmentCards({ records, operations, canEdit, onEdit, onCreate,
 
     // Коды терминалов есть только у обжимного инструмента, матриц и аппликаторов (owner 12.10, 29.10.2026).
     const withCodes = CRIMP_TYPES.includes(open.type);
-    panel = <PageWindow label="Карточка оборудования" size="m" dismissable close={() => select("")}>
+    panel = <PageWindow label="Карточка оборудования" size="l" dismissable close={() => select("")}>
       <article className="panel eq-card">
         <header className="eq-head">
           <div className="eq-title"><b>{open.name || "—"}</b>{subtitle && <span className="muted">{subtitle}</span>}</div>

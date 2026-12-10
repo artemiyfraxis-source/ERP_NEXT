@@ -479,7 +479,7 @@ function GroupDefect({ group, batch, close, submit, busy, error }: { group: Cutt
     if (retry.current.payload !== payload) retry.current = { payload, key: crypto.randomUUID() };
     void submit(result, retry.current.key);
   }
-  return <PageWindow label="Брак группы резки" size="s" close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Брак группы резки" size="m" close={() => { if (!busy) close(); }}>
     <div className="panel cutting-defect-form">
       <h2>Брак · {group.project} · {group.number}</h2>
       {error && <div className="error-banner" role="alert">{error}</div>}

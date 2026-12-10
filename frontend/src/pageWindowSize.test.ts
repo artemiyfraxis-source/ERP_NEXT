@@ -11,7 +11,7 @@ declare const process: { cwd(): string };
 const ON_OLD_WIDTH = [
   "FulfillmentPage.tsx", "FulfillmentPortion.tsx", "FulfillmentUnitFix.tsx", // полоса KIT-MERGE
   "ProjectData.tsx", "ProjectWindow.tsx",                                     // окна карточки проекта, PR #1368
-  "GenPfScheme.tsx",                                                           // файлы генератора, PR #1364 / #1369 / #1370
+  "GenPfScheme.tsx", "GenCheck.tsx", "TcGenerator.tsx",                        // файлы генератора, PR #1369 / #1370
 ];
 const dir = `${process.cwd()}/src`;
 const files = readdirSync(dir).filter((name: string) => /\.tsx$/.test(name) && !/\.test\./.test(name));
@@ -52,13 +52,13 @@ describe("размер окон PageWindow", () => {
   });
 
   it("на .page-window нет инлайн-стиля с шириной", () => {
-    const offenders = files.filter((name: string) => /<[^<>]*className="[^"]*\bpage-window\b[^"]*"[^<>]*\sstyle=/.test(readFileSync(`${dir}/${name}`, "utf8")));
+    const offenders = files.filter((name: string) => /<[^<>]*className=(?:"[^"]*|\{[^}]*)\bpage-window\b[^<>]*\sstyle=/.test(readFileSync(`${dir}/${name}`, "utf8")));
     expect(offenders).toEqual([]);
   });
 
   it("границы видов лежат в одном месте — styles.css", () => {
     const css = readFileSync(`${dir}/styles.css`, "utf8");
     for (const kind of ["confirm", "s", "m", "l", "table"]) expect(css).toContain(`.page-window[data-size="${kind}"]`);
-    expect(css).toContain(`.page-window[data-size="table"] { width: fit-content; min-width: clamp(60rem, 66vw, 96vw); }`);
+    expect(css).toContain(`.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(60rem, 66vw)); }`);
   });
 });

@@ -299,7 +299,7 @@ function ScanAgentGuide({ idle, close, check }: { idle: string[]; close: () => v
   }
 
   return (
-    <PageWindow label="Установка сканера" close={close} size="s" dismissable>
+    <PageWindow label="Установка сканера" close={close} size="m" dismissable>
       <div className="panel scan-agent">
         <h2>Нет сканеров в сети</h2>
         <p>Попросите администратора проверить подключение сканера и агент на его ПК.</p>

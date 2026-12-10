@@ -341,7 +341,7 @@ function CoaxCard({ record, siblings, canEdit, onEdit, onSelect, onClose }: {
   const wire = coaxWire(fields);
   const name = pick(fields, "Наименование");
   const link = pick(fields, "Ссылка");
-  return <PageWindow label={`Карточка разъёма ${coaxArticle(fields)}`} size="s" dismissable close={onClose}><div className="panel coax-card">
+  return <PageWindow label={`Карточка разъёма ${coaxArticle(fields)}`} size="m" dismissable close={onClose}><div className="panel coax-card">
     <div className="coax-card-head">
       <h2>{coaxArticle(fields) || "Без артикула"}</h2>
       <button type="button" className="secondary small" onClick={onClose} aria-label="Закрыть карточку">Закрыть</button>

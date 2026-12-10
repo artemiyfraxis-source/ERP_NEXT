@@ -194,10 +194,10 @@ describe("PageWindow: размер", () => {
     expect(box.getAttribute("style")).toBeNull();
   });
 
-  it("старая width переводится в вид: 400 — вопрос, 640 — S, 960 — M, 1280 — L, строка CSS — таблица, без неё — M", () => {
-    const kinds = [[400, "confirm"], [640, "s"], [960, "m"], [1280, "l"], ["min(1760px, 100%)", "table"], [undefined, "m"]] as const;
+  it("старая width переводится в вид: ≤ 520 — S, ≤ 760 — M, до 1199 — L, от 1200 и любая строка — таблица, без неё — M", () => {
+    const kinds = [[400, "s"], [520, "s"], [640, "m"], [760, "m"], [960, "l"], [1100, "l"], [1280, "table"], [2400, "table"], ["min(1760px, 100%)", "table"], ["max-content", "table"], [undefined, "m"]] as const;
     for (const [width, kind] of kinds) expect(sizeOfWidth(width)).toBe(kind);
-    render(<PageWindow label="Старое" close={() => {}} width={1280}>x</PageWindow>);
-    expect(screen.getByRole("dialog", { name: "Старое" }).getAttribute("data-size")).toBe("l");
+    render(<PageWindow label="Старое" close={() => {}} width={2400}>x</PageWindow>);
+    expect(screen.getByRole("dialog", { name: "Старое" }).getAttribute("data-size")).toBe("table");
   });
 });

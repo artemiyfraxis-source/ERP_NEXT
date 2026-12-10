@@ -597,9 +597,9 @@ details > summary { cursor: pointer; color: var(--muted-foreground); font-size: 
 .page-window[data-size="l"] { width: clamp(1000px, 70vw, 1500px); }
 /* Таблица: по ширине содержимого, но не уже общего для всех окон-таблиц пола, который растёт с экраном: 960 px на 1366–1450,
    ≈1267 на 1920, ≈1690 на 2560; шире — только если таблице нужно, до 96 %. Свободное место получают текстовые колонки. */
-.page-window[data-size="table"] { width: fit-content; min-width: clamp(60rem, 66vw, 96vw); }
+.page-window[data-size="table"] { width: fit-content; min-width: min(96vw, max(60rem, 66vw)); }
 /* Числовые колонки таблицы в окне узкие (по содержимому, справа): лишнее место растёт в текстовые колонки. */
-@media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } }
+@media (min-width: 641px) { .page-window[data-size="table"] :is(th, td).num { width: 1%; white-space: nowrap; } .page-window[data-size="table"] td.num :is(input, select) { min-width: 6em; } }
 @media (max-width: 640px) { .page-window, .page-window[data-size] { width: 100%; min-width: 0; max-width: 100%; } }
 .page-window > .panel { margin: 0; padding: 18px; }
 /* Шапка окна с «Закрыть» остаётся видна при прокрутке длинного списка (Компетенции). */

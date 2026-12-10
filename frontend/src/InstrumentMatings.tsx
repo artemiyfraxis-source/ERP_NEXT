@@ -135,7 +135,7 @@ export function InstrumentMatings({ instrumentId, locked, refreshKey, onChanged,
       </details>
     </>}
     {adjustment && <PageWindow label={`${adjustment.kind === "initial" ? "Начальное значение" : "Исправление"} сочленений · сторона ${adjustment.end}`}
-      size="s" close={closeAdjustment}>
+      size="m" close={closeAdjustment}>
       <form className="panel instrument-window instrument-mating-adjustment" onSubmit={submit} aria-label={`Сочленения стороны ${adjustment.end}`}>
         <header className="page-head"><h2>{adjustment.kind === "initial" ? "Начальное значение" : "Исправление"} · сторона {adjustment.end}</h2></header>
         {formError && <div className="error-banner" role="alert">{formError}</div>}

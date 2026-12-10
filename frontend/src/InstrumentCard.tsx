@@ -403,7 +403,7 @@ function ReferencePicker({ rows, busy, close, choose }: {
   const [picked, setPicked] = useState(() => rows.find((row) => row.reference)?.id ?? rows[0]?.id ?? "");
   const current = rows.find((row) => row.reference);
   const row = rows.find((item) => item.id === picked);
-  return <PageWindow label="Эталон — другой замер" size="s" close={() => { if (!busy) close(); }}>
+  return <PageWindow label="Эталон — другой замер" size="m" close={() => { if (!busy) close(); }}>
     <form className="panel instrument-window" onSubmit={(event) => { event.preventDefault(); if (row && row.id !== current?.id) choose(row); }}>
       <header className="page-head"><h2>Сделать эталоном другой замер</h2></header>
       <p className="muted-text">Выбранный замер остаётся эталоном до следующего записанного годного замера.</p>

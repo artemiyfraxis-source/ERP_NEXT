@@ -242,7 +242,7 @@ function AcceptWindow({ row, scope, close, refresh, done }: {
     }
   }
 
-  return <PageWindow label={`Принять скорость: ${row.inventory_number}`} size="s" close={close}>
+  return <PageWindow label={`Принять скорость: ${row.inventory_number}`} size="m" close={close}>
     <section className="panel nf-report" aria-label={`Принять скорость: ${row.inventory_number}`}>
       <div className="nf-head">
         <h2>Принять скорость · {row.inventory_number}</h2>
