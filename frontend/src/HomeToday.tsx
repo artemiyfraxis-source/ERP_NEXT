@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, failureText, operationsApi, productionApi, type Principal, type ProductionTask } from "./api";
-import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavItem } from "./navigation";
+import { canAct, hasFullAccess, openPlace, worksByDepartment, type NavCapabilities, type NavItem } from "./navigation";
 import { countLabel, formatDayMonth } from "./format";
 import { formatServerClock, formatServerMoment, parseServerTime } from "./serverTime";
 import { PageWindow } from "./PageWindow";
@@ -78,8 +78,8 @@ export function myDeeds(rows: TodayRow[], principal: Principal, workItems: NavIt
 
 /** «Могу помочь»: дела по правам вне своей работы. Только когда «Моя работа» выбрана по отделу сотрудника — мастер всё ещё
  *  может принять поставку, но это не его первая строка. Права те же: сервер уже отдал только то, что человеку открыто. */
-export function helpDeeds(rows: TodayRow[], principal: Principal, workItems: NavItem[]): TodayRow[] {
-  if (hasFullAccess(principal) || !worksByDepartment(principal)) return [];
+export function helpDeeds(rows: TodayRow[], principal: Principal, workItems: NavItem[], capabilities: NavCapabilities = {}): TodayRow[] {
+  if (hasFullAccess(principal) || !worksByDepartment(principal, capabilities)) return [];
   const sections = new Set<string>(workItems.map((item) => item.id));
   return rows.filter((row) => !sections.has(row.section));
 }
@@ -343,10 +343,12 @@ function QuickLinks({ items, open }: { items: NavItem[]; open: (item: NavItem) =
   </section>;
 }
 
-export function HomeToday({ principal, workItems, open, showNotifications, today }: {
+export function HomeToday({ principal, workItems, capabilities, open, showNotifications, today }: {
   principal: Principal;
   /** Экраны своей работы («Моя работа» меню) — «Быстрый переход». */
   workItems: NavItem[];
+  /** Те же возможности, что у меню: «Могу помочь» и меню не расходятся. */
+  capabilities?: NavCapabilities;
   open: (item: NavItem) => void;
   showNotifications: boolean;
   today: Load<TodayData>;
@@ -354,7 +356,7 @@ export function HomeToday({ principal, workItems, open, showNotifications, today
   const operator = canAct(principal, "myops");
   const deeds = useMemo<Load<TodayRow[]>>(() => today.state === "ready" ? { state: "ready", data: myDeeds(today.data.rows, principal, workItems) } : today,
     [today, principal, workItems]);
-  const help = useMemo(() => today.state === "ready" ? helpDeeds(today.data.rows, principal, workItems) : [], [today, principal, workItems]);
+  const help = useMemo(() => today.state === "ready" ? helpDeeds(today.data.rows, principal, workItems, capabilities) : [], [today, principal, workItems, capabilities]);
   const serverDay = today.state === "ready" ? today.data.today : "";
   // Группы, что считаются вторым запросом, — те же, что покажет `myDeeds`: «Проекты» ведут в «Проекты»/план, «Техкарты» —
   // в «Техкарты проектов»/«Проекты».

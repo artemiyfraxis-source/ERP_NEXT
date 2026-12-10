@@ -530,3 +530,24 @@ it("«Моя работа» отдела never holds a screen the person may not
   expect(myWork(inDepartment(as("commercial", {}), "Отдел снабжения"))).toEqual([]);
   expect(myWork(inDepartment(as("commercial", { procurement: "view" }), "Отдел снабжения")).some((item) => item.tab === "today")).toBe(false);
 });
+
+// Отделы, как они сейчас на проде: каждый — своя строка; прочие и пустой отдел — по правам, как раньше.
+it.each([
+  ["Монтажный отдел", ["myops", "machines"], true],
+  ["Производственный отдел", ["production", "myops", "machines"], true],
+  ["Отдел снабжения", ["procurement:today", "procurement:requests", "procurement:orders", "primarydocs"], true],
+  ["Склад", ["receiving", "stock", "kitting", "intake"], true],
+  ["Отдел технического контроля", ["quality", "registry", "references:ob_measuring"], true],
+  ["Отдел качества", ["quality", "registry", "references:ob_measuring"], true],
+] as const)("отдел «%s» из реальных названий выбирает свой набор", (department, keys, byDepartment) => {
+  const person = inDepartment(as("tech_lead", { ...FOREMAN, ...TECH_LEAD, ...FILE }), department);
+  expect(myWork(person).map(navKey).slice(0, keys.length)).toEqual(keys);
+  expect(worksByDepartment(person)).toBe(byDepartment);
+});
+
+it.each(["Руководящий состав", "Административный отдел", "Отдел продаж", "Маркетинг", "Бухгалтерия", "Отдел финансового контроля", ""])(
+  "отдел «%s» не из таблицы: «Моя работа» по правам, как раньше", (department) => {
+    const level = as("foreman", { ...FOREMAN, ...FILE });
+    expect(worksByDepartment(inDepartment(level, department))).toBe(false);
+    expect(myWork(inDepartment(level, department)).map(navKey)).toEqual(myWork(level).map(navKey));
+  });

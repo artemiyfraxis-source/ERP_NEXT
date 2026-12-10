@@ -73,3 +73,19 @@
   .home-deed-action button, .home-quick-item, .home-notes-list button { min-height: 44px; }
   .home-op-actions button { min-height: 48px; }
 }
+
+/* Телефон: строка дела читается без боковой прокрутки — «Что сделать» и «Сколько» в первой строке, «Срок» и «Что именно»
+   ниже, кнопка строки на всю ширину (≥44 px). Действие остаётся в строке. */
+@media (max-width: 640px) {
+  .home-deeds-table, .home-deeds-table tbody, .home-deeds-table tr, .home-deeds-table th, .home-deeds-table td { display: block; }
+  .home-deeds-table thead { display: none; }
+  .home-deeds-table .home-group th { padding: 6px 12px; }
+  .home-deeds-table .home-deed { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 12px; }
+  .home-deeds-table .home-deed td { padding: 0; border: 0; }
+  .home-deed-label { white-space: normal; }
+  .home-deeds-table .home-deed .num { text-align: right; }
+  .home-deed-date, .home-deed-hint, .home-deed-action { grid-column: 1 / -1; }
+  .home-deed-hint { max-width: none; width: auto; }
+  .home-deed-action { width: auto; margin-top: 8px; }
+  .home-deed-action button { width: 100%; min-height: 44px; }
+}

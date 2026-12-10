@@ -270,7 +270,8 @@ export function App() {
   const setupAvailable = setupState?.state === "ready";
   const visibleNav = useMemo(() => (principal ? visibleNavFor(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
   const blocks = useMemo(() => (principal ? visibleBlocks(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
-  const myWorkItems = useMemo(() => (principal ? myWork(principal, { equipmentSetup: setupAvailable }) : []), [principal, setupAvailable]);
+  const homeCapabilities = useMemo(() => ({ equipmentSetup: setupAvailable }), [setupAvailable]);
+  const myWorkItems = useMemo(() => (principal ? myWork(principal, homeCapabilities) : []), [principal, homeCapabilities]);
   // «Мои дела» for the home screen and the numbers of «Моя работа». The quick part (`/api/today`) is read on every return
   // to the home screen and every two minutes while the tab is in sight (a hidden tab polls nothing and catches up when it
   // comes back); the project rows (`/api/today/projects`, the whole «Проекты» facts) only while the home screen is open.
@@ -607,7 +608,7 @@ export function App() {
         <SectionErrorBoundary resetKey={`${activeSection}:${activeBlock?.id ?? ""}:${visit}`}>
         {activeSection === "cabinet" && !activeBlock && denied && <div className="warning-inline shell-denied" role="alert">{denied}</div>}
         {/* Главная «Сегодня» (RD5a): дела сотрудника по его правам вместо плиток блоков; `?block=` открывает блок, как раньше. */}
-        {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} open={openItem} showNotifications={seesNotifications} today={today} />}
+        {activeSection === "cabinet" && !activeBlock && <HomeToday principal={principal} workItems={myWorkItems} capabilities={homeCapabilities} open={openItem} showNotifications={seesNotifications} today={today} />}
         {activeBlock && <BlockPage principal={principal} block={activeBlock} open={openItem} home={() => goAsk({ section: "cabinet", block: null })} />}
         {activeSection === "projects" && <ProjectsPage key={visit} principal={principal} />}
         {activeSection === "techcards" && <TechcardsPage key={visit} principal={principal} view="projects" />}
