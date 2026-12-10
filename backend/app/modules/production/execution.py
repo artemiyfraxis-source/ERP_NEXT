@@ -609,7 +609,7 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
         if session.status not in (WorkStatus.ACTIVE, WorkStatus.PAUSED):
             # Повтор сдачи с другим ключом (галочку «Продолжаю…» переключили после потерянного ответа): работа уже
             # сдана — отдаём ту сдачу, до того как сдача взяла бы номер коробки (в PostgreSQL — дыра в номерах).
-            return _handed_in(session, worker, uow)
+            return _handed_in(command, session, worker, uow)
         lock_reflow_projects(uow, (session.task_id,), command.now)
         task, operation = _task_operation(session.task_id, session.operation_id, worker, uow)
         done = uow.outputs.total_for_operation(operation.id)
@@ -627,15 +627,27 @@ def submit_and_continue(command: SubmitWorkCommand, uow: ExecutionUnitOfWork) ->
         return (*result, continued)
 
 
-def _handed_in(session: WorkSession, worker: Actor, uow: ExecutionUnitOfWork):
-    """Закрытая работа: её сдача (коробка, брак) и продолженная после неё работа той же операции, если она идёт."""
+def _handed_in(command: SubmitWorkCommand, session: WorkSession, worker: Actor, uow: ExecutionUnitOfWork):
+    """Закрытая работа: повтор её сдачи — только с теми же числами (годные, брак и характер брака); тогда — та сдача
+    (коробка, брак) и работа, начатая этой сдачей, если она идёт. Другие числа — не повтор, а новая сдача из устаревшего
+    окна (второй планшет): отказ, ничего не записано."""
     output = uow.outputs.for_session(session.id)
     box = uow.boxes.get(output.output_box_id) if output is not None else None
     if output is None or box is None:
         raise ProductionValidationError("Работа уже закончена без сдачи — обновите страницу")
+    defect = uow.defects.active_for_outputs((output.id,))
+    character = str(command.defect_character or "").strip()
+    same = (Decimal(command.good_quantity) == output.good_quantity and Decimal(command.defect_quantity) == output.defect_quantity
+            and (not character or defect is None or defect.character == character))
+    if not same:
+        raise ProductionValidationError(
+            f"Работа уже сдана: {_count(output.good_quantity + output.defect_quantity)} шт в коробке {box.code or box.number} — обновите страницу",
+        )
+    # Продолженная этой сдачей работа начата в тот же момент, что закончена сдача (одна транзакция).
     current = uow.work.current(worker.id)
-    continued = current if current is not None and current.task_id == session.task_id and current.operation_id == session.operation_id else None
-    return session, box, output, uow.defects.active_for_outputs((output.id,)), continued
+    continued = current if (current is not None and current.task_id == session.task_id and current.operation_id == session.operation_id
+                            and current.started_at == output.finished_at) else None
+    return session, box, output, defect, continued
 
 
 def _continue_work(command: SubmitWorkCommand, uow: ExecutionUnitOfWork, session: WorkSession, task: ProductionTask,

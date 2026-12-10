@@ -5,6 +5,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from uuid import uuid4
 
+import pytest
+
 from app.modules.production.application import Absence, AssignShareCommand, assign_share
 from app.modules.production.domain import ProductionValidationError, WorkShift
 from app.modules.production.cutting_infrastructure import SqlAlchemyCuttingRepository
@@ -111,6 +113,25 @@ def test_retry_with_the_other_tick_after_a_hand_in_returns_that_hand_in_without_
     with shop.factory() as uow:
         # Номер коробки повтором не взят: следующий свободный — тот же, что до повтора (резерв выше не записан).
         assert uow.boxes.reserve_number() == before
+    shop.engine.dispose()
+
+
+def test_a_hand_in_with_other_numbers_on_a_handed_in_work_is_refused_and_writes_nothing():
+    shop = network_shop()
+    work = _start(shop, 1)
+    first = _hand_in(shop, work, "4", key="a:submit:continue")
+    with shop.factory() as uow:
+        before = uow.boxes.reserve_number()
+    # Второй планшет со старым окном той же работы: 5 шт вместо 4 — не повтор, а новая сдача; отказ с тем, что уже сдано.
+    with pytest.raises(ProductionValidationError, match=r"Работа уже сдана: 4 шт в коробке"):
+        submit_and_continue(SubmitWorkCommand(
+            session_id=work.id, actor=OPERATOR, now=NOW + timedelta(minutes=7), idempotency_key="b:submit:stop",
+            good_quantity=Decimal(5), defect_quantity=Decimal(0),
+        ), shop.factory())
+    with shop.factory() as uow:
+        assert uow.boxes.reserve_number() == before
+        assert uow.outputs.for_session(work.id).id == first[2].id
+        assert uow.work.current(OPERATOR_ID).id == first[4].id
     shop.engine.dispose()
 
 
