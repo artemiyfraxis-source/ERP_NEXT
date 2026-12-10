@@ -1,4 +1,4 @@
-"""GET /api/project-tasks и POST /api/project-tasks/{id}/close: задачи арбитра (ARCH-TRACK-3, C2) и права на них."""
+"""GET /api/project-tasks, POST /api/project-tasks/{id}/close и …/reopen: задачи арбитра (ARCH-TRACK-3, C2) и права на них."""
 
 from datetime import datetime
 from uuid import UUID, uuid4
@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.main import app
 from app.modules.identity.domain import SECTION_LABELS
-from app.modules.operations.domain import ProjectTask, ProjectTaskError
+from app.modules.operations.domain import ARBITER_NAME, ProjectTask, ProjectTaskError
 from app.modules.operations.infrastructure import SqlAlchemyOperationsUnitOfWork
 from app.shared.http_auth import authenticated_principal
 from tests.access_levels import principal_as
@@ -175,3 +175,64 @@ def test_a_task_closes_once():
             project=" ", item_index="", module="production", kind="plan_item", title="x", source_event_id=uuid4(),
             source_type="x", subject_id=None, created_at=NOW,
         )
+
+
+ADMIN = principal({"admin"}, {section: "edit" for section in SECTION_LABELS}, "Администратор")
+
+
+def close_as_arbiter(factory, task):
+    with factory() as uow:
+        uow.project_tasks.save(task.close(NOW, ARBITER_NAME))
+        uow.commit()
+
+
+def test_an_administrator_reopens_a_task_the_arbiter_closed(client, factory):
+    task = add_task(factory)
+    close_as_arbiter(factory, task)
+
+    for who in (MASTER, PRODHEAD):
+        as_(who)
+        assert client.post(f"/api/project-tasks/{task.id}/reopen").status_code == 403
+    as_(ADMIN)
+    response = client.post(f"/api/project-tasks/{task.id}/reopen")
+
+    assert response.status_code == 200, response.text
+    body = response.json()["task"]
+    assert (body["status"], body["closed_by"], body["closed_at"]) == ("open", "", None)
+    with factory() as uow:
+        assert uow.project_tasks.get(task.id).is_open
+        event = uow.session.execute(
+            select(AuditEventRow.event_type, AuditEventRow.actor_name, AuditEventRow.details)
+            .where(AuditEventRow.aggregate_id == task.id)
+        ).one()
+    assert tuple(event) == ("operations.project_task_reopened", "Администратор", {
+        "kind": "launch_task", "project": "708К.4", "item_index": "КБ1", "closed_by": ARBITER_NAME,
+        "closed_at": NOW.isoformat(),
+    })
+    again = client.post(f"/api/project-tasks/{task.id}/reopen")
+    assert again.status_code == 409 and again.json()["detail"] == "Открыть заново можно только закрытую задачу"
+    assert client.post(f"/api/project-tasks/{uuid4()}/reopen").status_code == 404
+
+
+def test_reopen_only_undoes_the_arbiter_on_plan_and_launch_tasks(client, factory):
+    as_(ADMIN)
+    by_hand = add_task(factory)
+    assert client.post(f"/api/project-tasks/{by_hand.id}/close").status_code == 200
+    shipping = add_task(factory, item="КБ2", module="shipping", kind="ship_goods", title="Оформить отгрузку")
+    close_as_arbiter(factory, shipping)
+    first = add_task(factory, item="КБ3")
+    close_as_arbiter(factory, first)
+    add_task(factory, item="КБ3")  # по той же КБ уже открыта новая задача запуска
+
+    answers = {
+        name: client.post(f"/api/project-tasks/{task.id}/reopen").json()["detail"]
+        for name, task in (("by_hand", by_hand), ("shipping", shipping), ("second_open", first))
+    }
+
+    assert answers == {
+        "by_hand": "Заново открывается только задача, которую закрыл арбитр",
+        "shipping": "Заново открываются только задачи «Поставить в план» и «Задание можно запускать»",
+        "second_open": "По этой КБ уже есть открытая задача того же вида",
+    }
+    with factory() as uow:
+        assert not any(uow.project_tasks.get(task.id).is_open for task in (by_hand, shipping, first))

@@ -84,6 +84,14 @@ PROJECT_TASK_STATUS_LABELS = {
     ProjectTaskStatus.DONE: "Закрыта",
     ProjectTaskStatus.CANCELLED: "Отменена",
 }
+# Журнал задач: закрытие (руками или арбитром — кто, по какому правилу и какое задание) и повторное открытие.
+TASK_CLOSED_EVENT = "operations.project_task_closed"
+TASK_REOPENED_EVENT = "operations.project_task_reopened"
+# Подпись арбитра в `closed_by`: так задача, закрытая автоматически, отличается от закрытой человеком.
+ARBITER_NAME = "Арбитр ERP"
+# Заново открыть можно задачи, которые арбитр закрывает по заданиям цеха («Поставить в план», «Задание можно
+# запускать», ветка arbiter-close-1210): правило там шире ручного решения, и ошибку закрытия надо уметь отменить.
+REOPENABLE_KINDS = frozenset({"plan_item", "launch_task"})
 # Названия разделов — как в треке проекта; ключ — раздел доступа (`require_section`).
 TASK_MODULE_LABELS = {
     "projects": "Проекты",
@@ -155,3 +163,14 @@ class ProjectTask:
         if not self.is_open:
             raise ProjectTaskError("Задача уже закрыта")
         return replace(self, status=ProjectTaskStatus.DONE, closed_at=now, closed_by=str(by or "").strip()[:255])
+
+    def reopen(self) -> ProjectTask:
+        """Отменить автоматическое закрытие: только задачу плана/запуска, закрытую арбитром. Открытую заново
+        арбитр больше сам не закрывает (`close_followed_up` видит событие журнала) — только человек."""
+        if self.status is not ProjectTaskStatus.DONE:
+            raise ProjectTaskError("Открыть заново можно только закрытую задачу")
+        if self.kind not in REOPENABLE_KINDS:
+            raise ProjectTaskError("Заново открываются только задачи «Поставить в план» и «Задание можно запускать»")
+        if self.closed_by != ARBITER_NAME:
+            raise ProjectTaskError("Заново открывается только задача, которую закрыл арбитр")
+        return replace(self, status=ProjectTaskStatus.OPEN, closed_at=None, closed_by="")

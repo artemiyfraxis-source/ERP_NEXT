@@ -15,7 +15,15 @@ from app.shared.identity import Actor
 from app.shared.notifications import LEGACY_ROLE_AUDIENCES
 
 from .background import BackgroundHealth, Heartbeat, PendingTopic, assess
-from .domain import Notification, NotificationValidationError, ProjectTask, normalize_recipient
+from .domain import (
+    TASK_CLOSED_EVENT,
+    TASK_REOPENED_EVENT,
+    Notification,
+    NotificationValidationError,
+    ProjectTask,
+    ProjectTaskError,
+    normalize_recipient,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +66,7 @@ class UnitOfWork(Protocol):
 
 class ProjectTaskRepository(Protocol):
     def get(self, task_id: UUID) -> ProjectTask | None: ...
+    def open_for(self, kind: str, project: str, item_index: str) -> ProjectTask | None: ...
     def save(self, task: ProjectTask) -> None: ...
 
 
@@ -89,12 +98,35 @@ def close_project_task(command: CloseProjectTaskCommand, uow: ProjectTasksUnitOf
         closed = task.close(command.now, command.actor.name)
         uow.project_tasks.save(closed)
         uow.audit.add(AuditEvent(
-            id=uuid4(), aggregate_id=closed.id, event_type="operations.project_task_closed",
+            id=uuid4(), aggregate_id=closed.id, event_type=TASK_CLOSED_EVENT,
             actor=command.actor, occurred_at=command.now,
             details={"kind": closed.kind, "project": closed.project, "item_index": closed.item_index},
         ))
         uow.commit()
         return closed
+
+
+def reopen_project_task(command: CloseProjectTaskCommand, uow: ProjectTasksUnitOfWork) -> ProjectTask:
+    """Открыть заново задачу плана/запуска, закрытую арбитром (право — администратор, проверяет API). Пока по той же
+    КБ открыта задача того же вида, вторую не открывает: одна открытая задача вида на КБ, как у арбитра."""
+    with uow:
+        task = uow.project_tasks.get(command.task_id)
+        if task is None:
+            raise KeyError(f"Project task not found: {command.task_id}")
+        reopened = task.reopen()
+        if uow.project_tasks.open_for(task.kind, task.project, task.item_index) is not None:
+            raise ProjectTaskError("По этой КБ уже есть открытая задача того же вида")
+        uow.project_tasks.save(reopened)
+        uow.audit.add(AuditEvent(
+            id=uuid4(), aggregate_id=task.id, event_type=TASK_REOPENED_EVENT,
+            actor=command.actor, occurred_at=command.now,
+            details={
+                "kind": task.kind, "project": task.project, "item_index": task.item_index,
+                "closed_by": task.closed_by, "closed_at": task.closed_at.isoformat() if task.closed_at else "",
+            },
+        ))
+        uow.commit()
+        return reopened
 
 
 class BackgroundReadModel(Protocol):

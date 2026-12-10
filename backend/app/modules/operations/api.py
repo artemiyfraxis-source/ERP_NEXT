@@ -35,6 +35,7 @@ from .application import (
     delete_notification,
     delete_notifications,
     mark_notifications_read,
+    reopen_project_task,
     retry_dead_letter,
 )
 from .background import BackgroundHealth
@@ -326,3 +327,20 @@ def close_task(
     except ProjectTaskError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return {"task": _project_task(closed, True)}
+
+
+@router.post("/api/project-tasks/{task_id}/reopen")
+def reopen_task(
+    task_id: UUID,
+    principal: Annotated[Principal, Depends(access_admin_principal)],
+    now: Annotated[datetime, Depends(moscow_now)],
+    uow_factory: Annotated[Callable[[], UnitOfWork], Depends(operations_uow_factory)],
+) -> dict:
+    """Отменить автоматическое закрытие задачи плана/запуска (администратор); событие журнала — кто и когда."""
+    try:
+        task = reopen_project_task(CloseProjectTaskCommand(task_id, principal.actor, now), uow_factory())
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="Задача не найдена") from error
+    except ProjectTaskError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return {"task": _project_task(task, True)}
