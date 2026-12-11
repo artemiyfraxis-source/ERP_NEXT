@@ -195,8 +195,9 @@ export function equipmentLine(operation: Row): Array<{ name: string; inventory: 
   return items;
 }
 
-/** «Взять: …» — что на входе одной строкой; длинный вход — только число позиций (таблица — в «Входе»). */
-export function takeLine(operation: Row): string {
+/** «Взять: …» — что на входе одной строкой; длиннее `limit` знаков — только число позиций (таблица — в «Входе»). Печать листа
+ *  берёт весь список: на бумаге места хватает. */
+export function takeLine(operation: Row, limit = 110): string {
   const rows = [...list(operation.semis), ...list(operation.components)];
   if (!rows.length) return "";
   const parts = rows.map((row) => {
@@ -205,7 +206,7 @@ export function takeLine(operation: Row): string {
     return qty ? `${name} — ${qty}` : name;
   });
   const line = parts.join("; ");
-  return line.length <= 110 ? line : countLabel(rows.length, ["позиция", "позиции", "позиций"]);
+  return line.length <= limit ? line : countLabel(rows.length, ["позиция", "позиции", "позиций"]);
 }
 
 /** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции. Связь ищется по разъёму (артикул

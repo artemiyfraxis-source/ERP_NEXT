@@ -44,7 +44,7 @@ function numbersHtml(operation: Row): string {
   if (!rows.length && !matrix) return "";
   const placed = rows.some((row) => row.where);
   const line = (row: NumberRow) => `<tr><th scope="row">${esc(row.what)}</th>${placed ? `<td>${esc(row.where)}</td>` : ""}<td class="v">${valueHtml(row.value, row.kind)}</td></tr>`;
-  const table = rows.length ? `<table class="t"><thead><tr><th>Что</th>${placed ? "<th>Где</th>" : ""}<th>Значение</th></tr></thead><tbody>${rows.map(line).join("")}</tbody></table>` : "";
+  const table = rows.length ? `<table class="t nums${placed ? " placed" : ""}"><thead><tr><th>Что</th>${placed ? "<th>Где</th>" : ""}<th>Значение</th></tr></thead><tbody>${rows.map(line).join("")}</tbody></table>` : "";
   const grid = matrix ? `<table class="t"><thead><tr><th>Провод</th>${matrix.columns.map((column) => `<th class="n">${esc(column)}</th>`).join("")}</tr></thead><tbody>${
     matrix.rows.map((row) => `<tr><th scope="row">${esc(row.name)}</th>${row.values.map((value) => `<td class="n v">${valueHtml(value.value, value.kind)}</td>`).join("")}</tr>`).join("")}</tbody></table>` : "";
   return `<section class="box"><h2>Числа этого изделия</h2>${table}${grid}</section>`;
@@ -95,7 +95,7 @@ function toolingHtml(operation: Row): string {
   if (equipment.length) {
     lines.push(`<p><b>Оборудование:</b> ${equipment.map((item) => `${esc(item.name)}${item.inventory ? ` (${esc(item.inventory)})` : ""}${item.gap ? ` — ${GAP}` : ""}`).join(" · ")}</p>`);
   }
-  const take = takeLine(operation);
+  const take = takeLine(operation, Infinity);
   if (take) lines.push(`<p><b>Взять:</b> ${esc(take)}</p>`);
   const solder = etkSolderParts(operation);
   if (solder) {
@@ -123,14 +123,15 @@ const CSS = `
   h1 { font-size: 17pt; margin: 0 0 1mm; line-height: 1.2; }
   .meta { margin: 0 0 3mm; font-size: 10pt; display: flex; flex-wrap: wrap; gap: 0 5mm; }
   h2 { font-size: 11pt; margin: 0 0 1.2mm; }
-  .box { margin: 0 0 3.5mm; break-inside: avoid; page-break-inside: avoid; }
+  .box { margin: 0 0 3.5mm; }
+  .box h2 { break-after: avoid; page-break-after: avoid; }
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 0 5mm; align-items: start; }
   .pair.one { grid-template-columns: 1fr; }
   .fig { margin: 0 0 3.5mm; border: 0.75pt solid #000; padding: 1.5mm; text-align: center; break-inside: avoid; page-break-inside: avoid; }
   .fig svg { width: 100%; height: auto; max-height: 100mm; }
   .fig .sketch { max-width: 100%; max-height: 90mm; }
   table.t { width: 100%; border-collapse: collapse; font-size: 9pt; }
-  table.t th, table.t td { border: 0.75pt solid #000; padding: 1mm 1.6mm; text-align: left; vertical-align: top; }
+  table.t th, table.t td { border: 0.75pt solid #000; padding: 0.7mm 1.6mm; text-align: left; vertical-align: top; }
   table.t thead th { background: #e4e4e4; font-weight: 700; }
   table.t tbody th { font-weight: 400; }
   table.t + table.t { margin-top: 2mm; }
@@ -144,7 +145,11 @@ const CSS = `
   ol.steps li { margin: 0 0 1mm; break-inside: avoid; page-break-inside: avoid; }
   .tol { font-size: 9pt; }
   tr.m th { font-weight: 700; }
-  td.norm { font-weight: 700; border: 1.6pt solid #000 !important; }
+  td.norm { font-weight: 700; box-shadow: inset 0 0 0 1.6pt #000; }
+  table.nums th:nth-child(1) { width: 34%; }
+  table.nums.placed th:nth-child(2) { width: 14%; }
+  table.checks th:nth-child(1) { width: 46%; }
+  table.checks th:nth-child(2) { width: 28%; }
   .ctl { display: inline-block; border: 0.75pt solid #000; font-size: 8pt; font-weight: 700; padding: 0 1mm; margin-right: 1mm; text-transform: uppercase; }
   small { font-size: 8pt; color: #333; }
   .hand { border: 1.6pt solid #000; padding: 2mm 3mm; margin: 0 0 3.5mm; font-size: 11pt; break-inside: avoid; page-break-inside: avoid; }
