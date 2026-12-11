@@ -14,4 +14,7 @@ the picture, then the code follows it.
 prod data where possible) → Playwright PNGs at 1536 px for every state (empty/ready, working, success, failure, menus) →
 LOOK at them, fix → give the owner clickable file links (docs/design/<topic>-<date>/) → implement only after his «да»,
 matching the render. Example: docs/design/vna-bench-2026-12-04/ (mockup.html, card.html). Small fixes (a label, a
-column) don't need a render. Related: [[erp-screens-rules]], [[owner-cant-open-artifacts]].
+column) don't need a render.
+**Never park on approval (owner 08.12):** the label-editor renders waited 4 days for a «да» nobody chased — «почему ты не
+решил, я же сказал решаешь ты». Show the renders, then decide yourself (drop invented features) and build; the owner
+corrects after. Waiting is allowed only when he explicitly said «жду моего да» for that item. Related: [[erp-screens-rules]], [[owner-cant-open-artifacts]].
