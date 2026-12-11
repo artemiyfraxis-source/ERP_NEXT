@@ -3,6 +3,7 @@
 // у эскиза ПФ «Пайка С…»); гильза — из «Комплектующих» операции; зачистка — из `build_config.strip`; ТУТ — из слоя сростка формы.
 // Снимка нет или в нём нет этого сростка — "" (прежний эскиз ПФ).
 import { harnessModel } from "./etkPfScheme";
+import type { PfBranch } from "./etkPfArt";
 import { chip, chipWidth, figSvg, fitText, gapText, text, textSize, wirePath, wireFill, FIG_W } from "./etkFigKit";
 
 type Row = Record<string, unknown>;
@@ -11,7 +12,9 @@ const list = (value: unknown): Row[] => (Array.isArray(value) ? value.filter((it
 const str = (value: unknown) => (value == null ? "" : String(value));
 const comma = (value: string) => value.replace(/(\d)\.(?=\d)/g, "$1,");
 
-export type FigContext = { config?: Row; generator?: Row };
+/** Что рисунку нужно сверх самой операции: снимок формы генератора, строка генератора этой операции и ветвь — что уже надето
+ *  на провода этой ветви ДО операции (`etkFigContext`); экран, окно, печать листа и печать комплекта собирают её одинаково. */
+export type FigContext = { config?: Row; generator?: Row; branch?: PfBranch | null };
 
 /** Провод одной стороны сростка: имя из карты, цвет, и сечение, если оно в названии. */
 type SideWire = { name: string; color: string };

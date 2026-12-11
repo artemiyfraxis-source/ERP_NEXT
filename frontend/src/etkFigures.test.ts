@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
-import { figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
+import { DOC_CASES, FIG_CTX, figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
 
 const dom = (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml");
 const chips = (svg: string, kind = "gap") => [...dom(svg).querySelectorAll(`[data-chip="${kind}"] text`)].map((node) => node.textContent);
@@ -205,5 +205,71 @@ describe("рисунок сростка (рендер 06)", () => {
   it("нет снимка формы генератора — прежний эскиз", () => {
     expect(etkFigure(figSplice(), 0, { config: {} })).toBe("");
     expect(etkFigure(figSplice())).toBe("");
+  });
+});
+
+const docFig = (name: string) => { const made = DOC_CASES[name](); return etkFigure(made.op, FIG_BATCH, FIG_CTX[name]()); };
+
+describe("рисунок защитного рукава на жгут (рендер 08)", () => {
+  it("трубка ПВХ: провода ветви своими цветами с именами, уже надетая метка, рукав своего вида с названием и длиной из карты", () => {
+    const svg = docFig("08-zashchita-normal");
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="wrap"');
+    expect(svg).toContain('data-part="pvc-tube"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "W2 чёрный 0,5", "W4 жёлтый 0,2", "W5 зелёный 0,2", "120 мм", "X1", "А6"]));
+    expect(words(svg).join("|")).toContain("Надеть трубку ПВХ: Трубка ПВХ Ø 8 прозрачная");
+    expect(words(svg).join("|")).toContain("уже на жгуте: колодка X1, метка А6");
+    expect(svg).toContain('stroke="#d7322d"');
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("расстояния до метки в карте нет — размерная линия одна (длина рукава), числа 10 мм нет", () => {
+    const svg = docFig("08-zashchita-normal");
+    expect(dom(svg).querySelectorAll('[data-role="dimension"]')).toHaveLength(1);
+    expect(words(svg).join("|")).not.toMatch(/10 мм|undefined|NaN/);
+  });
+
+  it("оплётка — сеткой, гофра — рёбрами, у каждой своя часть рисунка", () => {
+    expect(docFig("08-zashchita-opletka")).toContain('data-part="braid"');
+    expect(docFig("08-zashchita-opletka")).toContain("150 мм");
+    expect(docFig("08-zashchita-gofra")).toContain('data-part="corrugated"');
+    expect(docFig("08-zashchita-gofra")).toContain('fill="url(#figRib)"');
+  });
+
+  it("нет длины и материала — плашки на своём месте, контур рукава пунктиром", () => {
+    const svg = docFig("08-zashchita-gap");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["материал — нет в карте", "длина — нет в карте"]));
+    expect(svg).toMatch(/data-part="pvc-tube"[^>]*stroke-dasharray="6 4"/);
+  });
+
+  it("нет ветви с проводами — прежний эскиз", () => {
+    const made = DOC_CASES["08-zashchita-normal"]();
+    expect(etkFigure(made.op, FIG_BATCH, { generator: FIG_CTX["08-zashchita-normal"]().generator })).not.toContain('data-fig="wrap"');
+  });
+});
+
+describe("рисунок трубки и метки на жгуте (рендер 07)", () => {
+  it("метка: надпись, материал, длина и место — из карты; расстояния от колодки нет — размера нет", () => {
+    const svg = docFig("07-trubka-metka-normal");
+    expect(svg).toContain('data-fig="tube"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "Надпись на трубке", "12 мм"]));
+    const all = words(svg).join("|");
+    expect(all).toContain("«А6» · ТУТ 4,8/2,4 белая · место: 30 мм от колодки");
+    expect(all).not.toMatch(/30 ±5|undefined|NaN/);
+    expect(dom(svg).querySelectorAll('[data-role="dimension"]')).toHaveLength(1);
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("нет надписи, трубки, длины и места — четыре плашки, на метке «?»", () => {
+    const svg = docFig("07-trubka-metka-gap");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["надпись — нет в карте", "трубка — нет в карте", "где надеть — нет в карте", "длина — нет в карте"]));
+    expect(words(svg)).toContain("?");
+  });
+
+  it("ТТК на разъёме — названием из карты, усадка рисуется плотной, длины не выдумывает", () => {
+    const svg = docFig("07-trubka-ttk");
+    expect(words(svg).join("|")).toContain("Усадить ТТК 12/4 чёрная");
+    expect(svg).toContain('data-part="tube-new"');
+    expect(words(svg).join("|")).not.toMatch(/ мм$/m);
   });
 });

@@ -8,6 +8,7 @@ import {
 } from "./etkDraw";
 import { wireSection } from "./etkDocOps";
 import { etkFigSplice, type FigContext } from "./etkFigSplice";
+import { etkFigTube, etkFigWrap } from "./etkFigWrap";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
 import { pinCoreColor, pinCoreName } from "./etkCoreColors";
 import {
@@ -319,7 +320,7 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
 
 /** Рисунок операции по виду; "" — данных мало или вид без нового рисунка (остаётся прежний эскиз). */
 export function etkBuiltFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
-  return etkFigSplice(operation, ctx) || etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
+  return etkFigSplice(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
 }
 
 export type { FigContext };
