@@ -7,9 +7,11 @@ transaction, the exclusion row is saved, the КБ's finished-goods row without m
 on the same session), one «Комментарий» with the КБ goes into the project journal, all audited — then one commit.
 Refused (422, every obstacle named): a kit request of the КБ in any status but «Отменена», a shop task of the КБ not
 cancelled, finished goods of the КБ with movement, the last КБ of the project still in the order.
+The send path (`project_kitset.issue_from_kitset`) creates each kit request under the same lock and re-reads the КБ's
+exclusion first, so an exclusion and a send of the same КБ can never both commit.
 
-After the commit the warehouse reserves of the project's spec rows follow the card (`kitset_reserve.sync_rows` over
-the КБ still in the order): what was held for the excluded КБ goes back to its lot. That step runs in its own
+After the commit the warehouse reserves of the project's spec rows follow the card as stored (`kitset_reserve.sync_rows`;
+its `row_wants` reads only the КБ in the order): what was held for the excluded КБ goes back to its lot. That step runs in its own
 transactions per row, as every reserve resync does; a failure there never undoes the exclusion and comes back as text
 (`reserve_error`) — the next resync of the project («Обновить из расчёта», «Отправить на комплектацию») repeats it.
 
@@ -21,13 +23,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.modules.fulfillment.domain import FulfillmentStatus, item_index_key, kb_of
 from app.modules.fulfillment.infrastructure import SqlAlchemyFulfillmentRepository
@@ -213,11 +216,6 @@ def _audit(uow, project: str, event_type: str, actor: Actor, now: datetime, deta
     ))
 
 
-def _live(kitset: Kitset) -> Kitset:
-    """The card as the reserves see it: only the КБ still in the order ask for their ГРН."""
-    return replace(kitset, assemblies=kitset.live_assemblies)
-
-
 def exclude_kb(
     command: ExcludeKbCommand,
     techcards_uow: Callable[[], Any],
@@ -241,8 +239,14 @@ def exclude_kb(
         if problems:
             raise KbExclusionRefused(f"Нельзя снять {index} с заказа: " + "; ".join(problems) + ".")
         uow.kitsets.save(updated, expected_version=command.expected_version)
-        dropped = drop_kb(DropKbCommand(project=current.project, item_index=index, actor=command.actor,
-                                        now=command.now), shipping)
+        try:
+            dropped = drop_kb(DropKbCommand(project=current.project, item_index=index, actor=command.actor,
+                                            now=command.now), shipping)
+        except IntegrityError as error:
+            # A row the pre-check does not read (an act, a stock lot, an archive item…) still refers to the goods row:
+            # the foreign key (ON DELETE RESTRICT) stops the drop — that is movement, not a version conflict.
+            raise KbExclusionRefused(
+                f"Нельзя снять {index} с заказа: в готовой продукции уже есть движение — снять КБ нельзя.") from error
         if dropped.kept is not None:  # read above in this transaction: only a row changed under us lands here
             raise KbExclusionRefused(
                 f"Нельзя снять {index} с заказа: {_goods_obstacle(dropped.kept, True)}.")
@@ -255,7 +259,8 @@ def exclude_kb(
         uow.commit()
     result = KbExclusionResult(kitset=updated, index=index, journal=journal, goods=dropped.deleted)
     # Every row of the project that holds a reserve follows the card without the КБ: its own rows release.
-    result.reserve_error = _sync(updated, None, command.actor, command.now, fulfillment_uow, reference_units)
+    result.reserve_error = _sync(current.project, None, command.actor, command.now, techcards_uow, fulfillment_uow,
+                                 reference_units)
     return result
 
 
@@ -297,19 +302,23 @@ def restore_kb(
         if component.lot is not None and str(component.article or "").strip()
     ]
     if keys:
-        result.reserve_error = _sync(updated, keys, command.actor, command.now, fulfillment_uow, reference_units)
+        result.reserve_error = _sync(current.project, keys, command.actor, command.now, techcards_uow, fulfillment_uow,
+                                     reference_units)
     return result
 
 
-def _sync(kitset: Kitset, keys, actor: Actor, now: datetime, fulfillment_uow, reference_units) -> str:
-    """The reserves follow the card over the КБ in the order; never fails the command (text, '' — none)."""
+def _sync(project: str, keys, actor: Actor, now: datetime, techcards_uow, fulfillment_uow, reference_units) -> str:
+    """The reserves follow the card as stored now (`row_wants` reads only the КБ in the order); never fails the
+    command (text, '' — none)."""
     if fulfillment_uow is None:
         return ""
     try:
+        with techcards_uow() as uow:
+            stored = uow.kitsets.get(project)
         return "; ".join(reserve_flow.sync_rows(
-            kitset.project, _live(kitset), keys, actor, now, fulfillment_uow, strict=False,
+            stored.project if stored is not None else project, stored, keys, actor, now, fulfillment_uow, strict=False,
             reference_units=reference_units,
         ))
     except Exception as error:  # noqa: BLE001 — the command is committed; the person sees what did not follow
-        _log.exception("kb exclusion reserves %s", kitset.project)
+        _log.exception("kb exclusion reserves %s", project)
         return str(error)

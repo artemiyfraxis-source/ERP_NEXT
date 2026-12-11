@@ -52,7 +52,7 @@ from app.modules.procurement.application import (
 )
 from app.modules.procurement.domain import ProcurementLine
 from app.workflows.item_names import ReferenceNames, StockNames, reference_records, resolve_name
-from app.modules.production.domain import ProductionStatus, ProductionTask
+from app.modules.production.domain import ProductionStatus, ProductionTask, ProductionValidationError
 from app.modules.production.resource_claims import ResourcesBusy
 from app.modules.production.infrastructure import SqlAlchemyProductionUnitOfWork
 from app.modules.production.traceability import ProductionBox
@@ -1162,7 +1162,11 @@ def project_stage_state(
     in one session (sessions, techcard reserves); without it they come from ``facts`` (no work sessions, no
     techcard reserves)."""
     canon = normalize_project_number(project)
-    indexes = [*project_kits(project, item_indexes, facts.cards, excluded), *([kb] if str(kb or "").strip() else [])]
+    picked = str(kb or "").strip()
+    # A КБ «снята с заказа» has no stage to change or quantities to enter: the ladder never brings it back by `kb`.
+    if picked and picked.upper() in {str(item).strip().upper() for item in excluded}:
+        raise ProductionValidationError(f"{picked.upper()} снята с заказа — верните её в заказ, чтобы менять её этап.")
+    indexes = [*project_kits(project, item_indexes, facts.cards, excluded), *([kb] if picked else [])]
     events = tuple(event for event in facts.events if normalize_project_number(event.project) == canon)
     stage_facts, marks = _stage_marks(facts, events)
     journal = summarize_journal(events).get(canon)
@@ -1880,8 +1884,46 @@ def kitset_issue_state(
     return rows
 
 
+class KbExcludedMeanwhile(KitsetValidationError):
+    """The КБ was «снята с заказа» after the send read its card (422)."""
+
+
+class _StillOrdered:
+    """The kit request's unit of work under the project lock `kb_exclusion` takes (PostgreSQL advisory `project-kb-run`,
+    SQLite BEGIN IMMEDIATE), with the КБ's exclusion re-read in that transaction before the request is created: an
+    exclusion committed first refuses the send; a send committed first is what «Снять с заказа» then sees as a live
+    request. The lock cannot span the whole send — each request is created in its own unit of work."""
+
+    def __init__(self, inner, project: str, index: str):
+        self._inner, self._project, self._index = inner, project, index
+
+    def __enter__(self):
+        self._inner.__enter__()
+        session = getattr(self._inner, "session", None)
+        if session is None:  # an in-memory unit of work (tests): nothing to lock
+            return self
+        try:
+            if session.get_bind().dialect.name == "sqlite":
+                session.execute(text("BEGIN IMMEDIATE"))
+            lock_project_run(session, self._project)
+            card = SqlAlchemyKitsetRepository(session).get(self._project)
+            if card is not None and card.exclusion(self._index) is not None:
+                raise KbExcludedMeanwhile(
+                    f"Не отправлено — {self._index} снята с заказа — верните её в заказ, чтобы отправить.")
+        except BaseException as error:
+            self._inner.__exit__(type(error), error, error.__traceback__)
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, traceback):
+        return self._inner.__exit__(exc_type, exc, traceback)
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+
 def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
-    """Every refusal names the КБ: unknown, already sent (live request) or without composition."""
+    """Every refusal names the КБ: unknown, «снята с заказа», already sent (live request) or without composition."""
     problems = []
     by_index = {assembly.index: assembly for assembly in kitset.assemblies}
     for index in sorted(chosen):
@@ -1890,6 +1932,8 @@ def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
         sent = live.get(key[1]) if key is not None else None
         if assembly is None:
             problems.append(f"{index}: такой КБ нет в наборе «{kitset.project}»")
+        elif kitset.exclusion(index) is not None:
+            problems.append(f"{index} снята с заказа — верните её в заказ, чтобы отправить")
         elif sent is not None:
             problems.append(f"{index}: уже отправлена, заявка {sent.number} ({sent.status.value})")
         elif not assembly.components:
@@ -1971,7 +2015,7 @@ def issue_from_kitset(
             idempotency_key=f"kitset:{kitset.project}:{task.index}:{uuid4()}",
             purpose=task.purpose, deadline=deadline, lines=tuple(lines), actor=actor, now=now,
             kb_quantity=kb_quantity_of(next((item.run for item in kitset.assemblies if item.index == task.index), None)),
-        ), fulfillment_uow())
+        ), _StillOrdered(fulfillment_uow(), kitset.project, task.index))
         shortfall = list(task.waiting)
         for item in task.items:
             stock = lots.get((item.lot.grn, item.lot.package)) if item.lot else None

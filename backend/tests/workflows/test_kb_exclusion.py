@@ -27,7 +27,8 @@ from app.shared.clock import moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve as reserve_flow
-from app.workflows.project_kitset import issue_from_kitset, queue_kitset_shipping
+from app.modules.production.infrastructure import ProductionArchiveItemRow
+from app.workflows.project_kitset import KbExcludedMeanwhile, issue_from_kitset, queue_kitset_shipping
 from tests.factories import Actor
 
 PROJECT = "663К.3"
@@ -310,3 +311,65 @@ def test_drop_kb_keeps_a_row_with_movement_and_drops_an_unmoved_one(stand):
     assert (dropped.deleted, dropped.kept) == (True, None)
     assert (nothing.deleted, nothing.kept) == (False, None)
     assert sorted(_goods()) == ["КБ1", "КБ2"]
+
+
+def test_an_excluded_kb_is_refused_by_name_when_ticked_for_the_kit(stand):
+    client, _sessions = stand
+    assert _exclude(client).status_code == 200
+
+    refused = client.post(f"/api/techcards/kitsets/{PROJECT}/issue", json={"deadline": "2026-12-20", "indexes": ["КБ2"]})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Не отправлено — КБ2 снята с заказа — верните её в заказ, чтобы отправить."
+    with app.state.fulfillment_uow_factory() as uow:
+        assert uow.fulfillment.list(limit=10) == []
+
+
+def test_exclusion_and_send_of_one_kb_never_both_commit(stand):
+    """Both orders of the race, sequentially: the send read the card before the exclusion committed — its request is
+    refused under the lock; the send committed first — the exclusion sees the live request."""
+    client, _sessions = stand
+    seen_by_the_send = _stored()
+    assert _exclude(client).status_code == 200
+
+    with pytest.raises(KbExcludedMeanwhile, match="КБ2 снята с заказа — верните её в заказ, чтобы отправить"):
+        issue_from_kitset(seen_by_the_send, date(2026, 12, 20), ACTOR, NOW, app.state.fulfillment_uow_factory,
+                          indexes=["КБ2"])
+    with app.state.fulfillment_uow_factory() as uow:
+        assert uow.fulfillment.list(limit=10) == []
+
+    seen_by_the_exclusion = _stored().version
+    issue_from_kitset(_stored(), date(2026, 12, 20), ACTOR, NOW, app.state.fulfillment_uow_factory, indexes=["КБ3"])
+    refused = _exclude(client, index="КБ3", version=seen_by_the_exclusion)
+    assert refused.status_code == 422 and "заявка на комплектацию REQ.26.0000001" in refused.json()["detail"]
+
+
+def test_the_stage_of_an_excluded_kb_cannot_be_changed(stand):
+    client, _sessions = stand
+    assert _exclude(client).status_code == 200
+
+    preview = client.get(f"/api/techcards/kitsets/{PROJECT}/status/preview", params={"value": "В работе", "kb": "КБ2"})
+    progress = client.get(f"/api/techcards/kitsets/{PROJECT}/progress/КБ2")
+
+    for answer in (preview, progress):
+        assert answer.status_code == 422
+        assert answer.json()["detail"] == "КБ2 снята с заказа — верните её в заказ, чтобы менять её этап."
+
+
+def test_a_goods_row_held_by_a_row_the_check_does_not_read_is_movement_not_a_conflict(stand):
+    client, sessions = stand
+    with sessions() as session:
+        good_id = session.scalar(select(FinishedGoodRow.id).where(FinishedGoodRow.item_index == "КБ2"))
+        session.add(ProductionArchiveItemRow(
+            id=good_id, finished_good_id=good_id, project=PROJECT, item_index="КБ2", product_designation="ABC",
+            item_serial=1, factory_number="FRX.2612.ABC.1", status="Сдано на ГП",
+            reason="Отгружено до заводских номеров", created_at=NOW,
+        ))
+        session.commit()
+        session.connection().exec_driver_sql("PRAGMA foreign_keys=ON")
+
+    refused = _exclude(client)
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Нельзя снять КБ2 с заказа: в готовой продукции уже есть движение — снять КБ нельзя."
+    assert _exclusions(sessions) == [] and "КБ2" in _goods() and _journal() == []
