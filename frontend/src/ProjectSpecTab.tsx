@@ -14,6 +14,7 @@ import { useLatestSearch } from "./useLatestSearch";
 import { message } from "./projectsShared";
 import { ProjectWindow } from "./ProjectWindow";
 import { formatServerClock } from "./serverTime";
+import { ExcludedMark, exclusionText } from "./ProjectSostavTab";
 
 /** «Выдаём вровень» (владелец, 10.10.2026): запас на брак пока не добавляется — как `SCRAP_APPLIED` на сервере. */
 export const KIT_SCRAP_APPLIED = false;
@@ -90,23 +91,25 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     return failure;
   }
 
+  // Снятая с заказа КБ — только на чтение: ни правок строк, ни выбора ГРН.
+  const editable = (assembly: KitsetAssembly) => canEdit && !assembly.excluded;
   const specRows: SpecRow[] = card.assemblies.flatMap((assembly) => assembly.components.map((component) => ({ assembly, component })));
   const specColumns: DataColumn<SpecRow>[] = [
     { key: "art", title: "Артикул КД", width: 170, wrap: true, value: ({ component }) => component.art },
     { key: "type", title: "Тип", width: 90, filter: true, value: ({ component }) => component.type },
     { key: "name", title: "Наименование", value: ({ assembly, component }) => draftOf(assembly, component).name,
-      render: ({ assembly, component }) => <input aria-label={`Наименование ${component.art}`} value={draftOf(assembly, component).name} disabled={!canEdit} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: ({ assembly, component }) => <input aria-label={`Наименование ${component.art}`} value={draftOf(assembly, component).name} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { name: event.target.value })} onBlur={() => void save(assembly, component)} /> },
     { key: "link", title: "Ссылка", width: 180, value: ({ assembly, component }) => draftOf(assembly, component).link, render: ({ assembly, component }) => {
       const link = draftOf(assembly, component).link;
       return <div className="kit-link">
-        <input aria-label={`Ссылка ${component.art}`} value={link} placeholder="—" disabled={!canEdit} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
+        <input aria-label={`Ссылка ${component.art}`} value={link} placeholder="—" disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { link: event.target.value })} onBlur={() => void save(assembly, component)} />
         {/^https?:\/\//i.test(link) && <a href={link} target="_blank" rel="noopener" title="Открыть">↗</a>}
       </div>;
     } },
     { key: "per", title: "На 1 шт", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).per,
-      render: ({ assembly, component }) => <input aria-label={`На 1 шт ${component.art}`} value={draftOf(assembly, component).per} disabled={!canEdit} onChange={(event) => edit(assembly, component, { per: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: ({ assembly, component }) => <input aria-label={`На 1 шт ${component.art}`} value={draftOf(assembly, component).per} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { per: event.target.value })} onBlur={() => void save(assembly, component)} /> },
     { key: "scrap", title: "% брака", width: 72, numeric: true, value: ({ assembly, component }) => draftOf(assembly, component).scrap,
-      render: ({ assembly, component }) => <input aria-label={`% брака ${component.art}`} value={draftOf(assembly, component).scrap} disabled={!canEdit} onChange={(event) => edit(assembly, component, { scrap: event.target.value })} onBlur={() => void save(assembly, component)} /> },
+      render: ({ assembly, component }) => <input aria-label={`% брака ${component.art}`} value={draftOf(assembly, component).scrap} disabled={!editable(assembly)} onChange={(event) => edit(assembly, component, { scrap: event.target.value })} onBlur={() => void save(assembly, component)} /> },
     { key: "batch", title: "На партию", width: 84, numeric: true, value: ({ assembly, component }) => {
       const draft = draftOf(assembly, component);
       return kitBatch(draft.per, assembly.run, draft.scrap, component.unit);
@@ -117,7 +120,7 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
     ), render: ({ assembly, component }) => {
       const draft = draftOf(assembly, component);
       const text = lotLabel(draft.lot, component.reserve, kitBatch(draft.per, assembly.run, draft.scrap, component.unit));
-      return <button className="secondary small" disabled={!canEdit} onClick={() => setPicking({ assembly, component })}>
+      return <button className="secondary small" disabled={!editable(assembly)} onClick={() => setPicking({ assembly, component })}>
         {text || "выбрать со склада"}
       </button>;
     } },
@@ -141,8 +144,13 @@ export function SpecTab({ card, canEdit, setNote, setWarning, reload }: {
         if (!failure) setPicking(null);
         return failure;
       }} />}
-    {card.assemblies.map((assembly) => <div key={assembly.index} className="kit-spec">
-      <p><strong>{assembly.index}</strong> {assembly.name} <span className="muted">кол-во {assembly.run}</span></p>
+    {card.assemblies.map((assembly) => <div key={assembly.index} className={assembly.excluded ? "kit-spec kb-off" : "kit-spec"}>
+      {assembly.excluded
+        ? <>
+          <p><strong className="kb-off-name">{assembly.index}</strong> <span className="kb-off-name">{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span> <ExcludedMark index={assembly.index} excluded={assembly.excluded} /></p>
+          <p className="kb-off-note">Снята с заказа: {exclusionText(assembly.excluded)}. На комплектацию не отправляется, строки только для просмотра.</p>
+        </>
+        : <p><strong>{assembly.index}</strong> {assembly.name} <span className="muted">кол-во {assembly.run}</span></p>}
       <DataTable
         rows={specRows.filter((row) => row.assembly.index === assembly.index)}
         columns={specColumns}

@@ -58,3 +58,17 @@
   .proj-status-menu .psm-item, .proj-status-menu .psm-reason button, .proj-status-menu .psm-ask button { min-height: 44px; padding-left: 14px; padding-right: 14px; }
   .proj-status-menu .psm-row { gap: 8px; }
 }
+/* КБ снята с заказа (владелец 10.12.2026): строка остаётся в карточке зачёркнутой и приглушённой, со словами «снята с заказа»;
+   цвет — не единственный признак. Действие «Снять с заказа…» в строке приглушено, чтобы столбец одинаковых ссылок не спорил
+   с данными; акцент — по наведению и фокусу. */
+.kb-off-name { text-decoration: line-through; text-decoration-thickness: 1px; }
+tr.kb-off > td, .kit-spec.kb-off > p { color: var(--muted-foreground); }
+.kit-sostav tbody tr.kb-off { cursor: default; }
+.kb-off-mark { display: inline-block; padding: 0 6px; border: 1px dashed var(--muted-foreground); border-radius: 4px; font-size: 12px; line-height: 18px; color: var(--muted-foreground); text-decoration: none; white-space: nowrap; vertical-align: 1px; }
+.kb-off-mark:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.kb-off-note { margin: -4px 0 8px; font-size: 13px; color: var(--muted-foreground); }
+.seg-tabs button.kb-off-tab { text-decoration: line-through; color: var(--muted-foreground); cursor: not-allowed; }
+.kit-sostav .kb-act { text-align: right; white-space: nowrap; }
+.kit-sostav .kb-act-button { color: var(--muted-foreground); text-decoration: none; }
+.kit-sostav tr:hover .kb-act-button, .kit-sostav .kb-act-button:focus-visible { color: var(--primary); text-decoration: underline; }
+@media (pointer: coarse) { .kit-sostav .kb-act-button { min-height: 44px; } .kb-off-mark { line-height: 24px; } }

@@ -5965,6 +5965,8 @@ export interface KitsetTile {
   assemblies: number;
   lines: number;
   kbs: string[];
+  /** КБ, снятые с заказа (в `kbs` и `assemblies` их нет). */
+  excluded_kbs?: string[];
   status: string;
   kb_stages: KitsetKbStage[];
   blocker: string;
@@ -6116,6 +6118,21 @@ export interface KitsetAssembly {
   techcard: { card_id: string; status: string; issued: boolean; stages: number; revision: number } | null;
   kd: KitsetDocument[];
   components: KitsetComponent[];
+  /** КБ снята с заказа: кто, когда (ISO-момент), почему; null — КБ в заказе. Снятая остаётся в карточке, `stage` у неё null. */
+  excluded?: KitsetExclusion | null;
+}
+
+/** Снятие КБ с заказа (кто, когда, почему). */
+export interface KitsetExclusion { who: string; at: string; reason: string }
+
+/** Ответ «Снять с заказа» / «Вернуть в заказ»: новая версия карточки; `reserve_error` — резерв ГРН пересчитан не полностью
+ *  (само снятие или возврат уже записаны). */
+export interface KbExclusionResult {
+  project: string;
+  index: string;
+  version: number;
+  excluded: KitsetExclusion | null;
+  reserve_error: string;
 }
 
 /** КБ проекта перед отправкой на комплектацию: живая заявка — уже отправлена, второй раз не уйдёт. */
@@ -6377,6 +6394,11 @@ export const kitsetsApi = {
     api<{ created: Array<{ no: string; index: string; shortfall: string[] }>; skipped: string[]; already?: Array<{ index: string; no: string; status: string }>; message: string; reserve_error?: string }>(
       `${kitsetPath(project)}/issue`, { method: "POST", body: JSON.stringify({ deadline, indexes }) },
     ),
+  /** «Снять с заказа»: причина обязательна; отказ — 422 с готовым текстом (что отменить сначала), 409 — карточка изменилась. */
+  excludeKb: (project: string, index: string, reason: string, version: number) =>
+    api<KbExclusionResult>(`${kitsetPath(project)}/kb/${encodeURIComponent(index)}/exclude`, { method: "POST", body: JSON.stringify({ reason, version }) }),
+  restoreKb: (project: string, index: string, version: number) =>
+    api<KbExclusionResult>(`${kitsetPath(project)}/kb/${encodeURIComponent(index)}/restore`, { method: "POST", body: JSON.stringify({ version }) }),
   remove: (project: string) => api<{ res: KitsetDeleteResult }>(kitsetPath(project), { method: "DELETE" }),
   mark: (project: string, payload: { kb: string; kind: "stage" | "tcReview"; value: string; text: string; reason?: string; preview_token?: string; confirm_cancel?: boolean; confirm_not_ready?: boolean }) =>
     api<{ msg: string }>(`${kitsetPath(project)}/marks`, { method: "POST", body: JSON.stringify(payload) }),

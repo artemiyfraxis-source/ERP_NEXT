@@ -46,6 +46,12 @@ export function isClosed(row: ProjectRow): boolean {
   return Boolean(row.terminal) || row.status === "Отгружено" || row.status === "Отменён";
 }
 
+/** «снята КБ4» / «сняты КБ3, КБ4» — КБ проекта, снятые с заказа; пусто — таких нет. */
+export function excludedText(row: ProjectRow): string {
+  const kbs = row.excluded_kbs ?? [];
+  return kbs.length ? `${kbs.length > 1 ? "сняты" : "снята"} ${kbs.join(", ")}` : "";
+}
+
 /** КБ с выданной ТК / с набранным комплектом из всех КБ проекта. */
 function share(row: ProjectRow, field: "tc" | "kit") {
   const total = row.kb_stages.length;
@@ -121,7 +127,8 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   const roomy = layout !== "narrow";
   const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
   const columns: DataColumn<ProjectRow>[] = [
-    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <strong className="tabular">{row.project}</strong> },
+    // КБ, снятые с заказа, — коротко рядом с номером, без своей колонки: «снята КБ4».
+    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <><strong className="tabular">{row.project}</strong>{excludedText(row) && <span className="projects-excluded" title={`Сняты с заказа: ${row.excluded_kbs!.join(", ")}`}>{excludedText(row)}</span>}</> },
     { key: "customer", title: "Заказчик", value: (row) => row.customer,
       ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { maxWidth: 125 }) },
     {

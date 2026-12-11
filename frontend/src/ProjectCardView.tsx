@@ -29,7 +29,7 @@ import { StatusChip } from "./StatusChip";
 import { ProjectStatus } from "./ProjectStatus";
 import { ProjectTrack } from "./ProjectTrack";
 import { backToProjects, message, gone, openSection, projectsPlace, setCardTabInUrl, type Flash } from "./projectsShared";
-import { SostavTab } from "./ProjectSostavTab";
+import { exclusionText, SostavTab } from "./ProjectSostavTab";
 import { SupplyTab } from "./ProjectSupplyTab";
 import { IssueKitWindow, SpecTab } from "./ProjectSpecTab";
 import { ProjectPrintWindow } from "./ProjectPrintWindow";
@@ -51,15 +51,16 @@ function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, op
   const { card: techcard, setCard: setTechcard, error: loadError } = useTechcard(cardId);
   const assembly = card.assemblies.find((item) => item.index === index);
   const known = assembly?.techcard?.card_id || "";
-  // Одна-две сборки — генератор первой открывается сразу, без лишнего клика (аудит 10.10, ПР-10).
-  const first = !index && card.assemblies.length > 0 && card.assemblies.length <= 2 ? card.assemblies[0].index : "";
+  // Одна-две сборки — генератор первой открывается сразу, без лишнего клика (аудит 10.10, ПР-10). Снятые с заказа не в счёт.
+  const live = card.assemblies.filter((item) => !item.excluded);
+  const first = !index && live.length > 0 && live.length <= 2 ? live[0].index : "";
   useEffect(() => { if (first) pick(first); }, [first]);  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     let live = true;
     setError("");
     // Карточка ТК уже есть — открываем сразу; нет — «Генератор» заводит её первым открытием.
     setCardId(known);
-    if (!index || known) return;
+    if (!index || known || assembly?.excluded) return;
     kitsetsApi.openTechcard(card.project, index)
       .then((result) => { if (live) setCardId(result.card_id); })
       .catch((reason) => { if (live) setError(failureText(reason, "Генератор не открылся")); });
@@ -67,12 +68,16 @@ function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, op
   }, [card.project, index, known]);
   return <div className="kit-pane">
     <div className="seg-tabs sub" role="tablist" aria-label="Сборка">{card.assemblies.map((item) =>
-      <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>
+      // Снятая с заказа КБ — зачёркнута и не выбирается: генератор завёл бы ей техкарту.
+      item.excluded
+        ? <button key={item.index} role="tab" aria-selected={false} className="kb-off-tab" disabled title={`${item.index} снята с заказа: ${exclusionText(item.excluded)}`}>{item.index}</button>
+        : <button key={item.index} role="tab" aria-selected={item.index === index} className={item.index === index ? "on" : ""} onClick={() => pick(item.index)}>{item.index}</button>)}</div>
     {!index && !first && <div className="empty">{card.assemblies.length ? "Выберите сборку — генератор откроется здесь." : "В проекте нет сборок."}</div>}
     {assembly && <p className="kit-meta"><strong>{assembly.index}</strong> {assembly.name} · кол-во {assembly.run} · ТК: {assembly.techcard?.issued ? `готова, ревизия ${assembly.techcard.revision}` : assembly.techcard?.stages ? "черновик" : assembly.techcard ? "не собрана" : "нет"}{assembly.kd.some((document) => document.kind === "harness") && <> · <button className="link-button" onClick={() => openDrawing(assembly.index)}>Чертёж жгута</button></>}</p>}
     {(error || loadError) && <div className="error-banner" role="alert">{error || loadError}</div>}
     {index && !error && !loadError && !techcard && <div className="empty">Читаю состав {index}…</div>}
-    {techcard && <GeneratorPane key={techcard.id} card={techcard} principal={principal} onChange={setTechcard} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={() => openDrawing(index)}
+    {assembly?.excluded && <div className="empty">{assembly.index} снята с заказа — генератор для неё не открывается.</div>}
+    {techcard && !assembly?.excluded && <GeneratorPane key={techcard.id} card={techcard} principal={principal} onChange={setTechcard} builtId={builtId} onBuiltChange={onBuiltChange} onOpenDrawing={() => openDrawing(index)}
       onDone={(updated) => { if (updated.status === "Выдана") done(index); }} />}
   </div>;
 }
@@ -238,9 +243,10 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
   }
 
   function openGen(index: string) {
-    if (canGen) { setGenIndex(index); setTab("gen"); return; }
-    // Без генератора щелчок по КБ открывает её выданную ТК, если она есть.
+    // Снятая с заказа КБ ничего не открывает. Без генератора щелчок по КБ открывает её выданную ТК, если она есть.
     const assembly = card?.assemblies.find((item) => item.index === index);
+    if (assembly?.excluded) return;
+    if (canGen) { setGenIndex(index); setTab("gen"); return; }
     if (assembly?.techcard && assembly.techcard.stages > 0) setTab(`tc:${index}`);
   }
 
@@ -260,14 +266,17 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     {error ? <div className="error-banner" role="alert">{error}</div> : <div className="empty">Загрузка…</div>}
   </section>;
 
-  const tcTabs = card.assemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
+  // КБ, снятые с заказа, остаются в карточке зачёркнутыми, но вкладок ТК / чертежа / маршрута у них нет: работы по ним не будет.
+  const liveAssemblies = card.assemblies.filter((assembly) => !assembly.excluded);
+  const offIndex = (index: string) => Boolean(card.assemblies.find((assembly) => assembly.index === index)?.excluded);
+  const tcTabs = liveAssemblies.filter((assembly) => assembly.techcard && assembly.techcard.stages > 0);
   const tabs: Array<[Tab, string]> = [
     ["now", "Где сейчас"], ["sostav", "Состав"], ["spec", "Спецификация"], ["supply", "Снабжение"],
     ...(canGen ? [["gen", "Генератор"] as [Tab, string]] : []),
     ...tcTabs.map((assembly) => [`tc:${assembly.index}` as Tab, `ТК ${assembly.index}`] as [Tab, string]),
     // «Чертёж КБn» — редактор жгута в карточке: вкладка есть у позиции с привязанным чертежом и пока она открыта.
     // «Маршрут КБn» — рядом с чертежом: карточки полуфабрикатов, построенные по нему.
-    ...card.assemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness") || tab === `hn:${assembly.index}` || tab === `rt:${assembly.index}`)
+    ...liveAssemblies.filter((assembly) => assembly.kd.some((document) => document.kind === "harness") || tab === `hn:${assembly.index}` || tab === `rt:${assembly.index}`)
       .flatMap((assembly) => [[`hn:${assembly.index}` as Tab, `Чертёж ${assembly.index}`], [`rt:${assembly.index}` as Tab, `Маршрут ${assembly.index}`]] as Array<[Tab, string]>),
     // «Журнал» и «Трек» — одна «История» (UX 09.12.2026): записи проекта и события разделов.
     ["history", `История${card.journal?.length ? ` · ${card.journal.length}` : ""}`],
@@ -276,7 +285,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
 
   const closed = Boolean(now?.terminal) || (card.terminals ?? []).includes(card.status);
   const waitingPack = (now?.kbs ?? []).reduce((sum, kb) => sum + (Number(kb.waiting_pack) || 0), 0);
-  const printable = canSee(principal, "print", "edit") && card.assemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"));
+  const printable = canSee(principal, "print", "edit") && liveAssemblies.some((assembly) => assembly.kd.some((document) => document.kind !== "harness" && document.kind !== "harness_unlinked"));
   /* Одна главная кнопка следующего шага (макет manager 02): готовое лежит на складе ГП — «Заявка на отгрузку»; КБ ещё не
      ушли на комплектацию — «Отправить на комплектацию»; иначе главной кнопки нет — всё остальное в «Ещё ▾». */
   const primary = closed ? null
@@ -347,19 +356,22 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
       <h2 className="kit-history-head">События разделов</h2>
       <ProjectTrack project={card.project} />
     </>}
-    {tab.startsWith("hn:") && <div className="kit-pane kit-pane-harness">
+    {/* Чертёж и маршрут снятой КБ (старая ссылка) не открываются: редактор завёл бы по ней работу. */}
+    {(tab.startsWith("hn:") || tab.startsWith("rt:")) && offIndex(tab.slice(3)) && <div className="empty">{tab.slice(3)} снята с заказа — чертёж и маршрут здесь не открываются.</div>}
+    {tab.startsWith("hn:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-harness">
       <Suspense fallback={<div className="empty">Загрузка редактора…</div>}>
         <HarnessPage key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit}
           onBack={() => { setTab("sostav"); void load(); }} />
       </Suspense>
     </div>}
-    {tab.startsWith("rt:") && <div className="kit-pane kit-pane-route">
+    {tab.startsWith("rt:") && !offIndex(tab.slice(3)) && <div className="kit-pane kit-pane-route">
       <Suspense fallback={<div className="empty">Загрузка маршрута…</div>}>
         <HarnessRouteView key={tab} project={card.project} index={tab.slice(3)} canEdit={canEdit} onOpenDrawing={() => setTab(`hn:${tab.slice(3)}`)} />
       </Suspense>
     </div>}
     {tab.startsWith("tc:") && (() => {
       const assembly = card.assemblies.find((item) => `tc:${item.index}` === tab);
+      if (assembly?.excluded) return <div className="empty">{assembly.index} снята с заказа — её техкарта здесь не открывается.</div>;
       if (!assembly?.techcard) return <div className="empty">Сборка не найдена.</div>;
       return <div className="kit-pane"><TcTab key={assembly.techcard.card_id} assembly={assembly} principal={principal} rebuild={() => openGen(assembly.index)} changed={() => void load()} builtId={builtDrafts[assembly.index]} /></div>;
     })()}
