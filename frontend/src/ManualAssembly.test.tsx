@@ -54,10 +54,10 @@ it("draws every block as a route card: kind, title, count, operations with numbe
   expect(card("Контроль").querySelector(".rc-kind")).toHaveTextContent("ФИНАЛ");
   expect(card("Контроль").querySelector(".rc-sub")).toHaveTextContent("итог: Жгут");
   expect(card("Провод").querySelector(".rc-meta")).toHaveTextContent("2 оп. · 5 мин");
-  expect(card("Трубка").querySelector(".rc-meta")).toHaveTextContent("4 шт · 1 оп. · 0,5 мин");
+  expect(card("Трубка").querySelector(".rc-meta")).toHaveTextContent("4 шт · 1 оп. · 30 с");
   // Операции — строками с номером по схеме и нормой на партию.
   const rows = [...card("Провод").querySelectorAll(".rc-op")].map((row) => row.textContent);
-  expect(rows).toEqual(["1Резка3 мин", "2Опрессовка2 мин"]);
+  expect(rows).toEqual(["1Резка3 мин", "2Опрессовка2 мин"]);
   expect(card("Трубка").querySelector(".rc-op-no")).toHaveTextContent("3");
   expect(within(card("Провод")).getByTitle("Проверено мастером")).toBeInTheDocument();
   expect(within(card("Трубка")).queryByTitle("Проверено мастером")).not.toBeInTheDocument();
