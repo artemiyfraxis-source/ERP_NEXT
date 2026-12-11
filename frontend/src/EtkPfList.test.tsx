@@ -119,6 +119,9 @@ afterEach(() => vi.restoreAllMocks());
 
 /** Схема ПФ на экране и правка ПФ по «Править ПФ» в её шапке. */
 async function diagramOf() {
+  // Схема — на вкладке «Схема ПФ» листа (у задания монтажника вкладок нет).
+  const tab = screen.queryByRole("tab", { name: /^Схема ПФ/ });
+  if (tab) fireEvent.click(tab);
   return screen.findByRole("region", { name: "Схема полуфабрикатов" });
 }
 
@@ -145,7 +148,9 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     // Первый щелчок выбирает ПФ, второй открывает операцию (владелец 19.10).
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));
+    // Щелчок по операции схемы открывает её на вкладке «Операции»; схема — на своей вкладке.
     expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Монтаж");
+    fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
     expect(within(mount).getByRole("button", { name: /^05/ })).toHaveAttribute("aria-current", "step");
     // ПФ открытой операции раскрыт; кода карты в блоке нет (Василий 01.12).
     expect(mount).toHaveAttribute("aria-current", "step");
@@ -358,12 +363,14 @@ describe("кабель в оболочке в эскизе ПФ (рисунок 
     const one: EtkRoute = { source: "generated", final: "cut", blocks: [block("cut", "Нарезанные провода", [1], { final: true })], edges: [] };
     const card = (wires: unknown[]) => ({ ...techcard(one), document: { kit: { part_quantity: "50", name: "Кабель" }, operations: [cut], route: one, build_config: { wires } } }) as unknown as ProjectTechcard;
     const { unmount } = render(<EtkSheet card={card(config.wires)} principal={editor} onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
     const thumb = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
     expect(thumb.querySelector(".etk-dag-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
     expect(thumb.querySelector(".rc-cable-art .rc-jacket")).not.toBeNull();
     expect(thumb.querySelectorAll(".rc-core")).toHaveLength(8); // 4 жилы × 2 конца
     unmount();
     render(<EtkSheet card={card([{ ...config.wires[0], cores: 1 }])} principal={editor} onChange={() => undefined} />);
+    fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
     const single = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
     expect(single.querySelector(".rc-cable-art")).toBeNull();
     expect(single.querySelector("svg.etk-svg")).not.toBeNull();

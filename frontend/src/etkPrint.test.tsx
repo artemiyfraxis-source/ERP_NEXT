@@ -150,7 +150,9 @@ it("shows «Оснастка» with all three sections, an empty one as «нет
   expect(within(result).getByText("ПВАМ 1,5 264мм")).toBeInTheDocument();
   expect(within(result).getByText(/^700\sшт$/)).toBeInTheDocument();
   expect(screen.getByLabelText("Расчётное время")).not.toHaveTextContent(/на партию/);
-  expect(screen.getByText(/^1 операция ·/)).toBeInTheDocument();
+  // Шапка одной строкой: ревизия, статус; число операций — в названии вкладки.
+  expect(screen.getByText(/^ревизия 1/)).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /^Операции\s*1$/ })).toBeInTheDocument();
   // Кнопки без эмодзи (ПР-1).
   expect(screen.getByRole("button", { name: "Печать / PDF" })).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/[🖨⚙✏⚠]/u);

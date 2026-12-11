@@ -52,7 +52,8 @@ it("the journal names the author («автоматически» for an auto rev
   mockFetch();
   render(<EtkSheet card={card(null)} principal={principal} onChange={() => undefined} />);
 
-  fireEvent.click(await screen.findByText(/Журнал ревизий · 2/));
+  // Журнал — на своей вкладке (число ревизий — в её названии).
+  fireEvent.click(await screen.findByRole("tab", { name: /^Журнал\s*2$/ }));
   const auto = (await screen.findByText(/Изменён справочник обжимов/)).closest(".etk-rev") as HTMLElement;
   expect(within(auto).getByText(/автоматически/)).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Что изменилось" })).toHaveLength(1); // the manual revision has no diff
@@ -77,7 +78,7 @@ it("a card with a review note shows the banner; without it there is none", async
   expect(screen.getByText(/проверьте высоту/)).toBeInTheDocument();
   unmount();
   render(<EtkSheet card={card(null)} principal={principal} onChange={() => undefined} />);
-  await screen.findByText(/Журнал ревизий/);
+  await screen.findByRole("tab", { name: /^Журнал\s*\d/ });
   expect(screen.queryByText("Нужна проверка технолога:")).toBeNull();
 });
 
@@ -89,7 +90,7 @@ it("RD9: принятое как есть ревизией — в её стро�
     return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   });
   render(<EtkSheet card={card(null)} principal={principal} onChange={() => undefined} />);
-  fireEvent.click(await screen.findByText(/Журнал ревизий · 1/));
+  fireEvent.click(await screen.findByRole("tab", { name: /^Журнал\s*1$/ }));
   const list = await screen.findByRole("list", { name: "Принято как есть в ревизии 1" });
   expect(list).toHaveTextContent(/^Принято как есть: Нет схемы ПФ\. Собранная ЭТК без схемы — одна операция — Анна Петрова, /);
   expect(screen.queryByRole("button", { name: "Что изменилось" })).toBeNull();

@@ -10,6 +10,7 @@ import {
   type ItemAddressee,
   type KdPullResult,
   type Principal,
+  type ProjectTechcard,
   shippingApi,
 } from "./api";
 import { canAct, canSee } from "./navigation";
@@ -22,6 +23,7 @@ import { ShipmentRequestWindow } from "./ShipmentRequestWindow";
 import { DeadlineWindow } from "./ProjectEditWindows";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { PendingLesson } from "./AssemblyDrafts";
+import { PageWindow } from "./PageWindow";
 import { EtkSheet, GeneratorPane, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatMoment } from "./format";
@@ -86,13 +88,41 @@ function GenTab({ card, principal, index, pick, done, builtId, onBuiltChange, op
 function TcTab({ assembly, principal, rebuild, changed, builtId }: { assembly: KitsetAssembly; principal: Principal; rebuild: () => void; changed: () => void; builtId?: string }) {
   const { card, setCard, error } = useTechcard(assembly.techcard?.card_id || "");
   const setupUnits = useCardSetupUnits(assembly.techcard?.card_id || "");
+  // «Открыть лист ТК»: тот же лист окном на всю ширину (карточки открываются окнами); вкладка остаётся рабочей.
+  const [windowed, setWindowed] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [askClose, setAskClose] = useState(false);
+  const dirty = useRef(false);
   if (error) return <div className="error-banner" role="alert">{error}</div>;
   if (!card) return <div className="empty">Загрузка техкарты…</div>;
+  const onChange = (updated: ProjectTechcard) => { setCard(updated); changed(); };
+  const close = () => { if (dirty.current) setAskClose(true); else setWindowed(false); };
   return <>
     {builtId && <PendingLesson draftId={builtId} />}
-    <EtkSheet card={card} principal={principal} onRebuild={rebuild} setupUnits={setupUnits}
-    title={<><strong>{assembly.index}</strong> <span>{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span></>}
-    onChange={(updated) => { setCard(updated); changed(); }} />
+    {card.document && <div className="etk-open-sheet"><button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setWindowed(true)}>Открыть лист ТК</button></div>}
+    <div hidden={windowed}><EtkSheet card={card} principal={principal} onRebuild={rebuild} setupUnits={setupUnits}
+      title={<><strong>{assembly.index}</strong> <span>{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span></>}
+      onChange={onChange} /></div>
+    {windowed && <PageWindow label={`Лист ТК ${card.project} · ${card.item_index}`} size="table" close={close}>
+      <div className="panel tc-window">
+        {!editing && <header className="manual-stock-head tc-window-head">
+          <div className="tc-window-title"><h2>{`Лист ТК ${card.project} · ${card.item_index}`}</h2></div>
+          <div className="tc-window-acts"><button type="button" className="tc-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></div>
+        </header>}
+        <article className="project-etk tc-etk">
+          <EtkSheet card={card} principal={principal} onRebuild={() => { dirty.current = false; setWindowed(false); rebuild(); }} setupUnits={setupUnits} onChange={onChange}
+            onDirtyChange={(value) => { dirty.current = value; }} onEditingChange={setEditing} />
+        </article>
+      </div>
+      {askClose && <PageWindow label="Несохранённые правки" size="confirm" close={() => setAskClose(false)}><div className="panel">
+        <h2>Закрыть без сохранения?</h2>
+        <p>В окне есть несохранённый ввод: если закрыть окно сейчас, он пропадёт.</p>
+        <div className="form-actions">
+          <button type="button" className="secondary danger-text" onClick={() => { dirty.current = false; setAskClose(false); setWindowed(false); }}>Закрыть без сохранения</button>
+          <button type="button" className="primary" onClick={() => setAskClose(false)}>Вернуться к правке</button>
+        </div>
+      </div></PageWindow>}
+    </PageWindow>}
   </>;
 }
 

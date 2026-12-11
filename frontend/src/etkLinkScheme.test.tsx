@@ -134,6 +134,7 @@ it("the issued ETK shows «Схема связей» instead of the 3D boxes and
   vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const doc = { ...simple(), operations: [{ position: 1, code: "OP-1", type: "insTerm", title: "Опрессовка", card: { name: "Опрессовка", steps: [] } }] };
   const { container } = render(<EtkSheet card={card(doc)} principal={principal} onChange={() => undefined} />);
+  fireEvent.click(screen.getByRole("tab", { name: "Схема" })); // схема связей — на своей вкладке
   fireEvent.click(screen.getByText("Схема связей"));
   expect(container.querySelector(".etk-schema .pin-links-svg")).not.toBeNull();
   expect(container.querySelector(".etk-harness")).toBeNull();
