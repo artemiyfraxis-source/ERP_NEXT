@@ -555,7 +555,7 @@ describe("etkPrint with sketches (etkPrintHtml_)", () => {
     } } as unknown as ProjectTechcard;
     const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
     expect(html).toContain("<h2>Схема жгута</h2><div class=\"fig\"><svg");
-    expect(html).toContain("L = 100 мм");
+    expect(html).toContain('data-cut-length="100"');
     expect(html).not.toContain("Таблица соединений");
     (card.document as Record<string, unknown>).connections = [{ wire: "x", from: { end: "А1", conn: "A", pin: 1 }, to: { end: "В1", conn: "B", pin: 3 } }];
     // Таблица соединений есть — на титуле схема связей Э4 вместо схемы жгута и плоской таблицы (владелец 14.10).

@@ -1,0 +1,172 @@
+import { describe, expect, it } from "vitest";
+import { etkFigure } from "./etkDraw";
+import { FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
+
+const dom = (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml");
+const chips = (svg: string, kind = "gap") => [...dom(svg).querySelectorAll(`[data-chip="${kind}"] text`)].map((node) => node.textContent);
+const words = (svg: string) => [...dom(svg).querySelectorAll("text")].map((node) => node.textContent);
+
+describe("рисунок резки (рендер 01)", () => {
+  it("рисует провод каждой строкой своим цветом, с именем из карты, длиной, допуском и зачисткой концов", () => {
+    const svg = etkFigure(figCut());
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="cut"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "W2 чёрный 0,5", "420 ±3 мм", "380 ±3 мм", "260 ±3 мм", "140 ±3 мм", "3,2", "5,0", "40 шт на партию"]));
+    expect(svg).toContain('stroke="#d7322d"');
+    expect(svg.match(/data-end="A:strip"/g)).toHaveLength(4);
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("длина провода в масштабе: короткий короче длинного", () => {
+    const svg = etkFigure(figCut());
+    const dims = [...dom(svg).querySelectorAll('[data-role="dimension"] line:nth-of-type(3)')].map((line) => Number(line.getAttribute("x2")) - Number(line.getAttribute("x1")));
+    expect(dims[0]).toBeGreaterThan(dims[3]);
+    expect(dims[0] / dims[3]).toBeCloseTo(420 / 140, 1);
+  });
+
+  it("нет числа — плашка «нет в карте» на своём месте, числа не выдумываются", () => {
+    const svg = etkFigure(figCutGap());
+    expect(chips(svg)).toEqual(expect.arrayContaining(["зачистка Б — нет в карте", "длина — нет в карте"]));
+    expect(words(svg)).not.toContain("5,0");
+    expect(words(svg).join("|")).not.toMatch(/undefined|NaN/);
+  });
+
+  it("нет проводов или ни у одного нет длины — прежний эскиз, не пустая рамка", () => {
+    const noLength = etkFigure({ type: "cutWire", fields: { wires: [{ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", qty: 2 }] } });
+    expect(noLength).not.toContain('data-fig="cut"');
+    expect(noLength).toContain("L: нет в карте");
+  });
+
+  it("много проводов — компактные строки, проводов больше 40 — «и ещё N»", () => {
+    const wires = Array.from({ length: 45 }, (_, i) => ({ name: `ПВ3 ${i + 1} красный`, art: `ПВ3 ${i + 1} красный`, length: "100", qty: 1 }));
+    const svg = etkFigure({ type: "cutWire", fields: { wires, cutTolerance: "±3" } });
+    expect(svg).toContain('data-fig="cut"');
+    expect(words(svg)).toContain("и ещё 5 проводов");
+  });
+
+  it("лужёный и обжатый концы — своими рисунками, терминал называется по карте", () => {
+    const op = { type: "cutWireCrimp", code: "CUT_WIRE+1crimp", components: [{ art: "T-X1", unit: "Шт." }], fields: { wires: [{ name: "W1 красный 0,5", art: "W1 красный 0,5", length: "200", qty: 2 }], cutTolerance: "±2", strip: { b: true, lenB: "4" } } };
+    const svg = etkFigure(op);
+    expect(svg).toContain('data-end="A:crimp"');
+    expect(svg).toContain('data-end="B:strip"');
+    expect(words(svg)).toContain("T-X1");
+  });
+});
+
+describe("рисунок обжима открытого контакта (рендер 02)", () => {
+  it("норма изготовителя: высота, отрыв, зачистка, аппликатор и артикул — из карты, без «расч.»", () => {
+    const svg = etkFigure(figCrimp());
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "T-DS1071-SC600", "0,68–0,73", "не менее 29,4 Н", "зачистка 3,2 мм", "аппликатор A14"]));
+    expect(chips(svg, "calc")).toEqual([]);
+    expect(chips(svg, "warn")).toEqual([]);
+  });
+
+  it("расчётная норма — серая плашка «расч.»", () => {
+    expect(chips(etkFigure(figCrimpCalc()), "calc")).toEqual(["расч."]);
+  });
+
+  it("нет нормы там, где замер, — «⚠ нет нормы»; нет зачистки и отрыва — плашки «нет в карте»", () => {
+    const svg = etkFigure(figCrimpGap());
+    expect(chips(svg, "warn")).toEqual(["⚠ нет нормы"]);
+    expect(chips(svg)).toEqual(expect.arrayContaining(["зачистка — нет в карте", "не менее — нет в карте"]));
+  });
+
+  it("величину, которую карта не меряет и числа нет, не рисует", () => {
+    const op = figCrimpGap() as { card: unknown };
+    op.card = { steps: [{ kind: "Контроль", text: "Осмотр." }] };
+    const svg = etkFigure(op as never);
+    expect(words(svg)).not.toContain("Отрыв");
+    expect(words(svg)).not.toContain("Сечение обжима по жиле");
+  });
+
+  it("записей обжима несколько — остальные сечения строками под нормой", () => {
+    const op = figCrimp() as { fields: { crimpEnds: unknown[] } };
+    op.fields.crimpEnds.push({ ends: ["A"], art: "T-DS1071-SC600", wire: "W9", section: "0,2", crimpHeight: "0,6", pullForce: "20", strip: "3,2" });
+    expect(words(etkFigure(op as never))).toContain("0,2 мм² · 0,6 мм · не менее 20 Н");
+  });
+});
+
+describe("рисунок изолированного наконечника (рендер 03)", () => {
+  it("манжета по сечению провода, «← у вас», отрыв; высоты обжима нет", () => {
+    const svg = etkFigure(figLug());
+    expect(svg).toContain('data-part="cuff"');
+    expect(svg).toContain('fill="#d94b4b"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["НКИ 1,0-5", "манжета красная", "← у вас", "не менее 49 Н", "зачистка 6,0 мм"]));
+    expect(svg).not.toContain("data-crimp-height");
+  });
+
+  it("нет сечения — серая манжета, «сечение — нет в карте», цвет не угадывается", () => {
+    const svg = etkFigure(figLugGap());
+    expect(svg).not.toContain('fill="#d94b4b" stroke="#333" stroke-width="1.8"');
+    expect(words(svg)).toContain("цвет манжеты не определён");
+    expect(words(svg)).not.toContain("← у вас");
+    expect(chips(svg)).toEqual(expect.arrayContaining(["сечение — нет в карте", "зачистка — нет в карте", "не менее — нет в карте"]));
+  });
+});
+
+describe("рисунок монтажа в колодку (рендер 04)", () => {
+  it("колодка серии с цветами проводов в занятых гнёздах и список «провод → гнездо»", () => {
+    const svg = etkFigure(figHousing());
+    expect(svg).toContain('data-fig="housing"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "→ 1", "→ 4", "Провод → гнездо"]));
+    expect(chips(svg)).toEqual([]);
+    // размера до метки нет: в карте операции монтажа этого положения нет
+    expect(svg).not.toContain('data-role="dimension"');
+  });
+
+  it("у провода нет гнезда — плашка «гнездо — нет в карте», номер не выдумывается", () => {
+    const svg = etkFigure(figHousingGap());
+    expect(chips(svg)).toContain("гнездо — нет в карте");
+    expect(words(svg).filter((word) => /^→ \d$/.test(word ?? ""))).toHaveLength(3);
+  });
+
+  it("колодка на 20 гнёзд: остальные гнёзда — одной плашкой, не стеной «пусто»", () => {
+    const svg = etkFigure(figHousing20());
+    expect(chips(svg, "calc")).toEqual(["остальные 12 гнёзд пусты"]);
+    expect(svg).not.toContain("конт. 2 — пусто");
+  });
+
+  it("20 гнёзд, у W7 нет гнезда: пустых на одно меньше и сказано, кто занят", () => {
+    const svg = etkFigure(figHousing20Gap());
+    expect(chips(svg, "calc")).toEqual(["12 гнёзд пусты, одно занято W7"]);
+    expect(chips(svg)).toContain("гнездо — нет в карте");
+  });
+
+  it("проводов больше десяти — список идёт вторым столбцом", () => {
+    const op = figHousing20() as { fields: { wires: Array<Record<string, unknown>> } };
+    op.fields.wires = Array.from({ length: 12 }, (_, i) => ({ name: `W${i + 1} красный 0,5`, art: `W${i + 1} красный 0,5`, pins: [i + 1] }));
+    const xs = new Set([...dom(etkFigure(op as never)).querySelectorAll("path")].map((p) => p.getAttribute("d")?.match(/^M(\d+),/)?.[1]).filter((x) => Number(x) >= 500));
+    expect(xs.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it("распиновки нет ни у одного провода — прежний эскиз", () => {
+    const op = figHousing() as { fields: { wires: Array<Record<string, unknown>> } };
+    op.fields.wires = op.fields.wires.map((wire) => ({ ...wire, pins: [] }));
+    expect(etkFigure(op as never)).not.toContain('data-fig="housing"');
+  });
+});
+
+describe("рисунок резки трубок и оплётки (рендер 09)", () => {
+  it("кусок в масштабе длины, допуск, число на партию = на изделие × тираж", () => {
+    const svg = etkFigure(figTubeCut(), FIG_BATCH);
+    expect(words(svg)).toEqual(expect.arrayContaining(["12 ±1 мм", "150 ±1 мм", "× 80 шт", "× 40 шт"]));
+    expect(svg).toContain('data-part="braid"');
+    const widths = [...dom(svg).querySelectorAll("rect[data-part]")].map((rect) => Number(rect.getAttribute("width")));
+    expect(widths[3] / widths[0]).toBeCloseTo(150 / 12, 0);
+  });
+
+  it("тираж неизвестен — число на изделие, без умножения", () => {
+    const svg = etkFigure(figTubeCut());
+    expect(words(svg)).toContain("× 2 шт на изделие");
+  });
+
+  it("нет длины — кусок с рваным краем и плашка, длина не выдумывается", () => {
+    const svg = etkFigure(figTubeCutGap(), FIG_BATCH);
+    expect(chips(svg)).toEqual(["длина — нет в карте"]);
+  });
+
+  it("печать маркировочной трубки остаётся прежним эскизом", () => {
+    const svg = etkFigure({ type: "cutTut", code: "PRINT_MARK_TUBE", fields: { tutParts: [{ art: "ТУТ 3/1,5", count: 2, len: "12", text: "А6" }] } });
+    expect(svg).not.toContain('data-fig="tubecut"');
+  });
+});

@@ -10,6 +10,7 @@ import { connectorTopView } from "./connectorTopView";
 import { pinCoreColor, pinCoreName, pinCoreStripe } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
+import { etkBuiltFigure } from "./etkFigures";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
 
 type Row = Record<string, unknown>;
@@ -53,12 +54,12 @@ export function etkUnwrap(value: unknown): string {
   return str(value).replace(/\n(?=[a-zа-яё(])/g, " ");
 }
 
-function num(value: unknown): number {
+export function num(value: unknown): number {
   const n = parseFloat(str(value).replace(",", "."));
   return Number.isFinite(n) ? n : 0;
 }
 
-function mm(value: unknown): string {
+export function mm(value: unknown): string {
   // В карте число бывает с точкой («3.2»): на рисунке десятичный знак — запятая, как в таблицах листа.
   const s = str(value).trim().replace(/(\d)\.(?=\d)/g, "$1,");
   return s ? (/[a-zа-я]/i.test(s) ? s : `${s} мм`) : "";
@@ -122,7 +123,7 @@ function endStrip(end: CutEnd, note = false): string {
   return `${mm(end.len) || "?"}${core}${note && end.kind === "tin" ? " (лужение)" : ""}`;
 }
 
-const lengthText = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
+export const lengthText = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
 
 /** Длины реза партии по возрастанию и сколько штук каждой (qty провода): [{ length: 180, count: 3 }, { length: 200, count: 1 }].
  *  Считается при показе из `fields.wires`, поэтому выданные ЭТК перевыпускать не нужно. */
@@ -137,7 +138,7 @@ export function etkCutLengths(fields: Row): Array<{ length: number; count: numbe
 
 /** Допуск реза длины `length`: у партии, где допуски длин разные, сборка ЭТК пишет «150, 300 мм ±3 мм; 600 мм ±5 мм»,
  *  иначе допуск один на все длины. */
-function cutToleranceFor(fields: Row, length: number): string {
+export function cutToleranceFor(fields: Row, length: number): string {
   const raw = str(fields.cutTolerance).trim();
   const parts = raw.split(";").map((part) => part.trim().match(/^(\d+(?:[.,]\d+)?(?:,\s+\d+(?:[.,]\d+)?)*)\s*мм\s+(.+)$/));
   if (parts.length < 2 || parts.some((part) => !part)) return etkTolerance(raw);
@@ -944,7 +945,7 @@ function housingCaption(hs: EtkHousing): string[] {
     (hs.kind === "lug" || hs.kind === "banana" || hs.kind === "barrel" ? "" : ` · вид со стороны проводов${roofCaption(hs)}`), CAPTION_COLUMNS);
 }
 
-function housingWarn(hs: EtkHousing): string {
+export function housingWarn(hs: EtkHousing): string {
   return hs.conf === "high" ? "" : `⚠ нумерация не сверена с чертежом производителя${hs.note ? ` — ${hs.note}` : ""}`;
 }
 
@@ -1059,7 +1060,7 @@ function stripeMark(stripe: string, x: number, y: number, size: number): string 
 }
 
 /** Номера подряд — диапазоном: [2, 3, 4, 7, 9, 12, 13] → «2–4, 7, 9, 12, 13» (пара подряд остаётся парой чисел). */
-function pinRanges(pins: number[]): string {
+export function pinRanges(pins: number[]): string {
   const parts: string[] = [];
   for (let at = 0; at < pins.length;) {
     let end = at;
@@ -1226,8 +1227,8 @@ export function etkDrawTwist(operation: Row): string {
 }
 
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
-export function etkFigure(operation: Row): string {
-  return etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
+export function etkFigure(operation: Row, batch = 0): string {
+  return etkBuiltFigure(operation, batch) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
     etkDrawCrimp(operation) || etkDrawTwist(operation);
 }
 
