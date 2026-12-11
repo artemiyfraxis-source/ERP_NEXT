@@ -842,7 +842,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   task?: boolean;
 }) {
   const list = operations(card.document);
-  // «У станка» — только на листе с вкладками; задание и стол монтажника держат прежнюю карточку (следующий срез).
+  // «У станка» — и на листе с вкладками, и в задании монтажника, и у стола; «Полный по СТО» — прежняя карточка операции.
   const { mode } = useEtkSheetMode();
   const serial = useContext(MarkSerialContext);
   const [selected, setSelected] = useState(() => focusIndex(list, focus));
@@ -939,9 +939,17 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
       const item = list[position - 1];
       return <details key={`${etkOperationKey(item)}:${position}`} className="etk-task-op">
         <summary><span className="etk-no">{String(item.position || position).padStart(2, "0")}</span><b>{etkTitle(item)}</b>{navSub(item, false) && <small>{navSub(item, false)}</small>}</summary>
-        <EtkOperationCard operation={item} number={item.position || position} total={list.length} batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={false}
-          sketch={<OperationSketchView cardId={card.id} operationKey={etkOperationKey(item)} canEdit={false} url={sketchUrl}
-            sketch={sketches.find((sketch) => sketch.operation_key === etkOperationKey(item))} onChanged={onSketches} />} />
+        {(() => {
+          const itemSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(item)} canEdit={false} url={sketchUrl}
+            sketch={sketches.find((sketch) => sketch.operation_key === etkOperationKey(item))} onChanged={onSketches} />;
+          return mode === "station"
+            ? <EtkOperationStation operation={item as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
+              document={card.document as Record<string, unknown> | null} number={item.position || position} total={list.length}
+              slots={{ ...stationSlots({ operation: item, number: item.position || position, batch, route, units, setupUnits }, serial),
+                sketch: itemSketch }} />
+            : <EtkOperationCard operation={item} number={item.position || position} total={list.length} batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={false}
+              sketch={itemSketch} />;
+        })()}
       </details>;
     })}</div></>;
   }
@@ -1009,7 +1017,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
       </button>)}
     </nav>}
     <div className="etk-main" ref={main}>
-      {shell && mode === "station"
+      {mode === "station"
         ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
@@ -1221,6 +1229,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       : <div className="etk-top">
         <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
           <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? etkRevisionLine(card, revisions, stamp) : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
+        {(task || bench) && <EtkModeSwitch labelled={false} />}
         {actions}
       </div>}
     {issueAsk && <IssueWarningsWindow items={openWarnings} label="Выпустить ЭТК" close={() => setIssueAsk(false)}

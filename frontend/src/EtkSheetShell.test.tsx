@@ -213,10 +213,10 @@ describe("режим «У станка / Полный по СТО»", () => {
     expect(screen.getByRole("button")).toHaveTextContent("full");
   });
 
-  it("does not wrap the task view (no tabs, no switch)", async () => {
+  it("does not wrap the task view in tabs; it has the one «У станка / Полный по СТО» switch", async () => {
     render(<EtkSheet card={techcard(true)} principal={principal()} onChange={() => undefined} task focus={{ position: 2 }} />);
     expect(screen.queryByRole("tablist")).toBeNull();
-    expect(screen.queryByRole("radiogroup")).toBeNull();
+    expect(screen.getAllByRole("radiogroup")).toHaveLength(1);
     await waitFor(() => expect(fetch).not.toHaveBeenCalledTimes(0));
   });
 });

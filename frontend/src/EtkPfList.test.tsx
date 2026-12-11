@@ -320,6 +320,7 @@ describe("«Предложить разбивку на ПФ»", () => {
 describe("task mode by ПФ", () => {
   it("shows only the task's operations in the order of work, each collapsed", async () => {
     mockFetch();
+    window.localStorage.setItem(`etk-sheet-mode:${editor.user.id}`, "full");
     const { container } = render(<EtkSheet card={techcard()} principal={editor} onChange={() => undefined} task focus={{ positions: [5, 3] }} />);
     const list = await screen.findByLabelText("Операции задания");
     const items = Array.from(list.querySelectorAll<HTMLDetailsElement>(":scope > details"));
@@ -327,6 +328,15 @@ describe("task mode by ПФ", () => {
     expect(items.every((item) => !item.open)).toBe(true);
     expect(screen.queryByRole("navigation", { name: "Маршрут ЭТК" })).toBeNull();
     expect(container.querySelectorAll(".etk-op")).toHaveLength(2);
+    window.localStorage.removeItem(`etk-sheet-mode:${editor.user.id}`);
+  });
+
+  it("the same ПФ task in «У станка» holds a station sheet in each collapsed operation", async () => {
+    mockFetch();
+    const { container } = render(<EtkSheet card={techcard()} principal={editor} onChange={() => undefined} task focus={{ positions: [5, 3] }} />);
+    await screen.findByLabelText("Операции задания");
+    expect(container.querySelectorAll(".etk-st")).toHaveLength(2);
+    expect(container.querySelectorAll(".etk-op")).toHaveLength(0);
   });
 
   it("one operation in focus stays the single-operation view", async () => {
