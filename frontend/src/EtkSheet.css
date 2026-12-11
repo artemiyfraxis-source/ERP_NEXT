@@ -31,10 +31,13 @@
 .etk-toc-op.on .etk-toc-n { color: inherit; }
 .etk-toc-op small { display: block; color: var(--muted-foreground); font-weight: 400; font-size: 12px; }
 .etk-toc-select { position: static; max-height: none; padding: 0; border: 0; background: none; }
-.etk-toc-select label { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
-.etk-toc-select select { flex: 1; min-width: 0; }
+.etk-toc-select label { min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.etk-toc-select select { flex: 1; min-width: 0; max-width: 100%; box-sizing: border-box; }
 @media (pointer: coarse) { .etk-toc-op { min-height: 40px; } .etk-seg label, .etk-tabs button { min-height: 40px; display: inline-flex; align-items: center; } }
 
 /* Окно с листом ТК — на всю ширину экрана (макет: «окно на всю ширину»); контент листа сам не тянет окно вширь. */
 .page-window[data-size="table"]:has(.etk-sheet-shell) { width: 96vw; }
 .etk-open-sheet { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+/* Панели вкладок — по ширине окна: широкая схема ПФ листается внутри своей рамки, а не раздвигает лист. */
+.etk-sheet-shell { grid-template-columns: minmax(0, 1fr); }
+.etk-sheet-shell > [role="tabpanel"] { min-width: 0; }
