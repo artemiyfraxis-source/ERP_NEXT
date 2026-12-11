@@ -7,6 +7,7 @@
 import type { ProjectTechcard, TechcardRevision } from "./api";
 import { coreBackground } from "./CableCoreColors";
 import { etkFigure } from "./etkDraw";
+import { etkConfigOp } from "./etkPfArt";
 import { withCoreColors } from "./etkCoreColors";
 import { etkDocumentDesignation, operationKeyOf, printKit } from "./etkPrint";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
@@ -67,8 +68,8 @@ function pinsHtml(operation: Row, document: Row): string {
   return `<section class="box"><h2>${title}</h2><table class="t"><thead><tr><th class="n">Гнездо</th><th>Цвет</th><th>Провод</th><th class="n">Сеч., мм²</th>${anyLink ? "<th>Откуда → куда</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></section>`;
 }
 
-function stepsHtml(operation: Row): string {
-  const short = etkShortSteps(operation);
+function stepsHtml(operation: Row, document: Row): string {
+  const short = etkShortSteps(operation, etkConfigOp(document)(operation));
   if (!short.steps.length) return "";
   const items = short.steps.map((step) => {
     const split = !short.composed && step.tolerance ? etkStepTolerance(step.tolerance) : null;
@@ -78,8 +79,8 @@ function stepsHtml(operation: Row): string {
   return `<section class="box"><h2>Как делать</h2><ol class="steps">${items}</ol></section>`;
 }
 
-function checksHtml(operation: Row): string {
-  const rows = etkCheckRows(operation);
+function checksHtml(operation: Row, document: Row): string {
+  const rows = etkCheckRows(operation, undefined, etkConfigOp(document)(operation));
   if (!rows.length) return "";
   const body = rows.map((row) => {
     const norm = etkCheckNorm(row);
@@ -181,7 +182,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
     `<p class="meta"><span>операция ${number} из ${operations.length}</span>${pf ? `<span>${esc(pf)}</span>` : ""}${time.missing ? `<span>время: ${GAP}</span>` : `<b>${esc(time.text)}</b>`}</p>` +
     (figure || own ? `<div class="fig">${figure}${own}</div>` : "") +
     (numbers || pins ? `<div class="pair${numbers && pins ? "" : " one"}">${numbers}${pins}</div>` : "") +
-    stepsHtml(operation) + checksHtml(operation) +
+    stepsHtml(operation, document) + checksHtml(operation, document) +
     (handoff ? `<p class="hand"><b>Сдать:</b> ${esc(handoff.text.replace(/^Сдать:\s*/, ""))}</p>` : "") +
     toolingHtml(operation);
   return `<section class="op"><table class="frame"><thead><tr><td>${run}</td></tr></thead><tbody><tr><td>${body}</td></tr></tbody></table></section>`;

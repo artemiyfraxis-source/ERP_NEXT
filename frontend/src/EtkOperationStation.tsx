@@ -4,6 +4,7 @@ import { EtkFigureZoom } from "./EtkFigureZoom";
 import { ETK_NOT_SET, etkFigure } from "./etkDraw";
 import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
+import { etkConfigOp } from "./etkPfArt";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
@@ -162,8 +163,9 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   // Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с
   // номерами гнёзд таблица не про эту операцию.
   const pins = etkStationPins(operation);
-  const short = etkShortSteps(operation);
-  const checks = etkCheckRows(operation);
+  const generator = etkConfigOp(document)(operation);
+  const short = etkShortSteps(operation, generator);
+  const checks = etkCheckRows(operation, undefined, generator);
   const handoff = etkHandoff(operation, document);
   const time = etkStationTime(operation);
   const pf = etkOperationPf(document, operation, number);
