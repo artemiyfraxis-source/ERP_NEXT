@@ -1,0 +1,48 @@
+/* «Полный по СТО»: параметры операции на всю ширину карточки и «Ход операции» таблицей
+   «№ · Описание операции · Допуск · Основание». */
+
+/* Параметры: группы рядом (сторона А | общие | сторона В | провода), подпись слева и значение сразу за ней;
+   на узком экране группы встают друг под друга. */
+.etk-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 520px)); gap: 6px 28px; margin: 12px 0 0; padding: 10px 16px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-soft); }
+.etk-params section { min-width: 0; }
+.etk-params section > strong { display: block; margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); }
+.etk-params dl { margin: 0; display: grid; }
+.etk-params dl > div { display: grid; grid-template-columns: minmax(110px, 38%) minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 3px 0; border-top: 1px dotted var(--border); }
+.etk-params dl > div:first-child { border-top: 0; }
+.etk-params dt { font-size: 12px; color: var(--muted-foreground); }
+.etk-params dd { margin: 0; font-size: 16px; font-weight: 600; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.etk-params .etk-param-rows { align-items: start; }
+.etk-params .etk-param-rows dd { display: grid; gap: 2px; }
+.etk-params .etk-param-rows dd > span { display: flex; align-items: baseline; gap: 10px; }
+.etk-params .etk-param-rows small { min-width: 9em; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.etk-params-wires table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.etk-params-wires th, .etk-params-wires td { padding: 3px 10px 3px 0; border-top: 1px dotted var(--border); text-align: left; white-space: nowrap; }
+.etk-params-wires thead th { border-top: 0; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.etk-params-wires tbody th { font-weight: 400; }
+.etk-params-wires td { font-weight: 700; font-variant-numeric: tabular-nums; }
+.etk-params-wires .num { text-align: right; padding-right: 0; padding-left: 10px; }
+@media (max-width: 1100px) { .etk-params { grid-template-columns: minmax(0, 1fr); } }
+
+/* Ход операции: допуск — измеримая часть, основание — ссылка на норму, каждое своей колонкой. */
+.etk-op .etk-steps { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.45; }
+.etk-op .etk-steps th { padding: 4px 10px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-foreground); border-bottom: 1px solid var(--border); }
+.etk-op .etk-steps td { padding: 6px 10px; vertical-align: top; border-bottom: 1px solid var(--border); }
+.etk-op .etk-steps .num { width: 2.5em; text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.etk-op .etk-steps .etk-step-text { white-space: pre-line; }
+.etk-op .etk-steps th:nth-child(3), .etk-op .etk-steps td.etk-step-tol { width: 15%; min-width: 150px; }
+.etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-ref { width: 20%; min-width: 170px; }
+.etk-op .etk-steps tr.ctl td { background: var(--bg-red-1); }
+.etk-op .etk-steps tr.ctl td:first-child { border-left: 3px solid var(--ln-red-3); }
+.etk-op .etk-steps tr.chk td:first-child { border-left: 3px solid var(--border); }
+.etk-step-mark { margin-right: 8px; color: var(--tone-danger); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.etk-step-mark.neutral { color: var(--muted-foreground); font-weight: 600; text-transform: none; letter-spacing: 0; font-size: 12px; }
+.etk-step-tol dl { margin: 0; display: grid; gap: 2px; }
+.etk-step-tol dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.etk-step-tol dt { color: var(--muted-foreground); }
+.etk-step-tol dd { margin: 0; color: var(--foreground); }
+.etk-step-tol b { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.etk-step-tol.tone-danger dd { color: var(--tone-danger); font-weight: 600; }
+.etk-step-ref { color: var(--muted-foreground); }
+@media (max-width: 900px) {
+  .etk-op .etk-steps th:nth-child(3), .etk-op .etk-steps td.etk-step-tol, .etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-ref { min-width: 0; width: auto; }
+}

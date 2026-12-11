@@ -836,7 +836,7 @@ export function etkDrawCrimp(operation: Row): string {
     `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
     `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` +
     crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", calcHeight, edge) +
-    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? `${str(f.pullForce)} Н` : "", calcPull, edge);
+    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge);
   return svg(560, cy + 72, body);
 }
 
@@ -1190,15 +1190,18 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
   return svg(W, H, body);
 }
 
-/** Нет значения в БД.ТЕР — так и пишется (erp-screens: «не задано», не «?»); экран красит его тоном опасности. */
-export const ETK_NOT_SET = "не задано";
+/** Нет значения в карте — так и пишется (не «?» и не служебное «не задано»); экран красит его тоном опасности. */
+export const ETK_NOT_SET = "нет в карте";
+/** Значение, подставленное ERP вместо карты (жало и температура пайки), — пометка рядом с ним; в печати то же слово. */
+export const ETK_TYPICAL = "(типовое)";
 
-/** Норма обжима для чтения: «0,60 - 0,75» → «0,60–0,75», точка → запятая; старый «?» и «⚠ нет данных» — «не задано». */
+/** Норма обжима для чтения: «0,60 - 0,75» → «0,60–0,75», точка → запятая; старый «?», «⚠ нет данных» и «не задано» — «нет в карте». */
 export function crimpText(value: unknown): string {
   return str(value).trim()
     .replace(/(\d)\.(\d)/g, "$1,$2")
     .replace(/(\d)\s*[-–—]\s*(?=\d)/g, "$1–")
     .replace(/⚠\s*нет данных/gi, ETK_NOT_SET)
+    .replace(/не\s+задано/gi, ETK_NOT_SET)
     .replace(/(^|\s)\?(?=\s|$)/g, `$1${ETK_NOT_SET}`);
 }
 
@@ -1294,11 +1297,11 @@ function sideItems(operation: Row, end: "A" | "B"): EtkParam[] {
     out.push(["Разъём", [coaxKindTitle(coax), str(coax.connector).trim()].filter(Boolean).join(", ") || DASH]);
     // Геометрия разделки — только в эскизе (одно место для факта, план ЭТК п.5): здесь лишь разъём стороны.
   }
-  // Пайка: жало и температура — на стороне операции (по умолчанию ERP — помечено, технологу уточнить).
+  // Пайка: жало и температура — на стороне операции (значение ERP вместо карты — помечено «типовое»).
   const solder = solderMode(operation);
   if (solder && (operation.side === "B" ? "B" : "A") === end) {
-    out.push([solder.method === "bath" ? "Ванна" : "Жало", `${solder.tip}${solder.tipAssumed ? " (по умолчанию)" : ""}`],
-      ["Температура", `${solder.temperature}${solder.tolerance ? ` (${solder.tolerance})` : ""}${solder.temperatureAssumed ? " (по умолчанию)" : ""}`]);
+    out.push([solder.method === "bath" ? "Ванна" : "Жало", `${solder.tip}${solder.tipAssumed ? ` ${ETK_TYPICAL}` : ""}`],
+      ["Температура", `${solder.temperature}${solder.tolerance ? ` (${solder.tolerance})` : ""}${solder.temperatureAssumed ? ` ${ETK_TYPICAL}` : ""}`]);
   }
   return out;
 }
@@ -1311,12 +1314,12 @@ export function etkParams(operation: Row): EtkParams {
   if (!etkCrimpEnds(f).length) {
     if (f.applicator) common.push(["Аппликатор", crimpText(f.applicator)]);
     if ("crimpHeight" in f) common.push(["Высота обжима", f.crimpHeight ? `${crimpText(f.crimpHeight)} мм` : ETK_NOT_SET]);
-    if (f.pullForce) common.push(["Отрыв", `${crimpText(f.pullForce)} Н`]);
+    if (f.pullForce) common.push(["Отрыв", pullText(str(f.pullForce))]);
   }
   // Партия резки — провода разной длины: каждая длина со своим числом штук «180 мм ×3, 200 мм ×1», а не первая.
   const lengths = etkCutLengths(f);
-  if (lengths.length > 1) common.push(["Длина по КД", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
-  else if (f.lengthKd) common.push([f.finishedLength != null ? "Длина реза" : "Длина по КД", etkLengthKdText(f.lengthKd)]);
+  if (lengths.length > 1) common.push(["Длина реза", lengths.map(({ length, count }) => `${lengthText(length)} мм ×${lengthText(count)}`).join(", ")]);
+  else if (f.lengthKd) common.push(["Длина реза", etkLengthKdText(f.lengthKd)]);
   if (f.cutTolerance) common.push(["Допуск реза", etkTolerance(f.cutTolerance)]);
   // Диаметры провода приходят из БД.ПРОВ при сборке ЭТК (techcard_build.enrich_wire_diameters); нет в базе — «—», не выдумываем.
   const wires = list(f.wires), isWire = wires.length > 0 || /^cutWire/.test(str(operation.type)) || etkCrimpEnds(f).length > 0;
@@ -1352,7 +1355,7 @@ export function etkParams(operation: Row): EtkParams {
   if (f.shield && str(obj(f.shield).note)) common.push(["Экран", str(obj(f.shield).note)]);
   if (f.twist) {
     const twist = obj(f.twist);
-    common.push(["Шаг свивки", twist.pitch ? `${str(twist.pitch)} мм` : "по КД"], ["Пар", str(twist.count)]);
+    common.push(["Шаг свивки", twist.pitch ? `${str(twist.pitch)} мм` : ETK_NOT_SET], ["Пар", str(twist.count)]);
   }
   const times = obj(operation.times);
   const sec = (v: unknown) => Number(str(v).replace(",", ".")) || 0;

@@ -99,8 +99,8 @@ function TcTab({ assembly, principal, rebuild, changed, builtId }: { assembly: K
   const close = () => { if (dirty.current) setAskClose(true); else setWindowed(false); };
   return <>
     {builtId && <PendingLesson draftId={builtId} />}
-    {card.document && <div className="etk-open-sheet"><button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setWindowed(true)}>Открыть лист ТК</button></div>}
     <div hidden={windowed}><EtkSheet card={card} principal={principal} onRebuild={rebuild} setupUnits={setupUnits}
+      headActions={card.document ? <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setWindowed(true)}>Открыть лист ТК</button> : null}
       title={<><strong>{assembly.index}</strong> <span>{assembly.name}</span> <span className="muted">кол-во {assembly.run}</span></>}
       onChange={onChange} /></div>
     {windowed && <PageWindow label={`Лист ТК ${card.project} · ${card.item_index}`} size="table" close={close}>

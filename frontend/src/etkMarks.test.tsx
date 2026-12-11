@@ -62,9 +62,12 @@ it("a tube cutting step without a length shows «длина не задана» 
   render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
   await screen.findByText("Нарезать трубки в размер — станок резки трубок.");
   const tolerances = Array.from(document.querySelectorAll(".etk-step-tol dd"));
-  expect(tolerances.map((item) => item.textContent)).toEqual(["длина не задана", "Согласно КД"]);
-  expect(tolerances[0].closest("dl")).toHaveClass("tone-danger");
-  expect(tolerances[1].closest("dl")).not.toHaveClass("tone-danger");
+  expect(tolerances.map((item) => item.textContent)).toEqual(["длина не задана"]);
+  expect(tolerances[0].closest("td")).toHaveClass("tone-danger");
+  // «Согласно КД» — ссылка: колонка «Основание», не красная.
+  const reference = document.querySelectorAll(".etk-step-ref")[1];
+  expect(reference).toHaveTextContent("Согласно КД");
+  expect(reference).not.toHaveClass("tone-danger");
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   expect(buildPrintDocumentHtml("ТК", etkPrintPages(card, []))).toContain("⚠ длина не задана");
 });
@@ -235,14 +238,16 @@ it("shows the tolerances of the steps in a column of their own, a line per value
   ];
   render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
   await screen.findByText("Зачистить провод.");
-  const steps = Array.from(document.querySelectorAll(".etk-steps > li"));
-  const rows = (index: number) => Array.from(steps[index].querySelectorAll(".etk-step-tol > div")).map((row) =>
+  const steps = Array.from(document.querySelectorAll(".etk-steps tbody > tr"));
+  const rows = (index: number) => Array.from(steps[index].querySelectorAll(".etk-step-tol dl > div")).map((row) =>
     [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent, Array.from(row.querySelectorAll("b")).map((bold) => bold.textContent)]);
   expect(rows(0)).toEqual([["Сторона В", "2–3 мм", ["2–3 мм"]], ["Зазор", "0,5–1,5 мм", ["0,5–1,5 мм"]]]);
-  expect(rows(1)).toEqual([["Допуск", "± 10 °C", ["± 10 °C"]], ["Время", "≤ 2,0 сек", ["≤ 2,0 сек"]]]);
-  // Ссылка на стандарт — обычным текстом, без выделенных цифр; «-» — допуска нет.
-  expect(rows(2)).toEqual([["Основание", "IPC/WHMA-A-620F (Раздел 3)", []]]);
-  expect(steps[3].querySelector(".etk-step-tol")).toBeNull();
+  expect(rows(1)).toEqual([[undefined, "± 10 °C", ["± 10 °C"]], ["Время", "≤ 2,0 сек", ["≤ 2,0 сек"]]]);
+  // Ссылка на стандарт — своей колонкой «Основание», в «Допуске» её нет; «-» — допуска нет.
+  expect(rows(2)).toEqual([]);
+  expect(steps[2].querySelector(".etk-step-ref")).toHaveTextContent("IPC/WHMA-A-620F (Раздел 3)");
+  expect(steps[3].querySelector(".etk-step-tol")).toBeEmptyDOMElement();
+  expect(steps[3].querySelector(".etk-step-ref")).toBeEmptyDOMElement();
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
   expect(html).toContain("Сторона В: 2–3 мм\nЗазор: 0,5–1,5 мм");

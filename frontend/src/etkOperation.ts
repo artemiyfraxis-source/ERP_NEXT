@@ -84,7 +84,7 @@ export function shrinkRequirementLines(operation: Row): ShrinkRequirementLine[] 
     const material = obj(requirement.material), temperature = obj(requirement.temperature);
     const low = temperature.lower_c, high = temperature.upper_c;
     const missing = requirement.status !== "resolved" || (!finite(low) && !finite(high));
-    const value = missing ? "не задано — проверить" : finite(low) && finite(high)
+    const value = missing ? "нет в карте" : finite(low) && finite(high)
       ? (low === high ? number(low) : `${number(low)}…${number(high)}`) + " °C"
       : finite(low) ? `не ниже ${number(low)} °C` : `не выше ${number(high as number)} °C`;
     const source = [str(temperature.kind), str(temperature.document), temperature.page ? `стр. ${str(temperature.page)}` : ""].filter(Boolean).join(", ");

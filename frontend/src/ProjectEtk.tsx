@@ -18,7 +18,7 @@ import {
   type TaskMachineActions,
 } from "./api";
 import { DataTable } from "./DataTable";
-import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConnectionRows, etkPhysicalConfig, etkTubePlacementRows, etkContactSpecs, etkDrawHarness, etkDrawTubeCut, etkFigure, etkParams, type EtkParams, type EtkTopologyData } from "./etkDraw";
+import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConnectionRows, etkPhysicalConfig, etkTubePlacementRows, etkContactSpecs, etkDrawHarness, etkDrawTubeCut, etkFigure, etkParams, type EtkParam, type EtkParams, type EtkTopologyData } from "./etkDraw";
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
@@ -28,7 +28,7 @@ import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSu
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
-import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLabel, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
+import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
 import { printStationSheets } from "./etkPrintStation";
@@ -46,13 +46,15 @@ import { acceptedFromDocument, checkId, openDocumentWarnings, type AcceptedEntry
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
-import { EtkModeSwitch, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
+import { EtkPrintMenu, EtkModeSwitch, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
+import { etkIsMeasured, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfList } from "./EtkPfList";
 import "./etkEdit.css";
+import "./EtkOperationFull.css";
 import { coreBackground } from "./CableCoreColors";
 import { ETK_TO_TEMPLATE_CONFIRM, etkCardSourceNote } from "./etkCardSource";
 
@@ -307,36 +309,63 @@ function MarkMissing({ text }: { text: string }) {
   return <>{parts.map((part, index) => <Fragment key={index}>{part}{index < parts.length - 1 && <b className="tone-danger">{ETK_NOT_SET}</b>}</Fragment>)}</>;
 }
 
-/** Параметры операции в шапке: «Сторона А» | «Общие» | «Сторона В» (колонка стороны — только если конец обрабатывается).
- *  Значение крупно (планшет у станка), подпись мелко; «не задано» — тоном опасности. */
+/** Диаметры по проводам партии (etkParams, строки «провод → значение»): одна таблица «Провод · Внешний диаметр · Диаметр жилы»
+ *  вместо двух столбиков подписей; нет строк по проводам — таблицы нет, величины остаются в общем списке. */
+const WIRE_PARAMS = ["Внешний диаметр", "Диаметр жилы"] as const;
+function wireTable(items: EtkParam[]): { names: string[]; rows: Array<[string, string, string]> } | null {
+  const outer = items.find((item) => item[0] === WIRE_PARAMS[0] && item[2]?.length), core = items.find((item) => item[0] === WIRE_PARAMS[1] && item[2]?.length);
+  if (!outer || !core) return null;
+  const names = [...new Set([...(outer[2] ?? []), ...(core[2] ?? [])].map(([name]) => name))];
+  const at = (item: EtkParam, name: string) => item[2]?.find(([sub]) => sub === name)?.[1] ?? "—";
+  return { names: [...WIRE_PARAMS], rows: names.map((name) => [name, at(outer, name), at(core, name)]) };
+}
+
+/** Параметры операции в шапке: «Сторона А» | «Общие» | «Сторона В» рядом по ширине карточки (колонка стороны — только если
+ *  конец обрабатывается); подпись слева, значение сразу за ней. Провода партии с разными диаметрами — таблицей.
+ *  «Нет в карте» — тоном опасности. */
 function EtkParamBlock({ params }: { params: EtkParams }) {
   const [left, right] = [params.sides.find((side) => side.end === "A"), params.sides.find((side) => side.end === "B")];
-  const columns = [left && { key: "A", title: left.title, items: left.items }, { key: "common", title: "Общие", items: params.common },
+  const wires = wireTable(params.common);
+  const common = wires ? params.common.filter((item) => !(WIRE_PARAMS as readonly string[]).includes(item[0]) || !item[2]?.length) : params.common;
+  const columns = [left && { key: "A", title: left.title, items: left.items }, { key: "common", title: "Общие", items: common },
     right && { key: "B", title: right.title, items: right.items }].filter((column) => column && column.items.length);
-  if (!columns.length) return null;
-  return <div className="etk-params" aria-label="Параметры операции" style={{ gridTemplateColumns: `repeat(${columns.length}, minmax(0, 1fr))` }}>
+  if (!columns.length && !wires) return null;
+  return <div className="etk-params" aria-label="Параметры операции">
     {columns.map((column) => column && <section key={column.key} aria-label={column.title}>
       <strong>{column.title}</strong>
       <dl>{column.items.map(([label, value, rows]) => <div key={label} className={rows ? "etk-param-rows" : undefined}><dt>{label}</dt>
         <dd>{rows ? rows.map(([sub, line]) => <span key={sub}><small>{sub}</small><MarkMissing text={line} /></span>) : <MarkMissing text={value} />}</dd></div>)}</dl>
     </section>)}
+    {wires && <section aria-label="Провода" className="etk-params-wires">
+      <strong>Провода</strong>
+      <table><thead><tr><th scope="col">Провод</th>{wires.names.map((name) => <th key={name} scope="col" className="num">{name}</th>)}</tr></thead>
+        <tbody>{wires.rows.map(([name, outer, core]) => <tr key={name}><th scope="row">{name}</th>
+          <td className="num"><MarkMissing text={outer} /></td><td className="num"><MarkMissing text={core} /></td></tr>)}</tbody></table>
+    </section>}
   </div>;
 }
 
-/** Допуск шага, которого нет в данных («длина не задана» у нарезки трубок-маркеров) — красным, как «не задано» пайки. */
+/** Допуск шага, которого нет в данных («длина не задана» у нарезки трубок-маркеров) — красным. */
 const NOT_SET = /не задан/i;
 
-/** Допуск шага — колонкой справа, тем же размером, что текст шага (планшет у станка): строка на значение, подпись
- *  слева, цифры жирно; ссылка на стандарт — обычным текстом. Допуска нет в данных («не задан») — тоном опасности. */
-function StepTolerance({ text }: { text?: string }) {
-  const lines = etkToleranceLines(text);
-  if (!lines.length) return null;
-  return <dl className={`etk-step-tol${NOT_SET.test(text || "") ? " tone-danger" : ""}`} aria-label="Допуск">
-    {lines.map((line, index) => <div key={index}>
-      <dt>{!line.label || /^допуск$/i.test(line.label) ? etkToleranceLabel(line.value) : line.label}</dt>
-      <dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
-    </div>)}
-  </dl>;
+/** Строка шага «Хода операции» полного листа: допуск — измеримая часть (число, ±, ≥/≤, диапазон, единица), основание —
+ *  ссылка на норму (ГОСТ, IPC, СТО, п. …) отдельной колонкой. Контроль с измеряемой величиной — красная метка «Контроль»,
+ *  проверка без числа — нейтральная «проверка». */
+function StepRow({ step, index }: { step: EtkStep; index: number }) {
+  const split = etkSplitTolerance(step.tolerance), warn = NOT_SET.test(step.tolerance || "");
+  const control = String(step.kind || "").trim() === "Контроль";
+  const tolerance = split.tolerance || (warn ? String(step.tolerance || "").trim() : "");
+  const reference = warn && !split.tolerance ? "" : split.reference;
+  const lines = (text: string) => etkToleranceLines(text);
+  return <tr className={control ? (etkIsMeasured(step) ? "ctl" : "chk") : undefined}>
+    <td className="num">{index + 1}</td>
+    <td className="etk-step-text">{control ? (etkIsMeasured(step) ? <span className="etk-step-mark">Контроль</span> : <span className="etk-step-mark neutral">проверка</span>)
+      : step.kind && step.kind !== "Операция" && <span className="etk-step-mark">{step.kind}</span>}{step.text}</td>
+    <td className={`etk-step-tol${warn ? " tone-danger" : ""}`}>{tolerance && <dl aria-label="Допуск">{lines(tolerance).map((line, index) => <div key={index}>
+      {line.label && <dt>{line.label}</dt>}<dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
+    </div>)}</dl>}</td>
+    <td className="etk-step-ref">{reference && reference.split(/;\s+/).map((part, index) => <div key={index}>{part}</div>)}</td>
+  </tr>;
 }
 
 /** Номера изделий задания для «№ изделия» в надписях и печать их списка; вне задания — нет (номер «по партии»). */
@@ -432,12 +461,10 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
         poolUnits={setupUnits?.filter((item) => item.etk_position === (operation.position || number))} />
     </EtkSection>
     {operation.card?.steps?.length ? <EtkSection label="Ход операции" number={next()}>
-      {operation.card?.steps?.length ? <ol className="etk-steps">{operation.card.steps.map((step, index) =>
-        <li key={`${step.number}:${index}`} className={step.kind && step.kind !== "Операция" ? "ctl" : ""}>
-          <div className="etk-step"><div className="etk-step-text">{step.kind && step.kind !== "Операция" && <span>{step.kind}</span>}{step.text}</div>
-            <StepTolerance text={step.tolerance} /></div>
-        </li>
-      )}</ol> : null}</EtkSection> : null}
+      <table className="etk-steps" aria-label="Ход операции">
+        <thead><tr><th scope="col" className="num">№</th><th scope="col">Описание операции</th><th scope="col">Допуск</th><th scope="col">Основание</th></tr></thead>
+        <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
+      </table></EtkSection> : null}
     {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} />}
     {(figure || sketch) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
@@ -522,9 +549,9 @@ function stationPfArt(card: ProjectTechcard, list: EtkOperation[], position: num
   return art && (art.main || art.layers) ? { group, art } : null;
 }
 
-/** Режим пайки: жало и температура обязательны. Не из карты операции — помечено «по умолчанию ERP». */
+/** Режим пайки: жало и температура обязательны. Не из карты операции — помечено «типовое». */
 function SolderPanel({ mode }: { mode: SolderMode }) {
-  const assumed = <span className="etk-assumed" title="В карте операции не указано — значение по умолчанию ERP для Sn63Pb37. Уточнить технологу и вписать в карту операции.">по умолчанию, уточнить</span>;
+  const assumed = <span className="etk-assumed" title="В карте операции не указано — типовое значение ERP для Sn63Pb37.">типовое</span>;
   return <div className="etk-solder" aria-label="Режим пайки">
     <div><small>{mode.method === "bath" ? "Паяльник" : "Жало паяльника"}</small><b>{mode.tip}</b>{mode.tipAssumed && assumed}</div>
     <div><small>{mode.method === "bath" ? "Температура ванны" : mode.method === "induction" ? "Нагрев" : "Температура жала"}</small>
@@ -1069,10 +1096,12 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
+export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, headActions, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
   allowMachineLoad?: boolean;
   /** Окно хозяина уже показывает изделие, проект и статус: шапка листа — только ревизия, тираж и действия, в одну строку с вкладками. */
   compactHead?: boolean;
+  /** Кнопка хозяина листа в группе действий шапки (карточка проекта: «Открыть лист ТК»). */
+  headActions?: ReactNode;
   /** Есть ли на листе набранная и не сохранённая правка (окно «Править операцию», размеры зачистки): true, пока есть;
    *  false после сохранения, отмены, смены карты и закрытия листа. Окно ЭТК снаружи спрашивает по нему перед закрытием. */
   onDirtyChange?: (dirty: boolean) => void;
@@ -1211,10 +1240,13 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     return markingTaskSource(taskId, focus);
   }
 
+  const printFullSet = () => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
+    stdFigures ? { index: stdFigures, base: window.location.origin } : null, units));
   const actions = <>
-      {canPrint && list.length > 0 && <button className="secondary small etk-print-btn" onClick={() => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
-        stdFigures ? { index: stdFigures, base: window.location.origin } : null, units))}>Печать / PDF</button>}
-      {canPrint && !task && !bench && list.length > 0 && <button type="button" className="secondary small" onClick={() => printSheets()}>Листы операций</button>}
+      {headActions}
+      {canPrint && list.length > 0 && (!task && !bench
+        ? <EtkPrintMenu items={[{ label: "Комплект ТД (полный)", run: printFullSet }, { label: "Листы операций", run: () => printSheets() }]} />
+        : <button className="secondary small etk-print-btn" onClick={printFullSet}>Печать / PDF</button>)}
       {canPrint && taskId && labelsPage && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMarkingOpen(true)}>Печать надписей</button>}
       {canGenerate && onRebuild && <button className="secondary small" onClick={onRebuild}>Пересобрать</button>}
       {canEdit && !issued && card.document && <button className="primary small" disabled={busy || goneProject}

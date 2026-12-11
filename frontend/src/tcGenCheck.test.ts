@@ -60,19 +60,19 @@ describe("шаг «Проверка» генератора (RD9)", () => {
     expect(kitArt("SXH-001T-P0.6 × 8 — контакт")).toBe("SXH-001T-P0.6");
   });
 
-  it("«Нет нормы обжима»: в ЭТК — «не задано», как она печатает, и «Открыть терминал…» в строке", () => {
+  it("«Нет нормы обжима»: в ЭТК — «нет в карте», как она печатает, и «Открыть терминал…» в строке", () => {
     const [item] = collectChecks({ preview: { warnings: ["Операция 2 (PRS_TERM): нет нормы терминала SXH-001T-P0.6 для 0,5 мм² (20 AWG)"], operations: [], hasRoute: true } });
-    expect(item.text).toContain("высота обжима будет «не задано»");
+    expect(item.text).toContain("высота обжима будет «нет в карте»");
     expect(item.text).not.toContain("нет в базе");
     expect(item).toMatchObject({ target: { kind: "terminal", art: "SXH-001T-P0.6" }, fixLabel: "Открыть терминал…" });
   });
 
-  it("«Норма обжима расчётная» (владелец 10.12.2026): текст сервера как есть, без «не задано», принимается по своему ключу", () => {
+  it("«Норма обжима расчётная» (владелец 10.12.2026): текст сервера как есть, без «нет в карте», принимается по своему ключу", () => {
     const text = "Операция 2 (CUT_WIRE+1crimp): норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; подтвердить на пробных образцах";
     const [item] = collectChecks({ opLabels: ["Резка", "Резка и опрессовка"], preview: { warnings: [text], operations: [], hasRoute: true } });
     expect(item.title).toBe("Норма обжима расчётная");
     expect(item.text).toBe("Операция 2 «Резка и опрессовка»: норма терминала SYM-001T-P0.6 для 0,5 мм² (20 AWG) расчётная, вне диапазона производителя — высота обжима от 22 AWG +10 %, отрыв по сечению, как у других контактов JST; подтвердить на пробных образцах.");
-    expect(item.text).not.toContain("не задано");
+    expect(item.text).not.toContain("нет в карте");
     expect(item).toMatchObject({ id: checkId(text), level: "warn", target: { kind: "terminal", art: "SYM-001T-P0.6" } });
   });
 

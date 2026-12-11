@@ -54,7 +54,7 @@ it("opens «Править операцию» in place of the sheet, titled by t
   fireEvent.click(await screen.findByRole("button", { name: "Править операцию" }));
   const win = screen.getByRole("region", { name: "Правка операции 1 «Резка»" });
   expect(screen.queryByRole("dialog")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Печать / PDF" })).toBeNull();  // the rest of the sheet is hidden meanwhile
+  expect(screen.queryByRole("button", { name: "Печать ▾" })).toBeNull();  // the rest of the sheet is hidden meanwhile
   expect(within(win).getByText("614К.1 · КБ2 · ревизия 1")).toBeInTheDocument();
   expect(win).not.toHaveTextContent("CUT_WIRE_auto");
   expect(within(win).getByRole("heading", { level: 2 })).toHaveAttribute("title", "Карта операции CUT_WIRE_auto");

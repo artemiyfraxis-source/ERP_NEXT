@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectTechcard } from "./api";
 import { etkPfGroups, type EtkPfOperation } from "./etkRoute";
 import { ETK_SHEET_MODES, useEtkSheetMode } from "./etkSheetMode";
@@ -12,6 +12,39 @@ import "./EtkSheet.css";
 export function EtkSheetRoot({ children, shell = false }: { children: ReactNode; shell?: boolean }) {
   const { mode } = useEtkSheetMode();
   return <div className={shell ? "etk-sheet etk-sheet-shell" : "etk-sheet"} data-etk-mode={mode}>{children}</div>;
+}
+
+/** Кнопка «Печать ▾» шапки листа: пункты — печать комплекта и листов операций. Enter/Пробел и ↓ открывают, стрелки ходят по пунктам,
+ *  Esc закрывает и возвращает фокус на кнопку. Вид — общий `more-menu` (как «Ещё ▾» карточки проекта). */
+export function EtkPrintMenu({ items }: { items: Array<{ label: string; run: () => void }> }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const away = (event: MouseEvent) => { if (root.current && !root.current.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener("mousedown", away);
+    return () => document.removeEventListener("mousedown", away);
+  }, [open]);
+  useEffect(() => { if (open) root.current?.querySelector<HTMLButtonElement>("[role=menuitem]")?.focus(); }, [open]);
+  const close = (focus: boolean) => { setOpen(false); if (focus) trigger.current?.focus(); };
+  function move(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") { event.preventDefault(); close(true); return; }
+    if (event.key === "Tab") { close(false); return; }
+    const list = Array.from(root.current?.querySelectorAll<HTMLButtonElement>("[role=menuitem]") ?? []);
+    const at = list.indexOf(document.activeElement as HTMLButtonElement);
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    const target = event.key === "Home" ? 0 : event.key === "End" ? list.length - 1 : step ? (at + step + list.length) % list.length : -1;
+    if (target < 0) return;
+    event.preventDefault();
+    list[target]?.focus();
+  }
+  return <div className="more-menu etk-print-menu" ref={root} onKeyDown={move}>
+    <button type="button" ref={trigger} className="secondary small" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)}
+      onKeyDown={(event) => { if (event.key === "ArrowDown" && !open) { event.preventDefault(); setOpen(true); } }}>Печать ▾</button>
+    {open && <div className="more-menu-list" role="menu">{items.map((item) =>
+      <button key={item.label} type="button" role="menuitem" onClick={() => { close(true); item.run(); }}>{item.label}</button>)}</div>}
+  </div>;
 }
 
 export type EtkSheetTab = "ops" | "scheme" | "td" | "journal";
