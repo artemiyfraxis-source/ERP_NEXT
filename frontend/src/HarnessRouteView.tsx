@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ApiError, failureText, harnessApi, techcardsApi, type HarnessRouteDraft, type HarnessRouteRead } from "./api";
+import { minutesText } from "./durationText";
 import { formatMinutes } from "./etkRoute";
 import { formatMoment } from "./format";
 import { harnessDrawing } from "./harness/drawing";
@@ -306,7 +307,7 @@ export function HarnessRouteView({ project, index, canEdit, onOpenDrawing, clien
         onRemoveLink={canEdit ? confirmRemoveLink : undefined}
         onRemoveCard={canEdit ? confirmRemoveCard : undefined}
         onAutoLayout={canEdit ? () => change(autoLayout) : undefined}
-        tools={<span className="hr-sum">{nodes.length} {pluralRu(nodes.length, "карточка", "карточки", "карточек")} · {doc.edges.length} {pluralRu(doc.edges.length, "связь", "связи", "связей")} · {formatMinutes(total)} мин{read.complete ? "" : <span className="tone-warn"> · нет финала со всеми частями чертежа</span>}</span>} />
+        tools={<span className="hr-sum">{nodes.length} {pluralRu(nodes.length, "карточка", "карточки", "карточек")} · {doc.edges.length} {pluralRu(doc.edges.length, "связь", "связи", "связей")} · {minutesText(total) || "—"}{read.complete ? "" : <span className="tone-warn"> · нет финала со всеми частями чертежа</span>}</span>} />
       {preview ? <DraftPreview preview={preview} index={index} saving={filling === "save"} onSave={() => void saveDraft()} onClose={() => setPreview(null)} />
         : <CardPanel node={node} doc={doc} items={items} canEdit={canEdit} library={library} onClose={() => setSelected(null)}
           onChange={(edit) => change(edit)} onRemove={confirmRemoveCard} />}
@@ -353,7 +354,7 @@ function CardPanel({ node, doc, items, canEdit, library, onClose, onChange, onRe
           onChange={(event) => set({ quantity: Math.max(1, Math.round(num(event.target.value, 1))) })} /></label>
     </div>
     <section className="hr-section" aria-label="Операции карточки">
-      <h3>Операции <span className="muted">· {formatMinutes(nodeMinutes(node))} мин</span></h3>
+      <h3>Операции <span className="muted">· {minutesText(nodeMinutes(node)) || "—"}</span></h3>
       {ops.map((op) => <div className="hr-op" key={op.id}>
         <input className="hr-op-name" aria-label="Название операции" value={op.title} disabled={!canEdit} title={op.code ? `Карта ${op.code}` : undefined}
           onChange={(event) => setOp(op.id, { title: event.target.value })} />
@@ -370,7 +371,7 @@ function CardPanel({ node, doc, items, canEdit, library, onClose, onChange, onRe
           <label className="hr-num">мм/мин<input type="number" min={1} step="any" value={op.speedMmPerMinute} disabled={!canEdit} aria-label={`Скорость, мм/мин: ${op.title}`} onChange={(event) => setOp(op.id, { speedMmPerMinute: num(event.target.value, 1) })} /></label>
           <label className="hr-num">чел.<input type="number" min={1} step={1} value={op.employees} disabled={!canEdit} aria-label={`Сотрудников: ${op.title}`} onChange={(event) => setOp(op.id, { employees: Math.max(1, Math.round(num(event.target.value, 1))) })} /></label>
         </>}
-        <span className="hr-op-time">{formatMinutes(operationMinutes(op))} мин</span>
+        <span className="hr-op-time">{minutesText(operationMinutes(op)) || "—"}</span>
       </div>)}
       {!ops.length && <p className="hr-hint">Операций нет — добавьте из библиотеки.</p>}
       {canEdit && <LibraryAdd library={library} onPick={(card) => set({ operations: [...ops, libraryOperation(card)] })}
@@ -442,7 +443,7 @@ function DraftPreview({ preview, index, saving, onSave, onClose }: {
       <strong>Техкарта {index} из маршрута</strong>
       <button type="button" className="hr-link" onClick={onClose}>Закрыть</button>
     </div>
-    <span className="hr-sum">{preview.operations} {pluralRu(preview.operations, "операция", "операции", "операций")} · {blocks.length} {pluralRu(blocks.length, "блок", "блока", "блоков")} · {formatMinutes(total)} мин на жгут · маршрут ред. {preview.revision}</span>
+    <span className="hr-sum">{preview.operations} {pluralRu(preview.operations, "операция", "операции", "операций")} · {blocks.length} {pluralRu(blocks.length, "блок", "блока", "блоков")} · {minutesText(total) || "—"} на жгут · маршрут ред. {preview.revision}</span>
     <div className="hr-add">
       <button type="button" className="primary small" disabled={saving} onClick={onSave}>{saving ? "Сохраняю…" : "Сохранить черновик техкарты"}</button>
       <button type="button" className="secondary small" disabled={saving} onClick={onClose}>Отмена</button>
@@ -458,7 +459,7 @@ function DraftPreview({ preview, index, saving, onSave, onClose }: {
         {inputs.length > 0 && <span className="hr-sum">из: {inputs.join(", ")}</span>}
         {block.ops.map((position) => <div className="hr-row" key={position}>
           <span>{position}. {ops[position - 1]?.label ?? `Операция ${position}`}</span>
-          <span className="hr-sum">{formatMinutes(minutes(position))} мин</span>
+          <span className="hr-sum">{minutesText(minutes(position)) || "—"}</span>
         </div>)}
       </section>;
     })}

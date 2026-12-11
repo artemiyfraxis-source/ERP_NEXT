@@ -436,7 +436,8 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
   await waitFor(() => expect(win.print).toHaveBeenCalled());
   const html = written.join("");
   expect(html).toContain("Технологическая карта сборки");
-  expect(html).toContain("ТК.P-100.CUT_WIRE_auto");
+  expect(html).toContain("ТК.P-100.01.01");
+  expect(html).not.toContain("CUT_WIRE_auto");
   expect(html).toContain("Операция 2. Опрессовка терминалов — XS1");
   expect(html).toContain("Автомат резки");
   expect(html).toContain("Первая выдача");

@@ -187,7 +187,7 @@ describe("«Маршрут КБn» в карточке проекта", () => {
     fireEvent.click(screen.getByRole("button", { name: "Заполнить техкарту" }));
     const panel = await screen.findByRole("complementary", { name: "Техкарта из маршрута" });
     expect(client.routeDraft).toHaveBeenCalledWith("708К.4", "КБ1", 4, true);
-    expect(panel).toHaveTextContent("4 операции · 3 блока · 10,5 мин на жгут · маршрут ред. 4");
+    expect(panel).toHaveTextContent("4 операции · 3 блока · 11 мин на жгут · маршрут ред. 4");
     expect(within(panel).getByRole("status")).toHaveTextContent("Маршрут построен на чертеже ред. 1, чертёж уже ред. 2 — сверьте карточкиНе заполнен ход операции: операции 2, 3");
     const assembly = within(panel).getByRole("region", { name: "Блок «Сборка жгута»" });
     expect(assembly).toHaveTextContent("из: Нарезанные провода × 4");

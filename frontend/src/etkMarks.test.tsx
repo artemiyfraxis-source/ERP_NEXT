@@ -285,14 +285,16 @@ it("a label print shows the noun «Напечатанные этикетки», 
   expect(html).toMatch(/Результат[\s\S]*Напечатанные этикетки[\s\S]*Что напечатано[\s\S]*Что маркируем[\s\S]*Итого: 2 вида, 30 шт\./);
 });
 
-it("an unknown operation norm prints «не задано» in the route, never an empty or zero cell", () => {
+it("an unknown operation norm prints «—» in the route, never an empty or zero cell", () => {
   const card = techcard({});
   const operation = (card.document as { operations: Array<Record<string, unknown>> }).operations[0];
   operation.times = { operation_seconds: "", setup_seconds: "" };
-  expect(buildPrintDocumentHtml("ТК", etkPrintPages(card, []))).toMatch(/<td>не задано<\/td>/);
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
+  expect(html).toMatch(/<td>—<\/td><td>—<\/td><\/tr>/);
+  expect(html).not.toContain("не задано");
 });
 
-it("the unserialised print footer spans every column, an install hides the empty-input line, and a missing time key prints «не задано»", async () => {
+it("the unserialised print footer spans every column, an install hides the empty-input line, and a missing time key prints «—»", async () => {
   vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
     new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const print = techcard({ marks });
@@ -316,7 +318,8 @@ it("the unserialised print footer spans every column, an install hides the empty
   expect(screen.queryByText(/на входе нет/)).toBeNull();
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(install, []));
   expect(html).not.toContain("на входе нет");
-  expect(html).toMatch(/<td>не задано<\/td>/);
+  expect(html).toMatch(/<td>—<\/td>/);
+  expect(html).not.toContain("не задано");
 });
 
 it("«Надеть метки» (10.12): the fitting operation shows its marks as «Места установки меток» in Input, on screen and in print", async () => {
