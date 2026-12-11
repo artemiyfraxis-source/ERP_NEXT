@@ -630,7 +630,7 @@ const QUANTITIES: Quantity[] = [
   { test: (text) => etkMeasuresText(text, ETK_CHECK_HEIGHT), what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: (text) => etkMeasuresText(text, ETK_CHECK_PULL), what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
   { test: (text) => /длин\S*\s+L(?![\p{L}])/iu.test(text), what: "Длина отрезка", tool: /линейк|рулетк/i, norm: pieceLengthNorm },
-  { test: (text) => /длин\S*\s+и\s+положени\S*\s+(?:трубк|гофр)/i.test(text), what: "Длина и положение", tool: /лент\S*\s+измерит|рулетк|линейк/i, norm: sleeveLengthNorm },
+  { test: (text) => /длин\S*\s+и\s+положени\S*\s+(?:трубк|гофр)|длин\S*\s+(?:трубк|гофр)\S*\s+L(?![\p{L}])/iu.test(text), what: "Длина и положение", tool: /лент\S*\s+измерит|рулетк|линейк/i, norm: sleeveLengthNorm },
   { test: (text) => /шаг\S*\s+(?:скрутк|свивк)/i.test(text), what: "Шаг свивки", tool: /линейк/i, norm: pitchNorm },
 ];
 
