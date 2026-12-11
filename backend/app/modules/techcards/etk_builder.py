@@ -468,13 +468,14 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
 # means nothing on other projects' cards); said once — a card that already says it (КБ3 with the mark) is left as is.
 XT90_SOLDER_CODE = "SDR_XT90"
 XT90_HOLD_RE = re.compile(r"корпус не зажимать", re.IGNORECASE)
+XT90_VICE_RE = re.compile(r"(?<![а-яё])тиск", re.IGNORECASE)  # any wording about a vice, not «оттиск»
 XT90_NO_VICE = "тиски не применять — следы сжатия на корпусе мешают установке заглушки"
 
 
 def _xt90_no_vice(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """«…корпус не зажимать, тиски не применять — …» in the fixing step of the card; a card without that wording gets
     its own step after the fixing step (before the first one when none says «Закрепить»). Already said — unchanged."""
-    if any("тиски не применять" in str(step.get("text") or "").lower() for step in steps):
+    if any(XT90_VICE_RE.search(str(step.get("text") or "")) for step in steps):  # «без тисков», «тиски не использовать»…
         return steps
     for index, step in enumerate(steps):
         text = str(step.get("text") or "")
@@ -1523,7 +1524,10 @@ def _components(
         return []
     # Опрессовка центрального контакта (владелец 19.10): её вход — разъём своей стороны, какой бы картой она ни шла
     # (своя PRS_PIN_coax с 19.11; сохранённые маршруты до переноса — прежняя PRS_SLEEVE_coax).
-    own_material = manual and operation_type == "insWrap" and not op.get("wrapCut") and bool(op.get("wrapArt") or op.get("wrapName"))
+    # A PVC / corrugated tube put on without a cut of its own (simple assembly) issues its metres here in every mode: its
+    # cards (INS_TUT, INS_гофра_неразрез) carry no kit rows. With a cut (complex) the cut issues them — none here.
+    own_material = (manual or _sleeve_kind(op) in {"tube", "corrugated"}) and operation_type == "insWrap" \
+        and not op.get("wrapCut") and bool(op.get("wrapArt") or op.get("wrapName"))
     if code in NO_COMPONENTS and operation_type != "coaxPinCrimp" and not own_material:
         return []
     if operation_type in {"cutWire", "cutWireStrip", "cutWireCrimp"}:

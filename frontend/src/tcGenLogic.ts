@@ -800,20 +800,32 @@ const PROTECT_TUBE_RE_ = /тсп[\s-]*\d|стеклотруб/i;
 export type SleeveKind = "braid" | "tube" | "corrugated";
 export const PVC_TUBE_RE_ = /кембрик|(?<![а-яёa-z])тв[\s-]*\d{2}(?!\d)|трубк[аи]\s+пвх|пвх[\s-]*трубк/i;
 export const CORRUGATED_RE_ = /гофр/i;
+/** Термоусадка словами: «термоусадочная», ТУТ, ТТК — такая трубка ПВХ («ТУТ ПВХ», «Трубка ПВХ термоусадочная 6/3») — ТУТ. */
+const SHRINK_WORD_RE_ = /термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i;
+/** Кабель с гофрированной оболочкой («…с гофрированной медной трубой») — не гофра-рукав. */
+const CABLE_WORD_RE_ = /^\s*(?:кабель|провод)(?![а-яё])/i;
+/** Защитная трубка ПВХ по тексту: кембрик, ТВ-nn, «трубка ПВХ» — кроме термоусадочной. */
+const isPvcText_ = (s: string) => PVC_TUBE_RE_.test(s) && !SHRINK_WORD_RE_.test(s);
+/** Гофра по тексту — кроме кабеля и провода. */
+const isCorrugatedText_ = (s: string, c?: Comp) => CORRUGATED_RE_.test(s)
+  && !(c && (/провод|кабель|wire|cable/i.test(c.type || "") || CABLE_WORD_RE_.test(c.title || "") || CABLE_WORD_RE_.test(c.name || "")));
 /** Не термоусадка, хоть и «трубка»: стеклотрубка, трубка ПВХ, гофра — в ТУТ на пайку и на жгут не идут. */
-const NOT_SHRINK_RE_ = new RegExp(`${PROTECT_TUBE_RE_.source}|${PVC_TUBE_RE_.source}|${CORRUGATED_RE_.source}`, "i");
+const notShrink_ = (s: string) => PROTECT_TUBE_RE_.test(s) || isPvcText_(s) || isCorrugatedText_(s);
 const compText_ = (c: Comp) => `${c.type || ""} ${c.name || ""} ${c.art || ""} ${c.title || ""}`;
 /** Группа материала БД.МАТ по наименованию или артикулу позиции состава ("" — нет в справочнике). */
 const matGroupOf_ = (c: Comp, mats: MarkMat[]) => {
   const keys = [c.name, c.art, c.title].map((t) => (t || "").trim().toLowerCase()).filter(Boolean);
   return mats.find((m) => keys.includes(m.name.trim().toLowerCase()) || (!!m.art && keys.includes(m.art.trim().toLowerCase())))?.group || "";
 };
-/** Вид рукава по материалу: артикул оплётки (XP-3, «оплётка») — оплётка; гофра; трубка ПВХ; иначе — оплётка, как до 11.12. */
+/** Вид рукава по материалу: артикул оплётки (XP-3, «оплётка») — оплётка; группа БД.МАТ, если известна (кембрик — трубка
+ *  ПВХ, гофра — гофра, прочие — как до 11.12); иначе по тексту: гофра (не кабель), трубка ПВХ (не термоусадочная); иначе —
+ *  оплётка, как до 11.12. */
 export function sleeveKindOf_(c: Comp | null | undefined, mats: MarkMat[] = []): SleeveKind {
   if (!c || isBraidComp_(c)) return "braid";
   const text = compText_(c), group = matGroupOf_(c, mats);
-  if (CORRUGATED_RE_.test(text) || /гофр|corrugated/i.test(group)) return "corrugated";
-  if (PVC_TUBE_RE_.test(text) || /кембрик|cambric/i.test(group)) return "tube";
+  if (group) return /гофр|corrugated/i.test(group) ? "corrugated" : /кембрик|cambric/i.test(group) ? "tube" : "braid";
+  if (isCorrugatedText_(text, c)) return "corrugated";
+  if (isPvcText_(text)) return "tube";
   return "braid";
 }
 /** Слова и карты рукава: резка, надевание, именительный («Оплётка XP-3 300 мм») и винительный («Надеть оплётку»). */
@@ -1540,7 +1552,7 @@ export function makeGen(D: GenData, S: GenState) {
   function bomTut_() {
     const all = comps().filter((c) => {
       const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
-      return /тут|ттк|термоусад|трубк|shrink/i.test(s) && !NOT_SHRINK_RE_.test(s);
+      return /тут|ттк|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
     });
     const plain = all.filter((c) => !/ттк/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
     return plain[0] || all[0] || null;
@@ -1548,7 +1560,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Строки листа, годные в термоусадку поверх разъёма: ТТК и ТУТ (без защитных трубок). */
   function shrinkCandidates_() {
     return comps().filter((c) => /тут|ттк|термоусад|shrink/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`)
-      && !NOT_SHRINK_RE_.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
+      && !notShrink_(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
   }
   const tubeDia_ = (c: Comp) => { const m = /(\d+(?:[.,]\d+)?)\s*\/\s*\d/.exec(`${c.name || ""} ${c.art || ""}`); return m ? parseDecimal_(m[1]) : 99; };
   const byTubeDia_ = (list: Comp[]) => list.slice().sort((a, b) => tubeDia_(a) - tubeDia_(b));
@@ -1652,7 +1664,7 @@ export function makeGen(D: GenData, S: GenState) {
     const connSleeves = new Set([...S.endpoints.map((e) => shrinkOf_(e)?.comp), ...jacketShrinkItems_().map((x) => x.comp)].filter(Boolean));
     return comps().filter((c) => {
       const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
-      return c !== solderTut && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !NOT_SHRINK_RE_.test(s);
+      return c !== solderTut && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
     });
   }
   const rjEndsInBom_ = () => comps().filter((c) => /^соед/i.test(c.type || "") && isRjConn_(c))
@@ -5418,7 +5430,7 @@ export function makeGen(D: GenData, S: GenState) {
       const re = new RegExp(/лент|оплет|оплёт|рукав|braid|sleeve|wrap|/.source + PROTECT_TUBE_RE_.source, "i");
       const hit = (c: Comp) => re.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`) || isBraidComp_(c);
       // Трубка ПВХ и гофра — в выборе слоя, но не подставляются сами: кембрик в составе бывает и под метки, и на жилу.
-      const sleeve = (c: Comp) => (PVC_TUBE_RE_.test(compText_(c)) || CORRUGATED_RE_.test(compText_(c))) && !/маркир/i.test(compText_(c));
+      const sleeve = (c: Comp) => (isPvcText_(compText_(c)) || isCorrugatedText_(compText_(c), c)) && !/маркир/i.test(compText_(c));
       const list = comps().filter((c) => hit(c) || sleeve(c) || /^др/i.test(c.type || ""));
       const autos = list.filter(hit).filter((c) => !(/медн/i.test(`${c.name || ""} ${c.art || ""}`) && rjCableCat_() === "cat5"));
       return { list, autos };

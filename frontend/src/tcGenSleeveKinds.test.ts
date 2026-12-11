@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { initState, makeGen, sleeveKindOf_, type Comp, type GenData, type GenState, type OpSpec } from "./tcGenLogic";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
+import pvcSample from "../../backend/tests/techcards/generator_pvc_tube_config.json";
 
 /*
  * Протокол 663К.2 от 09.12 (владелец 11.12): защитная трубка ПВХ «ТВ-50 8,0 черная» на жгут шла оплёткой — «Резка
@@ -41,6 +42,20 @@ describe("вид рукава по материалу", () => {
     expect(sleeveKindOf_(odd)).toBe("braid");
     expect(sleeveKindOf_(odd, [{ name: "ZX-8 черн.", group: "кембрик", unit: "м" }])).toBe("tube");
     expect(sleeveKindOf_(odd, [{ name: "Другое", art: "ZX-8 черн.", group: "гофра", unit: "м" }])).toBe("corrugated");
+    // Известная группа сильнее слов: «Трубка ПВХ 6/3» из группы ТУТ — не защитная трубка.
+    expect(sleeveKindOf_(C("x", "Др", "Трубка ПВХ 6/3", 1), [{ name: "Трубка ПВХ 6/3", group: "ТУТ", unit: "м" }])).toBe("braid");
+  });
+
+  it.each(["ТУТ 4/2мм", "ТТК 4,8/1,6мм", "ТУТ ПВХ термоусадочная", "Трубка ПВХ термоусадочная 6/3"])(
+    "«%s» — термоусадка: не трубка ПВХ, остаётся в ТУТ на пайку", (art) => {
+      expect(sleeveKindOf_(C("x", "ТУТ", art, 1))).toBe("braid");
+      const D: GenData = { ...DSA, components: [C("s", "ТУТ", art, 0.1)] };
+      expect(makeGen(D, initState(D)).shrinkCandidates_().map((c) => c.id)).toEqual(["s"]);
+    });
+
+  it("кабель с гофрированной оболочкой — не гофра", () => {
+    expect(sleeveKindOf_(C("x", "Провод", "Кабель РК 50-7 с гофрированной медной трубой", 1))).toBe("braid");
+    expect(sleeveKindOf_(C("x", "Др", "Х-1", 1, "Кабель с гофрированной медной трубой"))).toBe("braid");
   });
 });
 
@@ -84,6 +99,26 @@ describe("«Сложная сборка»: трубка ПВХ на ветвях
     const list = ops(D, S);
     expect(list.find((o) => o.opKey === "cutPvcTube")!.label).toMatch(/^Резка трубки ПВХ ТВ-50 ПВХ 8мм \(кембрик\) чёрная — X1/);
     expect(list.find((o) => o.opKey === "braidA1")!.label).toBe("Надеть трубку ПВХ X1 «5» — ТВ-50 ПВХ 8мм (кембрик) чёрная, 120 мм");
+  });
+
+  it("оплётка и трубка ПВХ на одних ветвях: две резки в одном ПФ «Резка оплётки и трубки ПВХ», на ветви — обе", () => {
+    const { D, S: S0 } = withSleeve(TUBE);
+    const S: GenState = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 0 ? { ...slot, mat: "xp3" }
+      : i === 1 ? { mat: TUBE.id, kind: "braid" as const, len: "" } : slot)) } };
+    const list = ops(D, S);
+    expect(list.filter((o) => o.type === "cutTut" && o.wrapKind).map((o) => [o.opKey, o.tmplHint])).toEqual([["cutBraid", "CUT_NEYLON"], ["cutPvcTube", "CUT_TUT_long"]]);
+    expect(list.filter((o) => /^braidA1/.test(o.opKey)).map((o) => [o.opKey, o.wrapKind, o.tmplHint])).toEqual([["braidA1", "braid", "INS_BRAID"], ["braidA12", "tube", "INS_TUT"]]);
+    const route = (makeGen(D, S).buildConfig() as { route: { blocks: Array<{ key: string; name?: string; ops: number[] }> } }).route;
+    const block = route.blocks.find((b) => b.key === "pf-braid")!;
+    expect(block.name).toBe("Резка оплётки и трубки ПВХ");
+    expect(block.ops).toHaveLength(2);
+  });
+
+  it("конфиг сборки с трубкой ПВХ — тот самый образец сервера (backend/tests/techcards/generator_pvc_tube_config.json)", () => {
+    const D: GenData = { ...DSA, components: [...DSA.components, TUBE], templates: [...DSA.templates, SLEEVE_TEMPLATES[0]] };
+    const S0 = fullHarness(D);
+    const S = { ...S0, wrap: { ...S0.wrap, slots: S0.wrap.slots.map((slot, i) => (i === 0 ? { ...slot, mat: TUBE.id } : slot)) } };
+    expect(makeGen(D, S).buildConfig()).toEqual(pvcSample);
   });
 
   it("оплётка XP-3 — как была (регрессия): CUT_NEYLON, INS_BRAID, «Надеть оплётку»", () => {
