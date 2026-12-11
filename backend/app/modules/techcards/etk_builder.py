@@ -464,10 +464,11 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
 
 # XT90 family (XT90, XT90S, XT90E, XT90E1, XT90H… — the generator's `detectSolderConn_` sends them all to SDR_XT90; XT60 /
 # XT30 have cards of their own): the nylon body is deformed by a vice — hold it in the fixture (shop protocol 663К.2 of
-# 09.12, owner 11.12). Worded as the step applied by hand to 663К.2 КБ3; said once.
+# 09.12, owner 11.12). Worded as the step applied by hand to 663К.2 КБ3, without its protocol mark (a shop protocol date
+# means nothing on other projects' cards); said once — a card that already says it (КБ3 with the mark) is left as is.
 XT90_SOLDER_CODE = "SDR_XT90"
 XT90_HOLD_RE = re.compile(r"корпус не зажимать", re.IGNORECASE)
-XT90_NO_VICE = "тиски не применять — следы сжатия на корпусе мешают установке заглушки (протокол 09.12)"
+XT90_NO_VICE = "тиски не применять — следы сжатия на корпусе мешают установке заглушки"
 
 
 def _xt90_no_vice(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:

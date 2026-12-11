@@ -131,9 +131,14 @@ def test_the_no_vice_rule_on_the_prod_wording_already_said_and_without_the_wordi
     done = _xt90_no_vice(steps)
     assert done[1]["text"] == ("Закрепить разъём XT90 в приспособлении чашками вверх, состыковав его на время пайки с ответной "
                                "частью (по ДИ разъёма); корпус не зажимать, тиски не применять — следы сжатия на корпусе мешают "
-                               "установке заглушки (протокол 09.12); полярность «+»/«−» — по КД.")
+                               "установке заглушки; полярность «+»/«−» — по КД.")
+    assert "протокол" not in done[1]["text"]
     assert steps[1]["text"] == fixing  # the input is not mutated
-    assert _xt90_no_vice(done) == done  # the hand edit of 663К.2 КБ3 says it already — no second time
+    assert _xt90_no_vice(done) == done  # said once
+    # The hand edit of 663К.2 КБ3 carries the protocol mark — it already says it: no second phrase, the mark stays.
+    hand = [{**steps[1], "text": fixing.replace("корпус не зажимать;", "корпус не зажимать, тиски не применять — следы сжатия на "
+                                                "корпусе мешают установке заглушки (протокол 09.12);")}]
+    assert _xt90_no_vice(hand) == hand
     bare = [{"number": "1", "kind": "Операция", "text": "Закрепить разъём в держателе.", "tolerance": ""},
             {"number": "2", "kind": "Операция", "text": "Паять.", "tolerance": ""}]
     added = _xt90_no_vice(bare)
