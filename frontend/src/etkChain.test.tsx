@@ -5,6 +5,10 @@ import { EtkSheet } from "./ProjectEtk";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages } from "./etkPrint";
 import { etkPfGroups, etkSemiSource } from "./etkRoute";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 /* Владелец 14.10: «вход с прошлой» — «Вход» операции n и «Результат» операции n−1 это один и тот же текст и то же
    количество, на экране и в печати. Цепочка: резка → опрессовка А → монтаж А → опрессовка В → монтаж В; тексты —

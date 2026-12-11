@@ -4,6 +4,10 @@ import { EtkSheet, etkBuildWarnings, etkRevisionLine } from "./ProjectEtk";
 import { etkToleranceLabel } from "./etkOperation";
 import { formatDuration, formatTimeBasis, formatTimeTotal } from "./etkRoute";
 import type { Principal, ProjectTechcard } from "./api";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 /* ЭТК-VIS-1 (11.12): время часами и минутами, «Основание» вместо «Допуск», служебные коды, дата ревизии, дубль предупреждений. */
 

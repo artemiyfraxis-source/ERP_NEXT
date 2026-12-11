@@ -5,6 +5,10 @@ import { EtkSheet } from "./ProjectEtk";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages, operationKeyOf } from "./etkPrint";
 import { shrinkRequirementLines } from "./etkOperation";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 /* Порядок блоков операции ЭТК (erp-screens §6, аудит дизайна 10.10 ЭТК-1/ЭТК-2): Вход → Оснастка (Инструмент ·
    Оборудование · Расходники всегда) → Ход операции → Типовые дефекты → Эскиз → Результат — на экране и в печати. */

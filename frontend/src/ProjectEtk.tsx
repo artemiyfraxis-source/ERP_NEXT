@@ -22,8 +22,8 @@ import { ETK_CONNECTION_COLUMNS, ETK_TUBE_COLUMNS, ETK_NOT_SET, etkDocumentConne
 import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
-import { etkPartSource, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, type EtkPfGroup } from "./etkRoute";
-import { etkConfigOp, etkPfArt } from "./etkPfArt";
+import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, type EtkPfGroup } from "./etkRoute";
+import { etkConfigOp, etkPfArt, type PfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
@@ -45,7 +45,10 @@ import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkModeSwitch, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
-import { EtkSheetModeProvider } from "./etkSheetMode";
+import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
+import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
+import { EtkFigureZoom } from "./EtkFigureZoom";
+import { CableArt } from "./RouteCanvas";
 import { EtkPfList } from "./EtkPfList";
 import "./etkEdit.css";
 import { coreBackground } from "./CableCoreColors";
@@ -175,7 +178,7 @@ function HarnessView({ value, list, connections, raw, task, scheme, document }: 
   const svg = etkDrawHarness(value as EtkTopologyData | null, harnessPins(list));
   if (!svg && !connections.length) return null;
   return <EtkFold block="schema" className="etk-schema" summary={`${svg ? "Схема жгута" : "Таблица соединений"}${svg && connections.length > 0 ? " и таблица соединений" : ""}`}>
-    {svg && <div className="etk-harness" dangerouslySetInnerHTML={{ __html: svg }} />}
+    {svg && <div className="etk-harness"><EtkFigureZoom title="Схема жгута" svg={svg} /></div>}
     {table}
   </EtkFold>;
 }
@@ -390,7 +393,6 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
   const figure = etkFigure(raw);
   const tooling = operation.card?.tooling ?? [];
   const solder = solderMode(raw);
-  const shrink = shrinkRequirementLines(raw);
   const safety = String(operation.card?.safety || "").replace(SAFETY_HEAD, "").trim();
   const resultLabel = String(raw.result_label || "") || "Результат";
   const marks = etkMarkRows(raw) as EtkMark[];
@@ -423,13 +425,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
     </EtkSection>
     <EtkSection label="Оснастка" number={next()}>
       {solder && <SolderPanel mode={solder} />}
-      {shrink.length > 0 && <div aria-label="Температурный режим">
-        <h4>Температурный режим</h4>
-        {shrink.map((item, index) => <div key={index} className={item.missing ? "warning-inline" : undefined} style={{ marginBottom: 8, overflowWrap: "anywhere" }}>
-          <div><strong>{item.material}</strong><div style={{ fontVariantNumeric: "tabular-nums" }}>{item.text}</div>
-            {item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer" title={item.quote || undefined}>Источник</a>}</div>
-        </div>)}
-      </div>}
+      <ShrinkPanel operation={raw} />
       <ToolingBySection tooling={tooling} fixed unit={units?.find((item) => item.etk_position === (operation.position || number))}
         poolUnits={setupUnits?.filter((item) => item.etk_position === (operation.position || number))} />
     </EtkSection>
@@ -452,6 +448,59 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       {resultMarks.length > 0 && <MarksView marks={resultMarks} batch={batch} caption={labelResult ? "Что напечатано" : undefined} summary={labelResult?.summary} />}
     </EtkSection>}
   </article>;
+}
+
+/** Температурный режим усадки трубок — из выданной операции (shrinkRequirementLines); нет данных — предупреждением. */
+function ShrinkPanel({ operation }: { operation: Record<string, unknown> }) {
+  const shrink = shrinkRequirementLines(operation);
+  if (!shrink.length) return null;
+  return <div aria-label="Температурный режим">
+    <h4>Температурный режим</h4>
+    {shrink.map((item, index) => <div key={index} className={item.missing ? "warning-inline" : undefined} style={{ marginBottom: 8, overflowWrap: "anywhere" }}>
+      <div><strong>{item.material}</strong><div style={{ fontVariantNumeric: "tabular-nums" }}>{item.text}</div>
+        {item.sourceUrl && <a href={item.sourceUrl} target="_blank" rel="noreferrer" title={item.quote || undefined}>Источник</a>}</div>
+    </div>)}
+  </div>;
+}
+
+/** Блоки полной карточки, которые лист «У станка» держит свёрнутыми (EtkOperationStation): вход, оснастка целиком,
+ *  типовые дефекты, результат — те же компоненты, что у «Полного по СТО», чтобы ничего из карточки не потерялось. */
+function stationSlots({ operation, number, batch, route, units, setupUnits }: {
+  operation: EtkOperation; number: number; batch: string; route: EtkRoute | null; units?: EtkSetupUnit[]; setupUnits?: EtkSetupUnit[];
+}, serial: { range: MarkSerialRange } | null): EtkStationSlots {
+  const raw = operation as Record<string, unknown>;
+  const labelResult = etkLabelResult(raw, serial?.range);
+  const marks = etkMarkRows(raw) as EtkMark[];
+  const installMarks = etkMarkPhase(raw) === "install";
+  const resultMarks = installMarks ? [] : marks;
+  const position = operation.position || number;
+  const hasInput = Boolean(operation.components?.length || operation.semis?.length);
+  return {
+    input: hasInput || installMarks ? <>
+      {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} />}
+      {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
+    </> : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>,
+    tooling: <>
+      <ShrinkPanel operation={raw} />
+      <ToolingBySection tooling={operation.card?.tooling ?? []} fixed unit={units?.find((item) => item.etk_position === position)}
+        poolUnits={setupUnits?.filter((item) => item.etk_position === position)} />
+    </>,
+    defects: operation.card?.defects ? <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} /> : null,
+    result: labelResult || resultMarks.length || operation.result?.length || operation.time?.length ? <>
+      <ResultView label={String(raw.result_label || "") || "Результат"} result={labelResult ? [labelResult] : operation.result} time={etkTimeRows(raw)} figure={etkDrawTubeCut(raw)} />
+      {resultMarks.length > 0 && <MarksView marks={resultMarks} batch={batch} caption={labelResult ? "Что напечатано" : undefined} summary={labelResult?.summary} />}
+    </> : null,
+  };
+}
+
+/** Эскиз ПФ (как в блоке схемы ПФ) — рисунок операции «У станка», когда своего у неё нет: ветвь, жгут, сросток. */
+function PfArtView({ art }: { art: PfArt }) {
+  return <div className="etk-st-pfart">
+    {art.main && ("svg" in art.main ? <div dangerouslySetInnerHTML={{ __html: art.main.svg }} />
+      : "cable" in art.main ? <div title={art.main.cable.title}><CableArt wire={art.main.cable} /></div>
+      : <img src={art.main.image} alt="" />)}
+    {art.layers && <div dangerouslySetInnerHTML={{ __html: art.layers }} />}
+  </div>;
 }
 
 /** Режим пайки: жало и температура обязательны. Не из карты операции — помечено «по умолчанию ERP». */
@@ -793,6 +842,9 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   task?: boolean;
 }) {
   const list = operations(card.document);
+  // «У станка» — только на листе с вкладками; задание и стол монтажника держат прежнюю карточку (следующий срез).
+  const { mode } = useEtkSheetMode();
+  const serial = useContext(MarkSerialContext);
   const [selected, setSelected] = useState(() => focusIndex(list, focus));
   const [editing, setEditing] = useState(false);
   const [toTemplate, setToTemplate] = useState(false);
@@ -929,6 +981,24 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     : <EtkRouteDiagram route={route} list={list} batch={parts} current={index + 1} onPick={pick} title={pfTitle} opNote={etkOpNote} art={art}
       onOpenPf={principal ? setPfDoc : undefined} taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
       actions={canEdit ? <button type="button" className="secondary small" onClick={() => { onAction?.(); setPfEditing(true); }}>Править ПФ</button> : null} />) : taskScheme;
+  const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (canSizes && !task && hasStripSizes(operation))) ? <>
+    {canSizes && !task && <EtkStripSizes key={`${etkOperationKey(operation)}:${card.version}`} card={card} operation={operation} onSaved={onSaved} onStart={onAction}
+      onDirty={onDirty ? (dirty) => onDirty("sizes", dirty) : undefined} />}
+    {canEdit && operation.card && <button className="secondary small" onClick={() => { onAction?.(); setToTemplate(false); setEditing(true); }}>Править операцию</button>}
+  </> : null;
+  const opSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit} url={sketchUrl}
+    sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} onStart={onAction} />;
+  /** Эскиз ПФ операции «У станка», когда у самой операции рисунка нет. */
+  const pfArtOf = (item: EtkOperation): EtkStationSlots["pfArt"] => {
+    if (!route || etkFigure(item as Record<string, unknown>)) return null;
+    const position = item.position || index + 1;
+    const group = etkPfGroups(route, list, parts).find((entry) => entry.ops.includes(position));
+    if (!group) return null;
+    const box = etkRouteDiagram(route).columns.flatMap((column) => column.boxes).find((entry) => entry.key === group.key);
+    const found = art(group, box?.inputs.map((input) => input.text) ?? []);
+    if (!found || (!found.main && !found.layers)) return null;
+    return { title: `Эскиз ПФ ${group.label} «${group.name.trim()}» — на изделие`, node: <PfArtView art={found} /> };
+  };
   const toc = shell ? <EtkToc groups={etkTocGroups(route, list, grouped ? pfTitle : etkTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
     {toc}
@@ -939,15 +1009,14 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
       </button>)}
     </nav>}
     <div className="etk-main" ref={main}>
-      <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
-        batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
-        actions={card.status === "Выдана" && ((canEdit && operation.card) || (canSizes && !task && hasStripSizes(operation))) ? <>
-          {canSizes && !task && <EtkStripSizes key={`${etkOperationKey(operation)}:${card.version}`} card={card} operation={operation} onSaved={onSaved} onStart={onAction}
-            onDirty={onDirty ? (dirty) => onDirty("sizes", dirty) : undefined} />}
-          {canEdit && operation.card && <button className="secondary small" onClick={() => { onAction?.(); setToTemplate(false); setEditing(true); }}>Править операцию</button>}
-        </> : null}
-        sketch={<OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit} url={sketchUrl}
-          sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} onStart={onAction} />} />
+      {shell && mode === "station"
+        ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
+          document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
+          slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
+            actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation) }} />
+        : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
+          batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
+          actions={opActions} sketch={opSketch} />}
       {!task && <div className="etk-nav">
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>
         <button className="secondary small" disabled={!next} onClick={() => setSelected(index + 1)}>Далее: {next ? etkTitle(next) : "—"} →</button>

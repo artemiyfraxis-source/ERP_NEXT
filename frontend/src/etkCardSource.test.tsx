@@ -4,6 +4,10 @@ import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkPrintPages } from "./etkPrint";
 import { etkCardSourceNote, etkCardsChangedNote, etkCardsNote } from "./etkCardSource";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 /* Владелец 17.10: карточка операции без правок идёт из базы (шаблона), а не копией; у операции видно, откуда она, а
    «Править операцию» может сохранить правку и в шаблон. */
