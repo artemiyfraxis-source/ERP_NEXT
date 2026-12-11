@@ -501,6 +501,13 @@ describe("etkDraw* sketches", () => {
     const unknown = etkDrawPinout({ type: "insTerm", housing: { ...housing, n: undefined }, fields: { wires: [{ art: "синий", pins: [1] }] } });
     expect(unknown).not.toContain("пусто");
   });
+  it("many empty cavities are one line «пусто: 2–4, 7, 9» under the legend, not a row each", () => {
+    const ten = { ...housing, n: 10, cols: 10, grid: [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]] };
+    const svg = etkDrawPinout({ type: "insTerm", housing: ten, fields: { wires: [{ art: "красный", pins: [1, 5, 6, 8] }] } });
+    expect(svg).toContain("пусто: 2–4, 7, 9, 10");
+    expect(svg).not.toContain("конт. 2 — пусто");
+  });
+
 
   it("draws the pinout, the housing op and the twist", () => {
     expect(etkDrawPinout({ type: "prsTerm", connector: "XS1", fields: { pinout: true, wires: [{ art: "красный", pins: [2] }] } }))

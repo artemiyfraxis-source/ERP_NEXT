@@ -986,8 +986,10 @@ export function etkDrawHousingOp(operation: Row): string {
   }
   let ly = top + Math.max(g.h + 6, right) + 22;
   const wired = Object.keys(byPin).map(Number).sort((a, b) => a - b);
-  // Гнёзда без провода названы «пусто» (не больше 24 строк легенды: у большого разъёма их показывает таблица присоединений).
-  const emptyPins = wired.length && etkEmptyCavities(hs, wired).length + wired.length <= 24 ? etkEmptyCavities(hs, wired) : [];
+  // Гнёзда без провода названы «пусто»: до четырёх — строками легенды, больше — одной строкой «пусто: 2–4, 7, 9» под ней
+  // (у большого разъёма десяток строк «пусто» вытесняет провода с экрана; по гнёздам их показывает таблица присоединений).
+  const free = wired.length ? etkEmptyCavities(hs, wired) : [];
+  const emptyPins = free.length <= 4 ? free : [];
   const pins = [...wired, ...emptyPins].sort((a, b) => a - b);
   if (pins.length) {
     const stripes: Record<number, string> = {};
@@ -995,6 +997,12 @@ export function etkDrawHousingOp(operation: Row): string {
     const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
     body += legend.body;
     ly += legend.h;
+    if (free.length > 4) {
+      wrapSvgText(`${ETK_EMPTY_CAVITY}: ${pinRanges(free)}`, 96).forEach((line) => {
+        body += `<text x="40" y="${ly + 1}" font-size="11" fill="#5f7470">${esc(line)}</text>`;
+        ly += 15;
+      });
+    }
   } else {
     body += `<text x="40" y="${ly}" font-size="11" fill="#b3261e">Распиновки нет в карте — провода без контактов:</text>`;
     ly += 18;
@@ -1048,6 +1056,19 @@ function pinPeers(fields: Row): Record<number, string[]> {
 /** Полоса двухцветной жилы на квадрате цвета: нижний правый треугольник вторым цветом («белый/синий»). */
 function stripeMark(stripe: string, x: number, y: number, size: number): string {
   return stripe ? `<path d="M${x + size} ${y} L${x + size} ${y + size} L${x} ${y + size} Z" fill="${stripe}" stroke="#17272b" stroke-width=".6"/>` : "";
+}
+
+/** Номера подряд — диапазоном: [2, 3, 4, 7, 9, 12, 13] → «2–4, 7, 9, 12, 13» (пара подряд остаётся парой чисел). */
+function pinRanges(pins: number[]): string {
+  const parts: string[] = [];
+  for (let at = 0; at < pins.length;) {
+    let end = at;
+    while (end + 1 < pins.length && pins[end + 1] === pins[end] + 1) end += 1;
+    if (end - at >= 2) parts.push(`${pins[at]}–${pins[end]}`);
+    else for (let single = at; single <= end; single += 1) parts.push(String(pins[single]));
+    at = end + 1;
+  }
+  return parts.join(", ");
 }
 
 /** Гнёзда корпуса без провода: у корпуса с известным числом гнёзд (`housing.n`) — номера от 1 до n, которых нет среди занятых;
