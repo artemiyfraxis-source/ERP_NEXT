@@ -355,6 +355,50 @@ describe("ревью #1391: числа листа не теряются и не 
     expect(etkHandoff({ position: 3 }, doc)).toBeNull();
   });
 
+  it.each([
+    ["не более 2", "не более 2", ""],
+    ["не менее 34,3", "не менее 34,3", ""],
+    ["34,3", "34,3", ""],
+    ["2–3", "2–3", ""],
+    ["3-5", "3–5", ""],
+    ["5 Вт", "5 Вт", ""],
+    ["10 МОм", "10 МОм", ""],
+    ["20 мс", "20 мс", ""],
+    ["0,5 Н·м", "0,5 Н·м", ""],
+    ["ГОСТ 23587-96 3 мм", "3 мм", "ГОСТ 23587-96"],
+    ["п. 5.3 0,5–1,5 мм", "0,5–1,5 мм", "п. 5.3"],
+    ["без наплывов", "", "без наплывов"],
+    ["IPC/WHMA-A-620F (Раздел 3, 4, 5)", "", "IPC/WHMA-A-620F (Раздел 3, 4, 5)"],
+  ])("a. %j → допуск %j, ссылка %j", (text, tolerance, reference) => {
+    expect(etkSplitTolerance(text)).toEqual({ tolerance, reference });
+    expect(etkIsMeasured({ kind: "Контроль", tolerance: text })).toBe(tolerance !== "");
+  });
+
+  it("b. пометка расчётной нормы не приклеивается к чужому допуску", () => {
+    const op = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,99–1,10", crimpHeightNote: "расчётная: +10 %" }]);
+    const step = { number: "1", kind: "Контроль", text: "Измерить микрометром высоту опрессовки.", tolerance: "±0,02 мм" };
+    expect(etkCheckRows({ ...op, card: { steps: [step] } })[0]).toMatchObject({ norm: "±0,02 мм", note: "расчётная: +10 %" });
+    const pull = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,9", pullForce: "30", pullForceNote: "расчётная: по сечению" }]);
+    const both = { number: "1", kind: "Контроль", text: "Измерить высоту опрессовки, провести испытание на разрыв.", tolerance: "0,9 мм" };
+    expect(etkCheckRows({ ...pull, card: { steps: [both] } })[0]).toMatchObject({ norm: "0,9 мм", note: "расчётная: по сечению" });
+  });
+
+  it("c. зачистка 0 — ни шага, ни нормы", () => {
+    const op = prs([{ ends: ["A"], art: "T-1", crimpHeight: "0,9", strip: "0" }, { ends: ["B"], art: "T-2", crimpHeight: "1,0", strip: "0,0" }]);
+    expect(texts(op).some((text) => text.startsWith("Зачистить"))).toBe(false);
+    expect(etkCheckRows(op)[2].norm).toBe("");
+  });
+
+  it("d. одна длина, разные сечения концов — по строке на конец со своим сечением", () => {
+    const op = prs([
+      { ends: ["A"], art: "T-1", section: "0,35 мм²", crimpHeight: "0,7", strip: "3" },
+      { ends: ["B"], art: "T-2", section: "0,5 мм²", crimpHeight: "0,9", strip: "3" },
+    ]);
+    const steps = texts(op).filter((text) => text.startsWith("Зачистить"));
+    expect(steps).toEqual(["Зачистить конец А (0,35 мм²) на 3 мм под контакт", "Зачистить конец В (0,5 мм²) на 3 мм под контакт"]);
+    expect(etkCheckRows(op)[2].norm).toBe("А (0,35 мм²) 3 мм, В (0,5 мм²) 3 мм");
+  });
+
   it("9. метка: qty — на изделие (и у коаксиальных: на сборку или по кабелю сборки)", () => {
     expect(texts({ type: "insMark", code: "PRINT_MARK_TUBE", card: { name: "Печать маркировки" },
       fields: { marks: [{ target: "Ветвь A6", text: "A6", qty: "2", batch: "80", length: "20" }] } }))

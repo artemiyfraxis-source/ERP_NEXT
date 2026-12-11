@@ -41,7 +41,8 @@ const RU_END: Record<string, string> = { A: "А", B: "В" };
 /** Шаг карты операции, как его хранит ЭТК (`card.steps`). */
 export type EtkStep = {
   number: string; kind: string; text: string; tolerance: string;
-  /** Только у собранного шага: пометка расчётной нормы в его тексте («расчётная: …») — экран выделяет её. */
+  /** Только у собранного шага: пометка расчётной нормы («расчётная: …») данными для выделения. В `text` она уже стоит
+   *  рядом со значением — второй раз её не печатать. */
   note?: string;
 };
 
@@ -53,13 +54,17 @@ export type EtkToleranceSplit = { tolerance: string; reference: string };
  *  «IPC/WHMA-A-620F (Раздел 3)», «СТО ФРАК-001», «MIL-STD-202»), пункт, раздел, таблица, приложение, рисунок («п. 5.3»,
  *  «Раздел 3, 4»), «по КД» / «по ДИ» / datasheet — с «по» / «согласно» перед ними. Цифры в них числом не считаются. */
 const REFERENCE_PARTS = [
-  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:ГОСТ(?:\s+Р)?|ОСТ|СТО|ТУ|РД|IEC|МЭК|ISO|DIN|EN|UL|SAE|MIL|IPC|WHMA)(?![\p{Ll}])(?:[\s/-]*[\p{Lu}\p{N}][\p{L}\p{N}./-]*)*(?:\s*\([^)]*\))?/gu,
-  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:пп?\.|прил\.|табл\.|рис\.|разд\.|[Рр]аздел[а-яё]*)\s*\d[\d.,\s–-]*/gu,
+  // Обозначение берёт только своё слово-номер без пробелов («23587-96», «WHMA-A-620F», «ФРАК-001»): «ГОСТ 23587-96 3 мм» —
+  // «3 мм» остаётся величиной.
+  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:ГОСТ(?:\s+Р)?|ОСТ|СТО|ТУ|РД|IEC|МЭК|ISO|DIN|EN|UL|SAE|MIL|IPC|WHMA)(?![\p{Ll}])(?:\s*[/-]?\s?[\p{Lu}\p{N}][\p{L}\p{N}.:/-]*)?(?:\s*\([^)]*\))?/gu,
+  // Пункт, раздел и т. п. — с одним номером («5.3») или их списком через запятую («Раздел 3, 4, 5»).
+  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:пп?\.|прил\.|табл\.|рис\.|разд\.|[Рр]аздел[а-яё]*)\s*\d+(?:[.,]\d+)*(?:\s*,\s*\d+(?:\.\d+)*)*/gu,
   /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:КД|ДИ|datasheet)(?![\p{L}])/gu,
 ];
 
-/** Настоящая величина: число с единицей, со знаком (±, ≥, ≤, <, >) или диапазон дробных чисел («0,68–0,73»). */
-const QUANTITY = /(?:[±≤≥<>]\s?\d)|\d(?:[.,]\d+)?\s*(?:мм|мкм|см|м|°\s?[CС]?|сек|с|мин|ч|%|Н|кгс|кг|г|А|мА|В|мВ|Ом|Гц|кГц|МГц|ГГц|дБ|об)(?![\p{L}])|\d+[.,]\d+\s*[–-]\s*\d+[.,]\d+/u;
+/** Величина: после того как куски ссылки вынуты, любая оставшаяся цифра («не более 2», «5 Вт», «0,5 Н·м», «2–3»);
+ *  текст без цифр («без наплывов») — не величина. */
+const QUANTITY = /\d/;
 
 /** Допуск шага на число («0,85–0,95 мм», «± 10 °C», «Зазор: 0,5–1,5 мм», «не менее 34,3 Н») и ссылку на норму
  *  («ГОСТ 23587-96», «IPC/WHMA-A-620F (Раздел 5)», «по п. 5.3») — для разных колонок «Допуск» и «Норма». Часть строки
@@ -148,7 +153,11 @@ function pullText(value: string): string {
 /** Длина как её держит карта: «3» → «3 мм», «3,2±0,2» → «3,2±0,2 мм»; уже с единицей — как есть. */
 const mmText = (value: string) => (/мм$/.test(value) ? value : `${value} мм`);
 /** Длина зачистки есть: число, диапазон или с допуском («3,2±0,2») — не только целое > 0. */
-const stripValue = (value: unknown) => { const text = known(value); return /\d/.test(text) ? text : ""; };
+const stripValue = (value: unknown) => {
+  const text = known(value);
+  // Ноль («0», «0,0 мм») — зачистки нет, а не «на 0 мм».
+  return /\d/.test(text) && !/^0+(?:[.,]0+)?(?:\s*мм)?$/.test(text) ? text : "";
+};
 /** Расчётная норма — со своей пометкой рядом со значением (владелец 10.12.2026), как в шапке ЭТК. */
 const withNote = (value: string, note?: string) => (note?.trim() ? `${value} (${note.trim()})` : value);
 
@@ -198,13 +207,13 @@ function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: stri
   });
   const merged: StripItem[] = [];
   items.forEach((item) => {
-    const twin = merged.find((group) => group.value === item.value);
+    // Сливаются только одинаковые длины одних и тех же сечений: «концы А и В (s1, s3)» не прочитать — по строке на конец.
+    const twin = merged.find((group) => group.value === item.value && group.labels.join("\n") === item.labels.join("\n"));
     if (!twin) { merged.push({ ends: [...item.ends], labels: [...item.labels], value: item.value }); return; }
     item.ends.forEach((end) => { if (!twin.ends.includes(end)) twin.ends.push(end); });
-    item.labels.forEach((label) => { if (!twin.labels.includes(label)) twin.labels.push(label); });
   });
   return merged.map((group) => {
-    const shared = merged.some((other) => other !== group && other.ends.some((end) => group.ends.includes(end)));
+    const shared = merged.some((other) => other !== group && (other.value === group.value || other.ends.some((end) => group.ends.includes(end))));
     return { ends: [...group.ends].sort(), labels: shared ? group.labels : [], value: group.value };
   });
 }
@@ -412,12 +421,14 @@ export type EtkCheckRow = {
   what: string;
   /** Инструмент карты операции (раздел «Инструмент»), которым это проверяют; не найден — пусто. */
   tool: string;
-  /** Число: допуск шага, без него — число операции («170 ±3 мм»); числа нет — ссылка на норму. */
+  /** Число: допуск шага, без него — число операции («170 ±3 мм»); числа нет — ссылка на норму. Расчётная норма уже
+   *  несёт пометку в тексте («0,99–1,10 мм (расчётная: …)»). */
   norm: string;
   /** Ссылка на норму (ГОСТ, IPC, СТО…) — для «Полного по СТО». */
   reference: string;
   measured: boolean;
-  /** Пометка расчётной нормы («расчётная: …») — экран выделяет её как предупреждение; нет — пусто. */
+  /** Пометки расчётных норм величин шага («расчётная: …») данными — чтобы экран выделил предупреждение; нет — пусто.
+   *  Когда показанная `norm` и есть расчётное значение, этот текст в ней уже стоит: второй раз его не печатать. */
   note: string;
 };
 
@@ -499,7 +510,8 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
       what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ") : checkTitle(text),
       tool,
       // Число шага без пометки расчётной нормы получает её рядом (владелец 10.12.2026: пометка стоит везде у значения).
-      norm: own ? (note && !own.includes(note) ? `${own} (${note})` : own) : fromFields || split.reference,
+      // Пометка — к числу шага, только если это и есть расчётное значение своей величины (высота ↔ высота, отрыв ↔ отрыв).
+      norm: own ? norms.find((norm) => norm.note && norm.text === `${own} (${norm.note})`)?.text ?? own : fromFields || split.reference,
       reference: split.reference,
       measured: etkIsMeasured(step) || !!fromFields,
       note,
