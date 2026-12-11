@@ -194,10 +194,17 @@ function defectFigures(defects: string, figures: EtkPrintFigures | null | undefi
 /** `sketches` — своя картинка эскиза по ключу операции (код::разъём::сторона), абсолютной ссылкой на файл в ERP.
  *  `serial` supplies the task's label numbers, expanded in both the operation and the separate label list;
  *  without a task, serial inscriptions retain their template and project quantity. */
+/** Шапка печати: проект, КБ и название — из паспорта комплекта в документе, а где он пуст (у выданных карт `kit.project`
+ *  бывает пустой строкой) — из самой карты: номер проекта в обозначении и в шапке не теряется. */
+function printKit(card: ProjectTechcard): Row {
+  const kit = object(object(card.document).kit);
+  return { ...kit, project: text(kit.project).trim() || card.project, index: text(kit.index).trim() || card.item_index, name: text(kit.name).trim() || card.product_name };
+}
+
 export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision[], sketches: Record<string, string> = {},
   serial?: MarkSerialRange | null, figures?: EtkPrintFigures | null, units?: EtkSetupUnit[] | null): PrintPage[] {
   const document = object(card.document);
-  const kit = { project: card.project, index: card.item_index, name: card.product_name, ...object(document.kit) };
+  const kit = printKit(card);
   const revision = card.revision || 1;
   const operations = withCoreColors(rows(document.operations), document);
   const linkScheme = etkLinkScheme(card.document);
@@ -349,7 +356,7 @@ export function etkMarkLabelsPage(card: ProjectTechcard, serial: MarkSerialRange
   const marks = rows(object(card.document).operations).flatMap((operation) => rows(object(operation.fields).marks));
   const table = markLabelsTable(marks, serial);
   if (!table) return null;
-  const kit = { project: card.project, index: card.item_index, name: card.product_name, ...object(object(card.document).kit) };
+  const kit = printKit(card);
   return {
     title: "Надписи меток по КД",
     subtitle: [text(kit.name), `${text(kit.project)} ${text(kit.index)}`.trim(), serial.task ? `задание ${serial.task}` : "",
