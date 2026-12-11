@@ -661,7 +661,7 @@ export type OpSpec = {
   tutArt?: string; tutName?: string; tutCount?: number; tutSegs?: Array<{ len: string; count: number }>;
   /** Exact materials carried through cut → preload → shrink; never a combined temperature. */
   shrinkMaterials?: Array<{ art: string; name: string }>;
-  harness?: boolean; units?: number; twistPairs?: number[][]; wrapKind?: "tape" | "braid"; under?: boolean; wrapArt?: string; wrapName?: string;
+  harness?: boolean; units?: number; twistPairs?: number[][]; wrapKind?: "tape" | SleeveKind; under?: boolean; wrapArt?: string; wrapName?: string;
   wrapLen?: string; wrapFix?: string; marks?: Array<{ art: string; name: string; qty: number } | MarkSpec>;
   sealArt?: string; sealName?: string; sealQty?: string; sealPlaces?: number; tin?: boolean;
   /** Коакс, резка с разделкой на станке: модель станка (COAX_MACHINES) и разделываемые концы. */
@@ -793,6 +793,52 @@ export function usbJacketMm_(art: string, title?: string): string | null {
 const RJ_STRIP_MM_ = "40";
 const SEAL_RE_ = /герметик|силагерм|компаунд|sealant/i;
 const PROTECT_TUBE_RE_ = /тсп[\s-]*\d|стеклотруб/i;
+/** Рукав, что надевают на жгут до монтажа второго конца (слой «Оплётка — до обжима контактов»), по его материалу (протокол
+ *  663К.2 от 09.12, владелец 11.12): оплётка — режется горячим ножом, торцы оплавлены; защитная трубка ПВХ (кембрик, ТВ-40,
+ *  ТВ-50 по ГОСТ 19034-82; группа `cambric` «Оболочек») и гофра (группа `corrugated`) — режутся в размер, надеваются и
+ *  ставятся по КД: ничего не оплавляется и не усаживается. */
+export type SleeveKind = "braid" | "tube" | "corrugated";
+export const PVC_TUBE_RE_ = /кембрик|(?<![а-яёa-z])тв[\s-]*\d{2}(?!\d)|трубк[аи]\s+пвх|пвх[\s-]*трубк/i;
+export const CORRUGATED_RE_ = /гофр/i;
+/** Термоусадка словами: «термоусадочная», ТУТ, ТТК — такая трубка ПВХ («ТУТ ПВХ», «Трубка ПВХ термоусадочная 6/3») — ТУТ. */
+const SHRINK_WORD_RE_ = /термоусад|(?<![а-яёa-z])(?:тут|ттк)(?![а-яёa-z])/i;
+/** Кабель с гофрированной оболочкой («…с гофрированной медной трубой») — не гофра-рукав. */
+const CABLE_WORD_RE_ = /^\s*(?:кабель|провод)(?![а-яё])/i;
+/** Защитная трубка ПВХ по тексту: кембрик, ТВ-nn, «трубка ПВХ» — кроме термоусадочной. */
+const isPvcText_ = (s: string) => PVC_TUBE_RE_.test(s) && !SHRINK_WORD_RE_.test(s);
+/** Гофра по тексту — кроме кабеля и провода. */
+const isCorrugatedText_ = (s: string, c?: Comp) => CORRUGATED_RE_.test(s)
+  && !(c && (/провод|кабель|wire|cable/i.test(c.type || "") || CABLE_WORD_RE_.test(c.title || "") || CABLE_WORD_RE_.test(c.name || "")));
+/** Не термоусадка, хоть и «трубка»: стеклотрубка, трубка ПВХ, гофра — в ТУТ на пайку и на жгут не идут. */
+const notShrink_ = (s: string) => PROTECT_TUBE_RE_.test(s) || isPvcText_(s) || isCorrugatedText_(s);
+const compText_ = (c: Comp) => `${c.type || ""} ${c.name || ""} ${c.art || ""} ${c.title || ""}`;
+/** Группа материала БД.МАТ по наименованию или артикулу позиции состава ("" — нет в справочнике). */
+const matGroupOf_ = (c: Comp, mats: MarkMat[]) => {
+  const keys = [c.name, c.art, c.title].map((t) => (t || "").trim().toLowerCase()).filter(Boolean);
+  return mats.find((m) => keys.includes(m.name.trim().toLowerCase()) || (!!m.art && keys.includes(m.art.trim().toLowerCase())))?.group || "";
+};
+/** Вид рукава по материалу: артикул оплётки (XP-3, «оплётка») — оплётка; группа БД.МАТ, если известна (кембрик — трубка
+ *  ПВХ, гофра — гофра, прочие — как до 11.12); иначе по тексту: гофра (не кабель), трубка ПВХ (не термоусадочная); иначе —
+ *  оплётка, как до 11.12. */
+export function sleeveKindOf_(c: Comp | null | undefined, mats: MarkMat[] = []): SleeveKind {
+  if (!c || isBraidComp_(c)) return "braid";
+  const text = compText_(c), group = matGroupOf_(c, mats);
+  if (group) return /гофр|corrugated/i.test(group) ? "corrugated" : /кембрик|cambric/i.test(group) ? "tube" : "braid";
+  if (isCorrugatedText_(text, c)) return "corrugated";
+  if (isPvcText_(text)) return "tube";
+  return "braid";
+}
+/** Слова и карты рукава: резка, надевание, именительный («Оплётка XP-3 300 мм») и винительный («Надеть оплётку»). */
+export const SLEEVE_KINDS_: Record<SleeveKind, { cut: string; on: string; noun: string; acc: string; gen: string }> = {
+  braid: { cut: "CUT_NEYLON", on: "INS_BRAID", noun: "Оплётка", acc: "оплётку", gen: "оплётки" },
+  // Трубка ПВХ: резка — как длинной трубки (CUT_TUT_long), надевание — норма «Надеть трубку» (INS_TUT); ход операции пишет
+  // сервер (etk_builder PVC_TUBE_*), без шагов термоусадки.
+  tube: { cut: "CUT_TUT_long", on: "INS_TUT", noun: "Трубка ПВХ", acc: "трубку ПВХ", gen: "трубки ПВХ" },
+  corrugated: { cut: "CUT_гофра", on: "INS_гофра_неразрез", noun: "Гофра", acc: "гофру", gen: "гофры" },
+};
+/** Материал рукава в подписи после его слова: «Трубка ТВ-50 ПВХ 8мм…» → «ТВ-50 ПВХ 8мм…» (не «трубки ПВХ Трубка …»);
+ *  оплётка — как есть. */
+export const sleeveArt_ = (kind: SleeveKind, art: string) => (kind === "braid" ? art : art.replace(/^\s*(?:трубк[аи]|труб[аы]|гофр[аы])\s+/i, "") || art);
 export const WRAP_SLOTS_ = ["", "2", "3", "4"];
 const CRIMP_CUT_MIN_WIRES_ = 300;
 // Резка + обжим + лужение одним станком (BZW-5.0+Z) выгоднее трёх операций (CUT_WIRE+1strip 600 с + 5 с/пр.,
@@ -1506,7 +1552,7 @@ export function makeGen(D: GenData, S: GenState) {
   function bomTut_() {
     const all = comps().filter((c) => {
       const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
-      return /тут|ттк|термоусад|трубк|shrink/i.test(s) && !PROTECT_TUBE_RE_.test(s);
+      return /тут|ттк|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
     });
     const plain = all.filter((c) => !/ттк/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
     return plain[0] || all[0] || null;
@@ -1514,7 +1560,7 @@ export function makeGen(D: GenData, S: GenState) {
   /** Строки листа, годные в термоусадку поверх разъёма: ТТК и ТУТ (без защитных трубок). */
   function shrinkCandidates_() {
     return comps().filter((c) => /тут|ттк|термоусад|shrink/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`)
-      && !PROTECT_TUBE_RE_.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
+      && !notShrink_(`${c.type || ""} ${c.name || ""} ${c.art || ""}`));
   }
   const tubeDia_ = (c: Comp) => { const m = /(\d+(?:[.,]\d+)?)\s*\/\s*\d/.exec(`${c.name || ""} ${c.art || ""}`); return m ? parseDecimal_(m[1]) : 99; };
   const byTubeDia_ = (list: Comp[]) => list.slice().sort((a, b) => tubeDia_(a) - tubeDia_(b));
@@ -1618,12 +1664,15 @@ export function makeGen(D: GenData, S: GenState) {
     const connSleeves = new Set([...S.endpoints.map((e) => shrinkOf_(e)?.comp), ...jacketShrinkItems_().map((x) => x.comp)].filter(Boolean));
     return comps().filter((c) => {
       const s = `${c.type || ""} ${c.name || ""} ${c.art || ""}`;
-      return c !== solderTut && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !PROTECT_TUBE_RE_.test(s);
+      return c !== solderTut && !connSleeves.has(c) && /ттк|тут|термоусад|трубк|shrink/i.test(s) && !notShrink_(s);
     });
   }
   const rjEndsInBom_ = () => comps().filter((c) => /^соед/i.test(c.type || "") && isRjConn_(c))
     .reduce((n, c) => n + (Number(c.qty) || 1), 0);
-  const braidOn_ = () => S.wrap.enabled && S.wrap.slots.some((slot) => slot.mat && slot.kind === "braid");
+  /** Вид рукава слоя «до обжима» по его материалу (sleeveKindOf_ с группами БД.МАТ). */
+  const sleeveKind_ = (c: Comp | null | undefined): SleeveKind => sleeveKindOf_(c, D.markMats || []);
+  // Термоусадка на жгут закрепляет концы оплётки; трубку ПВХ и гофру не усаживают — они её не включают.
+  const braidOn_ = () => S.wrap.enabled && S.wrap.slots.some((slot) => slot.mat && slot.kind === "braid" && sleeveKind_(getCompById(slot.mat)) === "braid");
   const hsDefaultOn_ = (hs: Comp[], rjEnds: number) => hs.length > 0 && (braidOn_() || rjEnds > 1);
 
   // ── Концы, сростки, заделка ──
@@ -3696,17 +3745,18 @@ export function makeGen(D: GenData, S: GenState) {
       const slot = S.wrap.slots[slotIndex];
       const comp = S.wrap.enabled ? getCompById(slot.mat) : null;
       if (!comp) return null;
-      const kind = slot.kind === "braid" ? "braid" : "tape";
+      const kind = slot.kind === "braid" ? sleeveKind_(comp) : "tape";
       const fix = kind === "tape" ? wrapFixText(slot) : "";
       const segTotal = kind === "tape" && slot.fix === "spiral" ? wrapSegsTotal(slot.segs) : 0;
       const len = (slot.len || "").trim() || (segTotal ? String(segTotal) : "");
-      return { type: "insWrap", opKey: "insWrap" + n, tmplHint: kind === "braid" ? "INS_BRAID" : "INS_WRAP", cat: "Монтаж", wrapKind: kind,
+      return { type: "insWrap", opKey: "insWrap" + n, tmplHint: kind === "tape" ? "INS_WRAP" : SLEEVE_KINDS_[kind].on, cat: "Монтаж", wrapKind: kind,
         under: slot.kind === "under",
-        label: `Монтаж ${kind === "braid" ? "оплётки" : "ленты"} — ${comp.art || comp.name}${len ? ", " + len + " мм" : ""}${fix ? ", " + fix : ""}`,
+        label: `Монтаж ${kind === "tape" ? "ленты" : SLEEVE_KINDS_[kind].gen} — ${kind === "tape" ? comp.art || comp.name : sleeveArt_(kind, comp.art || comp.name)}${len ? ", " + len + " мм" : ""}${fix ? ", " + fix : ""}`,
         wrapArt: comp.art || comp.name || "", wrapName: comp.name || comp.art || "", wrapLen: len, ...(fix ? { wrapFix: fix } : {}) };
     };
     const wrapOps = (isComplex_() ? [0, 1, 2, 3] : [0]).map(mkWrap).filter((o): o is OpSpec => !!o);
-    const braidOps = wrapOps.filter((o) => o.wrapKind === "braid");
+    // Оплётка, трубка ПВХ, гофра — рукава: надеваются до монтажа концов.
+    const braidOps = wrapOps.filter((o) => o.wrapKind !== "tape");
     if (!braidOps.length) wrapOps.forEach((o) => { o.under = false; });
     // Оплётка (и лента под ней) надевается до обжима, как трубки (владелец 15.10) — вместе с ними, ниже.
     const slid = [...wrapOps.filter((o) => o.under), ...braidOps];
@@ -4120,12 +4170,12 @@ export function makeGen(D: GenData, S: GenState) {
     return out;
   }
   // ── Схема ПФ «Сложной сборки» (владелец 16.10, 713К.4 КБ1: «остальное сам додумай») ──
-  /** Слоты оплётки формы (вид «оплётка», материал выбран). */
-  function braidSlots_(): Array<{ comp: Comp; len: string }> {
+  /** Слоты оплётки формы (вид «оплётка», материал выбран); `kind` — рукав по материалу: оплётка, трубка ПВХ или гофра. */
+  function braidSlots_(): Array<{ comp: Comp; len: string; kind: SleeveKind }> {
     if (!S.wrap.enabled) return [];
     return S.wrap.slots.slice(0, isComplex_() ? 4 : 1).flatMap((slot) => {
       const comp = slot.kind === "braid" ? getCompById(slot.mat) : null;
-      return comp ? [{ comp, len: (slot.len || "").trim() }] : [];
+      return comp ? [{ comp, len: (slot.len || "").trim(), kind: sleeveKind_(comp) }] : [];
     });
   }
   /** Разъём стороны А, на ветвь которого надевают оплётку: разъём с проводами, «Оплётка ветви» не «0». */
@@ -4307,7 +4357,7 @@ export function makeGen(D: GenData, S: GenState) {
     const rebuilt = (o: OpSpec) => o === insMarkKd || o.type === "cutTut"
       || ["insSleeves", "onMark", "heatMark", "onWireMark", "heatWireMark", "onWireMarkCover", "heatWireMarkCover", "insSpl", "heatSpl", "splice", "stripSpl"].includes(o.opKey)
       || (o.opKey === "twist" && !finalTwist)
-      || (o.type === "insWrap" && o.wrapKind === "braid")
+      || (o.type === "insWrap" && !!o.wrapKind && o.wrapKind !== "tape")
       || (o.type === "heatTut" && /^heatShr/.test(o.opKey) && !!branchOf(epOfOp(o)));
     const prepKeys = (o: OpSpec) => o.type === "foldCore" || (o.type === "endCap" && !o.side) || o.opKey === "stripTail" || o.opKey === "tinTail"
       || !!o.lugEnds || o.opKey.startsWith("stripLug");
@@ -4428,15 +4478,19 @@ export function makeGen(D: GenData, S: GenState) {
     // ── 1. Резка оплётки: отрезок на каждую ветвь ──
     const braids = braidSlots_();
     const braided = branches.filter(braidEp_);
-    if (braids.length && braided.length) {
-      const pieces: Piece[] = braids.flatMap((slot) => braided.map((ep) => ({ ...tubeOf(slot.comp), len: braidLenOf_(ep, slot.len), count: 1, to: epKey(ep) })));
+    // Каждый вид рукава — своя резка: оплётка горячим ножом (CUT_NEYLON), трубка ПВХ и гофра — без оплавления (SLEEVE_KINDS_).
+    const sleeveKinds = [...new Set(braids.map((slot) => slot.kind))];
+    if (braids.length && braided.length) sleeveKinds.forEach((kind) => {
+      const own_ = braids.filter((slot) => slot.kind === kind), words = SLEEVE_KINDS_[kind];
+      const pieces: Piece[] = own_.flatMap((slot) => braided.map((ep) => ({ ...tubeOf(slot.comp), len: braidLenOf_(ep, slot.len), count: 1, to: epKey(ep) })));
       const own = parts(pieces);
       const one = own.every((p) => p.art === own[0].art) ? own[0] : null;
-      sources.push({ type: "cutTut", opKey: "cutBraid", tmplHint: BRAID_CUT_CODE_, cat: "Резка", pf: BRAID, wrapKind: "braid",
-        label: `Резка оплётки ${braids.map((s) => artOf(s.comp)).join(", ")} — ${braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, braids[0].len))}`).join(", ")}`,
+      sources.push({ type: "cutTut", opKey: kind === "braid" ? "cutBraid" : kind === "tube" ? "cutPvcTube" : "cutCorrugated",
+        tmplHint: kind === "braid" ? BRAID_CUT_CODE_ : words.cut, cat: "Резка", pf: BRAID, wrapKind: kind,
+        label: `Резка ${words.gen} ${own_.map((s) => sleeveArt_(kind, artOf(s.comp))).join(", ")} — ${braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, own_[0].len))}`).join(", ")}`,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: pieces.length, tutSegs: segsOf(own), tutParts: own });
-      pieces.forEach((p) => link(BRAID, p.to, `Оплётка ${p.art} ${mm(p.len)}`, 1));
-    }
+      pieces.forEach((p) => link(BRAID, p.to, `${words.noun} ${sleeveArt_(kind, p.art)} ${mm(p.len)}`, 1));
+    });
     // ── 1. Печать и резка маркировки ──
     const markCut = generic.find((o) => o.opKey === "cutMark");
     if (markCut) {
@@ -4486,9 +4540,9 @@ export function makeGen(D: GenData, S: GenState) {
         label: `Свивка ${name} — ${pairs} ${pluralRu(pairs, "пара", "пары", "пар")}` });
       if (braided.includes(ep)) braids.forEach((slot, i) => {
         const len = braidLenOf_(ep, slot.len);
-        out.push({ type: "insWrap", opKey: `braid${side}${ord}${i ? i + 1 : ""}`, tmplHint: "INS_BRAID", cat: "Монтаж", wrapKind: "braid", wrapCut: true,
+        out.push({ type: "insWrap", opKey: `braid${side}${ord}${i ? i + 1 : ""}`, tmplHint: SLEEVE_KINDS_[slot.kind].on, cat: "Монтаж", wrapKind: slot.kind, wrapCut: true,
           wrapArt: artOf(slot.comp), wrapName: slot.comp.name || artOf(slot.comp), wrapLen: len, side, ord, branch: name,
-          label: `Надеть оплётку ${name} — ${artOf(slot.comp)}, ${mm(len)}` });
+          label: `Надеть ${SLEEVE_KINDS_[slot.kind].acc} ${name} — ${sleeveArt_(slot.kind, artOf(slot.comp))}, ${mm(len)}` });
       });
       const tube = shrink ? { art: artOf(shrink.comp), name: shrink.comp.name || artOf(shrink.comp), kind: tubeKind_(shrink.comp) } : null;
       if (tube) {
@@ -4590,7 +4644,7 @@ export function makeGen(D: GenData, S: GenState) {
     }
     // Короткие разные имена ПФ (владелец 16.10): «Резка + обжим SYM, зачистка — X1, X2», «Резка хвостов + лужение»,
     // «Резка трубок», «Резка оплётки», «Маркировка», ветви, группы сростков; изделие — наименование сборки.
-    names.set(TUBES, "Резка трубок"); names.set(BRAID, "Резка оплётки"); names.set(MARK, "Маркировка");
+    names.set(TUBES, "Резка трубок"); names.set(BRAID, `Резка ${(sleeveKinds.length ? sleeveKinds : ["braid" as const]).map((k) => SLEEVE_KINDS_[k].gen).join(" и ")}`); names.set(MARK, "Маркировка");
     names.set(WMP, kdPrint ? "Напечатанная маркировка" : "Маркировка проводов"); names.set(WM, "Провода с маркировкой");
     names.set(FINAL, findKey(/наименование/i).trim() || "Изделие");
     const taken = new Map<string, number>();
@@ -5375,11 +5429,14 @@ export function makeGen(D: GenData, S: GenState) {
     wrapCandidates: () => {
       const re = new RegExp(/лент|оплет|оплёт|рукав|braid|sleeve|wrap|/.source + PROTECT_TUBE_RE_.source, "i");
       const hit = (c: Comp) => re.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`) || isBraidComp_(c);
-      const list = comps().filter((c) => hit(c) || /^др/i.test(c.type || ""));
+      // Трубка ПВХ и гофра — в выборе слоя, но не подставляются сами: кембрик в составе бывает и под метки, и на жилу.
+      const sleeve = (c: Comp) => (isPvcText_(compText_(c)) || isCorrugatedText_(compText_(c), c)) && !/маркир/i.test(compText_(c));
+      const list = comps().filter((c) => hit(c) || sleeve(c) || /^др/i.test(c.type || ""));
       const autos = list.filter(hit).filter((c) => !(/медн/i.test(`${c.name || ""} ${c.art || ""}`) && rjCableCat_() === "cat5"));
       return { list, autos };
     },
     guessWrapKind_: (c: Comp | null): WrapKind => (c && !isBraidComp_(c) && /лент|tape/i.test(`${c.type || ""} ${c.name || ""} ${c.art || ""}`) ? "tape" : "braid"),
+    sleeveKind_,
     prefillWrapLen_: (c: Comp | null) => { const m = c ? qtyNum(c) : 0; return m > 0 ? String(Math.round(m * 1000)) : ""; },
     num0,
   };

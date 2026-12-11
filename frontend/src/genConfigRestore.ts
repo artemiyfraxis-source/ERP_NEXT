@@ -338,7 +338,7 @@ function seedFromConfig(D: GenData, config: Row): { S: GenState; missing: string
       ? slots.findIndex((s) => s.mat === comp.id && s.kind === "braid") : slots.findIndex((s) => !s.mat);
     if (at < 0 || at >= slots.length) continue;
     const fix = parseWrapFix(text(op.wrapFix));
-    if (trunk) slots[at] = { mat: comp.id, kind: op.wrapKind === "braid" ? "braid" : "tape", len: text(op.wrapLen), ...fix };
+    if (trunk) slots[at] = { mat: comp.id, kind: op.wrapKind && op.wrapKind !== "tape" ? "braid" : "tape", len: text(op.wrapLen), ...fix };
     else if (slots[at].mat !== comp.id) slots[at] = { mat: comp.id, kind: "braid", len: text(op.wrapLen) };
   }
   const braidOf = (e: Endpoint) => ops.find((op) => new RegExp(`^braid${e.side}${e.id.slice(1)}$`).test(text(op.opKey)));

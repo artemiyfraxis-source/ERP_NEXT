@@ -9,7 +9,7 @@
 import type { OperationCardSummary } from "./api";
 import { recordCategory } from "./etkOperation";
 import { addEdge, blockTitle, parseRoute, removeEdge, routePayload, routeProblem, type Route, type RouteEdge, type RouteOp } from "./routeLogic";
-import { detectSolderConn_, opTypeName, sideRu_, type Comp, type OpRec, type OpSpec } from "./tcGenLogic";
+import { detectSolderConn_, opTypeName, sideRu_, SLEEVE_KINDS_, type Comp, type OpRec, type OpSpec } from "./tcGenLogic";
 
 export const MANUAL_MODE = "manual";
 const LIBRARY_OP = "libraryOp";
@@ -730,7 +730,10 @@ export function kdOpSpec(op: ManualOp): OpSpec | null {
   switch (type) {
     case "cutWireStrip": return strips ? { ...spec, tmplHint: `CUT_WIRE+${strips}strip` } : { ...spec, ...KD_CARD_HINTS.cutWire };
     case "cutWireCrimp": return { ...spec, tmplHint: gen.tin ? "CUT_WIRE+1crimp+tin" : "CUT_WIRE+1crimp" };
-    case "insWrap": return { ...spec, tmplHint: str(gen.wrapKind) === "braid" ? "INS_BRAID" : "INS_WRAP", cat: "Монтаж" };
+    case "insWrap": {
+      const kind = str(gen.wrapKind);
+      return { ...spec, tmplHint: kind === "braid" || kind === "tube" || kind === "corrugated" ? SLEEVE_KINDS_[kind].on : "INS_WRAP", cat: "Монтаж" };
+    }
     case "solderConn": {
       const hint = detectSolderConn_(str(ep.connArt) || str(ep.connName));
       return hint ? { ...spec, tmplHint: hint } : spec;
