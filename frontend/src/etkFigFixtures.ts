@@ -1,0 +1,81 @@
+// Синтетические операции для рисунков (docs/design/tc-fig-build-1212): изделие выдуманное, как в рендерах TC-MOCK-FIG —
+// 999К.1 · КБ1 «Жгут датчиков ЖД-1 (демо)». Те же данные берут тесты и снимки «рендер | сборка».
+export type FigOp = Record<string, unknown>;
+
+const W = (name: string, length: number, qty = 40, extra: FigOp = {}): FigOp => ({ art: name, name, length: String(length), qty, ...extra });
+
+export const FIG_CUT_WIRES = [
+  W("W1 красный 0,5", 420), W("W2 чёрный 0,5", 380), W("W4 жёлтый 0,2", 260), W("W5 зелёный 0,2", 140),
+];
+
+/** 1. Резка и зачистка: четыре провода, зачистка А/Б с длинами и допуск ±3 мм. */
+export const figCut = (): FigOp => ({
+  type: "cutWireStrip", code: "CUT_WIRE+strip",
+  fields: { wires: FIG_CUT_WIRES, cutTolerance: "±3", strip: { a: true, b: true, lenA: "3,2", lenB: "5,0" } },
+});
+
+/** Шаги «Контроль» карты: что у станка измеряют (рисунок рисует норму только там, где её меряют). */
+const MEASURE_BOTH = { steps: [{ kind: "Контроль", text: "Измерить высоту обжима по жиле микрометром." }, { kind: "Контроль", text: "Испытание на разрыв: усилие отрыва не менее нормы." }] };
+const MEASURE_PULL = { steps: [{ kind: "Контроль", text: "Испытание на разрыв: усилие отрыва не менее нормы." }] };
+
+/** 1. Резка: у W4 нет длины, у W5 нет длины зачистки конца Б (в карте зачистка одна на операцию — см. `figCutGap`). */
+export const figCutGap = (): FigOp => ({
+  type: "cutWireStrip", code: "CUT_WIRE+strip",
+  fields: { wires: [W("W1 красный 0,5", 420), W("W2 чёрный 0,5", 380), W("W4 жёлтый 0,2", 0), W("W5 зелёный 0,2", 140)].map((wire) => (wire.length === "0" ? { ...wire, length: "" } : wire)),
+    cutTolerance: "±3", strip: { a: true, b: true, lenA: "3,2", lenB: "" } },
+});
+
+const OPEN_ENTRY = { ends: ["A"], art: "T-DS1071-SC600", name: "гнездо", wire: "W1 красный 0,5", section: "0,5", applicator: "A14", crimpHeight: "0,68–0,73", pullForce: "29,4", strip: "3,2" };
+/** 2. Обжим открытого контакта: норма изготовителя / расчётная / нет нормы. */
+export const figCrimp = (): FigOp => ({
+  type: "prsTerm", code: "PRS_terminal", components: [{ art: "T-DS1071-SC600", unit: "Шт." }], card: MEASURE_BOTH,
+  fields: { wires: [W("W1 красный 0,5", 420)], crimpHeight: "0,68–0,73", pullForce: "29,4", applicator: "A14", crimpEnds: [OPEN_ENTRY], strip: { a: true, lenA: "3,2" } },
+});
+export const figCrimpCalc = (): FigOp => ({
+  type: "prsTerm", code: "PRS_terminal", components: [{ art: "T-DS1071-SC600", unit: "Шт." }], card: MEASURE_BOTH,
+  fields: { wires: [W("W1 красный 0,5", 420)], crimpHeight: "0,68–0,73", pullForce: "29,4", applicator: "A14",
+    crimpEnds: [{ ...OPEN_ENTRY, crimpHeightNote: "расчётная: ближайшее сечение +10 %" }], strip: { a: true, lenA: "3,2" } },
+});
+export const figCrimpGap = (): FigOp => ({
+  type: "prsTerm", code: "PRS_terminal", components: [{ art: "T-DS1071-SC600", unit: "Шт." }], card: MEASURE_BOTH,
+  fields: { wires: [W("W1 красный 0,5", 420)], crimpHeight: "", pullForce: "", applicator: "A14",
+    crimpEnds: [{ ...OPEN_ENTRY, crimpHeight: "", pullForce: "", strip: "" }] },
+});
+
+const LUG_ENTRY = { ends: ["A"], art: "НКИ 1,0-5", name: "кольцевой", wire: "W3 жёлтый 1,0", section: "1,0", applicator: "", crimpHeight: "", pullForce: "49", strip: "6,0" };
+/** 3. Опрессовка изолированного наконечника (НКИ). */
+export const figLug = (): FigOp => ({
+  type: "prsTerm", code: "PRS_НКИ", components: [{ art: "НКИ 1,0-5", unit: "Шт." }], card: MEASURE_PULL,
+  fields: { wires: [W("W3 жёлтый 1,0", 300)], crimpHeight: "", pullForce: "49", crimpEnds: [LUG_ENTRY], strip: { a: true, lenA: "6,0" } },
+});
+export const figLugGap = (): FigOp => ({
+  type: "prsTerm", code: "PRS_НКИ", components: [{ art: "НКИ 1,0-5", unit: "Шт." }], card: MEASURE_PULL,
+  fields: { wires: [W("W3 жёлтый", 300)], crimpHeight: "", pullForce: "", crimpEnds: [{ ...LUG_ENTRY, wire: "W3 жёлтый", section: "", pullForce: "", strip: "" }] },
+});
+
+const HOUSING4 = { title: "Connfly DS1071 (Dupont 2,54)", art: "DS1071-04F", pitch: 2.54, rows: 1, cols: 4, n: 4, kind: "grid", color: "#2b2b2b", latch: "none", cavity: "square", labels: null,
+  grid: [[1, 2, 3, 4]], round: null, conf: "high", note: "" };
+const HOUSING20 = { ...HOUSING4, art: "DS1071-20F", rows: 2, cols: 10, n: 20, grid: [[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]] };
+const PIN_WIRES = [W("W1 красный 0,5", 420, 40, { pins: [1] }), W("W2 чёрный 0,5", 380, 40, { pins: [2] }), W("W4 жёлтый 0,2", 260, 40, { pins: [3] }), W("W5 зелёный 0,2", 140, 40, { pins: [4] })];
+/** 4. Монтаж контактов в колодку X1 (4 гнезда). */
+export const figHousing = (): FigOp => ({ type: "insTerm", code: "INS_terminal", connector: "X1", connector_article: "DS1071-04F", housing: HOUSING4, fields: { wires: PIN_WIRES, pinout: true } });
+export const figHousingGap = (): FigOp => ({ ...figHousing(), fields: { wires: PIN_WIRES.map((wire, i) => (i === 2 ? { ...wire, pins: [] } : wire)), pinout: true } });
+const WIRES20 = [["W1 красный 0,5", 1], ["W2 чёрный 0,5", 2], ["W3 синий 0,5", 6], ["W4 жёлтый 0,2", 7], ["W5 зелёный 0,2", 11], ["W6 белый 0,2", 12], ["W7 синий 0,2", 16], ["W8 жёлтый 0,5", 17]] as const;
+/** 4. Большая колодка X5 на 20 гнёзд, 8 проводов. */
+export const figHousing20 = (): FigOp => ({ type: "insTerm", code: "INS_terminal", connector: "X5", connector_article: "DS1071-20F", housing: HOUSING20,
+  fields: { wires: WIRES20.map(([name, pin]) => W(name, 300, 40, { pins: [pin] })), pinout: true } });
+export const figHousing20Gap = (): FigOp => ({ ...figHousing20(), fields: { wires: WIRES20.map(([name, pin]) => W(name, 300, 40, { pins: name.startsWith("W7") ? [] : [pin] })), pinout: true } });
+
+/** 9. Резка трубок и оплётки: число кусков на изделие, тираж 40 приходит отдельно (рисунок считает «× шт на партию»). */
+export const FIG_BATCH = 40;
+const TUBES = [{ art: "ТУТ 3/1,5 белая", count: 2, len: "12" }, { art: "ТУТ 6/2 прозрачная", count: 1, len: "30" }, { art: "Трубка ПВХ Ø 8", count: 1, len: "120" }, { art: "Оплётка 8 мм", count: 1, len: "150" }];
+export const figTubeCut = (): FigOp => ({ type: "cutTut", code: "CUT_TUT", fields: { tutParts: TUBES, cutTolerance: "±1" } });
+export const figTubeCutGap = (): FigOp => ({ type: "cutTut", code: "CUT_TUT", fields: { tutParts: TUBES.map((part, i) => (i === 2 ? { ...part, len: "" } : part)), cutTolerance: "±1" } });
+
+export const FIG_CASES: Record<string, () => FigOp> = {
+  "01-rezka-normal": figCut, "01-rezka-gap": figCutGap,
+  "02-obzhim-normal": figCrimp, "02-obzhim-calc": figCrimpCalc, "02-obzhim-gap": figCrimpGap,
+  "03-izol-nakonechnik-normal": figLug, "03-izol-nakonechnik-gap": figLugGap,
+  "04-kolodka-normal": figHousing, "04-kolodka-gap": figHousingGap, "04-kolodka-20-normal": figHousing20, "04-kolodka-20-gap": figHousing20Gap,
+  "09-rezka-trubok-normal": figTubeCut, "09-rezka-trubok-gap": figTubeCutGap,
+};

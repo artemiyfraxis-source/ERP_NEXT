@@ -811,13 +811,37 @@ export function etkOpLabel(operation: Row, allOps: Row[], config?: Row | null): 
  *  остаётся в шапке операции и в подсказке строки; пустой остаток — прежняя метка. */
 export function etkOpShortLabel(label: string): string {
   const full = label.replace(/\s+/g, " ").trim();
-  let text = full.split(/\s[—–-]\s|\s·\s/)[0] ?? full;
-  text = text.replace(/«[^»]*»/g, " ").replace(/\([^)]*\)/g, " ")
+  return cleanLabel(full.split(/\s[—–-]\s|\s·\s/)[0] ?? full) || full;
+}
+
+/** Убрать из куска метки кавычечные надписи, скобки, размеры и висящие запятые. */
+function cleanLabel(part: string): string {
+  return part.replace(/«[^»]*»/g, " ").replace(/\([^)]*\)/g, " ")
     .replace(/Ø\s*\d[\d.,]*(?:\s*[×xх]\s*\d[\d.,]*)?(?:\s*мм)?/gi, " ")
     .replace(/\d[\d.,]*\s*(?:[×xх]\s*\d[\d.,]*\s*)?(?:мм²?|м|см)(?![\p{L}])/giu, " ")
     .replace(/[×]\s*\d[\d.,]*/g, " ")
     .replace(/\s+/g, " ").replace(/(?:\s*[,;:])+\s*$/, "").replace(/\s+(?:на|в|к|для|и|из)\s*$/i, "").trim();
-  return text || full;
+}
+
+const OBJECT_MAX = 44;
+/** Предмет полной метки — то, чем она отличается от соседей: часть после первого « — » до « · » («Резка с разделкой — X3, X4 · 320 мм»
+ *  → «X3, X4»), без размеров и длинных списков (не длиннее 44 знаков, дальше «…»). Предмета нет — пусто. */
+export function etkLabelObject(label: string): string {
+  const parts = label.replace(/\s+/g, " ").trim().split(/\s[—–-]\s/);
+  if (parts.length < 2) return "";
+  const text = cleanLabel(parts.slice(1).join(" — ").split(/\s·\s/)[0] ?? "");
+  return text.length > OBJECT_MAX ? `${text.slice(0, OBJECT_MAX - 1).trimEnd()}…` : text;
+}
+
+/** Короткие строки оглавления одной карты: у операций, чьи короткие строки совпали («Резка с разделкой» ×4), остаётся различающий
+ *  предмет полной метки — разъём, ветвь, провод («Резка с разделкой — X1»); одна операция с такой строкой — без добавки. */
+export function etkOpShortLabels(labels: string[]): string[] {
+  const shorts = labels.map(etkOpShortLabel);
+  return shorts.map((short, at) => {
+    if (shorts.filter((other) => other === short).length < 2) return short;
+    const object = etkLabelObject(labels[at]);
+    return object ? `${short} — ${object}` : short;
+  });
 }
 
 /* ── Сдать ───────────────────────────────────────────────────────────────────────────────────────────────────── */

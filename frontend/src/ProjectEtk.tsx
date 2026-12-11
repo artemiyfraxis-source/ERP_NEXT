@@ -28,6 +28,7 @@ import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSu
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
+import { equipmentLine } from "./etkStationData";
 import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
@@ -49,7 +50,7 @@ import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
-import { etkIsMeasured, etkOpShortLabel, etkSplitTolerance } from "./etkSheetModel";
+import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfList } from "./EtkPfList";
@@ -506,16 +507,19 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
   const resultMarks = installMarks ? [] : marks;
   const position = operation.position || number;
   const hasInput = Boolean(operation.components?.length || operation.semis?.length);
+  const hasTooling = Boolean(operation.card?.tooling?.length || units?.some((item) => item.etk_position === position)
+    || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
   return {
     input: hasInput || installMarks ? <>
       {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
-    </> : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>,
-    tooling: <>
+    </> : undefined,
+    // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
+    tooling: hasTooling ? <>
       <ShrinkPanel operation={raw} />
       <ToolingBySection tooling={operation.card?.tooling ?? []} fixed unit={units?.find((item) => item.etk_position === position)}
         poolUnits={setupUnits?.filter((item) => item.etk_position === position)} />
-    </>,
+    </> : undefined,
     defects: operation.card?.defects ? <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} /> : null,
     result: labelResult || resultMarks.length || operation.result?.length || operation.time?.length ? <>
       <ResultView label={String(raw.result_label || "") || "Результат"} result={labelResult ? [labelResult] : operation.result} time={etkTimeRows(raw)} figure={etkDrawTubeCut(raw)} />
@@ -1066,7 +1070,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   };
   // Оглавление — короткая строка на операцию («Резка трубок ТУТ»); полная метка — в подсказке и в шапке операции.
   const fullTitle = grouped ? pfTitle : etkTitle;
-  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (item) => etkOpShortLabel(fullTitle(item)), undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
+  const shortTitles = etkOpShortLabels(list.map((item) => fullTitle(item)));
+  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (_item, at) => shortTitles[at], undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
     {toc}
     {!task && !grouped && !shell && <nav className="etk-nav-route" aria-label="Маршрут ЭТК">{list.map((item, position) =>

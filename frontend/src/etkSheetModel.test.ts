@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import {
-  ETK_SHORT_STEP_KINDS, etkBenchText, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkOpShortLabel, etkShortSteps, etkSplitTolerance,
+  ETK_SHORT_STEP_KINDS, etkBenchText, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkOpShortLabel, etkOpShortLabels, etkShortSteps, etkSplitTolerance,
 } from "./etkSheetModel";
 
 type Row = Record<string, unknown>;
@@ -585,5 +585,22 @@ describe("etkOpShortLabel — короткая строка оглавления
     expect(etkOpShortLabel("Резка трубок ТУТ")).toBe("Резка трубок ТУТ");
     expect(etkOpShortLabel("Монтаж терминалов в колодку X1")).toBe("Монтаж терминалов в колодку X1");
     expect(etkOpShortLabel("«A6»")).toBe("«A6»");
+  });
+});
+
+describe("etkOpShortLabels — одинаковые короткие строки одной карты", () => {
+  it("четыре резки с разными предметами остаются различимыми, без размеров и длинных списков", () => {
+    const labels = ["Резка с разделкой — X1", "Резка с разделкой — X3, X4", "Резка с разделкой — ПВАМ 1,0 красный, 320 мм", "Резка с разделкой — X5 · НВ4 0,5, 200 мм"];
+    const shorts = etkOpShortLabels(labels);
+    expect(shorts).toEqual(["Резка с разделкой — X1", "Резка с разделкой — X3, X4", "Резка с разделкой — ПВАМ 1,0 красный", "Резка с разделкой — X5"]);
+    expect(new Set(shorts).size).toBe(4);
+  });
+  it("одна операция и операции с разными короткими строками остаются с обычной короткой строкой", () => {
+    expect(etkOpShortLabels(["Резка с разделкой — X1", "Монтаж терминалов в колодку X1"])).toEqual(["Резка с разделкой", "Монтаж терминалов в колодку X1"]);
+  });
+  it("длинный предмет обрезается многоточием", () => {
+    const [first] = etkOpShortLabels([`Резка с разделкой — ${"ПВАМ ".repeat(20)}`, "Резка с разделкой — X1"]);
+    expect(first.endsWith("…")).toBe(true);
+    expect(first.length).toBeLessThan(70);
   });
 });

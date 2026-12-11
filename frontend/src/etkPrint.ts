@@ -288,7 +288,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
       return [text(step.kind), text(step.number), text(step.text), /не задан/i.test(tolerance) ? `⚠ ${tolerance}` : tolerance];
     });
     const defects = text(opCard.defects);
-    const figure = etkFigure(operation) + sketchImg(sketches[operationKeyOf(operation)]);
+    const figure = etkFigure(operation, batch > 1 ? batch : 0) + sketchImg(sketches[operationKeyOf(operation)]);
     const labelResult = etkLabelResult(operation, serial);
     const result = numbered(labelResult ? [labelResult] : rows(operation.result), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit))]);
     const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : text(item.name), timeNorm(item.norm), ""]);
