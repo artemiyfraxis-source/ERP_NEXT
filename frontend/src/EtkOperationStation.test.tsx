@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
 import { EtkOperationStation, ETK_GAP, etkMergeEnds, etkStationNumbers, type EtkStationSlots } from "./EtkOperationStation";
 import { EtkSheet } from "./ProjectEtk";
+import { etkSheetModeKey } from "./etkSheetMode";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 
@@ -338,7 +339,7 @@ describe("лист ТК: режим меняет карточку операци
       new Response(JSON.stringify({ items: [], tasks: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   });
 
-  it("«У станка» — короткий лист, «Полный по СТО» — прежняя карточка; задание держит прежнюю", async () => {
+  it("«У станка» — короткий лист, «Полный по СТО» — прежняя карточка; задание монтажника — то же: «У станка», в полном режиме прежняя", async () => {
     const { container } = render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
     expect(container.querySelector(".etk-st")).not.toBeNull();
     expect(container.querySelector(".etk-op")).toBeNull();
@@ -348,9 +349,15 @@ describe("лист ТК: режим меняет карточку операци
     fireEvent.click(screen.getByRole("radio", { name: "У станка" }));
     expect(container.querySelector(".etk-st")).not.toBeNull();
     cleanup();
+    const station = render(<EtkSheet card={card} principal={principal} onChange={() => undefined} task focus={{ position: 1 }} />);
+    expect(station.container.querySelector(".etk-st")).not.toBeNull();
+    expect(station.container.querySelector(".etk-op")).toBeNull();
+    cleanup();
+    window.localStorage.setItem(etkSheetModeKey(principal.user.id), "full");
     const task = render(<EtkSheet card={card} principal={principal} onChange={() => undefined} task focus={{ position: 1 }} />);
     expect(task.container.querySelector(".etk-op")).not.toBeNull();
     expect(task.container.querySelector(".etk-st")).toBeNull();
+    window.localStorage.removeItem(etkSheetModeKey(principal.user.id));
     await waitFor(() => expect(fetch).toHaveBeenCalled());
   });
 });

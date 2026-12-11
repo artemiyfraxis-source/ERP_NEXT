@@ -65,9 +65,11 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
   // на «Ходе операции» (нет хода — на первом блоке).
   useEffect(() => {
     if (!bench || !view) return;
-    const frame = requestAnimationFrame(() => {
+    // Оглавление есть только у карточки «Полный по СТО»; «У станка» — один лист с рисунком сверху, без оглавления.
+    // Режим меняют переключателем внутри листа (`data-etk-mode`), поэтому оглавление пересобирается по нему.
+    const scan = (scroll: boolean) => {
       const root = body.current?.querySelector(".etk-op");
-      if (!root) return;
+      if (!root) { setSections([]); return; }
       const found = Array.from(root.querySelectorAll<HTMLElement>(":scope > section.etk-sec[aria-label], :scope > details.etk-defects[aria-label]"))
         .map((element) => {
           const label = element.getAttribute("aria-label") ?? "";
@@ -77,9 +79,13 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
       setSections(found);
       const start = found.find((item) => item.label === "Ход операции") ?? found[0];
       // Только подвести: свёрнутый сотрудником блок не раскрывать (его выбор помнится, etkFold.tsx).
-      if (start) show(start, false);
-    });
-    return () => cancelAnimationFrame(frame);
+      if (scroll && start) show(start, false);
+    };
+    const frame = requestAnimationFrame(() => scan(true));
+    const watched = body.current;
+    const observer = typeof MutationObserver === "function" && watched ? new MutationObserver(() => requestAnimationFrame(() => scan(true))) : null;
+    observer?.observe(watched as HTMLElement, { attributes: true, attributeFilter: ["data-etk-mode"], subtree: true });
+    return () => { cancelAnimationFrame(frame); observer?.disconnect(); };
   }, [bench, view]); // eslint-disable-line react-hooks/exhaustive-deps
   function show(item: { label: string; element: HTMLElement }, open = true) {
     const fold = item.element.matches("details") ? item.element as HTMLDetailsElement : item.element.querySelector("details");
@@ -97,11 +103,11 @@ export function OperationEtk({ principal, task, operation, title, subtitle, clos
     {error && <div className="error-banner" role="alert">{error}</div>}
     {!error && !view && <div className="empty">Загрузка…</div>}
     {view && etkRevisionNotice(view.revision) && <div className="warning-inline" role="status">{etkRevisionNotice(view.revision)}</div>}
-    {bench ? <div className="etk-bench">
-      <nav className="etk-bench-nav" aria-label="Содержание операции">
+    {bench ? <div className={sections.length ? "etk-bench" : "etk-bench etk-bench-flat"}>
+      {sections.length > 0 && <nav className="etk-bench-nav" aria-label="Содержание операции">
         {sections.map((item, index) => <button key={item.label} type="button" className={item.label === current ? "on" : undefined} aria-current={item.label === current ? "true" : undefined}
           onClick={() => show(item)}><span className="etk-sec-n">{index + 1}</span>{item.label}</button>)}
-      </nav>
+      </nav>}
       <div className="etk-bench-body" ref={body}>
         {aside}
         {children && <details className="etk-bench-more mo-job-more"><summary>О работе: план, срок, кто ещё, версия ЭТК</summary>{children}</details>}

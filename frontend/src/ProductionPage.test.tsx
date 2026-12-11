@@ -6,6 +6,7 @@ import type { Principal, ProductionOperation, ProductionTask, TaskMachineAction 
 import { machineLink } from "./ProjectEtk";
 import { resetOpenDowntimes } from "./downtimeApi";
 import { captureQueueRefresh } from "./test/queueRefresh";
+import { etkSheetFullMode } from "./test/etkFullMode";
 
 const principal: Principal = {
   user: {
@@ -54,6 +55,9 @@ const task: ProductionTask = {
 function json(body: unknown) {
   return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
 }
+
+// Окно ЭТК монтажника открывается «У станка»; тесты ниже проверяют прежнюю карточку — «Полный по СТО» (etkTask.test.tsx — «У станка»).
+etkSheetFullMode();
 
 afterEach(() => { vi.restoreAllMocks(); resetOpenDowntimes(); window.history.replaceState({}, "", "/"); });
 

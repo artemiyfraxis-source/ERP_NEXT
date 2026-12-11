@@ -1,6 +1,6 @@
 /* Лист ТК «У станка» (EtkOperationStation.tsx, макет TC-MOCK А.1/А.3): читается с 60–70 см. На 27" слева рисунок, числа
    и присоединения, справа шаги, проверки и «Сдать»; уже ~1400 px — одна колонка в том же порядке. */
-.etk-st { container-type: inline-size; display: grid; gap: 14px; padding: 0; border: 0; background: none; font-size: 14px; }
+.etk-st { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 0; border: 0; background: none; font-size: 14px; }
 .etk-st-head { display: flex; align-items: flex-start; gap: 12px; }
 .etk-st-head .operation-number { flex: none; width: 34px; height: 34px; font-size: 16px; }
 .etk-st-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
@@ -11,7 +11,7 @@
 .etk-st-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px; }
 
 .etk-st-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
-.etk-st-main, .etk-st-side { display: grid; gap: 14px; min-width: 0; align-content: start; }
+.etk-st-main, .etk-st-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; align-content: start; }
 @container (min-width: 1400px) {
   .etk-st-body { grid-template-columns: minmax(0, 1.55fr) minmax(460px, 1fr); }
 }
@@ -80,7 +80,8 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-fold > summary::before { content: "▸"; width: 10px; color: var(--muted-foreground); font-weight: 400; }
 .etk-st-fold[open] > summary::before { content: "▾"; }
 .etk-st-fold > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; border-radius: 12px; }
-.etk-st-fold > :not(summary) { margin: 10px 14px 12px; }
+.etk-st-fold > :not(summary) { margin: 10px 14px 12px; min-width: 0; }
+.etk-st-fold { max-width: 100%; overflow-x: auto; }
 .etk-st-take { font-weight: 400; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .etk-st-take .tr-inv { margin-left: 4px; }
 .etk-st-take .etk-st-gap { margin-left: 4px; }
@@ -94,3 +95,34 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st .etk-defects[open] { padding-bottom: 12px; }
 
 @media (pointer: coarse) { .etk-st-fold > summary { min-height: 40px; align-items: center; } }
+
+/* Задание монтажника и стол (ProductionWorkForms): у «У станка» нет оглавления слева — лист на всю ширину окна. */
+.etk-bench.etk-bench-flat { grid-template-columns: minmax(0, 1fr); }
+.etk-top .etk-mode { margin-left: auto; }
+/* Окно задания: колонка листа не шире окна, что бы ни стояло внутри (схема ПФ, таблицы входа и оснастки). */
+.mo-etk .etk-sheet { grid-template-columns: minmax(0, 1fr); }
+
+/* Планшет у стола и телефон: рисунок первым и на всю ширину, таблицы в ширину экрана, текст от 15 px, нажимать от 44 px. */
+@container (max-width: 760px) {
+  .etk-st-figure .etk-zoom-figure svg { max-height: none; }
+  .etk-st-table th, .etk-st-table td, .etk-st-table tbody th { font-size: 15px; }
+}
+@container (max-width: 620px) {
+  .etk-st { gap: 12px; font-size: 15px; }
+  .etk-st-head { gap: 10px; }
+  .etk-st-title h3 { font-size: 19px; }
+  .etk-st-sub { font-size: 15px; gap: 2px 12px; }
+  .etk-st-box { padding: 10px 10px; }
+  .etk-st-table th, .etk-st-table td { padding: 8px 6px; }
+  /* Присоединения: гнездо · цвет · провод (· куда); сечение — в полном тексте и на широком экране. */
+  .etk-st-pins th:nth-child(4), .etk-st-pins td:nth-child(4) { display: none; }
+  .etk-st-steps { font-size: 16px; padding-left: 24px; }
+  .etk-st-tol, .etk-st-safety, .etk-st-card-steps, .etk-st-solder, .etk-st-fold > summary { font-size: 15px; }
+  .etk-st-hand { font-size: 16px; }
+  .etk-st-kind { font-size: 13px; }
+  .etk-st-pair { grid-template-columns: minmax(0, 1fr); }
+}
+@media (pointer: coarse) {
+  .etk-st-fold > summary, .etk-st .etk-defects > summary { min-height: 44px; align-items: center; }
+  .etk-st .etk-defects > summary { display: flex; }
+}
