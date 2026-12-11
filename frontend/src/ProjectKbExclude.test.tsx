@@ -146,6 +146,7 @@ describe("КБ снята с заказа — карточка проекта", 
     await openCard();
     fireEvent.click(within(row("КБ1")).getByRole("button", { name: "Снять КБ1 с заказа" }));
     const dialog = await screen.findByRole("dialog", { name: "Снять с заказа КБ1" });
+    expect(dialog).toHaveTextContent("КБ1 «Жгут КБ1», 10 шт. КБ не будет");
     expect(dialog).toHaveTextContent("КБ не будет отправляться на комплектацию, планироваться и запускаться; её можно вернуть");
     const submit = within(dialog).getByRole("button", { name: "Снять с заказа" });
     expect(submit).toBeDisabled();
@@ -178,7 +179,7 @@ describe("КБ снята с заказа — карточка проекта", 
     await openCard();
     fireEvent.click(within(row("КБ4")).getByRole("button", { name: "Вернуть КБ4 в заказ" }));
     const dialog = await screen.findByRole("dialog", { name: "Вернуть в заказ КБ4" });
-    expect(dialog).toHaveTextContent(/КБ4 «Жгут КБ4», 10 шт\. снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию\./);
+    expect(dialog).toHaveTextContent(/КБ4 «Жгут КБ4», 10 шт — снята с заказа: Петрова А\., 10\.12(?:\.2026)? \d\d:30 — заказчик убрал позицию\./);
     fireEvent.click(within(dialog).getByRole("button", { name: "Вернуть в заказ" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("Карточка проекта изменена — обновите и повторите.");
     expect(calls.at(-1)?.body).toEqual({ version: 7 });

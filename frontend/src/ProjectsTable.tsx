@@ -128,7 +128,7 @@ export function ProjectsTable({ list, canEdit, open, changed, principal }: {
   const lists = { stages: list.stages, terminals: list.terminals, blockers: list.blockers };
   const columns: DataColumn<ProjectRow>[] = [
     // КБ, снятые с заказа, — коротко рядом с номером, без своей колонки: «снята КБ4».
-    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <><strong className="tabular">{row.project}</strong>{excludedText(row) && <span className="projects-excluded" title={`Сняты с заказа: ${row.excluded_kbs!.join(", ")}`}>{excludedText(row)}</span>}</> },
+    { key: "project", title: "Проект", value: (row) => row.project, render: (row) => <span className="projects-number"><strong className="tabular">{row.project}</strong>{excludedText(row) && <span className="projects-excluded" title={`Сняты с заказа: ${row.excluded_kbs!.join(", ")}`}>{excludedText(row)}</span>}</span> },
     { key: "customer", title: "Заказчик", value: (row) => row.customer,
       ...(roomy ? (layout === "huge" ? { wrap: true, maxWidth: 420, minWidth: 160 } : { wrap: true, grow: true, maxWidth: "none", minWidth: layout === "wide" ? 120 : 160 }) : { maxWidth: 125 }) },
     {

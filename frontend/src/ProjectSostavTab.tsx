@@ -57,13 +57,13 @@ export function KbOrderWindow({ project, assembly, version, close, reload, done 
     try { await reload(); setStale(false); setError(""); }
     finally { setBusy(false); }
   }
-  const what = `${assembly.index} «${assembly.name}»${assembly.run ? `, ${assembly.run} шт.` : ""}`;
+  const what = `${assembly.index} «${assembly.name}»${assembly.run ? `, ${assembly.run} шт` : ""}`;
   return <ProjectWindow title={`${verb} ${assembly.index} · ${project}`} label={`${verb} ${assembly.index}`} busy={busy} close={close}
     dirty={!excluded && Boolean(reason.trim())} onSubmit={() => void submit()}
     primary={{ label: busy ? (excluded ? "Возвращаю…" : "Снимаю…") : verb, disabled: !excluded && !reason.trim(), hint: "укажите причину" }}>
     {excluded
       ? <>
-        <p className="page-sub">{what} снята с заказа: {exclusionText(excluded)}.</p>
+        <p className="page-sub">{what} — снята с заказа: {exclusionText(excluded)}.</p>
         <p className="page-sub">КБ вернётся в заказ: её снова можно отправить на комплектацию, планировать и запускать.</p>
       </>
       : <>
@@ -241,7 +241,7 @@ export function SostavTab({ card, canEdit, reload, setNote, setError, setWarning
           : assembly.run}
           {assembly.run_manual && <span className="muted kit-run-manual" title="Тираж введён вручную — «Обновить из расчёта» его не меняет"> вручную</span>}</td>
         <td className="num" data-label="Позиций">{assembly.components.length}</td>
-        <td data-label="КД">{kdCell(assembly)}</td>
+        <td data-label="КД">{off && !assembly.kd.length ? <span className="muted">—</span> : kdCell(assembly)}</td>
         <td data-label="Техкарта">{assembly.techcard && assembly.techcard.stages > 0
           ? off ? <span>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</span> : <button className="link-button" onClick={() => (assembly.techcard!.issued ? openTc : openGen)(assembly.index)}>{assembly.techcard.issued ? "готова" : "черновик"} · {assembly.techcard.stages} эт.</button>
           : <span className="muted">{assembly.techcard ? "не собрана" : "нет"}</span>}</td>

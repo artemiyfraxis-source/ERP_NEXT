@@ -25,4 +25,6 @@ tr.projects-row-closed td { color: var(--muted-foreground); }
   .projects-blocker .muted { display: block; flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
 }
 /* КБ, снятые с заказа, — рядом с номером проекта (без своей колонки). */
+.projects-number { white-space: nowrap; }
+.projects-number > strong { display: inline; }
 .projects-excluded { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
