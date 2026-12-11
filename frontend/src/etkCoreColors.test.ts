@@ -20,20 +20,21 @@ const fills = (svg: string) => [...svg.matchAll(/fill="(#[0-9a-f]{6})"/gi)].map(
 describe("цвета жил многожильного кабеля в монтаже (545К.9)", () => {
   it("без цветов в карточке эскиз серый — как было", () => {
     const svg = etkFigure(document().operations[0] as never);
-    expect(svg).toContain("конт. 1 — UL2527 28AWG");
-    expect(fills(svg)).toContain("#6b7c86");
+    expect(svg).toContain("UL2527 28AWG");
+    expect(svg).toContain("→ 1");
+    expect(svg).toContain('stroke="#6b7c86"');
   });
 
   it("жилы красят гнёзда на торце и квадраты легенды, в легенде есть название цвета", () => {
     const [op] = withCoreColors(document().operations, document());
     const svg = etkFigure(op as never);
     ["#d93a32", "#ffffff", "#2e9e4f", "#222222"].forEach((hex) => expect(fills(svg)).toContain(hex));
-    expect(svg).toContain("конт. 1 — UL2527 28AWG, красный");
-    expect(svg).toContain("конт. 4 — UL2527 28AWG, чёрный");
+    expect(svg).toContain("UL2527 28AWG, красный");
+    expect(svg).toContain("UL2527 28AWG, чёрный");
     expect(svg).not.toContain("#6b7c86");
-    // Квадрат легенды — 12×12, по одному на контакт, каждый в цвете своей жилы.
-    const legend = [...svg.matchAll(/<rect x="\d+" y="[\d.]+" width="12" height="12" fill="(#[0-9a-f]{6})"/gi)].map((m) => m[1].toLowerCase());
-    expect(legend).toEqual(["#d93a32", "#ffffff", "#2e9e4f", "#222222"]);
+    // Список «провод → гнездо»: по строке на контакт, образец провода — цветом своей жилы.
+    const list = [...svg.matchAll(/stroke="(#[0-9a-f]{6})" stroke-width="10"/gi)].map((m) => m[1].toLowerCase());
+    expect(list).toEqual(["#d93a32", "#ffffff", "#2e9e4f", "#222222"]);
   });
 
   it("свои цвета (colorHex) красят по hex", () => {

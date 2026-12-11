@@ -218,8 +218,9 @@ it("shows connector housing pin layout on an installation operation", async () =
   render(<TechcardsPage principal={engineer} />);
   const sketch = await screen.findByRole("region", { name: "Эскиз" });
   // Торец серии с номерами контактов и легенда «конт. — провод» — SVG, одна и та же разметка на экране и в печати.
-  expect(sketch.querySelector("svg")?.textContent).toContain("конт. 1 — красный");
-  expect(sketch.textContent).toContain("вид со стороны проводов");
+  expect(sketch.querySelector("svg")?.textContent).toContain("красный");
+  expect(sketch.querySelector("svg")?.textContent).toContain("→ 1");
+  expect(sketch.textContent).toContain("со стороны монтажа");
   expect(document.body.textContent).toContain("Загрузить картинку эскиза");
 });
 

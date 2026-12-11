@@ -174,6 +174,18 @@ describe("оглавление операций", () => {
   });
 });
 
+describe("заголовки ПФ одинаковой короткой части", () => {
+  it("keeps the object of the full name when two blocks shorten to the same heading, and leaves a unique heading plain", () => {
+    const block = (key: string, name: string, ops: number[]) => ({ key, name, ops, final: false, components: [], outputs: 1, inputs: 0, minutes: 0, unit_minutes: 0, rolled_minutes: 0, rolled_ops: ops.length });
+    const same: EtkRoute = { source: "derived", final: "b4", blocks: [block("b1", "Резка + зачистка — X1", [1]), block("b2", "Резка + зачистка — X3, X4", [2]), block("b3", "Монтаж", [3]), { ...block("b4", "Изделие", [4]), final: true }],
+      edges: [{ from: "b1", to: "b4", per_unit: 1 }, { from: "b2", to: "b4", per_unit: 1 }, { from: "b3", to: "b4", per_unit: 1 }] };
+    const groups = etkTocGroups(same, [1, 2, 3, 4].map((position) => ({ position })), (item) => `Операция ${item.position}`);
+    const headings = groups.map((group) => group.heading);
+    expect(headings.filter((heading) => /Резка \+ зачистка/.test(heading)).sort()).toEqual(expect.arrayContaining([expect.stringContaining("— X1"), expect.stringContaining("— X3, X4")]));
+    expect(headings.some((heading) => /Монтаж$/.test(heading))).toBe(true);
+  });
+});
+
 describe("режим «У станка / Полный по СТО»", () => {
   it("is «У станка» by default, shows on the document root and is chosen by a radio group", async () => {
     const { container } = render(sheet());
