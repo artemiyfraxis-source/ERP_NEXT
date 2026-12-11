@@ -107,14 +107,14 @@ describe("рисунок изолированного наконечника (р
   it("манжета по сечению провода, «← у вас», отрыв; высоты обжима нет", () => {
     const svg = etkFigure(figLug());
     expect(svg).toContain('data-part="cuff"');
-    expect(svg).toContain('fill="#d94b4b"');
+    expect(svg).toContain('fill="#d9473f"');
     expect(words(svg)).toEqual(expect.arrayContaining(["НКИ 1,0-5", "манжета красная", "← у вас", "не менее 49 Н", "зачистка 6,0 мм"]));
     expect(svg).not.toContain("data-crimp-height");
   });
 
   it("нет сечения — серая манжета, «сечение — нет в карте», цвет не угадывается", () => {
     const svg = etkFigure(figLugGap());
-    expect(svg).not.toContain('fill="#d94b4b" stroke="#333" stroke-width="1.8"');
+    expect(svg).not.toContain('fill="#d9473f" stroke="#333" stroke-width="1.8"');
     expect(words(svg)).toContain("цвет манжеты не определён");
     expect(words(svg)).not.toContain("← у вас");
     expect(chips(svg)).toEqual(expect.arrayContaining(["сечение — нет в карте", "зачистка — нет в карте", "не менее — нет в карте"]));
@@ -226,6 +226,31 @@ describe("рисунок сростка (рендер 06)", () => {
 });
 
 const docFig = (name: string) => { const made = DOC_CASES[name](); return etkFigure(made.op, FIG_BATCH, FIG_CTX[name]()); };
+
+describe("цвет манжеты по сечению карты (рендер 03)", () => {
+  const lug = (section: string, wire = "ПВАМ 1,0 красный 1 мм² (18 AWG)") => etkFigure({ type: "prsTerm", code: "PRS_НКИ", components: [{ art: "НКИ 1,0-5", unit: "Шт." }],
+    fields: { wires: [{ name: wire, art: wire, length: "300", qty: 1 }], pullForce: "49", crimpEnds: [{ ends: ["A"], art: "НКИ 1,0-5", name: "кольцевой", wire, section, pullForce: "49", strip: "6,0" }], strip: { a: true, lenA: "6,0" } } });
+  const cuff = (svg: string) => (/data-part="cuff"[^>]*fill="([^"]+)"/.exec(svg) ?? [])[1];
+  it("«1 мм² (18 AWG)» читается как 1 мм² — красная манжета, а не «не определён»", () => {
+    const svg = lug("1 мм² (18 AWG)");
+    expect(cuff(svg)).toBe("#d9473f");
+    expect(words(svg)).toContain("манжета красная");
+    expect(words(svg).join("|")).not.toContain("не определён");
+  });
+  it("0.75 (точка) — красная, 2,5 мм² — синяя, 6 мм² — жёлтая", () => {
+    expect(cuff(lug("0.75"))).toBe("#d9473f");
+    expect(cuff(lug("2,5 мм²", "ПВАМ 2,5 синий"))).toBe("#3a6fc4");
+    expect(cuff(lug("6 мм²", "ПВАМ 6,0 жёлтый"))).toBe("#e6c12e");
+  });
+  it("сечения в записи нет — берётся из имени провода («… 1,0 …»)", () => {
+    expect(cuff(lug("", "ПВАМ 1,0 красный"))).toBe("#d9473f");
+  });
+  it("сечение не прочитать — манжета серая и сказано «не определён»", () => {
+    const svg = lug("", "ПВАМ красный");
+    expect(words(svg).join("|")).toContain("цвет манжеты не определён");
+    expect(cuff(svg)).toBe("#e4e7e9");
+  });
+});
 
 describe("рисунок защитного рукава на жгут (рендер 08)", () => {
   it("трубка ПВХ: провода ветви своими цветами с именами, уже надетая метка, рукав своего вида с названием и длиной из карты", () => {

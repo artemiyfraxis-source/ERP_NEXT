@@ -823,7 +823,9 @@ export function etkIsLugCrimp(operation: Row): boolean {
  *  или оно вне ряда — манжета серая (цвет не выдумывается). */
 export function etkLugCuffColor(sections: string[]): { name: string; fill: string } | null {
   const colours = sections.map((text) => {
-    const value = Number(text.replace(",", ".").replace(/[^\d.]/g, ""));
+    // Сечение — число перед «мм²» («1 мм² (18 AWG)», «2,5 мм²»), иначе первое число строки («0.75», «1,0»); «18 AWG» не сечение.
+    const found = /(\d+(?:[.,]\d+)?)\s*(?:мм|mm)/i.exec(text) ?? /^\s*(\d+(?:[.,]\d+)?)/.exec(text);
+    const value = found ? Number(found[1].replace(",", ".")) : 0;
     if (!(value > 0)) return null;
     if (value >= 0.5 && value <= 1.5) return { name: "красная", fill: "#d9473f" };
     if (value > 1.5 && value <= 2.5) return { name: "синяя", fill: "#3a6fc4" };
