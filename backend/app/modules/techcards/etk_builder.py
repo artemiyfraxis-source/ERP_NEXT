@@ -384,10 +384,124 @@ def _tut_parts(op: Mapping[str, Any]) -> list[dict[str, Any]]:
 # piece (`tutParts` without `markTube`) names the tubes it cut.
 BRAID_CUT_SUFFIX = "оплётка"
 TUBES_CUT_SUFFIX = "трубки"
+# Sleeves put on before the second end is terminated (generator `wrapKind`, owner 11.12 — shop protocol 663К.2 of 09.12):
+# a braid is cut with a hot knife and its ends melted; a PVC tube (кембрик, ТВ-50, ГОСТ 19034-82) and a corrugated
+# tube are cut to length, put on and positioned by the drawing — nothing is melted or shrunk.
+# kind → (noun, genitive, cut suffix, «надета» fact).
+SLEEVE_WORDS = {
+    "braid": ("Оплётка", "оплётки", BRAID_CUT_SUFFIX, "надета оплётка"),
+    "tube": ("Трубка ПВХ", "трубки ПВХ", "трубка ПВХ", "надета трубка ПВХ"),
+    "corrugated": ("Гофра", "гофры", "гофра", "надета гофра"),
+}
+
+
+def _sleeve_kind(op: Mapping[str, Any]) -> str:
+    """The sleeve kind of a cut / put-on op ("braid", "tube", "corrugated"); "" — tape or not a sleeve."""
+    kind = str(op.get("wrapKind") or "")
+    return kind if kind in SLEEVE_WORDS and op.get("type") in {"cutTut", "insWrap"} else ""
 
 
 def _braid_cut(op: Mapping[str, Any]) -> bool:
-    return op.get("type") == "cutTut" and op.get("wrapKind") == "braid"
+    """A cut of sleeve pieces of the branches (braid, PVC tube or corrugated tube), the material issued here in metres."""
+    return op.get("type") == "cutTut" and bool(_sleeve_kind(op))
+
+
+def _sleeve_head(kind: str, material: str) -> str:
+    """«Оплётка XP-3», «Трубка ПВХ ТВ-50 8,0 черная»; a tube / corrugated material already named by its noun («Трубка ТВ-50
+    ПВХ 8мм…», «Гофра ПП 16») is not prefixed twice. The braid wording is as before."""
+    noun = SLEEVE_WORDS[kind][0]
+    first = noun.split()[0].lower()[:5]
+    if kind != "braid" and material.strip().lower().startswith(first):
+        return material.strip()
+    return f"{noun} {material}".strip()
+
+
+PVC_TUBE_NO_HEAT ="Трубку не нагревать: трубка ПВХ не термоусаживаемая, торцы не обрабатываются."
+
+
+def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """«Ход операции» of a PVC tube (its own set: the INS_TUT / CUT_TUT_long cards speak of heat-shrink tubes) and of a
+    corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card."""
+    kind = _sleeve_kind(op)
+    if kind == "corrugated" and op.get("type") == "insWrap" and not op.get("wrapCut"):
+        cut = {"kind": "Операция", "text": "Отрезать гофру по длине участка по КД, рез — по впадине гофры, без острых кромок.",
+               "tolerance": "по КД"}
+        return [{**step, "number": str(index)} for index, step in enumerate([cut, *steps], start=1)]
+    if kind != "tube":
+        return steps
+    if op.get("type") == "cutTut":
+        work = [
+            ("Операция", "Включить станок. Заправить трубку ПВХ с бобины без натяжения и перекручивания.", ""),
+            ("Операция", "Задать длину отрезка L по КД.", "по КД"),
+            ("Операция", "Отрегулировать зазор подающих роликов так, чтобы стенки трубки не сплющивались.", ""),
+            ("Операция", "Отрезать 2–3 пробных образца (тестовый рез).", ""),
+            ("Контроль", "Проверить пробные образцы: рез ровный, перпендикулярный оси трубки; надрывы, продольные надрезы и "
+                         "сплющивание просвета не допускаются.", "по КД"),
+            ("Контроль", "Проверить длину L пробных образцов линейкой, свыше 1000 мм — рулеткой.", "по КД"),
+            ("Операция", "Запустить автоматический цикл резки партии.", ""),
+            ("Контроль", "Контролировать исполнителем длину и качество реза через каждые 100 отрезков и после регулировки станка.",
+             "по КД"),
+            ("Операция", "Уложить отрезки в чистую тару без перегибов.", ""),
+        ]
+    else:
+        # «Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная» → «ТВ-50 ПВХ 8мм (кембрик) чёрная»: the step says «трубки ПВХ» itself.
+        material = re.sub(r"^\s*трубк[аи]\s+", "", str(op.get("wrapName") or op.get("wrapArt") or ""), flags=re.IGNORECASE).strip()
+        length = _decimal(op.get("wrapLen"))
+        piece = (f" {material}" if material else "") + (f", L {_format(length)} мм" if length > 0 else "")
+        work = [] if op.get("wrapCut") else [
+            ("Операция", f"Отрезать трубку ПВХ{piece} по КД ножницами, рез перпендикулярно оси трубки.", "по КД")]
+        work += [
+            ("Операция", f"Надеть {'отрезок ' if op.get('wrapCut') else ''}трубки ПВХ{piece} на жгут со свободного конца, до "
+                         "монтажа второго конца, без перекрута и натяжения проводов.", "по КД"),
+            ("Операция", "Расположить трубку на жгуте по КД: положение и длину участка — рулеткой.", "по КД"),
+            ("Операция", PVC_TUBE_NO_HEAT, ""),
+            ("Контроль", "Контролировать: длина и положение трубки — по КД; трубка без надрывов, проколов и заломов; изоляция "
+                         "проводов не повреждена.", "по КД"),
+        ]
+    return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance}
+            for index, (kind_, text, tolerance) in enumerate(work, start=1)]
+
+
+# XT90 family (XT90, XT90S, XT90E, XT90E1, XT90H… — the generator's `detectSolderConn_` sends them all to SDR_XT90; XT60 /
+# XT30 have cards of their own): the nylon body is deformed by a vice — hold it in the fixture (shop protocol 663К.2 of
+# 09.12, owner 11.12). Worded as the step applied by hand to 663К.2 КБ3; said once.
+XT90_SOLDER_CODE = "SDR_XT90"
+XT90_HOLD_RE = re.compile(r"корпус не зажимать", re.IGNORECASE)
+XT90_NO_VICE = "тиски не применять — следы сжатия на корпусе мешают установке заглушки (протокол 09.12)"
+
+
+def _xt90_no_vice(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """«…корпус не зажимать, тиски не применять — …» in the fixing step of the card; a card without that wording gets
+    its own step after the fixing step (before the first one when none says «Закрепить»). Already said — unchanged."""
+    if any("тиски не применять" in str(step.get("text") or "").lower() for step in steps):
+        return steps
+    for index, step in enumerate(steps):
+        text = str(step.get("text") or "")
+        if XT90_HOLD_RE.search(text):
+            said = XT90_HOLD_RE.sub(lambda found: f"{found.group(0)}, {XT90_NO_VICE}", text, count=1)
+            return [*steps[:index], {**step, "text": said}, *steps[index + 1:]]
+    at = next((index + 1 for index, step in enumerate(steps) if "закрепить" in str(step.get("text") or "").lower()), 0)
+    line = {"kind": "Операция", "text": f"Корпус разъёма XT90 держать в приспособлении, {XT90_NO_VICE}.", "tolerance": ""}
+    return [{**step, "number": str(index)} for index, step in enumerate([*steps[:at], line, *steps[at:]], start=1)]
+
+
+SLEEVE_TOOLS = (
+    (re.compile(r"рулетк", re.IGNORECASE), "Рулетка измерительная металлическая ГОСТ 7502-98"),
+    (re.compile(r"ножниц", re.IGNORECASE), "Ножницы монтажные"),
+)
+
+
+def _sleeve_tools(tooling: list[dict[str, Any]], op: Mapping[str, Any]) -> None:
+    """The put-on of a PVC / corrugated tube measures with a tape (and cuts with scissors when it has no cut of its own);
+    the INS_TUT card lists no tools."""
+    if op.get("type") != "insWrap":
+        return
+    needed = [SLEEVE_TOOLS[0]] + ([SLEEVE_TOOLS[1]] if _sleeve_kind(op) == "tube" and not op.get("wrapCut") else [])
+    for pattern, name in needed:
+        if not any(pattern.search(str(tool.get("name") or "")) for tool in tooling):
+            number = sum(1 for tool in tooling if tool.get("section") == "Инструмент") + 1
+            tooling.append({"section": "Инструмент", "number": str(number), "name": name, "inventory_number": "",
+                            "program": "", "parameters": "", "norm": "", "unit": ""})
 
 
 def _parts_text(parts: Sequence[Mapping[str, Any]]) -> str:
@@ -441,7 +555,7 @@ def _suffix(op: Mapping[str, Any]) -> str:
     if _mark_tube(op):
         return MARK_TUBE_SUFFIX
     if _braid_cut(op):
-        return BRAID_CUT_SUFFIX
+        return SLEEVE_WORDS[_sleeve_kind(op)][2]
     if operation_type == "cutTut" and _tut_parts(op) and not op.get("tutArt"):
         return TUBES_CUT_SUFFIX
     if operation_type in ("cutTut", "heatTut") and _sleeve_suffix(op):
@@ -621,7 +735,7 @@ def _harness_step(
                                 else "прозрачная трубка поверх маркировки усажена")
     if _braid_cut(op):
         material = str(op.get("tutArt") or "")
-        head = f"Оплётка {material or op.get('tutName') or ''}".strip()
+        head = _sleeve_head(_sleeve_kind(op), str(material or op.get("tutName") or ""))
         parts = _tut_parts(op)
         # Одна оплётка — отрезки без артикула: «Оплётка XP-3 нарезана: 2 шт по 120 мм; 2 шт по 110 мм».
         listed = ("; ".join(f"{_format(part['count'])} шт" + (f" по {part['len']} мм" if part["len"] else "") for part in parts)
@@ -658,7 +772,7 @@ def _harness_step(
     labels = {
         "twist": ("twist", "провода скручены"), "tin": ("tin", "концы облужены"), "insMark": ("mark_print", "маркировка нанесена"),
         "seal": ("seal", "место загерметизировано"),
-        "insWrap": ("wrap", "надета оплётка" if op.get("wrapKind") == "braid" else "намотана защитная лента"),
+        "insWrap": ("wrap", SLEEVE_WORDS[_sleeve_kind(op)][3] if _sleeve_kind(op) else "намотана защитная лента"),
     }
     if has_previous and operation_type in labels:
         key, text = labels[operation_type]
@@ -1286,7 +1400,7 @@ def _harness_title(op: Mapping[str, Any], config: Mapping[str, Any], has_previou
     if _mark_cover(op) and operation_type == "cutTut":
         return "Отрезки прозрачной трубки", [_attr("Материал", _cover_name(op))]
     if _braid_cut(op):
-        return "Отрезки оплётки", [_attr("Материал", op.get("tutArt") or op.get("tutName"))]
+        return f"Отрезки {SLEEVE_WORDS[_sleeve_kind(op)][1]}", [_attr("Материал", op.get("tutArt") or op.get("tutName"))]
     if operation_type == "cutTut":
         return "Отрезки трубки", [_attr("Материал", op.get("tutArt") or op.get("tutName"))]
     if operation_type == "stripCable" and not has_previous:
@@ -3750,6 +3864,11 @@ def _typed_operation(
         operation["card"]["steps"] = _with_mark_step(operation["card"]["steps"], _laser_step_text(laser))
     if operation["card"] is not None and _mark_fit(op):
         operation["card"]["steps"] = _mark_fit_steps(operation["card"]["steps"])
+    if operation["card"] is not None and code.strip() == XT90_SOLDER_CODE:
+        operation["card"]["steps"] = _xt90_no_vice(operation["card"]["steps"])
+    if operation["card"] is not None and _sleeve_kind(op) in {"tube", "corrugated"}:
+        operation["card"]["steps"] = _sleeve_steps(op, operation["card"]["steps"])
+        _sleeve_tools(operation["card"]["tooling"], op)
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
             operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
@@ -4705,7 +4824,7 @@ def _scheme_step(op: Mapping[str, Any], config: Mapping[str, Any]) -> str:
             return "Маркировка наклеена"
         return "Маркировка надета" if operation_type == "insTut" else "Маркировка усажена"
     if operation_type == "insWrap":
-        return "Оплётка надета" if op.get("wrapKind") == "braid" else "Лента намотана"
+        return f"{SLEEVE_WORDS[_sleeve_kind(op)][0]} надета" if _sleeve_kind(op) else "Лента намотана"
     if operation_type in {"insTut", "heatTut"}:
         on = operation_type == "insTut"
         tube = _tube_word(op)

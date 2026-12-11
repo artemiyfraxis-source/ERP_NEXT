@@ -102,6 +102,7 @@ import {
   type Tab,
   type TailMode,
   type Tmpl,
+  SLEEVE_KINDS_,
   type WrapKind,
   type CableJacketShrink,
   type WireEntry,
@@ -165,7 +166,7 @@ const OTK_OPTIONS = [["all", "Каждое изделие"], ["batch", "1 шт. 
 const COAX_VSWR_OPTIONS = [["all", "Каждое изделие"], ["sample", "Выборочно"], ["none", "Не проверять"]] as const;
 const TABS: Array<[Tab, string]> = [["inter", "Межплатная"], ["complex", "Сложная сборка"], ["coax", "КОАКС"], ["manual", "Ручная сборка"], ["rework", "Доработка давальческого изделия"]];
 const WRAP_KINDS: Array<[WrapKind, string]> = [
-  ["tape", "Лента поверх — последней операцией"], ["braid", "Оплётка — до обжима контактов"], ["under", "Лента под оплётку — слоем ниже"],
+  ["tape", "Лента поверх — последней операцией"], ["braid", "Оплётка, трубка ПВХ, гофра — до обжима контактов"], ["under", "Лента под оплётку — слоем ниже"],
 ];
 const MEASURE_MODES = [
   ["inner", "Между разъёмами", "+L+"], ["outer", "От краёв разъёмов", "−L−"], ["cut", "Длина реза по КД", "без припуска"],
@@ -1510,7 +1511,10 @@ export function TcGenerator({ card, kit, kitError, busy, onBuild, onDiscard, onC
   const hasBraid = wrapUsed.some((slot) => slot.kind === "braid");
   const wrapPlan = [
     ...wrapUsed.filter((slot) => slot.kind === "under" && hasBraid).map((slot) => `${wrapName(slot)} — лента первым слоем, до оплётки`),
-    ...wrapUsed.filter((slot) => slot.kind === "braid").map((slot) => `${wrapName(slot)} — оплётка, до обжима контактов и термоусадки`),
+    ...wrapUsed.filter((slot) => slot.kind === "braid").map((slot) => {
+      const kind = gen.sleeveKind_(gen.getCompById(slot.mat));
+      return `${wrapName(slot)} — ${kind === "braid" ? "оплётка, до обжима контактов и термоусадки" : `${SLEEVE_KINDS_[kind].noun.toLowerCase()}, до монтажа второго конца; не усаживается`}`;
+    }),
     ...wrapUsed.filter((slot) => slot.kind === "tape" || (slot.kind === "under" && !hasBraid)).map((slot) => `${wrapName(slot)} — лента последней операцией, после монтажа`),
   ];
   const spliceRows = complex ? gen.spliceRows_(true) : [];
