@@ -120,10 +120,19 @@ def plan_projects(
     техкарты) или записи журнала; голая строка реестра и карточка ТК без строки реестра в план не попадают.
     Номер — `normalize_project_number`; закрытые проекты тоже здесь (лист показывает их отдельной группой).
     """
+    kitsets = list(kitsets)
     with_kits = {
         normalize_project_number(kitset.project) for kitset in kitsets if any(True for _ in kitset.live_assemblies)
     }
-    with_cards = {normalize_project_number(card.project) for card in cards}
+    # A techcard of a КБ «снятая с заказа» is not a composition: a project left with only such cards has no КБ.
+    excluded: dict[str, frozenset[str]] = {}
+    for kitset in kitsets:
+        key = normalize_project_number(kitset.project)
+        excluded[key] = excluded.get(key, frozenset()) | excluded_indexes(kitset)
+    with_cards = {
+        normalize_project_number(card.project) for card in cards
+        if card.item_index.strip().upper() not in excluded.get(normalize_project_number(card.project), ())
+    }
     result = {}
     for snapshot in projects:
         project = normalize_project_number(snapshot.project)

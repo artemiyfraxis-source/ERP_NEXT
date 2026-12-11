@@ -1912,7 +1912,7 @@ def test_card_marks_the_excluded_kb_and_keeps_its_assemblies(kitset_api):
     assert [item["index"] for item in card["assemblies"]] == ["КБ1", "КБ2", "КБ3", "КБ4"]  # struck out, not dropped
     assert {item["index"]: item["excluded"] for item in card["assemblies"]} == {
         "КБ1": None, "КБ2": None, "КБ3": None,
-        "КБ4": {"who": "Технолог", "at": "2026-12-10T12:00:00", "reason": "Заказчик отказался"},
+        "КБ4": {"who": "Технолог", "at": "2026-12-10T12:00:00+03:00", "reason": "Заказчик отказался"},
     }
 
 

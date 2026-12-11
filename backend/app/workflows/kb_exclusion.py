@@ -44,6 +44,7 @@ from app.modules.techcards.kitsets import (
     KitExclusion, Kitset, KitsetNotFound, KitsetValidationError, item_id,
 )
 from app.shared.advisory_lock import lock_project_run
+from app.shared.clock import MOSCOW
 from app.shared.events import AuditEvent
 from app.shared.identity import Actor
 from app.workflows import kitset_reserve as reserve_flow
@@ -102,7 +103,9 @@ class KbExclusionResult:
 def exclusion_json(item: KitExclusion | None) -> dict[str, str] | None:
     if item is None:
         return None
-    return {"who": item.excluded_by, "at": item.excluded_at.isoformat(), "reason": item.reason}
+    # SQLite hands the moment back naive; the server wrote moscow_now(), so a naive value is Moscow time.
+    moment = item.excluded_at if item.excluded_at.tzinfo is not None else item.excluded_at.replace(tzinfo=MOSCOW)
+    return {"who": item.excluded_by, "at": moment.isoformat(), "reason": item.reason}
 
 
 class _InTransaction:

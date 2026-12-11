@@ -181,4 +181,43 @@ describe("IssueKitWindow — выбор КБ для отправки (прод 6
     expect(await screen.findByText(/Нет списка КБ проекта/)).toBeInTheDocument();
     expect(button("Отправить").disabled).toBe(true);
   });
+
+  it("КБ, где набирать нечего, без флажка и с причиной", async () => {
+    const reason = "набирать нечего: все позиции — давальческие или расходник маркиратора";
+    openWindow([kb("КБ1"), kb("КБ2", { nothing_to_pick: reason })]);
+    expect(((await screen.findByLabelText("Отправить КБ1")) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByLabelText("Отправить КБ2")).toBeNull();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+  });
+
+  it("отказ посреди отправки показан целиком и список КБ перечитан", async () => {
+    const stopped = "Созданы: REQ.26.0000001 (КБ1). Не отправлена КБ2: снята с заказа.";
+    vi.spyOn(kitsetsApi, "issue").mockRejectedValue(new Error(stopped));
+    const state = vi.spyOn(kitsetsApi, "issueState")
+      .mockResolvedValueOnce({ project: "663К.3", assemblies: [kb("КБ1"), kb("КБ2")] })
+      .mockResolvedValue({ project: "663К.3", assemblies: [sentKb("КБ1", "REQ.26.0000001")] });
+    render(<IssueKitWindow project="663К.3" deadline="2099-10-20" close={vi.fn()} done={vi.fn()} />);
+    fireEvent.click(await screen.findByLabelText("Отправить КБ1"));
+    fireEvent.click(screen.getByLabelText("Отправить КБ2"));
+    fireEvent.click(button("Отправить: КБ1, КБ2"));
+    expect(await screen.findByText(stopped)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText("уже отправлена: REQ.26.0000001 · Новая")).toBeInTheDocument());
+    expect(state).toHaveBeenCalledTimes(2);
+  });
+
+  it("отказ без перечитанных изменений (нет дедлайна, сеть) не сбрасывает отметки; уходит только то, что ещё можно", async () => {
+    vi.spyOn(kitsetsApi, "issue").mockRejectedValue(new Error("нет связи"));
+    vi.spyOn(kitsetsApi, "issueState")
+      .mockResolvedValueOnce({ project: "663К.3", assemblies: [kb("КБ1"), kb("КБ2"), kb("КБ3")] })
+      .mockResolvedValue({ project: "663К.3", assemblies: [sentKb("КБ1", "REQ.26.0000001"), kb("КБ2"), kb("КБ3")] });
+    render(<IssueKitWindow project="663К.3" deadline="2099-10-20" close={vi.fn()} done={vi.fn()} />);
+    fireEvent.click(await screen.findByLabelText("Отправить КБ1"));
+    fireEvent.click(screen.getByLabelText("Отправить КБ2"));
+    fireEvent.click(button("Отправить: КБ1, КБ2"));
+    expect(await screen.findByText("нет связи")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByLabelText("Отправить КБ1")).toBeNull());
+    expect((screen.getByLabelText("Отправить КБ2") as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByLabelText("Отправить КБ3") as HTMLInputElement).checked).toBe(false);
+    expect(button("Отправить: КБ2")).toBeTruthy();
+  });
 });

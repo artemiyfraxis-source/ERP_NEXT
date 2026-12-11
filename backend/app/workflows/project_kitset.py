@@ -157,6 +157,7 @@ from app.modules.techcards.kitsets import (
     component_unit,
     issue_tasks,
     is_printer_label_tape,
+    nothing_to_pick,
     item_id,
     project_key,
     customer_is_placeholder,
@@ -695,6 +696,8 @@ def change_kitset_run(
     if current is None:
         raise KitsetNotFound(f"Карточка набора «{command.project}» не найдена")
     before = current.assembly(command.index)
+    if before is not None and current.exclusion(before.index) is not None:
+        raise KitsetValidationError(f"{before.index} снята с заказа — верните её в заказ, чтобы менять тираж.")
     kitset = current.with_run(command.index, command.run, who=command.actor.name, now=command.now)
     assembly = kitset.assembly(command.index)
     if current.version != command.expected_version:
@@ -1855,7 +1858,7 @@ class IssueFromKitsetResult:
             f"Заявок создано: {len(self.created)}"
             + (f", из них ждут поставки: {waiting}" if waiting else "")
             + (f"; уже отправлены: {_sent_list(self.already)}" if self.already else "")
-            + (f"; пропущено сборок без состава: {len(self.skipped)}" if self.skipped else "")
+            + (f"; пропущены, набирать нечего: {', '.join(self.skipped)}" if self.skipped else "")
             + "."
         )
 
@@ -1868,7 +1871,8 @@ def kitset_issue_state(
     kitset: Kitset, fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
 ) -> list[dict[str, Any]]:
     """What «Отправить на комплектацию» would do, per assembly: its live kit request (number and status) if the КБ
-    was sent already and not cancelled, whether it has composition to send."""
+    was sent already and not cancelled, whether it has composition to send, and `nothing_to_pick` — the reason a КБ with
+    composition still cannot be sent because every row drops out of the request ('' — it can)."""
     with fulfillment_uow() as uow:
         live = kit_requests_by_kb(uow, kitset.project)
     rows = []
@@ -1878,6 +1882,7 @@ def kitset_issue_state(
         rows.append({
             "index": assembly.index, "name": assembly.name, "run": kit_number_payload(assembly.run),
             "has_items": bool(assembly.components),
+            "nothing_to_pick": nothing_to_pick(assembly),
             "request": {"id": str(request.id), "no": request.number, "status": request.status.value}
             if request is not None else None,
         })
@@ -1885,7 +1890,12 @@ def kitset_issue_state(
 
 
 class KbExcludedMeanwhile(KitsetValidationError):
-    """The КБ was «снята с заказа» after the send read its card (422)."""
+    """The КБ was «снята с заказа» after the send read its card (422). `created` — the requests the send had already
+    made before the stop (`{"no", "index"}`), so the message can say what was NOT lost."""
+
+    def __init__(self, *args: object):
+        super().__init__(*args)
+        self.created: list[dict[str, Any]] = []
 
 
 class _StillOrdered:
@@ -1922,6 +1932,16 @@ class _StillOrdered:
         return getattr(self._inner, name)
 
 
+def _stopped_by_exclusion(index: str, created: list[dict[str, Any]], rest: list[str]) -> KbExcludedMeanwhile:
+    """«Созданы: REQ… (КБ2). Не отправлена КБ3: снята с заказа.» — what the stop left behind, so nobody presses blindly."""
+    done = ", ".join(f"{item['no']} ({item['index']})" for item in created)
+    text = (f"Созданы: {done}. " if done else "Заявки не созданы. ") + f"Не отправлена {index}: снята с заказа"
+    text += "." if not rest else f"; не обработаны: {', '.join(rest)}."
+    error = KbExcludedMeanwhile(text)
+    error.created = list(created)
+    return error
+
+
 def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
     """Every refusal names the КБ: unknown, «снята с заказа», already sent (live request) or without composition."""
     problems = []
@@ -1938,6 +1958,8 @@ def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
             problems.append(f"{index}: уже отправлена, заявка {sent.number} ({sent.status.value})")
         elif not assembly.components:
             problems.append(f"{index}: нет состава, отправлять нечего")
+        elif reason := nothing_to_pick(assembly):
+            problems.append(f"{index}: {reason}")
     if problems:
         raise KitsetValidationError("Не отправлено — " + "; ".join(problems) + ".")
 
@@ -1962,6 +1984,7 @@ def issue_from_kitset(
     elif not any(assembly.components for assembly in kitset.assemblies):
         raise KitsetValidationError(f"В наборе «{kitset.project}» нет ни одной сборки с составом.")
     lots: dict[tuple[str, str], Any] = {}
+    units = material_units(reference_records(references_uow))
     with fulfillment_uow() as uow:
         # One live request per КБ (prod 180К.11: a second press doubled КБ1 and its reserve): a КБ sent already and
         # not cancelled is skipped and named; the database's partial UNIQUE stops a press racing this one.
@@ -1986,7 +2009,7 @@ def issue_from_kitset(
                     lots[(lot.grn, lot.package)] = stock
     result = IssueFromKitsetResult()
     tasks = []
-    for task in issue_tasks(kitset, set(lots), reference_units=material_units(reference_records(references_uow))):
+    for task in issue_tasks(kitset, set(lots), reference_units=units):
         if chosen is not None and task.index not in chosen:
             continue
         key = kit_key(task.purpose)
@@ -2011,11 +2034,14 @@ def issue_from_kitset(
             lines.append(line)
             if stock is not None and normalize_unit(stock.unit) == normalize_unit(item.unit):
                 bindings.append((line.id, stock.id))
-        request = create_fulfillment(CreateFulfillmentCommand(
-            idempotency_key=f"kitset:{kitset.project}:{task.index}:{uuid4()}",
-            purpose=task.purpose, deadline=deadline, lines=tuple(lines), actor=actor, now=now,
-            kb_quantity=kb_quantity_of(next((item.run for item in kitset.assemblies if item.index == task.index), None)),
-        ), _StillOrdered(fulfillment_uow(), kitset.project, task.index))
+        try:
+            request = create_fulfillment(CreateFulfillmentCommand(
+                idempotency_key=f"kitset:{kitset.project}:{task.index}:{uuid4()}",
+                purpose=task.purpose, deadline=deadline, lines=tuple(lines), actor=actor, now=now,
+                kb_quantity=kb_quantity_of(next((item.run for item in kitset.assemblies if item.index == task.index), None)),
+            ), _StillOrdered(fulfillment_uow(), kitset.project, task.index))
+        except KbExcludedMeanwhile as error:
+            raise _stopped_by_exclusion(task.index, result.created, [item.index for item in tasks[tasks.index(task) + 1:]]) from error
         shortfall = list(task.waiting)
         for item in task.items:
             stock = lots.get((item.lot.grn, item.lot.package)) if item.lot else None
