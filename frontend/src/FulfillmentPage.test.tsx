@@ -1092,6 +1092,17 @@ it("marks a whole position «есть, не заведено» for every КБ: �
   expect(screen.queryByRole("dialog", { name: "Сколько есть: Разъём" })).not.toBeInTheDocument();
 });
 
+it("a position the stock has nothing for carries «Есть, не заведено…» in its own row cell, not only in the «…» menu", async () => {
+  const sent: unknown[] = [];
+  mockOffBookBulk(sent);
+  await openWholeOrder();
+  fireEvent.click(await screen.findByRole("button", { name: /^Есть, не заведено: Разъём/ }));
+  const dialog = screen.getByRole("dialog", { name: "Сколько есть: Разъём" });
+  fireEvent.submit(within(dialog).getByRole("textbox", { name: "Сколько есть" }));
+  expect(await screen.findByText("Отмечено: КБ1, КБ2")).toBeInTheDocument();
+  expect(sent).toEqual([{ article: "CON-001", name: "Разъём", unit: "шт", lot_ids: [], off_book: true, off_book_quantity: null, versions: { k1: 3, k2: 5 } }]);
+});
+
 it("«Сколько есть?» sends the typed quantity (a comma is a point), refuses more than waits and closes on «Отмена»", async () => {
   const sent: unknown[] = [];
   mockOffBookBulk(sent);

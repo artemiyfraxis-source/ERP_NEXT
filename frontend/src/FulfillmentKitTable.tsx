@@ -462,13 +462,18 @@ export function KitTable({ project, requests, found, lots, busy, canEdit, run, r
                   {kbColumnLabel(request)} <b>{qty(cell.need)}</b></span> : null;
               })}</td>
               <td className="kit-note" data-label="Примечание" title={row.note || undefined}>{row.note}</td>
-              <td className={`num kit-take${(canEdit && (row.takeable || (row.item.group === "similar" && anchor))) ? "" : " is-empty"}`}>{canEdit && row.takeable
+              <td className={`num kit-take${(canEdit && (row.takeable || row.waiting.length > 0)) ? "" : " is-empty"}`}>{canEdit && row.takeable
                 ? <button type="button" className="secondary small kit-take-one" disabled={busy} aria-label={`Взять ${qty(row.item.take)} ${unit}: ${label}`}
                   onClick={(event) => { event.stopPropagation(); takeOne(row); }}>Взять {qty(row.item.take)}</button>
                 // Позиция, где нужен выбор, — «Выбрать…» в той же ячейке, где у найденной «Взять» (действие строки — в её ячейке).
                 : canEdit && row.item.group === "similar" && anchor ? <button type="button" className="secondary small kit-take-one" disabled={busy}
                   onClick={(event) => { event.stopPropagation(); setPicker(picker?.key === key ? null : { kind: "lot", key }); }} aria-expanded={picker?.key === key}
                   aria-label={`Выбрать партию: ${label}`}>Выбрать…</button>
+                // На складе позиции не нашлось, а она лежит в цеху: отметка «есть, не заведено» — в ячейке строки, а не только
+                // в меню «…» (владелец 11.12: «почему я тут не могу сделать есть, не заведено?»).
+                : canEdit && row.waiting.length > 0 ? <button type="button" className="secondary small kit-take-one kit-offbook-one" disabled={busy}
+                  onClick={(event) => { event.stopPropagation(); setOffBookAt(offBookAt?.key === key ? null : { key, anchor: event.currentTarget }); }}
+                  aria-expanded={offBookAt?.key === key} aria-label={`Есть, не заведено: ${label}`}>Есть, не заведено…</button>
                 : "—"}</td>
               <td className="kit-act">
                 <CardMenu items={items} label={row.item.name} />
