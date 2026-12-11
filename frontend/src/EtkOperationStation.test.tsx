@@ -104,6 +104,17 @@ describe("короткие шаги по видам операций", () => {
     expect(table.querySelectorAll(".etk-core-swatch").length).toBe(3);
   });
 
+  it("гнездо корпуса без провода в таблице присоединений названо «пусто»; число гнёзд неизвестно — гнёзд не выдумывается", () => {
+    const wires = [{ name: "НВ4 0,5 красный", art: "НВ4 0,5 красный", pins: [1, 3] }];
+    const housing = { n: 4, cols: 4, rows: 1, grid: [[1, 2, 3, 4]], color: "#fff" };
+    const { container } = station(op("insTerm", { wires }, { connector: "X1", connector_article: "DS-04", housing }));
+    const rows = within(container.querySelector(".etk-st-pins") as HTMLElement).getAllByRole("row").slice(1);
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("НВ4"), "2пусто", expect.stringContaining("НВ4"), "4пусто"]);
+    cleanup();
+    const unknown = station(op("insTerm", { wires }, { connector: "X1", connector_article: "DS-04" }));
+    expect(within(unknown.container.querySelector(".etk-st-pins") as HTMLElement).getAllByRole("row")).toHaveLength(3);
+  });
+
   it("откуда → куда — по таблице соединений документа", () => {
     const operation = op("insTerm", { wires: [{ name: "НВ4 0,5 красный", art: "НВ4 0,5 красный", pins: [1] }] }, { connector: "X1", connector_article: "DS-04" });
     const document = { connections: [{ wire: "НВ4 0,5 красный", from: { end: "А4", label: "X1", conn: "DS-04", pin: 1 }, to: { end: "В2", label: "X2", conn: "DS-04", pin: 3 } }] };

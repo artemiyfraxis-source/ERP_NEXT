@@ -43,6 +43,7 @@
 
 /* Пробел карты — не значение: приглушённо-предупреждающим тоном, технологу закрыть. */
 .etk-st-gap { color: var(--tone-warn); font-weight: 400; font-style: italic; }
+.etk-st-empty td:not(.num) { color: var(--muted-foreground); font-style: italic; }
 .etk-st-typical { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 12px; font-weight: 600; }
 .etk-st-warn { color: var(--tone-danger); }
 /* Расчётная норма (пометка «расчётная: …» уже стоит в тексте значения): строка с предупреждающей полосой. */

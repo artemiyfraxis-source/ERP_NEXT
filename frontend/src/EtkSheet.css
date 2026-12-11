@@ -37,7 +37,6 @@
 
 /* Окно с листом ТК — на всю ширину экрана (макет: «окно на всю ширину»); контент листа сам не тянет окно вширь. */
 .page-window[data-size="table"]:has(.etk-sheet-shell) { width: 96vw; }
-.etk-open-sheet { display: flex; justify-content: flex-end; margin-bottom: 8px; }
 /* Панели вкладок — по ширине окна: широкая схема ПФ листается внутри своей рамки, а не раздвигает лист. */
 .etk-sheet-shell { grid-template-columns: minmax(0, 1fr); }
 .etk-sheet-shell > [role="tabpanel"] { min-width: 0; }

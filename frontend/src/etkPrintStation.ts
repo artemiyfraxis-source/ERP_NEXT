@@ -7,12 +7,11 @@
 import type { ProjectTechcard, TechcardRevision } from "./api";
 import { coreBackground } from "./CableCoreColors";
 import { etkFigure } from "./etkDraw";
-import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { withCoreColors } from "./etkCoreColors";
 import { etkDocumentDesignation, operationKeyOf, printKit } from "./etkPrint";
-import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps } from "./etkSheetModel";
+import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinks, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
+  ETK_GAP, equipmentLine, etkCheckNorm, etkOperationPf, etkPinLinks, etkStationPins, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance,
   list, obj, str, takeLine, type NumberRow, type Row, type ValueKind,
 } from "./etkStationData";
 import { formatDateTime } from "./format";
@@ -51,14 +50,16 @@ function numbersHtml(operation: Row): string {
 }
 
 function pinsHtml(operation: Row, document: Row): string {
-  const pins: EtkPinRow[] = etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)) ? etkPfPinRows([operation as EtkDocOperation]) : [];
+  const pins = etkStationPins(operation);
   if (!pins.length) return "";
   const link = etkPinLinks(document, operation);
   const links = pins.map(link);
   const anyLink = links.some(Boolean);
   const connector = str(operation.connector).trim();
   const title = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${esc(connector)}` : ""}`;
+  const columns = anyLink ? 4 : 3;
   const rows = pins.map((pin, index) => {
+    if (pin.empty) return `<tr class="empty"><td class="n"><b>${esc(pin.pin)}</b></td><td colspan="${columns}">${esc(pin.wire)}</td></tr>`;
     const background = pin.color ? coreBackground(pin.color) : null;
     return `<tr><td class="n"><b>${esc(pin.pin)}</b></td><td>${background ? `<span class="sw" style="background:${esc(background)}"></span>` : ""}${esc(pin.color)}</td>` +
       `<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index])}</td>` : ""}</tr>`;
@@ -140,6 +141,7 @@ const CSS = `
   .v { font-weight: 700; }
   .sw { display: inline-block; width: 3.2mm; height: 3.2mm; border: 0.75pt solid #000; margin-right: 1.5mm; vertical-align: -0.5mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .gap { font-weight: 700; font-style: italic; border-bottom: 1pt dashed #000; }
+  tr.empty td:not(.n) { font-style: italic; color: #333; }
   .typ { font-weight: 400; font-style: italic; font-size: 8.5pt; }
   ol.steps { margin: 0; padding-left: 6mm; font-size: 10.5pt; }
   ol.steps li { margin: 0 0 1mm; break-inside: avoid; page-break-inside: avoid; }

@@ -2,12 +2,11 @@ import { Fragment, type ReactNode } from "react";
 import { coreBackground } from "./CableCoreColors";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { ETK_NOT_SET, etkFigure } from "./etkDraw";
-import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
-import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
+import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
+  ETK_GAP, equipmentLine, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   type NumberRow, type StationNumbers,
 } from "./etkStationData";
 import { SAFETY_HEAD } from "./TcCardEditForm";
@@ -68,7 +67,7 @@ function NumbersTable({ numbers }: { numbers: StationNumbers }) {
   </section>;
 }
 
-function PinsTable({ rows, link, title }: { rows: EtkPinRow[]; link: (row: EtkPinRow) => string; title: string }) {
+function PinsTable({ rows, link, title }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string }) {
   const links = rows.map(link);
   const anyLink = links.some(Boolean);
   return <section className="etk-st-box">
@@ -77,6 +76,11 @@ function PinsTable({ rows, link, title }: { rows: EtkPinRow[]; link: (row: EtkPi
       <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th><th scope="col">Провод</th><th scope="col" className="num">Сечение, мм²</th>{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
       <tbody>{rows.map((row, index) => {
         const bg = row.color ? coreBackground(row.color) : null;
+        if (row.empty) {
+          return <tr key={`${row.connector}:${row.pin}:${index}`} className="etk-st-empty">
+            <td className="num"><b>{row.pin}</b></td><td colSpan={anyLink ? 4 : 3}>{row.wire}</td>
+          </tr>;
+        }
         return <tr key={`${row.connector}:${row.pin}:${index}`}>
           <td className="num"><b>{row.pin}</b></td>
           <td>{bg && <span className="etk-core-swatch" style={{ background: bg }} aria-hidden="true" />}{row.color}</td>
@@ -135,12 +139,12 @@ function SolderLine({ operation }: { operation: Row }) {
   </p>;
 }
 
-/** Шаги «Операция» карты как есть, с допусками — у видов с короткими шагами их иначе не видно (ревью #1396). */
+/** Шаги «Операция» карты как есть, с допусками и номерами карты (в них ссылки «по переходу 3» читаются без пересчёта) — у видов с короткими шагами их иначе не видно (ревью #1396). */
 function CardSteps({ operation }: { operation: Row }) {
   const steps = list(obj(operation.card).steps).filter((step) => str(step.kind).trim() !== "Контроль" && str(step.text).trim());
   if (!steps.length) return null;
   return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={`Текст карты · ${countLabel(steps.length, ["шаг", "шага", "шагов"])}`}>
-    <ol className="etk-st-card-steps">{steps.map((step, index) => <li key={`${str(step.number)}:${index}`}>
+    <ol className="etk-st-card-steps">{steps.map((step, index) => <li key={`${str(step.number)}:${index}`} value={Number(str(step.number)) || undefined}>
       <span>{str(step.text)}</span>{str(step.tolerance).trim() && <StepTolerance text={str(step.tolerance)} />}
     </li>)}</ol>
   </EtkFold>;
@@ -157,7 +161,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const numbers = etkStationNumbers(operation);
   // Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с
   // номерами гнёзд таблица не про эту операцию.
-  const pins = etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)) ? etkPfPinRows([operation as EtkDocOperation]) : [];
+  const pins = etkStationPins(operation);
   const short = etkShortSteps(operation);
   const checks = etkCheckRows(operation);
   const handoff = etkHandoff(operation, document);

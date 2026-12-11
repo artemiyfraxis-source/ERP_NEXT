@@ -1,4 +1,4 @@
-import { ETK_NOT_SET, crimpText, etkCrimpEnds, etkParams, type EtkParam } from "./etkDraw";
+import { ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCrimpEnds, etkEmptyCavities, etkParams, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
@@ -207,6 +207,20 @@ export function takeLine(operation: Row, limit = 110): string {
   });
   const line = parts.join("; ");
   return line.length <= limit ? line : countLabel(rows.length, ["позиция", "позиции", "позиций"]);
+}
+
+export type StationPinRow = EtkPinRow & { empty?: boolean };
+
+/** Присоединения у станка: гнёзда с проводом и — у корпуса с известным числом гнёзд — гнёзда без провода («пусто»), по номеру.
+ *  Только у монтажа контактов в колодку и пайки на разъём; число гнёзд неизвестно — только занятые. */
+export function etkStationPins(operation: Row): StationPinRow[] {
+  if (!(etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)))) return [];
+  const rows: StationPinRow[] = etkPfPinRows([operation as EtkDocOperation]);
+  if (!rows.length) return rows;
+  const connector = [str(operation.connector).trim(), str(operation.side).trim()].filter(Boolean).join(" · ");
+  const empty = etkEmptyCavities(operation.housing, rows.map((row) => row.pin))
+    .map((pin): StationPinRow => ({ connector, pin, wire: ETK_EMPTY_CAVITY, color: "", section: "", empty: true }));
+  return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
 }
 
 /** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции. Связь ищется по разъёму (артикул
