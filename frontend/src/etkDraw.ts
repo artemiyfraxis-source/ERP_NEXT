@@ -780,10 +780,20 @@ export function etkDrawTubeCut(operation: Row): string {
 export const ETK_CHECK_HEIGHT = /высот\S*\s+(?:опрессовк|обжим|обжат)/i;
 export const ETK_CHECK_PULL = /разрыв|pull[\s-]*test|усили\S*\s+отрыв/i;
 
-/** Карта операции меряет величину: есть шаг «Контроль», где она названа. */
-function cardMeasures(operation: Row, pattern: RegExp): boolean {
-  return list(obj(operation.card).steps).some((step) => str(step.kind).trim() === "Контроль" && pattern.test(str(step.text)));
+/** Слова «не измеряют»: «измерить невозможно», «не измеряется», «не контролируют», «не проверяют». */
+const NOT_MEASURED = /невозможн|не\s+(?:из|за)мер|не\s+контролир|не\s+проверя|не\s+подлежит/i;
+
+/** Текст шага меряет величину: слова величины стоят в отрезке (по «;», «—», «.»), где не сказано, что её не измеряют
+ *  («…высоту обжима измерить невозможно (ГОСТ …) — проверить, что гнездо матрицы…» — высоту не измеряют). */
+export function etkMeasuresText(text: string, pattern: RegExp): boolean {
+  return text.split(/;|\s[—–]\s|(?<=[.!?])\s+/).some((part) => pattern.test(part) && !NOT_MEASURED.test(part));
 }
+
+/** Карта операции меряет величину: есть шаг «Контроль», где она названа и не отрицается. */
+export function etkCardMeasures(operation: Row, pattern: RegExp): boolean {
+  return list(obj(operation.card).steps).some((step) => str(step.kind).trim() === "Контроль" && etkMeasuresText(str(step.text), pattern));
+}
+const cardMeasures = etkCardMeasures;
 
 /** Норма в подписи рисунка обжима: значение (с «расч.» у расчётной) или предупреждение «нет нормы» с подсказкой технологу —
  *  только там, где величину меряют (`measured`); не меряют и нормы нет — подписи нет вовсе. */
@@ -793,10 +803,61 @@ function crimpNorm(x: number, y: number, label: string, value: string, calculate
   return `<text x="${x}" y="${y}" font-size="12" fill="#b3261e">${esc(label)}: ⚠ нет нормы<title>Нет нормы обжима в справочнике терминалов для этого сечения</title></text>`;
 }
 
+/** Опрессовка предизолированного наконечника (РПИ-М, НВИ, НКИ, НШВИ, гильза ГС): по коду карты операции
+ *  `PRS_НКИ/НВИ/РПИ`, `PRS_НШВИ`; кода нет — по артикулам терминалов в нормах обжима. Открытый контакт с «юбками» и окном
+ *  таким наконечникам не подходит: обжим закрыт манжетой, высоту через неё не измеряют. */
+export function etkIsLugCrimp(operation: Row): boolean {
+  if (/^PRS_(?:НКИ|НВИ|РПИ|НШВИ)/i.test(str(operation.code).trim())) return true;
+  const arts = etkCrimpEnds(obj(operation.fields)).map((entry) => entry.art.trim()).filter(Boolean);
+  return arts.length > 0 && arts.every((art) => /^(?:РПИ|НВИ|НКИ|НШВИ|ГС)(?![A-Za-zА-Яа-я])/i.test(art));
+}
+
+/** Цвет манжеты по сечению: 0,5–1,5 красная, 1,5–2,5 синяя, 4–6 жёлтая; сечений несколько с разными цветами, нет сечения
+ *  или оно вне ряда — манжета серая (цвет не выдумывается). */
+export function etkLugCuffColor(sections: string[]): { name: string; fill: string } | null {
+  const colours = sections.map((text) => {
+    const value = Number(text.replace(",", ".").replace(/[^\d.]/g, ""));
+    if (!(value > 0)) return null;
+    if (value >= 0.5 && value <= 1.5) return { name: "красная", fill: "#d9473f" };
+    if (value > 1.5 && value <= 2.5) return { name: "синяя", fill: "#3a6fc4" };
+    if (value >= 4 && value <= 6) return { name: "жёлтая", fill: "#e6c12e" };
+    return null;
+  });
+  if (!colours.length || colours.some((item) => !item) || new Set(colours.map((item) => item!.name)).size > 1) return null;
+  return colours[0];
+}
+
+/** Эскиз обжима предизолированного наконечника: провод в изоляции → манжета → зона обжима на металлической гильзе под ней
+ *  → контактная часть. Отрыв — из карты, высоты обжима на эскизе нет. */
+function etkDrawLugCrimp(operation: Row): string {
+  const f = obj(operation.fields), edge = "#17272b", cy = 70;
+  const entries = etkCrimpEnds(f);
+  const cuff = etkLugCuffColor([...new Set(entries.map((entry) => (entry.section ?? "").trim()).filter(Boolean))]);
+  const showPull = !!str(f.pullForce).trim() || etkCardMeasures(operation, ETK_CHECK_PULL);
+  const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote);
+  const call = (x: number, px: number, py: number, text: string) =>
+    `<line data-role="leader" x1="${x}" y1="${cy - 34}" x2="${px}" y2="${cy + py}" stroke="#9aa7ad" stroke-width=".8"/>` +
+    `<circle cx="${px}" cy="${cy + py}" r="1.8" fill="#9aa7ad"/>` +
+    `<text x="${x}" y="${cy - 40}" text-anchor="middle" font-size="11" fill="#5f7470">${text}</text>`;
+  const body = '<defs><linearGradient id="etkLugIns" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8e9ca5"/><stop offset="1" stop-color="#4d5b64"/></linearGradient>' +
+      '<linearGradient id="etkLugTin" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f4f6f7"/><stop offset=".5" stop-color="#d2d7db"/><stop offset="1" stop-color="#a9b1b7"/></linearGradient></defs>' +
+    `<rect x="24" y="${cy - 9}" width="150" height="18" rx="4" fill="url(#etkLugIns)" stroke="${edge}" stroke-width=".8"/>` +
+    `<rect x="172" y="${cy - 4}" width="40" height="8" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".6"/>` +
+    `<rect data-part="cuff" x="150" y="${cy - 15}" width="190" height="30" rx="6" fill="${cuff?.fill ?? "#aab4ba"}" fill-opacity=".85" stroke="${edge}" stroke-width=".9"/>` +
+    `<rect data-part="crimp-zone" x="238" y="${cy - 17}" width="56" height="34" rx="2" fill="none" stroke="${edge}" stroke-width="1" stroke-dasharray="4 3"/>` +
+    `<path d="M338,${cy - 8} L372,${cy - 8} L384,${cy - 12} L384,${cy + 12} L372,${cy + 8} L338,${cy + 8} z" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".8"/>` +
+    `<rect x="384" y="${cy - 12}" width="64" height="24" rx="3" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".9"/>` +
+    `<circle cx="424" cy="${cy}" r="6" fill="#fff" stroke="${edge}" stroke-width=".8"/>` +
+    call(72, 84, -9, "изоляция провода") + call(196, 200, -15, "манжета" + (cuff ? ` · ${cuff.name}` : "")) + call(292, 266, -17, "зона обжима") + call(416, 416, -12, "контактная часть") +
+    crimpNorm(24, cy + 44, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge, showPull);
+  return svg(560, cy + (showPull ? 54 : 30), body);
+}
+
 /** Опрессовка: обжатый открытый контакт сбоку, высота обжима и отрыв из БД.ТЕР (etkDrawCrimp_). */
 export function etkDrawCrimp(operation: Row): string {
   const f = obj(operation.fields);
   if (!("crimpHeight" in f) || operation.type !== "prsTerm") return "";
+  if (etkIsLugCrimp(operation)) return etkDrawLugCrimp(operation);
   const cy = 84, tin = "url(#etkTin)", edge = "#17272b";
   // Расчётная норма (запись обжима с пометкой «расчётная: …») — рядом со значением короткая пометка «расч.».
   const entries = etkCrimpEnds(f);

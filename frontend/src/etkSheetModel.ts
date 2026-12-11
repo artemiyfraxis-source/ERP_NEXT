@@ -3,7 +3,7 @@
 // норму и «Сдать: … → ПФ k». Чистая логика без React: всё считается при показе из документа ЭТК, выданные ЭТК
 // перевыпускать не нужно. Чего в документе нет — того здесь нет: ни числа «по умолчанию», ни инструмента «обычно».
 import { etkConfigOp } from "./etkPfArt";
-import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, type EtkCrimpEnd } from "./etkDraw";
+import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, etkMeasuresText, etkTubePieces, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
@@ -433,6 +433,12 @@ const COMPOSERS: Record<EtkStepKind, (operation: Row) => Draft[]> = {
   cut: cutDrafts, strip: stripDrafts, crimp: crimpOpDrafts, tin: tinDrafts, twist: twistDrafts, insert: insertDrafts, mark: markDrafts,
 };
 
+function sleeveCutDrafts(operation: Row): Draft[] {
+  return etkTubePieces(operation).filter((piece) => piece.len.trim()).map((piece) => ({
+    text: `Задать длину отрезка ${piece.len.trim().replace(".", ",")} мм, нарезать ${formatQty(piece.count, "шт")}`, numeric: true,
+  }));
+}
+
 export type EtkShortSteps = {
   /** Вид операции с коротким шагом; null — у вида его нет, шаги — карты. */
   kind: EtkStepKind | null;
@@ -485,9 +491,9 @@ function renumberRefs(text: string, shownNumber: Map<number, number>): string {
   return out + text.slice(from);
 }
 
-/** Шаги карты в виде «У станка»: без шагов «Контроль» (они в таблице «Проверить»), кроме тех, на которые ссылается
- *  показанный шаг («по переходу 3»), — ссылка не должна вести в никуда; ссылки переписаны на номера показанного списка. */
-function cardSteps(operation: Row): EtkStep[] {
+/** Шаги карты «У станка»: показанные (без «Контроль», кроме тех, на которые ссылается показанный шаг) и номер каждого из них
+ *  в карте → номер в показанном списке. */
+function shownCardSteps(operation: Row): { steps: Array<EtkStep & { cardNumber: number }>; shownNumber: Map<number, number> } {
   const all = list(obj(operation.card).steps).map((step, index) => ({
     number: str(step.number), kind: str(step.kind), text: str(step.text), tolerance: str(step.tolerance), cardNumber: Number(str(step.number)) || index + 1,
   }));
@@ -499,17 +505,47 @@ function cardSteps(operation: Row): EtkStep[] {
       if (target && !shown.has(number)) { shown.add(number); queue.push(target); }
     });
   }
-  const visible = all.filter((step) => shown.has(step.cardNumber));
-  const shownNumber = new Map(visible.map((step, index) => [step.cardNumber, index + 1]));
-  return visible.map(({ cardNumber: _unused, ...step }) => ({ ...step, text: renumberRefs(step.text, shownNumber) }));
+  const steps = all.filter((step) => shown.has(step.cardNumber));
+  return { steps, shownNumber: new Map(steps.map((step, index) => [step.cardNumber, index + 1])) };
+}
+
+/** Шаги карты в виде «У станка»: без шагов «Контроль» (они в таблице «Проверить»), кроме тех, на которые ссылается
+ *  показанный шаг («по переходу 3»), — ссылка не должна вести в никуда; ссылки переписаны на номера показанного списка. */
+function cardSteps(operation: Row): EtkStep[] {
+  const { steps, shownNumber } = shownCardSteps(operation);
+  return steps.map(({ cardNumber: _unused, ...step }) => ({ ...step, text: renumberRefs(step.text, shownNumber) }));
+}
+
+/** Ссылка на шаг без самого шага: «по переходу 4», «(см. переход 2)», «по переходам 5–10» — вместе с предлогом, без
+ *  скобок вокруг неё; текст остаётся связным («…осмотром по переходу 4 (контроль — 100 %)» → «…осмотром (контроль — 100 %)»). */
+function dropStepRefs(text: string): string {
+  let out = "", from = 0;
+  stepRefs(text).forEach((ref) => {
+    const before = text.slice(from, ref.at);
+    const lead = before.match(/\s*(?:\(\s*)?(?:(?:см\.|согласно|по|в|на|при|из|после|до|с|со)\s+)*$/i)?.[0] ?? "";
+    const opened = lead.includes("(");
+    let end = ref.end;
+    if (opened && /^\s*\)/.test(text.slice(end))) end += text.slice(end).match(/^\s*\)/)![0].length;
+    out += before.slice(0, before.length - lead.length) + (opened && end === ref.end ? lead.replace(/\s*$/, "") : "");
+    from = end;
+  });
+  return (out + text.slice(from)).replace(/\s+([,.:;)])/g, "$1").replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").trim();
+}
+
+/** Текст шага «Контроль» для таблицы «Проверить»: ссылка на шаг карты — к номеру показанного списка карты; у вида с
+ *  короткими шагами из чисел (`composed`) списка карты на экране нет — ссылка снимается. */
+function checkText(operation: Row, text: string, composed: boolean): string {
+  return composed ? dropStepRefs(text) : renumberRefs(text, shownCardSteps(operation).shownNumber);
 }
 
 /** Короткие шаги «У станка» с числами этого изделия («Задать длину реза 160 ±3 мм», «Зачистить конец А на 3,2 мм под
  *  контакт», «Обжать конец А контактом …: аппликатор A14, высота обжима 0,68–0,73 мм»). Числа нет в полях операции —
  *  шага с ним нет; не осталось ни одного шага с числом — шаги карты (kind «Операция») как есть. Проверки — etkCheckRows. */
-export function etkShortSteps(operation: Row): EtkShortSteps {
-  const kind = etkOpKind(operation);
-  const drafts = kind ? COMPOSERS[kind](operation) : [];
+export function etkShortSteps(operation: Row, gen: Row = {}): EtkShortSteps {
+  // Резка трубки ПВХ / гофры (строка генератора `wrapKind`): длина отрезка и число — шагом, как у других резок.
+  const sleeveCut = str(operation.type) === "cutTut" && (str(gen.wrapKind) === "tube" || str(gen.wrapKind) === "corrugated");
+  const kind = sleeveCut ? "cut" : etkOpKind(operation);
+  const drafts = sleeveCut ? sleeveCutDrafts(operation) : kind ? COMPOSERS[kind](operation) : [];
   if (!kind || !drafts.some((draft) => draft.numeric)) return { kind, composed: false, steps: cardSteps(operation) };
   return { kind, composed: true, steps: drafts.map((draft, index) => ({
     number: String(index + 1), kind: "Операция", text: draft.text, tolerance: "", ...(draft.note ? { note: draft.note } : {}),
@@ -540,7 +576,7 @@ export type EtkCheckRow = {
   note: string;
 };
 
-type Quantity = { test: RegExp; what: string; tool: RegExp | null; norm: (operation: Row) => EtkNorm };
+type Quantity = { test: (text: string) => boolean; what: string; tool: RegExp | null; norm: (operation: Row, gen: Row) => EtkNorm };
 
 const plain = (text: string): EtkNorm => ({ text, note: "" });
 
@@ -571,17 +607,31 @@ function pitchNorm(operation: Row): EtkNorm {
   return plain(pitch ? mmText(pitch) : "");
 }
 
+/** Длина отрезков трубки ПВХ / гофры операции резки: «300 мм», разные — через запятую; нет — пусто. */
+function pieceLengthNorm(operation: Row): EtkNorm {
+  const lengths = [...new Set(etkTubePieces(operation).map((piece) => piece.len.trim()).filter(Boolean))];
+  return plain(lengths.map((len) => `${len.replace(".", ",")} мм`).join(", "));
+}
+
+/** Длина участка трубки ПВХ / гофры, надетого на жгут: из строки генератора (`wrapLen`). */
+function sleeveLengthNorm(_operation: Row, gen: Row): EtkNorm {
+  const len = known(gen.wrapLen);
+  return plain(len ? `${len.replace(".", ",")} мм` : "");
+}
+
 /** Что измеряют в шаге «Контроль» — по словам шага; норма — из полей операции, когда в допуске шага числа нет. Длина реза —
  *  и «общая длина отрезков», и «измерить длину тестовых образцов», и «длина должна соответствовать заданной», но не длина
  *  зачистки или лужения. */
 const QUANTITIES: Quantity[] = [
-  { test: /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i,
+  { test: (text) => /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i.test(text),
     what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
-  { test: /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i, what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
-  { test: /длин\S*\s+лужени/i, what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
-  { test: ETK_CHECK_HEIGHT, what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
-  { test: ETK_CHECK_PULL, what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
-  { test: /шаг\S*\s+(?:скрутк|свивк)/i, what: "Шаг свивки", tool: /линейк/i, norm: pitchNorm },
+  { test: (text) => /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i.test(text), what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
+  { test: (text) => /длин\S*\s+лужени/i.test(text), what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
+  { test: (text) => etkMeasuresText(text, ETK_CHECK_HEIGHT), what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
+  { test: (text) => etkMeasuresText(text, ETK_CHECK_PULL), what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
+  { test: (text) => /длин\S*\s+L(?![\p{L}])/iu.test(text), what: "Длина отрезка", tool: /линейк|рулетк/i, norm: pieceLengthNorm },
+  { test: (text) => /длин\S*\s+и\s+положени\S*\s+(?:трубк|гофр)|длин\S*\s+(?:трубк|гофр)\S*\s+L(?![\p{L}])/iu.test(text), what: "Длина и положение", tool: /лент\S*\s+измерит|рулетк|линейк/i, norm: sleeveLengthNorm },
+  { test: (text) => /шаг\S*\s+(?:скрутк|свивк)/i.test(text), what: "Шаг свивки", tool: /линейк/i, norm: pitchNorm },
 ];
 
 /** Инструмент, названный в тексте шага. */
@@ -658,18 +708,19 @@ function toolName(tool: Row): string {
 /** Проверки операции строками «что · чем · норма» — по шагам «Контроль» карты. `card` — карта операции (`operation.card`).
  *  Инструмент — только из строк «Инструмент» этой карты; норма — число шага, без него — число этого изделия из полей
  *  операции, иначе ссылка на норму. */
-export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): EtkCheckRow[] {
+export function etkCheckRows(operation: Row, card: Row = obj(operation.card), gen: Row = {}): EtkCheckRow[] {
   const tools = list(card.tooling).filter((tool) => str(tool.section).trim() === "Инструмент" && str(tool.name).trim());
+  const composed = etkShortSteps(operation, gen).composed;
   return list(card.steps).filter((step) => str(step.kind).trim() === "Контроль").map((step) => {
-    const text = str(step.text).trim();
+    const text = checkText(operation, str(step.text).trim(), composed);
     const head = checkHead(text);
-    const found = QUANTITIES.filter((quantity) => quantity.test.test(text));
+    const found = QUANTITIES.filter((quantity) => quantity.test(text));
     const split = etkSplitTolerance(step.tolerance);
     // Допуск шага «±1 мм» к величине этого изделия («шаг 20 мм») — одной нормой «20 ±1 мм».
-    const fieldValue = found.length === 1 ? found[0].norm(operation).text : "";
+    const fieldValue = found.length === 1 ? found[0].norm(operation, gen).text : "";
     const own = /^±\s?\d/.test(split.tolerance) && /^\d+(?:[.,]\d+)?\s*мм$/.test(fieldValue) && /мм$/.test(split.tolerance)
       ? `${fieldValue.replace(/\s*мм$/, "")} ${split.tolerance.replace(/^±\s+/, "±")}` : split.tolerance;
-    const norms = found.map((quantity) => quantity.norm(operation));
+    const norms = found.map((quantity) => quantity.norm(operation, gen));
     const note = norms.map((norm) => norm.note).filter(Boolean).join("; ");
     const fromFields = own ? "" : norms.map((norm) => norm.text).filter(Boolean).join("; ");
     const wanted = [...TOOL_WORDS.filter(([word]) => word.test(text)).map(([, tool]) => tool), ...found.map((quantity) => quantity.tool)]

@@ -6,7 +6,7 @@
 import { connectorTopView } from "./connectorTopView";
 import { etkWireColor, type EtkHousing } from "./etkDraw";
 import { coreColor } from "./pinoutCheck";
-import { parseCorePins_ } from "./tcGenLogic";
+import { parseCorePins_, sleeveArt_, sleeveKindOf_, type Comp, type SleeveKind } from "./tcGenLogic";
 import { setCustomColors } from "./wireColors";
 
 type Row = Record<string, unknown>;
@@ -109,6 +109,10 @@ export function topConnector(housing: EtkHousing | null | undefined, byPin: Reco
 
 // ── Модель жгута из снимка генератора ──
 
+const SLEEVE_PART = { braid: "braid", tube: "pvc-tube", corrugated: "corrugated" } as const;
+const SLEEVE_FILL = { braid: "url(#pfBraid)", tube: "#cfd8dc", corrugated: "url(#pfRib)" } as const;
+const SLEEVE_WORD = { braid: "оплётка", tube: "трубка ПВХ", corrugated: "гофра" } as const;
+
 type Target = { kind: "conn"; label: string } | { kind: "splice"; id: string } | { kind: "tail" };
 export type HarnessModel = {
   /** `cores` — цвета жил многожильного кабеля (hex, по порядку контактов); пусто — провод одного цвета. */
@@ -121,7 +125,8 @@ export type HarnessModel = {
     /** Все контакты провода (у многожильного кабеля — по жиле на контакт). */
     pinList?: Record<number, number[]> }>;
   splices: Array<{ id: string; name: string; ends: Array<{ idx: number; side: "A" | "B" }> }>;
-  braid: string; spliceTube: string; spliceTubeLen: string; harnessTube: string; harnessTubeLen: string;
+  /** Что в слое «оплётка» формы: оплётка, трубка ПВХ или гофра (по материалу слоя). */
+  braidKind: SleeveKind; braid: string; spliceTube: string; spliceTubeLen: string; harnessTube: string; harnessTubeLen: string;
 };
 
 /** Есть ли на обзоре жгута что соединить: провод, у которого известны оба конца (разъём или сросток с каждой стороны). */
@@ -182,6 +187,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   const braid = braidSlot ? nameOf(braidSlot.mat) : "";
   return {
     wires, endA, endB, conns, splices,
+    braidKind: braid ? sleeveKindOf_({ name: braid, art: braid } as Comp) : "braid",
     braid: /^[a-z0-9-]+$/i.test(braid) ? braid.toUpperCase() : braid,
     spliceTube: spl.enabled !== false && nameOf(spl.tutMat) ? tubeShort(nameOf(spl.tutMat), 0) : "",
     spliceTubeLen: str(spl.tut).trim(),
@@ -215,13 +221,16 @@ export function spliceSketches(model: HarnessModel, names: string[]): SpliceSket
   });
 }
 
-/** Эскиз сростков без снимка формы: `count` сростков по `size` проводов цветами входа, половина слева, половина справа. */
-export function spliceSketchesPlain(names: string[], size: number, colors: string[]): SpliceSketch[] {
+/** Эскиз сростков без снимка формы: сросток `i` — `size[i]` проводов цветами входа (одно число — у всех), половина слева,
+ *  половина справа. */
+export function spliceSketchesPlain(names: string[], size: number | number[], colors: string[]): SpliceSketch[] {
   const palette = colors.length ? colors : ["#2b2b2b", "#d7322d"];
-  const count = Math.max(1, size);
-  const ends = Array.from({ length: count }, (_, index): SpliceEnd => ({ color: palette[index % palette.length], dest: "", tail: false }));
-  const half = Math.ceil(count / 2);
-  return names.map((name) => ({ name, left: ends.slice(0, half), right: ends.slice(half), tails: [] }));
+  return names.map((name, at) => {
+    const count = Math.max(1, Array.isArray(size) ? size[at] ?? size[size.length - 1] ?? 2 : size);
+    const ends = Array.from({ length: count }, (_, index): SpliceEnd => ({ color: palette[index % palette.length], dest: "", tail: false }));
+    const half = Math.ceil(count / 2);
+    return { name, left: ends.slice(0, half), right: ends.slice(half), tails: [] };
+  });
 }
 
 const SW = 160, SH = 94;
@@ -330,7 +339,7 @@ export function harnessOverview(model: HarnessModel): Drawing {
     const y = spread(left.length, index), tc = topConnector(conn.housing, conn.byPin, "A", 24, y, 34, 26);
     const exit = tc ? tc.wireX : 24 + 32;
     body += (tc ? tc.svg : connectorBox(24, y - 11, 32, 22, "")) + designator("A", 1, y, conn.label);
-    if (conn.braidLen) body += `<rect data-part="braid" x="${f(exit + 1)}" y="${f(y - 6)}" width="16" height="12" rx="4" fill="url(#pfBraid)" stroke="${INK}" stroke-width=".9"/>`;
+    if (conn.braidLen) body += `<rect data-part="${SLEEVE_PART[model.braidKind]}" x="${f(exit + 1)}" y="${f(y - 6)}" width="16" height="12" rx="4" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".9"/>`;
     if (conn.tube) body += `<rect data-part="branch-tube" x="${f(exit + 1)}" y="${f(y - 7)}" width="8" height="14" rx="3" fill="${TUBE}" stroke="${INK}" stroke-width=".9"/>`;
     at[`c:${conn.label}`] = { x: exit + (conn.braidLen ? 18 : 3), y, conn: tc, pins: conn.pinList ?? {} };
   });
@@ -385,9 +394,9 @@ export function harnessOverview(model: HarnessModel): Drawing {
   const braids = left.filter((conn) => conn.braidLen);
   let legend = "", ly = y0;
   const item = (swatch: string, label: string) => { legend += swatch.replace("{y}", String(ly - 9)) + text(26, ly, cut(label, 48), 10, 400, MUTED, "start"); ly += 13; };
-  const braidSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="3" fill="url(#pfBraid)" stroke="${INK}" stroke-width=".8"/>`;
+  const braidSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="3" fill="${SLEEVE_FILL[model.braidKind]}" stroke="${INK}" stroke-width=".8"/>`;
   const tubeSwatch = `<rect x="2" y="{y}" width="18" height="10" rx="5" fill="${TUBE}" stroke="${INK}" stroke-width=".8"/>`;
-  if (braids.length) item(braidSwatch, `оплётка ${model.braid} · ${braids[0].braidLen} мм на ветвях`.replace(/\s+/g, " "));
+  if (braids.length) item(braidSwatch, `${SLEEVE_WORD[model.braidKind]} ${sleeveArt_(model.braidKind, model.braid)} · ${braids[0].braidLen} мм на ветвях`.replace(/\s+/g, " "));
   if (branchTubes.length) item(tubeSwatch, `${branchTubes.join(", ")}${mm(branchLen)} на ветвях`);
   if (model.spliceTube) item(tubeSwatch, `${model.spliceTube}${mm(model.spliceTubeLen)} на сростках`);
   return { width: W, height: Math.round(ly - 4), body: back + wiresBody + body + legend };
