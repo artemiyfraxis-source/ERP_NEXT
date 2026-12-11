@@ -209,17 +209,26 @@ export function takeLine(operation: Row, limit = 110): string {
   return line.length <= limit ? line : countLabel(rows.length, ["позиция", "позиции", "позиций"]);
 }
 
-export type StationPinRow = EtkPinRow & { empty?: boolean };
+export type StationPinRow = EtkPinRow & { empty?: boolean; label?: string };
 
 /** Присоединения у станка: гнёзда с проводом и — у корпуса с известным числом гнёзд — гнёзда без провода («пусто»), по номеру.
- *  Только у монтажа контактов в колодку и пайки на разъём; число гнёзд неизвестно — только занятые. */
+ *  Три и больше пустых гнезда подряд — одна строка «6–40» (`label`): у большого разъёма с парой проводов таблица не тонет в
+ *  пустых строках. Только у монтажа контактов в колодку и пайки на разъём; число гнёзд неизвестно — только занятые. */
 export function etkStationPins(operation: Row): StationPinRow[] {
   if (!(etkOpKind(operation) === "insert" || /^solder/i.test(str(operation.type)))) return [];
   const rows: StationPinRow[] = etkPfPinRows([operation as EtkDocOperation]);
   if (!rows.length) return rows;
   const connector = [str(operation.connector).trim(), str(operation.side).trim()].filter(Boolean).join(" · ");
-  const empty = etkEmptyCavities(operation.housing, rows.map((row) => row.pin))
-    .map((pin): StationPinRow => ({ connector, pin, wire: ETK_EMPTY_CAVITY, color: "", section: "", empty: true }));
+  const empty: StationPinRow[] = [];
+  const free = etkEmptyCavities(operation.housing, rows.map((row) => row.pin));
+  for (let at = 0; at < free.length;) {
+    let end = at;
+    while (end + 1 < free.length && free[end + 1] === free[end] + 1) end += 1;
+    const one = (pin: number, label?: string): StationPinRow => ({ connector, pin, wire: ETK_EMPTY_CAVITY, color: "", section: "", empty: true, ...(label ? { label } : {}) });
+    if (end - at >= 2) empty.push(one(free[at], `${free[at]}–${free[end]}`));
+    else for (let single = at; single <= end; single += 1) empty.push(one(free[single]));
+    at = end + 1;
+  }
   return [...rows, ...empty].sort((left, right) => left.pin - right.pin);
 }
 

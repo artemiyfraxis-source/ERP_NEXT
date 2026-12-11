@@ -78,7 +78,7 @@ function PinsTable({ rows, link, title }: { rows: StationPinRow[]; link: (row: S
         const bg = row.color ? coreBackground(row.color) : null;
         if (row.empty) {
           return <tr key={`${row.connector}:${row.pin}:${index}`} className="etk-st-empty">
-            <td className="num"><b>{row.pin}</b></td><td colSpan={anyLink ? 4 : 3}>{row.wire}</td>
+            <td className="num"><b>{row.label ?? row.pin}</b></td><td colSpan={anyLink ? 4 : 3}>{row.wire}</td>
           </tr>;
         }
         return <tr key={`${row.connector}:${row.pin}:${index}`}>

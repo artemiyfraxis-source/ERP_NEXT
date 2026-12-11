@@ -111,6 +111,11 @@ describe("короткие шаги по видам операций", () => {
     const rows = within(container.querySelector(".etk-st-pins") as HTMLElement).getAllByRole("row").slice(1);
     expect(rows.map((row) => row.textContent)).toEqual([expect.stringContaining("НВ4"), "2пусто", expect.stringContaining("НВ4"), "4пусто"]);
     cleanup();
+    // Три и больше пустых гнезда подряд — одной строкой «5–12», а не восемью.
+    const big = station(op("insTerm", { wires }, { connector: "X1", connector_article: "DS-12", housing: { ...housing, n: 12 } }));
+    const bigRows = within(big.container.querySelector(".etk-st-pins") as HTMLElement).getAllByRole("row").slice(1);
+    expect(bigRows.map((row) => row.textContent)).toEqual([expect.stringContaining("НВ4"), "2пусто", expect.stringContaining("НВ4"), "4–12пусто"]);
+    cleanup();
     const unknown = station(op("insTerm", { wires }, { connector: "X1", connector_article: "DS-04" }));
     expect(within(unknown.container.querySelector(".etk-st-pins") as HTMLElement).getAllByRole("row")).toHaveLength(3);
   });

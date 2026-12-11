@@ -59,7 +59,7 @@ function pinsHtml(operation: Row, document: Row): string {
   const title = `Присоединения${connector && !/^\d+$/.test(connector) ? ` ${esc(connector)}` : ""}`;
   const columns = anyLink ? 4 : 3;
   const rows = pins.map((pin, index) => {
-    if (pin.empty) return `<tr class="empty"><td class="n"><b>${esc(pin.pin)}</b></td><td colspan="${columns}">${esc(pin.wire)}</td></tr>`;
+    if (pin.empty) return `<tr class="empty"><td class="n"><b>${esc(pin.label ?? pin.pin)}</b></td><td colspan="${columns}">${esc(pin.wire)}</td></tr>`;
     const background = pin.color ? coreBackground(pin.color) : null;
     return `<tr><td class="n"><b>${esc(pin.pin)}</b></td><td>${background ? `<span class="sw" style="background:${esc(background)}"></span>` : ""}${esc(pin.color)}</td>` +
       `<td>${esc(pin.wire)}</td><td class="n">${esc(pin.section)}</td>${anyLink ? `<td>${esc(links[index])}</td>` : ""}</tr>`;
