@@ -39,7 +39,7 @@ def links_for_requests(
         kitsets = uow.kitsets.for_projects(projects)
     source: dict[tuple[str, str, str, str], list[str]] = {}
     for kitset in kitsets.values():
-        for assembly in kitset.assemblies:
+        for assembly in kitset.live_assemblies:
             for component in assembly.components:
                 link = _safe_link(component.link)
                 if not link:

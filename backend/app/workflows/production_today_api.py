@@ -324,7 +324,7 @@ def shop_today(
     ))
     stuck.extend(blocked_tasks(site_tasks, by_operation, worked, issued, frozenset(picked), kit_status, kit_stage_key))
     assemblies = [(normalize_project_number(kitset.project), assembly.index, assembly.name)
-                  for kitset in kitsets for assembly in kitset.assemblies]
+                  for kitset in kitsets for assembly in kitset.live_assemblies]
     # Закрытые КБ (тяжёлое чтение проектов) нужны, только если есть КБ без ЭТК и без задания.
     unlaunched = any(kit_stage_key(project, index) not in issued | launched for project, index, _name in assemblies)
     closed_keys = (closed() if callable(closed) else closed) if unlaunched else frozenset()

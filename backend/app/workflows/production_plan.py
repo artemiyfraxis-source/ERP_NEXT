@@ -121,7 +121,7 @@ def plan_projects(
     Номер — `normalize_project_number`; закрытые проекты тоже здесь (лист показывает их отдельной группой).
     """
     with_kits = {
-        normalize_project_number(kitset.project) for kitset in kitsets if any(True for _ in kitset.assemblies)
+        normalize_project_number(kitset.project) for kitset in kitsets if any(True for _ in kitset.live_assemblies)
     }
     with_cards = {normalize_project_number(card.project) for card in cards}
     result = {}
@@ -191,14 +191,26 @@ def _task_plan(tasks: Iterable[ProductionTask]) -> dict[str, ProjectTaskPlan]:
     return result
 
 
-def project_kits(project: str, assemblies: Iterable[str], cards: Iterable[ProjectTechcard]) -> list[str]:
+def excluded_indexes(kitset: Kitset | None) -> frozenset[str]:
+    """Indexes of the КБ «снятых с заказа» (an open exclusion row of the kitset), upper-cased like `project_kits`."""
+    if kitset is None:
+        return frozenset()
+    return frozenset(item.item_index.strip().upper() for item in kitset.exclusions if item.active)
+
+
+def project_kits(
+    project: str, assemblies: Iterable[str], cards: Iterable[ProjectTechcard], excluded: Collection[str] = (),
+) -> list[str]:
     """КБ of a project: the kitset's assemblies, then the КБ of the project's techcards (ladder order of first sight).
+    A КБ in `excluded` (снята с заказа) is not a КБ of the project even when a techcard of it is left.
 
     One set for the production plan, the project screens and a manual stage change — a techcard КБ outside the
     kitset counts everywhere, so the project stage is the same on every screen."""
     canon = normalize_project_number(project)
     indexes = [*assemblies, *(card.item_index for card in cards if normalize_project_number(card.project) == canon)]
-    return list(dict.fromkeys(item for item in (str(index or "").strip().upper() for index in indexes) if item))
+    return list(dict.fromkeys(
+        item for item in (str(index or "").strip().upper() for index in indexes) if item and item not in excluded
+    ))
 
 
 def kit_stage_facts(
@@ -468,16 +480,17 @@ def build_production_plan(
 
     # КБ проекта — из карточки набора (tcKitsetSyncErp_ → «Позиции проектов») и из карточек техкарт (`project_kits`).
     kit_indexes: dict[str, list[str]] = {}
+    excluded: dict[str, frozenset[str]] = {}
     for kitset in kitsets:
-        kit_indexes.setdefault(normalize_project_number(kitset.project), []).extend(
-            assembly.index for assembly in kitset.assemblies
-        )
+        canon = normalize_project_number(kitset.project)
+        kit_indexes.setdefault(canon, []).extend(assembly.index for assembly in kitset.live_assemblies)
+        excluded[canon] = excluded.get(canon, frozenset()) | excluded_indexes(kitset)
 
     rows = []
     # Набор проектов — `plan_projects`, тот же у «Загрузки в нормочасах».
     for project in sorted(plan_projects(project_snapshots.values(), kitsets, cards, journal)):
         project_cards = cards_by_project.get(project, [])
-        item_indexes = project_kits(project, kit_indexes.get(project, []), project_cards)
+        item_indexes = project_kits(project, kit_indexes.get(project, []), project_cards, excluded.get(project, ()))
         snapshot = project_snapshots.get(project)
         project_journal = journal.get(project, ProjectJournal(None, None, ()))
         deadline = project_deadline(project_journal, snapshot, project_cards)

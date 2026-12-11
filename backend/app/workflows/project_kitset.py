@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
 import logging
-from typing import Any, Iterable, Mapping, Protocol
+from typing import Any, Collection, Iterable, Mapping, Protocol
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -169,7 +169,7 @@ from app.shared.events import AuditEvent
 from app.shared.advisory_lock import lock_project_run
 from app.shared.file_types import stored_content_type
 from app.shared.identity import Actor
-from app.workflows.production_plan import issued_runs, kit_stage_facts, project_kits
+from app.workflows.production_plan import excluded_indexes, issued_runs, kit_stage_facts, project_kits
 from app.workflows.run_journal import record_run_changes
 
 
@@ -514,7 +514,7 @@ def queue_kitset_shipping(
                 item_index=assembly.index, name=assembly.name, run=assembly.run,
                 article=item_id(kitset.project, assembly.index),
             )
-            for assembly in kitset.assemblies
+            for assembly in kitset.live_assemblies
         ),
         actor=actor, now=now,
     ), shipping_uow())
@@ -1051,12 +1051,38 @@ def _stage_marks(facts: KitsetFacts, events: Iterable[PlanEvent]):
 def kitset_stages(kitsets: Iterable[Kitset], facts: KitsetFacts) -> dict[str, tuple[ProjectStage, str]]:
     """{project: (stage, active blocker type)} — the same ladder and the same КБ (`project_kits`: the kitset's
     assemblies plus the project's techcard КБ) the production plan uses."""
-    return project_stages(((kitset.project, [assembly.index for assembly in kitset.assemblies]) for kitset in kitsets), facts)
+    kitsets = tuple(kitsets)
+    return project_stages(
+        ((kitset.project, [assembly.index for assembly in kitset.live_assemblies]) for kitset in kitsets), facts,
+        excluded=excluded_by_project(kitsets),
+    )
 
 
-def project_stages(projects: Iterable[tuple[str, Iterable[str]]], facts: KitsetFacts) -> dict[str, tuple[ProjectStage, str]]:
+def excluded_by_project(kitsets: Iterable[Kitset]) -> dict[str, frozenset[str]]:
+    """{canonical project: indexes of its КБ снятых с заказа}; only projects that have one."""
+    result: dict[str, frozenset[str]] = {}
+    for kitset in kitsets:
+        keys = excluded_indexes(kitset)
+        if keys:
+            canon = normalize_project_number(kitset.project)
+            result[canon] = result.get(canon, frozenset()) | keys
+    return result
+
+
+def excluded_kb_keys(kitsets: Iterable[Kitset]) -> frozenset[str]:
+    """`kit_stage_key` of every КБ снятая с заказа: such a КБ is never offered for launch (a closed КБ)."""
+    return frozenset(
+        kit_stage_key(kitset.project, index) for kitset in kitsets for index in excluded_indexes(kitset)
+    )
+
+
+def project_stages(
+    projects: Iterable[tuple[str, Iterable[str]]], facts: KitsetFacts,
+    excluded: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, tuple[ProjectStage, str]]:
     """`kitset_stages` for (project, КБ of its card) pairs: a project of the plan without a project card has no КБ of its
-    own, only its techcard КБ (as in `build_production_plan`)."""
+    own, only its techcard КБ (as in `build_production_plan`). ``excluded`` — {canonical project: КБ снятые с заказа},
+    they stay out of the project's КБ even when a techcard of them is left."""
     stage_facts, marks = _stage_marks(facts, facts.events)
     journal = summarize_journal(facts.events)
     snapshots = {normalize_project_number(item.project): item for item in facts.projects}
@@ -1064,7 +1090,7 @@ def project_stages(projects: Iterable[tuple[str, Iterable[str]]], facts: KitsetF
     for project, assemblies in projects:
         canon = normalize_project_number(project)
         stage = project_stage(
-            project, project_kits(project, assemblies, facts.cards),
+            project, project_kits(project, assemblies, facts.cards, (excluded or {}).get(canon, ())),
             stage_facts, project_terminal(snapshots.get(canon), journal.get(canon)), marks,
         )
         entry = journal.get(canon)
@@ -1087,7 +1113,8 @@ def closed_kb_keys(techcards, production=None, fulfillment=None, shipping=None) 
         kitsets = tuple(uow.kitsets.list()) if hasattr(uow, "kitsets") else ()
     if not kitsets:
         return frozenset()
-    return closed_from_stages(kitset_stages(kitsets, kitset_facts(techcards, production, fulfillment, shipping)))
+    stages = kitset_stages(kitsets, kitset_facts(techcards, production, fulfillment, shipping))
+    return closed_from_stages(stages) | excluded_kb_keys(kitsets)
 
 
 def closed_from_stages(stages: Mapping[str, tuple[ProjectStage, str]]) -> frozenset[str]:
@@ -1128,14 +1155,14 @@ class ProjectStageState:
 
 def project_stage_state(
     project: str, item_indexes: Iterable[str], facts: KitsetFacts, *, sequence: int = 0, kb: str = "",
-    cascade: stage_cascade.CascadeFacts | None = None,
+    cascade: stage_cascade.CascadeFacts | None = None, excluded: Collection[str] = (),
 ) -> ProjectStageState:
     """КБ of the project — the kitset's assemblies plus the КБ of its techcards (as the production plan lists them),
     plus ``kb`` when a single КБ is picked — with their stages now. ``cascade`` — the project's closable items read
     in one session (sessions, techcard reserves); without it they come from ``facts`` (no work sessions, no
     techcard reserves)."""
     canon = normalize_project_number(project)
-    indexes = [*project_kits(project, item_indexes, facts.cards), *([kb] if str(kb or "").strip() else [])]
+    indexes = [*project_kits(project, item_indexes, facts.cards, excluded), *([kb] if str(kb or "").strip() else [])]
     events = tuple(event for event in facts.events if normalize_project_number(event.project) == canon)
     stage_facts, marks = _stage_marks(facts, events)
     journal = summarize_journal(events).get(canon)
@@ -1161,19 +1188,21 @@ def load_project_stage_state(
     canon = normalize_project_number(project)
     with production() as uow:
         sequence = uow.plan_events.last_sequence(canon)
+    kitset = None
+    if techcards is not None:
+        with techcards() as uow:
+            kitsets = getattr(uow, "kitsets", None)
+            kitset = kitsets.get(project) if kitsets is not None else None
     if item_indexes is None:
-        kitset = None
-        if techcards is not None:
-            with techcards() as uow:
-                kitsets = getattr(uow, "kitsets", None)
-                kitset = kitsets.get(project) if kitsets is not None else None
-        item_indexes = [assembly.index for assembly in kitset.assemblies] if kitset is not None else []
+        item_indexes = [assembly.index for assembly in kitset.live_assemblies] if kitset is not None else []
     facts = kitset_facts(techcards, production, fulfillment, shipping)
     cascade = stage_cascade.load_cascade_facts(
         stage_cascade.cascade_uow_factory(production), project,
         with_readiness=str(value or "").strip() == stage_cascade.QC_STAGE,
     )
-    return project_stage_state(project, item_indexes, facts, sequence=sequence, kb=kb, cascade=cascade)
+    return project_stage_state(
+        project, item_indexes, facts, sequence=sequence, kb=kb, cascade=cascade, excluded=excluded_indexes(kitset),
+    )
 
 
 def preview_project_kb_progress(state: ProjectStageState, kb: str, notices: Iterable[str] = ()) -> dict[str, Any]:
@@ -1839,7 +1868,7 @@ def kitset_issue_state(
     with fulfillment_uow() as uow:
         live = kit_requests_by_kb(uow, kitset.project)
     rows = []
-    for assembly in kitset.assemblies:
+    for assembly in kitset.live_assemblies:
         key = kit_key(f"{kitset.project} · {assembly.index}")
         request = live.get(key[1]) if key is not None else None
         rows.append({

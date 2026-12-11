@@ -41,7 +41,9 @@ from app.workflows.production_plan import plan_project_closed, plan_projects, pr
 from app.workflows.project_deadlines import burning, shop_calendar
 from app.workflows.production_today_api import _fulfillment
 from app.workflows.production_workload_api import _shipping, compose_workload, shop_capacity
-from app.workflows.project_kitset import closed_from_stages, kitset_facts, project_stages
+from app.workflows.project_kitset import (
+    closed_from_stages, excluded_by_project, excluded_kb_keys, kitset_facts, project_stages,
+)
 
 router = APIRouter(prefix="/api/production/deadlines", tags=["production"])
 ZERO = Decimal(0)
@@ -195,10 +197,10 @@ def deadlines(
     kitset_of = {normalize_project_number(kitset.project): kitset for kitset in kitsets}
     # Этапы — по карточкам проектов и по проектам плана без карточки (только КБ их техкарт), как у плана.
     stages = project_stages([
-        *((kitset.project, [assembly.index for assembly in kitset.assemblies]) for kitset in kitsets),
+        *((kitset.project, [assembly.index for assembly in kitset.live_assemblies]) for kitset in kitsets),
         *((project, []) for project in in_plan if project not in kitset_of),
-    ], facts)
-    closed = closed_from_stages({kitset.project: stages[kitset.project] for kitset in kitsets})
+    ], facts, excluded=excluded_by_project(kitsets))
+    closed = closed_from_stages({kitset.project: stages[kitset.project] for kitset in kitsets}) | excluded_kb_keys(kitsets)
     tasks = [task for task in facts.tasks if task.status is not ProductionStatus.CANCELLED]
     running = [task.id for task in tasks if task.status is ProductionStatus.RUNNING and not task.handed_to]
     with uow_factory() as uow:
