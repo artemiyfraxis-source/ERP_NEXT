@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ProjectTechcard } from "./api";
 import { etkPrintPages } from "./etkPrint";
 import { etkStationDocumentHtml } from "./etkPrintStation";
+import { etkCheckNorm } from "./etkStationData";
 import { buildPrintDocumentHtml } from "./print";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 
@@ -77,6 +78,20 @@ describe("лист операции", () => {
     expect(page).toContain("аппликатор A9");
     expect((page.match(/Обжать[^<]*расчётная/g) ?? []).length).toBe(1);
     expect(page).not.toMatch(/Разработал|подпись|Типовые дефекты|Подготовить/);
+  });
+
+  it("отрыв: норма в проверке — «≥ N Н», как в числах; диапазон и «не менее» без изменений", () => {
+    const pull = (value: string) => etkCheckNorm({ number: "1", what: "Отрыв", kind: "", tool: "", norm: value, reference: "", measured: true });
+    expect(pull("29,4 Н").text).toBe("≥ 29,4 Н");
+    expect(pull("30 Н").text).toBe("≥ 30 Н");
+    expect(pull("25–30 Н").text).toBe("25–30 Н");
+    expect(pull("не менее 29,4 Н").text).toBe("не менее 29,4 Н");
+    expect(pull("≥ 29,4 Н").text).toBe("≥ 29,4 Н");
+    const operation = op("prsTerm", { crimpEnds: [crimpEnd()] });
+    (operation.card as { steps: Row[] }).steps.push({ number: "3", kind: "Контроль", text: "Проверить усилие отрыва проводника из контакта.", tolerance: "" });
+    const [page] = sheets(etkStationDocumentHtml("Л", card([operation])));
+    expect(page).toContain('<td class="norm">≥ 30 Н</td>');
+    expect(page).not.toMatch(/<td class="norm">30 Н/);
   });
 
   it("резка и монтаж в колодку (фикстура): рисунок, присоединения, «Сдать»", () => {

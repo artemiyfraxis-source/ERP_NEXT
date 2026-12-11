@@ -251,7 +251,9 @@ const MEASURED_WHAT = /^(?:Длина реза|Зачистка|Лужение|�
 /** Норма строки проверки как её видят у станка: измеряемая — как есть; ссылка — по-цеховому; величину проверяют, а числа в
  *  карте нет — пробел технолога («нет в карте»); «не задано» — предупреждение. */
 export function etkCheckNorm(row: EtkCheckRow): { text: string; gap: boolean; warn: boolean } {
-  const norm = row.measured ? row.norm : etkBenchText(row.norm);
+  let norm = row.measured ? row.norm : etkBenchText(row.norm);
+  // Усилие отрыва — минимум: одно голое число с «Н» читается «≥ N Н», как в «Числах этого изделия» (диапазон и «не менее» — как есть).
+  if (/^Отрыв/.test(row.what) && /^\d+(?:[.,]\d+)?\s*Н$/.test(norm.trim())) norm = `≥ ${norm.trim()}`;
   const gap = !norm && MEASURED_WHAT.test(row.what);
   return { text: gap ? ETK_GAP : norm, gap, warn: !gap && norm.includes(ETK_NOT_SET) };
 }
