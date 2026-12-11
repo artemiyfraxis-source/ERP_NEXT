@@ -72,7 +72,29 @@ const TUBES = [{ art: "ТУТ 3/1,5 белая", count: 2, len: "12" }, { art: "
 export const figTubeCut = (): FigOp => ({ type: "cutTut", code: "CUT_TUT", fields: { tutParts: TUBES, cutTolerance: "±1" } });
 export const figTubeCutGap = (): FigOp => ({ type: "cutTut", code: "CUT_TUT", fields: { tutParts: TUBES.map((part, i) => (i === 2 ? { ...part, len: "" } : part)), cutTolerance: "±1" } });
 
+/** 6. Сросток С1: слева три провода (от разъёмов А), справа четыре; состав — снимок генератора, как у эскиза ПФ «Пайка С…». */
+const SPLICE_WIRES = [["W1 красный 0,5", 1], ["W7 красный 0,5", 1], ["W8 красный 0,5", 1], ["W9 красный 0,5", 1], ["W10 красный 0,5", 1], ["W11 красный 0,5", 1], ["W12 белый 0,5", 1]] as const;
+const spliceConfig = (extra: FigOp = {}): FigOp => ({
+  gen_state: {
+    kit: [...SPLICE_WIRES.map(([name], i) => ({ id: `c${i}`, key: `w|${name}` })), { id: "t1", key: "t|ТУТ 6/2 прозрачная" }],
+    S: {
+      wires: SPLICE_WIRES.map((_, i) => ({ idx: i, compId: `c${i}`, length: 300 })), endpoints: [{ side: "A", label: "X1", wireIdxs: [0, 1, 2] }, { side: "B", label: "X2", wireIdxs: [3, 4, 5, 6] }],
+      splices: [{ id: "s1", ends: [0, 1, 2].map((idx) => ({ idx, side: "B" })).concat([3, 4, 5, 6].map((idx) => ({ idx, side: "A" }))) }],
+      spl: { enabled: true, tutMat: "t1", tut: "30" },
+    },
+  },
+  ...extra,
+});
+export const figSpliceCtx = (extra: FigOp = {}) => ({ config: spliceConfig(extra), generator: { type: "splice", branch: "С1", method: "sleeve" } });
+export const figSplice = (): FigOp => ({ type: "splice", code: "PRS_SPLICE", components: [{ art: "Гильза ГСИ 2,5–6", unit: "Шт." }] });
+export const figSpliceGap = (): FigOp => ({ type: "splice", code: "PRS_SPLICE", components: [] });
+export const figSpliceStrip = { a: true, lenA: "6,0" };
+
+export const FIG_CTX: Record<string, () => { config: FigOp; generator: FigOp }> = {
+  "06-srostok-normal": () => figSpliceCtx({ strip: figSpliceStrip }), "06-srostok-gap": () => figSpliceCtx(),
+};
 export const FIG_CASES: Record<string, () => FigOp> = {
+  "06-srostok-normal": figSplice, "06-srostok-gap": figSpliceGap,
   "01-rezka-normal": figCut, "01-rezka-gap": figCutGap,
   "02-obzhim-normal": figCrimp, "02-obzhim-calc": figCrimpCalc, "02-obzhim-gap": figCrimpGap,
   "03-izol-nakonechnik-normal": figLug, "03-izol-nakonechnik-gap": figLugGap,

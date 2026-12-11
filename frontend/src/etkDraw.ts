@@ -10,7 +10,7 @@ import { connectorTopView } from "./connectorTopView";
 import { pinCoreColor, pinCoreName, pinCoreStripe } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
-import { etkBuiltFigure } from "./etkFigures";
+import { etkBuiltFigure, type FigContext } from "./etkFigures";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
 
 type Row = Record<string, unknown>;
@@ -1233,8 +1233,8 @@ export function etkDrawTwist(operation: Row): string {
 }
 
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
-export function etkFigure(operation: Row, batch = 0): string {
-  return etkBuiltFigure(operation, batch) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
+export function etkFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
+  return etkBuiltFigure(operation, batch, ctx) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
     etkDrawCrimp(operation) || etkDrawTwist(operation);
 }
 

@@ -158,7 +158,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const label = etkOpLabel(operation, allOps, config);
   const card = operation.card ? obj(operation.card) : null;
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
-  const figure = etkFigure(operation, Number(str(obj(obj(document).kit).part_quantity).replace(",", ".")) || 0);
+  const figure = etkFigure(operation, Number(str(obj(obj(document).kit).part_quantity).replace(",", ".")) || 0, { config, generator: etkConfigOp(document)(operation) });
   const numbers = etkStationNumbers(operation);
   // Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с
   // номерами гнёзд таблица не про эту операцию.
