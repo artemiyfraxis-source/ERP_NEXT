@@ -31,6 +31,8 @@ import { DefectPicture, useStdFigures } from "./EtkStdFigure";
 import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLabel, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
+import { printStationSheets } from "./etkPrintStation";
+import { renderToStaticMarkup } from "react-dom/server";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
 import { markingTaskSource } from "./markingApi";
@@ -503,6 +505,23 @@ function PfArtView({ art }: { art: PfArt }) {
   </div>;
 }
 
+/** Эскиз ПФ, в который входит операция `position` (1-based), когда у самой операции рисунка нет: ветвь, жгут, сросток.
+ *  Один для экрана «У станка» и печати листа операции. */
+function stationPfArt(card: ProjectTechcard, list: EtkOperation[], position: number, image: (item: EtkOperation) => string): { group: EtkPfGroup; art: PfArt } | null {
+  const route = etkRouteOf(card.document);
+  const operation = list[position - 1];
+  if (!route || !operation || etkFigure(operation as Record<string, unknown>)) return null;
+  const parts = Number(String(record(card.document?.kit).part_quantity ?? "").replace(",", ".")) || 1;
+  const group = etkPfGroups(route, list, parts).find((entry) => entry.ops.includes(position));
+  if (!group) return null;
+  const box = etkRouteDiagram(route).columns.flatMap((column) => column.boxes).find((entry) => entry.key === group.key);
+  const art = etkPfArt({
+    group, inputs: box?.inputs.map((input) => input.text) ?? [], document: card.document, pins: harnessPins(list), batch: parts,
+    image: (item) => image(item as EtkOperation), operations: group.ops.map((at) => list[at - 1]).filter(Boolean) as Array<Record<string, unknown>>,
+  });
+  return art && (art.main || art.layers) ? { group, art } : null;
+}
+
 /** Режим пайки: жало и температура обязательны. Не из карты операции — помечено «по умолчанию ERP». */
 function SolderPanel({ mode }: { mode: SolderMode }) {
   const assumed = <span className="etk-assumed" title="В карте операции не указано — значение по умолчанию ERP для Sn63Pb37. Уточнить технологу и вписать в карту операции.">по умолчанию, уточнить</span>;
@@ -817,7 +836,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell }: {
+function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
   shell?: { tab: EtkSheetTab; setTab: (tab: EtkSheetTab) => void; prefix: string; schemeTop?: ReactNode };
@@ -840,6 +859,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   canSizes?: boolean;
   sketches: OperationSketch[]; onSketches: (cardVersion?: number) => void; sketchUrl: (key: string, at: string) => string; focus?: EtkFocus;
   task?: boolean;
+  /** «Печать листа» у операции «У станка»: печатает лист этой операции (позиция в ЭТК). */
+  onPrintSheet?: (position: number) => void;
 }) {
   const list = operations(card.document);
   // «У станка» — и на листе с вкладками, и в задании монтажника, и у стола; «Полный по СТО» — прежняя карточка операции.
@@ -946,7 +967,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
             ? <EtkOperationStation operation={item as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
               document={card.document as Record<string, unknown> | null} number={item.position || position} total={list.length}
               slots={{ ...stationSlots({ operation: item, number: item.position || position, batch, route, units, setupUnits }, serial),
-                sketch: itemSketch }} />
+                sketch: itemSketch, print: onPrintSheet ? () => onPrintSheet(item.position || position) : undefined }} />
             : <EtkOperationCard operation={item} number={item.position || position} total={list.length} batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={false}
               sketch={itemSketch} />;
         })()}
@@ -998,14 +1019,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} onStart={onAction} />;
   /** Эскиз ПФ операции «У станка», когда у самой операции рисунка нет. */
   const pfArtOf = (item: EtkOperation): EtkStationSlots["pfArt"] => {
-    if (!route || etkFigure(item as Record<string, unknown>)) return null;
-    const position = item.position || index + 1;
-    const group = etkPfGroups(route, list, parts).find((entry) => entry.ops.includes(position));
-    if (!group) return null;
-    const box = etkRouteDiagram(route).columns.flatMap((column) => column.boxes).find((entry) => entry.key === group.key);
-    const found = art(group, box?.inputs.map((input) => input.text) ?? []);
-    if (!found || (!found.main && !found.layers)) return null;
-    return { title: `Эскиз ПФ ${group.label} «${group.name.trim()}» — на изделие`, node: <PfArtView art={found} /> };
+    const found = stationPfArt(card, list, item.position || index + 1, sketchOf);
+    return found ? { title: `Эскиз ПФ ${found.group.label} «${found.group.name.trim()}» — на изделие`, node: <PfArtView art={found.art} /> } : null;
   };
   const toc = shell ? <EtkToc groups={etkTocGroups(route, list, grouped ? pfTitle : etkTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
@@ -1021,7 +1036,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
         ? <EtkOperationStation operation={operation as Record<string, unknown>} allOps={list as Array<Record<string, unknown>>}
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
-            actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation) }} />
+            actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation),
+            print: onPrintSheet ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
           actions={opActions} sketch={opSketch} />}
@@ -1174,6 +1190,17 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     [item.operation_key, window.location.origin + source.url(item.operation_key, item.uploaded_at)]));
   const canPrint = useCanPrint();
   const labelsPage = serial ? etkMarkLabelsPage(card, serial) : null;
+  // Лист операции для стола: рисунок, числа, шаги, проверки. Эскиз ПФ и своя картинка — абсолютными ссылками (печать в iframe).
+  const printSheets = (positions?: number[]) => {
+    const image = (item: EtkOperation) => {
+      const found = sketches.find((sketch) => sketch.operation_key === etkOperationKey(item));
+      return found ? window.location.origin + source.url(etkOperationKey(item), found.uploaded_at) : "";
+    };
+    printStationSheets(`Листы операций ${card.project} ${card.item_index}`, card, {
+      revisions, sketches: sketchLinks(), positions,
+      pfArt: (position) => { const found = stationPfArt(card, list, position, image); return found ? renderToStaticMarkup(<PfArtView art={found.art} />) : ""; },
+    });
+  };
   const linkScheme = etkLinkScheme(card.document);
   const serialContext = serial && labelsPage ? {
     range: serial, print: canPrint ? () => taskId ? setMarkingOpen(true) : openPrintDocument(`Надписи ${card.project} ${card.item_index}`, [labelsPage]) : undefined,
@@ -1187,6 +1214,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   const actions = <>
       {canPrint && list.length > 0 && <button className="secondary small etk-print-btn" onClick={() => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
         stdFigures ? { index: stdFigures, base: window.location.origin } : null, units))}>Печать / PDF</button>}
+      {canPrint && !task && !bench && list.length > 0 && <button type="button" className="secondary small" onClick={() => printSheets()}>Листы операций</button>}
       {canPrint && taskId && labelsPage && <button type="button" className="secondary small" aria-haspopup="dialog" onClick={() => setMarkingOpen(true)}>Печать надписей</button>}
       {canGenerate && onRebuild && <button className="secondary small" onClick={onRebuild}>Пересобрать</button>}
       {canEdit && !issued && card.document && <button className="primary small" disabled={busy || goneProject}
@@ -1253,7 +1281,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       {compactHead && <span className="etk-sheet-head-actions">{actions}</span>}
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}
