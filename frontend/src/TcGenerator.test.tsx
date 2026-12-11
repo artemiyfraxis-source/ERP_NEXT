@@ -334,7 +334,7 @@ it("RD9: «Нет нормы обжима» — «Открыть термина�
   await screen.findByRole("button", { name: "Проверить ЭТК" });
   toCheck();
   const row = (await screen.findByText("Нет нормы обжима.")).closest("li")!;
-  expect(row).toHaveTextContent("высота обжима будет «не задано»");
+  expect(row).toHaveTextContent("высота обжима будет «нет в карте»");
   expect(within(row).getAllByRole("button").map((button) => button.textContent)).toEqual(["Открыть терминал…", "Принять как есть…"]);
   fireEvent.click(within(row).getByRole("button", { name: "Открыть терминал…" }));
   expect(open).toHaveBeenCalledWith(expect.stringContaining("?section=references&tab=ter&q=XHP-T%200.5"), "_blank", "noopener");

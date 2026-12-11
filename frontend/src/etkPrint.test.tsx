@@ -103,7 +103,7 @@ function stubFetch() {
 }
 
 it("distinguishes a legacy shrink operation without evidence from an explicitly non-shrinking PVC sleeve", () => {
-  expect(shrinkRequirementLines({ type: "heatTut" })[0].text).toContain("не задано — проверить");
+  expect(shrinkRequirementLines({ type: "heatTut" })[0].text).toContain("нет в карте");
   expect(shrinkRequirementLines({ type: "heatTut", fields: { shrinkRequirements: [] } })).toEqual([]);
 });
 
@@ -134,7 +134,7 @@ it("shows the stored material temperature under tooling identically on screen an
   expect(printed).toContain("https://example.com/passport");
   expect(lines[0].text).toContain("85…125 °C (оптимальная, Паспорт Rexant, стр. 2)");
   expect(lines[0].text).toContain("по характеристикам: 120 °C");
-  expect(lines[1].text).toContain("не задано — проверить");
+  expect(lines[1].text).toContain("нет в карте");
   expect(lines[2].text).toContain("90…120 °C — производитель по умолчанию");
   expect(lines[2].missing).toBe(false);
   expect(lines[3].text).toContain("80…110 °C; КВТ ТУТнг-LS 6/3: 90…120 °C");
@@ -159,7 +159,7 @@ it("shows «Оснастка» with all three sections, an empty one as «нет
   expect(screen.getByText(/^ревизия 1/)).toBeInTheDocument();
   expect(screen.getByRole("tab", { name: /^Операции\s*1$/ })).toBeInTheDocument();
   // Кнопки без эмодзи (ПР-1).
-  expect(screen.getByRole("button", { name: "Печать / PDF" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Печать ▾" })).toBeInTheDocument();
   expect(document.body.textContent).not.toMatch(/[🖨⚙✏⚠]/u);
 });
 
@@ -202,12 +202,12 @@ it("shortens the contact line in «Вход» to end and wire, and puts the crim
     "Конец A · НВ4 0,2 (24 AWG)",
     "Конец B · НВ4 0,2 (24 AWG)",
   ]);
-  // Параметры обжима — в шапке, по колонкам сторон; «не задано» — тоном опасности, «?» нигде нет.
+  // Параметры обжима — в шапке, по колонкам сторон; «нет в карте» — тоном опасности, «?» нигде нет.
   expect(input.querySelectorAll(".etk-spec .tone-danger")).toHaveLength(0);
   const block = screen.getByLabelText("Параметры операции");
   const sideA = within(block).getByRole("region", { name: "Сторона А" }), sideB = within(block).getByRole("region", { name: "Сторона В" });
   expect(sideA).toHaveTextContent("ТерминалT-DS1071-SC600");
-  expect(sideA).toHaveTextContent("Высота обжимане задано");
+  expect(sideA).toHaveTextContent("Высота обжиманет в карте");
   expect(sideA.querySelectorAll(".tone-danger").length).toBe(3);
   expect(sideB).toHaveTextContent("Высота обжима0,60–0,75 мм");
   expect(sideB).toHaveTextContent("АппликаторA2");
@@ -233,7 +233,7 @@ it("shows an ETK issued before the per-end spec as it was, without «?»", async
   issued.fields = { applicator: "A14/A2", crimpHeight: "? (А) / 0,60 - 0,75 (В)", pullForce: "? (А) / 9,8 - 39,2 (В)" };
   render(<EtkSheet card={techcard(issued)} principal={principal} onChange={() => undefined} />);
   const chips = await screen.findByLabelText("Параметры операции");
-  expect(within(chips).getByRole("region", { name: "Общие" })).toHaveTextContent("Высота обжимане задано (А) / 0,60–0,75 (В) мм");
+  expect(within(chips).getByRole("region", { name: "Общие" })).toHaveTextContent("Высота обжиманет в карте (А) / 0,60–0,75 (В) мм");
   expect(document.querySelectorAll(".etk-spec")).toHaveLength(0);
 });
 

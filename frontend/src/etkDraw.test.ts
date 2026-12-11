@@ -105,14 +105,14 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
       "Терминал": "SSHL-002T-P0.2", "Аппликатор": "A4", "Высота обжима": "0,44–0,48 мм", "Отрыв": "≥ 5 Н", "Зачистка": "1,7 мм" });
     expect(find(params.sides[1].items)).toMatchObject({ "Терминал": "SXH-001T", "Аппликатор": "A2", "Отрыв": "9,8–39,2 Н", "Зачистка": "2,5 мм" });
     expect(find(params.common)).toEqual({
-      "Длина по КД": "300 мм", "Допуск реза": "±5 мм", "Внешний диаметр": "—", "Сечение жилы": "30 AWG", "Время": "4 с на шт. · подгот. 60 мин" });
+      "Длина реза": "300 мм", "Допуск реза": "±5 мм", "Внешний диаметр": "—", "Сечение жилы": "30 AWG", "Время": "4 с на шт. · подгот. 60 мин" });
   });
 
   it("jacketed cable on the rotor and at the connector: the jacket and the cores, two lines per side (owner 15.10)", () => {
     const strip = { a: true, b: true, lenA: "20", lenB: "20", coreA: "3,5", coreB: "" };
     const rotor = etkParams({ type: "cutWireStrip", code: "CUT_COAX+2strip", fields: { strip, wires: [{ name: "UL2575 26AWG", length: "400" }] } });
     expect(find(rotor.sides[0].items)).toEqual({ "Разделка оболочки": "20 мм", "Зачистка жил": "3,5 мм" });
-    expect(find(rotor.sides[1].items)).toEqual({ "Разделка оболочки": "20 мм", "Зачистка жил": "не задано" });
+    expect(find(rotor.sides[1].items)).toEqual({ "Разделка оболочки": "20 мм", "Зачистка жил": "нет в карте" });
     const byHand = etkParams({ type: "stripCable", code: "STRIP_CABLE", side: "A", fields: { strip: { a: true, b: false, lenA: "20", lenB: "", coreA: "3,5" } } });
     expect(byHand.sides.map((side) => [side.title, find(side.items)])).toEqual([["Сторона А", { "Разделка оболочки": "20 мм", "Зачистка жил": "3,5 мм" }]]);
     // Эскиз резки: у конца — оболочка и жилы.
@@ -135,7 +135,7 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     const params = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields });
     expect(params.sides.map((side) => side.title)).toEqual(["Сторона А", "Сторона В"]);
     expect(params.sides[1].items).toEqual([["Зачистка", "3 мм"]]);
-    expect(find(params.sides[0].items)).toMatchObject({ "Высота обжима": "0,43–0,47 мм", "Отрыв": "не задано" });
+    expect(find(params.sides[0].items)).toMatchObject({ "Высота обжима": "0,43–0,47 мм", "Отрыв": "нет в карте" });
     const bare = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields: { ...fields, strip: { a: true, b: false, lenA: "1,2", lenB: "" } } });
     expect(bare.sides.map((side) => side.title)).toEqual(["Сторона А"]);
   });
@@ -153,10 +153,10 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     const params = etkParams({ type: "cutWireCrimp", code: "CUT_WIRE+1crimp", side: "A", fields });
     const side = Object.fromEntries(params.sides[0].items.map(([label, , rows]) => [label, rows]));
     expect(side["Аппликатор"]).toBeUndefined();
-    expect(side["Высота обжима"]).toEqual([["0,12 мм² (26 AWG)", "0,80–0,90 мм"], ["0,5 мм² (20 AWG)", "не задано"]]);
-    expect(side["Отрыв"]).toEqual([["0,12 мм² (26 AWG)", "≥ 14,7 Н"], ["0,5 мм² (20 AWG)", "не задано"]]);
+    expect(side["Высота обжима"]).toEqual([["0,12 мм² (26 AWG)", "0,80–0,90 мм"], ["0,5 мм² (20 AWG)", "нет в карте"]]);
+    expect(side["Отрыв"]).toEqual([["0,12 мм² (26 AWG)", "≥ 14,7 Н"], ["0,5 мм² (20 AWG)", "нет в карте"]]);
     const common = Object.fromEntries(params.common.map(([label, value, rows]) => [label, rows ?? value]));
-    expect(common["Длина по КД"]).toBe("120 мм ×2, 130 мм ×1");
+    expect(common["Длина реза"]).toBe("120 мм ×2, 130 мм ×1");
     expect(common["Внешний диаметр"]).toEqual([["0,12 мм² (26 AWG)", "1,3 мм"], ["0,5 мм² (20 AWG)", "1,8 мм"]]);
     expect(common["Диаметр жилы"]).toEqual([["0,12 мм² (26 AWG)", "0,41 мм"], ["0,5 мм² (20 AWG)", "0,81 мм"]]);
   });
@@ -177,10 +177,10 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     expect(etkCrimpEnds(fields)[0]).not.toHaveProperty("crimpHeightNote");
   });
 
-  it("marks the tinned end and keeps side В of an issued ETK without lengths as «не задано»", () => {
+  it("marks the tinned end and keeps side В of an issued ETK without lengths as «нет в карте»", () => {
     const issued = crimpTin({ strip: { a: true, b: false, lenA: "1,2", lenB: "" }, cutTolerance: "(+/-)1мм" });
     const params = etkParams(issued);
-    expect(find(params.sides[1].items)).toEqual({ "Зачистка": "не задано (лужение)" });
+    expect(find(params.sides[1].items)).toEqual({ "Зачистка": "нет в карте (лужение)" });
     expect(find(params.common)["Допуск реза"]).toBe("±1 мм");
     expect(find(etkParams(crimpTin()).common)["Допуск реза"]).toBe("±3 мм");
   });
@@ -195,7 +195,7 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     expect(params.sides).toEqual([]);
     expect(params.common).toEqual([["На изделие", "2 шт."], ["Параметры", "L = 300 мм"], ["Примечание", "из бухты"], ["Время", "6 с на шт. · подгот. 2 мин"]]);
     expect(etkParams({ type: "prsTerm", fields: { applicator: "AP-1", crimpHeight: "" } }).common.slice(0, 2))
-      .toEqual([["Аппликатор", "AP-1"], ["Высота обжима", "не задано"]]);
+      .toEqual([["Аппликатор", "AP-1"], ["Высота обжима", "нет в карте"]]);
   });
 });
 
@@ -294,7 +294,7 @@ describe("etkDrawWires — a cut batch of mixed lengths (owner 17.10, 713К.4 X5
     expect(widths).toHaveLength(4);
     expect(widths[0]).toBe(widths[2]);
     expect(widths[3]).toBeGreaterThan(widths[0]);
-    expect(etkParams(op).common).toContainEqual(["Длина по КД", "180 мм ×3, 200 мм ×1"]);
+    expect(etkParams(op).common).toContainEqual(["Длина реза", "180 мм ×3, 200 мм ×1"]);
   });
 
   it("takes each length's own tolerance, counts wire qty and draws every wire on its own compact row", () => {
@@ -425,7 +425,7 @@ describe("etkDraw* sketches", () => {
     expect(missing).toContain("Отрыв: ⚠ нет нормы");
     expect(missing).toContain("<title>Нет нормы обжима в справочнике терминалов для этого сечения</title>");
     expect(missing).not.toMatch(/БД\.|нет в БД|>Отрыв: —</);
-    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "40" } })).toContain("Отрыв: 40 Н<");
+    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "40" } })).toContain("Отрыв: ≥ 40 Н<");
     expect(etkDrawCrimp({ type: "prsTerm", fields: {} })).toBe("");
   });
 
@@ -433,7 +433,7 @@ describe("etkDraw* sketches", () => {
     const calc = etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "1,05", pullForce: "30", crimpEnds: [
       { ends: ["A"], art: "X", crimpHeight: "1,05", pullForce: "30", crimpHeightNote: "расчётная: ближайшее сечение +10 %" }] } });
     expect(calc).toContain("Высота обжима по жиле: 1,05 мм расч.<");
-    expect(calc).toContain("Отрыв: 30 Н<");
+    expect(calc).toContain("Отрыв: ≥ 30 Н<");
     expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "1,05", pullForce: "30" } })).not.toContain("расч.");
   });
   it("does not mark the shown norm as calculated when the note belongs to another section's entry", () => {

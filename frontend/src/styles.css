@@ -1283,9 +1283,6 @@ table.ship-lines td:first-child { width: 1%; }
 .etk-chips small { display: block; font-size: 11px; font-weight: 400; color: var(--muted-foreground); }
 .etk-figure { margin-top: 12px; background: var(--card); border: 1px solid var(--border); }
 .etk-fig svg { max-width: 760px; height: auto; }
-.etk-steps { display: grid; gap: 8px; margin: 12px 0 0; padding-left: 28px; }
-.etk-steps li { padding-left: 4px; white-space: pre-line; font-size: 12px; }
-.etk-step-text > span { margin-right: 8px; color: var(--primary); font-weight: 700; }
 .housing-view { display: grid; justify-items: center; gap: 6px; margin-top: 14px; padding: 12px; border-radius: 10px; background: var(--bg-gray-3); }
 .housing-view > small { color: var(--muted-foreground); text-align: center; }
 .housing-grid { display: grid; gap: 5px; padding: 12px; border: 2px solid var(--ln-teal-1); border-radius: 8px; }
@@ -3061,24 +3058,8 @@ details.tc-ro[open] > summary { margin-bottom: 8px; }
 .etk-op .etk-block > strong { font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
 .etk-op .etk-block > span { border-top: 0; padding-top: 0; }
 .etk-sec h4 { margin: 0 0 8px; font-size: 13px; font-weight: 700; }
-.etk-op .etk-steps { margin: 0; gap: 6px; padding-left: 22px; }
-.etk-op .etk-steps li { font-size: 13px; line-height: 1.45; }
-.etk-op .etk-steps li.ctl { padding: 4px 8px; border-left: 3px solid var(--ln-red-3); background: var(--bg-red-1); border-radius: 0 6px 6px 0; }
-.etk-op .etk-step-text > span { color: var(--tone-danger); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 /* Допуск шага — колонкой справа, размером текста шага (владелец 17.10: «почему допуски так мелко»): строка на значение,
    подпись серым, цифры жирно. Шаг без допуска занимает всю ширину. */
-.etk-step { display: grid; grid-template-columns: minmax(0, 1fr) minmax(190px, 30%); gap: 4px 18px; align-items: start; }
-.etk-step-text:last-child { grid-column: 1 / -1; }
-.etk-step-tol { display: grid; gap: 2px; margin: 0; padding-left: 12px; border-left: 2px solid var(--border); font-size: 13px; line-height: 1.45; white-space: normal; }
-.etk-step-tol > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
-.etk-step-tol dt { color: var(--muted-foreground); }
-.etk-step-tol dd { margin: 0; color: var(--foreground); }
-.etk-step-tol b { font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.etk-step-tol.tone-danger dd { color: var(--tone-danger); font-weight: 600; }
-@media (max-width: 900px) {
-  .etk-step { grid-template-columns: minmax(0, 1fr); }
-  .etk-step-tol { padding-left: 8px; }
-}
 .etk-op .etk-fig { display: flex; justify-content: center; border: 1px solid var(--border); border-radius: 10px; padding: 8px; }
 .etk-fig-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 .etk-fig-row > .etk-fig { flex: 1 1 520px; }
@@ -5108,21 +5089,7 @@ a.today-row:hover, .today-group:hover, .today-group.open { background: color-mix
 .etk-pick-semi td { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 
 /* Параметры операции в шапке ЭТК: Сторона А | Общие | Сторона В. Значения читаются с руки у станка. */
-.etk-params { display: grid; gap: 0; margin: 12px 0 0; border: 1px solid var(--border); border-radius: 10px; overflow: hidden; background: var(--panel-soft); }
-.etk-params section { padding: 8px 14px 10px; border-left: 1px solid var(--border); min-width: 0; }
-.etk-params section:first-child { border-left: 0; }
-.etk-params section > strong { display: block; margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); }
-.etk-params dl { margin: 0; display: grid; max-width: 520px; }
-.etk-params dl > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 3px 0; border-top: 1px dotted var(--border); }
-.etk-params dl > div:first-child { border-top: 0; }
-.etk-params dt { font-size: 12px; color: var(--muted-foreground); flex: none; }
-.etk-params dd { margin: 0; font-size: 16px; font-weight: 600; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 /* Значение по сечениям партии — строка на сечение: сечение мелко слева, значение крупно справа. */
-.etk-params dl > div.etk-param-rows { align-items: flex-start; }
-.etk-params .etk-param-rows dd { display: grid; gap: 2px; }
-.etk-params .etk-param-rows dd > span { display: flex; justify-content: flex-end; align-items: baseline; gap: 10px; }
-.etk-params .etk-param-rows small { font-size: 12px; font-weight: 400; color: var(--muted-foreground); white-space: nowrap; }
-@media (max-width: 1100px) { .etk-params { grid-template-columns: 1fr !important; } .etk-params section { border-left: 0; border-top: 1px solid var(--border); } .etk-params section:first-child { border-top: 0; } }
 .etk-result-art { max-width: 640px; margin-top: 6px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--card); }
 
 /* Подгрузка в конце списка (LoadMore): метка без кнопки, «Загружаем…» — пока идёт порция. */

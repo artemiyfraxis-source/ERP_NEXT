@@ -28,19 +28,19 @@ export const ETK_GAP = "нет в карте";
 export type ValueKind = "ok" | "gap" | "typical";
 export type NumberRow = { what: string; where: string; value: string; kind: ValueKind; calc: boolean };
 
-const PLACEHOLDER = /^(?:—|-|не задано|по КД)$/i;
+const PLACEHOLDER = /^(?:—|-|нет в карте|не задано|по КД)$/i;
 
-/** Значение параметра для таблицы чисел: пусто, «—», «не задано», «по КД» — пробел карты; «(по умолчанию)» — типовое. */
+/** Значение параметра для таблицы чисел: пусто, «—», «нет в карте», «по КД» — пробел карты; «(типовое)» — значение ERP вместо карты. */
 export function numberValue(value: string): { value: string; kind: ValueKind } {
   const text = value.trim();
-  if (!text || PLACEHOLDER.test(text) || /^не задано\s+\S+$/i.test(text) || (text.includes(ETK_NOT_SET) && !/\d/.test(text.replace(ETK_NOT_SET, "")))) {
+  if (!text || PLACEHOLDER.test(text) || /^(?:не задано|нет в карте)\s+\S+$/i.test(text) || (text.includes(ETK_NOT_SET) && !/\d/.test(text.replace(ETK_NOT_SET, "")))) {
     return { value: ETK_GAP, kind: "gap" };
   }
-  if (/\(по умолчанию\)/.test(text)) return { value: text.replace(/\s*\(по умолчанию\)/g, "").trim(), kind: "typical" };
+  if (/\((?:типовое|по умолчанию)\)/.test(text)) return { value: text.replace(/\s*\((?:типовое|по умолчанию)\)/g, "").trim(), kind: "typical" };
   return { value: text, kind: "ok" };
 }
 
-/** «0,5 мм²: 0,9 мм; 0,2 мм²: не задано» → строка на сечение; одно значение — одна строка. */
+/** «0,5 мм²: 0,9 мм; 0,2 мм²: нет в карте» → строка на сечение; одно значение — одна строка. */
 function expand(param: EtkParam, where: string): NumberRow[] {
   const [label, value, rows] = param;
   const parts: Array<[string, string]> = rows?.length ? rows : [["", value]];
