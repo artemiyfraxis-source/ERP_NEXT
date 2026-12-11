@@ -115,10 +115,10 @@ export function etkCutEnds(operation: Row): { a: CutEnd; b: CutEnd } {
   return { a: end("a"), b: end("b") };
 }
 
-/** Зачистка конца: «A 1,2 мм», длины нет — «?»; с пометкой — лужёный «B 3 мм (лужение)» (в эскизе это подпись под проводом). */
-function endStrip(key: "A" | "B", end: CutEnd, note = false): string {
+/** Зачистка конца: «1,2 мм», длины нет — «?»; с пометкой — лужёный «3 мм (лужение)». Конец называет заголовок колонки. */
+function endStrip(end: CutEnd, note = false): string {
   const core = end.core !== undefined ? `, жилы ${mm(end.core) || "?"}` : "";
-  return `${key} ${mm(end.len) || "?"}${core}${note && end.kind === "tin" ? " (лужение)" : ""}`;
+  return `${mm(end.len) || "?"}${core}${note && end.kind === "tin" ? " (лужение)" : ""}`;
 }
 
 const lengthText = (n: number) => String(Math.round(n * 100) / 100).replace(".", ",");
@@ -150,6 +150,10 @@ function cutToleranceFor(fields: Row, length: number): string {
  *  длины (владелец 17.10, 713К.4: «тут один чёрный 200 мм»): группы по длинам от короткой к длинной, у каждой скобка
  *  с числом штук, короче — короче нарисован (не короче 60 % самой длинной). Рисуются все провода (до MAX_WIRES). */
 const MAX_WIRES = 40;
+/** Колонка названия: от x = 20 до колонки конца А (x = 174) с зазором. Ширина текста 11 px по классам знаков (Arial/Segoe):
+ *  заглавные шире строчных (промерено в Chromium: «НВ-4 0,35 оранжевый × 11» ≈ 135 единиц); сжимаем глифы, только если название всё равно не влезло. */
+const NAME_ROOM = 150;
+const labelWidth = (text: string) => [...text].reduce((sum, ch) => sum + (/[\s,.;:()-]/.test(ch) ? 3.2 : /[A-ZА-ЯЁ]/.test(ch) ? 7.4 : /[0-9×]/.test(ch) ? 6.2 : 6.3), 0);
 export function etkDrawWires(operation: Row): string {
   const f = obj(operation.fields), ws = list(f.wires).slice(0, MAX_WIRES);
   if (!ws.length || !/^cutWire/.test(str(operation.type))) return "";
@@ -203,8 +207,8 @@ export function etkDrawWires(operation: Row): string {
   const notes = [caption(ends.a), caption(ends.b)];
   const ink = "#17272b", grey = "#5f7470", cell = (x: number, y: number, label: string, fill = grey) =>
     `<text x="${x}" y="${y}" font-size="11" fill="${fill}">${esc(label)}</text>`;
-  let body = cell(20, head - 6, "Провод") + (ga.zone ? cell(174, head - 6, "Конец А") : "") +
-    (gb0.zone ? cell(494, head - 6, "Конец В") : "") + cell(622, head - 6, "Длина реза"), y = head;
+  let body = cell(20, head - 6, "Провод") + (ga.zone ? cell(174, head - 6, "Конец A") : "") +
+    (gb0.zone ? cell(494, head - 6, "Конец B") : "") + cell(622, head - 6, "Длина реза"), y = head;
   drawn.forEach((group, gi) => {
     const edgeB = mixed && group.length > 0 ? x0 + (x1 - x0) * Math.max(0.6, group.length / longest) : x1;
     const gb = geo("b", edgeB), top = y;
@@ -212,11 +216,11 @@ export function etkDrawWires(operation: Row): string {
     group.wires.forEach((w) => {
       const cy = y + rowH / 2, c = etkWireColor(w.name || w.art), label = `${str(w.art || w.name)} × ${str(w.qty)}`;
       body += `<rect x="2" y="${cy - 6}" width="12" height="12" rx="3" fill="${c}" stroke="${ink}" stroke-width=".8"/>` +
-        `<text x="20" y="${cy + 4}" font-size="11" fill="${ink}"${label.length > 25 ? ' textLength="150" lengthAdjust="spacingAndGlyphs"' : ""}>${esc(label)}</text>` +
-        (ga.zone ? cell(174, cy + 4, endStrip("A", ends.a), ink) : "") +
+        `<text x="20" y="${cy + 4}" font-size="11" fill="${ink}"${labelWidth(label) > NAME_ROOM ? ` textLength="${NAME_ROOM}" lengthAdjust="spacingAndGlyphs"` : ""}>${esc(label)}</text>` +
+        (ga.zone ? cell(174, cy + 4, endStrip(ends.a), ink) : "") +
         `<rect x="${ga.ins.toFixed(1)}" y="${cy - 4}" width="${(gb.ins - ga.ins).toFixed(1)}" height="8" rx="2.5" fill="${c}" stroke="${ink}" stroke-width=".8"/>` +
         endArt("a", ga, x0, cy) + endArt("b", gb, edgeB, cy) +
-        (gb.zone ? cell(494, cy + 4, endStrip("B", ends.b), ink) : "");
+        (gb.zone ? cell(494, cy + 4, endStrip(ends.b), ink) : "");
       y += rowH;
     });
     let label: string;
@@ -229,9 +233,11 @@ export function etkDrawWires(operation: Row): string {
     } else {
       label = "L = по КД";
     }
-    // Скобка длины на группу проводов: размерная линия слева от подписи, подпись по середине группы.
-    const dimension = `<line data-role="dimension" x1="612" y1="${top + 4}" x2="612" y2="${y - 4}" stroke="${ink}" stroke-width="1" marker-start="url(#etkA)" marker-end="url(#etkA)"/>`;
-    body += `<g${mixed ? ` data-cut-length="${group.length || ""}"` : ""}><text x="622" y="${((top + y) / 2 + 4).toFixed(1)}" font-size="11" fill="${ink}">${esc(label)}</text>${dimension}</g>`;
+    // Скобка длины на группу проводов: прямая линия с короткими засечками к проводам (не стрелки — это не высота); у
+    // одного провода — только подпись.
+    const bracket = group.wires.length > 1
+      ? `<path data-role="dimension" d="M607,${top + 4} H612 V${y - 4} H607" fill="none" stroke="${ink}" stroke-width="1"/>` : "";
+    body += `<g${mixed ? ` data-cut-length="${group.length || ""}"` : ""}><text x="622" y="${((top + y) / 2 + 4).toFixed(1)}" font-size="11" fill="${ink}">${esc(label)}</text>${bracket}</g>`;
   });
   if (notes.some(Boolean) || hidden > 0) {
     const yc = y + 14;
