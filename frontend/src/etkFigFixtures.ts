@@ -122,11 +122,20 @@ export const DOC_CASES: Record<string, () => DocCase> = {
     [insTermGen(), { type: "heatTut", branch: BRANCH, harness: true, tutArt: "ТТК 12/4", tutName: "ТТК 12/4 чёрная" }], 1),
 };
 
+// ---------- 5. Пайка на разъём: двухконтактный X3 со знаками, провода W1/W2, ТУТ ждёт ----------
+const HOUSING_X3 = { title: "Разъём DS1070-02M", art: "DS1070-02M", pitch: 2.54, rows: 1, cols: 2, n: 2, kind: "grid", color: "#2b2b2b", latch: "none", cavity: "round", labels: ["+", "−"], grid: [[1, 2]], round: null, conf: "high", note: "" };
+const solderOp = (extra: FigOp = {}, wires: FigOp[] = [W("W1 красный 0,5", 420, 1, { pins: [1] }), W("W2 чёрный 0,5", 380, 1, { pins: [2] })]): FigOp => ({
+  type: "solderConn", code: "SDR_XT", connector: "X3", connector_article: "DS1070-02M", housing: HOUSING_X3,
+  components: [{ art: "ТУТ 3/1,5 белая", unit: "Шт." }], fields: { wires, strip: { a: true, lenA: "4,0" }, pinout: true }, ...extra });
+export const figSolder = (): FigOp => solderOp();
+export const figSolderGap = (): FigOp => solderOp({ housing: { ...HOUSING_X3, labels: null }, components: [], fields: { wires: [W("W1 красный 0,5", 420, 1, { pins: [1] }), W("W2 чёрный 0,5", 380, 1, {})], pinout: true } });
+
 export const FIG_CTX: Record<string, () => { config: FigOp; generator: FigOp }> = {
   "06-srostok-normal": () => figSpliceCtx({ strip: figSpliceStrip }), "06-srostok-gap": () => figSpliceCtx(),
 };
 for (const [name, make] of Object.entries(DOC_CASES)) { FIG_CTX[name] = () => make().ctx(); }
 export const FIG_CASES: Record<string, () => FigOp> = {
+  "05-pajka-normal": figSolder, "05-pajka-gap": figSolderGap,
   ...Object.fromEntries(Object.entries(DOC_CASES).map(([name, make]) => [name, () => make().op])),
   "06-srostok-normal": figSplice, "06-srostok-gap": figSpliceGap,
   "01-rezka-normal": figCut, "01-rezka-gap": figCutGap,

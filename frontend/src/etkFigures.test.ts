@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
 import { etkFigBatch } from "./etkFigContext";
-import { DOC_CASES, FIG_CTX, figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
+import { figSolder, figSolderGap, DOC_CASES, FIG_CTX, figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
 
 const dom = (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml");
 const chips = (svg: string, kind = "gap") => [...dom(svg).querySelectorAll(`[data-chip="${kind}"] text`)].map((node) => node.textContent);
@@ -313,5 +313,36 @@ describe("рисунок трубки и метки на жгуте (ренде�
     expect(words(svg).join("|")).toContain("Усадить ТТК 12/4 чёрная");
     expect(svg).toContain('data-part="tube-new"');
     expect(words(svg).join("|")).not.toMatch(/ мм$/m);
+  });
+});
+
+describe("рисунок пайки на разъём (рендер 05)", () => {
+  it("контакты со знаком из карточки колодки, провода цветом, лужение и трубка, что ждёт, и список «куда паять»", () => {
+    const svg = etkFigure(figSolder());
+    expect(dom(svg).querySelector("parsererror")).toBeNull();
+    expect(svg).toContain('data-fig="solder"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["+", "−", "плюс (+)", "минус (−)", "→ X3:1", "→ X3:2", "лужение 4,0", "ТУТ 3/1,5 белая", "Куда паять"]));
+    expect(words(svg).filter((w) => w === "W1 красный 0,5")).toHaveLength(2);
+    expect(svg).toContain('stroke="#d7322d"');
+    expect(svg).toContain('data-part="tube-wait"');
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("нет знаков, контакта, лужения и трубки — плашки на своих местах, номера не выдумываются", () => {
+    const svg = etkFigure(figSolderGap());
+    expect(chips(svg)).toEqual(expect.arrayContaining(["контакт — нет в карте", "полярность — нет в карте", "лужение — нет в карте"]));
+    expect(chips(svg).filter((c) => c === "полярность — нет в карте")).toHaveLength(1);
+    expect(svg).not.toContain('data-part="tube-wait"');
+    expect(words(svg).join("|")).not.toMatch(/плюс|минус|undefined|NaN/);
+  });
+
+  it("разъём без полярности (много контактов, знаков нет) — столбца полярности нет", () => {
+    const op = { ...figSolder(), housing: { ...(figSolder().housing as object), n: 4, labels: null } };
+    expect(chips(etkFigure(op))).toEqual([]);
+    expect(words(etkFigure(op))).not.toContain("плюс (+)");
+  });
+
+  it("нет проводов — прежний эскиз", () => {
+    expect(etkFigure({ ...figSolder(), fields: { wires: [] } })).not.toContain('data-fig="solder"');
   });
 });
