@@ -187,6 +187,22 @@ class DropProjectResult:
 
 
 @dataclass(frozen=True)
+class DropKbCommand:
+    project: str
+    item_index: str
+    actor: Actor
+    now: datetime
+
+
+@dataclass(frozen=True)
+class DropKbResult:
+    # The КБ's row went (no movement, named nowhere).
+    deleted: bool
+    # The КБ's row stayed: accepted, packed or shipped goods, or a row a shipment or the goods journal names.
+    kept: FinishedGood | None = None
+
+
+@dataclass(frozen=True)
 class ShipBeforeErpCommand:
     """Перенос: столько КБ проекта уже отгружено в Google (итог по листу цеха, не приращение)."""
     project: str
@@ -480,6 +496,31 @@ def drop_project(command: DropProjectCommand, uow: UnitOfWork) -> DropProjectRes
             deleted += 1
         uow.commit()
         return DropProjectResult(deleted=deleted, kept=kept)
+
+
+def drop_kb(command: DropKbCommand, uow: UnitOfWork) -> DropKbResult:
+    """«КБ снята с заказа»: `drop_project` for one КБ — its finished-goods row goes when nothing moved, so its
+    «Заказано» leaves the register. A row with accepted, packed or shipped goods, or one a shipment or the goods journal
+    names, stays and comes back in ``kept`` (the caller refuses the exclusion). No row — nothing to do."""
+    project = command.project.strip()
+    key = command.item_index.strip().upper()
+    if not project or not key:
+        return DropKbResult(deleted=False)
+    with uow:
+        uow.lock_projects([project])
+        goods = [good for good in uow.goods.for_project(project) if good.item_index.strip().upper() == key]
+        ids = [good.id for good in goods]
+        referenced = uow.goods.in_shipments(ids) | uow.goods.in_journal(ids)
+        kept = next((good for good in goods if good.has_movement or good.sent > 0 or good.id in referenced), None)
+        if kept is not None:
+            return DropKbResult(deleted=False, kept=kept)
+        for good in goods:
+            uow.goods.remove(good.id)
+            _audit(good.id, "shipping.good_dropped", command.actor, command.now, {
+                "project": good.project, "item_index": good.item_index, "why": "kb_excluded",
+            }, uow)
+        uow.commit()
+        return DropKbResult(deleted=bool(goods))
 
 
 def ship_before_erp(command: ShipBeforeErpCommand, uow: UnitOfWork) -> FinishedGood:
