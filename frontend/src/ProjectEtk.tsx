@@ -1055,8 +1055,10 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     : <EtkRouteDiagram route={route} list={list} batch={parts} current={index + 1} onPick={pick} title={pfTitle} opNote={etkOpNote} art={art}
       onOpenPf={principal ? setPfDoc : undefined} taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
       actions={canEdit ? <button type="button" className="secondary small" onClick={() => { onAction?.(); setPfEditing(true); }}>Править ПФ</button> : null} />) : taskScheme;
-  const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (canSizes && !task && hasStripSizes(operation))) ? <>
-    {canSizes && !task && <EtkStripSizes key={`${etkOperationKey(operation)}:${card.version}`} card={card} operation={operation} onSaved={onSaved} onStart={onAction}
+  // Правка размеров зачистки — в «Полном по СТО», не в шапке листа «У станка»: там только название, строка «операция N из M» и «Править операцию».
+  const sizesShown = canSizes && !task && mode !== "station";
+  const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (sizesShown && hasStripSizes(operation))) ? <>
+    {sizesShown && <EtkStripSizes key={`${etkOperationKey(operation)}:${card.version}`} card={card} operation={operation} onSaved={onSaved} onStart={onAction}
       onDirty={onDirty ? (dirty) => onDirty("sizes", dirty) : undefined} />}
     {canEdit && operation.card && <button className="secondary small" onClick={() => { onAction?.(); setToTemplate(false); setEditing(true); }}>Править операцию</button>}
   </> : null;
