@@ -422,12 +422,14 @@ def test_calculated_height_is_named_in_a_height_step_with_its_own_tolerance():
     etk = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,5"), SYM_RECORDS), cards,
                     operation_library_commit="x")
     steps = etk["operations"][0]["card"]["steps"]
+    # The sheet spells «ДИ» out (etk_wording, 12.12).
     assert [(item["text"], item["tolerance"]) for item in steps] == [
-        (f"Высота обжима жилы — по ДИ контакта. 0,5 мм² (20 AWG): 0,99–1,10 мм — {CALCULATED_HEIGHT}.", "по ДИ"),
-        ("Высота обжима жилы — по ДИ контакта.", "по ДИ")]
+        (f"Высота обжима жилы — по документации изготовителя контакта. 0,5 мм² (20 AWG): 0,99–1,10 мм — {CALCULATED_HEIGHT}.",
+         "по документации изготовителя"),
+        ("Высота обжима жилы — по документации изготовителя контакта.", "по документации изготовителя")]
     plain = build_etk(enrich_terminal_norms(_one_side_cut("SYM-001T-P0.6", "НВ4 0,05"), SYM_RECORDS), cards,
                       operation_library_commit="x")
-    assert plain["operations"][0]["card"]["steps"][0]["text"] == "Высота обжима жилы — по ДИ контакта."
+    assert plain["operations"][0]["card"]["steps"][0]["text"] == "Высота обжима жилы — по документации изготовителя контакта."
 
 
 def test_a_workshop_map_that_puts_the_wire_on_a_table_row_gives_the_makers_norm_not_a_calculated_one():

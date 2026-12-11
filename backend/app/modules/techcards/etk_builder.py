@@ -18,6 +18,7 @@ from .domain.route import (
 )
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
+from .etk_wording import apply_card as apply_wording
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP
 
@@ -4026,6 +4027,7 @@ def _typed_operation(
         # Маркировка по КД: ход операции, дефекты, оборудование и время — по видам меток (etk_marking).
         apply_marking(operation, op, _mark_items(op), _part_quantity(config), warnings)
     apply_requirements(operation, _short_shrink_op(op, config) if short is not None else op, config)
+    apply_wording(operation["card"], op)  # the sheet's words: no «ДИ», «Полуфабрикат N», 2РМ (etk_wording)
     return operation
 
 
@@ -4807,6 +4809,7 @@ def _build_manual(
             replacements = _placeholder_map(item.source, config, "; ".join(row["name"] for row in semis), result, {}, {})
             card = _resolve_card(item.card, replacements, {}, cards_by_code, _equipment_links(item.source))
             card["name"] = item.label
+            apply_wording(card, item.source)
         elif item.kind == CUSTOM_OP:
             card = {"name": item.label, "safety": "", "defects": "",
                     "steps": _manual_steps(item), "tooling": _manual_tooling(item)}
