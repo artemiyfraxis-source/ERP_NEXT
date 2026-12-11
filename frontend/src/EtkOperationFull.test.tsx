@@ -17,6 +17,7 @@ const steps = [
   { number: "2", kind: "Контроль", text: "Измерить длину.", tolerance: "±2 мм" },
   { number: "3", kind: "Контроль", text: "Осмотреть.", tolerance: "IPC/WHMA-A-620F (Раздел 3)" },
   { number: "4", kind: "Операция", text: "Уложить в тару.", tolerance: "" },
+  { number: "5", kind: "Контроль", text: "Испытать на разрыв.", tolerance: "Н" },
 ];
 
 function card(fields: Record<string, unknown>, extra: Record<string, unknown> = {}): ProjectTechcard {
@@ -52,6 +53,9 @@ it("steps: «№ · Описание операции · Допуск · Осн�
   expect(within(rows[1] as HTMLElement).getByText("Контроль")).not.toHaveClass("neutral");
   expect(within(rows[2] as HTMLElement).getByText("проверка")).toHaveClass("neutral");
   expect(within(rows[2] as HTMLElement).queryByText("Контроль")).toBeNull();
+  // Голая единица без числа — ни допуск, ни основание.
+  expect(rows[4].querySelector(".etk-step-ref")).toBeEmptyDOMElement();
+  expect(rows[4].querySelector(".etk-step-tol")).toBeEmptyDOMElement();
 });
 
 it("parameter block: groups side by side, label and value, wires as a table; no service wording", async () => {

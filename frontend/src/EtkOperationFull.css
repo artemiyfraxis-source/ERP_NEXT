@@ -3,8 +3,8 @@
 
 /* Параметры: группы рядом (сторона А | общие | сторона В | провода), подпись слева и значение сразу за ней;
    на узком экране группы встают друг под друга. */
-.etk-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 520px)); gap: 6px 28px; margin: 12px 0 0; padding: 10px 16px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-soft); }
-.etk-params section { min-width: 0; }
+.etk-params { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 6px 28px; margin: 12px 0 0; padding: 10px 16px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel-soft); }
+.etk-params section { min-width: 0; max-width: 640px; }
 .etk-params section > strong { display: block; margin: 0 0 4px; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted-foreground); }
 .etk-params dl { margin: 0; display: grid; }
 .etk-params dl > div { display: grid; grid-template-columns: minmax(110px, 38%) minmax(0, 1fr); align-items: baseline; gap: 12px; padding: 3px 0; border-top: 1px dotted var(--border); }
@@ -16,10 +16,10 @@
 .etk-params .etk-param-rows dd > span { display: flex; align-items: baseline; gap: 10px; }
 .etk-params .etk-param-rows small { min-width: 9em; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
 .etk-params-wires table { border-collapse: collapse; width: 100%; font-size: 13px; }
-.etk-params-wires th, .etk-params-wires td { padding: 3px 10px 3px 0; border-top: 1px dotted var(--border); text-align: left; white-space: nowrap; }
-.etk-params-wires thead th { border-top: 0; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
-.etk-params-wires tbody th { font-weight: 400; }
-.etk-params-wires td { font-weight: 700; font-variant-numeric: tabular-nums; }
+.etk-params-wires th, .etk-params-wires td { background: none; padding: 3px 10px 3px 0; border-top: 1px dotted var(--border); text-align: left; white-space: nowrap; }
+.etk-params-wires thead th { white-space: normal; vertical-align: bottom; border-top: 0; font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+.etk-params-wires tbody th { font-weight: 400; white-space: normal; }
+.etk-params-wires td { background: none; font-weight: 700; font-variant-numeric: tabular-nums; }
 .etk-params-wires .num { text-align: right; padding-right: 0; padding-left: 10px; }
 @media (max-width: 1100px) { .etk-params { grid-template-columns: minmax(0, 1fr); } }
 

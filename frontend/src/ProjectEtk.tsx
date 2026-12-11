@@ -347,6 +347,7 @@ function EtkParamBlock({ params }: { params: EtkParams }) {
 
 /** Допуск шага, которого нет в данных («длина не задана» у нарезки трубок-маркеров) — красным. */
 const NOT_SET = /не задан/i;
+const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?[CС]|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
 
 /** Строка шага «Хода операции» полного листа: допуск — измеримая часть (число, ±, ≥/≤, диапазон, единица), основание —
  *  ссылка на норму (ГОСТ, IPC, СТО, п. …) отдельной колонкой. Контроль с измеряемой величиной — красная метка «Контроль»,
@@ -355,7 +356,8 @@ function StepRow({ step, index }: { step: EtkStep; index: number }) {
   const split = etkSplitTolerance(step.tolerance), warn = NOT_SET.test(step.tolerance || "");
   const control = String(step.kind || "").trim() === "Контроль";
   const tolerance = split.tolerance || (warn ? String(step.tolerance || "").trim() : "");
-  const reference = warn && !split.tolerance ? "" : split.reference;
+  // Единица без числа («Н» у испытания на разрыв) — ни нормы, ни ссылки.
+  const reference = warn && !split.tolerance ? "" : split.reference.split(/;\s+/).filter((part) => !BARE_UNIT.test(part)).join("; ");
   const lines = (text: string) => etkToleranceLines(text);
   return <tr className={control ? (etkIsMeasured(step) ? "ctl" : "chk") : undefined}>
     <td className="num">{index + 1}</td>

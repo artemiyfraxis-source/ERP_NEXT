@@ -435,7 +435,8 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
   render(<TechcardsPage principal={engineer} view="projects" />);
   await screen.findByText("Отрезать провод");
   await waitFor(() => expect(screen.getByText(/Первая выдача/)).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: /Печать \/ PDF/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Печать ▾" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Комплект ТД (полный)" }));
 
   await waitFor(() => expect(win.print).toHaveBeenCalled());
   const html = written.join("");
