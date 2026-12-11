@@ -23,6 +23,9 @@ Pre-merge branch rehearsal (coordinator recipe, 26.11; no script exists):
 - Template: previous rehearsal scripts under `/tmp/reh<PR>` on erp-server (HEAD/DOWN vars; pre-upgrade the copy to DOWN when the dump is older); they may have been cleaned — then rebuild from the steps here.
 - `sudo` drops env vars — a GRN run silently used the LIVE image and «passed». Use `sudo -n env ERP_CANDIDATE_IMAGE=… bash deploy/rehearse.sh <dump> <head>`
   (or `--preserve-env`); before restoring, verify the container runs the branch image and `alembic heads` names the branch head.
+- Never run it while any `update-server.yml` release runs (check `gh run list --workflow update-server.yml` and
+  `ps aux | grep update.sh` on the server): update.sh rehearses in the same compose project `erp-rehearsal`, and on
+  07.12.2026 a branch rehearsal killed two production releases' pg_restore. Other sessions may be releasing — ask the board/coordinator.
 - Trap-remove the image, temp dir, any leftover `erp-rehearsal` project, volumes, network. Never touch the `erp` project.
 - PR body: dump name + sha, upgrade → `app.db_integrity` compare, changed tables before/after, orphan FK count, `/api/health?db=1`
   naming the head, downgrade to the previous head (state equals before) and re-upgrade (same result). Examples: reh1022, reh1031.

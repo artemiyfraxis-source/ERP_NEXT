@@ -32,6 +32,10 @@ Quota outages: 17.11 (until 22.11), 23.11 (until 30.11) — each time Claude sub
   No worker cap now (owner 04.12.2026 «у меня нет предела на ПК»; was 5); workers run affected tests only with `-n 4`; one full gate at a
   time, only in the verifier (CI `check` on the head SHA is the gate). Model time dominates; parallel full suites were not faster.
 
+- 04.12.2026: `codex exec` refused `gpt-6-astra` and `gpt-5.6-sol` («not supported when using Codex with a ChatGPT
+  account»); `~/.codex/models_cache.json` listed only gpt-reserve, gpt-6-luna, gpt-5.6-terra, gpt-5.6-luna. Treated as
+  Codex off for heavy work (Claude opus worker took slice #1200). Re-check the cache before routing; ask the owner if the plan changed.
+
 **Why:** Claude tokens are the scarce resource; spending them on file reading and code writing burns the 5-hour window.
 **How to apply:** follow `orchestrate` «Budget routing» and `cross-review`; while Codex is luna-only, Claude subagents take real work.
 See [[owner-working-rules]] (token cost) and [[parallel-sessions-worktrees]].
