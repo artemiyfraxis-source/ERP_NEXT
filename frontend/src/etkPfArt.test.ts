@@ -31,6 +31,18 @@ describe("etkPfArt — эскиз полуфабриката в схеме ПФ"
     expect(art.layers).toBe("");
   });
 
+  it("does not cut the splice tube caption: the service prefix is dropped and a long name wraps", () => {
+    const tubes = [{ name: "Трубки нарезаны: Трубка термоусаживаемая универсальная чёрная усиленная, 3 шт по 15 мм", norm: "3", unit: "шт" }];
+    const ops = [{ position: 4, type: "splice", code: "US_WELD", semis: tubes }];
+    const art = etkPfArt({ group: group({ ops: [4] }), operations: ops, inputs: ["ПВАМ 0,5 черный ×3", "Трубки нарезаны: Трубка термоусаживаемая универсальная чёрная усиленная, 3 шт по 15 мм"],
+      document: { topology: { nodes: [{ id: "s", conn: "Сростки ×1", kind: "splice" }] } } })!;
+    const svg = art.main && "svg" in art.main ? art.main.svg : "";
+    expect(svg).not.toContain("…");
+    expect(svg).not.toContain("нареза");
+    expect(svg).toContain("Трубка термоусаживаемая");
+    expect(svg).toContain("усиленная");
+  });
+
   it("draws a splice group without the form snapshot as one sketch per splice under the tube of its input", () => {
     const ops = [
       { position: 3, type: "insTut", code: "INS_TUT", semis },

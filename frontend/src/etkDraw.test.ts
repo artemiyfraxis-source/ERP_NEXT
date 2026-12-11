@@ -16,7 +16,7 @@ it("shows the HFM support sleeve on a stripped cable without a central contact o
   const html = etkFigure({ type: "coaxSupportCrimp", fields: { coaxEnd: { connector: "AMK11D-1M4Z5-Z", side: "А", cable: "RTK 031" } } });
   expect(html).toContain("Опорная гильза HFM");
   expect(html).toContain("11WS001_A");
-  expect(html).toContain("Высота обжима — не задано");
+  expect(html).toContain("высота обжима: нет в карте");
   expect(html).not.toContain("Центральный контакт:");
 });
 
@@ -420,8 +420,33 @@ describe("etkDraw* sketches", () => {
   });
 
   it("draws the crimp only for prsTerm with the crimp height field", () => {
-    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "40" } })).toContain("⚠ нет в БД.ТЕР");
+    const missing = etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "" } });
+    expect(missing).toContain("Высота обжима по жиле: ⚠ нет нормы");
+    expect(missing).toContain("Отрыв: ⚠ нет нормы");
+    expect(missing).toContain("<title>Нет нормы обжима в справочнике терминалов для этого сечения</title>");
+    expect(missing).not.toMatch(/БД\.|нет в БД|>Отрыв: —</);
+    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "40" } })).toContain("Отрыв: 40 Н<");
     expect(etkDrawCrimp({ type: "prsTerm", fields: {} })).toBe("");
+  });
+
+  it("marks a calculated crimp norm with «расч.» next to the value and leaves a table norm unmarked", () => {
+    const calc = etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "1,05", pullForce: "30", crimpEnds: [
+      { ends: ["A"], art: "X", crimpHeight: "1,05", pullForce: "30", crimpHeightNote: "расчётная: ближайшее сечение +10 %" }] } });
+    expect(calc).toContain("Высота обжима по жиле: 1,05 мм расч.<");
+    expect(calc).toContain("Отрыв: 30 Н<");
+    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "1,05", pullForce: "30" } })).not.toContain("расч.");
+  });
+
+  it("writes «L: нет в карте» on the wire cut figure for wires without a length", () => {
+    const svg = etkDrawWires({ type: "cutWire", fields: { wires: [{ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", qty: 2 }] } });
+    expect(svg).toContain("L: нет в карте");
+    expect(svg).not.toContain("по КД");
+  });
+
+  it("writes the twist pitch from the card or «шаг: нет в карте», never «по КД»", () => {
+    const pairs = "1) красный + черный";
+    expect(etkDrawTwist({ fields: { twist: { pairs } } })).toContain("шаг: нет в карте");
+    expect(etkDrawTwist({ fields: { twist: { pairs, pitch: "25" } } })).toContain("шаг 25 мм");
   });
 
   it("draws the pinout, the housing op and the twist", () => {
@@ -524,8 +549,9 @@ describe("coax operation sketches (796К.2 КБ1, owner 15.10: «эскизов 
   it("keeps the strip sketch for stripping and draws nothing without data", () => {
     expect(etkFigure({ type: "coaxStrip", fields: { coax: end } })).toContain("L1 = 1,8 мм");
     expect(etkFigure({ type: "coaxPin", fields: {} })).toBe("");
-    // Резка без длины — «по КД», а не пустой размер.
-    expect(etkFigure({ type: "coaxCut", fields: {} })).toContain("L = по КД");
+    // Резка без длины — «L: нет в карте», а не пустой размер и не «по КД».
+    expect(etkFigure({ type: "coaxCut", fields: {} })).toContain("L: нет в карте");
+    expect(etkFigure({ type: "coaxCut", fields: {} })).not.toContain("по КД");
   });
 });
 

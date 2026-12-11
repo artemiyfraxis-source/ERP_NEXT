@@ -416,7 +416,7 @@ export function pfBranchSvg(branch: PfBranch): string {
     body += label((nameFrom + braidX1) / 2, cy - 24, cut(braid.label, 30), 17, 700);
     if (braid.len) dimension(bx, braidX1, braid.len);
     if (branch.wrap) body += label((bx + braidX1) / 2, cy + 66, `под оплёткой ${cut(branch.wrap.label, 24)}`, 15, 400, MUTED);
-    if (inside) body += `<text x="${bundleEnd.toFixed(1)}" y="${cy + 88}" text-anchor="end" font-size="15" fill="${MUTED}">${esc(`свивка${twistPairs > 1 ? ` ×${twistPairs}` : ""}, ${pitchMm > 0 ? `шаг ${branch.twist!.pitch} мм` : "шаг по КД"}`)}</text>`;
+    if (inside) body += `<text x="${bundleEnd.toFixed(1)}" y="${cy + 88}" text-anchor="end" font-size="15" fill="${MUTED}">${esc(`свивка${twistPairs > 1 ? ` ×${twistPairs}` : ""}, ${pitchMm > 0 ? `шаг ${branch.twist!.pitch} мм` : "шаг: нет в карте"}`)}</text>`;
   } else {
     drawSleeve();
     if (branch.sleeve) x = sleeveEnd + 4;
@@ -436,7 +436,7 @@ export function pfBranchSvg(branch: PfBranch): string {
     const from = x + 14, to = bundleEnd + 2, span = to - from, pitchPx = pitchOf(3.5);
     wires += bundle(fanTo, from, colors) + bundle(from, bundleEnd, straight) + helix(from, pitchPx, span / pitchPx);
     body += label(from + span / 2, cy - 22, `свивка${twistPairs > 1 ? ` ×${twistPairs}` : ""}`, 16, 700) +
-      label(from + span / 2, cy + 38, pitchMm > 0 ? `шаг ${branch.twist.pitch} мм` : "шаг по КД", 15, 400, MUTED);
+      label(from + span / 2, cy + 38, pitchMm > 0 ? `шаг ${branch.twist.pitch} мм` : "шаг: нет в карте", 15, 400, MUTED);
   } else if (!branch.braid) {
     wires += bundle(fanTo, bundleEnd, colors);
   }
@@ -463,7 +463,7 @@ function spliceArt(operations: Row[], source: (operation: Row) => Row, config: R
   const names = [...str(own.branch).matchAll(/[СC]\s*(\d+)/g)].map((match) => `С${match[1]}`);
   const label = str(own.label), model = harnessModel(config);
   const tubeText = spliceTube(inputs, operations);
-  const tube = tubeText ? tubeShort(tubeText) : model?.spliceTube ?? "";
+  const tube = tubeText ? tubeShort(tubeText, 0) : model?.spliceTube ?? "";
   const len = model?.spliceTubeLen ?? "";
   const tubeLabel = [tube, len && `${len} мм`].filter(Boolean).join(" · ");
   const sketches = model && names.length ? spliceSketches(model, names) : [];
