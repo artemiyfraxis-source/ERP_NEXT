@@ -1,6 +1,7 @@
 // Печатная форма электронной ТК (SUPPLYMAP PortalApp.html etkPrintHtml_ / etkPrint_): титул с маршрутом и
 // журналом ревизий, затем по листу на операцию — шапка документа, безопасность и разделы в порядке экрана ЭТК
-// (1 Вход · 2 Оснастка · 3 Ход операции · 4 Типовые дефекты · 5 Эскиз · 6 Результат), подписи. Через общий print.ts.
+// (1 Вход · 2 Оснастка · 3 Ход операции · 4 Типовые дефекты · 5 Эскиз · 6 Результат); подписи — один раз, на титуле. Через
+// общий print.ts. Лист операции для стола (одна операция — один лист) — etkPrintStation.ts.
 // Схема жгута (титул) и эскизы операций — SVG-строки из etkDraw.ts (порт etkDrawHarness_ / etkDraw*). Есть распиновка или
 // таблица соединений — на титуле схема связей Э4, та же, что на экране ЭТК и в генераторе (etkLinkScheme.tsx).
 import type { EtkRoute, EtkSetupUnit, ProjectTechcard, TechcardRevision } from "./api";
@@ -23,7 +24,7 @@ import type { PrintBlock, PrintPage } from "./print";
 
 type Row = Record<string, unknown>;
 
-/** Подписи — сеткой 3×2 с фиксированными ячейками (подпись / расшифровка и дата), без переноса по словам. */
+/** Подписи — один раз, на титуле комплекта (листы операций их не несут), сеткой 3×2 с фиксированными ячейками (подпись / расшифровка и дата), без переноса по словам. */
 const SIGN_CELL = "________________\n(подпись / расшифровка)\nДата: ____________";
 function signBlocks(): PrintBlock[] {
   return [
@@ -196,7 +197,7 @@ function defectFigures(defects: string, figures: EtkPrintFigures | null | undefi
  *  without a task, serial inscriptions retain their template and project quantity. */
 /** Шапка печати: проект, КБ и название — из паспорта комплекта в документе, а где он пуст (у выданных карт `kit.project`
  *  бывает пустой строкой) — из самой карты: номер проекта в обозначении и в шапке не теряется. */
-function printKit(card: ProjectTechcard): Row {
+export function printKit(card: ProjectTechcard): Row {
   const kit = object(object(card.document).kit);
   return { ...kit, project: text(kit.project).trim() || card.project, index: text(kit.index).trim() || card.item_index, name: text(kit.name).trim() || card.product_name };
 }
@@ -325,7 +326,6 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
           ]),
           ...table(["№", "Расчётное время", "Норма", "Факт"], time),
         ] : []),
-        ...signBlocks(),
       ],
       sign: `Ревизия ${revision}`,
     };

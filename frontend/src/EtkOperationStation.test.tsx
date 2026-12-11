@@ -463,3 +463,15 @@ describe("второй круг (координатор и ревью #1396)", (
     expect(container.querySelector(".etk-st-figure")).toBeNull();
   });
 });
+
+describe("печать листа операции", () => {
+  it("кнопка «Печать листа» — только когда печать доступна, и нажатие зовёт печать этой операции", () => {
+    station(op("heatTut", {}));
+    expect(screen.queryByRole("button", { name: "Печать листа" })).toBeNull();
+    cleanup();
+    const print = vi.fn();
+    station(op("heatTut", {}), null, undefined, { print });
+    fireEvent.click(screen.getByRole("button", { name: "Печать листа" }));
+    expect(print).toHaveBeenCalledTimes(1);
+  });
+});
