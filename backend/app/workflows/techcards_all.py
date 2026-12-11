@@ -127,9 +127,9 @@ def generation_scope(
             report.skip("ТК проекта ведутся вручную", kitset.project)
             continue
         kit_status = {item.item_index.upper(): item.status for item in (stage.kits if stage is not None else ())}
-        if not kitset.assemblies:
+        if not kitset.live_assemblies:
             report.skip("в проекте нет сборок (КБ)", kitset.project)
-        for assembly in kitset.assemblies:
+        for assembly in kitset.live_assemblies:
             label = _label(kitset.project, assembly.index)
             if kit_status.get(assembly.index.upper()) == SHIPPED:
                 report.skip("КБ отгружена", label)

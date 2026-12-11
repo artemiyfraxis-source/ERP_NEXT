@@ -122,7 +122,7 @@ def made_and_shipped(kitset: Kitset, goods: Iterable) -> tuple[Decimal, Decimal,
     for good in goods:
         by_kb.setdefault(_kb_key(good.item_index), []).append(good)
     ordered = made = shipped = ZERO
-    for assembly in kitset.assemblies:
+    for assembly in kitset.live_assemblies:
         if assembly.run <= 0:
             continue
         kb_goods = by_kb.get(_kb_key(assembly.index), [])
@@ -284,7 +284,7 @@ def kb_rows(
     for good in goods:
         goods_by_kb.setdefault(_kb_key(good.item_index), []).append(good)
     rows = []
-    for assembly in kitset.assemblies:
+    for assembly in kitset.live_assemblies:
         key = _kb_key(assembly.index)
         kb_goods = goods_by_kb.get(key, [])
         accepted = sum((good.accepted for good in kb_goods), ZERO)

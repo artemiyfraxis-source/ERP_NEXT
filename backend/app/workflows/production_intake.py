@@ -54,7 +54,7 @@ from app.modules.techcards.kitsets import Kitset
 from app.modules.techcards.project_cards import TechcardStatus
 
 from .finished_goods import KbProduction, TaskShare, read_delivered
-from .production_plan import issued_runs, kit_stage_facts, project_kits
+from .production_plan import excluded_indexes, issued_runs, kit_stage_facts, project_kits
 from .project_registry import CLOSED_PROJECT_STATUS
 from .production_intake_packing import order_quantities
 
@@ -226,16 +226,17 @@ def intake_rows(facts: IntakeFacts) -> list[IntakeRow]:
         cards = cards_by_project.get(canon, [])
         goods = {kit_stage_key(good.project, good.item_index): good for good in goods_by_project.get(canon, [])}
         launched = production_by_project.get(canon, [])
-        assemblies = {assembly.index.strip().upper(): assembly for assembly in (kitset.assemblies if kitset else ())}
-        indexes = list(dict.fromkeys([
-            *project_kits(snapshot.project, assemblies, cards),
+        assemblies = {assembly.index.strip().upper(): assembly for assembly in (kitset.live_assemblies if kitset else ())}
+        excluded = excluded_indexes(kitset)
+        indexes = [index for index in dict.fromkeys([
+            *project_kits(snapshot.project, assemblies, cards, excluded),
             *(good.item_index.strip().upper() for good in goods.values()),
             *(kb.item_index for kb in launched),
-        ]))
+        ]) if index not in excluded]
         if not indexes:
             continue
         project_goods = goods_by_project.get(canon, [])
-        planned = order_quantities(project_goods, kitset.assemblies if kitset else (), indexes)
+        planned = order_quantities(project_goods, kitset.live_assemblies if kitset else (), indexes)
         auto_allowed = whole_order_accepted(project_goods, planned)
         stage = project_stage(snapshot.project, indexes, stage_facts, "", marks)
         stages = {kit.item_index: kit.status for kit in stage.kits}
