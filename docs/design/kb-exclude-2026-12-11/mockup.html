@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>КБ снята с заказа — макет</title>
+<link rel="stylesheet" href="../../../frontend/src/styles.css">
+<link rel="stylesheet" href="../../../frontend/src/projectCard.css">
+<link rel="stylesheet" href="../../../frontend/src/projectWindow.css">
+<style>
+  body { margin: 0; padding: 16px 24px; background: var(--background); }
+  .state { display: none; }
+  body[data-state="card"] .s-card, body[data-state="window"] .s-card, body[data-state="window"] .s-window,
+  body[data-state="restored"] .s-restored, body[data-state="list"] .s-list { display: block; }
+  .mock-overlay { position: fixed; inset: 0; background: rgba(15, 23, 42, .45); display: grid; place-items: center; }
+  .mock-window { width: 520px; }
+  /* Предлагаемые классы */
+  tr.kb-off td { color: var(--muted-foreground); background: var(--muted, transparent); }
+  tr.kb-off .kb-off-name { text-decoration: line-through; }
+  .kb-off-mark { display: inline-block; margin-left: 8px; padding: 0 6px; border: 1px dashed var(--border); border-radius: 4px; font-size: 12px; color: var(--muted-foreground); white-space: nowrap; }
+  .kb-act { white-space: nowrap; text-align: right; }
+  .kb-off-note { margin: 0 0 8px; font-size: 13px; color: var(--muted-foreground); }
+</style>
+</head>
+<body data-state="card">
+<section class="page projects-page kit-card">
+  <header class="page-head kit-head"><button class="secondary small">← Проекты</button><h1>663К.3</h1>
+    <span class="proj-status"><span class="status-chip" data-tone="info">В работе ▾</span>
+      <span class="status-chip proj-mark" data-tone="success">ТК готова</span><span class="status-chip proj-mark" data-tone="neutral">КБ не набрана</span></span>
+    <span class="kit-head-end"><button class="secondary">Ещё ▾</button><button class="primary">Отправить на комплектацию</button></span>
+  </header>
+  <div class="kit-actions s-card state"><span class="muted" role="status">КБ4 снята с заказа.</span></div>
+  <div class="kit-actions s-restored state"><span class="muted" role="status">КБ4 возвращена в заказ.</span></div>
+  <div class="seg-tabs" role="tablist"><button>Где сейчас</button><button class="on">Состав</button><button>Спецификация</button><button>Снабжение</button><button>История · 6</button></div>
+  <div class="kit-pane">
+    <div class="table-wrap kit-sostav"><table class="grid" aria-label="Состав проекта">
+      <thead><tr><th>КБ</th><th>Наименование</th><th class="num">Кол-во</th><th class="num">Позиций</th><th>КД</th><th>Техкарта</th><th>Этап</th><th>Проверка ТК</th><th class="kb-act">Заказ</th></tr></thead>
+      <tbody>
+        <tr><td><strong>КБ1</strong></td><td>Жгут питания стойки</td><td class="num">100 ✎</td><td class="num">14</td><td><a href="#">Чертёж жгута</a></td><td><a href="#">готова · 6 эт.</a></td><td>В работе</td><td>проверена</td><td class="kb-act"><button class="link-button">Снять с заказа…</button></td></tr>
+        <tr><td><strong>КБ2</strong></td><td>Жгут питания блока</td><td class="num">40 ✎</td><td class="num">9</td><td>—</td><td><a href="#">готова · 4 эт.</a></td><td>КБ набрана</td><td>проверена</td><td class="kb-act"><button class="link-button">Снять с заказа…</button></td></tr>
+        <tr><td><strong>КБ3</strong></td><td>Кабель интерфейсный</td><td class="num">25 ✎</td><td class="num">6</td><td>—</td><td>черновик · 3 эт.</td><td>Новый</td><td>—</td><td class="kb-act"><button class="link-button">Снять с заказа…</button></td></tr>
+        <tr class="kb-off s-card state" style="display:table-row" title="Сняла: Петрова А., 10.12.2026 14:30 — заказчик убрал позицию из заказа">
+          <td><strong class="kb-off-name">КБ4</strong></td><td><span class="kb-off-name">Кабель датчика</span><span class="kb-off-mark">снята с заказа</span></td><td class="num">10</td><td class="num">5</td><td>—</td><td>нет</td><td>—</td><td>—</td><td class="kb-act"><button class="link-button">Вернуть в заказ…</button></td></tr>
+      </tbody>
+    </table></div>
+  </div>
+</section>
+
+<div class="mock-overlay s-window state" style="display:none">
+  <div class="page-window mock-window" role="dialog" data-size="s"><form class="pw-form">
+    <header class="pw-head"><h2>Снять КБ4 с заказа · 663К.3</h2><button type="button" class="pw-close">×</button></header>
+    <div class="pw-body">
+      <p class="page-sub">КБ4 «Кабель датчика», 10 шт. КБ не будет отправляться на комплектацию, планироваться и запускаться; её можно вернуть.</p>
+      <label>Причина<textarea rows="2">Заказчик убрал позицию из заказа</textarea></label>
+      <div class="error-banner" role="alert">Нельзя снять КБ4 с заказа: заявка на комплектацию REQ.26.0000001 (Новая) — сначала отмените её.</div>
+    </div>
+    <footer class="pw-foot"><span class="pw-foot-end"><button type="button" class="secondary">Отмена</button><button class="primary danger">Снять с заказа</button></span></footer>
+  </form></div>
+</div>
+<script>
+  const state = new URLSearchParams(location.search).get("state") || "card";
+  document.body.dataset.state = state;
+  if (state === "window") document.querySelector(".s-window").style.display = "grid";
+  if (state === "restored") {
+    const row = document.querySelector("tr.kb-off");
+    row.className = ""; row.removeAttribute("title");
+    row.querySelector(".kb-off-mark").remove();
+    row.querySelectorAll(".kb-off-name").forEach((node) => node.classList.remove("kb-off-name"));
+    row.querySelector(".kb-act button").textContent = "Снять с заказа…";
+  }
+</script>
+</body>
+</html>
