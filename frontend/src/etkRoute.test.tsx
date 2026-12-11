@@ -165,14 +165,28 @@ async function renderSheet(route?: EtkRoute) {
     new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
   const view = render(<EtkSheet card={techcard(route)} principal={principal} onChange={() => undefined} />);
   await waitFor(() => expect(fetch).toHaveBeenCalledTimes(3)); // журнал ревизий, эскизы и выпуски комплекта ТД
-  if (route) await screen.findByRole("region", { name: "Схема полуфабрикатов" });
-  else await screen.findByRole("navigation", { name: "Маршрут ЭТК" });
+  // Схема — на вкладке «Схема ПФ», операция — на «Операции»: лист остаётся на операциях, схему берёт diagramOf().
+  if (route) {
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ }));
+    await screen.findByRole("region", { name: "Схема полуфабрикатов" });
+    fireEvent.click(screen.getByRole("tab", { name: /^Операции/ }));
+  } else await screen.findByRole("navigation", { name: "Операции листа" });
   return view;
 }
 
 afterEach(() => vi.restoreAllMocks());
 
-const diagramOf = () => screen.getByRole("region", { name: "Схема полуфабрикатов" });
+/** Название открытой операции: оно на вкладке «Операции» (у задания монтажника вкладок нет). */
+const headingOf = () => {
+  const tab = screen.queryByRole("tab", { name: /^Операции/ });
+  if (tab) fireEvent.click(tab);
+  return screen.getByRole("heading", { level: 3 });
+};
+const diagramOf = () => {
+  const tab = screen.queryByRole("tab", { name: /^Схема ПФ/ }); // у задания монтажника вкладок нет
+  if (tab) fireEvent.click(tab);
+  return screen.getByRole("region", { name: "Схема полуфабрикатов" });
+};
 const boxOf = (name: RegExp) => within(diagramOf()).getByRole("region", { name });
 /** Операция по номеру в схеме: первый щелчок выбирает её ПФ, второй открывает (владелец 19.10). */
 const openOp = (name: RegExp) => {
@@ -266,7 +280,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     vi.restoreAllMocks();
     const without = await renderSheet();
     expect(without.container.querySelector(".etk-route")).toBeNull();
-    expect(without.container.innerHTML).toContain("etk-nav-route");
+    expect(without.container.querySelector("nav.etk-toc")).not.toBeNull(); // плоское оглавление операций слева
+    expect(screen.queryByRole("tab", { name: /^Схема ПФ/ })).toBeNull(); // схемы ПФ нет — вкладка зовётся «Схема связей»
   });
 
   it("draws a column per level with a box per ПФ: name, input, numbered operations; the final box marked, above the operation", async () => {
@@ -283,7 +298,8 @@ describe("ETK scheme of ПФ — the navigation", () => {
     expect(within(diagram).getAllByText("изделие")).toHaveLength(1);
     // Старая схема без подписей на стрелках: «×N» только там, где на штуку нужно больше одной.
     expect([...container.querySelectorAll(".etk-dag-item")].map((item) => item.textContent)).toEqual(["×2"]);
-    expect(diagram.compareDocumentPosition(container.querySelector(".etk-wrap") as Element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // Схема ПФ — на своей вкладке, не над операцией.
+    expect(diagram.closest("[role=tabpanel]")?.getAttribute("aria-labelledby")).toMatch(/-tab-scheme$/);
   });
 
   it("draws kit arrows thin and unlabelled and lists what comes in inside the consumer box (713К.4: ~28 labelled curves)", async () => {
@@ -326,6 +342,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
       { name: "Провод с терминалом", norm: "10", unit: "шт." },
     ] };
     render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     openOp(/^05/);
     const table = await screen.findByRole("table", { name: "Что взять" });
@@ -341,6 +358,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
       { name: "ТТК 8/2 — 1 шт", norm: "500", unit: "шт.", source: "ПФ 1.2" }, { name: "Провод с терминалом", norm: "10", unit: "шт.", source: "операция 09" },
     ] };
     render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     openOp(/^05/);
     const given = within(await screen.findByRole("table", { name: "Что взять" })).getAllByRole("row").slice(1);
@@ -355,6 +373,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     operations[1] = { ...operations[1], type: "cutTut", code: "CUT_TUT_short",
       result: [{ name: "Трубки нарезаны: ТТК 8/2мм, черная — 3 шт по 15 мм; ТТК 12/4мм — 2 шт по 25 мм", norm: "3", unit: "шт." }] };
     render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     openOp(/^02/);
     const result = await screen.findByRole("region", { name: "Результат" });
@@ -364,7 +383,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
 
   it("selects a block on the first click (its links stay lit), opens an operation on the next; the open block's operations open at once; a click on the empty field drops the choice", async () => {
     const { container } = await renderSheet(branched);
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 1");
+    expect(headingOf()).toHaveTextContent("Операция 1");
     expect(within(diagramOf()).getAllByRole("region")[0]).toHaveAttribute("aria-current", "step");
     // Первый щелчок — где угодно по карточке: выбор, связи горят и без наведения; операция не меняется.
     fireEvent.click(boxOf(/Опрессовка/).querySelector(".etk-dag-name")!);
@@ -374,21 +393,21 @@ describe("ETK scheme of ПФ — the navigation", () => {
     fireEvent.mouseEnter(boxOf(/Резка ТУТ/));
     expect(boxOf(/Опрессовка/)).toHaveClass("picked");
     expect(container.querySelectorAll(".etk-dag-line.on")).toHaveLength(2);
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 1");
+    expect(headingOf()).toHaveTextContent("Операция 1");
     // Щелчок по пустому месту схемы снимает выбор; снова выбор — и щелчок по заголовку открывает первую операцию.
     fireEvent.click(container.querySelector(".etk-dag")!);
     expect(container.querySelector(".etk-dag-box.picked")).toBeNull();
     fireEvent.click(boxOf(/Опрессовка/).querySelector(".etk-dag-title")!);
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 1");
+    expect(headingOf()).toHaveTextContent("Операция 1");
     fireEvent.click(boxOf(/Опрессовка/).querySelector(".etk-dag-title")!);
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 3");
+    expect(headingOf()).toHaveTextContent("Операция 3");
     expect(boxOf(/Опрессовка/)).toHaveAttribute("aria-current", "step");
     expect(boxOf(/Резка провода/)).not.toHaveAttribute("aria-current");
     fireEvent.click(within(boxOf(/Опрессовка/)).getByRole("button", { name: /^04/ }));
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 4");
+    expect(headingOf()).toHaveTextContent("Операция 4");
     fireEvent.click(boxOf(/Изделие/).querySelector(".etk-dag-title")!);
     fireEvent.click(boxOf(/Изделие/).querySelector(".etk-dag-title")!);
-    expect(screen.getByRole("heading", { level: 3 })).toHaveTextContent("Операция 5");
+    expect(headingOf()).toHaveTextContent("Операция 5");
   });
 
   it("lays the levels out in one row over the whole frame and scrolls it sideways inside its own frame when it does not fit", async () => {
@@ -418,6 +437,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     const labels = ["Резка проводов", "Резка ТУТ", "Надеть ТТК X4 «A6» — ТТК 12/4", "Усадка маркировки X4 «A6» — «A6»", ""];
     card.document = { ...card.document, build_config: { ops: labels.map((label) => ({ type: "insTut", label })) } };
     render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     const ops = (name: RegExp) => within(within(boxOf(name)).getByRole("list")).getAllByRole("button").map((button) => button.textContent);
     expect(ops(/Опрессовка/)).toEqual(["03Надеть ТТК X4 «A6» — ТТК 12/4", "04Усадка маркировки X4 «A6» — «A6»"]);
@@ -435,6 +455,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
       new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     const card = pfCard();
     render(<EtkSheet card={card} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     const row = within(boxOf(/Ветвь X3/)).getByRole("button", { name: /^02/ });
     expect(row.querySelector(".etk-dag-note")).toHaveTextContent("шаг 20 мм");
@@ -447,6 +468,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
       ? { tasks: [{ id: "task-7", project: "P-1", item: "КБ1", created_at: "2026-12-01", operations: [{ id: "o1", stage_key: "b1" }] }], next_cursor: null }
       : { items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     render(<EtkSheet card={pfCard()} principal={{ ...principal, permissions: { production: "view" } }} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     const branch = boxOf(/Ветвь X3/);
     expect(within(branch).getByRole("button", { name: "Открыть ЭТК этого ПФ" })).toHaveAttribute("title", "Открыть ЭТК этого ПФ");
@@ -458,6 +480,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
       new Response(JSON.stringify({ items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
     render(<EtkSheet card={pfCard()} principal={principal} onChange={() => undefined} />);
+    fireEvent.click(await screen.findByRole("tab", { name: /^Схема ПФ/ })); // схема — на своей вкладке
     await screen.findByRole("region", { name: "Схема полуфабрикатов" });
     fireEvent.click(within(boxOf(/Ветвь X3/)).getByRole("button", { name: "Открыть ЭТК этого ПФ" }));
     const doc = await screen.findByRole("dialog", { name: /ЭТК ПФ/ });

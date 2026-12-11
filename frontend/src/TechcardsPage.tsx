@@ -332,7 +332,7 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
       </div>}
       {card && <article className="project-etk tc-etk">
         <div className="etk-part" hidden={view !== "sheet" && canGenerate}>
-          <EtkSheet card={card} principal={principal} title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued && canGenerate ? openGenerator : undefined}
+          <EtkSheet card={card} principal={principal} compactHead title={<strong>ЭТК</strong>} setupUnits={setupUnits} onChange={changed} onRebuild={issued && canGenerate ? openGenerator : undefined}
             onDirtyChange={(dirty) => { etkDirty.current = dirty; }}
             onEditingChange={(value) => { setEditing(value); if (value) box.current?.closest(".page-window")?.scrollTo?.({ top: 0 }); }} />
         </div>

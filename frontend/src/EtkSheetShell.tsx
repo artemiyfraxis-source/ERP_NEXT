@@ -1,0 +1,142 @@
+import { useEffect, useId, useState, type KeyboardEvent, type ReactNode } from "react";
+import type { ProjectTechcard } from "./api";
+import { etkPfGroups, type EtkPfOperation } from "./etkRoute";
+import { ETK_SHEET_MODES, useEtkSheetMode } from "./etkSheetMode";
+import { StatusChip } from "./StatusChip";
+import "./EtkSheet.css";
+
+/* Каркас «Листа ТК» (макет TC-MOCK, А.1): шапка в одну строку, вкладки, переключатель режима текста, оглавление
+   операций. Внутри операции остаётся карточка `EtkOperationCard` — её слой по режиму меняют следующие срезы. */
+
+/** Корень листа: `data-etk-mode` — выбранный режим текста (его читают следующие срезы и тесты). */
+export function EtkSheetRoot({ children, shell = false }: { children: ReactNode; shell?: boolean }) {
+  const { mode } = useEtkSheetMode();
+  return <div className={shell ? "etk-sheet etk-sheet-shell" : "etk-sheet"} data-etk-mode={mode}>{children}</div>;
+}
+
+export type EtkSheetTab = "ops" | "scheme" | "td" | "journal";
+
+/** Шапка выданной ЭТК одной строкой: изделие, проект и КБ, ревизия с датой, статус, тираж; справа — действия листа. */
+export function EtkSheetHead({ card, revisionText, batch, children }: {
+  card: Pick<ProjectTechcard, "project" | "item_index" | "product_name" | "status">;
+  revisionText: string; batch: string; children?: ReactNode;
+}) {
+  return <div className="etk-sheet-head">
+    <strong className="etk-sheet-head-name">Лист ТК</strong>
+    <span className="etk-sheet-head-id">{card.project} · {card.item_index}</span>
+    {card.product_name && <span className="muted etk-sheet-head-product" title={card.product_name}>{card.product_name}</span>}
+    <span className="muted">{revisionText}</span>
+    <StatusChip status={card.status} />
+    {batch && <span className="etk-sheet-head-batch">тираж <b>{batch} шт</b></span>}
+    <span className="etk-sheet-head-actions">{children}</span>
+  </div>;
+}
+
+export interface EtkTabSpec { id: EtkSheetTab; label: string; count?: number }
+
+/** Идентификаторы пары вкладка–панель: панель вкладки читает `etkPanelProps(prefix, id)`. */
+export function etkPanelProps(prefix: string, id: EtkSheetTab) {
+  return { role: "tabpanel" as const, id: `${prefix}-panel-${id}`, "aria-labelledby": `${prefix}-tab-${id}` };
+}
+
+/** Вкладки листа: `role=tablist`, стрелки/Home/End переключают и переносят фокус (как у других вкладок ERP). */
+export function EtkTabs({ prefix, tabs, value, onChange }: { prefix: string; tabs: EtkTabSpec[]; value: EtkSheetTab; onChange: (tab: EtkSheetTab) => void }) {
+  function key(event: KeyboardEvent<HTMLDivElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const at = Math.max(0, tabs.findIndex((tab) => tab.id === value));
+    const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+      : (at + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+    onChange(tabs[next].id);
+    event.currentTarget.querySelector<HTMLButtonElement>(`#${CSS.escape(`${prefix}-tab-${tabs[next].id}`)}`)?.focus();
+  }
+  return <div className="seg-tabs etk-tabs" role="tablist" aria-label="Разделы листа ТК" onKeyDown={key}>
+    {tabs.map((tab) => <button key={tab.id} type="button" role="tab" id={`${prefix}-tab-${tab.id}`} aria-controls={`${prefix}-panel-${tab.id}`}
+      aria-selected={tab.id === value} tabIndex={tab.id === value ? 0 : -1} className={tab.id === value ? "on" : ""} onClick={() => onChange(tab.id)}>
+      {tab.label}{tab.count !== undefined && <>{" "}<span className="etk-tab-n">{tab.count}</span></>}
+    </button>)}
+  </div>;
+}
+
+/** «У станка / Полный по СТО» — один переключатель на весь документ (радиокнопки: стрелки работают сами). */
+export function EtkModeSwitch({ labelled = true }: { labelled?: boolean }) {
+  const { mode, setMode } = useEtkSheetMode();
+  const name = useId();
+  return <div className="etk-mode">
+    {labelled && <span className="muted" aria-hidden="true">Текст во всём документе</span>}
+    <div className="seg-tabs etk-seg" role="radiogroup" aria-label="Текст во всём документе">
+      {ETK_SHEET_MODES.map((item) => <label key={item.mode} className={item.mode === mode ? "on" : ""}>
+        <input type="radio" name={name} value={item.mode} checked={item.mode === mode} onChange={() => setMode(item.mode)} />
+        {item.label}
+      </label>)}
+    </div>
+  </div>;
+}
+
+export interface EtkTocItem { index: number; number: number; title: string; sub?: string }
+export interface EtkTocGroup { key: string; heading: string; items: EtkTocItem[] }
+
+/** Оглавление операций: по ПФ схемы (заголовок как на схеме: «ПФ 2 · Трубки»), без схемы — одним списком. Операции вне
+ *  блоков схемы не теряются — в конце, без заголовка. */
+export function etkTocGroups<T extends { position?: number }>(route: Parameters<typeof etkPfGroups>[0], list: T[],
+  title: (item: T, index: number) => string, sub?: (item: T) => string): EtkTocGroup[] {
+  const item = (index: number): EtkTocItem => ({
+    index, number: list[index].position || index + 1,
+    title: title(list[index], index), sub: sub?.(list[index]) || undefined,
+  });
+  const groups = etkPfGroups(route, list as unknown as EtkPfOperation[]);
+  if (!groups.length) return [{ key: "all", heading: "", items: list.map((_, index) => item(index)) }];
+  const placed = new Set<number>();
+  const result = groups.map((group): EtkTocGroup => {
+    const items = group.ops.filter((position) => position >= 1 && position <= list.length && !placed.has(position))
+      .map((position) => { placed.add(position); return item(position - 1); });
+    return { key: group.key, heading: `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim(), items };
+  }).filter((group) => group.items.length);
+  const rest = list.map((_, index) => index).filter((index) => !placed.has(index + 1));
+  if (rest.length) result.push({ key: "rest", heading: "", items: rest.map(item) });
+  return result;
+}
+
+/** Уже ли окно браузера порога: на узком оглавление — выпадающий список, чтобы документ держал ширину. */
+function useNarrow(px: number): boolean {
+  const query = `(max-width: ${px - 1}px)`;
+  const read = () => typeof window.matchMedia === "function" && window.matchMedia(query).matches;
+  const [narrow, setNarrow] = useState(read);
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia(query);
+    const change = () => setNarrow(media.matches);
+    change();
+    media.addEventListener?.("change", change);
+    return () => media.removeEventListener?.("change", change);
+  }, [query]);
+  return narrow;
+}
+
+export const ETK_TOC_NARROW = 1100;
+
+/** Оглавление: слева колонкой (липкой) от 1100 px, уже — выпадающим списком над операцией. */
+export function EtkToc({ groups, selected, onPick }: { groups: EtkTocGroup[]; selected: number; onPick: (index: number) => void }) {
+  const narrow = useNarrow(ETK_TOC_NARROW);
+  if (narrow) {
+    return <div className="etk-toc etk-toc-select">
+      <label>Операция
+        <select value={selected} onChange={(event) => onPick(Number(event.target.value))}>
+          {groups.map((group) => <optgroup key={group.key} label={group.heading || "Операции"}>
+            {group.items.map((item) => <option key={item.index} value={item.index}>{`${String(item.number).padStart(2, "0")} · ${item.title}`}</option>)}
+          </optgroup>)}
+        </select>
+      </label>
+    </div>;
+  }
+  return <nav className="etk-toc" aria-label="Операции листа">
+    {groups.map((group) => <div key={group.key} className="etk-toc-group">
+      {group.heading && <div className="etk-toc-pf">{group.heading}</div>}
+      {group.items.map((item) => <button key={item.index} type="button" className={item.index === selected ? "etk-toc-op on" : "etk-toc-op"}
+        aria-current={item.index === selected ? "true" : undefined} onClick={() => onPick(item.index)}>
+        <span className="etk-toc-n">{item.number}</span>
+        <span>{item.title}{item.sub && <small>{item.sub}</small>}</span>
+      </button>)}
+    </div>)}
+  </nav>;
+}

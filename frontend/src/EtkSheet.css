@@ -1,0 +1,65 @@
+/* Каркас «Листа ТК»: шапка в одну строку, вкладки с переключателем режима, оглавление операций (макет TC-MOCK А.1). */
+.etk-sheet-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 14px; }
+.etk-sheet-head-name { font-size: 16px; font-weight: 600; }
+.etk-sheet-head-id { font-weight: 700; font-variant-numeric: tabular-nums; }
+.etk-sheet-head-product { min-width: 0; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.etk-sheet-head-batch { font-variant-numeric: tabular-nums; }
+.etk-sheet-head-batch b { font-weight: 600; }
+.etk-sheet-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+
+.etk-tabbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.etk-tabbar .seg-tabs { margin: 0; }
+.etk-tab-n { color: var(--muted-foreground); font-weight: 400; font-variant-numeric: tabular-nums; }
+.seg-tabs button.on .etk-tab-n { color: var(--primary); }
+.etk-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
+.etk-seg { margin: 0; }
+.etk-seg label { position: relative; border-radius: 9px; padding: 7px 14px; color: var(--seg-fg); font-size: 13px; font-weight: 600; cursor: pointer; }
+.etk-seg label:hover { color: var(--foreground); }
+.etk-seg label.on { background: var(--card); color: var(--primary); box-shadow: 0 1px 3px rgba(0, 26, 24, .12); }
+.etk-seg input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.etk-seg label:focus-within { outline: var(--focus-ring); outline-offset: 2px; }
+
+.etk-wrap.etk-wrap-shell, .etk-sheet .etk-wrap.etk-wrap-shell { grid-template-columns: minmax(220px, 260px) minmax(0, 1fr); gap: 18px; }
+.etk-sheet .etk-wrap.etk-wrap-shell:has(> .etk-toc-select) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.etk-toc { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 96px); overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 13px; }
+.etk-toc-pf { margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.etk-toc-group:first-child .etk-toc-pf { margin-top: 6px; }
+.etk-toc-op { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font-size: 13px; }
+.etk-toc-op:hover { background: var(--accent); }
+.etk-toc-op.on { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); font-weight: 600; }
+.etk-toc-n { flex: 0 0 22px; text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.etk-toc-op.on .etk-toc-n { color: inherit; }
+.etk-toc-op small { display: block; color: var(--muted-foreground); font-weight: 400; font-size: 12px; }
+.etk-toc-select { position: static; max-height: none; padding: 0; border: 0; background: none; }
+.etk-toc-select label { min-width: 0; display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
+.etk-toc-select select { flex: 1; min-width: 0; max-width: 100%; box-sizing: border-box; }
+@media (pointer: coarse) { .etk-toc-op { min-height: 40px; } .etk-seg label, .etk-tabs button { min-height: 40px; display: inline-flex; align-items: center; } }
+
+/* Окно с листом ТК — на всю ширину экрана (макет: «окно на всю ширину»); контент листа сам не тянет окно вширь. */
+.page-window[data-size="table"]:has(.etk-sheet-shell) { width: 96vw; }
+.etk-open-sheet { display: flex; justify-content: flex-end; margin-bottom: 8px; }
+/* Панели вкладок — по ширине окна: широкая схема ПФ листается внутри своей рамки, а не раздвигает лист. */
+.etk-sheet-shell { grid-template-columns: minmax(0, 1fr); }
+.etk-sheet-shell > [role="tabpanel"] { min-width: 0; }
+
+/* Один ряд: вкладки · ревизия и тираж · переключатель · действия (окно хозяина уже показывает изделие и статус). */
+.etk-tabbar-compact { justify-content: flex-start; gap: 8px 14px; }
+.etk-compact-rev { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-right: auto; font-size: 13px; }
+.etk-tabbar-compact .etk-sheet-head-actions { margin-left: 0; }
+
+/* Окно листа — постоянной высоты: шапка и вкладки стоят на месте, внутри прокручивается только панель вкладки. */
+.page-window:has(.etk-sheet-shell) { height: var(--pw-max-h); display: flex; flex-direction: column; overflow: hidden; }
+.page-window:has(.etk-sheet-shell) > .panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.page-window:has(.etk-sheet-shell) .tc-etk { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part:has(> .etk-sheet-shell) { display: flex; flex-direction: column; overflow: hidden; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part[hidden] { display: none; }
+.page-window .etk-sheet-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; gap: 12px; }
+.page-window .etk-sheet-shell > .etk-part { display: contents; }
+.page-window .etk-sheet-shell > .etk-part[hidden] { display: none; }
+.page-window .etk-sheet-shell > .etk-part:has(> .etk-tabbar) { display: grid; gap: 12px; flex: none; }
+.page-window .etk-sheet-shell > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-sheet-shell > [role="tabpanel"][hidden], .page-window .etk-sheet-shell > .etk-part > [role="tabpanel"][hidden] { display: none; }
+.page-window .etk-sheet-shell > .etk-part > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-sheet-shell > :not(.etk-part):not([role="tabpanel"]) { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-toc { max-height: calc(var(--pw-max-h) - 240px); }
