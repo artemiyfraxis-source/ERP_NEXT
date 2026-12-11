@@ -98,7 +98,8 @@ def test_corrugated_tube_in_a_simple_assembly_is_cut_first():
                           "wrapKind": "corrugated", "wrapArt": "Гофра ПП 16", "wrapName": "Гофра ПП 16", "wrapLen": "400"})
     operation = by_key(build(source), "insWrap")
     steps = [step["text"] for step in operation["card"]["steps"]]
-    assert steps[0] == "Отрезать гофру по длине участка по КД, рез — по впадине гофры, без острых кромок."
+    assert steps[0] == "Отрезать гофру длиной 400 мм, рез — по впадине гофры, без острых кромок."
+    assert operation["card"]["steps"][0]["tolerance"] == "±3 мм"
     assert [step["number"] for step in operation["card"]["steps"]] == [str(i) for i in range(1, len(steps) + 1)]
     assert operation["result"][0]["name"] != "Оплётка надета" and not BRAID_WORDS.search(_texts(operation))
 
@@ -272,14 +273,14 @@ def test_the_numbers_are_in_the_steps_of_the_cut_and_the_put_on():
                                      "трубка без надрывов, проколов и заломов")
     assert on[-1]["tolerance"] == "±3 мм" and on[0]["tolerance"] == ""
     assert not any("по КД" in step["text"] for step in on)
-    # A tolerance the technologist typed stays; without any length the card still says «по КД».
+    # A tolerance the technologist typed stays; without any length the step says «нет в карте», the tolerance «по КД».
     bare = deepcopy(PVC_TUBED)
     for op in bare["ops"]:
         if op.get("opKey") == "braidA1":
             op.pop("wrapLen")
             op["label"] = "Надеть трубку ПВХ X1"
     blank = _ops(build_etk(bare, CARDS))[1]["card"]["steps"]
-    assert "длина и положение трубки — по КД" in blank[-1]["text"] and blank[-1]["tolerance"] == "по КД"
+    assert "длина трубки — нет в карте, положение — по чертежу" in blank[-1]["text"] and blank[-1]["tolerance"] == "по КД"
 
 
 @pytest.mark.parametrize("config_name", ["tube", "braid"])
@@ -334,6 +335,10 @@ def test_braid_wording_is_unchanged_except_the_input_move():
     document = build_etk(BRAIDED, CARDS)
     ops = _ops(document)
     assert document["build_config"]["ops"] == BRAIDED["ops"] and document["build_config"]["route"] == BRAIDED["route"]
-    assert [step["text"] for step in ops[1]["card"]["steps"]] == [step.text for step in next(
-        card for card in CARDS if card.code == "INS_BRAID").steps]
+    # The card's words, «по КД» said by the card (etk_wording.kd_text): the braid length is the operation's own.
+    library = [step.text for step in next(card for card in CARDS if card.code == "INS_BRAID").steps]
+    texts = [step["text"] for step in ops[1]["card"]["steps"]]
+    assert len(texts) == len(library) and not any("КД" in text for text in texts)
+    assert [text for text in texts if text in library] == [text for text in library if "КД" not in text]
+    assert any("длиной 120 мм" in text for text in texts) or not any("по длине участка" in text for text in library)
     assert ops[1]["card"]["defects"] == next(card.defects for card in CARDS if card.code == "INS_BRAID")

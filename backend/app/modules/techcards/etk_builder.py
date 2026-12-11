@@ -18,7 +18,7 @@ from .domain.route import (
 )
 from .etk_marking import apply_marking, mark_length, mark_kind, TUBE_KINDS
 from .etk_heat_shrink import PLACEHOLDER as SHRINK_PLACEHOLDER, apply_requirements, material_association
-from .etk_wording import apply_card as apply_wording
+from .etk_wording import apply_card as apply_wording, put_on_context
 from .operation_cards import FORMER_PAIR_CODES, OperationCardTemplate, resolve_template_id
 from .project_cards import CUSTOM_OP
 
@@ -476,11 +476,14 @@ def _sleeve_length_text(lengths: Sequence[Decimal]) -> str:
 def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """«Ход операции» of a PVC tube (its own set: the INS_TUT / CUT_TUT_long cards speak of heat-shrink tubes) and of a
     corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card. The length the
-    config knows is said in the step with its tolerance (as the wire cuts do); «по КД» stays only without a number."""
+    config knows is said in the step with its tolerance (as the wire cuts do); without a number the step says «нет в
+    карте» (the tolerance column keeps «по КД»)."""
     kind = _sleeve_kind(op)
     if kind == "corrugated" and op.get("type") == "insWrap" and not op.get("wrapCut"):
-        cut = {"kind": "Операция", "text": "Отрезать гофру по длине участка по КД, рез — по впадине гофры, без острых кромок.",
-               "tolerance": "по КД"}
+        length = _decimal(op.get("wrapLen"))
+        piece = f"длиной {_format(length)} мм" if length > 0 else "по длине участка (нет в карте)"
+        cut = {"kind": "Операция", "text": f"Отрезать гофру {piece}, рез — по впадине гофры, без острых кромок.",
+               "tolerance": _cut_tolerance(op, [length]) if length > 0 else "по КД"}
         return [{**step, "number": str(index)} for index, step in enumerate([cut, *steps], start=1)]
     if kind != "tube":
         return steps
@@ -490,7 +493,7 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
     if op.get("type") == "cutTut":
         work = [
             ("Операция", "Включить станок. Заправить трубку ПВХ с бобины без натяжения и перекручивания.", ""),
-            ("Операция", f"Задать длину отрезка {length}." if lengths else "Задать длину отрезка L по КД.", tolerance or "по КД"),
+            ("Операция", f"Задать длину отрезка {length}." if lengths else "Задать длину отрезка L — нет в карте.", tolerance or "по КД"),
             ("Операция", "Отрегулировать зазор подающих роликов так, чтобы стенки трубки не сплющивались.", ""),
             ("Операция", "Отрезать 2–3 пробных образца (тестовый рез).", ""),
             ("Контроль", "Проверить пробные образцы: рез ровный, перпендикулярный оси трубки; надрывы, продольные надрезы и "
@@ -508,7 +511,7 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
         noun = _tube_genitive(material)
         piece = (f" {material}" if material else "") + (f", {length}" if lengths else "")
         work = [] if op.get("wrapCut") else [
-            ("Операция", f"Отрезать трубку ПВХ{piece}{'' if lengths else ' по КД'} ножницами, рез перпендикулярно оси трубки.",
+            ("Операция", f"Отрезать трубку ПВХ{piece}{'' if lengths else ' (длина — нет в карте)'} ножницами, рез перпендикулярно оси трубки.",
              tolerance or "по КД")]
         work += [
             ("Операция", f"Надеть {'отрезок ' if op.get('wrapCut') else ''}{noun}{piece} на жгут со свободного конца, до "
@@ -516,7 +519,7 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
             ("Операция", "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой.", tolerance or "по КД"),
             ("Операция", PVC_TUBE_NO_HEAT, ""),
             ("Контроль", (f"Контролировать: длина трубки {length} — рулеткой; положение на жгуте — по чертежу; " if lengths
-                          else "Контролировать: длина и положение трубки — по КД; ")
+                          else "Контролировать: длина трубки — нет в карте, положение — по чертежу; ")
              + "трубка без надрывов, проколов и заломов; изоляция проводов не повреждена.", tolerance or "по КД"),
         ]
     return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance_}
@@ -2350,12 +2353,12 @@ def _clamp_put_on_text(text: str, clamp: int, total: int) -> str:
     (резьбой к разъёму), шайба и уплотнитель — на всех сторонах (карта переписана), на части (к шагу добавлена оговорка)."""
     if clamp >= total:
         text = _PUT_ON.sub("Надеть на внешнюю оболочку кабеля гайку (резьбой в сторону разъёма), затем шайбу, уплотнитель и зажимное кольцо (конус) — "
-                           "в порядке по КД.", text)
+                           "в порядке по чертежу.", text)
         text = _SLIDE.sub("Сдвинуть гайку, шайбу, уплотнитель и зажимное кольцо по кабелю вслед за ТУТ, за зону разделки.", text)
         return _ORIENT.sub("Визуально проверить порядок и ориентацию деталей (гайка резьбой к разъёму, конус узкой частью к торцу), отсутствие вмятин, "
                            "повреждений резьбы и загрязнений.", text)
     return _PUT_ON.sub("Надеть обжимную гильзу на внешнюю оболочку кабеля — только на обжимную сторону; на прижимной стороне вместо неё надеть гайку "
-                       "(резьбой в сторону разъёма), шайбу, уплотнитель и зажимное кольцо (конус) в порядке по КД.", text)
+                       "(резьбой в сторону разъёма), шайбу, уплотнитель и зажимное кольцо (конус) в порядке по чертежу.", text)
 
 
 HEX_MISSING = "HEX не задан — по чертежу разъёма"
@@ -3115,8 +3118,8 @@ def _resolve_card(
             text = text.replace(token, replacement)
         twist = fields.get("twist")
         if isinstance(twist, Mapping):
-            text = text.replace("‹шаг›", f"{twist.get('pitch')} мм" if twist.get("pitch") else "по КД")
-            text = text.replace("‹провода›", str(twist.get("pairs") or "по КД").replace("\n", "; "))
+            text = text.replace("‹шаг›", f"{twist.get('pitch')} мм" if twist.get("pitch") else "нет в карте")
+            text = text.replace("‹провода›", str(twist.get("pairs") or "нет в карте").replace("\n", "; "))
         return text
 
     steps = []
@@ -3448,7 +3451,7 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
     if isinstance(color, Mapping) and color.get("method") != "none":
         method = {"paint": "маркером-краской", "laser": "лазерной гравировкой", "tape": "цветной лентой"}.get(str(color.get("method")), "")
         steps.append(f"Маркировать разъёмы {method}: {color.get('color', '')} ({color.get('code', '')}), "
-                     f"{int(_coax_units(op))} шт. на изделие. Материал: {color.get('art') or 'по КД'}.")
+                     f"{int(_coax_units(op))} шт. на изделие. Материал: {color.get('art') or 'нет в карте'}.")
     return steps
 
 
@@ -3462,7 +3465,7 @@ def _coax_recipe_steps(op: Mapping[str, Any], config: Mapping[str, Any]) -> list
 SHORT_CARDS = "shortCards"
 _SIDE_RU = {"A": "А", "B": "В"}
 _STO_MARKING = "СТО ФРАК-001-2026, раздел 4.6"
-_JOINT_OVERLAP = ("нахлёст — по КД; при отсутствии в КД трубка перекрывает оголённые жилы и хвостовик "
+_JOINT_OVERLAP = ("нахлёст — нет в карте; трубка перекрывает оголённые жилы и хвостовик "
                   "(ГОСТ 23592-96, п. 4.4.7)")
 
 
@@ -4006,7 +4009,7 @@ def _typed_operation(
             operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
-            operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
+            operation["card"]["steps"], "Маркировка на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
     if operation["card"] is not None and op.get("type") == "cutTut" and (media := _mark_media(op)) is not None:
         operation["card"]["steps"] = _with_mark_step(operation["card"]["steps"], _media_step_text(media, op))
         if (cover := _cover_cut(config)) is not None:
@@ -4027,8 +4030,69 @@ def _typed_operation(
         # Маркировка по КД: ход операции, дефекты, оборудование и время — по видам меток (etk_marking).
         apply_marking(operation, op, _mark_items(op), _part_quantity(config), warnings)
     apply_requirements(operation, _short_shrink_op(op, config) if short is not None else op, config)
-    apply_wording(operation["card"], op)  # the sheet's words: no «ДИ», «Полуфабрикат N», 2РМ (etk_wording)
+    if operation["card"] is not None:
+        _tube_cut_tolerance(operation["card"]["steps"], op)
+    # The sheet's words: no «ДИ», «Полуфабрикат N», 2РМ; «по КД» → the card's own value (etk_wording).
+    apply_wording(operation["card"], op, _wording_values(op, fields))
     return operation
+
+
+def _mm(value: object) -> str:
+    """«5» / «5мм» / «5,5 мм» → «5 мм», «5,5 мм»; text that is not a length — as is."""
+    text = str(value or "").strip()
+    number = re.fullmatch(r"(\d+(?:[.,]\d+)?)\s*(?:мм)?", text)
+    return f"{_format(number.group(1))} мм" if number else text
+
+
+def _ends_text(values: Mapping[str, str]) -> str:
+    """One length for one end or for equal ends; «А 5 мм, В 7 мм» for two different."""
+    known = {end: value for end, value in values.items() if value}
+    if len(set(known.values())) <= 1:
+        return next(iter(known.values()), "")
+    return ", ".join(f"{_SIDE_RU[end]} {value}" for end, value in known.items())
+
+
+def _wording_values(op: Mapping[str, Any], fields: Mapping[str, Any]) -> dict[str, Any]:
+    """What the operation's data says for the «по КД» of its card steps (etk_wording.kd_text); empty — the card lacks it.
+    The tubes are the operation's own materials only: an input row of another chain («ТУТ … нарезана») may be a tube the
+    operation does not put on."""
+    values: dict[str, Any] = {}
+    cut = str(fields.get("lengthKd") or "").strip()
+    lengths = _sleeve_lengths(op) if op.get("type") == "cutTut" else []
+    if cut:
+        values["cut"] = re.sub(r"(\d)\s*мм$", r"\1 мм", cut)
+    elif lengths:
+        values["cut"] = ", ".join(f"{_format(length)} мм" for length in lengths)
+    strip = fields.get("strip") if isinstance(fields.get("strip"), Mapping) else {}
+    by_end = {end: _mm(strip.get(f"len{end}")) if strip.get(end.lower()) else "" for end in ("A", "B")}
+    cores = {end: _mm(strip.get(f"core{end}")) for end in ("A", "B")}
+    values.update({"stripA": by_end["A"], "stripB": by_end["B"], "strip": _ends_text(by_end), "core": _ends_text(cores)})
+    if _decimal(op.get("wrapLen")) > 0:
+        values["wrap"] = f"{_format(op.get('wrapLen'))} мм"
+    values["tubes"] = put_on_context(op)[1]
+    values["pinout"] = bool(fields.get("pinout"))
+    values["marks"] = bool(fields.get("marks") or fields.get("coaxMarks") or op.get("markTexts") or op.get("marks"))
+    endpoint = _endpoint(op)
+    values["housing"] = str(endpoint.get("connArt") or endpoint.get("connName") or "").strip()
+    values["contacts"] = str(endpoint.get("termArt") or endpoint.get("termName") or "").strip()
+    return values
+
+
+# «Проверить длину L пробных образцов (тестовый рез)», «Замерить длину тестовых отрезков».
+_TUBE_LENGTH_CHECK = re.compile(r"длин\S*\s+(?:L\s+)?(?:пробн|тестов)|длин\S*\s+L\b.*тестов\S*\s+рез", re.IGNORECASE)
+
+
+def _tube_cut_tolerance(steps: list[dict[str, Any]], op: Mapping[str, Any]) -> None:
+    """A heat-shrink tube cut (CUT_TUT_*, CUT_NEYLON): its «[L КД] мм» check tolerance had no number — the lengths the
+    cut knows with the accepted tube tolerance (TUT_CUT_TOLERANCE), the technologist's own tolerance when he set one.
+    PVC / corrugated tubes have their own steps (`_sleeve_steps`)."""
+    if op.get("type") != "cutTut" or _sleeve_kind(op) in {"tube", "corrugated"} or not (lengths := _sleeve_lengths(op)):
+        return
+    tolerance = str(op.get("cutTolerance") or "").strip() or TUT_CUT_TOLERANCE
+    for step in steps:
+        if step.get("kind") == "Контроль" and str(step.get("tolerance") or "").strip() == "по КД" \
+                and _TUBE_LENGTH_CHECK.search(str(step.get("text") or "")):
+            step["tolerance"] = f"{', '.join(f'{_format(length)} мм' for length in lengths)}; {tolerance}"
 
 
 UNRESOLVED_QUANTITY = "количество результата не определено"

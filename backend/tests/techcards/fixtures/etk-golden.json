@@ -21,14 +21,14 @@
    },
    "operations": [
     "141a9ba8d34ac2248b16",
-    "fc0329d7db17a6dcb5bd",
-    "4f80f523f18d73d4f774",
-    "33f0f6152cb7b5a7366b",
-    "ac6955355a2a553f7aa6",
-    "a9dcfd9336eefb008f81",
-    "6f2ee9e86e9d24f88fd7",
-    "048dc4d5445326201de7",
-    "3b2dad36aa4ea36a6162"
+    "51ac1fab101a5243b13d",
+    "fbecf811bc7fa880cd6c",
+    "e5bd556be65d353ead75",
+    "5431c74c9fa030dc2e1c",
+    "4e42c0d4b9ccc8b0843e",
+    "82a145c91869a61c9ab2",
+    "e22664067febbd297c2b",
+    "56c13b8e4cc77386fc82"
    ]
   },
   "591К.5-КБ2": {
@@ -53,14 +53,14 @@
    "operations": [
     "e3c482d761f395c04b2d",
     "93e0595bd724c9be212d",
-    "17bd1c9a09358bc74670",
-    "0902a435099f939c1339",
-    "23bb143cbb5c689fb8bb",
+    "5ee48df55f47dabcca68",
+    "90d843839acd73b5605e",
+    "371c71cec203aae48913",
     "9e107c77966e8b3b4ad0",
     "22fc7b0df9c1ef810e67",
-    "40acb09f9caf721544ea",
-    "d4b9071512933f9fc207",
-    "0f44dd817cac5b492c15"
+    "ac2fde8f647de49d98cc",
+    "58bfc7a8add03bef0eb8",
+    "63ec083687dc87115176"
    ]
   },
   "708К.2-КБ1": {
@@ -84,20 +84,20 @@
    },
    "operations": [
     "a2e6710f33e1500b4fb1",
-    "12872c5e88aa866d049f",
-    "20535e345827d1256c76",
-    "6fc19aec932925b2447b",
-    "feeabc394759114e330f",
+    "c6dbf0653d21960c4d31",
+    "b9fffeceae2e915f1adc",
+    "35098bd6e75444ebe367",
+    "060154babf136ac61dcf",
     "7b5ee5324ccf5df10a3d",
     "c994fc5caf70693c2500",
-    "80d3b1c3b95d26940dcd",
-    "297fd5f14797c242283d",
-    "fe096cf01a81ba58cbe5",
-    "6c8d100e60d081de95e8",
-    "0ef0ec2ab7a0a449e2b1",
+    "b01cb1fff052d372231e",
+    "2e57e4abb29daa0ecee9",
+    "e0031d73ea9a0437cccd",
+    "90828b4b606f79be486a",
+    "e2987fbc95faee431b97",
     "23662d4f58923870b82e",
     "41b6553b471b5f89175f",
-    "cd14f0b8b3cd3a0e1c97"
+    "158fa2bcf5f5c1f74b67"
    ]
   },
   "708К.2-КБ1 без длины": {
@@ -121,20 +121,20 @@
    },
    "operations": [
     "a2e6710f33e1500b4fb1",
-    "12872c5e88aa866d049f",
-    "20535e345827d1256c76",
-    "6fc19aec932925b2447b",
-    "feeabc394759114e330f",
+    "c6dbf0653d21960c4d31",
+    "b9fffeceae2e915f1adc",
+    "35098bd6e75444ebe367",
+    "060154babf136ac61dcf",
     "7b5ee5324ccf5df10a3d",
     "c994fc5caf70693c2500",
-    "80d3b1c3b95d26940dcd",
-    "297fd5f14797c242283d",
-    "fe096cf01a81ba58cbe5",
-    "6c8d100e60d081de95e8",
-    "0ef0ec2ab7a0a449e2b1",
+    "b01cb1fff052d372231e",
+    "2e57e4abb29daa0ecee9",
+    "e0031d73ea9a0437cccd",
+    "90828b4b606f79be486a",
+    "e2987fbc95faee431b97",
     "23662d4f58923870b82e",
     "41b6553b471b5f89175f",
-    "cd14f0b8b3cd3a0e1c97"
+    "158fa2bcf5f5c1f74b67"
    ]
   },
   "708К.5-КБ1": {
@@ -158,20 +158,20 @@
    },
    "operations": [
     "69fbb321b0086864258c",
-    "380b0d27f830ea0988be",
-    "c0f0dd8a650907447942",
-    "12bcbb71768e2d59fa23",
-    "1ae7d2f20846ebc659f4",
+    "074a58898ed8fd96a7ec",
+    "5b1af6951a39b11a0880",
+    "b71c8e6b572037829792",
+    "e90ee91d81dec56b75cd",
     "238dda9af14bc318eba5",
     "ab8041c89ecdd1689dd7",
-    "8bc2311199d5a6659db6",
+    "8e4e6f632d51f73ea390",
     "f307ab60789ca74d14a4",
     "383a230207ad402fdade",
     "a4283b89aa3964bb042a",
     "406ec452fc3dd3d53ce8",
     "91c2970ecde98d831c04",
     "ed7e3264ae078ac10059",
-    "a1131220389d5bf4f64a"
+    "115ba5fee9bff0f28ceb"
    ]
   },
   "708К.5-КБ1 нормы терминалов": {
@@ -195,20 +195,20 @@
    },
    "operations": [
     "69fbb321b0086864258c",
-    "380b0d27f830ea0988be",
-    "c0f0dd8a650907447942",
-    "12bcbb71768e2d59fa23",
-    "1ae7d2f20846ebc659f4",
+    "074a58898ed8fd96a7ec",
+    "5b1af6951a39b11a0880",
+    "b71c8e6b572037829792",
+    "e90ee91d81dec56b75cd",
     "837463b39d5ef0f5ad1a",
     "ab8041c89ecdd1689dd7",
-    "8bc2311199d5a6659db6",
+    "8e4e6f632d51f73ea390",
     "2351ab4899945b55950f",
     "383a230207ad402fdade",
     "b4dc6f3f1b2992200d48",
     "406ec452fc3dd3d53ce8",
     "63a17a510ceb977507f9",
     "ed7e3264ae078ac10059",
-    "a1131220389d5bf4f64a"
+    "115ba5fee9bff0f28ceb"
    ]
   },
   "720К.-КБ1": {
@@ -368,7 +368,7 @@
     "source": "44136fa355b3678a1146"
    },
    "operations": [
-    "6996c33be62791f2d5ea",
+    "fe6d394dcbf69af69b35",
     "8398370201f8865b8043",
     "38ca2f07baa4b209648a",
     "17c39f262f9b0850d00e"
@@ -394,7 +394,7 @@
     "source": "1a26f1db46d28457aaa9"
    },
    "operations": [
-    "e4783bd3f29670d680f9",
+    "2cc7f12fcf694ff3daac",
     "8398370201f8865b8043",
     "995b52da2ed3b550f7f7",
     "17c39f262f9b0850d00e"
@@ -421,11 +421,11 @@
    },
    "operations": [
     "bc34205b6799808c5856",
-    "47c89aca31b3450f7740",
-    "a8d05a3a6f7c236dc7cf",
-    "46f7260f65869c7cc68b",
-    "77c7934010782161be48",
-    "e139935765668133f2fc"
+    "96922ff9d37a3b8b649d",
+    "9b6e544f05a6d9867bba",
+    "e489e028b36ca64fa267",
+    "fb76c0ee8c4d7f60a0aa",
+    "c7968742d7deefbdbeaf"
    ]
   },
   "коаксиал": {
@@ -495,7 +495,7 @@
     "source": "44136fa355b3678a1146"
    },
    "operations": [
-    "36b261e0871ca79c79e2",
+    "788ebd0c751dafe5a764",
     "0eb7e8662c9e631dbf9a"
    ]
   },
@@ -519,7 +519,7 @@
     "source": "44136fa355b3678a1146"
    },
    "operations": [
-    "0d14e481aa82fa9deb9f",
+    "b2d001a722ab877083ef",
     "8229f5dd14ffc71f8b24"
    ]
   },
