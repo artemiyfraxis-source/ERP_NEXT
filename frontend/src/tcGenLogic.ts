@@ -1114,6 +1114,8 @@ export function findWireMark_<M extends { norm: string }>(s: string, marks: M[])
   return null;
 }
 export function isRjConn_(c: Comp) { return /8p8c|rj[\s-]*45/i.test(`${c.art || ""} ${c.name || ""}`); }
+/** Начало предупреждения «нет распиновки» — по нему `autoConfig` пакетной генерации не выдаёт карту (tcGenBatch). */
+export const NO_PINOUT_ = "Нет распиновки";
 function endpointOpKey_(side: Side, ordinal: number, kind: "prs" | "ins" | "solder") {
   const base = side + ordinal;
   if (kind === "solder") return "solderConn" + base;
@@ -3913,6 +3915,31 @@ export function makeGen(D: GenData, S: GenState) {
     return getActiveOps().filter((op) => op.type === "cutWireStrip" && /^CUT_(?:COAX|CABLE)\+/.test(op.tmplHint || "") && !op.machine)
       .map((op) => `${op.label}: Ø кабеля неизвестен — станок резки выберет мастер`);
   }
+  /** 12.12: монтаж терминалов в разъём, где у проводов нет номеров гнёзд — все или часть (проект 663К.2: ЭТК выданы с «Распиновки нет в карте»).
+   *  Правило одно с сервером (etk_builder `_pinout_warnings`): одна штука (гнездо и так ясно) и RJ (порядок жил) молчат; обжим и пайка
+   *  разъёма не проверяются. Текст начинается с `NO_PINOUT_` — по нему пакетная генерация не выдаёт карту. */
+  function pinoutWarnings_(): string[] {
+    const active = activeWires_();
+    return getActiveOps().flatMap((op) => {
+      const ep = op.type === "insTerm" && op.epId ? epById_(op.epId) : null;
+      if (!ep) return [];
+      const conn = ep.connId ? getCompById(ep.connId) : null;
+      if (conn && isRjConn_(conn)) return [];
+      const routed = new Set(routedWireIdxs_(ep));
+      const wires = active.filter((w) => routed.has(w.idx));
+      if (wires.reduce((sum, w) => sum + endUnits_(ep, w), 0) <= 1) return [];
+      // Силовая пара (один-два провода от 1,0 мм²): полярность — цветом провода, номеров гнёзд карта не ждёт (как на сервере).
+      const section = (w: WireEntry) => { const c = getCompById(w.compId); const m = /(?<![\p{L}\d_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\d_,.])/u.exec(c ? c.art || c.name || "" : ""); return m ? Number(m[1].replace(",", ".")) : null; };
+      if (wires.length > 0 && wires.length <= 2 && wires.every((w) => (section(w) ?? 0) >= 1)) return [];
+      const pinned = (w: WireEntry) => (topologyOn_() ? physicalPinsAt_(ep, w).some((p) => !isShieldPos_(w, p.end.unit))
+        : corePinsOf_(ep, w.idx).some((p, k) => p != null && !isShieldPos_(w, k)));
+      const missing = wires.filter((w) => !pinned(w)).length;
+      if (!missing) return [];
+      const art = conn ? conn.art || conn.name || "" : "";
+      const where = `${endKey_(ep)}${ep.label ? ` «${ep.label}»` : ""}${art ? ` (${art})` : ""}`;
+      return [`${NO_PINOUT_} — разъём ${where}: провода без номеров гнёзд (${missing} из ${wires.length})`];
+    });
+  }
   /** Метка-трубка из состава с номером изделия при маркираторе с резкой (ревью 10.12): его очередь номер не подставляет. */
   function markSerialPrinterWarnings_(): string[] {
     if (!S.mark || markPrinter_() === "portable") return [];
@@ -5394,12 +5421,12 @@ export function makeGen(D: GenData, S: GenState) {
     }
     const finalCfg = { ...cfg, ops };
     return { cfg: finalCfg, error: "", unusedKit: unusedKitRows_(finalCfg), warnings: checkTerminalFit_().concat(bomWarnings_(cfg), connections_().warnings, twistDiaWarnings_(), twistCheck.warnings,
-      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_()) };
+      markPhaseConflicts_(), kdMarkDiaWarnings_(), markSerialPrinterWarnings_(), rotaryMachineWarnings_(), cableCardWarnings_(), coreColorWarnings_(), pinoutWarnings_()) };
   }
 
   return {
     physicalAt_, physicalPinsAt_, physicalConnections_, topologyProblems_,
-    getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, endpointsOnSide_,
+    getCompById, bomLists, wireComps_, wireCores_, isJacketedCable_, activeWires_, routedWireIdxs_, connections_, shieldCaseLinks_, cableCardWarnings_, pinoutWarnings_, endpointsOnSide_,
     cableRecOf_, isUlMulticore_, wireScreened_, unitCount_, coreColors_, refCoreColors_, coreColorWarnings_, corePinsOf_, endUnits_, cableEnds_, shieldCount_, isShieldPos_, shieldPinsAt_,
     endpointOrdinal_, epPer_, epDoublePins_, epStripLen_, findTerRecord_, isComplex_, lugTypes_, tailLugType_, tailLugPlan_, crimpCutSides_, crimpCutSideNote_, crimpCutEnabled_, crimpCutSideSelected_, batchWires_,
     crimpCutTin_, crimpCutMinWires_, crimpTinNoApplicator_, crimpCutBatchNote_, crimpCutBatchLines_, checkTerminalFit_,

@@ -152,7 +152,10 @@ def test_converted_assembly_builds_the_same_operations_through_the_manual_path(c
     # The same warnings. Within each kind the order is the operation order on both paths; only the interleaving of
     # kinds differs («Ручная сборка» lists missing time norms after all card checks, the generator per operation).
     missing = lambda warnings: [text for text in warnings if text.endswith(": не задана норма времени")]  # noqa: E731
-    rest = lambda warnings: [text for text in warnings if not text.endswith(": не задана норма времени")]  # noqa: E731
+    # «нет распиновки» (12.12): only the generator writes the marks it reads (`wireSources`); the converted assembly
+    # is a hand-made one and never carries a pinout, so only the typed path says it.
+    rest = lambda warnings: [text for text in warnings if not text.endswith(": не задана норма времени")  # noqa: E731
+                             and "нет распиновки" not in text]
     assert missing(manual["warnings"]) == missing(typed["warnings"])
     assert rest(manual["warnings"]) == rest(typed["warnings"])
 

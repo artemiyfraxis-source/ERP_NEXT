@@ -210,10 +210,11 @@ describe("ревью #1278: опрессовка, «Клемма» без БД.�
     const D = named({ ...data(kit713), templates: templates.filter((t) => t.id !== "prs") });
     const result = autoConfig(D);
     expect(result.error).toBe("");
-    expect(result.hold).toBe("Состав КБ не вошёл в операции: SXH-001T-P0.6 × 8 — контакт");
+    // Пакетная форма контакты не раздаёт: «нет распиновки» (12.12) держит карту и само по себе — здесь это вторая фраза hold.
+    expect(result.hold).toMatch(/^Состав КБ не вошёл в операции: SXH-001T-P0\.6 × 8 — контакт\. Нет распиновки: /);
     expect(result.config?.[KIT_NOT_IN_OPERATIONS_KEY_]).toEqual(["SXH-001T-P0.6 × 8 — контакт"]);
     const clean = autoConfig(named(data(kit713)));
-    expect(clean.hold).toBeUndefined();
+    expect(clean.hold ?? "").not.toContain("Состав КБ");
     expect(clean.config).not.toHaveProperty(KIT_NOT_IN_OPERATIONS_KEY_);
   });
 
