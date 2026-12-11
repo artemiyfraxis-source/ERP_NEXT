@@ -637,7 +637,8 @@ describe("cut of tubes (owner 16.10, 713К.4 КБ1: no picture)", () => {
     expect(svg).toContain("ТТК 8/2мм ×3 · 15 мм");
     expect(svg).toContain("ТТК 12/4мм ×2 · 25 мм");
     expect(svg.match(/<rect /g)?.length).toBeGreaterThanOrEqual(6);
-    expect(etkFigure(cut)).toBe(svg);
+    // Лист «У станка» рисует резку трубок по рендеру 09 (etkFigures.ts); прежняя планка остаётся в блоке «Результат».
+    expect(etkFigure(cut)).toContain('data-fig="tubecut"');
   });
 
   it("marking op PRINT_MARK_TUBE (old code INS_MARK_TUBE_AUTO in issued ETKs too): light tubes with the printed text ON the tube, no dark fill (owner 17.10)", () => {
