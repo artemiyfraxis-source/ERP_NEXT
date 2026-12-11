@@ -36,7 +36,7 @@ it("is silent when every wire has its cavity", () => {
 
 it("holds the batch card that has the warning, and only that one", () => {
   const warnings = makeGen(D, initState(D)).pinoutWarnings_();
-  expect(pinoutHold(warnings)).toMatch(/^Нет распиновки: разъём А1 \(XHP-2\): провода без номеров гнёзд \(2 из 2\)/);
+  expect(pinoutHold(warnings)).toMatch(/^Нет распиновки у разъёма А1 \(XHP-2\), В1 \(XHP-2\) — откройте в генераторе и задайте гнёзда$/);
   expect(pinoutHold(["Что-то другое"])).toBe("");
 });
 

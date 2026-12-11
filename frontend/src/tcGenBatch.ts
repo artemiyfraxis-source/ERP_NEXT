@@ -90,7 +90,8 @@ export function generatorData(refs: Refs, bom: BatchBom): GenData {
  *  генерация держит её в черновике. Пустая строка — держать нечего. */
 export function pinoutHold(warnings: string[]): string {
   const found = warnings.filter((text) => text.startsWith(NO_PINOUT_));
-  return found.length ? `${NO_PINOUT_}: ${found.map((text) => text.slice(NO_PINOUT_.length + 3)).join("; ")}` : "";
+  const connectors = found.map((text) => text.slice(`${NO_PINOUT_} — разъём `.length).split(": ")[0]);
+  return found.length ? `${NO_PINOUT_} у разъёма ${connectors.join(", ")} — откройте в генераторе и задайте гнёзда` : "";
 }
 
 /** Форма, открытая на сборке и ни разу не тронутая: засев, залипание шаблонов, «Создать техкарты». Неверное число — ошибка,
