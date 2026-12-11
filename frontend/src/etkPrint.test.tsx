@@ -321,3 +321,12 @@ it("prints the signatures as a fixed 3×2 grid and keeps the revision on its own
   expect(html).toContain("<th>Задание выполнил</th><th>Задание принял</th><th>ОТК провёл</th>");
   expect(html).toContain('<p class="sign">Ревизия 1</p>');
 });
+
+it("печать: номер проекта берётся из карты, когда в паспорте комплекта он пуст (так у выданных карт)", () => {
+  const card = techcard({});
+  (card.document as { kit: Record<string, unknown> }).kit = { project: "", item: "", index: "КБ1", name: "Жгут", part_quantity: "700" };
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
+  expect(html).toContain("ТК.614К.1.КБ1");
+  expect(html).toContain("ТК.614К.1.КБ1.01");
+  expect(html).not.toContain(">ТК.КБ1");
+});
