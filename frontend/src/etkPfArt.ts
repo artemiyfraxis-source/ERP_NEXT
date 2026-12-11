@@ -65,6 +65,8 @@ function svg(width: number, height: number, body: string): string {
     // Сетка оплётки ветви — прозрачная: свитая пара под ней видна в своих цветах.
     `<pattern id="pfMesh" width="8" height="8" patternUnits="userSpaceOnUse"><rect width="8" height="8" fill="#9aa1a6" opacity=".22"/>` +
     `<path d="M0,0 L8,8 M8,0 L0,8" stroke="#4b5257" stroke-width="1" opacity=".6"/></pattern>` +
+    `<pattern id="pfRib" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="6" height="6" fill="#d9dfe2"/>` +
+    `<path d="M3,0 V6" stroke="#4b5257" stroke-width="2"/></pattern>` +
     `<pattern id="pfWrap" width="9" height="9" patternUnits="userSpaceOnUse" patternTransform="rotate(35)"><rect width="9" height="9" fill="#26292c"/>` +
     `<line x1="0" y1="0" x2="0" y2="9" stroke="#5b6166" stroke-width="2"/></pattern></defs>` + body + "</svg>";
 }
@@ -108,9 +110,28 @@ export function etkConfigOp(document: Row | null | undefined): (operation: Row) 
 
 type Kind = "splice" | "braid" | "wrap" | "tube" | "mark" | "twist";
 
-/** Вид операции для рисунка ПФ: сросток, слой на пучке или ничего (у остальных свой эскиз в etkDraw). */
-function kindOf(operation: Row): Kind | null {
+/** Рукав, который надевают на жгут: оплётка, трубка ПВХ или гофра — по строке генератора (`wrapKind`; у ЭТК тот же код карты
+ *  INS_TUT у трубки ПВХ и у термоусадки, поэтому по коду их не различить); не рукав — "". */
+export function etkSleeveOf(own: Row): "" | "braid" | "tube" | "corrugated" {
+  const kind = str(own.wrapKind);
+  return kind === "braid" || kind === "tube" || kind === "corrugated" ? kind : "";
+}
+
+/** Позиции операций ПФ, нарисованные на эскизе операции «У станка»: надевание рукава (трубка ПВХ, гофра, оплётка) — только
+ *  то, что уже на жгуте к этой операции (усадка и маркировка, надеваемые позже в том же ПФ, не рисуются готовыми); у прочих
+ *  операций — весь ПФ. */
+export function etkPfOpsShown(positions: number[], position: number, own: Row): number[] {
+  return etkSleeveOf(own) ? positions.filter((at) => at <= position) : positions;
+}
+
+/** Слово на рисунке: «оплётка», «трубка ПВХ», «гофра». */
+const SLEEVE_WORD = { braid: "оплётка", tube: "трубка ПВХ", corrugated: "гофра" } as const;
+
+/** Вид операции для рисунка ПФ: сросток, слой на пучке или ничего (у остальных свой эскиз в etkDraw). `own` — строка
+ *  генератора той же операции: рукав (оплётка, трубка ПВХ, гофра) — слой «оплётка» своего вида, а не термоусадка по коду. */
+function kindOf(operation: Row, own: Row = {}): Kind | null {
   const type = str(operation.type), code = str(operation.code).toUpperCase();
+  if (etkSleeveOf(own)) return type === "cutTut" ? null : "braid";
   if (type === "splice" || /WELD|SPLICE/.test(code)) return "splice";
   if (/BRAID/.test(code)) return "braid";
   if (type === "insMark" || /MARK/.test(code)) return "mark";
@@ -135,11 +156,15 @@ function material(row: Row): string {
   return (str(row.art) || str(row.name)).split(/,\s+/)[0].trim();
 }
 
-type Layer = { kind: Exclude<Kind, "splice">; label: string; note: string; text: string };
+type Layer = { kind: Exclude<Kind, "splice">; label: string; note: string; text: string; sleeve?: "braid" | "tube" | "corrugated" };
 
 /** Слои операции на пучке: материал и его длина на изделие; маркировка — метка на строку КД (надпись — из меток). */
-function layersOf(operation: Row, kind: Exclude<Kind, "splice">, batch: number): Layer[] {
+function layersOf(operation: Row, kind: Exclude<Kind, "splice">, batch: number, own: Row = {}): Layer[] {
   const parts = rows(operation.components);
+  const sleeve = etkSleeveOf(own);
+  if (kind === "braid" && sleeve && sleeve !== "braid") {
+    return [{ kind, sleeve, label: SLEEVE_WORD[sleeve], note: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch), text: "" }];
+  }
   if (kind === "mark") {
     const marks = rows(obj(operation.fields).marks);
     if (marks.length) {
@@ -165,7 +190,7 @@ export function pfLayersSvg(layers: Layer[]): string {
   let body = `<rect x="${x0 - 8}" y="${cy - 6}" width="${x1 - x0 + 16}" height="12" rx="5" fill="#6b7c86" stroke="${INK}" stroke-width=".8"/>`;
   shown.forEach((layer, index) => {
     const x = x0 + index * (slot + gap), mid = x + slot / 2, chars = Math.max(8, Math.floor(slot / 7.4));
-    if (layer.kind === "braid") body += `<rect x="${x}" y="${cy - 12}" width="${slot}" height="24" rx="6" fill="url(#pfBraid)" stroke="${INK}" stroke-width=".9"/>`;
+    if (layer.kind === "braid") body += `<rect data-part="${layer.sleeve === "tube" ? "pvc-tube" : layer.sleeve === "corrugated" ? "corrugated" : "braid"}" x="${x}" y="${cy - 12}" width="${slot}" height="24" rx="6" fill="${layer.sleeve === "tube" ? "#cfd8dc" : layer.sleeve === "corrugated" ? "url(#pfRib)" : "url(#pfBraid)"}" stroke="${INK}" stroke-width=".9"/>`;
     if (layer.kind === "wrap") body += `<rect x="${x}" y="${cy - 11}" width="${slot}" height="22" rx="3" fill="url(#pfWrap)" stroke="${INK}" stroke-width=".9"/>`;
     if (layer.kind === "tube") body += `<rect x="${x + slot * 0.2}" y="${cy - 11}" width="${slot * 0.6}" height="22" rx="6" fill="#2f3b40" stroke="${INK}" stroke-width=".9"/>`;
     if (layer.kind === "mark") {
@@ -214,7 +239,7 @@ export type PfBranch = {
   /** Цвет каждой строки `wires` (hex; у многожильного кабеля — по жиле); пусто — по наименованию. */
   colors?: string[];
   twist: { pairs: string[][]; pitch: string } | null;
-  braid: { label: string; len: string } | null; wrap: { label: string; len: string } | null;
+  braid: { label: string; len: string; sleeve?: "braid" | "tube" | "corrugated" } | null; wrap: { label: string; len: string } | null;
   sleeve: { label: string; heat: boolean } | null; marks: Array<{ text: string; place: string }>;
 };
 
@@ -249,15 +274,18 @@ export function pfBranch(operations: Row[], source: (operation: Row) => Row, con
   const markRows = rows(config.markRows);
   operations.forEach((operation) => {
     const own = source(operation), parts = rows(operation.components);
-    const kind = own.markTube ? "mark" : kindOf(operation);
+    const kind = own.markTube ? "mark" : kindOf(operation, own);
     if (!branch.name) branch.name = str(own.branch).trim();
     if (kind === "twist") {
       const twist = obj(obj(operation.fields).twist);
       const pairs = str(twist.pairs).split("\n").map((line) => line.replace(/^\d+\)\s*/, "").split(" + ")).filter((pair) => pair.length === 2);
       branch.twist = { pairs: pairs.length ? pairs : [["", ""]], pitch: str(twist.pitch) };
     }
+    const pipe = etkSleeveOf(own);
     if (kind === "braid" || (kind === "wrap" && own.wrapKind === "braid")) {
-      branch.braid ??= { label: material({ art: own.wrapArt }) || material(parts[0] ?? {}) || "Оплётка", len: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch) };
+      branch.braid ??= pipe && pipe !== "braid"
+        ? { label: SLEEVE_WORD[pipe], len: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch), sleeve: pipe }
+        : { label: material({ art: own.wrapArt }) || material(parts[0] ?? {}) || "Оплётка", len: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch) };
     } else if (kind === "wrap") {
       branch.wrap ??= { label: material({ art: own.wrapArt }) || material(parts[0] ?? {}) || "Лента", len: mmText(own.wrapLen) || perUnit(parts[0] ?? {}, batch) };
     }
@@ -408,14 +436,16 @@ export function pfBranchSvg(branch: PfBranch): string {
     } else {
       wires += bundle(fanTo, bundleEnd, colors);
     }
-    body += `<rect data-part="braid" x="${bx.toFixed(1)}" y="${cy - 15}" width="${(braidX1 - bx).toFixed(1)}" height="30" rx="8" fill="url(#pfMesh)" stroke="${INK}" stroke-width="1"/>`;
+    // Трубка ПВХ — гладкая, гофра — с рёбрами; свитая пара под гладкой трубкой видна сквозь неё.
+    const sleeveFill = braid.sleeve === "tube" ? `#cfd8dc" fill-opacity=".45` : braid.sleeve === "corrugated" ? "url(#pfRib)" : "url(#pfMesh)";
+    body += `<rect data-part="${braid.sleeve === "tube" ? "pvc-tube" : braid.sleeve === "corrugated" ? "corrugated" : "braid"}" x="${bx.toFixed(1)}" y="${cy - 15}" width="${(braidX1 - bx).toFixed(1)}" height="30" rx="8" fill="${sleeveFill}" stroke="${INK}" stroke-width="1"/>`;
     drawSleeve();
     const markEnd = branch.marks.length ? drawMarks(branch.sleeve ? sleeveEnd + 12 : faceRight + 24) : (branch.sleeve ? sleeveEnd : faceRight);
     // Название оплётки — над свободной частью оплётки, правее метки; длина — от тыла разъёма до конца оплётки.
     const nameFrom = Math.max(markEnd + (branch.marks.length ? 50 : 0), faceRight + 20);
     body += label((nameFrom + braidX1) / 2, cy - 24, cut(braid.label, 30), 17, 700);
     if (braid.len) dimension(bx, braidX1, braid.len);
-    if (branch.wrap) body += label((bx + braidX1) / 2, cy + 66, `под оплёткой ${cut(branch.wrap.label, 24)}`, 15, 400, MUTED);
+    if (branch.wrap) body += label((bx + braidX1) / 2, cy + 66, `${braid.sleeve === "tube" ? "под трубкой" : braid.sleeve === "corrugated" ? "под гофрой" : "под оплёткой"} ${cut(branch.wrap.label, 24)}`, 15, 400, MUTED);
     if (inside) body += `<text x="${bundleEnd.toFixed(1)}" y="${cy + 88}" text-anchor="end" font-size="15" fill="${MUTED}">${esc(`свивка${twistPairs > 1 ? ` ×${twistPairs}` : ""}, ${pitchMm > 0 ? `шаг ${branch.twist!.pitch} мм` : "шаг: нет в карте"}`)}</text>`;
   } else {
     drawSleeve();
@@ -469,9 +499,12 @@ function spliceArt(operations: Row[], source: (operation: Row) => Row, config: R
   const sketches = model && names.length ? spliceSketches(model, names) : [];
   if (sketches.length) return drawn(spliceDrawing(sketches, tubeLabel));
   const count = Math.round(num(own.units)) || Math.round(num(spliceCount(topology).replace("×", ""))) || names.length || 1;
-  const size = Math.round(num(label.match(/по\s+(\d+)\s+провод/)?.[1])) || 2;
-  const shown = names.length ? names : Array.from({ length: count }, (_, index) => `С${index + 1}`);
-  return drawn(spliceDrawing(spliceSketchesPlain(shown, size, wireColors(operations)), tubeLabel));
+  // Метка операции: «2 шт по 3, 4 провода» — проводов в каждом сростке по порядку; «3 шт по 2 провода» — у всех поровну.
+  const sizes = (label.match(/по\s+(\d+(?:\s*,\s*\d+)*)\s+провод/)?.[1] ?? "").split(",").map((item) => Math.round(num(item))).filter((item) => item > 0);
+  // Названия сростков метки («X10, X9»), когда их столько же, сколько сростков, — те же, что в названии операции.
+  const labelled = str(own.branch).split(",").map((item) => item.trim()).filter(Boolean);
+  const shown = names.length ? names : labelled.length === count ? labelled : Array.from({ length: count }, (_, index) => `С${index + 1}`);
+  return drawn(spliceDrawing(spliceSketchesPlain(shown, sizes.length ? sizes : 2, wireColors(operations)), tubeLabel));
 }
 
 /** ПФ «ТУТ на месте Б»: ветви (разъёмы стороны А с цветами проводов) сходятся под одну трубку на жгуте, справа выходят
@@ -586,7 +619,7 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
   // Коаксиальная сборка: конец кабеля, собранный конец и вся сборка — свои рисунки на размер карточки (владелец 19.10).
   const coaxArt = coaxPfArt(group, operations, config, obj(document));
   if (coaxArt) return { main: { svg: coaxArt }, layers: "" };
-  const kinds = operations.map(kindOf);
+  const kinds = operations.map((operation) => kindOf(operation, source(operation)));
   const figures = operations.map((operation) => etkFigure(operation));
   // Изделие — схема жгута целиком.
   let main: PfMain | null = null;
@@ -623,7 +656,7 @@ export function etkPfArt({ group, operations, inputs = [], document, pins = {}, 
   const layers = group.final ? [] : operations.flatMap((operation, index) => {
     const kind = kinds[index];
     if (!kind || kind === "splice" || figures[index] || (kind === "tube" && kinds.includes("splice"))) return [];
-    return layersOf(operation, kind, batch);
+    return layersOf(operation, kind, batch, source(operation));
   });
   for (let index = operations.length - 1; !main && !layers.length && index >= 0; index -= 1) {
     const own = image(operations[index]);

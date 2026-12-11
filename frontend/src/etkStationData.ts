@@ -1,4 +1,4 @@
-import { ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCrimpEnds, etkEmptyCavities, etkParams, type EtkParam } from "./etkDraw";
+import { ETK_CHECK_HEIGHT, ETK_EMPTY_CAVITY, ETK_NOT_SET, crimpText, etkCardMeasures, etkCrimpEnds, etkEmptyCavities, etkParams, type EtkParam } from "./etkDraw";
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkBenchText, etkCutLengthText, etkOpKind, etkSplitTolerance, type EtkCheckRow } from "./etkSheetModel";
@@ -168,7 +168,9 @@ export function etkStationNumbers(operation: Row): StationNumbers {
     });
     matrix = { columns: perWire.map((item) => item[0]), rows: [...groups.values()].map((group) => ({ name: joinNames(group.names), values: group.values })) };
   }
-  return { rows: out, matrix };
+  // Высоту обжима, которую карта не измеряет («…измерить невозможно») и числа которой нет, не показывают: это не пробел карты.
+  const dropHeight = kind === "crimp" && !etkCardMeasures(operation, ETK_CHECK_HEIGHT);
+  return { rows: dropHeight ? out.filter((item) => !(item.what === "Высота обжима" && item.kind === "gap")) : out, matrix };
 }
 
 /** Время операции для заголовка: на штуку и подготовка из `times`, на партию — сумма расчётного времени. */
@@ -269,7 +271,7 @@ export function etkStepTolerance(text: string): { tolerance: string; bench: stri
 }
 
 /** Величины, которые проверка измеряет (etkCheckRows QUANTITIES). */
-const MEASURED_WHAT = /^(?:Длина реза|Зачистка|Лужение|Высота обжима|Отрыв)/;
+const MEASURED_WHAT = /^(?:Длина реза|Длина отрезка|Длина и положение|Зачистка|Лужение|Высота обжима|Отрыв)/;
 
 /** Норма строки проверки как её видят у станка: измеряемая — как есть; ссылка — по-цеховому; величину проверяют, а числа в
  *  карте нет — пробел технолога («нет в карте»); «не задано» — предупреждение. */

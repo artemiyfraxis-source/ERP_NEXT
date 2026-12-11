@@ -23,7 +23,7 @@ import { poolSetupParts, setupUnitLabel } from "./equipmentPool";
 import { etkMarkLabelsPage, etkPrintPages, operationKeyOf } from "./etkPrint";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
 import { etkPartSource, etkPfGroups, etkRouteDiagram, etkRouteOf, etkSemiSource, etkSourceLines, formatDuration, type EtkPfGroup } from "./etkRoute";
-import { etkConfigOp, etkPfArt, type PfArt } from "./etkPfArt";
+import { etkConfigOp, etkPfArt, etkPfOpsShown, type PfArt } from "./etkPfArt";
 import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSub, opCode, reviewNoteText } from "./etkDocOps";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
@@ -539,6 +539,7 @@ function PfArtView({ art }: { art: PfArt }) {
 function stationPfArt(card: ProjectTechcard, list: EtkOperation[], position: number, image: (item: EtkOperation) => string): { group: EtkPfGroup; art: PfArt } | null {
   const route = etkRouteOf(card.document);
   const operation = list[position - 1];
+  const source = etkConfigOp(card.document);
   if (!route || !operation || etkFigure(operation as Record<string, unknown>)) return null;
   const parts = Number(String(record(card.document?.kit).part_quantity ?? "").replace(",", ".")) || 1;
   const group = etkPfGroups(route, list, parts).find((entry) => entry.ops.includes(position));
@@ -546,7 +547,11 @@ function stationPfArt(card: ProjectTechcard, list: EtkOperation[], position: num
   const box = etkRouteDiagram(route).columns.flatMap((column) => column.boxes).find((entry) => entry.key === group.key);
   const art = etkPfArt({
     group, inputs: box?.inputs.map((input) => input.text) ?? [], document: card.document, pins: harnessPins(list), batch: parts,
-    image: (item) => image(item as EtkOperation), operations: group.ops.map((at) => list[at - 1]).filter(Boolean) as Array<Record<string, unknown>>,
+    image: (item) => image(item as EtkOperation),
+    // Надевание трубки ПВХ / гофры / оплётки: на эскизе только то, что уже на жгуте к этой операции; усадка, маркировка и
+    // прочее, что надевают позже в том же ПФ, не рисуется как готовое.
+    operations: etkPfOpsShown(group.ops, position, source(operation as Record<string, unknown>))
+      .map((at) => list[at - 1]).filter(Boolean) as Array<Record<string, unknown>>,
   });
   return art && (art.main || art.layers) ? { group, art } : null;
 }
