@@ -41,7 +41,7 @@ function endLabel(end: CutEnd): { number: string; gap: boolean } {
 
 /** Резка и зачистка: строка на провод, длина в масштабе, концы А/Б увеличены, над концом — длина зачистки, под проводом
  *  размерная линия и «длина ±допуск мм». Нет проводов или ни у одного нет длины — "" (прежний эскиз). */
-export function etkFigCut(operation: Row): string {
+export function etkFigCut(operation: Row, batch = 0): string {
   const f0 = obj(operation.fields), wires = list(f0.wires).slice(0, MAX_CUT_WIRES);
   if (!/^cutWire/.test(str(operation.type)) || !wires.length || !wires.some((wire) => num(wire.length) > 0)) return "";
   const ends = etkCutEnds(operation), mixed = etkCutLengths(f0).length > 1;
@@ -77,7 +77,9 @@ export function etkFigCut(operation: Row): string {
     const y = top + i * rowH, name = wireName(wire), length = num(wire.length), color = etkWireColor(name);
     const len = length > 0 ? Math.max(length * k, minLen) : 160, xe = x0 + len;
     const usable = (end: CutEnd) => end.kind === "strip" || end.kind === "tin" || end.kind === "crimp";
-    const qty = num(wire.qty) > 0 ? `${str(wire.qty).replace(".", ",")} шт на партию` : "";
+    // `qty` провода карты — штук на изделие: на партию это qty × тираж; тираж неизвестен — «на изделие», не «на партию».
+    const per = num(wire.qty), total = Math.round(per * (batch > 0 ? batch : 1) * 100) / 100;
+    const qty = per > 0 ? `${String(total).replace(".", ",")} шт ${batch > 0 ? "на партию" : "на изделие"}` : "";
     if (mode === "dense") body += fitText(16, y + 5, name, 244, "l");
     else {
       body += fitText(16, y - 2, name, 250, "l");
@@ -100,7 +102,7 @@ export function etkFigCut(operation: Row): string {
     });
     const tol = mixed ? cutToleranceFor(f0, length) : tolerance;
     if (mode === "dense") {
-      body += length > 0 ? text(xe + 44, y + 5, `${lenLabel(str(wire.length), tol)}${qty ? ` · ${qty.replace(" на партию", "")}` : ""}`, "dim", "start", `data-cut-length="${length}"`)
+      body += length > 0 ? text(xe + 44, y + 5, `${lenLabel(str(wire.length), tol)}${qty ? ` · ${qty.replace(/ на (партию|изделие)$/, "")}` : ""}`, "dim", "start", `data-cut-length="${length}"`)
         : chip(xe + 40, y, gapText("длина"));
       return;
     }
@@ -320,7 +322,7 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
 
 /** Рисунок операции по виду; "" — данных мало или вид без нового рисунка (остаётся прежний эскиз). */
 export function etkBuiltFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
-  return etkFigSplice(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
+  return etkFigSplice(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigCut(operation, batch) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
 }
 
 export type { FigContext };

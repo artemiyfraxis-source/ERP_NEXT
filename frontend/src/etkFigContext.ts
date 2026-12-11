@@ -27,3 +27,9 @@ export function etkFigBranch(document: Row | null | undefined, operation: Row, b
 export function etkFigContext(document: Row | null | undefined, operation: Row, batch = 0): FigContext {
   return { config: obj(document?.build_config), generator: etkConfigOp(document)(operation), branch: etkFigBranch(document, operation, batch) };
 }
+
+/** Тираж для рисунков: как у сборщика карты (`_document_batch`) — `partQty` конфигурации, иначе `kit.part_quantity`; нет обоих — 0. */
+export function etkFigBatch(document: Row | null | undefined): number {
+  const own = (value: unknown) => Number(str(value).replace(",", ".").match(/\d+(?:\.\d+)?/)?.[0]) || 0;
+  return own(obj(document?.build_config).partQty) || own(obj(document?.kit).part_quantity);
+}

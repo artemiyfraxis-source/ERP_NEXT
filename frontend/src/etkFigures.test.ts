@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
+import { etkFigBatch } from "./etkFigContext";
 import { DOC_CASES, FIG_CTX, figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
 
 const dom = (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml");
@@ -8,13 +9,29 @@ const words = (svg: string) => [...dom(svg).querySelectorAll("text")].map((node)
 
 describe("рисунок резки (рендер 01)", () => {
   it("рисует провод каждой строкой своим цветом, с именем из карты, длиной, допуском и зачисткой концов", () => {
-    const svg = etkFigure(figCut());
+    const svg = etkFigure(figCut(), FIG_BATCH);
     expect(dom(svg).querySelector("parsererror")).toBeNull();
     expect(svg).toContain('data-fig="cut"');
     expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "W2 чёрный 0,5", "420 ±3 мм", "380 ±3 мм", "260 ±3 мм", "140 ±3 мм", "3,2", "5,0", "40 шт на партию"]));
     expect(svg).toContain('stroke="#d7322d"');
     expect(svg.match(/data-end="A:strip"/g)).toHaveLength(4);
     expect(chips(svg)).toEqual([]);
+  });
+
+  it("штук на партию = штук на изделие × тираж; тираж неизвестен — «на изделие»", () => {
+    const op = (qty: number) => ({ type: "cutWireStrip", fields: { wires: [{ name: "W1 красный 0,5", art: "W1 красный 0,5", length: "420", qty }], cutTolerance: "±3", strip: { a: true, lenA: "3" } } });
+    expect(words(etkFigure(op(1), 60))).toContain("60 шт на партию");
+    expect(words(etkFigure(op(2), 60))).toContain("120 шт на партию");
+    expect(words(etkFigure(op(1), 0))).toContain("1 шт на изделие");
+    expect(words(etkFigure(op(2), 0))).toContain("2 шт на изделие");
+    expect(words(etkFigure(op(2), 0)).join("|")).not.toContain("на партию");
+  });
+
+  it("тираж берётся как у сборщика: partQty конфигурации, иначе kit.part_quantity", () => {
+    expect(etkFigBatch({ build_config: { partQty: 60 }, kit: { part_quantity: "" } })).toBe(60);
+    expect(etkFigBatch({ kit: { part_quantity: "60 шт" } })).toBe(60);
+    expect(etkFigBatch({ kit: { part_quantity: "12,5" }, build_config: {} })).toBe(12.5);
+    expect(etkFigBatch({})).toBe(0);
   });
 
   it("длина провода в масштабе: короткий короче длинного", () => {

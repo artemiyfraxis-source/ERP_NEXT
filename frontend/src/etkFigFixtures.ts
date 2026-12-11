@@ -6,8 +6,9 @@ export type FigOp = Record<string, unknown>;
 
 const W = (name: string, length: number, qty = 40, extra: FigOp = {}): FigOp => ({ art: name, name, length: String(length), qty, ...extra });
 
+/** Штук на изделие — 1; на партию рисунок считает сам (1 × тираж). */
 export const FIG_CUT_WIRES = [
-  W("W1 красный 0,5", 420), W("W2 чёрный 0,5", 380), W("W4 жёлтый 0,2", 260), W("W5 зелёный 0,2", 140),
+  W("W1 красный 0,5", 420, 1), W("W2 чёрный 0,5", 380, 1), W("W4 жёлтый 0,2", 260, 1), W("W5 зелёный 0,2", 140, 1),
 ];
 
 /** 1. Резка и зачистка: четыре провода, зачистка А/Б с длинами и допуск ±3 мм. */
@@ -23,7 +24,7 @@ const MEASURE_PULL = { steps: [{ kind: "Контроль", text: "Испытан
 /** 1. Резка: у W4 нет длины, у W5 нет длины зачистки конца Б (в карте зачистка одна на операцию — см. `figCutGap`). */
 export const figCutGap = (): FigOp => ({
   type: "cutWireStrip", code: "CUT_WIRE+strip",
-  fields: { wires: [W("W1 красный 0,5", 420), W("W2 чёрный 0,5", 380), W("W4 жёлтый 0,2", 0), W("W5 зелёный 0,2", 140)].map((wire) => (wire.length === "0" ? { ...wire, length: "" } : wire)),
+  fields: { wires: [W("W1 красный 0,5", 420, 1), W("W2 чёрный 0,5", 380, 1), W("W4 жёлтый 0,2", 0, 1), W("W5 зелёный 0,2", 140, 1)].map((wire) => (wire.length === "0" ? { ...wire, length: "" } : wire)),
     cutTolerance: "±3", strip: { a: true, b: true, lenA: "3,2", lenB: "" } },
 });
 
