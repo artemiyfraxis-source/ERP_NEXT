@@ -81,7 +81,7 @@ describe("лист операции", () => {
   });
 
   it("отрыв: норма в проверке — «≥ N Н», как в числах; диапазон и «не менее» без изменений", () => {
-    const pull = (value: string) => etkCheckNorm({ number: "1", what: "Отрыв", kind: "", tool: "", norm: value, reference: "", measured: true });
+    const pull = (value: string) => etkCheckNorm({ number: "1", what: "Отрыв", kind: "", tool: "", norm: value, reference: "", note: "", measured: true });
     expect(pull("29,4 Н").text).toBe("≥ 29,4 Н");
     expect(pull("30 Н").text).toBe("≥ 30 Н");
     expect(pull("25–30 Н").text).toBe("25–30 Н");
