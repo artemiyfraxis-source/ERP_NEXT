@@ -78,7 +78,10 @@ export function etkFigWrap(operation: Row, ctx: FigContext = {}): string {
   const top = 92, sc = scene(ctx.branch, items, top);
   const x = sc.xs, w = Math.max(160, 750 - x), mid = x + w / 2, h = sc.bottom - sc.top - 10;
   const fill = kind === "tube" ? "rgba(29,79,145,.14)" : kind === "corrugated" ? "url(#figRib)" : "url(#figBraid)";
-  let s = fitText(FIG_W / 2, 28, `Надеть ${WRAP_WORD[kind]}${material ? `: ${material}` : ""}${kind === "tube" ? ", со свободного конца" : ""}`, 900, "b", "middle");
+  // Название материала из карты уже называет вид («Трубка ТВ-50 ПВХ…», «Гофра…», «Оплётка…») — вид вторым разом не пишется.
+  const named = /^(?:трубк|гофр|опл[её]тк)/i.test(material);
+  const what = material ? (named ? `Надеть: ${material}` : `Надеть ${WRAP_WORD[kind]}: ${material}`) : `Надеть ${WRAP_WORD[kind]}`;
+  let s = fitText(FIG_W / 2, 28, `${what}${kind === "tube" ? ", со свободного конца" : ""}`, 900, "b", "middle");
   if (!material) s += chip(24, 52, gapText("материал"));
   s += sc.body;
   s += `<rect data-part="${WRAP_PART[kind]}" x="${f(x)}" y="${top - 6}" width="${f(w)}" height="${h}" rx="12" fill="${fill}"${kind === "tube" ? "" : ' fill-opacity=".82"'} stroke="${TEAL}" stroke-width="2.4"${length ? "" : ' stroke-dasharray="6 4"'}/>`;

@@ -259,7 +259,7 @@ describe("рисунок защитного рукава на жгут (ренд
     expect(svg).toContain('data-fig="wrap"');
     expect(svg).toContain('data-part="pvc-tube"');
     expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "W2 чёрный 0,5", "W4 жёлтый 0,2", "W5 зелёный 0,2", "120 мм", "X1", "А6"]));
-    expect(words(svg).join("|")).toContain("Надеть трубку ПВХ: Трубка ПВХ Ø 8 прозрачная");
+    expect(words(svg).join("|")).toContain("Надеть: Трубка ПВХ Ø 8 прозрачная");
     expect(words(svg).join("|")).toContain("уже на жгуте: колодка X1, метка А6");
     expect(svg).toContain('stroke="#d7322d"');
     expect(chips(svg)).toEqual([]);
