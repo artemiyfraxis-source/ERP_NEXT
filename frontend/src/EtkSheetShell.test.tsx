@@ -272,3 +272,10 @@ describe("оглавление и нижняя полоса окна", () => {
     expect(screen.queryByRole("button", { name: "Загрузить картинку эскиза" })).toBeNull();
   });
 });
+
+it("etkPfShortName cuts a generator's PF name to its first clause", async () => {
+  const { etkPfShortName } = await import("./EtkSheetShell");
+  expect(etkPfShortName("Сторона А собрана: провода вставлены в разъём Molex 39012140")).toBe("Сторона А собрана");
+  expect(etkPfShortName("Провода нарезаны: ПВАМ 1,5 белый — 7 шт по 264 мм; ПВАМ 1,5 черный")).toBe("Провода нарезаны");
+  expect(etkPfShortName("Жгут питания стойки")).toBe("Жгут питания стойки");
+});

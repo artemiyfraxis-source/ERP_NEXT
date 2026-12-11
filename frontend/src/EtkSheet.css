@@ -22,7 +22,7 @@
 .etk-wrap.etk-wrap-shell, .etk-sheet .etk-wrap.etk-wrap-shell { grid-template-columns: minmax(220px, 260px) minmax(0, 1fr); gap: 18px; }
 .etk-sheet .etk-wrap.etk-wrap-shell:has(> .etk-toc-select) { grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .etk-toc { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 96px); overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); font-size: 13px; }
-.etk-toc-pf { margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
+.etk-toc-pf { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin: 12px 8px 4px; font-size: 12px; font-weight: 600; color: var(--muted-foreground); }
 .etk-toc-group:first-child .etk-toc-pf { margin-top: 6px; }
 .etk-toc-op { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font-size: 13px; }
 .etk-toc-op:hover { background: var(--accent); }
@@ -47,7 +47,9 @@
 .etk-tabbar-compact .etk-mode { margin-left: auto; }
 
 /* Шапка окна листа — одна строка: заголовок, изделие, название, ред., статус, тираж; справа кнопки хозяина и ×. */
-.etk-window-head .tc-window-title { flex-wrap: nowrap; overflow: hidden; gap: 12px; align-items: baseline; }
+.etk-window-head .tc-window-title { flex-wrap: nowrap; overflow: hidden; gap: 12px; align-items: center; }
+.etk-window-head .etk-sheet-head-batch { font-size: 14px; }
+.etk-window-head { align-items: center; }
 .etk-window-head .tc-window-title h2 { font-size: 16px; flex: none; }
 .etk-window-head .etk-sheet-head-id, .etk-window-head .etk-sheet-head-batch, .etk-window-head .tc-window-title > .muted:not(.etk-sheet-head-product) { flex: none; white-space: nowrap; }
 .etk-window-head .tc-window-title .chip, .etk-window-head .tc-window-title .status-chip { flex: none; }
@@ -57,7 +59,7 @@
 .etk-sheet-footer[hidden] { display: none; }
 .etk-sheet-footer-info { min-width: 0; }
 .etk-sheet-footer-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
-.page-window .etk-sheet-shell > .etk-sheet-footer { flex: none; overflow: visible; }
+.page-window .etk-sheet-shell > footer.etk-sheet-footer:not(.etk-part):not([role="tabpanel"]) { flex: none; overflow: visible; }
 
 /* Окно листа — постоянной высоты: шапка и вкладки стоят на месте, внутри прокручивается только панель вкладки. */
 .page-window:has(.etk-sheet-shell) { height: var(--pw-max-h); display: flex; flex-direction: column; overflow: hidden; }

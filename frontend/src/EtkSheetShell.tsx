@@ -143,7 +143,12 @@ export function EtkModeSwitch({ labelled = true }: { labelled?: boolean }) {
 }
 
 export interface EtkTocItem { index: number; number: number; title: string; sub?: string; full?: string }
-export interface EtkTocGroup { key: string; heading: string; items: EtkTocItem[] }
+export interface EtkTocGroup { key: string; heading: string; items: EtkTocItem[]; /** Полный заголовок, если в оглавлении он сокращён. */ headingFull?: string }
+
+/** Заголовок ПФ в оглавлении: название до двоеточия, «;» или « — » («Сторона А собрана: провода вставлены в разъём…» → «Сторона А собрана»). */
+export function etkPfShortName(name: string): string {
+  return (name.split(/[:;]|\s[—–]\s/)[0] ?? name).replace(/\s+/g, " ").trim() || name.trim();
+}
 
 /** Оглавление операций: по ПФ схемы (заголовок как на схеме: «ПФ 2 · Трубки»), без схемы — одним списком. Операции вне
  *  блоков схемы не теряются — в конце, без заголовка. */
@@ -159,7 +164,9 @@ export function etkTocGroups<T extends { position?: number }>(route: Parameters<
   const result = groups.map((group): EtkTocGroup => {
     const items = group.ops.filter((position) => position >= 1 && position <= list.length && !placed.has(position))
       .map((position) => { placed.add(position); return item(position - 1); });
-    return { key: group.key, heading: `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim(), items };
+    const full = `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim();
+    const heading = `ПФ ${group.label}${group.name ? ` · ${etkPfShortName(group.name)}` : ""}`.trim();
+    return { key: group.key, heading, headingFull: heading === full ? undefined : full, items };
   }).filter((group) => group.items.length);
   const rest = list.map((_, index) => index).filter((index) => !placed.has(index + 1));
   if (rest.length) result.push({ key: "rest", heading: "", items: rest.map(item) });
@@ -191,7 +198,7 @@ export function EtkToc({ groups, selected, onPick }: { groups: EtkTocGroup[]; se
     return <div className="etk-toc etk-toc-select">
       <label>Операция
         <select value={selected} onChange={(event) => onPick(Number(event.target.value))}>
-          {groups.map((group) => <optgroup key={group.key} label={group.heading || "Операции"}>
+          {groups.map((group) => <optgroup key={group.key} label={group.heading || "Операции"} title={group.headingFull}>
             {group.items.map((item) => <option key={item.index} value={item.index} title={item.full}>{`${String(item.number).padStart(2, "0")} · ${item.title}`}</option>)}
           </optgroup>)}
         </select>
@@ -200,7 +207,7 @@ export function EtkToc({ groups, selected, onPick }: { groups: EtkTocGroup[]; se
   }
   return <nav className="etk-toc" aria-label="Операции листа">
     {groups.map((group) => <div key={group.key} className="etk-toc-group">
-      {group.heading && <div className="etk-toc-pf">{group.heading}</div>}
+      {group.heading && <div className="etk-toc-pf" title={group.headingFull}>{group.heading}</div>}
       {group.items.map((item) => <button key={item.index} type="button" className={item.index === selected ? "etk-toc-op on" : "etk-toc-op"}
         aria-current={item.index === selected ? "true" : undefined} onClick={() => onPick(item.index)} title={item.full && item.full !== item.title ? item.full : undefined}>
         <span className="etk-toc-n">{item.number}</span>
