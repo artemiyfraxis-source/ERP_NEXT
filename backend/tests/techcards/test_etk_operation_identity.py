@@ -16,7 +16,7 @@ from app.modules.techcards.project_cards import (
     with_operation_fingerprints,
 )
 from app.workflows.etk_refresh import Context, NOTE_PREFIX, REASON_BUILDER, evaluate
-from app.workflows.techcard_build import Refs
+from app.workflows.techcard_build import Refs, with_technology
 from tests.references.test_load_mirror import sessions  # noqa: F401
 from .test_etk_coax_fakra import FRESH, _fresh_cards
 from .test_project_cards import project_techcards_api  # noqa: F401
@@ -283,7 +283,8 @@ def test_unresolved_wire_semantics_cannot_fall_back_to_a_reused_positional_key()
 
 def legacy_braid(*, saved_kind="edit", backfill=False):
     config = deepcopy(kit("708К.2-КБ1")["config"])
-    document = etk_builder.build_etk(config, CARDS)
+    # Built as the refresh derives it (with the technology): the tube put-on names its tubes from it (etk_wording).
+    document = etk_builder.build_etk(with_technology(config, refs=Refs(None))[0], CARDS)
     assert not config["ops"][9].get("opKey")
     assert document["operations"][9]["components"][0]["art"] == "Оплетка XS-3"
     card = ProjectTechcard.create(project="708К.2", item_index="КБ1", product_name="Жгут",
