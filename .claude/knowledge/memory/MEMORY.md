@@ -93,3 +93,16 @@
 - [Finish first](finish-before-new-session.md) — No mid-task session hops; finish, then say context is full
 - [Adapter resource](adapter-resource-series-norm.md) — Series norm 500; control 12 мес/100; ADP1A +85 °C
 - [Renders first](design-renders-first.md) — Redesign = PNG mockups for approval before code
+- [Bridge duplicates](partner-bridge-duplicates.md) — Mistyped number → duplicate; 830К fix recipe
+- [Cut allowance](cut-length-allowance.md) — +10 per lug/splice end; mark tubes 6/3
+- [Portion issue](portion-issue-1to1.md) — N pieces 1:1 by norm; over-report warns
+- [Like intake = one screen](like-intake-means-one-screen.md) — Copy the model screen's structure, not just style
+- [DB lists windowed](reference-lists-windowing.md) — Preload data, keep big lists windowed; measure on prod
+- [Coordinator on Fable](coordinator-on-fable.md) — Strongest model coordinates; save limit on the fleet
+- [Walkthrough = usability](walkthrough-means-usability.md) — Press everything, judge layout and steps, propose redesign + principle
+- [Print documents](print-documents-from-laptop.md) — ERP document print on warehouse Pantum; drawings on A4; Canon paths failed
+- [Power loss](power-loss-recovery.md) — Laptop on battery kills night runs; repo repair after hard power-off
+- [Row actions](row-action-in-row-cell.md) — Action in the row's cell; wide table windows
+- [Techcards by project](techcards-project-by-project.md) — One real project per pass; fix generator gaps; judge ETK view, pictures, texts, templates
+- [Crimp norm gap](crimp-norm-nearest-plus-10.md) — No norm for the section → nearest section +10 %, marked calculated
+- [Look at windows](coordinator-looks-at-every-window.md) — Coordinator judges every after-shot before merge

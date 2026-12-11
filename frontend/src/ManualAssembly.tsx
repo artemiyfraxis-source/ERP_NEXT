@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { AutoTextarea } from "./AutoTextarea";
 import { DataTable, type DataColumn } from "./DataTable";
-import { formatMinutes, pluralBlocks } from "./etkRoute";
+import { minutesText, secondsText } from "./durationText";
+import { pluralBlocks } from "./etkRoute";
 import { PerUnit } from "./RouteDiagram";
 import { RouteCanvas, type CanvasCard } from "./RouteCanvas";
 import { CARD_KIND_LABEL, FLOW_GAP_X, GEN_CARD, GEN_SPACING, headExtra, layoutFlow, levelCount, opRowHeight, pickFlow, widestRow, type Size } from "./routeCards";
@@ -57,7 +58,7 @@ type Change = (next: (current: ManualState) => ManualState) => void;
 function normText(card: LibraryCard, opRecs: OpRec[]): string {
   const norms = cardNorms(card, opRecs);
   if (!norms) return "";
-  return [norms.op ? `${formatMinutes(norms.op)} с/шт` : "", norms.prep ? `подг. ${formatMinutes(norms.prep / 60)} мин` : ""].filter(Boolean).join(" · ");
+  return [norms.op ? `${secondsText(norms.op)} на шт.` : "", norms.prep ? `подг. ${secondsText(norms.prep)}` : ""].filter(Boolean).join(" · ");
 }
 
 /** Выбор карточки из библиотеки операций: категории чипами, поиск по названию и коду; клик по строке — карточка сразу
@@ -144,7 +145,7 @@ function KdProposalBar({ proposal }: { proposal: NonNullable<KdOffer["proposal"]
 }
 
 function normLabel(minutes: number) {
-  return minutes > 0 ? <b>{formatMinutes(minutes)} мин</b> : <b className="tone-warn">не задана</b>;
+  return minutes > 0 ? <b>{minutesText(minutes)}</b> : <b className="tone-warn">не задана</b>;
 }
 
 /** Операция ручной сборки: название, норма, параметры, результат; у своей — ход операции, контроль, оснастка;
@@ -392,7 +393,7 @@ export function ManualAssembly({ state, onChange, library, opRecs, components, p
     const gone = ops.filter((op) => op.kdGone).length;
     return {
       id: key, kind, title: name, subtitle: subtitleOf(item) || undefined, ...places.get(key)!, ...sizes.get(key)!,
-      meta: ops.length ? `${quantity}${ops.length} оп. · ${formatMinutes(minutes)} мин` : `${quantity}нет операций`,
+      meta: ops.length ? `${quantity}${ops.length} оп. · ${minutesText(minutes) || "—"}` : `${quantity}нет операций`,
       body: <>
         {ops.length > 0 && <ol className="rc-ops" aria-label={`Операции блока «${name}»`}>
           {ops.map((op) => {
@@ -406,7 +407,7 @@ export function ManualAssembly({ state, onChange, library, opRecs, components, p
                 <span className="rc-op-no">{number}</span>
                 <span className="rc-op-name">{label}</span>
                 {op.kdGone && <span className="rc-op-note" title="Этой операции больше нет в КД">нет в КД</span>}
-                <span className={time > 0 ? "rc-op-time" : "rc-op-time tone-warn"}>{time > 0 ? `${formatMinutes(time)} мин` : "нет нормы"}</span>
+                <span className={time > 0 ? "rc-op-time" : "rc-op-time tone-warn"}>{time > 0 ? minutesText(time) : "нет нормы"}</span>
               </button>
             </li>;
           })}
@@ -428,7 +429,7 @@ export function ManualAssembly({ state, onChange, library, opRecs, components, p
   return <section className="gsec full manual-assembly" aria-label="Схема сборки" onKeyDown={onKey}>
     <div className="gsec-head manual-hdr">
       <h3>Схема сборки</h3>
-      <span className="gsec-meta">{pluralBlocks(route.blocks.length)} · {ordered.length} оп.{ordered.length > 0 && <> · {formatMinutes(total)} мин на партию {partQty} шт.</>}</span>
+      <span className="gsec-meta">{pluralBlocks(route.blocks.length)} · {ordered.length} оп.{ordered.length > 0 && <> · {minutesText(total) || "—"} на партию {partQty} шт.</>}</span>
       <span className="manual-add">
         {kd && <KdButton kd={kd} />}
         <button type="button" className="secondary small" title={`Новый полуфабрикат — вход блока «${blockName}»`}
@@ -560,6 +561,6 @@ export function ManualSummary({ state, partQty, finalName, onSelect }: { state: 
         })}</ol> : <div className="tone-warn manual-summary-empty">нет операций</div>}
       </div>;
     })}
-    <div className="manual-summary-total">Всего на партию {partQty} шт.: <b>{formatMinutes(total)} мин</b></div>
+    <div className="manual-summary-total">Всего на партию {partQty} шт.: <b>{minutesText(total) || "—"}</b></div>
   </div>;
 }

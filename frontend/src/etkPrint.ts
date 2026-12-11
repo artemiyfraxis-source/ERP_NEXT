@@ -18,15 +18,19 @@ import { etkCardSourceNote } from "./etkCardSource";
 import { etkTitle } from "./etkDocOps";
 import { etkPartSource, etkPfGroups, etkPfNeed, etkPfOutput, etkRouteDiagram, etkRouteOf, etkSemiSource, formatTimeBasis, opNumber, type EtkPfRow } from "./etkRoute";
 import { hasMarkSerial, markLabelList, markSerialTemplate, type MarkSerialRange } from "./markSerial";
+import { minutesText, secondsText } from "./durationText";
 import type { PrintBlock, PrintPage } from "./print";
 
 type Row = Record<string, unknown>;
 
-const SIGN =
-  "Разработал: ____________ / ________ Дата: ______    Проверил: ____________ / ________ Дата: ______    " +
-  "Задание выполнил: ____________ / ________ Дата: ______\n" +
-  "Утвердил: ____________ / ________ Дата: ______    Задание принял: ____________ / ________ Дата: ______    " +
-  "ОТК провёл: ____________ / ________ Дата: ______";
+/** Подписи — сеткой 3×2 с фиксированными ячейками (подпись / расшифровка и дата), без переноса по словам. */
+const SIGN_CELL = "________________\n(подпись / расшифровка)\nДата: ____________";
+function signBlocks(): PrintBlock[] {
+  return [
+    ["Разработал", "Проверил", "Утвердил"],
+    ["Задание выполнил", "Задание принял", "ОТК провёл"],
+  ].map((columns) => ({ table: { columns, rows: [columns.map(() => SIGN_CELL)] } }));
+}
 
 function text(value: unknown): string {
   return value == null ? "" : String(value);
@@ -45,11 +49,17 @@ export function etkOperationTitle(operation: Row): string {
   return etkTitle(operation);
 }
 
-function head(kit: Row, revision: number, code: string): PrintBlock[] {
+/** Обозначение документа: титул — «ТК.<проект>.<КБ>», лист операции — «ТК.<проект>.<КБ>.<NN>» (NN — номер операции в
+ *  карте, две цифры). Внутренний код операции в обозначение не входит. */
+export function etkDocumentDesignation(kit: Row, position?: number): string {
+  return ["ТК", text(kit.project).replace(/\.$/, ""), text(kit.index || kit.item).trim(), position ? opNumber(position) : ""].filter(Boolean).join(".");
+}
+
+function head(kit: Row, revision: number, position?: number): PrintBlock[] {
   const project = text(kit.project);
   return [
     { table: { columns: ["ПРЕДПРИЯТИЕ", "ОБОЗНАЧЕНИЕ ДОКУМЕНТА", "РЕВИЗИЯ", "РМ"], rows: [[
-      "ООО «ЗЭП «ФРАКСИС»", `ТК.${project.replace(/\.$/, "")}${code ? `.${code}` : ""}`, String(revision), "",
+      "ООО «ЗЭП «ФРАКСИС»", etkDocumentDesignation(kit, position), String(revision), "",
     ]] } },
     { table: { columns: ["НАИМЕНОВАНИЕ ИЗДЕЛИЯ (СБОРКИ ПО КД)", "КОД ИЗДЕЛИЯ", "НОМЕР ПРОЕКТА"], rows: [[
       text(kit.name), text(kit.index), project,
@@ -70,18 +80,26 @@ function paramsTable(operation: Row): PrintBlock[] {
       const item = column.items[row];
       if (!item) return "";
       // По сечениям — строкой на сечение под подписью.
-      return item[2] ? [`${item[0]}:`, ...item[2].map(([sub, value]) => `${sub} — ${value}`)].join("\n") : `${item[0]}: ${item[1]}`;
+      // Экранная пометка «(по умолчанию)» в печати — «(типовое)»: служебного слова люди не видят.
+      const shown = (value: string) => value.replaceAll("(по умолчанию)", "(типовое)");
+      // «Время» шапки — тем же читаемым временем, что и маршрут (на экране оно в секундах и дробных минутах).
+      if (!item[2] && item[0] === "Время") {
+        const times = object(operation.times);
+        return `Время: ${secondsText(text(times.operation_seconds)) || "—"} на шт. · подгот. ${secondsText(text(times.setup_seconds)) || "—"}`;
+      }
+      return item[2] ? [`${item[0]}:`, ...item[2].map(([sub, value]) => `${sub} — ${shown(value)}`)].join("\n") : `${item[0]}: ${shown(item[1])}`;
     })) } }];
 }
 
-/** Режим пайки строками таблицы оснастки: жало и температура обязательны (значение ERP по умолчанию помечено). */
+/** Режим пайки строками таблицы оснастки: жало и температура обязательны (типовое значение в печати помечено словом «типовое»,
+ *  а не служебной пометкой). */
 function solderRows(operation: Row): string[][] {
   const mode = solderMode(operation);
   if (!mode) return [];
-  const mark = (assumed: boolean) => assumed ? " (по умолчанию ERP, уточнить)" : "";
+  const mark = (assumed: boolean) => assumed ? "типовое" : "";
   return [
-    ["Режим пайки", "", `${mode.method === "bath" ? "Паяльник" : "Жало паяльника"}: ${mode.tip}${mark(mode.tipAssumed)}`, "", "", "", ""],
-    ["Режим пайки", "", `${mode.method === "bath" ? "Температура ванны" : mode.method === "induction" ? "Нагрев" : "Температура жала"}: ${mode.temperature}${mode.tolerance ? ` (${mode.tolerance})` : ""}${mark(mode.temperatureAssumed)}`, "", "", "", ""],
+    ["Режим пайки", "", `${mode.method === "bath" ? "Паяльник" : "Жало паяльника"}: ${mode.tip}`, "", mark(mode.tipAssumed), "", ""],
+    ["Режим пайки", "", `${mode.method === "bath" ? "Температура ванны" : mode.method === "induction" ? "Нагрев" : "Температура жала"}: ${mode.temperature}${mode.tolerance ? ` (${mode.tolerance})` : ""}`, "", mark(mode.temperatureAssumed), "", ""],
   ];
 }
 
@@ -125,6 +143,13 @@ function toolingRows(items: Row[], unit?: EtkSetupUnit): string[][] {
       text(tool.norm), unitLabel(text(tool.unit)),
     ]);
   });
+}
+
+/** Норма времени строки «Расчётное время» (в карте — минуты строкой): читаемо, нет значения — «—». Не число — как есть. */
+function timeNorm(value: unknown): string {
+  const raw = text(value).trim();
+  if (!raw) return "—";
+  return Number.isNaN(Number(raw.replace(",", "."))) ? raw : minutesText(raw) || "—";
 }
 
 function pfQty(row: EtkPfRow): string {
@@ -190,7 +215,7 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     title: "Технологическая карта сборки",
     subtitle: `${text(kit.name)} · ${text(kit.project)} ${text(kit.index)} · ревизия ${revision}${revisionDate ? ` от ${revisionDate}` : ""}`,
     blocks: [
-      ...head(kit, revision, ""),
+      ...head(kit, revision),
       // Полуфабрикаты — таблицей под шапкой, как боксы схемы ПФ на экране.
       ...pfTable(route, operations, batch),
       ...(linkSvg ? [{ heading: "Схема связей" }, { figure: linkSvg }] as PrintBlock[] : []),
@@ -199,13 +224,13 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
       ...(tubes.length ? [{ heading: "Размещение трубок" }, { table: { columns: ETK_TUBE_COLUMNS, rows: tubes } }] as PrintBlock[] : []),
       { heading: "Маршрут" },
       { table: {
-        columns: ["№", "Код", "Операция", "Разъём / сторона", "Время операции, с", "Подгот., с"],
+        columns: ["№", "Обозначение", "Операция", "Разъём / сторона", "Время операции", "Подготовка"],
         rows: operations.map((operation, index) => {
           const times = object(operation.times);
           return [
-            text(operation.position || index + 1), text(operation.code),
+            text(operation.position || index + 1), etkDocumentDesignation(kit, Number(operation.position) || index + 1),
             etkOperationTitle(operation) + (operation.edited ? " (правлена)" : ""), text(operation.connector),
-            text(times.operation_seconds) || "не задано", text(times.setup_seconds),
+            secondsText(text(times.operation_seconds)) || "—", secondsText(text(times.setup_seconds)) || "—",
           ];
         }),
       } },
@@ -218,8 +243,9 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
           ]),
         } },
       ] as PrintBlock[] : []),
+      ...signBlocks(),
     ],
-    sign: `${SIGN}\nРевизия ${revision}`,
+    sign: `Ревизия ${revision}`,
   };
   const pages = operations.map((operation, index): PrintPage => {
     const opCard = object(operation.card);
@@ -257,12 +283,12 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
     const figure = etkFigure(operation) + sketchImg(sketches[operationKeyOf(operation)]);
     const labelResult = etkLabelResult(operation, serial);
     const result = numbered(labelResult ? [labelResult] : rows(operation.result), (item) => [text(item.name), text(item.norm), "", unitLabel(text(item.unit))]);
-    const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : text(item.name), text(item.norm) || "не задано", ""]);
+    const time = numbered(etkTimeRows(operation), (item) => [labelResult && rows(operation.result).some((row) => row.name === item.name) ? labelResult.name : text(item.name), timeNorm(item.norm), ""]);
     return {
       title: `Операция ${text(operation.position || index + 1)}. ${etkOperationTitle(operation)}${operation.connector ? ` — ${text(operation.connector)}` : ""}`,
       subtitle: etkCardSourceNote({ card_source: text(operation.card_source), card_changed_at: text(operation.card_changed_at) }),
       blocks: [
-        ...head(kit, revision, text(operation.code)),
+        ...head(kit, revision, Number(operation.position) || index + 1),
         ...paramsTable(operation),
         { text: text(opCard.safety) },
         section("Вход"),
@@ -290,10 +316,11 @@ export function etkPrintPages(card: ProjectTechcard, revisions: TechcardRevision
             ...table(labels?.columns ?? markColumns, marks),
             ...(labelResult ? [{ text: `Итого: ${labelResult.summary}` }] : []),
           ]),
-          ...table(["№", "Расчётное время", "Норма, мин", "Факт"], time),
+          ...table(["№", "Расчётное время", "Норма", "Факт"], time),
         ] : []),
+        ...signBlocks(),
       ],
-      sign: `${SIGN}\nРевизия ${revision}`,
+      sign: `Ревизия ${revision}`,
     };
   });
   const labels = serial ? etkMarkLabelsPage(card, serial) : null;

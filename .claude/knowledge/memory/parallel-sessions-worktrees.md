@@ -16,5 +16,11 @@ metadata:
 - Worktree cleanup and junction safety have one home → [[worktree-symlink-removal]].
 - Since 04.12 Codex is luna-only ([[claude-directs-codex]]), so Claude subagent worktrees carry the real work; main still creates/verifies the exact base/cwd and exclusive ownership. Normalize Windows drive-letter case if isolation rejects a path.
 - Workers stop at «PR ready»; only the coordinator session merges and releases ([[multi-session-board]]).
+- Never `git stash` / `stash pop` / `--autostash` in a worktree: the stash stack is ONE for the repository and all its
+  worktrees. 08.12.2026: one lane's `stash pop` took another lane's entry (its edit surfaced in a foreign worktree) and the
+  next pop hit an old stash of the main checkout. Set changes aside with a `wip` commit or a patch file instead, and say
+  so in worker briefs.
+- CI is one shared queue (about one run at a time, 17 jobs each): with 10+ lanes pushing, drafts and per-commit pushes
+  stall every merge — push a branch once when final and open the PR as ready only then (08.12.2026: 14 runs queued).
 - Before overwriting a shared generator draft, compare current version/updated_at with your last write and save a copy. A newer draft requires the owner's decision.
 Related: [[erp-merge-gotchas]], [[owner-working-rules]].

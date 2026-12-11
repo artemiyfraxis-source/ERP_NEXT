@@ -74,7 +74,8 @@ it.each(["", "0"])("shows legacy label-print time %s with blank source as unknow
   expect(await screen.findByLabelText("Расчётное время")).toHaveTextContent("не задано");
   expect(screen.getByLabelText("Расчётное время")).not.toHaveTextContent("0 мин");
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
-  expect(html).toMatch(/Расчётное время[\s\S]*не задано/);
+  expect(html).toMatch(/Расчётное время[\s\S]*—/);
+  expect(html).not.toContain("не задано");
   expect(card).toEqual(before);
 });
 
@@ -285,4 +286,40 @@ it("prints the same header chips as the screen: cut length only (owner 17.11), p
   for (const chip of ["Длина реза: 4855 мм", "Разъём:"]) expect(printed).toContain(chip);
   expect(printed).not.toMatch(/L по КД|Припуски А\/Б|Допуск изделия/);
   expect(printed).not.toContain("от торца:");
+});
+
+it("prints the document designation as ТК.<проект>.<КБ>[.<NN>] and never the internal operation code", () => {
+  const card = techcard({ times: { operation_seconds: "48", setup_seconds: "200" }, code: "CUT_WIRE+1crimp+tin", time: [{ name: "Резка", norm: "616,67" }] });
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
+  expect(html).toContain("<td>ТК.614К.1.КБ1</td>");
+  expect(html).toContain("<td>ТК.614К.1.КБ1.01</td>");
+  expect(html).not.toMatch(/CUT_WIRE|\+crimp|\+tin/);
+  expect(html).not.toContain("<th>Код</th>");
+});
+
+it("prints readable operation and setup time, one value per column, and «—» when the card holds none", () => {
+  const timed = buildPrintDocumentHtml("ТК", etkPrintPages(techcard({ times: { operation_seconds: "48", setup_seconds: "200" }, time: [{ name: "Резка", norm: "616,67" }] }), []));
+  expect(timed).toMatch(/<td>48\u00a0с<\/td><td>3\u00a0мин\u00a020\u00a0с<\/td>/);
+  expect(timed).toContain("<th>Время операции</th><th>Подготовка</th>");
+  expect(timed).toContain("<td>10\u00a0ч\u00a017\u00a0мин</td>");
+  expect(timed).toContain("Время: 48 с на шт. · подгот. 3 мин 20 с");
+  expect(timed).not.toMatch(/,\d+\u00a0?мин/);
+  const empty = buildPrintDocumentHtml("ТК", etkPrintPages(techcard({ times: {}, time: [{ name: "Резка", norm: "" }] }), []));
+  expect(empty).toMatch(/<td>—<\/td><td>—<\/td><\/tr>/);
+  expect(empty).toMatch(/<td>Резка<\/td><td>—<\/td><td><\/td>/);});
+
+it("prints an assumed solder tip and temperature as «типовое» in the tooling table, without a service remark", () => {
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(techcard({
+    code: "SDR_WIRE", title: "Пайка провода", card: { name: "Пайка провода", steps: [], tooling: [] },
+  }), []));
+  expect(html).not.toContain("по умолчанию");
+  expect(html).toMatch(/Жало паяльника: [^<]*<\/td><td><\/td><td>типовое<\/td>/);
+  expect(html).toMatch(/Температура жала: 240 °C[^<]*<\/td><td><\/td><td>типовое<\/td>/);
+});
+
+it("prints the signatures as a fixed 3×2 grid and keeps the revision on its own line", () => {
+  const html = buildPrintDocumentHtml("ТК", etkPrintPages(techcard({}), []));
+  expect(html).toContain("<th>Разработал</th><th>Проверил</th><th>Утвердил</th>");
+  expect(html).toContain("<th>Задание выполнил</th><th>Задание принял</th><th>ОТК провёл</th>");
+  expect(html).toContain('<p class="sign">Ревизия 1</p>');
 });
