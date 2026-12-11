@@ -7,6 +7,7 @@ import {
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
 import { wireSection } from "./etkDocOps";
+import { etkFigSplice, type FigContext } from "./etkFigSplice";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
 import { pinCoreColor, pinCoreName } from "./etkCoreColors";
 import {
@@ -299,9 +300,9 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
   let s = text(16, 24, `Длина кусков — в масштабе. Число — ${perBatch ? "на партию" : "на изделие"}.`, "m");
   shown.forEach((piece, i) => {
     const y = 74 + i * 62, len = lens[i], w = Math.max(len * k, 24), xe = x0 + w;
-    const kind = /оплёт|оплет/i.test(piece.label) ? "braid" : /пвх|гофр/i.test(piece.label) ? "pvc" : "tut";
+    const title = piece.name || piece.label, kind = /оплёт|оплет/i.test(title) ? "braid" : /пвх|гофр/i.test(title) ? "pvc" : "tut";
     const fill = kind === "tut" ? "#fff" : kind === "pvc" ? "rgba(29,79,145,.22)" : "url(#figBraid)";
-    s += fitText(16, y + 5, piece.label, 270, "b");
+    s += fitText(16, y + 5, title, 270, "b");
     if (len > 0) {
       s += `<rect data-part="${kind}" x="${x0}" y="${y - 16}" width="${f(w)}" height="32" rx="${kind === "tut" ? 6 : 8}" fill="${fill}" stroke="#333" stroke-width="1.8"/>`;
       s += text(xe + 16, y + 6, lenLabel(piece.len, tolerance), "dim", "start", `data-cut-length="${len}"`);
@@ -317,8 +318,9 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
 }
 
 /** Рисунок операции по виду; "" — данных мало или вид без нового рисунка (остаётся прежний эскиз). */
-export function etkBuiltFigure(operation: Row, batch = 0): string {
-  return etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
+export function etkBuiltFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
+  return etkFigSplice(operation, ctx) || etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
 }
 
+export type { FigContext };
 export { esc, mm };

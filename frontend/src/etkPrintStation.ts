@@ -172,7 +172,7 @@ function sheetHtml(card: ProjectTechcard, operation: Row, operations: Row[], ind
   const label = etkOpLabel(operation, operations, obj(document.build_config));
   const time = etkStationTime(operation);
   const pf = etkOperationPf(document, operation, number);
-  const figure = etkFigure(operation, Number(batch.replace(",", ".")) || 0) || options.pfArt?.(number) || "";
+  const figure = etkFigure(operation, Number(batch.replace(",", ".")) || 0, { config: obj(document.build_config), generator: etkConfigOp(document)(operation) }) || options.pfArt?.(number) || "";
   const own = sketchHtml(options.sketches?.[operationKeyOf(operation)]);
   const handoff = etkHandoff(operation, document);
   const numbers = numbersHtml(operation), pins = pinsHtml(operation, document);

@@ -28,7 +28,7 @@ const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
 const cases = fx.FIG_CASES;
 for (const [name, op] of Object.entries(cases)) {
   if (filter && !name.includes(filter)) continue;
-  const svg = figs.etkFigure(op(), fx.FIG_BATCH);
+  const svg = figs.etkFigure(op(), fx.FIG_BATCH, fx.FIG_CTX[name]?.() ?? {});
   const png = path.join(renders, `${name}.png`);
   const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;background:#f7fafa;font-family:"Open Sans","Segoe UI",Arial,sans-serif}
   .row{display:flex;gap:18px;align-items:flex-start;padding:12px}.col{width:1010px}.h{font:600 14px sans-serif;margin:0 0 6px}

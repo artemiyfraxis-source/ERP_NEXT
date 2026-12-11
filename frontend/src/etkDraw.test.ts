@@ -621,13 +621,13 @@ describe("cut of tubes (owner 16.10, 713К.4 КБ1: no picture)", () => {
 
   it("reads the pieces from the result: kind, count, length", () => {
     expect(etkTubePieces(cut)).toEqual([
-      { label: "ТТК 8/2мм", count: 3, len: "15" }, { label: "ТТК 12/4мм", count: 2, len: "25" }, { label: "Маркировка «5»", count: 4, len: "12" },
+      { label: "ТТК 8/2мм", count: 3, len: "15", name: "ТТК 8/2мм, черная" }, { label: "ТТК 12/4мм", count: 2, len: "25", name: "ТТК 12/4мм, черная" }, { label: "Маркировка «5»", count: 4, len: "12" },
     ]);
     expect(etkTubePieces({ type: "cutTut", result: [{ name: "Трубка ТТК 3/1 нарезана: 2 шт по 120 мм; 2 шт по 110 мм" }] }))
       .toEqual([{ label: "ТТК 3/1", count: 2, len: "120" }, { label: "ТТК 3/1", count: 2, len: "110" }]);
     // Результат строкой на вид и длину («ТТК 8/2мм, черная — 15 мм», 1500 шт на партию).
     expect(etkTubePieces({ type: "cutTut", result: [{ name: "ТТК 8/2мм, черная — 15 мм", norm: "1500", unit: "шт." }, { name: "ТТК 4,8/1,6мм — 20 мм", norm: "30" }] }))
-      .toEqual([{ label: "ТТК 8/2мм", count: 1500, len: "15", perBatch: true }, { label: "ТТК 4,8/1,6мм", count: 30, len: "20", perBatch: true }]);
+      .toEqual([{ label: "ТТК 8/2мм", count: 1500, len: "15", perBatch: true, name: "ТТК 8/2мм, черная" }, { label: "ТТК 4,8/1,6мм", count: 30, len: "20", perBatch: true }]);
     // Данные сервера (`tutParts`) главнее текста.
     expect(etkTubePieces({ ...cut, fields: { tutParts: [{ art: "ТТК 5/2", count: 1, len: "40" }] } })).toEqual([{ label: "ТТК 5/2", count: 1, len: "40" }]);
   });

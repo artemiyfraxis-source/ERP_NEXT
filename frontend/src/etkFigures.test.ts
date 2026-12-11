@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { etkFigure } from "./etkDraw";
-import { FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
+import { figSplice, figSpliceCtx, figSpliceGap, figSpliceStrip, FIG_BATCH, figHousing, figHousing20, figHousing20Gap, figHousingGap, figTubeCut, figTubeCutGap, figCrimp, figCrimpCalc, figCrimpGap, figCut, figCutGap, figLug, figLugGap } from "./etkFigFixtures";
 
 const dom = (svg: string) => new DOMParser().parseFromString(svg, "image/svg+xml");
 const chips = (svg: string, kind = "gap") => [...dom(svg).querySelectorAll(`[data-chip="${kind}"] text`)].map((node) => node.textContent);
@@ -155,6 +155,11 @@ describe("рисунок резки трубок и оплётки (рендер
     expect(widths[3] / widths[0]).toBeCloseTo(150 / 12, 0);
   });
 
+  it("название материала — полное, с цветом, как в карте", () => {
+    const svg = etkFigure(figTubeCut(), FIG_BATCH);
+    expect(words(svg)).toEqual(expect.arrayContaining(["ТУТ 3/1,5 белая", "ТУТ 6/2 прозрачная"]));
+  });
+
   it("тираж неизвестен — число на изделие, без умножения", () => {
     const svg = etkFigure(figTubeCut());
     expect(words(svg)).toContain("× 2 шт на изделие");
@@ -179,5 +184,26 @@ describe("тот же рисунок — в печати листа операц
     const html = etkStationDocumentHtml("ТК", card as never);
     expect(html).toContain('data-fig="cut"');
     expect(html).toContain("× 80 шт");
+  });
+});
+
+describe("рисунок сростка (рендер 06)", () => {
+  it("слева и справа провода своими цветами с именами из карты, гильза, зачистка и ТУТ из карты", () => {
+    const svg = etkFigure(figSplice(), 0, figSpliceCtx({ strip: figSpliceStrip }));
+    expect(svg).toContain('data-fig="splice"');
+    expect(words(svg)).toEqual(expect.arrayContaining(["W1 красный 0,5", "W12 белый 0,5", "Гильза ГСИ 2,5–6 · зачистка 6,0 мм", "ТУТ 6/2 · 30 мм"]));
+    expect(words(svg).some((word) => /^Сторона А · 3 провода/.test(word ?? ""))).toBe(true);
+    expect(words(svg).some((word) => /^Сторона Б · 4 провода/.test(word ?? ""))).toBe(true);
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("нет гильзы и зачистки в карте — плашки, ничего не выдумывается", () => {
+    const svg = etkFigure(figSpliceGap(), 0, figSpliceCtx());
+    expect(chips(svg)).toEqual(["гильза: артикул — нет в карте", "зачистка — нет в карте"]);
+  });
+
+  it("нет снимка формы генератора — прежний эскиз", () => {
+    expect(etkFigure(figSplice(), 0, { config: {} })).toBe("");
+    expect(etkFigure(figSplice())).toBe("");
   });
 });

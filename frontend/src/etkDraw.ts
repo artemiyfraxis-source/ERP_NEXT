@@ -10,7 +10,7 @@ import { connectorTopView } from "./connectorTopView";
 import { pinCoreColor, pinCoreName, pinCoreStripe } from "./etkCoreColors";
 import { wireEndArt } from "./etkDefectArt";
 import { solderMode } from "./etkOperation";
-import { etkBuiltFigure } from "./etkFigures";
+import { etkBuiltFigure, type FigContext } from "./etkFigures";
 export { coaxEndNames, coaxEndTitle, coaxKindTitle };
 
 type Row = Record<string, unknown>;
@@ -647,7 +647,13 @@ export function etkDrawCoaxOp(operation: Row): string {
 // на каждый вид подпись «ТТК 8/2 ×3 · 15 мм». Данные — `fields.tutParts` (если сервер их отдаёт) либо результат операции
 // («Трубки нарезаны: ТТК 8/2мм, черная — 3 шт по 15 мм; …», «Трубка X нарезана: 2 шт по 120 мм; …»).
 /** `perBatch` — штуки взяты из нормы строки результата (на партию); иначе — из названия или полей (на изделие). */
-export type EtkTubePiece = { label: string; count: number; len: string; perBatch?: boolean };
+/** `name` — полное название материала из карты с цветом («ТУТ 3/1,5, белая»), когда оно длиннее короткой подписи `label`. */
+export type EtkTubePiece = { label: string; count: number; len: string; perBatch?: boolean; name?: string };
+
+const withName = (label: string, full: string): { name?: string } => {
+  const name = full.replace(/\s+/g, " ").trim();
+  return name && name !== label ? { name } : {};
+};
 
 const TUBE_ROWS = 7;
 
@@ -667,14 +673,14 @@ export function etkLengthKdText(value: unknown): string {
 /** Отрезки трубок операции резки (`cutTut`): вид, число на изделие и длина; не резка трубок — пусто. */
 export function etkTubePieces(operation: Row): EtkTubePiece[] {
   if (str(operation.type) !== "cutTut") return [];
-  const own = list(obj(operation.fields).tutParts).map((item) => ({ label: tubeLabel(str(item.art) || str(item.name)), count: num(item.count), len: str(item.len).trim() }))
+  const own = list(obj(operation.fields).tutParts).map((item) => ({ label: tubeLabel(str(item.art) || str(item.name)), count: num(item.count), len: str(item.len).trim(), ...withName(tubeLabel(str(item.art) || str(item.name)), str(item.art) || str(item.name)) }))
     .filter((piece) => piece.label && piece.count > 0);
   if (own.length) return own;
   // Результат — строка на вид и длину: «ТТК 8/2мм, черная — 15 мм», количество в норме строки (отрезков на партию).
   const byRow = list(operation.result).flatMap((row) => {
     const found = str(row.name).trim().match(/^(.+?)\s+—\s+([\d.,]+)\s+мм$/);
     const count = Number(str(row.norm).replace(",", "."));
-    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2], perBatch: true }] : [];
+    return found && count > 0 ? [{ label: tubeLabel(found[1]), count, len: found[2], perBatch: true, ...withName(tubeLabel(found[1]), found[1]) }] : [];
   });
   if (byRow.length && byRow.length === list(operation.result).length) return byRow;
   const text = str(list(operation.result)[0]?.name);
@@ -685,7 +691,7 @@ export function etkTubePieces(operation: Row): EtkTubePiece[] {
   const material = tubeLabel(head.match(/^Трубка\s+(.+?)\s+нарезана$/)?.[1] ?? (head.startsWith("Маркировк") ? "Маркировка" : "Трубка"));
   return text.slice(at + 2).split(/;\s*/).flatMap((chunk) => {
     const found = chunk.trim().match(/^(?:(.+?)\s+—\s+)?(\d+(?:[.,]\d+)?)\s+шт(?:\s+по\s+([\d.,]+)\s+мм)?$/);
-    return found ? [{ label: found[1] ? tubeLabel(found[1]) : material, count: Number(found[2].replace(",", ".")), len: found[3] ?? "" }] : [];
+    return found ? [{ label: found[1] ? tubeLabel(found[1]) : material, count: Number(found[2].replace(",", ".")), len: found[3] ?? "", ...(found[1] ? withName(tubeLabel(found[1]), found[1]) : {}) }] : [];
   });
 }
 
@@ -1227,8 +1233,8 @@ export function etkDrawTwist(operation: Row): string {
 }
 
 /** Эскиз операции — первый подходящий, в порядке renderEtk_/etkPrintHtml_. */
-export function etkFigure(operation: Row, batch = 0): string {
-  return etkBuiltFigure(operation, batch) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
+export function etkFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
+  return etkBuiltFigure(operation, batch, ctx) || etkDrawLabelPrint(operation) || etkDrawWires(operation) || etkDrawTubeCut(operation) || etkDrawCoax(operation) || etkDrawCoaxOp(operation) || (operation.type !== "prsTerm" ? etkDrawPinout(operation) : "") ||
     etkDrawCrimp(operation) || etkDrawTwist(operation);
 }
 
