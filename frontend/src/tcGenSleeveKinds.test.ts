@@ -100,8 +100,12 @@ describe("«Сложная сборка»: трубка ПВХ на ветвях
   it("материал, названный своим словом («Трубка ТВ-50…»), не повторяет его в подписях", () => {
     const { D, S } = withSleeve(C("pvc8", "Др", "Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная", 0.5));
     const list = ops(D, S);
-    expect(list.find((o) => o.opKey === "cutPvcTube")!.label).toMatch(/^Резка трубки ПВХ ТВ-50 ПВХ 8мм \(кембрик\) чёрная — X1/);
-    expect(list.find((o) => o.opKey === "braidA1")!.label).toBe("Надеть трубку ПВХ X1 «5» — ТВ-50 ПВХ 8мм (кембрик) чёрная, 120 мм");
+    expect(list.find((o) => o.opKey === "cutPvcTube")!.label).toMatch(/^Резка трубки ТВ-50 ПВХ 8мм \(кембрик\) чёрная — X1/);
+    expect(list.find((o) => o.opKey === "braidA1")!.label).toBe("Надеть трубку X1 «5» — ТВ-50 ПВХ 8мм (кембрик) чёрная, 120 мм");
+    // «ПВХ» один раз и в строке входа ПФ; ПФ называется по-прежнему «Резка трубки ПВХ».
+    const routed = (makeGen(D, S).buildConfig() as { route: { blocks: Array<{ key: string; name?: string }>; edges: Array<{ from: string; item?: string }> } }).route;
+    expect(routed.blocks.find((b) => b.key === "pf-braid")?.name).toBe("Резка трубки ПВХ");
+    expect(routed.edges.filter((e) => e.from === "pf-braid").map((e) => e.item)).toContain("Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная 120 мм — 1 шт");
   });
 
   it("оплётка и трубка ПВХ на одних ветвях: две резки в одном ПФ «Резка оплётки и трубки ПВХ», на ветви — обе", () => {

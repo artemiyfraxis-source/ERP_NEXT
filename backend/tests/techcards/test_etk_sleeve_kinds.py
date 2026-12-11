@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -62,11 +63,11 @@ def test_a_pvc_tube_has_no_braid_words_no_melting_and_no_shrink_temperature():
     assert cut["time"][0]["name"] == f"Трубка ПВХ {TUBE} нарезана: 2 шт по 120 мм; 2 шт по 110 мм"
     assert [(row["art"], row["unit"]) for row in cut["components"]] == [(TUBE, "М.")]  # issued in metres at the cut
     steps = [step["text"] for step in first["card"]["steps"]]
-    assert steps[0].startswith("Надеть отрезок трубки ПВХ ТВ-50 ПВХ 8мм (кембрик) чёрная, L 120 мм на жгут со свободного конца, "
+    assert steps[0].startswith("Надеть отрезок трубки ТВ-50 ПВХ 8мм (кембрик) чёрная, L 120 мм на жгут со свободного конца, "
                                "до монтажа второго конца")
     assert first["components"] == []  # the cut issued the metres — the put-on issues nothing (no double count)
     assert any("Трубку не нагревать" in text for text in steps)
-    assert first["card"]["steps"][-1]["kind"] == "Контроль" and "длина и положение трубки" in steps[-1]
+    assert first["card"]["steps"][-1]["kind"] == "Контроль" and "длина трубки L 120 мм" in steps[-1]
     assert first["result"][0]["name"] == "Трубка ПВХ надета"
     assert any("Рулетка" in tool["name"] for tool in first["card"]["tooling"])
 
@@ -77,7 +78,7 @@ def test_a_pvc_tube_without_its_own_cut_is_cut_by_scissors_in_the_put_on():
                           "wrapKind": "tube", "wrapArt": TUBE, "wrapName": TUBE, "wrapLen": "300"})
     operation = by_key(build(source), "insWrap")
     steps = [step["text"] for step in operation["card"]["steps"]]
-    assert steps[0] == f"Отрезать трубку ПВХ {TUBE}, L 300 мм по КД ножницами, рез перпендикулярно оси трубки."
+    assert steps[0] == f"Отрезать трубку ПВХ {TUBE}, L 300 мм ножницами, рез перпендикулярно оси трубки."
     assert steps[1].startswith(f"Надеть трубки ПВХ {TUBE}, L 300 мм на жгут")
     assert {"Рулетка измерительная металлическая ГОСТ 7502-98", "Ножницы монтажные"} <= {t["name"] for t in operation["card"]["tooling"]}
 
@@ -108,7 +109,8 @@ def test_a_tube_named_by_its_noun_is_not_named_twice():
                                             ("ins-tut-монтаж", "INS_TUT")), ensure_ascii=False).replace(TUBE, named))
     ops = _ops(build_etk(source, CARDS))
     assert ops[0]["time"][0]["name"] == f"{named} нарезана: 2 шт по 120 мм; 2 шт по 110 мм"
-    assert ops[1]["card"]["steps"][0]["text"].startswith("Надеть отрезок трубки ПВХ ТВ-50 ПВХ 8мм (кембрик) чёрная, L 120 мм")
+    assert "ПВХ ПВХ" not in _texts(ops[0]) + _texts(ops[1])
+    assert ops[1]["card"]["steps"][0]["text"].startswith("Надеть отрезок трубки ТВ-50 ПВХ 8мм (кембрик) чёрная, L 120 мм")
 
 
 def test_corrugated_tube_keeps_its_own_cards_and_names():
@@ -213,3 +215,125 @@ def test_a_hand_edited_xt90_operation_survives_the_refresh_without_a_second_phra
     texts = [item["text"] for item in by_key(final, "join")["card"]["steps"]]
     assert sum("тиск" in text for text in texts) == 1 and hand in texts
     assert revision is None
+
+
+NAMED_ART = "ТВ-50 ПВХ 8мм (кембрик) чёрная"  # an invented article that says «ПВХ» itself
+
+
+def _named(kind: str = "tube") -> dict:
+    """The generator's PVC config as the older generator wrote it: «трубки ПВХ» before an article that says «ПВХ» itself."""
+    text = json.dumps(PVC_TUBED, ensure_ascii=False).replace("ТВ-50 8,0 черная", NAMED_ART)
+    return json.loads(text)
+
+
+def _everything(document: dict) -> str:
+    """Every text of the sleeve ops, their inputs and the ПФ scheme."""
+    parts = [json.dumps(document["route"], ensure_ascii=False)]
+    for op in document["operations"]:
+        if op.get("opKey", "").startswith(("cutPvcTube", "braid")):
+            parts += [_texts(op), *(row["name"] for row in op["semis"]), op["card"]["name"]]
+    return "\n".join(parts)
+
+
+def test_pvc_is_said_once_when_the_material_names_it_everywhere():
+    document = build_etk(_named(), CARDS)
+    ops = _ops(document)
+    assert "ПВХ ПВХ" not in _everything(document) and "ПВХ ТВ-50 ПВХ" not in _everything(document)
+    labels = {op["opKey"]: op["label"] for op in document["build_config"]["ops"]}  # what a topology 1 card titles its ops with
+    assert labels["cutPvcTube"].startswith(f"Резка трубки {NAMED_ART} — X1")
+    assert labels["braidA1"] == f"Надеть трубку X1 «5» — {NAMED_ART}, 120 мм"
+    assert ops[1]["card"]["steps"][0]["text"].startswith(f"Надеть отрезок трубки {NAMED_ART}, L 120 мм на жгут")
+    assert [row["name"] for row in ops[1]["semis"]][1] == f"Трубка {NAMED_ART} 120 мм — 1 шт"
+    # The ПФ keeps its name; a material that does not say «ПВХ» keeps the kind noun as before.
+    assert any(block["name"] == "Резка трубки ПВХ" for block in document["route"]["blocks"])
+    plain = build_etk(PVC_TUBED, CARDS)["build_config"]["ops"]
+    assert next(op for op in plain if op["opKey"] == "cutPvcTube")["label"].startswith("Резка трубки ПВХ ТВ-50 8,0 черная — X1")
+
+
+def test_corrugated_is_said_once():
+    source = json.loads(json.dumps(_sleeved("corrugated", ("cut-гофра-резка-линейных-материалов", "CUT_гофра"),
+                                            ("ins-гофра-неразрез-монтаж", "INS_гофра_неразрез")), ensure_ascii=False)
+                        .replace("Резка трубки ПВХ", "Резка гофры Гофра").replace("Надеть трубку ПВХ", "Надеть гофру Гофра"))
+    ops = _ops(build_etk(source, CARDS))
+    labels = [op["label"] for op in build_etk(source, CARDS)["build_config"]["ops"] if op.get("wrapKind") == "corrugated"]
+    assert labels[0].startswith(f"Резка гофры {TUBE} — X1") and labels[1].startswith("Надеть гофру X1")
+    assert not any(re.search(r"гофр[аыу] гофр", label, re.IGNORECASE) for label in labels) and len(ops) == 5
+
+
+def test_the_numbers_are_in_the_steps_of_the_cut_and_the_put_on():
+    ops = _ops(build_etk(PVC_TUBED, CARDS))
+    cut = ops[0]["card"]["steps"]
+    assert cut[1]["text"] == "Задать длину отрезка L 110 мм, 120 мм." and cut[1]["tolerance"] == "±3 мм"
+    assert cut[5]["text"] == "Проверить длину L 110 мм, 120 мм пробных образцов линейкой, свыше 1000 мм — рулеткой."
+    assert not any("L по КД" in step["text"] for step in cut)
+    on = ops[1]["card"]["steps"]
+    assert on[1]["text"] == "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой."
+    assert on[-1]["text"].startswith("Контролировать: длина трубки L 120 мм — рулеткой; положение на жгуте — по чертежу; "
+                                     "трубка без надрывов, проколов и заломов")
+    assert on[-1]["tolerance"] == "±3 мм" and on[0]["tolerance"] == ""
+    assert not any("по КД" in step["text"] for step in on)
+    # A tolerance the technologist typed stays; without any length the card still says «по КД».
+    bare = deepcopy(PVC_TUBED)
+    for op in bare["ops"]:
+        if op.get("opKey") == "braidA1":
+            op.pop("wrapLen")
+            op["label"] = "Надеть трубку ПВХ X1"
+    blank = _ops(build_etk(bare, CARDS))[1]["card"]["steps"]
+    assert "длина и положение трубки — по КД" in blank[-1]["text"] and blank[-1]["tolerance"] == "по КД"
+
+
+@pytest.mark.parametrize("config_name", ["tube", "braid"])
+def test_the_cut_piece_is_an_input_of_the_put_on_op_not_of_the_first_op_of_the_branch(config_name):
+    document = build_etk(PVC_TUBED if config_name == "tube" else BRAIDED, CARDS)
+    first = by_key(document, "insTermA1")
+    put_on = by_key(document, "braidA1")
+    piece = "Трубка ПВХ ТВ-50 8,0 черная 120 мм — 1 шт" if config_name == "tube" else "Оплётка XP-3 120 мм — 1 шт"
+    assert piece not in [row["name"] for row in first["semis"]]
+    assert [(row["name"], row["norm"], row["source"]) for row in put_on["semis"]][1:] == [(piece, "500", "ПФ 1.7")]
+    assert put_on["semis"][0]["name"] == "Контакты установлены в разъём"
+    # The other pieces (tubes, marks, wires) stay with the first op; the scheme's edges are untouched.
+    assert [row["name"] for row in first["semis"]] == ["НВ4 0,5 красный, черный — 2 шт", "ТТК 8/2 — 1 шт", "Маркировка «5» — 1 шт"]
+    source = PVC_TUBED if config_name == "tube" else BRAIDED
+    assert document["build_config"]["route"] == source["route"]
+    # «Принимает» of the put-on op names the previous op's product first, then the piece.
+    from app.modules.techcards.etk_builder import _scheme_chain
+    chain = _scheme_chain(source["ops"], source, [op["code"] for op in document["operations"]])
+    assert chain[put_on["position"] - 1].previous == f"Контакты установлены в разъём; {piece}"
+    assert chain[first["position"] - 1].previous.startswith("НВ4 0,5 красный, черный — 2 шт; ТТК 8/2 — 1 шт; Маркировка")
+    # A branch whose put-on op is its first op keeps the piece there.
+    after = by_key(document, "braidA2")
+    assert after["semis"][1]["source"] == "ПФ 1.7"
+
+
+def test_the_defects_of_a_pvc_tube_are_its_own_not_the_heat_shrink_ones():
+    document = build_etk(PVC_TUBED, CARDS)
+    for op in _ops(document)[1:]:  # the put-on ops; the cut keeps its card's list (STO 4.1 as the library has it)
+        defects = op["card"]["defects"]
+        assert not re.search(r"оплав|усадк|нагрев|термо|°", defects, re.IGNORECASE), defects
+    on = _ops(document)[1]["card"]["defects"]
+    assert "надрывы, проколы и заломы трубки" in on and "повреждение изоляции проводов" in on
+    # The STO text a production library carries for INS_TUT is replaced, the braid keeps its card's own list.
+    cards = [replace(card, defects="4.5.8 Оплавление оболочки кабеля до экрана или жилы") if card.code == "INS_TUT" else card
+             for card in CARDS]
+    assert "Оплавление" not in _ops(build_etk(PVC_TUBED, cards))[1]["card"]["defects"]
+    assert _ops(build_etk(BRAIDED, CARDS))[1]["card"]["defects"] == next(c.defects for c in CARDS if c.code == "INS_BRAID")
+
+
+def test_a_hot_air_station_is_not_in_the_tools_of_a_tube():
+    from app.modules.techcards.etk_builder import _sleeve_tools
+    tooling = [{"section": "Инструмент", "number": "1", "name": "Термофен", "inventory_number": "", "program": "",
+                "parameters": "", "norm": "", "unit": ""},
+               {"section": "Инструмент", "number": "2", "name": "Пинцет", "inventory_number": "", "program": "",
+                "parameters": "", "norm": "", "unit": ""}]
+    _sleeve_tools(tooling, {"type": "insWrap", "wrapKind": "tube", "wrapCut": True})
+    assert [(tool["number"], tool["name"]) for tool in tooling][:1] == [("1", "Пинцет")]
+    assert not any("фен" in tool["name"].lower() for tool in _ops(build_etk(PVC_TUBED, CARDS))[1]["card"]["tooling"])
+
+
+def test_braid_wording_is_unchanged_except_the_input_move():
+    document = build_etk(BRAIDED, CARDS)
+    ops = _ops(document)
+    assert document["build_config"]["ops"] == BRAIDED["ops"] and document["build_config"]["route"] == BRAIDED["route"]
+    assert [step["text"] for step in ops[1]["card"]["steps"]] == [step.text for step in next(
+        card for card in CARDS if card.code == "INS_BRAID").steps]
+    assert ops[1]["card"]["defects"] == next(card.defects for card in CARDS if card.code == "INS_BRAID")
