@@ -41,3 +41,25 @@
 /* Панели вкладок — по ширине окна: широкая схема ПФ листается внутри своей рамки, а не раздвигает лист. */
 .etk-sheet-shell { grid-template-columns: minmax(0, 1fr); }
 .etk-sheet-shell > [role="tabpanel"] { min-width: 0; }
+
+/* Один ряд: вкладки · ревизия и тираж · переключатель · действия (окно хозяина уже показывает изделие и статус). */
+.etk-tabbar-compact { justify-content: flex-start; gap: 8px 14px; }
+.etk-compact-rev { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-right: auto; font-size: 13px; }
+.etk-tabbar-compact .etk-sheet-head-actions { margin-left: 0; }
+
+/* Окно листа — постоянной высоты: шапка и вкладки стоят на месте, внутри прокручивается только панель вкладки. */
+.page-window:has(.etk-sheet-shell) { height: var(--pw-max-h); display: flex; flex-direction: column; overflow: hidden; }
+.page-window:has(.etk-sheet-shell) > .panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.page-window:has(.etk-sheet-shell) .tc-etk { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part:has(> .etk-sheet-shell) { display: flex; flex-direction: column; overflow: hidden; }
+.page-window:has(.etk-sheet-shell) .tc-etk > .etk-part[hidden] { display: none; }
+.page-window .etk-sheet-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; gap: 12px; }
+.page-window .etk-sheet-shell > .etk-part { display: contents; }
+.page-window .etk-sheet-shell > .etk-part[hidden] { display: none; }
+.page-window .etk-sheet-shell > .etk-part:has(> .etk-tabbar) { display: grid; gap: 12px; flex: none; }
+.page-window .etk-sheet-shell > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-sheet-shell > [role="tabpanel"][hidden], .page-window .etk-sheet-shell > .etk-part > [role="tabpanel"][hidden] { display: none; }
+.page-window .etk-sheet-shell > .etk-part > [role="tabpanel"] { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-sheet-shell > :not(.etk-part):not([role="tabpanel"]) { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.page-window .etk-toc { max-height: calc(var(--pw-max-h) - 240px); }

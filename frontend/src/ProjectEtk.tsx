@@ -976,8 +976,10 @@ function stamp(value: string | null | undefined) {
     ревизий свёрнут. Правят операции здесь («Править операцию»); пересборка — в «Генераторе». */
 export type EtkSketchSource = { list: () => Promise<{ items: OperationSketch[] }>; url: (operationKey: string, at: string) => string };
 
-export function EtkSheet({ card, principal, title, focus, task = false, bench = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
+export function EtkSheet({ card, principal, title, focus, task = false, bench = false, compactHead = false, taskId, serial, units, setupUnits, onChange, onRebuild, sketchSource, machineActions, machineError, allowMachineLoad, onDirtyChange, onEditingChange }: {
   allowMachineLoad?: boolean;
+  /** Окно хозяина уже показывает изделие, проект и статус: шапка листа — только ревизия, тираж и действия, в одну строку с вкладками. */
+  compactHead?: boolean;
   /** Есть ли на листе набранная и не сохранённая правка (окно «Править операцию», размеры зачистки): true, пока есть;
    *  false после сохранения, отмены, смены карты и закрытия листа. Окно ЭТК снаружи спрашивает по нему перед закрытием. */
   onDirtyChange?: (dirty: boolean) => void;
@@ -1116,6 +1118,8 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   const harness = !bench ? <HarnessView value={topology(card.document)} list={list} connections={etkDocumentConnectionRows(card.document)} document={card.document}
       raw={card.document?.connections} scheme={linkScheme} task={task ? { project: card.project, index: card.item_index, taskId } : undefined} /> : null;
   const route = shellOn ? etkRouteOf(card.document) : null;
+  const batchText = String(record(card.document?.kit).part_quantity ?? "").trim();
+  const revisionLine = issued ? etkRevisionLine(card, revisions, stamp) : `черновик от ${stamp(card.updated_at)}, не выпущен`;
   const tabs: EtkTabSpec[] = [
     { id: "ops", label: "Операции", count: list.length },
     route ? { id: "scheme", label: "Схема ПФ", count: route.blocks.length } : { id: "scheme", label: "Схема" },
@@ -1144,9 +1148,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
 
   return <MarkSerialContext.Provider value={serialContext}><EtkFoldScope user={principal.user.id}><EtkSheetModeProvider user={principal.user.id}><EtkSheetRoot shell={shellOn}>
     <div className="etk-part" hidden={editing}>
-    {shellOn
-      ? <EtkSheetHead card={card} batch={String(record(card.document?.kit).part_quantity ?? "").trim()}
-        revisionText={issued ? etkRevisionLine(card, revisions, stamp) : `черновик от ${stamp(card.updated_at)}, не выпущен`}>{actions}</EtkSheetHead>
+    {shellOn ? (!compactHead && <EtkSheetHead card={card} batch={batchText} revisionText={revisionLine}>{actions}</EtkSheetHead>)
       : <div className="etk-top">
         <div className="etk-title">{title ?? <strong>{card.project} · {card.item_index}</strong>}
           <span className="muted">{countLabel(list.length, ["операция", "операции", "операций"])} · {issued ? etkRevisionLine(card, revisions, stamp) : card.document ? `черновик от ${stamp(card.updated_at)}, не выпущен` : "ЭТК не собрана"}</span></div>
@@ -1166,7 +1168,12 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     {buildWarnings.length > 0 && <details className="etk-warnings"><summary>{bannerShown ? "Принятые предупреждения сборки" : "Предупреждения сборки"} · {buildWarnings.length}</summary>
       {buildWarnings.map((warning) => <div key={warning}>{warning}</div>)}</details>}
     {!shellOn && harness}
-    {shellOn && <div className="etk-tabbar"><EtkTabs prefix={tabsId} tabs={tabs} value={tab} onChange={setTab} /><EtkModeSwitch /></div>}
+    {shellOn && <div className={compactHead ? "etk-tabbar etk-tabbar-compact" : "etk-tabbar"}>
+      <EtkTabs prefix={tabsId} tabs={tabs} value={tab} onChange={setTab} />
+      {compactHead && <span className="etk-compact-rev"><span className="muted">{revisionLine}</span>{batchText && <span className="etk-sheet-head-batch">тираж <b>{batchText} шт</b></span>}</span>}
+      <EtkModeSwitch labelled={!compactHead} />
+      {compactHead && <span className="etk-sheet-head-actions">{actions}</span>}
+    </div>}
     </div>
     <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url}
       onAction={() => { setNotice(""); setError(""); }}

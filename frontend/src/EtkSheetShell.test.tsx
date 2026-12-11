@@ -63,6 +63,20 @@ describe("шапка листа ТК", () => {
   });
 });
 
+describe("шапка в окне хозяина", () => {
+  it("shows only the revision, the batch and the actions in the row of the tabs when the host already names the product and status", async () => {
+    const { container } = render(<EtkSheet card={techcard(true)} principal={principal()} onChange={() => undefined} compactHead />);
+    expect(container.querySelector(".etk-sheet-head")).toBeNull();
+    const row = container.querySelector(".etk-tabbar-compact") as HTMLElement;
+    expect(within(row).getByRole("tablist")).toBeInTheDocument();
+    expect(row).toHaveTextContent(/ревизия 3 от /);
+    expect(row).toHaveTextContent("тираж 40 шт");
+    expect(row).not.toHaveTextContent("Жгут датчиков ЖД-1");
+    expect(within(row).getByRole("radiogroup", { name: "Текст во всём документе" })).toBeInTheDocument();
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+  });
+});
+
 describe("вкладки листа", () => {
   it("are real tabs with counts; «Операции» is open first and the others are hidden panels", async () => {
     render(sheet());

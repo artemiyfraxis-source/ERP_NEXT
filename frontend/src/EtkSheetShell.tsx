@@ -59,12 +59,12 @@ export function EtkTabs({ prefix, tabs, value, onChange }: { prefix: string; tab
 }
 
 /** «У станка / Полный по СТО» — один переключатель на весь документ (радиокнопки: стрелки работают сами). */
-export function EtkModeSwitch() {
+export function EtkModeSwitch({ labelled = true }: { labelled?: boolean }) {
   const { mode, setMode } = useEtkSheetMode();
   const name = useId();
   return <div className="etk-mode">
-    <span className="muted" id={`${name}-label`}>Текст во всём документе</span>
-    <div className="seg-tabs etk-seg" role="radiogroup" aria-labelledby={`${name}-label`}>
+    {labelled && <span className="muted" aria-hidden="true">Текст во всём документе</span>}
+    <div className="seg-tabs etk-seg" role="radiogroup" aria-label="Текст во всём документе">
       {ETK_SHEET_MODES.map((item) => <label key={item.mode} className={item.mode === mode ? "on" : ""}>
         <input type="radio" name={name} value={item.mode} checked={item.mode === mode} onChange={() => setMode(item.mode)} />
         {item.label}
