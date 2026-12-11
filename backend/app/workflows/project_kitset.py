@@ -1869,7 +1869,6 @@ def _sent_list(already: list[dict[str, str]]) -> str:
 
 def kitset_issue_state(
     kitset: Kitset, fulfillment_uow: Callable[[], FulfillmentUnitOfWork],
-    *, reference_units: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """What «Отправить на комплектацию» would do, per assembly: its live kit request (number and status) if the КБ
     was sent already and not cancelled, whether it has composition to send, and `nothing_to_pick` — the reason a КБ with
@@ -1883,7 +1882,7 @@ def kitset_issue_state(
         rows.append({
             "index": assembly.index, "name": assembly.name, "run": kit_number_payload(assembly.run),
             "has_items": bool(assembly.components),
-            "nothing_to_pick": nothing_to_pick(assembly, reference_units),
+            "nothing_to_pick": nothing_to_pick(assembly),
             "request": {"id": str(request.id), "no": request.number, "status": request.status.value}
             if request is not None else None,
         })
@@ -1894,7 +1893,9 @@ class KbExcludedMeanwhile(KitsetValidationError):
     """The КБ was «снята с заказа» after the send read its card (422). `created` — the requests the send had already
     made before the stop (`{"no", "index"}`), so the message can say what was NOT lost."""
 
-    created: list[dict[str, Any]] = []
+    def __init__(self, *args: object):
+        super().__init__(*args)
+        self.created: list[dict[str, Any]] = []
 
 
 class _StillOrdered:
@@ -1941,9 +1942,7 @@ def _stopped_by_exclusion(index: str, created: list[dict[str, Any]], rest: list[
     return error
 
 
-def _check_chosen(
-    kitset: Kitset, chosen: set[str], live: dict, reference_units: Mapping[str, str] | None = None,
-) -> None:
+def _check_chosen(kitset: Kitset, chosen: set[str], live: dict) -> None:
     """Every refusal names the КБ: unknown, «снята с заказа», already sent (live request) or without composition."""
     problems = []
     by_index = {assembly.index: assembly for assembly in kitset.assemblies}
@@ -1959,7 +1958,7 @@ def _check_chosen(
             problems.append(f"{index}: уже отправлена, заявка {sent.number} ({sent.status.value})")
         elif not assembly.components:
             problems.append(f"{index}: нет состава, отправлять нечего")
-        elif reason := nothing_to_pick(assembly, reference_units):
+        elif reason := nothing_to_pick(assembly):
             problems.append(f"{index}: {reason}")
     if problems:
         raise KitsetValidationError("Не отправлено — " + "; ".join(problems) + ".")
@@ -1991,7 +1990,7 @@ def issue_from_kitset(
         # not cancelled is skipped and named; the database's partial UNIQUE stops a press racing this one.
         live = kit_requests_by_kb(uow, kitset.project)
         if chosen is not None:
-            _check_chosen(kitset, chosen, live, units)
+            _check_chosen(kitset, chosen, live)
         for assembly in kitset.assemblies:
             if chosen is not None and assembly.index not in chosen:
                 continue

@@ -267,7 +267,11 @@ export function IssueKitWindow({ project, deadline: projectDeadline, close, done
       setError(message(reason, "Заявки не созданы"));
       // Часть заявок могла уже уйти до отказа (КБ сняли с заказа посреди отправки): список перечитывается.
       kitsetsApi.issueState(project).then((result) => {
-        if (Array.isArray(result.assemblies)) { setKbs(result.assemblies); setTicked([]); }
+        if (!Array.isArray(result.assemblies)) return;
+        setKbs(result.assemblies);
+        // Отметки остаются, кроме КБ, которые после перечитывания уже нельзя отправить (заявка создана, КБ снята).
+        const open = result.assemblies.filter((item) => !item.request && item.has_items && !item.nothing_to_pick).map((item) => item.index);
+        setTicked((current) => current.filter((index) => open.includes(index)));
       }).catch(() => undefined);
     }
     finally { setBusy(false); }

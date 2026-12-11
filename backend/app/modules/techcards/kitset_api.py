@@ -794,9 +794,7 @@ def issue_state(
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     kitset = _kitset(request, project)
-    rows = flow.kitset_issue_state(
-        kitset, factory, reference_units=flow.material_units(flow.reference_records(references_factory(request))),
-    )
+    rows = flow.kitset_issue_state(kitset, factory)
     # A КБ снятая с заказа may be absent from the rows (the reader omits it): then there is nothing to mark.
     return {"project": kitset.project, "assemblies": [
         {**row, "excluded": _excluded_json(kitset, str(row.get("index", "")))} for row in rows
@@ -824,10 +822,18 @@ def issue(
             )
         except flow.KbExcludedMeanwhile as error:
             if error.created:  # the requests made before the stop keep their ГРН reserves in order
-                reserve_flow.resync_project(
-                    kitset.project, principal.actor, now, techcards_factory(request), factory,
-                    reference_units=flow.material_units(flow.reference_records(references_factory(request))),
-                )
+                try:
+                    problem = reserve_flow.resync_project(
+                        kitset.project, principal.actor, now, techcards_factory(request), factory,
+                        reference_units=flow.material_units(flow.reference_records(references_factory(request))),
+                    )
+                except Exception as failure:  # noqa: BLE001 — never replaces the refusal the person must read
+                    logging.exception("kitset issue %s: reserve resync after a partial send", kitset.project)
+                    problem = str(failure) or "ошибка пересчёта"
+                if problem:
+                    raise flow.KbExcludedMeanwhile(
+                        f"{str(error).rstrip('.')}; резерв не пересчитан: {problem}",
+                    ) from error
             raise
 
     result = _run(send)

@@ -462,6 +462,11 @@ def test_only_the_causes_present_are_named():
     assert nothing_to_pick(replace(assembly, components=(tolling, live))) == ""
     assert nothing_to_pick(replace(assembly, components=())) == ""  # no composition: «нет состава», another reason
     assert nothing_to_pick(replace(assembly, run=Decimal("0"))) == "набирать нечего: все позиции — с нулевой потребностью"
+    # a mix of causes names both; the zero-need row is decided without any reference unit
+    zero = KitComponent(article="Z", type="Разъём", name="Корпус 3", per_unit=Decimal("0"))
+    assert nothing_to_pick(replace(assembly, components=(tolling, zero))) == (
+        "набирать нечего: все позиции — давальческие или с нулевой потребностью")
+    assert nothing_to_pick(replace(assembly, components=(zero, live))) == ""
 
 
 def test_a_send_stopped_by_an_exclusion_names_what_was_created_and_what_was_not(stand):
@@ -476,3 +481,45 @@ def test_a_send_stopped_by_an_exclusion_names_what_was_created_and_what_was_not(
     assert str(stopped.value) == "Созданы: REQ.26.0000001 (КБ1), REQ.26.0000002 (КБ2). Не отправлена КБ3: снята с заказа."
     with app.state.fulfillment_uow_factory() as uow:
         assert len(uow.fulfillment.list(limit=10)) == 2
+
+
+def _stale_send(monkeypatch, resync):
+    from app.modules.techcards import kitset_api
+
+    monkeypatch.setattr(kitset_api.reserve_flow, "resync_project", resync)
+    return kitset_api
+
+
+def test_a_partial_send_keeps_its_refusal_and_appends_a_reserve_problem(stand, monkeypatch):
+    client, _sessions = stand
+    seen = _stored()
+    assert _exclude(client, index="КБ3").status_code == 200
+    kitset_api = _stale_send(monkeypatch, lambda *args, **kwargs: "ГРН G-1 занят")
+    monkeypatch.setattr(kitset_api, "_kitset", lambda request, project: seen)
+
+    answer = client.post(f"/api/techcards/kitsets/{PROJECT}/issue",
+                         json={"deadline": "2026-12-20", "indexes": ["КБ1", "КБ2", "КБ3"]})
+
+    assert answer.status_code == 422
+    assert answer.json()["detail"] == (
+        "Созданы: REQ.26.0000001 (КБ1), REQ.26.0000002 (КБ2). Не отправлена КБ3: снята с заказа; "
+        "резерв не пересчитан: ГРН G-1 занят")
+
+
+def test_a_failing_resync_after_a_partial_send_never_masks_the_refusal(stand, monkeypatch):
+    client, _sessions = stand
+    seen = _stored()
+    assert _exclude(client, index="КБ3").status_code == 200
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("склад недоступен")
+
+    kitset_api = _stale_send(monkeypatch, broken)
+    monkeypatch.setattr(kitset_api, "_kitset", lambda request, project: seen)
+
+    answer = client.post(f"/api/techcards/kitsets/{PROJECT}/issue",
+                         json={"deadline": "2026-12-20", "indexes": ["КБ1", "КБ2", "КБ3"]})
+
+    assert answer.status_code == 422
+    assert answer.json()["detail"].startswith("Созданы: REQ.26.0000001 (КБ1), REQ.26.0000002 (КБ2). Не отправлена КБ3")
+    assert answer.json()["detail"].endswith("резерв не пересчитан: склад недоступен")

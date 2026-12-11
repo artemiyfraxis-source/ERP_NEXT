@@ -873,27 +873,27 @@ _SKIP_WORDS = {
 }
 
 
-def _issue_skip_cause(
-    component: KitComponent, assembly: KitAssembly, reference_units: Mapping[str, str] | None,
-) -> str | None:
+def _issue_skip_cause(component: KitComponent, assembly: KitAssembly) -> str | None:
     """Why a composition row never reaches a kit request (`issue_tasks`): customer-supplied material, the marking
-    printer's tape, a row without a name or with nothing to pick for the run. None — the row goes."""
+    printer's tape, a row without a name or with nothing to pick for the run. None — the row goes.
+    No reference units needed: the batch is rounded to hundredths and, for piece units, then up, so it is zero for
+    every unit or for none — the decision is the same with the unit of the component's type."""
     if component.tolling:
         return "tolling"
     if is_printer_label_tape(component):
         return "tape"
     name = component.name.strip() or component.article.strip()
-    if not name or component.batch(assembly.run, unit=component_unit(component, reference_units)) <= 0:
+    if not name or component.batch(assembly.run) <= 0:
         return "zero"
     return None
 
 
-def nothing_to_pick(assembly: KitAssembly, reference_units: Mapping[str, str] | None = None) -> str:
+def nothing_to_pick(assembly: KitAssembly) -> str:
     """The reason a КБ WITH composition cannot be sent for picking: every row drops out of `issue_tasks`. '' — there is
     something to pick (or no composition at all: that is «нет состава», a different reason)."""
     if not assembly.components:
         return ""
-    causes = [_issue_skip_cause(component, assembly, reference_units) for component in assembly.components]
+    causes = [_issue_skip_cause(component, assembly) for component in assembly.components]
     if any(cause is None for cause in causes):
         return ""
     present = [word for key, word in _SKIP_WORDS.items() if key in causes]
@@ -913,7 +913,7 @@ def issue_tasks(
             continue
         items, waiting = [], []
         for component in assembly.components:
-            if _issue_skip_cause(component, assembly, reference_units) is not None:
+            if _issue_skip_cause(component, assembly) is not None:
                 continue
             name = component.name.strip() or component.article.strip()
             unit = component_unit(component, reference_units)
