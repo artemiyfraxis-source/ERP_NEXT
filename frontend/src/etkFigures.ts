@@ -7,11 +7,14 @@ import {
   etkLugCuffColor, etkTubePieces, etkTolerance, etkWireColor, mm, num, type CutEnd, type EtkCrimpEnd,
 } from "./etkDraw";
 import { wireSection } from "./etkDocOps";
+import { etkFigSplice, type FigContext } from "./etkFigSplice";
+import { etkFigSolder } from "./etkFigSolder";
+import { etkFigTube, etkFigWrap } from "./etkFigWrap";
 import { connectorFaceUnits, connectorSummary } from "./connectorArt";
 import { pinCoreColor, pinCoreName } from "./etkCoreColors";
 import {
   COPPER, FIG_W, FIG_WARN, INK, METAL, MUTED, STEEL, chip, chipWidth, dimLine, esc, f, figSvg, fitText, gapText, text, textSize, textWidth,
-  vdimLine, wireLine,
+  vdimLine, wireLine, wirePath,
 } from "./etkFigKit";
 
 type Row = Record<string, unknown>;
@@ -39,7 +42,7 @@ function endLabel(end: CutEnd): { number: string; gap: boolean } {
 
 /** Резка и зачистка: строка на провод, длина в масштабе, концы А/Б увеличены, над концом — длина зачистки, под проводом
  *  размерная линия и «длина ±допуск мм». Нет проводов или ни у одного нет длины — "" (прежний эскиз). */
-export function etkFigCut(operation: Row): string {
+export function etkFigCut(operation: Row, batch = 0): string {
   const f0 = obj(operation.fields), wires = list(f0.wires).slice(0, MAX_CUT_WIRES);
   if (!/^cutWire/.test(str(operation.type)) || !wires.length || !wires.some((wire) => num(wire.length) > 0)) return "";
   const ends = etkCutEnds(operation), mixed = etkCutLengths(f0).length > 1;
@@ -75,7 +78,9 @@ export function etkFigCut(operation: Row): string {
     const y = top + i * rowH, name = wireName(wire), length = num(wire.length), color = etkWireColor(name);
     const len = length > 0 ? Math.max(length * k, minLen) : 160, xe = x0 + len;
     const usable = (end: CutEnd) => end.kind === "strip" || end.kind === "tin" || end.kind === "crimp";
-    const qty = num(wire.qty) > 0 ? `${str(wire.qty).replace(".", ",")} шт на партию` : "";
+    // `qty` провода карты — штук на изделие: на партию это qty × тираж; тираж неизвестен — «на изделие», не «на партию».
+    const per = num(wire.qty), total = Math.round(per * (batch > 0 ? batch : 1) * 100) / 100;
+    const qty = per > 0 ? `${String(total).replace(".", ",")} шт ${batch > 0 ? "на партию" : "на изделие"}` : "";
     if (mode === "dense") body += fitText(16, y + 5, name, 244, "l");
     else {
       body += fitText(16, y - 2, name, 250, "l");
@@ -98,7 +103,7 @@ export function etkFigCut(operation: Row): string {
     });
     const tol = mixed ? cutToleranceFor(f0, length) : tolerance;
     if (mode === "dense") {
-      body += length > 0 ? text(xe + 44, y + 5, `${lenLabel(str(wire.length), tol)}${qty ? ` · ${qty.replace(" на партию", "")}` : ""}`, "dim", "start", `data-cut-length="${length}"`)
+      body += length > 0 ? text(xe + 44, y + 5, `${lenLabel(str(wire.length), tol)}${qty ? ` · ${qty.replace(/ на (партию|изделие)$/, "")}` : ""}`, "dim", "start", `data-cut-length="${length}"`)
         : chip(xe + 40, y, gapText("длина"));
       return;
     }
@@ -231,6 +236,29 @@ export function etkFigLug(operation: Row): string {
 }
 
 // ---------- 4. Монтаж контактов в колодку ----------
+const TOP_VIEW_MAX = 8;
+/** Вид колодки сверху (рендер 04): колодка с пронумерованными гнёздами, из каждого занятого — провод своим цветом с именем, пучок
+ *  уходит вправо. Только для одного ряда до 8 гнёзд. Расстояния до метки и самой метки в операции монтажа нет — их нет и здесь. */
+function housingTopView(hs: EtkHousing, rows: Array<{ name: string; pin: number | null; color: string }>, label: string): { svg: string; h: number } | null {
+  const grid = hs.grid?.[0] ?? [];
+  if (hs.kind === "round" || hs.kind === "barrel" || (hs.rows ?? 1) !== 1 || grid.length < 1 || grid.length > TOP_VIEW_MAX) return null;
+  const step = 34, bt = 44, bh = grid.length * step + 12, bx = 40, bw = 76, trunk = 380;
+  const used = grid.map((pin) => rows.find((row) => row.pin === pin)).map((row, at) => ({ row, at })).filter((item) => item.row);
+  let s = text(24, 24, `${label} · вид сверху: гнёзда по порядку, провода уходят вправо`, "m");
+  if (hs.latch && hs.latch !== "none") s += `<rect data-part="latch" x="${bx + 14}" y="${bt - 12}" width="${bw - 28}" height="12" rx="3" fill="#cfd5d9" stroke="#333" stroke-width="1.5"/>` + text(bx + bw + 8, bt - 2, "замок", "m");
+  s += `<rect data-part="top-block" x="${bx}" y="${bt}" width="${bw}" height="${bh}" rx="8" fill="#eceff1" stroke="#333" stroke-width="2"/>`;
+  const trunkY = bt + bh / 2;
+  grid.forEach((pin, at) => {
+    const cy = bt + 6 + step / 2 + at * step, row = rows.find((item) => item.pin === pin);
+    s += `<circle cx="${bx + bw / 2}" cy="${cy}" r="14" fill="#fff" stroke="#333" stroke-width="1.8"${row ? "" : ' stroke-dasharray="3 3"'}/>` + text(bx + bw / 2, cy + 5, String(pin), "b", "middle");
+    if (!row) return;
+    const k = used.findIndex((item) => item.at === at), by = trunkY + (k - (used.length - 1) / 2) * 9;
+    s += wirePath(`M${bx + bw},${cy} L${bx + bw + 150},${cy} C${bx + bw + 240},${cy} ${trunk - 90},${by} ${trunk},${by} L900,${by}`, row.color, 8);
+    s += fitText(bx + bw + 14, cy - 10, row.name, 190, "l");
+  });
+  return { svg: s, h: bt + bh + 22 };
+}
+
 /** Колодка со стороны монтажа: корпус серии из каталога, занятые гнёзда — цветом своего провода, остальные пусты; справа
  *  «провод → гнездо» (два столбца, когда проводов много). Расстояния до метки в операции монтажа нет в карте — размера нет
  *  вовсе. Нет колодки или гнёзд ни у одного провода — "" (прежний эскиз). */
@@ -258,6 +286,7 @@ export function etkFigHousing(operation: Row): string {
   const connector = str(operation.connector).trim(), name = connector && !/^\d+$/.test(connector) ? `${connector} · ` : "";
   const caption = `${name}${str(hs.art)} · ${connectorSummary(hs)} — со стороны монтажа, провода к вам`;
   let s = fitText(16, 26, caption, FIG_W - 32, "m");
+  const topView = housingTopView(hs, rows, connector && !/^\d+$/.test(connector) ? connector : str(hs.art));
   const warn = housingWarn(hs);
   const x0 = Math.max(24, (faceArea - g.w) / 2 + 12), top = 50;
   s += `<g data-part="face" transform="translate(${f(x0)},${top})">${g.body}</g>`;
@@ -281,7 +310,8 @@ export function etkFigHousing(operation: Row): string {
     s += row.pin == null ? chip(x + colW - chipWidth("гнездо — нет в карте") - 4, cy, "гнездо — нет в карте") : text(x + colW - 22, cy, `→ ${row.pin}`, "b", "end");
   });
   y = Math.max(y, 84 + perCol * rowH + 10);
-  return figSvg(y + 6, s, "housing");
+  if (!topView) return figSvg(y + 6, s, "housing");
+  return figSvg(y + 6 + topView.h, `<g data-part="top-view">${topView.svg}</g><line x1="16" y1="${topView.h - 8}" x2="${FIG_W - 16}" y2="${topView.h - 8}" stroke="#e2e4ea"/><g transform="translate(0,${topView.h})">${s}</g>`, "housing");
 }
 
 // ---------- 9. Резка трубок и оплётки ----------
@@ -299,9 +329,9 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
   let s = text(16, 24, `Длина кусков — в масштабе. Число — ${perBatch ? "на партию" : "на изделие"}.`, "m");
   shown.forEach((piece, i) => {
     const y = 74 + i * 62, len = lens[i], w = Math.max(len * k, 24), xe = x0 + w;
-    const kind = /оплёт|оплет/i.test(piece.label) ? "braid" : /пвх|гофр/i.test(piece.label) ? "pvc" : "tut";
+    const title = piece.name || piece.label, kind = /оплёт|оплет/i.test(title) ? "braid" : /пвх|гофр/i.test(title) ? "pvc" : "tut";
     const fill = kind === "tut" ? "#fff" : kind === "pvc" ? "rgba(29,79,145,.22)" : "url(#figBraid)";
-    s += fitText(16, y + 5, piece.label, 270, "b");
+    s += fitText(16, y + 5, title, 270, "b");
     if (len > 0) {
       s += `<rect data-part="${kind}" x="${x0}" y="${y - 16}" width="${f(w)}" height="32" rx="${kind === "tut" ? 6 : 8}" fill="${fill}" stroke="#333" stroke-width="1.8"/>`;
       s += text(xe + 16, y + 6, lenLabel(piece.len, tolerance), "dim", "start", `data-cut-length="${len}"`);
@@ -317,8 +347,9 @@ export function etkFigTubeCut(operation: Row, batch = 0): string {
 }
 
 /** Рисунок операции по виду; "" — данных мало или вид без нового рисунка (остаётся прежний эскиз). */
-export function etkBuiltFigure(operation: Row, batch = 0): string {
-  return etkFigCut(operation) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
+export function etkBuiltFigure(operation: Row, batch = 0, ctx: FigContext = {}): string {
+  return etkFigSplice(operation, ctx) || etkFigWrap(operation, ctx) || etkFigTube(operation, ctx) || etkFigSolder(operation) || etkFigCut(operation, batch) || etkFigTubeCut(operation, batch) || etkFigLug(operation) || etkFigCrimp(operation) || etkFigHousing(operation) || "";
 }
 
+export type { FigContext };
 export { esc, mm };

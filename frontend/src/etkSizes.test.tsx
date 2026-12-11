@@ -37,6 +37,9 @@ it("the setter saves the strip size of a wire cut through its own request, the o
   const changed = vi.fn();
   render(<EtkSheet card={card()} principal={principal({ techcards: "view", etksizes: "edit" })} onChange={changed} />);
 
+  // «У станка»: в шапке операции размеров нет; правка — в «Полном по СТО».
+  expect(screen.queryByLabelText("Зачистка начала (сторона А), мм")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Полный по СТО" }));
   expect(screen.queryByRole("button", { name: "Править операцию" })).toBeNull();
   expect(screen.queryByLabelText("Зачистка конца (сторона В), мм")).toBeNull(); // the end is not stripped
   const save = screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" });

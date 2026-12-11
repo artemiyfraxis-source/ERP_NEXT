@@ -178,6 +178,7 @@ it("a strip size equal by value («5,50» over «5,5») is no unsaved input; «�
     return json({ items: [] });
   });
   render(<EtkSheet card={sized} principal={technologist} onChange={vi.fn()} onDirtyChange={onDirtyChange} />);
+  fireEvent.click(await screen.findByRole("radio", { name: "Полный по СТО" }));
   const field = await screen.findByLabelText("Зачистка начала (сторона А), мм");
   fireEvent.change(field, { target: { value: "5,50" } });
   expect(onDirtyChange).not.toHaveBeenCalled();
@@ -196,6 +197,7 @@ it("a size refusal that names the field goes under that field", async () => {
     return json({ items: [] });
   });
   render(<EtkSheet card={sized} principal={technologist} onChange={vi.fn()} />);
+  fireEvent.click(await screen.findByRole("radio", { name: "Полный по СТО" }));
   const field = await screen.findByLabelText("Зачистка начала (сторона А), мм");
   fireEvent.change(field, { target: { value: "1000" } });
   fireEvent.click(screen.getByRole("button", { name: "Сохранить размеры — ревизия 2" }));

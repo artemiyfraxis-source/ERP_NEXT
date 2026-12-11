@@ -102,7 +102,8 @@ export function vdimLine(x: number, y1: number, y2: number, e = 12): string {
 
 const DEFS = `<defs><marker id="figA" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="${MUTED}"/></marker>` +
   `<pattern id="figBraid" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="#e3e6e8"/>` +
-  `<line x1="0" y1="0" x2="0" y2="8" stroke="#6b747c" stroke-width="2"/><line x1="0" y1="4" x2="8" y2="4" stroke="#9aa3aa" stroke-width="1.5"/></pattern></defs>`;
+  `<line x1="0" y1="0" x2="0" y2="8" stroke="#6b747c" stroke-width="2"/><line x1="0" y1="4" x2="8" y2="4" stroke="#9aa3aa" stroke-width="1.5"/></pattern>` +
+  `<pattern id="figRib" width="12" height="12" patternUnits="userSpaceOnUse"><rect width="12" height="12" fill="#e3e6e8"/><rect width="5" height="12" fill="#9aa3aa"/></pattern></defs>`;
 
 /** Рисунок «У станка»: viewBox 966 единиц — ширина блока рисунка в окне 1366; масштабируется на ширину области. */
 export function figSvg(height: number, body: string, kind: string): string {
