@@ -144,50 +144,52 @@ function cutToleranceFor(fields: Row, length: number): string {
   return own ? etkTolerance(own[2]) : "";
 }
 
-/** Провода резки: полоса на провод, концы — как их отдаёт операция: зачищенная медь, лужёный конец, обжатый терминал
- *  (рисунки библиотеки дефектов), длина реза от торца до торца жилы с допуском (etkDrawWires_). Партия проводов разной
- *  длины (владелец 17.10, 713К.4: «тут один чёрный 200 мм»): провода по длинам от короткой к длинной, у каждой длины
- *  своя размерная линия с числом штук, короче — короче нарисован (не короче 60 % самой длинной). */
+/** Провода резки: одна компактная строка на провод — цвет и название × штук, конец А (зачистка), провод с концами (зачищенная
+ *  медь, лужёный конец, обжатый терминал — рисунки библиотеки дефектов), конец В, длина реза с допуском скобкой на группу
+ *  проводов одной длины. Подпись «обжат терминал …» / «лужение» — одной строкой под проводами. Партия проводов разной
+ *  длины (владелец 17.10, 713К.4: «тут один чёрный 200 мм»): группы по длинам от короткой к длинной, у каждой скобка
+ *  с числом штук, короче — короче нарисован (не короче 60 % самой длинной). Рисуются все провода (до MAX_WIRES). */
+const MAX_WIRES = 40;
 export function etkDrawWires(operation: Row): string {
-  const f = obj(operation.fields), ws = list(f.wires).slice(0, 8);
+  const f = obj(operation.fields), ws = list(f.wires).slice(0, MAX_WIRES);
   if (!ws.length || !/^cutWire/.test(str(operation.type))) return "";
   const ends = etkCutEnds(operation);
   const crimped = ends.a.kind === "crimp" || ends.b.kind === "crimp";
-  const W = 640, x0 = 40, x1 = W - 40, rowH = crimped ? 30 : 26, top = 34, S = 1, END = 26;
-  // Геометрия конца: где кончается изоляция, торец жилы и зона зачистки (под размер «A …» / «B …»); `edgeB` — правый
-  // торец провода этой длины.
+  // Колонки (единицы viewBox; при ширине блока от 760 px текст не мельче 11 px): провод · А · рисунок · В · длина.
+  const W = 760, x0 = 290, x1 = 490, rowH = 22, head = 20, S = crimped ? 0.55 : 1, END = 16;
+  // Геометрия конца: где кончается изоляция, торец жилы и зона зачистки; `edgeB` — правый торец провода этой длины.
   const geo = (key: "a" | "b", edgeB = x1) => {
     const e = ends[key], dir = key === "a" ? -1 : 1, edge = key === "a" ? x0 : edgeB;
     if (e.kind === "crimp") {
       const attach = edge - dir * 92 * S, at = (local: number) => attach + dir * local * S;
-      return { ins: at(26), tip: at(52), zone: [at(26), at(52)], attach, dir }; // изоляция выходит из крыльев в зазор
+      return { ins: at(26), tip: at(52), zone: true, attach, dir }; // изоляция выходит из крыльев в зазор
     }
     const inner = edge - dir * END;
-    return e.kind === "none" ? { ins: edge, tip: edge, zone: null, attach: 0, dir } : { ins: inner, tip: edge, zone: [inner, edge], attach: 0, dir };
+    return e.kind === "none" ? { ins: edge, tip: edge, zone: false, attach: 0, dir } : { ins: inner, tip: edge, zone: true, attach: 0, dir };
   };
   type Geo = ReturnType<typeof geo>;
-  const ga = geo("a");
+  const ga = geo("a"), gb0 = geo("b");
   const endArt = (key: "a" | "b", g: Geo, edge: number, cy: number) => {
     const e = ends[key];
     if (e.kind === "crimp") return `<g data-end="${key.toUpperCase()}:crimp" transform="translate(${g.attach.toFixed(1)},${cy}) scale(${g.dir * S},${S})">${wireEndArt.crimp(0)}</g>`;
     if (e.kind === "strip") return `<g data-end="${key.toUpperCase()}:strip">${wireEndArt.copper(Math.min(edge, g.ins), Math.max(edge, g.ins), cy)}</g>`;
     if (e.kind === "tin") {
-      const gap = g.ins + g.dir * 4; // у торца изоляции жила без припоя, как в рисунке лужения
+      const gap = g.ins + g.dir * 3; // у торца изоляции жила без припоя, как в рисунке лужения
       return `<g data-end="${key.toUpperCase()}:tin">${wireEndArt.copper(Math.min(g.ins, gap), Math.max(g.ins, gap), cy)}` +
         `${wireEndArt.tin(Math.min(gap, edge), Math.max(gap, edge), cy)}</g>`;
     }
     return "";
   };
-  // Провода по длинам: одна длина — одна группа в порядке операции (как было); разные — от короткой к длинной, провода
-  // без длины — последней группой «по КД». Рисуется до 8 проводов, но у каждой длины хотя бы один; штуки — всей партии.
+  // Провода по длинам: одна длина — одна группа в порядке операции; разные — от короткой к длинной, провода без длины —
+  // последней группой «по КД». У каждой длины хотя бы один провод; штуки — всей партии.
   const all = list(f.wires), lengths = etkCutLengths(f), mixed = lengths.length > 1, longest = mixed ? lengths[lengths.length - 1].length : 0;
   const groups = mixed
     ? [...lengths.map(({ length, count }) => ({ length, count, wires: all.filter((w) => num(w.length) === length) })),
       { length: 0, count: 0, wires: all.filter((w) => !(num(w.length) > 0)) }].filter((group) => group.wires.length)
     : [{ length: 0, count: 0, wires: ws }];
   if (mixed) {
-    const shown = groups.map((_, gi): number => (gi < 8 ? 1 : 0));
-    let budget = 8 - Math.min(8, groups.length);
+    const shown = groups.map((_, gi): number => (gi < MAX_WIRES ? 1 : 0));
+    let budget = MAX_WIRES - Math.min(MAX_WIRES, groups.length);
     groups.forEach((group, gi) => {
       const more = shown[gi] ? Math.min(budget, group.wires.length - 1) : 0;
       shown[gi] += more;
@@ -196,28 +198,27 @@ export function etkDrawWires(operation: Row): string {
     groups.forEach((group, gi) => { group.wires = group.wires.slice(0, shown[gi]); });
   }
   const drawn = groups.filter((group) => group.wires.length);
-  // Что с концом сделано — подписью под проводами: обжатый терминал и лужение.
+  const hidden = all.length - drawn.reduce((sum, group) => sum + group.wires.length, 0);
   const caption = (end: CutEnd) => end.kind === "crimp" ? `обжат терминал${end.terminal ? ` ${end.terminal}` : ""}` : end.kind === "tin" ? "лужение" : "";
   const notes = [caption(ends.a), caption(ends.b)];
-  let body = "", y = top, yd = 0;
-  const gbs = drawn.map((group, gi) => {
+  const ink = "#17272b", grey = "#5f7470", cell = (x: number, y: number, label: string, fill = grey) =>
+    `<text x="${x}" y="${y}" font-size="11" fill="${fill}">${esc(label)}</text>`;
+  let body = cell(20, head - 6, "Провод") + (ga.zone ? cell(174, head - 6, "Конец А") : "") +
+    (gb0.zone ? cell(494, head - 6, "Конец В") : "") + cell(622, head - 6, "Длина реза"), y = head;
+  drawn.forEach((group, gi) => {
     const edgeB = mixed && group.length > 0 ? x0 + (x1 - x0) * Math.max(0.6, group.length / longest) : x1;
-    const gb = geo("b", edgeB);
+    const gb = geo("b", edgeB), top = y;
+    if (gi) body += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="#c9d3d1" stroke-width="1"/>`;
     group.wires.forEach((w) => {
-      const cy = y + rowH / 2 - 3, c = etkWireColor(w.name || w.art);
-      body += `<rect x="${ga.ins.toFixed(1)}" y="${cy - 6}" width="${(gb.ins - ga.ins).toFixed(1)}" height="12" rx="3" fill="${c}" stroke="#17272b" stroke-width=".8"/>` +
+      const cy = y + rowH / 2, c = etkWireColor(w.name || w.art), label = `${str(w.art || w.name)} × ${str(w.qty)}`;
+      body += `<rect x="2" y="${cy - 6}" width="12" height="12" rx="3" fill="${c}" stroke="${ink}" stroke-width=".8"/>` +
+        `<text x="20" y="${cy + 4}" font-size="11" fill="${ink}"${label.length > 25 ? ' textLength="150" lengthAdjust="spacingAndGlyphs"' : ""}>${esc(label)}</text>` +
+        (ga.zone ? cell(174, cy + 4, endStrip("A", ends.a), ink) : "") +
+        `<rect x="${ga.ins.toFixed(1)}" y="${cy - 4}" width="${(gb.ins - ga.ins).toFixed(1)}" height="8" rx="2.5" fill="${c}" stroke="${ink}" stroke-width=".8"/>` +
         endArt("a", ga, x0, cy) + endArt("b", gb, edgeB, cy) +
-        `<text x="${((ga.ins + gb.ins) / 2).toFixed(1)}" y="${cy + 3.5}" text-anchor="middle" font-size="10.5" fill="${LIGHT_TEXT.test(c) ? "#fff" : "#17272b"}">` +
-        `${esc(`${str(w.art || w.name)} × ${str(w.qty)}`)}</text>`;
+        (gb.zone ? cell(494, cy + 4, endStrip("B", ends.b), ink) : "");
       y += rowH;
     });
-    yd = y + 16;
-    if (gi === drawn.length - 1 && notes.some(Boolean)) {
-      const yc = y + 6;
-      if (notes[0]) body += `<text x="${x0}" y="${yc}" font-size="10.5" fill="#5f7470">${esc(notes[0])}</text>`;
-      if (notes[1]) body += `<text x="${x1}" y="${yc}" text-anchor="end" font-size="10.5" fill="#5f7470">${esc(notes[1])}</text>`;
-      yd = yc + 22;
-    }
     let label: string;
     if (!mixed) {
       const tolerance = etkTolerance(f.cutTolerance);
@@ -228,14 +229,18 @@ export function etkDrawWires(operation: Row): string {
     } else {
       label = "L = по КД";
     }
-    body += mixed ? `<g data-cut-length="${group.length || ""}">${dim(ga.tip, gb.tip, yd, label)}</g>` : dim(ga.tip, gb.tip, yd, label);
-    y = yd + 12;
-    return gb;
+    // Скобка длины на группу проводов: размерная линия слева от подписи, подпись по середине группы.
+    const dimension = `<line data-role="dimension" x1="612" y1="${top + 4}" x2="612" y2="${y - 4}" stroke="${ink}" stroke-width="1" marker-start="url(#etkA)" marker-end="url(#etkA)"/>`;
+    body += `<g${mixed ? ` data-cut-length="${group.length || ""}"` : ""}><text x="622" y="${((top + y) / 2 + 4).toFixed(1)}" font-size="11" fill="${ink}">${esc(label)}</text>${dimension}</g>`;
   });
-  const gb = gbs[0];
-  if (ga.zone) body += dim(Math.min(ga.zone[0], ga.zone[1]), Math.max(ga.zone[0], ga.zone[1]), top - 10, endStrip("A", ends.a));
-  if (gb.zone) body += dim(Math.min(gb.zone[0], gb.zone[1]), Math.max(gb.zone[0], gb.zone[1]), top - 10, endStrip("B", ends.b));
-  return svg(W, yd + 14, body);
+  if (notes.some(Boolean) || hidden > 0) {
+    const yc = y + 14;
+    if (notes[0]) body += cell(176, yc, notes[0]);
+    if (notes[1]) body += cell(x1 + 4, yc, notes[1]);
+    if (hidden > 0) body += cell(20, yc, `и ещё ${hidden} проводов`);
+    y = yc + 4;
+  }
+  return svg(W, y + 4, body);
 }
 
 /** Coax stripping: a cut shows one cable; a standalone stripping operation shows its end. */
