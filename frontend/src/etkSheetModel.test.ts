@@ -159,9 +159,9 @@ describe("etkSplitTolerance / etkIsMeasured", () => {
 describe("etkCheckRows", () => {
   it("что · чем · норма: инструмент из карты операции, норма — число шага или изделия", () => {
     expect(etkCheckRows(cutOp())).toEqual([
-      { number: "2", what: "Длина реза", tool: "Линейка металлическая 300 мм", norm: "160 ±3 мм", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: true, note: "" },
-      { number: "3", what: "Высота обжима", tool: "MK-1 — Микрометр для высоты обжима · СИ.999", norm: "0,85–0,95 мм", reference: "ГОСТ 99999-01", measured: true, note: "" },
-      { number: "4", what: "Визуальный контроль", tool: "", norm: "IPC/WHMA-A-620F (Раздел 3)", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: false, note: "" },
+      { number: "2", what: "Длина реза", kind: "Инструментальный контроль", tool: "Линейка металлическая 300 мм", norm: "160 ±3 мм", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: true, note: "" },
+      { number: "3", what: "Высота обжима", kind: "", tool: "MK-1 — Микрометр для высоты обжима · СИ.999", norm: "0,85–0,95 мм", reference: "ГОСТ 99999-01", measured: true, note: "" },
+      { number: "4", what: "Осмотреть зачищенные концы", kind: "Визуальный контроль", tool: "", norm: "IPC/WHMA-A-620F (Раздел 3)", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: false, note: "" },
     ]);
   });
 
@@ -177,8 +177,13 @@ describe("etkCheckRows", () => {
     expect(rows.find((row) => row.number === "9")).toMatchObject({ what: "Высота обжима", norm: "0,68–0,73 мм", measured: true, tool: expect.stringContaining("микрометр") });
     expect(rows.find((row) => row.number === "10")).toMatchObject({ what: "Отрыв", norm: "29,4 Н", tool: expect.stringContaining("разрывная") });
     expect(rows.find((row) => row.number === "8")).toMatchObject({ what: "Длина реза, зачистка, лужение", norm: "170 ±3 мм; А 3,2 мм, В 3 мм" });
-    expect(etkCheckRows(wireOps[1]).map((row) => [row.what, row.tool, row.measured]))
-      .toEqual([["Контроль фиксации", "", false], ["Визуальный контроль", "", false]]);
+    expect(etkCheckRows(wireOps[1]).map((row) => [row.kind, row.tool, row.measured]))
+      .toEqual([["Контроль фиксации (защёлкнул — потяни)", "", false], ["Визуальный контроль", "", false]]);
+    // Что проверить — само указание шага, а не его заголовок.
+    expect(etkCheckRows(wireOps[1]).map((row) => row.what)).toEqual([
+      expect.stringMatching(/^Произвести легкое потягивание за провод в обратном направлении/),
+      expect.stringMatching(/^Правильность распиновки по цветовой маркировке проводов: осмотреть лицевую/),
+    ]);
   });
 });
 
@@ -433,6 +438,67 @@ describe("лист «У станка» на демо-карте (TC-D3): что 
     const op = cutOp();
     (op.card as { steps: Row[] }).steps = [{ number: "4", kind: "Контроль",
       text: "Проверить трубку визуально: надпись соответствует КД (ГОСТ 23594-79, п. 1.1.1) и читается. Изоляция не повреждена.", tolerance: "" }];
-    expect(etkCheckRows(op)[0].what).toBe("Проверить трубку визуально: надпись соответствует КД (ГОСТ 23594-79, п. 1.1.1) и читается");
+    expect(etkCheckRows(op)[0].what).toBe("Проверить трубку визуально: надпись соответствует КД (ГОСТ 23594-79, п. 1.1.1) и читается. Изоляция не повреждена");
+  });
+});
+
+describe("проверки «что · чем · норма» по-человечески (TC-D3, второй круг)", () => {
+  const step = (text: string, tolerance = "") => ({ number: "5", kind: "Контроль", text, tolerance });
+  const withSteps = (op: Row, steps: Row[]) => ({ ...op, card: { ...(op.card as Row), steps } });
+
+  it("визуальная проверка: указание вместо заголовка, вид проверки — пометкой", () => {
+    const op = withSteps(cutOp(), [step("ВИЗУАЛЬНЫЙ КОНТРОЛЬ (IPC/WHMA-A-620F): Проверить качество реза. Торцы должны быть ровными, перпендикулярными оси провода. Не допускается: повреждение изоляции, наличие заусенцев.", "IPC/WHMA-A-620F (Раздел 3)")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({
+      what: "Качество реза: торцы должны быть ровными, перпендикулярными оси провода. Не допускается: повреждение изоляции, наличие заусенцев",
+      kind: "Визуальный контроль", measured: false,
+    });
+  });
+
+  it("«Осмотреть <что>» не переставляется (падеж) — текст шага как есть", () => {
+    const op = withSteps(cutOp(), [step("ВИЗУАЛЬНЫЙ КОНТРОЛЬ: Осмотреть скрутку по всей длине. Повив должен быть равномерным.")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({ what: "Осмотреть скрутку по всей длине. Повив должен быть равномерным", kind: "Визуальный контроль" });
+  });
+
+  it("«измерить длину тестовых образцов» — длина реза этого изделия, измерение, линейка; фраза-норма не повторяется", () => {
+    const op = withSteps(cutOp(), [step("ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: Измерить длину тестовых образцов металлической линейкой. Длина должна соответствовать заданной с учетом допуска.", "IPC/WHMA-A-620F (Раздел 3)")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({ what: "Длина реза", kind: "Инструментальный контроль", norm: "160 ±3 мм", measured: true, tool: "Линейка металлическая 300 мм" });
+    const strip = withSteps(cutOp(), [step("Измерить длину зачистки штангенциркулем.")]);
+    expect(etkCheckRows(strip)[0].what).toBe("Зачистка");
+  });
+
+  it("резка трубок: длина по КД строкой с назначением", () => {
+    const op = withSteps({ type: "cutTut", fields: { lengthKd: "35 мм (концевые); 55 мм (центральные)" }, card: {} }, [step("ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: Замерить длину тестовых отрезков штангенциркулем или линейкой.", "по КД")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({ what: "Длина реза", norm: "35 мм (концевые); 55 мм (центральные)", measured: true });
+  });
+
+  it("шаг свивки: число изделия с допуском шага", () => {
+    const op = withSteps({ type: "twist", fields: { twist: { pitch: "20", count: 2 } }, card: {} }, [step("ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ: Измерить шаг скрутки линейкой.", "(+/-) 1 мм")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({ what: "Шаг свивки", norm: "20 ±1 мм", measured: true });
+  });
+
+  it("предложение-норма без величины не становится содержанием", () => {
+    const op = withSteps(cutOp(), [step("ИНСТРУМЕНТАЛЬНЫЙ КОНТРОЛЬ ГЕОМЕТРИИ: Измерить микрометром высоту опрессовки по жиле. Значение должно строго укладываться в заданный интервал по спецификации (datasheet).", "по КД")]);
+    expect(etkCheckRows(op)[0]).toMatchObject({ what: "Высота обжима", kind: "Инструментальный контроль геометрии" });
+  });
+});
+
+describe("числа резки (TC-D3, второй круг)", () => {
+  const wires = (lengths: number[]) => lengths.map((length) => ({ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", qty: 1, length }));
+
+  it("допуск не вида «±N мм» — при своей длине в скобках, а не вся строка допусков", () => {
+    const op = cutOp({ code: "CUT_WIRE_auto", fields: { wires: wires([150, 440]), lengthKd: "", cutTolerance: "150 мм ±3 мм; 440 мм 0…+5 мм", strip: {} } });
+    expect(texts(op)).toContain("Задать длину реза 150 ±3 мм ×1, 440 мм (0…+5 мм) ×1");
+  });
+
+  it("больше трёх длин — шаг отсылает к таблице, список не повторяется", () => {
+    const op = cutOp({ code: "CUT_WIRE_auto", fields: { wires: wires([150, 230, 300, 440, 1000]), lengthKd: "", cutTolerance: "±3 мм", strip: {} } });
+    expect(texts(op)).toContain("Задать длины реза по таблице: 5 длин, 150…1000 мм");
+  });
+
+  it("монтаж: строка «Гнёзда» — только до четырёх гнёзд", () => {
+    const pins = (count: number): Row => ({ type: "insTerm", connector_article: "DS-04", fields: { wires: Array.from({ length: count }, (_, at) => ({ name: `НВ4 0,2 красный ${at}`, art: "НВ4 0,2 красный", pins: [at + 1] })) } });
+    expect(texts(pins(4)).some((text) => text.startsWith("Гнёзда:"))).toBe(true);
+    expect(texts(pins(5)).some((text) => text.startsWith("Гнёзда:"))).toBe(false);
+    expect(texts(pins(5))[0]).toMatch(/по таблице присоединений/);
   });
 });

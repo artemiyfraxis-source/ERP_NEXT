@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Principal, ProjectTechcard } from "./api";
-import { EtkOperationStation, ETK_GAP, etkStationNumbers, type EtkStationSlots } from "./EtkOperationStation";
+import { EtkOperationStation, ETK_GAP, etkMergeEnds, etkStationNumbers, type EtkStationSlots } from "./EtkOperationStation";
 import { EtkSheet } from "./ProjectEtk";
+import { EtkFigureZoom } from "./EtkFigureZoom";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 
 type Row = Record<string, unknown>;
@@ -104,11 +105,11 @@ describe("короткие шаги по видам операций", () => {
 
   it("откуда → куда — по таблице соединений документа", () => {
     const operation = op("insTerm", { wires: [{ name: "НВ4 0,5 красный", art: "НВ4 0,5 красный", pins: [1] }] }, { connector: "X1", connector_article: "DS-04" });
-    const document = { connections: [{ wire: "W1", from: { end: "A", label: "X1", conn: "DS-04", pin: 1 }, to: { end: "B", label: "X2", conn: "DS-04", pin: 3 } }] };
+    const document = { connections: [{ wire: "НВ4 0,5 красный", from: { end: "А4", label: "X1", conn: "DS-04", pin: 1 }, to: { end: "В2", label: "X2", conn: "DS-04", pin: 3 } }] };
     const { container } = station(operation, document);
     const table = container.querySelector(".etk-st-pins") as HTMLElement;
     expect(within(table).getByRole("columnheader", { name: "Откуда → куда" })).toBeInTheDocument();
-    expect(table).toHaveTextContent("A X1:1 → B X2:3");
+    expect(table).toHaveTextContent("А4 X1:1 → В2 X2:3");
   });
 
   it("маркировка: надеть метку на место", () => {
@@ -173,9 +174,23 @@ describe("числа этого изделия", () => {
 
   it("значение ERP вместо карты (температура лужения) помечено «типовое»", () => {
     const { container } = station(tinOp());
-    expect(container.querySelector(".etk-st-solder")).toHaveTextContent("типовое");
-    expect(container.querySelector(".etk-st-numbers")).toHaveTextContent("типовое");
+    const solder = container.querySelector(".etk-st-solder") as HTMLElement;
+    expect(solder).toHaveTextContent(/^Лужение погружением в ваннуТемпература ванны: 240 °CтиповоеДопуск: ±10 °Cтиповое$/);
+    expect(solder).not.toHaveTextContent("Паяльник");
+    // Режим пайки — только строкой: в «Числах» его нет, «по умолчанию» нигде.
+    expect(container.querySelector(".etk-st-numbers")?.textContent ?? "").not.toMatch(/Температура|Ванна/);
     expect(container).not.toHaveTextContent(/по умолчанию/);
+  });
+
+  it("температура из карты без допуска в карте — допуск помечен «типовое», с допуском карты — нет", () => {
+    const operation = tinOp();
+    (operation.card as { steps: Row[] }).steps.push({ number: "4", kind: "Операция", text: "Нагреть ванну до 260 °C.", tolerance: "" });
+    const { container } = station(operation);
+    expect(container.querySelector(".etk-st-solder")).toHaveTextContent(/Температура ванны: 260 °CДопуск: ±10 °Cтиповое$/);
+    cleanup();
+    (operation.card as { steps: Row[] }).steps[3].tolerance = "(+/-) 5 °C";
+    const { container: own } = station(operation);
+    expect(own.querySelector(".etk-st-solder")).toHaveTextContent(/Температура ванны: 260 °CДопуск: ±5 °C$/);
   });
 });
 
@@ -234,7 +249,7 @@ describe("всё из полной карточки доступно", () => {
       result: <p>результат</p>, actions: <button type="button">Править операцию</button>, sketch: <p>эскиз технолога</p>,
     }} />);
     const folds = [...document.querySelectorAll(".etk-st-fold > summary")].map((item) => item.textContent);
-    expect(folds).toEqual(["Требование безопасности", expect.stringMatching(/^ВходВзять: T-999-01 — 100\sшт$/), "ОснасткаПресс ручнойОБ.999 · аппликатор A9", "Результат и расчётное время"]);
+    expect(folds).toEqual(["Требование безопасности", expect.stringMatching(/^ВходВзять: T-999-01 — 100\sшт$/), "ОснасткаПресс ручнойОБ.999 · аппликатор A9", expect.stringMatching(/^Текст карты · 1\sшаг$/), "Результат и расчётное время"]);
     document.querySelectorAll<HTMLDetailsElement>(".etk-st-fold").forEach((fold) => expect(fold.open).toBe(false));
     expect(screen.getByText("Типовые дефекты")).toBeInTheDocument();
     expect(screen.getByText("эскиз технолога")).toBeInTheDocument();
@@ -264,6 +279,38 @@ describe("доступность", () => {
 describe("все ЭТК-фикстуры", () => {
   it("находит фикстуры", () => {
     expect(ETK_FIXTURES.map((item) => item.name)).toEqual(expect.arrayContaining(["./fixtures/ds1071OpenEndKb2.json", "./__fixtures__/coaxSerialEtk.json"]));
+  });
+
+  const sheetCard = (document: unknown) => ({ id: "fx", version: 1, project: "999К.9", item_index: "КБ1", product_name: "Демо", status: "Выдана", revision: 1,
+    issued_at: "2026-12-01T10:00:00", updated_at: "2026-12-01T10:00:00", document }) as unknown as ProjectTechcard;
+  const sheetUser = { user: { id: "u-fx", email: "t@x.ru", name: "Технолог", department: "" }, roles: [], permissions: { techcards: "edit" } } as Principal;
+
+  it.each(ETK_FIXTURES.map((item) => [item.name, item.doc] as const))("%s: на листе со всеми блоками (вход, оснастка, дефекты, результат, эскиз ПФ) каждая операция без ошибок", (_name, doc) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ items: [], tasks: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const { container } = render(<EtkSheet card={sheetCard(doc)} principal={sheetUser} onChange={() => undefined} />);
+    const buttons = container.querySelectorAll<HTMLButtonElement>(".etk-toc-op");
+    expect(buttons.length).toBe((doc.operations as Row[]).length);
+    buttons.forEach((button) => {
+      fireEvent.click(button);
+      const own = container.querySelector(".etk-st") as HTMLElement;
+      expect(own).not.toBeNull();
+      expect(own.textContent ?? "").not.toMatch(/\b(?:null|undefined|NaN)\b|\[object Object\]/);
+      expect(own.querySelectorAll(".etk-st-fold").length).toBeGreaterThan(0);
+      expect(own.querySelector(".etk-st-figure:empty")).toBeNull();
+    });
+  });
+
+  it("операция без полей и без карточки — без ошибок, и сама, и на листе", () => {
+    station({ position: 1 });
+    expect(screen.getByText("Карточка операции отсутствует в библиотеке.")).toBeInTheDocument();
+    cleanup();
+    vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ items: [], tasks: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const { container } = render(<EtkSheet card={sheetCard({ operations: [{ position: 1 }, { position: 2, type: "insTerm" }] })} principal={sheetUser} onChange={() => undefined} />);
+    container.querySelectorAll<HTMLButtonElement>(".etk-toc-op").forEach((button) => fireEvent.click(button));
+    // Монтаж без колодки в данных — «нет в карте», без выдуманного артикула.
+    expect(container.querySelector(".etk-st-numbers")).toHaveTextContent(`Колодка${ETK_GAP}`);
   });
 
   it.each(ETK_FIXTURES.map((item) => [item.name, item.doc] as const))("%s: каждая операция «У станка» без ошибок, без кодов и пустых значений", (_name, doc) => {
@@ -305,5 +352,107 @@ describe("лист ТК: режим меняет карточку операци
     expect(task.container.querySelector(".etk-op")).not.toBeNull();
     expect(task.container.querySelector(".etk-st")).toBeNull();
     await waitFor(() => expect(fetch).toHaveBeenCalled());
+  });
+});
+
+describe("второй круг (координатор и ревью #1396)", () => {
+  it("A1: проверка — указание шага, вид проверки мелкой пометкой", () => {
+    const { container } = station(op("prsTerm", { crimpEnds: [crimpEnd()] }));
+    const visual = within(container.querySelector(".etk-st-checks") as HTMLElement).getByRole("rowheader", { name: /^Осмотреть/ });
+    expect(visual.querySelector(".etk-st-kind")).toHaveTextContent("Визуальный контроль");
+  });
+
+  it("A2: у обжима нет длин реза; у монтажа в колодку — колодка и число контактов; у свивки — шаг и пары; у маркировки — надпись, место, количество", () => {
+    const wires = [{ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", length: 300, qty: 1, pins: [1], outerDiameter: 1.6, conductorDiameter: 0.81 },
+      { name: "ПВАМ 0,5 красный", art: "ПВАМ 0,5 красный", length: 440, qty: 1, pins: [2], outerDiameter: 1.6, conductorDiameter: 0.81 }];
+    const crimp = etkStationNumbers(op("prsTerm", { crimpEnds: [crimpEnd()], wires, lengthKd: "300 мм ×1, 440 мм ×1", cutTolerance: "±3 мм" }));
+    expect(crimp.rows.map((row) => row.what)).not.toContain("Длина реза");
+    expect(crimp.rows.map((row) => row.what)).toEqual(expect.arrayContaining(["Терминал", "Аппликатор", "Высота обжима", "Отрыв", "Зачистка"]));
+    const insert = etkStationNumbers(op("insTerm", { wires, lengthKd: "300 мм ×1, 440 мм ×1" }, { connector_article: "174047-2" }));
+    expect(insert).toEqual({ rows: [expect.objectContaining({ what: "Колодка", value: "174047-2" }), expect.objectContaining({ what: "Контактов", value: "2" })], matrix: null });
+    const twist = etkStationNumbers(op("twist", { twist: { pitch: "20", count: 3 }, wires }));
+    expect(twist.rows.map((row) => row.what)).toEqual(["Шаг свивки", "Пар"]);
+    expect(twist.matrix).toBeNull();
+    const mark = etkStationNumbers(op("insMark", { marks: [{ target: "X1", text: "A6", place: "30 мм от колодки", qty: "1" }] }));
+    expect(mark.rows).toEqual([expect.objectContaining({ what: "«A6»", where: "X1", value: "30 мм от колодки, 1 шт на изделие" })]);
+  });
+
+  it("A2: резка — одна строка длин с допуском у каждой, без отдельного «Допуск реза»; пустой блок не рисуется", () => {
+    const wires = [150, 150, 440].map((length) => ({ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", length, qty: 1 }));
+    const numbers = etkStationNumbers(op("cutWire", { wires, lengthKd: "150 мм ×2, 440 мм ×1", cutTolerance: "150 мм ±3 мм; 440 мм ±4 мм" }, { code: "CUT_WIRE_auto" }));
+    expect(numbers.rows.find((row) => row.what === "Длина реза")?.value).toBe("150 ±3 мм ×2, 440 ±4 мм ×1");
+    expect(numbers.rows.map((row) => row.what)).not.toContain("Допуск реза");
+    const { container } = station(op("insMark", { marks: [] }));
+    expect(container.querySelector(".etk-st-numbers")).toBeNull();
+  });
+
+  it("B1: одинаковое на А и В сливается, другой вид значения (карта / пробел) — две строки", () => {
+    const rows = (core: string) => etkStationNumbers(op("stripCable", { strip: { a: true, b: true, lenA: "20", coreA: "5", lenB: "20", coreB: core } })).rows;
+    expect(rows("5").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А и В", "ok"]]);
+    expect(rows("").filter((row) => row.what === "Зачистка жил").map((row) => [row.where, row.kind])).toEqual([["А", "ok"], ["В", "gap"]]);
+  });
+
+  it("B1: значение карты и типовое с одним текстом не сливаются ни в одну, ни в другую сторону", () => {
+    const row = (where: string, kind: "ok" | "typical") => ({ what: "Жало", where, value: "клин 2 мм", kind, calc: false });
+    expect(etkMergeEnds([row("А", "ok")], [row("В", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А", "ok"], ["В", "typical"]]);
+    expect(etkMergeEnds([row("А", "typical")], [row("В", "ok")]).map((item) => [item.where, item.kind])).toEqual([["А", "typical"], ["В", "ok"]]);
+    expect(etkMergeEnds([row("А", "typical")], [row("В", "typical")]).map((item) => [item.where, item.kind])).toEqual([["А и В", "typical"]]);
+  });
+
+  it("B2: откуда → куда — по проводу, только единственная связь, без артикула колодки — ничего", () => {
+    const wire = (name: string, pins: number[]) => ({ name, art: name, pins });
+    const link = (wireName: string, fromConn: string, pin: number, to: string) => ({ wire: wireName, from: { end: "A", label: "X1", conn: fromConn, pin }, to: { end: "B", label: to, conn: "DS-04", pin } });
+    const document = { connections: [
+      link("НВ4 0,5 красный", "DS-04", 1, "X2"), link("НВ4 0,5 черный", "DS-04", 1, "X3"), link("НВ4 0,5 синий", "DS-02", 2, "X4"),
+    ] };
+    const insert = (article: string, wires: Row[]) => op("insTerm", { wires }, { connector: "X1", connector_article: article });
+    const cells = (container: HTMLElement) => [...container.querySelectorAll(".etk-st-pins tbody tr")].map((tr) => tr.lastElementChild?.textContent);
+    // Двойной обжим: два провода в гнезде 1 — у каждого своя трасса.
+    const { container } = station(insert("DS-04", [wire("НВ4 0,5 красный", [1]), wire("НВ4 0,5 черный", [1])]), document);
+    expect(cells(container)).toEqual(["A X1:1 → B X2:1", "A X1:1 → B X3:1"]);
+    cleanup();
+    // Без артикула колодки (ручная операция) — гнездо 2 другого разъёма не подставляется.
+    const { container: manual } = station(insert("", [wire("НВ4 0,5 синий", [2])]), document);
+    expect(within(manual.querySelector(".etk-st-pins") as HTMLElement).queryByRole("columnheader", { name: "Откуда → куда" })).toBeNull();
+    cleanup();
+    // Два разъёма с одними номерами гнёзд: только связь своего разъёма; провод не тот — пусто.
+    const { container: other } = station(insert("DS-02", [wire("НВ4 0,5 белый", [1]), wire("НВ4 0,5 синий", [2])]), document);
+    expect(cells(other)).toEqual(["", "A X1:2 → B X4:2"]);
+  });
+
+  it("B3: у видов с короткими шагами текст карты — свёрнутым блоком со своими допусками; у прочих его нет", () => {
+    const operation = op("prsTerm", { crimpEnds: [crimpEnd()] });
+    (operation.card as { steps: Row[] }).steps.push({ number: "4", kind: "Операция", text: "Не перегибать провод у контакта.", tolerance: "± 1 мм" });
+    const { container } = station(operation);
+    const fold = [...container.querySelectorAll<HTMLDetailsElement>(".etk-st-fold")].find((item) => /^Текст карты/.test(item.querySelector("summary")?.textContent ?? "")) as HTMLDetailsElement;
+    expect(fold.querySelector("summary")).toHaveTextContent(/^Текст карты · 2\sшага$/);
+    expect(fold.open).toBe(false);
+    expect(fold).toHaveTextContent("Не перегибать провод у контакта.");
+    expect(fold.querySelector(".etk-st-tol")).toHaveTextContent("± 1 мм");
+    cleanup();
+    const { container: plainOp } = station(op("heatTut", {}));
+    expect(plainOp.textContent).not.toMatch(/Текст карты/);
+  });
+
+  it("B4: крупная копия рисунка — свои id маркеров и ссылки на них", () => {
+    const svg = '<svg><defs><marker id="etkA"><path d="M0,0"/></marker></defs><line marker-end="url(#etkA)"/><use href="#etkA"/></svg>';
+    render(<EtkFigureZoom title="Схема" svg={svg} />);
+    fireEvent.click(screen.getByRole("button", { name: "Увеличить рисунок" }));
+    const dialog = screen.getByRole("dialog");
+    const marker = dialog.querySelector("marker") as Element;
+    expect(marker.id).not.toBe("etkA");
+    expect(dialog.querySelector("line")?.getAttribute("marker-end")).toBe(`url(#${marker.id})`);
+    expect(dialog.querySelector("use")?.getAttribute("href")).toBe(`#${marker.id}`);
+    expect(document.querySelectorAll("#etkA")).toHaveLength(1);
+  });
+
+  it("A2: у обжима без длины зачистки в карте — строка «Зачистка» пробелом карты", () => {
+    const numbers = etkStationNumbers(op("prsTerm", { crimpEnds: [crimpEnd({ strip: "" })] }));
+    expect(numbers.rows.find((item) => item.what === "Зачистка")).toMatchObject({ where: "А", kind: "gap", value: ETK_GAP });
+  });
+
+  it("B5d: нет ни рисунка, ни картинки — нет и пустой рамки", () => {
+    const { container } = station(op("heatTut", {}), null, undefined, { sketch: null });
+    expect(container.querySelector(".etk-st-figure")).toBeNull();
   });
 });

@@ -5,9 +5,9 @@ import { ETK_NOT_SET, crimpText, etkCrimpEnds, etkFigure, etkParams, type EtkPar
 import { etkPfPinRows, type EtkDocOperation, type EtkPinRow } from "./etkDocOps";
 import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
-import { etkTimeRows, solderMode } from "./etkOperation";
+import { etkMarkRows, etkTimeRows, solderMode } from "./etkOperation";
 import { etkRouteLevels, etkRouteOf } from "./etkRoute";
-import { etkBenchText, etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, etkSplitTolerance, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
+import { etkBenchText, etkCheckRows, etkCutLengthText, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, etkSplitTolerance, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import { minutesText, secondsText } from "./durationText";
 import { SAFETY_HEAD } from "./TcCardEditForm";
 import { countLabel, formatQty } from "./format";
@@ -51,7 +51,7 @@ export type EtkStationSlots = {
 };
 
 type ValueKind = "ok" | "gap" | "typical";
-type NumberRow = { what: string; where: string; value: string; kind: ValueKind; calc: boolean };
+export type NumberRow = { what: string; where: string; value: string; kind: ValueKind; calc: boolean };
 
 const PLACEHOLDER = /^(?:—|-|не задано|по КД)$/i;
 
@@ -95,28 +95,85 @@ function joinNames(names: string[]): string {
   return names.join(", ");
 }
 
-/** Числа операции из etkParams: «Время» уходит в заголовок, одинаковое на концах А и В — одной строкой «А и В», числа по
- *  проводам — отдельной таблицей. */
-export function etkStationNumbers(operation: Row): StationNumbers {
-  const params = etkParams(operation);
-  const relabel = (item: EtkParam): EtkParam => [LABELS[item[0]] ?? item[0], item[1], item[2]];
-  const sides = params.sides.map((side) => ({ end: side.end === "A" ? "А" : "В", rows: side.items.map(relabel).flatMap((item) => expand(item, side.end === "A" ? "А" : "В")) }));
+const CUT_LABELS = new Set(["Длина по КД", "Длина реза", "Допуск реза"]);
+const WIRE_LABELS = new Set(["Внешний диаметр", "Диаметр жилы", "Сечение жилы"]);
+/** Жало и температура пайки — строкой режима пайки (SolderLine), с пометкой «типовое» там, где их нет в карте. */
+const SOLDER_LABELS = new Set(["Ванна", "Жало", "Температура"]);
+
+const row = (what: string, value: string, where = ""): NumberRow => {
+  const own = numberValue(value);
+  return { what, where, ...own, calc: false };
+};
+
+/** Монтаж в колодку: колодка и сколько контактов — раскладку несут рисунок и таблица присоединений. */
+function insertNumbers(operation: Row): StationNumbers {
+  const connector = str(operation.connector).trim();
+  const housing = str(operation.connector_article).trim() || (/^\d+$/.test(connector) ? "" : connector);
+  const pins = etkPfPinRows([operation as EtkDocOperation]).length;
+  return { rows: [row("Колодка", housing), ...(pins ? [row("Контактов", String(pins))] : [])], matrix: null };
+}
+
+/** Маркировка: надпись, где и сколько. */
+function markNumbers(operation: Row): StationNumbers {
+  return {
+    rows: etkMarkRows(operation).filter((mark) => str(mark.text).trim()).map((mark) => {
+      const length = str(mark.length).trim(), qty = str(mark.qty).trim();
+      const value = [str(mark.place).trim(), length ? `длина ${length} мм` : "", str(mark.material).trim(), qty ? `${qty} шт на изделие` : ""].filter(Boolean).join(", ");
+      return row(`«${str(mark.text).trim()}»`, value, str(mark.target).trim());
+    }),
+    matrix: null,
+  };
+}
+
+/** Строки концов А и В: одинаковое (величина, сечение, значение и его вид — карта, пробел, типовое) — одной строкой «А и В»;
+ *  значение карты и типовое с одним текстом — разные строки, пометка «типовое» не теряется и не переходит на число карты. */
+export function etkMergeEnds(a: NumberRow[], b: NumberRow[]): NumberRow[] {
   const out: NumberRow[] = [];
-  if (sides.length === 2) {
-    const [a, b] = sides;
-    const key = (row: NumberRow, end: string) => `${row.what}\n${row.where.replace(new RegExp(`^${end}(, )?`), "")}\n${row.value}`;
-    const inB = new Map(b.rows.map((row) => [key(row, "В"), row]));
-    const used = new Set<NumberRow>();
-    a.rows.forEach((row) => {
-      const twin = inB.get(key(row, "А"));
-      if (twin && !used.has(twin)) {
-        used.add(twin);
-        out.push({ ...row, where: row.where.replace(/^А/, "А и В") });
-      } else out.push(row);
-    });
-    b.rows.filter((row) => !used.has(row)).forEach((row) => out.push(row));
-  } else sides.forEach((side) => out.push(...side.rows));
-  const common = params.common.filter(([label]) => label !== "Время").map(relabel);
+  const key = (row: NumberRow, end: string) => `${row.what}\n${row.where.replace(new RegExp(`^${end}(, )?`), "")}\n${row.kind}\n${row.value}`;
+  const inB = new Map(b.map((row) => [key(row, "В"), row]));
+  const used = new Set<NumberRow>();
+  a.forEach((row) => {
+    const twin = inB.get(key(row, "А"));
+    if (twin && !used.has(twin)) {
+      used.add(twin);
+      out.push({ ...row, where: row.where.replace(/^А/, "А и В") });
+    } else out.push(row);
+  });
+  b.filter((row) => !used.has(row)).forEach((row) => out.push(row));
+  return out;
+}
+
+/** Числа этой операции — только то, что нужно для неё (координатор 11.12): резка — длины с допуском у каждой и диаметры;
+ *  обжим — контакт, аппликатор, высота, отрыв, зачистка, сечение и диаметры; разделка и лужение — по концам; свивка — шаг
+ *  и пары; монтаж в колодку — колодка и число контактов; маркировка — надпись, место, количество; прочие — что даёт
+ *  etkParams, без длин реза, если операция не режет. «Время» — в заголовок, режим пайки — своей строкой; одинаковое на
+ *  концах А и В — одной строкой «А и В», числа по проводам — отдельной таблицей. */
+export function etkStationNumbers(operation: Row): StationNumbers {
+  const kind = etkOpKind(operation), type = str(operation.type);
+  if (kind === "insert") return insertNumbers(operation);
+  if (kind === "mark") return markNumbers(operation);
+  const cuts = kind === "cut" || /^(?:cut|coaxCut)/i.test(type);
+  const wires = kind === "cut" || kind === "crimp" || !kind;
+  const params = etkParams(operation);
+  const keep = (item: EtkParam) => !SOLDER_LABELS.has(item[0]) && item[0] !== "Время" && (cuts || !CUT_LABELS.has(item[0]))
+    && (wires || !WIRE_LABELS.has(item[0])) && (kind !== "twist" || item[0] === "Шаг свивки" || item[0] === "Пар");
+  // Длина реза — с допуском у каждой длины (модель листа); отдельная строка «Допуск реза» её тогда не повторяет.
+  const lengthText = cuts ? etkCutLengthText(obj(operation.fields)) : "";
+  const withTolerance = /±|допуск|\(/.test(lengthText);
+  const relabel = (item: EtkParam): EtkParam => {
+    const label = LABELS[item[0]] ?? item[0];
+    return label === "Длина реза" && lengthText && !item[2]?.length ? [label, lengthText] : [label, item[1], item[2]];
+  };
+  const sides = params.sides.map((side) => ({ end: side.end === "A" ? "А" : "В", rows: side.items.filter(keep).map(relabel).flatMap((item) => expand(item, side.end === "A" ? "А" : "В")) }));
+  const out: NumberRow[] = [];
+  if (sides.length === 2) out.push(...etkMergeEnds(sides[0].rows, sides[1].rows));
+  else sides.forEach((side) => out.push(...side.rows));
+  // Обжим без длины зачистки в карте: она нужна у станка — пробелом карты, а не пропуском строки.
+  if (kind === "crimp" && !out.some((item) => item.what === "Зачистка")) {
+    const ends = [...new Set(etkCrimpEnds(obj(operation.fields)).flatMap((entry) => entry.ends))].sort();
+    if (ends.length) out.push(row("Зачистка", "", ends.map((end) => (end === "B" ? "В" : "А")).join(" и ")));
+  }
+  const common = params.common.filter(keep).filter((item) => !(withTolerance && item[0] === "Допуск реза")).map(relabel);
   const perWire = common.filter((item) => item[2]?.length);
   common.filter((item) => !item[2]?.length).forEach((item) => out.push(...expand(item, "")));
   let matrix: NumberMatrix | null = null;
@@ -176,19 +233,30 @@ function takeLine(operation: Row): string {
   return line.length <= 110 ? line : countLabel(rows.length, ["позиция", "позиции", "позиций"]);
 }
 
-/** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции. */
-function pinLinks(document: Row | null | undefined, operation: Row): (row: EtkPinRow) => string {
+/** Откуда → куда по таблице соединений документа для гнезда разъёма этой операции. Связь ищется по разъёму (артикул
+ *  колодки, сторона), номеру гнезда и проводу; показывается, только если она одна: два провода в одном гнезде (двойной
+ *  обжим) не получают чужую трассу, а без артикула колодки (ручные операции) гнездо с тем же номером другого разъёма не
+ *  подставляется — тогда ничего. */
+export function etkPinLinks(document: Row | null | undefined, operation: Row): (row: EtkPinRow) => string {
   const article = str(operation.connector_article).trim(), side = str(operation.side).trim();
   const links = list(obj(document).connections);
   const label = (end: Row) => {
     const name = [str(end.end), str(end.label)].filter(Boolean).join(" ") || str(end.conn);
     return `${name}${str(end.pin) ? `:${str(end.pin)}` : ""}`;
   };
-  const here = (end: Row, pin: number) => str(end.pin) === String(pin) && (!article || str(end.conn) === article) && (!side || !str(end.end) || str(end.end) === side);
+  // Конец связи — ключ конца генератора («А4», «В2»), не сторона: сторону сверяют, только если там она сама («A» / «B»).
+  const here = (end: Row, pin: number) => str(end.pin) === String(pin) && str(end.conn).trim() === article
+    && (!side || !/^[AB]$/.test(str(end.end)) || str(end.end) === side);
+  const norm = (text: unknown) => str(text).trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
   return (row) => {
-    const link = links.find((item) => here(obj(item.from), row.pin) || here(obj(item.to), row.pin));
-    if (!link) return "";
-    const from = obj(link.from), to = obj(link.to);
+    if (!article) return "";
+    const atPin = links.filter((item) => here(obj(item.from), row.pin) || here(obj(item.to), row.pin));
+    const wire = norm(row.wire);
+    // Провод связи назван — он должен быть проводом строки; не назван — связь годится, только если она в гнезде одна.
+    const named = atPin.filter((item) => norm(item.wire));
+    const matches = named.length ? named.filter((item) => wire && (norm(item.wire) === wire || wire.includes(norm(item.wire)) || norm(item.wire).includes(wire))) : atPin;
+    if (matches.length !== 1 || (!named.length && atPin.length !== 1)) return "";
+    const from = obj(matches[0].from), to = obj(matches[0].to);
     return to.case === true ? `${label(from)} → корпус` : `${label(from)} → ${label(to)}`;
   };
 }
@@ -269,7 +337,8 @@ function Checks({ rows }: { rows: EtkCheckRow[] }) {
         // Величину проверяют (высота, отрыв, длина), а числа в карте нет — пробел технолога, а не пустая клетка.
         const gap = !norm && MEASURED_WHAT.test(row.what);
         return <tr key={`${row.number}:${index}`} className={[row.measured ? "etk-st-measure" : "", row.note ? "etk-st-calc" : ""].filter(Boolean).join(" ") || undefined}>
-          <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{row.what}</th>
+          <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{row.what}
+            {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}</th>
           <td>{row.tool}</td>
           <td className={row.measured ? "etk-st-norm" : "etk-st-ref"}>{gap ? <span className="etk-st-gap">{ETK_GAP}</span>
             : norm.includes(ETK_NOT_SET) ? <span className="etk-st-warn">{norm}</span> : norm}</td>
@@ -279,15 +348,34 @@ function Checks({ rows }: { rows: EtkCheckRow[] }) {
   </section>;
 }
 
-/** Режим пайки у станка: жало и температура; значение ERP вместо карты — «типовое». */
+/** Допуск температуры в шагах карты («(+/-) 10 °C», «±5 °C»), как его ищет solderMode; нет — solderMode подставляет свой. */
+const OWN_SOLDER_TOLERANCE = /(?:\(\+\/-\)|±|\+\/-)\s*\d+\s*°/;
+
+/** Режим пайки у станка: жало и температура; значение ERP вместо карты — «типовое», и допуск тоже. Ванна — «Лужение
+ *  погружением в ванну», без подписи «Паяльник». */
 function SolderLine({ operation }: { operation: Row }) {
   const mode = solderMode(operation);
   if (!mode) return null;
+  const ownTolerance = list(obj(operation.card).steps).some((step) => OWN_SOLDER_TOLERANCE.test(str(step.tolerance)));
+  const typical = <span className="etk-st-typical">типовое</span>;
   return <p className="etk-st-solder">
-    <span>{mode.method === "bath" ? "Паяльник" : "Жало"}: <b>{mode.tip}</b>{mode.tipAssumed && <span className="etk-st-typical">типовое</span>}</span>
-    <span>{mode.method === "bath" ? "Температура ванны" : mode.method === "induction" ? "Нагрев" : "Температура жала"}: <b>{mode.temperature}{mode.tolerance && ` (${mode.tolerance})`}</b>
-      {mode.temperatureAssumed && <span className="etk-st-typical">типовое</span>}</span>
+    {mode.method === "bath" ? <span>Лужение погружением в ванну</span>
+      : <span>Жало: <b>{mode.tip}</b>{mode.tipAssumed && typical}</span>}
+    <span>{mode.method === "bath" ? "Температура ванны" : mode.method === "induction" ? "Нагрев" : "Температура жала"}: <b>{mode.temperature}</b>
+      {mode.temperatureAssumed && typical}</span>
+    {mode.tolerance && <span>Допуск: <b>{mode.tolerance}</b>{(mode.temperatureAssumed || !ownTolerance) && typical}</span>}
   </p>;
+}
+
+/** Шаги «Операция» карты как есть, с допусками — у видов с короткими шагами их иначе не видно (ревью #1396). */
+function CardSteps({ operation }: { operation: Row }) {
+  const steps = list(obj(operation.card).steps).filter((step) => str(step.kind).trim() !== "Контроль" && str(step.text).trim());
+  if (!steps.length) return null;
+  return <EtkFold block="st:Текст карты" className="etk-st-fold" summary={`Текст карты · ${countLabel(steps.length, ["шаг", "шага", "шагов"])}`}>
+    <ol className="etk-st-card-steps">{steps.map((step, index) => <li key={`${str(step.number)}:${index}`}>
+      <span>{str(step.text)}</span>{str(step.tolerance).trim() && <StepTolerance text={str(step.tolerance)} />}
+    </li>)}</ol>
+  </EtkFold>;
 }
 
 export function EtkOperationStation({ operation, allOps, document, number, total, slots = {} }: {
@@ -341,7 +429,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
         {(picture || slots.sketch) && <div className="etk-st-figure">{picture}{slots.sketch}</div>}
         {(numbers.rows.length > 0 || numbers.matrix || pins.length > 0) && <div className="etk-st-pair">
           {(numbers.rows.length > 0 || numbers.matrix) && <NumbersTable numbers={numbers} />}
-          {pins.length > 0 && <PinsTable rows={pins} link={pinLinks(document, operation)} title={pinTitle} />}
+          {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation)} title={pinTitle} />}
         </div>}
       </div>
       <div className="etk-st-side">
@@ -356,6 +444,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
           {equipment.map((item, index) => <Fragment key={`${item.name}:${index}`}>{index > 0 && " · "}{item.name}{item.inventory && <span className="tr-inv">{item.inventory}</span>}
             {item.gap && <span className="etk-st-gap">{ETK_GAP}</span>}</Fragment>)}</span>}</>}>
           {slots.tooling}</EtkFold>}
+        {short.composed && <CardSteps operation={operation} />}
         {slots.defects}
         {slots.result && <EtkFold block="st:Результат" className="etk-st-fold" summary="Результат и расчётное время">{slots.result}</EtkFold>}
       </div>

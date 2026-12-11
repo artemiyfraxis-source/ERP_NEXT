@@ -62,6 +62,10 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-checks tbody th { color: var(--foreground); }
 .etk-st-checks .etk-st-norm { font-weight: 600; }
 .etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
+.etk-st-kind { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.etk-st-card-steps { display: grid; gap: 4px; margin: 0; padding-left: 24px; font-size: 14px; line-height: 1.45; }
+.etk-st-card-steps li { white-space: pre-line; }
+.etk-st-figure:empty { display: none; }
 .etk-st-ctl { display: inline-block; margin-right: 8px; padding: 0 6px; border-radius: 4px; background: var(--chip-danger-bg); color: var(--ctl-text); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
 
 .etk-st-hand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--primary) 7%, var(--card)); font-size: 15px; font-weight: 600; }

@@ -117,31 +117,42 @@ function withTolerance(value: string, raw: unknown): string {
   return /^±\s?\d/.test(tolerance) && /мм$/.test(tolerance) ? `${value} ${tolerance}` : `${value} мм, допуск ${tolerance}`;
 }
 
-/** Допуск каждой длины партии, когда сборка ЭТК пишет их разными («150, 300 мм ±3 мм; 600 мм ±5 мм», как cutToleranceFor
- *  в etkDraw); допуск один на все длины или строка не разобрана — null. */
+/** Допуск каждой длины партии, когда сборка ЭТК пишет их разными («150, 300 мм ±3 мм; 600 мм 0…+5 мм», как
+ *  cutToleranceFor в etkDraw); допуск один на все длины или строка не разобрана — null. Длина без своего допуска — пусто. */
 function perLengthTolerances(fields: Row, lengths: number[]): string[] | null {
   const parts = str(fields.cutTolerance).split(";").map((part) => part.trim().match(/^(\d+(?:[.,]\d+)?(?:,\s+\d+(?:[.,]\d+)?)*)\s*мм\s+(.+)$/));
   if (parts.length < 2 || parts.some((part) => !part)) return null;
-  const own = lengths.map((length) => {
+  return lengths.map((length) => {
     const found = parts.find((part) => part![1].split(/,\s+/).some((item) => num(item) === length));
     return found ? etkTolerance(found[2]) : "";
   });
-  return own.every((tolerance) => /^±\s?\d/.test(tolerance) && /мм$/.test(tolerance)) ? own : null;
+}
+
+/** Одна длина партии с её допуском: «150 ±3 мм ×3»; допуск другого вида — в скобках «440 мм (0…+5 мм) ×7». */
+function lengthWithTolerance(length: number, count: number, tolerance: string): string {
+  const head = !tolerance ? `${dec(length)} мм` : /^±\s?\d/.test(tolerance) && /мм$/.test(tolerance) ? `${dec(length)} ${tolerance}` : `${dec(length)} мм (${tolerance})`;
+  return `${head} ×${dec(count)}`;
 }
 
 /** Длина реза одной строкой: «170 ±3 мм»; партия разной длины — «180 мм ×3, 200 мм ×1, допуск …», у каждой длины свой
  *  допуск — при ней («150 ±3 мм ×3, 440 ±4 мм ×7»), а не список длин второй раз; длины нет — пусто. */
+export function etkCutLengthText(fields: Row): string {
+  return cutLengthText(fields);
+}
+
 function cutLengthText(fields: Row): string {
   const lengths = etkCutLengths(fields);
   const own = lengths.length > 1 ? perLengthTolerances(fields, lengths.map((item) => item.length)) : null;
-  if (own) return lengths.map(({ length, count }, index) => `${dec(length)} ${own[index]} ×${dec(count)}`).join(", ");
+  if (own) return lengths.map(({ length, count }, index) => lengthWithTolerance(length, count, own[index])).join(", ");
   if (lengths.length > 1) {
     const tolerance = etkTolerance(fields.cutTolerance);
     return `${lengths.map(({ length, count }) => `${dec(length)} мм ×${dec(count)}`).join(", ")}${tolerance ? `, допуск ${tolerance}` : ""}`;
   }
   const kd = etkLengthKdText(fields.lengthKd).replace(/\s*мм$/i, "").trim();
   const value = /^\d+(?:[.,]\d+)?$/.test(kd) ? kd.replace(".", ",") : lengths.length ? dec(lengths[0].length) : "";
-  return value ? withTolerance(value, fields.cutTolerance) : "";
+  if (value) return withTolerance(value, fields.cutTolerance);
+  // Длины не числом, а строкой КД с назначением («35 мм (концевые); 55 мм (центральные)» у резки трубок) — как в карте.
+  return /\d/.test(kd) ? etkLengthKdText(fields.lengthKd) : "";
 }
 
 /** Провода операции коротко: марка один раз, цвета через запятую — «НВ4 0,2 зеленый, желтый»; больше четырёх цветов
@@ -302,8 +313,15 @@ function cutDrafts(operation: Row): Draft[] {
   const fields = obj(operation.fields), out: Draft[] = [];
   const wires = list(fields.wires), names = wireText(wires);
   if (names) out.push({ text: `Заправить ${wires.length > 1 ? "провода" : "провод"} ${names}`, numeric: false });
-  const length = cutLengthText(fields);
-  if (length) out.push({ text: `Задать длину реза ${length}`, numeric: true });
+  const lengths = etkCutLengths(fields);
+  if (lengths.length > 3) {
+    // Длин больше трёх — шаг не повторяет таблицу: какие длины и сколько штук, видно на рисунке и в «Числах».
+    const range = `${dec(lengths[0].length)}…${dec(lengths[lengths.length - 1].length)} мм`;
+    out.push({ text: `Задать длины реза по таблице: ${lengths.length} ${plural(lengths.length, ["длина", "длины", "длин"])}, ${range}`, numeric: true });
+  } else {
+    const length = cutLengthText(fields);
+    if (length) out.push({ text: `Задать длину реза ${length}`, numeric: true });
+  }
   const ends = etkCutEnds(operation), entries = etkCrimpEnds(fields);
   const crimped = (["a", "b"] as const).filter((key) => ends[key].kind === "crimp").map((key) => key.toUpperCase());
   stripItems(entries, crimped, (end) => ends[end === "B" ? "b" : "a"].len)
@@ -374,8 +392,8 @@ function twistDrafts(operation: Row): Draft[] {
   });
 }
 
-/** Гнёзд в строке «Гнёзда: 1 — …» не больше: длиннее — таблица присоединений рядом. */
-const PIN_LIST_LIMIT = 12;
+/** Гнёзд в строке «Гнёзда: 1 — …» не больше: больше — раскладку уже несут рисунок колодки и таблица присоединений. */
+const PIN_LIST_LIMIT = 4;
 
 function insertDrafts(operation: Row): Draft[] {
   const rows = etkPfPinRows([operation as EtkDocOperation]);
@@ -446,7 +464,12 @@ export function etkShortSteps(operation: Row): EtkShortSteps {
 export type EtkCheckRow = {
   /** Номер шага «Контроль» в карте. */
   number: string;
+  /** Что проверить: измеряемая величина («Длина реза», «Высота обжима») или указание шага без его заголовка, коротко
+   *  («Качество реза: торцы должны быть ровными…»). */
   what: string;
+  /** Вид проверки из заголовка шага («Визуальный контроль», «Контроль фиксации») — мелкой пометкой, не содержанием;
+   *  заголовка нет — пусто. */
+  kind: string;
   /** Инструмент карты операции (раздел «Инструмент»), которым это проверяют; не найден — пусто. */
   tool: string;
   /** Число: допуск шага, без него — число операции («170 ±3 мм»); числа нет — ссылка на норму. Расчётная норма уже
@@ -486,13 +509,22 @@ function stripNorm(operation: Row): EtkNorm {
   return plain(items.map((item) => `${item.ends.map((end) => RU_END[end] ?? end).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${mmText(item.value)}`).join(", "));
 }
 
-/** Что измеряют в шаге «Контроль» — по словам шага; норма — из полей операции, когда в допуске шага числа нет. */
+function pitchNorm(operation: Row): EtkNorm {
+  const pitch = known(obj(obj(operation.fields).twist).pitch);
+  return plain(pitch ? mmText(pitch) : "");
+}
+
+/** Что измеряют в шаге «Контроль» — по словам шага; норма — из полей операции, когда в допуске шага числа нет. Длина реза —
+ *  и «общая длина отрезков», и «измерить длину тестовых образцов», и «длина должна соответствовать заданной», но не длина
+ *  зачистки или лужения. */
 const QUANTITIES: Quantity[] = [
-  { test: /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел)/i, what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
+  { test: /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел|тестов)|(?:из|за)мерить\s+длину\s+(?!зачистк|лужени)|длина\s+должна\s+соответствовать\s+заданн/i,
+    what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
   { test: /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i, what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
   { test: /длин\S*\s+лужени/i, what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
   { test: /высот\S*\s+(?:опрессовк|обжим|обжат)/i, what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: /разрыв|pull[\s-]*test|усили\S*\s+отрыв/i, what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
+  { test: /шаг\S*\s+(?:скрутк|свивк)/i, what: "Шаг свивки", tool: /линейк/i, norm: pitchNorm },
 ];
 
 /** Инструмент, названный в тексте шага. */
@@ -501,15 +533,47 @@ const TOOL_WORDS: Array<[RegExp, RegExp]> = [
   [/разрывн/i, /разрывн/i], [/увеличени|луп[аойуе]|микроскоп/i, /микроскоп|луп[аы]/i],
 ];
 
-/** Что проверяют, если величина не узнана: заголовок шага («ВИЗУАЛЬНЫЙ КОНТРОЛЬ ЛУЖЕНИЯ:» → «Визуальный контроль
- *  лужения»), без него — первое предложение. */
-function checkTitle(text: string): string {
-  const head = text.match(/^([^:a-zа-яё]{3,80}?)\s*(?:\([^)]*\))?\s*:\s+/);
-  if (head && /[А-ЯЁA-Z]{3}/.test(head[1])) {
-    const title = head[1].trim().toLocaleLowerCase("ru-RU");
-    return title[0].toLocaleUpperCase("ru-RU") + title.slice(1);
+const sentenceCase = (text: string) => (text ? text[0].toLocaleUpperCase("ru-RU") + text.slice(1) : text);
+
+/** Заголовок шага прописными («ВИЗУАЛЬНЫЙ КОНТРОЛЬ (IPC/WHMA-A-620F):», «КОНТРОЛЬ ФИКСАЦИИ (защёлкнул — потяни):») — вид
+ *  проверки без ссылки на стандарт («Визуальный контроль», «Контроль фиксации (защёлкнул — потяни)») и текст после него. */
+function checkHead(text: string): { kind: string; body: string } {
+  const head = text.match(/^([^:a-zа-яё]{3,80}?)\s*(\([^)]*\))?\s*:\s+/);
+  if (!head || !/[А-ЯЁA-Z]{3}/.test(head[1])) return { kind: "", body: text };
+  const aside = head[2] && !/IPC|ГОСТ|МЭК|IEC|разд|СТО/i.test(head[2]) ? ` ${head[2]}` : "";
+  return { kind: sentenceCase(head[1].trim().toLocaleLowerCase("ru-RU")) + aside, body: text.slice(head[0].length).trim() };
+}
+
+/** Предложения текста: точка в скобках и после сокращения предложение не кончает. */
+function sentences(text: string): string[] {
+  const out: string[] = [];
+  let rest = text.trim();
+  while (rest) {
+    const one = firstSentence(rest);
+    out.push(one.trim());
+    rest = rest.slice(one.length).trim();
   }
-  return firstSentence(text).replace(/[.!]$/, "").trim();
+  return out;
+}
+
+/** Предложение, которое говорит лишь «уложиться в норму» («Длина должна соответствовать заданной с учетом допуска»,
+ *  «Значение должно строго укладываться в заданный интервал…»): норму показывает колонка «Норма». */
+const NORM_ONLY = /^(?:длина|значение|размер)\s+должн\S*\s+(?:строго\s+)?(?:соответствовать\s+заданн|укладываться\s+в\s+заданн)/i;
+
+/** Указание шага коротко и без потери смысла: «Проверить качество реза. Торцы должны быть ровными…» → «Качество реза:
+ *  торцы должны быть ровными…»; предложение, что лишь велит уложиться в норму, убирается (норма — в своей колонке).
+ *  Сократить нечего — текст как есть. */
+function checkWhat(body: string): string {
+  const parts = sentences(body).filter((part) => !NORM_ONLY.test(part));
+  if (!parts.length) return "";
+  // «Проверить / Оценить <что>.» — то, что проверяют, заголовком строки; «Осмотреть скрутку» так не читается (падеж) —
+  // тогда текст как есть.
+  const intro = parts[0].match(/^(?:Проверить|Оценить)\s+(.{3,60}?)[.:]$/);
+  const rest = parts.slice(1).join(" ").replace(/[.!]$/, "");
+  if (intro && rest) {
+    return `${sentenceCase(intro[1])}: ${rest[0].toLocaleLowerCase("ru-RU")}${rest.slice(1)}`;
+  }
+  return sentenceCase(parts.join(" ").replace(/[.!]$/, "").trim());
 }
 
 /** Сокращения, после точки которых предложение не кончается: «п. 1.1.1», «рис. 3», «табл. 2», «см. ниже». */
@@ -541,9 +605,13 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
   const tools = list(card.tooling).filter((tool) => str(tool.section).trim() === "Инструмент" && str(tool.name).trim());
   return list(card.steps).filter((step) => str(step.kind).trim() === "Контроль").map((step) => {
     const text = str(step.text).trim();
+    const head = checkHead(text);
     const found = QUANTITIES.filter((quantity) => quantity.test.test(text));
     const split = etkSplitTolerance(step.tolerance);
-    const own = split.tolerance;
+    // Допуск шага «±1 мм» к величине этого изделия («шаг 20 мм») — одной нормой «20 ±1 мм».
+    const fieldValue = found.length === 1 ? found[0].norm(operation).text : "";
+    const own = /^±\s?\d/.test(split.tolerance) && /^\d+(?:[.,]\d+)?\s*мм$/.test(fieldValue) && /мм$/.test(split.tolerance)
+      ? `${fieldValue.replace(/\s*мм$/, "")} ${split.tolerance.replace(/^±\s+/, "±")}` : split.tolerance;
     const norms = found.map((quantity) => quantity.norm(operation));
     const note = norms.map((norm) => norm.note).filter(Boolean).join("; ");
     const fromFields = own ? "" : norms.map((norm) => norm.text).filter(Boolean).join("; ");
@@ -552,7 +620,9 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
     const tool = tools.filter((row) => wanted.some((pattern) => pattern.test(str(row.name)))).map(toolName).join("; ");
     return {
       number: str(step.number),
-      what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ") : checkTitle(text),
+      what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ")
+        : checkWhat(head.body) || head.kind,
+      kind: head.kind,
       tool,
       // Число шага без пометки расчётной нормы получает её рядом (владелец 10.12.2026: пометка стоит везде у значения).
       // Пометка — к числу шага, только если это и есть расчётное значение своей величины (высота ↔ высота, отрыв ↔ отрыв).
