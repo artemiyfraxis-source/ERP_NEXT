@@ -264,7 +264,7 @@ def test_the_numbers_are_in_the_steps_of_the_cut_and_the_put_on():
     ops = _ops(build_etk(PVC_TUBED, CARDS))
     cut = ops[0]["card"]["steps"]
     assert cut[1]["text"] == "Задать длину отрезка L 110 мм, 120 мм." and cut[1]["tolerance"] == "±3 мм"
-    assert "L 110 мм, 120 мм" in cut[5]["text"]
+    assert cut[5]["text"] == "Проверить длину L 110 мм, 120 мм пробных образцов линейкой, свыше 1000 мм — рулеткой."
     assert not any("L по КД" in step["text"] for step in cut)
     on = ops[1]["card"]["steps"]
     assert on[1]["text"] == "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой."
@@ -295,6 +295,11 @@ def test_the_cut_piece_is_an_input_of_the_put_on_op_not_of_the_first_op_of_the_b
     assert [row["name"] for row in first["semis"]] == ["НВ4 0,5 красный, черный — 2 шт", "ТТК 8/2 — 1 шт", "Маркировка «5» — 1 шт"]
     source = PVC_TUBED if config_name == "tube" else BRAIDED
     assert document["build_config"]["route"] == source["route"]
+    # «Принимает» of the put-on op names the previous op's product first, then the piece.
+    from app.modules.techcards.etk_builder import _scheme_chain
+    chain = _scheme_chain(source["ops"], source, [op["code"] for op in document["operations"]])
+    assert chain[put_on["position"] - 1].previous == f"Контакты установлены в разъём; {piece}"
+    assert chain[first["position"] - 1].previous.startswith("НВ4 0,5 красный, черный — 2 шт; ТТК 8/2 — 1 шт; Маркировка")
     # A branch whose put-on op is its first op keeps the piece there.
     after = by_key(document, "braidA2")
     assert after["semis"][1]["source"] == "ПФ 1.7"
