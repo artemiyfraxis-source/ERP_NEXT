@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { DataTable, type DataCellEdit, type DataCellOption, type DataColumn } from "./DataTable";
 import { formatDayMonth } from "./format";
 import { EtkSheet, GeneratorPane, useCardSetupUnits } from "./ProjectEtk";
+import { EtkWindowHead } from "./EtkSheetShell";
 import { usePendingGeneratorDraft } from "./useGeneratorDraft";
 import { formatServerMoment } from "./serverTime";
 import { OperationCard } from "./OperationCard";
@@ -314,19 +315,24 @@ function TechcardWindow({ row, opened, principal, canGenerate, onChange, close }
   // Окно ЭТК и генератор — окно-таблица (провода, разъёмы, операции): по ширине таблицы, до 96 % экрана (PRINCIPLES «Ширина»).
   return <PageWindow label={label} size="table" close={guardedClose}>
     <div ref={box} className="panel tc-window" {...fieldProps}>
-      {!editing && <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
-        {head && <StatusChip status={head.status} />}
-        {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(head.project))}>Карточка проекта {head.project}</button>}
-      </WindowHead>}
+      {!editing && (card
+        ? <EtkWindowHead card={card} close={guardedClose}>
+          <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(card.project))}>Карточка проекта {card.project}</button>
+        </EtkWindowHead>
+        : <WindowHead close={guardedClose} title={head ? `${head.project} · ${head.item_index}` : "Техкарта"} sub={head?.product_name}>
+          {head && <StatusChip status={head.status} />}
+          {head && <button type="button" className="secondary small" title="Открыть карточку проекта" onClick={() => guard(() => backToProject(head.project))}>Карточка проекта {head.project}</button>}
+        </WindowHead>)}
       {opened.error && <div className="error-banner" role="alert">{opened.error}</div>}
       {!card && !opened.error && <p className="empty">Загрузка…</p>}
       {notice && !editing && <div className="success-banner" role="status">{notice}</div>}
-      {card && canGenerate && !editing && <div className="tc-window-views">
-        <div className="seg-tabs sub" role="tablist" aria-label="ЭТК или генератор">
+      {/* Лист выданной ЭТК — без второй полосы вкладок: «Пересобрать» стоит в нижней полосе листа; полоса остаётся у черновика и в генераторе (назад к листу). */}
+      {card && canGenerate && !editing && (view === "generator" || !issued || pending) && <div className="tc-window-views">
+        {(view === "generator" || !issued) && <div className="seg-tabs sub" role="tablist" aria-label="ЭТК или генератор">
           <button type="button" role="tab" aria-selected={view === "sheet"} className={view === "sheet" ? "on" : ""} onClick={() => setView("sheet")}>
             {issued ? `Лист ЭТК · ревизия ${card.revision}` : "Лист ЭТК"}</button>
           <button type="button" role="tab" aria-selected={view === "generator"} className={view === "generator" ? "on" : ""} onClick={openGenerator}>{genTab}</button>
-        </div>
+        </div>}
         {issued && pending && view === "sheet" && <span className="tc-window-pending" role="status">
           Черновик пересборки от {formatServerMoment(pending)}, не выпущен · <button type="button" className="link-button" onClick={openGenerator}>Открыть</button></span>}
       </div>}

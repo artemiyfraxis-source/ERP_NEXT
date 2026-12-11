@@ -41,15 +41,15 @@ import { canSee, hasFullAccess } from "./navigation";
 import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
 import { EtkHarnessE4, wireMapModel } from "./EtkHarnessE4";
 import { etkLinkScheme, EtkLinkSchemeView, type EtkLinkScheme } from "./etkLinkScheme";
-import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges } from "./etkRevisions";
+import { changesByOperation, changeValue, revisionAccepted, revisionActor, revisionChanges, revisionSummary } from "./etkRevisions";
 import { acceptedFromDocument, checkId, openDocumentWarnings, type AcceptedEntry } from "./tcGenCheck";
 import { IssueWarningsWindow } from "./GenCheck";
 import { PageWindow } from "./PageWindow";
 import { TdIssuesPanel } from "./TdIssuesPanel";
-import { EtkPrintMenu, EtkModeSwitch, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
+import { EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
-import { etkIsMeasured, etkSplitTolerance } from "./etkSheetModel";
+import { etkIsMeasured, etkOpShortLabel, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfList } from "./EtkPfList";
@@ -873,7 +873,11 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
 function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
-  shell?: { tab: EtkSheetTab; setTab: (tab: EtkSheetTab) => void; prefix: string; schemeTop?: ReactNode };
+  shell?: {
+    tab: EtkSheetTab; setTab: (tab: EtkSheetTab) => void; prefix: string; schemeTop?: ReactNode;
+    /** Лист в окне: «Печать листа операции» живёт в нижней полосе, у операции её кнопки нет; номер выбранной операции — туда. */
+    footer?: boolean; onPosition?: (position: number) => void;
+  };
   /** ЭТК у стола монтажника (редизайн 10.12): сначала операция, схема ПФ и станки задания — свёрнутыми строками ниже. */
   bench?: boolean;
   machineActions?: TaskMachineActions | null;
@@ -919,6 +923,9 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
     wasEditing.current = editingNow;
   }, [editingNow]);
   useEffect(() => () => reportEditing.current?.(false), []);
+  const reportPosition = shell?.onPosition;
+  const positionNow = list.length ? (list[Math.min(selected, list.length - 1)].position || Math.min(selected, list.length - 1) + 1) : 0;
+  useEffect(() => { if (positionNow) reportPosition?.(positionNow); }, [positionNow, reportPosition]);
   if (!list.length) return null;
   const index = Math.min(selected, list.length - 1);
   const operation = list[index];
@@ -1049,14 +1056,17 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
       onDirty={onDirty ? (dirty) => onDirty("sizes", dirty) : undefined} />}
     {canEdit && operation.card && <button className="secondary small" onClick={() => { onAction?.(); setToTemplate(false); setEditing(true); }}>Править операцию</button>}
   </> : null;
-  const opSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit} url={sketchUrl}
+  // Загрузка картинки — тому, кто правит карту (то же право, что у «Править операцию»), и только в «Полном по СТО»: у станка полоса не нужна.
+  const opSketch = <OperationSketchView cardId={card.id} operationKey={etkOperationKey(operation)} canEdit={canEdit && mode !== "station"} url={sketchUrl}
     sketch={sketches.find((item) => item.operation_key === etkOperationKey(operation))} onChanged={onSketches} onStart={onAction} />;
   /** Эскиз ПФ операции «У станка», когда у самой операции рисунка нет. */
   const pfArtOf = (item: EtkOperation): EtkStationSlots["pfArt"] => {
     const found = stationPfArt(card, list, item.position || index + 1, sketchOf);
     return found ? { title: `Эскиз ПФ ${found.group.label} «${found.group.name.trim()}» — на изделие`, node: <PfArtView art={found.art} /> } : null;
   };
-  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, grouped ? pfTitle : etkTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
+  // Оглавление — короткая строка на операцию («Резка трубок ТУТ»); полная метка — в подсказке и в шапке операции.
+  const fullTitle = grouped ? pfTitle : etkTitle;
+  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (item) => etkOpShortLabel(fullTitle(item)), undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
     {toc}
     {!task && !grouped && !shell && <nav className="etk-nav-route" aria-label="Маршрут ЭТК">{list.map((item, position) =>
@@ -1071,7 +1081,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
           document={card.document as Record<string, unknown> | null} number={operation.position || index + 1} total={list.length}
           slots={{ ...stationSlots({ operation, number: operation.position || index + 1, batch, route, units, setupUnits }, serial),
             actions: opActions, sketch: opSketch, pfArt: pfArtOf(operation),
-            print: onPrintSheet ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
+            print: onPrintSheet && !shell?.footer ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
           actions={opActions} sketch={opSketch} />}
@@ -1247,6 +1257,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     return markingTaskSource(taskId, focus);
   }
 
+  const [position, setPosition] = useState(1);
   const printFullSet = () => openPrintDocument(`ТК ${card.project} ${card.item_index}`, etkPrintPages(card, revisions, sketchLinks(), serial,
     stdFigures ? { index: stdFigures, base: window.location.origin } : null, units));
   const actions = <>
@@ -1264,6 +1275,24 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
   const route = shellOn ? etkRouteOf(card.document) : null;
   const batchText = String(record(card.document?.kit).part_quantity ?? "").trim();
   const revisionLine = issued ? etkRevisionLine(card, revisions, stamp) : `черновик от ${stamp(card.updated_at)}, не выпущен`;
+  // Нижняя полоса окна: «Ред. 3 от 09.12.2026 · изменена операция 8». Что изменено — из журнала этой ревизии; нет списка — только ревизия и дата.
+  const footerInfo = (() => {
+    if (!issued) return `Черновик от ${formatDay(card.updated_at)}, не выпущен`;
+    const own = revisions.find((item) => item.revision === card.revision);
+    const keys = new Map(list.map((item, at) => [etkOperationKey(item), item.position || at + 1]));
+    const changes = own ? revisionSummary(own.diff, (key) => keys.get(key) ?? null) : "";
+    return [`Ред. ${card.revision} от ${formatDay(own?.occurred_at || card.updated_at)}`, changes].filter(Boolean).join(" · ");
+  })();
+  const footerActions = shellOn && compactHead ? <EtkSheetFooter info={footerInfo} title={revisionLine} hidden={editing}
+    left={<>{headActions}{canGenerate && onRebuild && <button type="button" className="secondary small" onClick={onRebuild}>Пересобрать</button>}</>}>
+    {canPrint && list.length > 0 && <>
+      {tab === "ops" && <button type="button" className="secondary" onClick={() => printSheets([position])}>Печать листа операции</button>}
+      <button type="button" className="secondary" onClick={() => printSheets()}>Листы всех операций</button>
+      <button type="button" className="primary" onClick={printFullSet}>Печать комплекта</button>
+    </>}
+    {canEdit && !issued && card.document && <button type="button" className="primary" disabled={busy || goneProject}
+      title={goneProject ? `Проекта ${card.project} больше нет — ЭТК не выпустить` : undefined} onClick={issueClick}>Выпустить ЭТК</button>}
+  </EtkSheetFooter> : null;
   const tabs: EtkTabSpec[] = [
     { id: "ops", label: "Операции", count: list.length },
     route ? { id: "scheme", label: "Схема ПФ", count: route.blocks.length } : { id: "scheme", label: "Схема" },
@@ -1315,12 +1344,10 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     {!shellOn && harness}
     {shellOn && <div className={compactHead ? "etk-tabbar etk-tabbar-compact" : "etk-tabbar"}>
       <EtkTabs prefix={tabsId} tabs={tabs} value={tab} onChange={setTab} />
-      {compactHead && <span className="etk-compact-rev"><span className="muted">{revisionLine}</span>{batchText && <span className="etk-sheet-head-batch">тираж <b>{batchText} шт</b></span>}</span>}
-      <EtkModeSwitch labelled={!compactHead} />
-      {compactHead && <span className="etk-sheet-head-actions">{actions}</span>}
+      <EtkModeSwitch />
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}
@@ -1351,6 +1378,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
       {journal}
     </EtkFold>}
     </div>
+    {footerActions}
     {markingOpen && <MarkingPrintWindow source={markingSource} storageKey={`etk:${taskId}:${focus?.position ?? focus?.positions?.[0] ?? focus?.code ?? ""}`}
       title={`${card.project} · ${card.item_index}${serial?.task ? ` · ${serial.task}` : ""}`} close={() => setMarkingOpen(false)} />}
   </EtkSheetRoot></EtkSheetModeProvider></EtkFoldScope></MarkSerialContext.Provider>;

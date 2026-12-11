@@ -47,6 +47,42 @@ export function EtkPrintMenu({ items }: { items: Array<{ label: string; run: () 
   </div>;
 }
 
+/** Тираж изделия из комплекта документа («40»); нет — пусто. */
+export function etkBatchOf(card: Pick<ProjectTechcard, "document">): string {
+  const kit = card.document?.kit;
+  const value = kit && typeof kit === "object" ? (kit as Record<string, unknown>).part_quantity : "";
+  return String(value ?? "").trim();
+}
+
+/** Шапка окна листа — одна строка макета: «Лист ТК · изделие и КБ · название · ред. N · статус · тираж · ×». Лишние кнопки хозяина
+ *  (карточка проекта) — слева от ×. */
+export function EtkWindowHead({ card, close, children }: {
+  card: Pick<ProjectTechcard, "project" | "item_index" | "product_name" | "status" | "revision" | "document">;
+  close: () => void; children?: ReactNode;
+}) {
+  const batch = etkBatchOf(card);
+  return <header className="manual-stock-head tc-window-head etk-window-head">
+    <div className="tc-window-title">
+      <h2>Лист ТК</h2>
+      <strong className="etk-sheet-head-id">{card.project} · {card.item_index}</strong>
+      {card.product_name && <span className="muted etk-sheet-head-product" title={card.product_name}>{card.product_name}</span>}
+      {card.status === "Выдана" && <span className="muted">ред. {card.revision}</span>}
+      <StatusChip status={card.status} />
+      {batch && <span className="etk-sheet-head-batch">тираж <b>{batch} шт</b></span>}
+    </div>
+    <div className="tc-window-acts">{children}<button type="button" className="tc-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></div>
+  </header>;
+}
+
+/** Нижняя полоса листа (макет): слева ревизия и что в ней изменено, справа печать. `title` — полная строка ревизии. */
+export function EtkSheetFooter({ info, title, left, hidden, children }: { info: string; title?: string; left?: ReactNode; hidden?: boolean; children?: ReactNode }) {
+  return <footer className="etk-sheet-footer" hidden={hidden}>
+    <span className="etk-sheet-footer-info muted" title={title}>{info}</span>
+    {left}
+    <span className="etk-sheet-footer-acts">{children}</span>
+  </footer>;
+}
+
 export type EtkSheetTab = "ops" | "scheme" | "td" | "journal";
 
 /** Шапка выданной ЭТК одной строкой: изделие, проект и КБ, ревизия с датой, статус, тираж; справа — действия листа. */
@@ -106,16 +142,16 @@ export function EtkModeSwitch({ labelled = true }: { labelled?: boolean }) {
   </div>;
 }
 
-export interface EtkTocItem { index: number; number: number; title: string; sub?: string }
+export interface EtkTocItem { index: number; number: number; title: string; sub?: string; full?: string }
 export interface EtkTocGroup { key: string; heading: string; items: EtkTocItem[] }
 
 /** Оглавление операций: по ПФ схемы (заголовок как на схеме: «ПФ 2 · Трубки»), без схемы — одним списком. Операции вне
  *  блоков схемы не теряются — в конце, без заголовка. */
 export function etkTocGroups<T extends { position?: number }>(route: Parameters<typeof etkPfGroups>[0], list: T[],
-  title: (item: T, index: number) => string, sub?: (item: T) => string): EtkTocGroup[] {
+  title: (item: T, index: number) => string, sub?: (item: T) => string, full?: (item: T, index: number) => string): EtkTocGroup[] {
   const item = (index: number): EtkTocItem => ({
     index, number: list[index].position || index + 1,
-    title: title(list[index], index), sub: sub?.(list[index]) || undefined,
+    title: title(list[index], index), sub: sub?.(list[index]) || undefined, full: full?.(list[index], index),
   });
   const groups = etkPfGroups(route, list as unknown as EtkPfOperation[]);
   if (!groups.length) return [{ key: "all", heading: "", items: list.map((_, index) => item(index)) }];
@@ -156,7 +192,7 @@ export function EtkToc({ groups, selected, onPick }: { groups: EtkTocGroup[]; se
       <label>Операция
         <select value={selected} onChange={(event) => onPick(Number(event.target.value))}>
           {groups.map((group) => <optgroup key={group.key} label={group.heading || "Операции"}>
-            {group.items.map((item) => <option key={item.index} value={item.index}>{`${String(item.number).padStart(2, "0")} · ${item.title}`}</option>)}
+            {group.items.map((item) => <option key={item.index} value={item.index} title={item.full}>{`${String(item.number).padStart(2, "0")} · ${item.title}`}</option>)}
           </optgroup>)}
         </select>
       </label>
@@ -166,9 +202,9 @@ export function EtkToc({ groups, selected, onPick }: { groups: EtkTocGroup[]; se
     {groups.map((group) => <div key={group.key} className="etk-toc-group">
       {group.heading && <div className="etk-toc-pf">{group.heading}</div>}
       {group.items.map((item) => <button key={item.index} type="button" className={item.index === selected ? "etk-toc-op on" : "etk-toc-op"}
-        aria-current={item.index === selected ? "true" : undefined} onClick={() => onPick(item.index)}>
+        aria-current={item.index === selected ? "true" : undefined} onClick={() => onPick(item.index)} title={item.full && item.full !== item.title ? item.full : undefined}>
         <span className="etk-toc-n">{item.number}</span>
-        <span>{item.title}{item.sub && <small>{item.sub}</small>}</span>
+        <span className="etk-toc-t">{item.title}{item.sub && <small>{item.sub}</small>}</span>
       </button>)}
     </div>)}
   </nav>;

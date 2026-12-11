@@ -75,7 +75,8 @@ it("opens the linked techcard in a window over the list; «Карточка пр
 
   render(<TechcardsPage principal={engineer} view="projects" />);
   const dialog = await screen.findByRole("dialog", { name: "ЭТК P-100 · 01" });
-  expect(within(dialog).getByRole("heading", { name: "P-100 · 01" })).toBeInTheDocument();
+  expect(within(dialog).getByRole("heading", { name: "Лист ТК" })).toBeInTheDocument();
+  expect(within(dialog).getByText("P-100 · 01")).toBeInTheDocument();
   expect(await screen.findByText("P-200")).toBeInTheDocument(); // список остаётся под окном
   fireEvent.click(within(dialog).getByRole("button", { name: "Карточка проекта P-100" }));
   expect(window.location.search).toBe("?section=projects&project=P-100");
@@ -435,8 +436,8 @@ it("prints the ETK through the shared print contract (etkPrint_)", async () => {
   render(<TechcardsPage principal={engineer} view="projects" />);
   await screen.findByText("Отрезать провод");
   await waitFor(() => expect(screen.getByText(/Первая выдача/)).toBeInTheDocument());
-  fireEvent.click(screen.getByRole("button", { name: "Печать ▾" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Комплект ТД (полный)" }));
+  // Печать — в нижней полосе листа (макет TC-MOCK): «Печать комплекта» — прежний полный комплект.
+  fireEvent.click(screen.getByRole("button", { name: "Печать комплекта" }));
 
   await waitFor(() => expect(win.print).toHaveBeenCalled());
   const html = written.join("");
@@ -759,13 +760,17 @@ it("ЭТК-3/ЭТК-6: an issued techcard shows a status chip and keeps the gene
   const list = await screen.findByRole("region", { name: "Техкарты проектов" });
   expect(list.querySelector(".status-chip")?.textContent).toBe("Выдана");
   await screen.findByText("Собрать");
-  expect(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1", selected: true })).toBeInTheDocument();
+  // Лист выданной ЭТК — без второй полосы вкладок; «Пересобрать» — в нижней полосе.
+  expect(screen.queryByRole("tab", { name: "Пересборка" })).toBeNull();
+  expect(screen.getByRole("contentinfo")).toHaveTextContent(/^Ред\. 1 от /);
 
   // RD9: «Пересобрать» открывает генератор в теле окна (вкладка «Пересборка»), лист — соседней вкладкой.
   fireEvent.click(screen.getByRole("button", { name: /Пересобрать/ }));
   expect(await screen.findByRole("tab", { name: "Пересборка", selected: true })).toBeInTheDocument();
   fireEvent.click(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1" }));
-  expect(screen.getByRole("tab", { name: "Лист ЭТК · ревизия 1", selected: true })).toBeInTheDocument();
+  // Назад к листу — полоса вкладок снова уходит, лист со своей нижней полосой на месте.
+  expect(screen.queryByRole("tab", { name: "Пересборка" })).toBeNull();
+  expect(screen.getByRole("button", { name: /Пересобрать/ })).toBeVisible();
 });
 
 const opRows = [

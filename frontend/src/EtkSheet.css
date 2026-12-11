@@ -27,6 +27,7 @@
 .etk-toc-op { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--foreground); text-align: left; font-size: 13px; }
 .etk-toc-op:hover { background: var(--accent); }
 .etk-toc-op.on { background: color-mix(in srgb, var(--primary) 12%, transparent); color: var(--primary); font-weight: 600; }
+.etk-toc-t { min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .etk-toc-n { flex: 0 0 22px; text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .etk-toc-op.on .etk-toc-n { color: inherit; }
 .etk-toc-op small { display: block; color: var(--muted-foreground); font-weight: 400; font-size: 12px; }
@@ -41,10 +42,22 @@
 .etk-sheet-shell { grid-template-columns: minmax(0, 1fr); }
 .etk-sheet-shell > [role="tabpanel"] { min-width: 0; }
 
-/* Один ряд: вкладки · ревизия и тираж · переключатель · действия (окно хозяина уже показывает изделие и статус). */
+/* Один ряд (макет): вкладки слева, «Текст во всём документе · У станка | Полный по СТО» справа. Ревизия и тираж — в шапке окна и в нижней полосе. */
 .etk-tabbar-compact { justify-content: flex-start; gap: 8px 14px; }
-.etk-compact-rev { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-right: auto; font-size: 13px; }
-.etk-tabbar-compact .etk-sheet-head-actions { margin-left: 0; }
+.etk-tabbar-compact .etk-mode { margin-left: auto; }
+
+/* Шапка окна листа — одна строка: заголовок, изделие, название, ред., статус, тираж; справа кнопки хозяина и ×. */
+.etk-window-head .tc-window-title { flex-wrap: nowrap; overflow: hidden; gap: 12px; align-items: baseline; }
+.etk-window-head .tc-window-title h2 { font-size: 16px; flex: none; }
+.etk-window-head .etk-sheet-head-id, .etk-window-head .etk-sheet-head-batch, .etk-window-head .tc-window-title > .muted:not(.etk-sheet-head-product) { flex: none; white-space: nowrap; }
+.etk-window-head .tc-window-title .chip, .etk-window-head .tc-window-title .status-chip { flex: none; }
+
+/* Нижняя полоса: ревизия слева, печать справа; стоит на месте, прокручивается только панель вкладки. */
+.etk-sheet-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 10px 2px 2px; border-top: 1px solid var(--border); font-size: 13px; }
+.etk-sheet-footer[hidden] { display: none; }
+.etk-sheet-footer-info { min-width: 0; }
+.etk-sheet-footer-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-left: auto; }
+.page-window .etk-sheet-shell > .etk-sheet-footer { flex: none; overflow: visible; }
 
 /* Окно листа — постоянной высоты: шапка и вкладки стоят на месте, внутри прокручивается только панель вкладки. */
 .page-window:has(.etk-sheet-shell) { height: var(--pw-max-h); display: flex; flex-direction: column; overflow: hidden; }

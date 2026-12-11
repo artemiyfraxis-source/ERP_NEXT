@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute, Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { etkTocGroups } from "./EtkSheetShell";
+import { revisionSummary } from "./etkRevisions";
 import { EtkSheetModeProvider, etkSheetModeKey, useEtkSheetMode } from "./etkSheetMode";
 
 const route: EtkRoute = {
@@ -64,15 +65,20 @@ describe("шапка листа ТК", () => {
 });
 
 describe("шапка в окне хозяина", () => {
-  it("shows only the revision, the batch and the actions in the row of the tabs when the host already names the product and status", async () => {
+  it("keeps one row: tabs on the left, the mode switch with its caption on the right; the revision goes to the bottom bar", async () => {
     const { container } = render(<EtkSheet card={techcard(true)} principal={principal()} onChange={() => undefined} compactHead />);
     expect(container.querySelector(".etk-sheet-head")).toBeNull();
     const row = container.querySelector(".etk-tabbar-compact") as HTMLElement;
     expect(within(row).getByRole("tablist")).toBeInTheDocument();
-    expect(row).toHaveTextContent(/ревизия 3 от /);
-    expect(row).toHaveTextContent("тираж 40 шт");
     expect(row).not.toHaveTextContent("Жгут датчиков ЖД-1");
+    expect(row).not.toHaveTextContent(/ревизия 3/);
     expect(within(row).getByRole("radiogroup", { name: "Текст во всём документе" })).toBeInTheDocument();
+    expect(within(row).getByText("Текст во всём документе")).toBeInTheDocument();
+    const footer = container.querySelector(".etk-sheet-footer") as HTMLElement;
+    expect(footer).toHaveTextContent(/^Ред\. 3 от /);
+    expect(within(footer).getByRole("button", { name: "Печать комплекта" })).toHaveClass("primary");
+    expect(within(footer).getByRole("button", { name: "Листы всех операций" })).toBeInTheDocument();
+    expect(within(footer).getByRole("button", { name: "Печать листа операции" })).toBeInTheDocument();
     await waitFor(() => expect(fetch).toHaveBeenCalled());
   });
 });
@@ -218,5 +224,51 @@ describe("режим «У станка / Полный по СТО»", () => {
     expect(screen.queryByRole("tablist")).toBeNull();
     expect(screen.getAllByRole("radiogroup")).toHaveLength(1);
     await waitFor(() => expect(fetch).not.toHaveBeenCalledTimes(0));
+  });
+});
+
+describe("оглавление и нижняя полоса окна", () => {
+  const long = "Печать маркировки на трубке TP80E — «USB.PWR» Ø 6 × 15 мм, «FRX.663К.2.КБ7.{№}» Ø 6 × 30 мм";
+
+  it("shows a short line per operation and keeps the full label in the tooltip and in the operation head", async () => {
+    const card = techcard(false);
+    (card.document!.operations as Array<Record<string, unknown>>)[0].title = long;
+    render(<EtkSheet card={card} principal={principal()} onChange={() => undefined} />);
+    const toc = screen.getByRole("navigation", { name: "Операции листа" });
+    const first = within(toc).getAllByRole("button")[0];
+    expect(first).toHaveTextContent("Печать маркировки на трубке TP80E");
+    expect(first).not.toHaveTextContent("USB.PWR");
+    expect(first).toHaveAttribute("title", expect.stringContaining("USB.PWR"));
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+  });
+
+  it("names the changed operation in the bottom bar from the journal of the current revision", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => new Response(JSON.stringify(String(input).endsWith("/revisions")
+      ? { items: [{ id: "r3", revision: 3, reason: "Правка", actor_name: "Технолог", occurred_at: "2026-12-09T10:00:00", diff: { changes: [
+        { operation_key: "CUT_WIRE_auto::2::", label: "Операция 2", field: "Шаги", old: "а", new: "б" }] } }] }
+      : { items: [] }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const card = techcard(false);
+    (card.document!.operations as Array<Record<string, unknown>>).forEach((operation, at) => { operation.connector = String(at + 1); });
+    const { container } = render(<EtkSheet card={card} principal={principal()} onChange={() => undefined} compactHead />);
+    await waitFor(() => expect(container.querySelector(".etk-sheet-footer")).toHaveTextContent("Ред. 3 от 09.12.2026 · изменена операция 2"));
+  });
+
+  it("revisionSummary lists the touched operation numbers and says nothing when the journal has no list", () => {
+    const at = (key: string) => ({ a: 3, b: 8 } as Record<string, number>)[key] ?? null;
+    expect(revisionSummary({ changes: [{ operation_key: "b", field: "x" }] }, at)).toBe("изменена операция 8");
+    expect(revisionSummary({ changes: [{ operation_key: "b" }, { operation_key: "a" }, { operation_key: "b" }] }, at)).toBe("изменены операции 3, 8");
+    expect(revisionSummary({ changes: [{ operation_key: "", label: "Схема ПФ", field: "Схема ПФ" }] }, at)).toBe("изменена схема ПФ");
+    expect(revisionSummary({ changes: [{ operation_key: "zz" }] }, at)).toBe("");
+    expect(revisionSummary(null, at)).toBe("");
+  });
+
+  it("does not offer the picture upload at the machine, only in «Полный по СТО» and only to who edits the card", async () => {
+    const editor = { ...principal(), permissions: { techcards: "edit" } } as Principal;
+    const { rerender } = render(<EtkSheet card={techcard(true)} principal={editor} onChange={() => undefined} compactHead />);
+    expect(screen.queryByRole("button", { name: "Загрузить картинку эскиза" })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: "Полный по СТО" }));
+    expect(await screen.findByRole("button", { name: "Загрузить картинку эскиза" })).toBeInTheDocument();
+    rerender(<EtkSheet card={techcard(true)} principal={principal()} onChange={() => undefined} compactHead />);
+    expect(screen.queryByRole("button", { name: "Загрузить картинку эскиза" })).toBeNull();
   });
 });
