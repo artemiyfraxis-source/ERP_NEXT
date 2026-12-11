@@ -106,6 +106,13 @@ describe("лист операции", () => {
     expect(pages[1]).toMatch(/Цвет<\/th>/);
   });
 
+  it("гнездо корпуса без провода на листе печати названо «пусто»", () => {
+    const operation = op("insTerm", { wires: [{ name: "НВ4 0,5 красный", art: "НВ4 0,5 красный", pins: [1] }] }, { connector: "X1", connector_article: "DS-03", code: "", housing: { n: 3, cols: 3, rows: 1, grid: [[1, 2, 3]], color: "#fff" } });
+    const [page] = sheets(etkStationDocumentHtml("Л", card([operation])));
+    expect(page).toContain('<tr class="empty"><td class="n"><b>2</b></td><td colspan="3">пусто</td></tr>');
+    expect(page).toContain('<tr class="empty"><td class="n"><b>3</b></td>');
+  });
+
   it("маркировка и операция без композитора", () => {
     const [mark] = sheets(etkStationDocumentHtml("Л", card([op("insMark", { marks: [{ target: "X1", text: "A6", place: "30 мм от колодки", qty: "1" }] }, { code: "" })])));
     expect(mark).toContain("Надеть метку «A6» на X1, 30 мм от колодки");

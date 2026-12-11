@@ -149,7 +149,8 @@ describe("вилка и розетка одной серии нарисован�
     expect(connectorSummary(smp)).toContain("гнёзда");
     const pinout = (hs: ConnectorHousing) => etkDrawPinout({ type: "insTerm", housing: hs, fields: { wires: [{ art: "красный", pins: [1] }] } });
     expect(pinout(smr)).toContain("рычаг замка сверху");
-    expect(pinout(smp)).toContain("упор замка сверху, плечи крепления в панель по торцам");
+    // Длинная подпись корпуса переносится по словам на вторую строку — сверяется текст рисунка, а не одна строка SVG.
+    expect(pinout(smp).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")).toContain("упор замка сверху, плечи крепления в панель по торцам");
     expect(pinout(smr)).toContain('data-contact="pin"');
     expect(pinout(smp)).toContain('data-contact="socket"');
   });

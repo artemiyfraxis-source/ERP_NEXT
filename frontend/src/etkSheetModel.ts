@@ -3,7 +3,7 @@
 // норму и «Сдать: … → ПФ k». Чистая логика без React: всё считается при показе из документа ЭТК, выданные ЭТК
 // перевыпускать не нужно. Чего в документе нет — того здесь нет: ни числа «по умолчанию», ни инструмента «обычно».
 import { etkConfigOp } from "./etkPfArt";
-import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_NOT_SET, type EtkCrimpEnd } from "./etkDraw";
+import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_CHECK_HEIGHT, ETK_CHECK_PULL, ETK_NOT_SET, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
 import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
@@ -441,10 +441,67 @@ export type EtkShortSteps = {
   steps: EtkStep[];
 };
 
+/** Ссылка на шаг карты в тексте: «по переходу 3», «переходы 4–6», «см. переход 2», «шаги 2 и 3», «п. 4». Число с точкой дальше
+ *  («п. 1.1.1» ГОСТа) — не шаг. «п.» после названия стандарта — пункт стандарта, не шаг. */
+// Число в ссылке — целое («2,5» и «1.1» — размеры и пункты стандартов); после него не стоит единица: «с шагом 3 мм»,
+// «шаг 20 мм» — размер свивки, а не шаг карты. Перечисление — «2, 3», «2 и 3», диапазон — «2–3».
+const REF_NUMBER = String.raw`\d+(?![\d]|[.,]\d)`;
+const REF_NOT_SIZE = String.raw`(?!\s*(?:мм|см|мкм|м|шт|мин|сек|кг|витк\p{L}*|оборот\p{L}*|раза?)(?![\p{L}]))(?!\s*[°%×])`;
+const STEP_REF = new RegExp(String.raw`(?<![\p{L}])(переход(?:а|у|ом|е|ы|ов|ам|ами|ах)?|шаг(?:а|у|ом|е|и|ов|ам|ами|ах)?|п\.)(\s*(?:№\s*)?)` +
+  `(${REF_NUMBER}(?:(?:\\s*[–—-]\\s*|,\\s+|\\s+и\\s+)${REF_NUMBER})*)${REF_NOT_SIZE}`, "giu");
+const STANDARD_BEFORE = /(?:ГОСТ|СТО|IPC|ОСТ|IEC|МЭК|ISO|ТУ|разд\.?)[^.;]{0,40}$/i;
+
+function stepRefs(text: string): Array<{ word: string; gap: string; list: string; at: number; end: number }> {
+  return [...text.matchAll(STEP_REF)]
+    .filter((hit) => !(hit[1] === "п." && STANDARD_BEFORE.test(text.slice(Math.max(0, hit.index - 50), hit.index))))
+    .map((hit) => ({ word: hit[1], gap: hit[2], list: hit[3], at: hit.index, end: hit.index + hit[0].length }));
+}
+
+/** Номера шагов карты, на которые ссылается текст; диапазон — все номера от и до. */
+function referencedNumbers(text: string): number[] {
+  return stepRefs(text).flatMap((ref) => {
+    const out: number[] = [];
+    const parts = ref.list.split(/(\s*(?:[–—-]|,|и)\s*)/u);
+    for (let at = 0; at < parts.length; at += 2) {
+      const value = Number(parts[at]);
+      out.push(value);
+      if (at >= 2 && /[–—-]/.test(parts[at - 1])) {
+        for (let between = Number(parts[at - 2]) + 1; between < value; between += 1) out.push(between);
+      }
+    }
+    return out;
+  });
+}
+
+/** Тексты шагов, показанных в этом виде: номера в ссылках — к номерам показанного списка (`shownNumber`: номер в карте →
+ *  номер в списке). Номера, которых в списке нет (в карте такого шага нет), не трогаются. */
+function renumberRefs(text: string, shownNumber: Map<number, number>): string {
+  const refs = stepRefs(text);
+  let out = "", from = 0;
+  refs.forEach((ref) => {
+    out += text.slice(from, ref.at) + ref.word + ref.gap + ref.list.replace(/\d+/g, (value) => String(shownNumber.get(Number(value)) ?? value));
+    from = ref.end;
+  });
+  return out + text.slice(from);
+}
+
+/** Шаги карты в виде «У станка»: без шагов «Контроль» (они в таблице «Проверить»), кроме тех, на которые ссылается
+ *  показанный шаг («по переходу 3»), — ссылка не должна вести в никуда; ссылки переписаны на номера показанного списка. */
 function cardSteps(operation: Row): EtkStep[] {
-  return list(obj(operation.card).steps).filter((step) => str(step.kind).trim() !== "Контроль").map((step) => ({
-    number: str(step.number), kind: str(step.kind), text: str(step.text), tolerance: str(step.tolerance),
+  const all = list(obj(operation.card).steps).map((step, index) => ({
+    number: str(step.number), kind: str(step.kind), text: str(step.text), tolerance: str(step.tolerance), cardNumber: Number(str(step.number)) || index + 1,
   }));
+  const shown = new Set(all.filter((step) => step.kind.trim() !== "Контроль").map((step) => step.cardNumber));
+  const queue = all.filter((step) => shown.has(step.cardNumber));
+  while (queue.length) {
+    referencedNumbers(queue.pop()!.text).forEach((number) => {
+      const target = all.find((step) => step.cardNumber === number);
+      if (target && !shown.has(number)) { shown.add(number); queue.push(target); }
+    });
+  }
+  const visible = all.filter((step) => shown.has(step.cardNumber));
+  const shownNumber = new Map(visible.map((step, index) => [step.cardNumber, index + 1]));
+  return visible.map(({ cardNumber: _unused, ...step }) => ({ ...step, text: renumberRefs(step.text, shownNumber) }));
 }
 
 /** Короткие шаги «У станка» с числами этого изделия («Задать длину реза 160 ±3 мм», «Зачистить конец А на 3,2 мм под
@@ -522,8 +579,8 @@ const QUANTITIES: Quantity[] = [
     what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
   { test: /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i, what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
   { test: /длин\S*\s+лужени/i, what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
-  { test: /высот\S*\s+(?:опрессовк|обжим|обжат)/i, what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
-  { test: /разрыв|pull[\s-]*test|усили\S*\s+отрыв/i, what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
+  { test: ETK_CHECK_HEIGHT, what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
+  { test: ETK_CHECK_PULL, what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
   { test: /шаг\S*\s+(?:скрутк|свивк)/i, what: "Шаг свивки", tool: /линейк/i, norm: pitchNorm },
 ];
 

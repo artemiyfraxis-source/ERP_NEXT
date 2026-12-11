@@ -776,9 +776,20 @@ export function etkDrawTubeCut(operation: Row): string {
   return svg(640, top + shown.length * rowH + (more > 0 ? 24 : 4), body);
 }
 
-/** Норма в подписи рисунка обжима: значение (с «расч.» у расчётной) или предупреждение «нет нормы» с подсказкой технологу. */
-function crimpNorm(x: number, y: number, label: string, value: string, calculated: boolean, color: string): string {
+/** Что измеряют шаги «Контроль» карты — одни слова для рисунка обжима и для таблицы «Проверить» (etkSheetModel.ts). */
+export const ETK_CHECK_HEIGHT = /высот\S*\s+(?:опрессовк|обжим|обжат)/i;
+export const ETK_CHECK_PULL = /разрыв|pull[\s-]*test|усили\S*\s+отрыв/i;
+
+/** Карта операции меряет величину: есть шаг «Контроль», где она названа. */
+function cardMeasures(operation: Row, pattern: RegExp): boolean {
+  return list(obj(operation.card).steps).some((step) => str(step.kind).trim() === "Контроль" && pattern.test(str(step.text)));
+}
+
+/** Норма в подписи рисунка обжима: значение (с «расч.» у расчётной) или предупреждение «нет нормы» с подсказкой технологу —
+ *  только там, где величину меряют (`measured`); не меряют и нормы нет — подписи нет вовсе. */
+function crimpNorm(x: number, y: number, label: string, value: string, calculated: boolean, color: string, measured: boolean): string {
   if (value) return `<text x="${x}" y="${y}" font-size="12" fill="${color}">${esc(label)}: ${esc(value)}${calculated ? " расч." : ""}</text>`;
+  if (!measured) return "";
   return `<text x="${x}" y="${y}" font-size="12" fill="#b3261e">${esc(label)}: ⚠ нет нормы<title>Нет нормы обжима в справочнике терминалов для этого сечения</title></text>`;
 }
 
@@ -791,6 +802,8 @@ export function etkDrawCrimp(operation: Row): string {
   const entries = etkCrimpEnds(f);
   // Пометка — только у того значения, которое показано: у записи с другой высотой (другое сечение) своя норма.
   const same = (shown: unknown, own: unknown) => str(shown).trim() !== "" && str(shown).trim() === str(own).trim();
+  const showHeight = !!str(f.crimpHeight).trim() || cardMeasures(operation, ETK_CHECK_HEIGHT);
+  const showPull = !!str(f.pullForce).trim() || cardMeasures(operation, ETK_CHECK_PULL);
   const calcHeight = !!str(f.crimpHeightNote).trim() || entries.some((entry) => entry.crimpHeightNote && same(f.crimpHeight, entry.crimpHeight));
   const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote && same(f.pullForce, entry.pullForce));
   const ln = (x1: number, y1: number, x2: number, y2: number, extra = "") =>
@@ -833,11 +846,11 @@ export function etkDrawCrimp(operation: Row): string {
     call(468, 30, 468, cy - 14, "контактная часть · фиксатор") +
     call(262, cy + 38, 264, cy + 3, "окно") +
     call(356, cy + 38, 350, cy + 3, "выход жил") +
-    `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
-    `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` +
-    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", calcHeight, edge) +
-    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge);
-  return svg(560, cy + 72, body);
+    (showHeight ? `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
+      `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` : "") +
+    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", calcHeight, edge, showHeight) +
+    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge, showPull);
+  return svg(560, showHeight || showPull ? cy + 72 : cy + 50, body);
 }
 
 /** Корпус разъёма по раскладке семейства: вид со стороны проводов (etkHousing_ → рисунок серии). {w, h, body} от (x, y). */
@@ -862,9 +875,12 @@ function roofCaption(hs: EtkHousing): string {
   return mark || (hs.latch === "windows" ? ", окна фиксаторов снизу" : "");
 }
 
-function housingCaption(hs: EtkHousing): string {
-  return esc(`${str(hs.art)} · ${str(hs.title)}${hs.pitch ? `, шаг ${String(hs.pitch).replace(".", ",")} мм` : ""}` +
-    (hs.kind === "lug" || hs.kind === "banana" || hs.kind === "barrel" ? "" : ` · вид со стороны проводов${roofCaption(hs)}`));
+const CAPTION_COLUMNS = 100;
+
+/** Подпись корпуса: «артикул · серия, шаг · вид …» — до 100 знаков в строке (11 px, рисунок 640 ед.), дальше по словам. */
+function housingCaption(hs: EtkHousing): string[] {
+  return wrapSvgText(`${str(hs.art)} · ${str(hs.title)}${hs.pitch ? `, шаг ${String(hs.pitch).replace(".", ",")} мм` : ""}` +
+    (hs.kind === "lug" || hs.kind === "banana" || hs.kind === "barrel" ? "" : ` · вид со стороны проводов${roofCaption(hs)}`), CAPTION_COLUMNS);
 }
 
 function housingWarn(hs: EtkHousing): string {
@@ -883,14 +899,16 @@ export function etkDrawHousingOp(operation: Row): string {
     names[p] = core ? `${name}, ${core}` : name;
     byPin[p] = pinCoreColor(w, p) || name;
   }));
-  const warn = housingWarn(hs), W = 640, warnLines = warn.length > 110 ? wrapSvgText(warn, 110) : warn ? [warn] : [], top = warnLines.length > 1 ? 58 : warn ? 46 : 30;
+  const warn = housingWarn(hs), W = 640, warnLines = warn.length > 110 ? wrapSvgText(warn, 110) : warn ? [warn] : [];
+  const captionLines = housingCaption(hs), shift = 12 * (captionLines.length - 1);
+  const top = 30 + shift + (warnLines.length > 1 ? 28 : warn ? 16 : 0);
   const pictureW = 150, faceArea = W - pictureW - 70;
   const round = hs.kind === "round" || hs.kind === "barrel";
   const s = round ? 22 : Math.max(16, Math.min(46, faceArea / connectorFaceUnits(hs) / 1.15));
   const g = etkHousingSvg(hs, 0, 0, s, byPin);
   const x0 = Math.max(24, (faceArea - g.w) / 2 + 12);
-  let body = `<text x="20" y="16" font-size="11" fill="#5f7470">${housingCaption(hs)}</text>` +
-    warnLines.map((line, at) => `<text x="20" y="${32 + at * 12}" font-size="10.5" fill="#b3261e">${esc(line)}</text>`).join("") +
+  let body = captionLines.map((line, at) => `<text x="20" y="${16 + at * 12}" font-size="11" fill="#5f7470">${esc(line)}</text>`).join("") +
+    warnLines.map((line, at) => `<text x="20" y="${32 + shift + at * 12}" font-size="10.5" fill="#b3261e">${esc(line)}</text>`).join("") +
     `<g transform="translate(${x0},${top + 6})">${g.body}</g>`;
   let right = 0;
   // Строка серии · шаг · контакты не шире правой колонки (не обрезается краем рисунка): по словам в несколько строк.
@@ -906,11 +924,14 @@ export function etkDrawHousingOp(operation: Row): string {
     body += summaryLines.map((line, at) => `<text x="${W - pictureW / 2 - 20}" y="${top + 30 + at * 12}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(line)}</text>`).join("");
   }
   let ly = top + Math.max(g.h + 6, right) + 22;
-  const pins = Object.keys(byPin).map(Number).sort((a, b) => a - b);
+  const wired = Object.keys(byPin).map(Number).sort((a, b) => a - b);
+  // Гнёзда без провода названы «пусто» (не больше 24 строк легенды: у большого разъёма их показывает таблица присоединений).
+  const emptyPins = wired.length && etkEmptyCavities(hs, wired).length + wired.length <= 24 ? etkEmptyCavities(hs, wired) : [];
+  const pins = [...wired, ...emptyPins].sort((a, b) => a - b);
   if (pins.length) {
     const stripes: Record<number, string> = {};
     ws.forEach((w) => (Array.isArray(w.pins) ? w.pins as number[] : []).forEach((p) => { const own = pinCoreStripe(w, p); if (own) stripes[p] = own; }));
-    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "");
+    const legend = pinLegend(pins, (pin) => names[pin], pinPeers(obj(operation.fields)), ly, (pin) => byPin[pin], (pin) => stripes[pin] || "", emptyPins);
     body += legend.body;
     ly += legend.h;
   } else {
@@ -968,11 +989,26 @@ function stripeMark(stripe: string, x: number, y: number, size: number): string 
   return stripe ? `<path d="M${x + size} ${y} L${x + size} ${y + size} L${x} ${y + size} Z" fill="${stripe}" stroke="#17272b" stroke-width=".6"/>` : "";
 }
 
+/** Гнёзда корпуса без провода: у корпуса с известным числом гнёзд (`housing.n`) — номера от 1 до n, которых нет среди занятых;
+ *  число гнёзд неизвестно — пусто (гнёзда не выдумываются). */
+export function etkEmptyCavities(housing: unknown, used: number[]): number[] {
+  const count = Math.round(num(obj(housing).n));
+  if (count < 1 || count > 200) return [];
+  return Array.from({ length: count }, (_, at) => at + 1).filter((pin) => !used.includes(pin));
+}
+
+/** Слово для гнезда без провода — в таблице присоединений и в легенде рисунка. */
+export const ETK_EMPTY_CAVITY = "пусто";
+
 function pinLegend(pins: number[], wireOf: (pin: number) => string, peers: Record<number, string[]>, y: number,
-  paintOf: (pin: number) => string = wireOf, stripeOf: (pin: number) => string = () => ""): { body: string; h: number } {
+  paintOf: (pin: number) => string = wireOf, stripeOf: (pin: number) => string = () => "", emptyPins: number[] = []): { body: string; h: number } {
   const cols = pins.some((pin) => peers[pin]) ? 1 : 2;
   const body = pins.map((pin, i) => {
     const cx = 40 + (i % cols) * 300, cy = y + Math.floor(i / cols) * 17, wire = wireOf(pin);
+    if (emptyPins.includes(pin)) {
+      return `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="none" stroke="#17272b" stroke-width=".6" stroke-dasharray="2 1.5"/>` +
+        `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#5f7470">конт. ${pin} — ${ETK_EMPTY_CAVITY}</text>`;
+    }
     return `<rect x="${cx}" y="${cy - 9}" width="12" height="12" fill="${etkWireColor(paintOf(pin))}" stroke="#17272b" stroke-width=".6"/>` + stripeMark(stripeOf(pin), cx, cy - 9, 12) +
       `<text x="${cx + 18}" y="${cy + 1}" font-size="11" fill="#17272b">конт. ${pin} — ${esc(wire)}` +
       (peers[pin] ? ` <tspan font-weight="700" fill="#00554f">${esc(peers[pin].join(", "))}</tspan>` : "") + "</text>";
