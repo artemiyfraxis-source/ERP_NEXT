@@ -5,6 +5,7 @@ import { ETK_NOT_SET, etkFigure } from "./etkDraw";
 import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
 import { etkConfigOp } from "./etkPfArt";
+import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
   ETK_GAP, equipmentLine, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
@@ -158,7 +159,7 @@ export function EtkOperationStation({ operation, allOps, document, number, total
   const label = etkOpLabel(operation, allOps, config);
   const card = operation.card ? obj(operation.card) : null;
   const safety = str(card?.safety).trim().replace(SAFETY_HEAD, "").trim();
-  const figure = etkFigure(operation, Number(str(obj(obj(document).kit).part_quantity).replace(",", ".")) || 0, { config, generator: etkConfigOp(document)(operation) });
+  const figure = etkFigure(operation, etkFigBatch(document), etkFigContext(document, operation, etkFigBatch(document)));
   const numbers = etkStationNumbers(operation);
   // Присоединения — у операций с разъёмом (монтаж контактов в колодку, пайка на разъём); у обжима и резки провода с
   // номерами гнёзд таблица не про эту операцию.
