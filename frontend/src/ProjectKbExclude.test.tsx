@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { KitsetAssembly, KitsetCard, KitsetComponent, KitsetExclusion, KitsetKbStage, Principal } from "./api";
 import { ProjectsPage } from "./ProjectsPage";
 
 // «КБ снята с заказа» в карточке проекта (владелец 10.12.2026, 663К.3 КБ4): зачёркнутая строка только на чтение,
@@ -7,13 +8,13 @@ import { ProjectsPage } from "./ProjectsPage";
 
 vi.mock("./HarnessPage", () => ({ HarnessPage: () => <section aria-label="Редактор" /> }));
 
-const editor = {
+const editor: Principal = {
   user: { id: "u1", email: "engineer@example.test", name: "Технолог", department: "Производство" },
   roles: ["tech_lead"], access_level: "tech_lead", permissions: { projects: "edit" as const },
 };
-const viewer = { ...editor, permissions: { projects: "view" as const } };
+const viewer: Principal = { ...editor, permissions: { projects: "view" } };
 const statuses = ["Новый", "В работе", "ОТК", "Принято складом", "Упаковано", "Отгружено", "Отменён"];
-const stage = (index: string) => ({ index, status: "Новый", manual: false, tc: false, kit: false, review: null });
+const stage = (index: string): KitsetKbStage => ({ index, status: "Новый", manual: false, tc: false, kit: false, review: null });
 
 const tile = {
   project: "663К.3", customer: "ООО Заказчик", calc_source: "", updated_at: "2026-12-10T10:00:00", updated_by: "Технолог",
@@ -21,13 +22,13 @@ const tile = {
   deadline: null, work_days_left: null, burning: false, next_step: "", next_place: "", ordered: "10", made: "0", shipped: "0",
   blocker_text: "", kit_eta: null, terminal: false,
 };
-const component = { art: "43025-0400", type: "Разъём", name: "Корпус Molex", link: "", per: "2", scrap: "0", batch: "20", unit: "шт", lot: null };
-const excluded = { who: "Петрова А.", at: "2026-12-10T14:30:00+03:00", reason: "заказчик убрал позицию" };
-const kb = (index: string, patch: Record<string, unknown> = {}) => ({
+const component: KitsetComponent = { art: "43025-0400", type: "Разъём", name: "Корпус Molex", link: "", per: "2", scrap: "0", batch: "20", unit: "шт", lot: null };
+const excluded: KitsetExclusion = { who: "Петрова А.", at: "2026-12-10T14:30:00+03:00", reason: "заказчик убрал позицию" };
+const kb = (index: string, patch: Partial<KitsetAssembly> = {}): KitsetAssembly => ({
   index, name: `Жгут ${index}`, run: "10", item: `663К.3${index}`, stage: stage(index), excluded: null,
   techcard: { card_id: `tc-${index}`, status: "Выдана", issued: true, stages: 2, revision: 1 }, kd: [], components: [component], ...patch,
 });
-const baseCard = {
+const baseCard: KitsetCard = {
   project: "663К.3", customer: "ООО Заказчик", calc_source: "", updated_at: "2026-12-10T10:00:00", updated_by: "Технолог",
   version: 7, status: "Новый", blocker: "", stages: statuses.slice(0, 6), review_values: ["не проверена", "проверена", "с погрешностями"],
   assemblies: [kb("КБ1"), kb("КБ4", { stage: null, excluded })],
@@ -43,7 +44,7 @@ function json(body: unknown, status = 200) {
 }
 
 type Handler = (url: string, method: string, body: unknown) => Response | undefined;
-let card: typeof baseCard;
+let card: KitsetCard;
 let calls: Array<{ url: string; body: unknown }>;
 let handler: Handler;
 
