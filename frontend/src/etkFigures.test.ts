@@ -346,3 +346,24 @@ describe("рисунок пайки на разъём (рендер 05)", () => 
     expect(etkFigure({ ...figSolder(), fields: { wires: [] } })).not.toContain('data-fig="solder"');
   });
 });
+
+describe("вид колодки сверху рядом с видом со стороны монтажа (рендер 04)", () => {
+  it("один ряд до 8 гнёзд: сверху — колодка с номерами и провода каждого гнезда своим цветом, пучок вправо; вид со стороны монтажа и список остаются", () => {
+    const svg = etkFigure(figHousing());
+    expect(svg).toContain('data-part="top-view"');
+    expect(svg).toContain('data-part="top-block"');
+    expect(svg).toContain('data-part="face"');
+    expect(words(svg).filter((w) => w === "W1 красный 0,5")).toHaveLength(2);
+    expect(words(svg)).toContain("Провод → гнездо");
+    // Метки и расстояния «от колодки до метки» в операции монтажа нет — не рисуются.
+    expect(words(svg).join("|")).not.toMatch(/до метки|30 ±5|undefined|NaN/);
+    expect(chips(svg)).toEqual([]);
+  });
+
+  it("провод без гнезда: на виде сверху его нет, в списке — плашка «гнездо — нет в карте»; колодка на 20 гнёзд вида сверху не получает", () => {
+    const gap = etkFigure(figHousingGap());
+    expect(chips(gap)).toContain("гнездо — нет в карте");
+    expect(words(gap).filter((w) => w === "W4 жёлтый 0,2")).toHaveLength(1);
+    expect(etkFigure(figHousing20())).not.toContain('data-part="top-view"');
+  });
+});
