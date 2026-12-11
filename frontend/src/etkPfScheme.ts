@@ -39,10 +39,24 @@ function cut(text: string, size: number): string {
 }
 const f = (value: number) => value.toFixed(1);
 
+/** Строка по словам в строки шириной `width` (знак жирного шрифта ≈ 0,64 кегля): ничего не режется, лишнее — на новую строку. */
+function wrapWords(value: string, width: number, size: number): string[] {
+  const limit = Math.floor(width / (size * .64)), lines: string[] = [];
+  for (const word of value.split(/\s+/).filter(Boolean)) {
+    const last = lines.length - 1;
+    if (last >= 0 && `${lines[last]} ${word}`.length <= limit) lines[last] += ` ${word}`;
+    else lines.push(word);
+  }
+  return lines;
+}
+
 /** «ТТК 3/1мм, черная» → «ТТК 3/1»; без размера — первое слово названия, до запятой. */
-export function tubeShort(text: string): string {
+export function tubeShort(text: string, max = 14): string {
   const match = text.match(/(ТТК|ТУТ)\s*(\d+(?:[.,]\d+)?)\s*\/\s*(\d+(?:[.,]\d+)?)/i);
-  return match ? `${match[1].toUpperCase()} ${match[2]}/${match[3]}` : cut(text.split(/,\s+/)[0].trim(), 14);
+  if (match) return `${match[1].toUpperCase()} ${match[2]}/${match[3]}`;
+  // Служебная приставка входа («Трубки нарезаны: …») на рисунок не идёт; max 0 — название целиком (рисунок сам переносит).
+  const name = text.replace(/^\s*Трубк[аиуе]?\s+нарезан\S*\s*:\s*/i, "").split(/,\s+/)[0].trim();
+  return max > 0 ? cut(name, max) : name;
 }
 
 /** «4 провода», «1 провод», «5 проводов». */
@@ -169,7 +183,7 @@ export function harnessModel(config: Row, housingOf: (label: string) => EtkHousi
   return {
     wires, endA, endB, conns, splices,
     braid: /^[a-z0-9-]+$/i.test(braid) ? braid.toUpperCase() : braid,
-    spliceTube: spl.enabled !== false && nameOf(spl.tutMat) ? tubeShort(nameOf(spl.tutMat)) : "",
+    spliceTube: spl.enabled !== false && nameOf(spl.tutMat) ? tubeShort(nameOf(spl.tutMat), 0) : "",
     spliceTubeLen: str(spl.tut).trim(),
     harnessTube: hs.enabled !== false && hsRow && nameOf(hsRow.compId) ? tubeShort(nameOf(hsRow.compId)) : "",
     harnessTubeLen: hsRow ? str(hsRow.len).trim() : "",
@@ -212,7 +226,7 @@ export function spliceSketchesPlain(names: string[], size: number, colors: strin
 
 const SW = 160, SH = 94;
 
-function spliceOne(s: SpliceSketch, ox: number, oy: number, tube: string): string {
+function spliceOne(s: SpliceSketch, ox: number, oy: number, tubeLines: string[]): string {
   const cy = oy + 46, nl = Math.max(1, s.left.length), nr = Math.max(1, s.right.length);
   const gap = Math.max(nl, nr) > 4 ? 8 : 11, span = (Math.max(nl, nr) - 1) * gap;
   const total = s.left.length + s.right.length;
@@ -235,24 +249,26 @@ function spliceOne(s: SpliceSketch, ox: number, oy: number, tube: string): strin
   const th = span + 18;
   body += `<ellipse cx="${f(px)}" cy="${f(cy)}" rx="9" ry="6" fill="${COPPER}" stroke="${INK}" stroke-width=".8"/>` +
     `<rect data-part="splice-tube" x="${f(ox + 56)}" y="${f(cy - th / 2)}" width="48" height="${f(th)}" rx="9" fill="${TUBE}" fill-opacity=".74" stroke="${INK}" stroke-width="1.3"/>`;
-  if (tube) body += text(ox + SW / 2, oy + 80, tube, 10, 700, INK);
-  if (s.tails.length) body += text(ox + SW / 2, oy + 92, `${s.tails.length > 1 ? "хвосты" : "хвост"} ${[...new Set(s.tails)].join(", ")} мм`, 10, 400, MUTED);
+  // Название трубки не режется: длинное переносится на вторую строку (шрифт не мельче 10).
+  tubeLines.forEach((line, at) => { body += text(ox + SW / 2, oy + 80 + at * 10, line, 10, 700, INK); });
+  if (s.tails.length) body += text(ox + SW / 2, oy + 92 + Math.max(0, tubeLines.length - 1) * 10, `${s.tails.length > 1 ? "хвосты" : "хвост"} ${[...new Set(s.tails)].join(", ")} мм`, 10, 400, MUTED);
   return body;
 }
 
 /** ПФ «Пайка С…»: по эскизу на сросток рядом (до четырёх): провода своих цветов сходятся в спай, поверх — трубка с её
  *  размером и длиной, число проводов в заголовке, у концов проводов — куда они идут, свободные — «хвост». */
 export function spliceDrawing(sketches: SpliceSketch[], tube: string): Drawing {
+  const tubeLines = wrapWords(tube, SW - 8, 10), extra = Math.max(0, tubeLines.length - 1) * 10;
   const shown = sketches.slice(0, 4), cols = Math.min(2, shown.length), lines = Math.ceil(shown.length / 2);
   const width = SW * Math.max(2, cols), left = (width - cols * SW) / 2;
   let body = "";
   shown.forEach((sketch, index) => {
-    const ox = left + (index % 2) * SW, oy = Math.floor(index / 2) * SH;
-    body += spliceOne(sketch, ox, oy, tube);
-    if (index % 2 === 1 || (cols === 2 && index === 0)) body += `<line x1="${SW}" y1="${oy + 8}" x2="${SW}" y2="${oy + SH - 8}" stroke="#dbe7e5"/>`;
+    const ox = left + (index % 2) * SW, oy = Math.floor(index / 2) * (SH + extra);
+    body += spliceOne(sketch, ox, oy, tubeLines);
+    if (index % 2 === 1 || (cols === 2 && index === 0)) body += `<line x1="${SW}" y1="${oy + 8}" x2="${SW}" y2="${oy + SH + extra - 8}" stroke="#dbe7e5"/>`;
   });
-  if (sketches.length > shown.length) body += text(width - 4, lines * SH - 2, `ещё ${sketches.length - shown.length}`, 10, 600, MUTED, "end");
-  return { width, height: lines * SH, body };
+  if (sketches.length > shown.length) body += text(width - 4, lines * (SH + extra) - 2, `ещё ${sketches.length - shown.length}`, 10, 600, MUTED, "end");
+  return { width, height: lines * (SH + extra), body };
 }
 
 // ── ПФ «ТУТ на месте Б»: ветви сходятся под одну трубку ──

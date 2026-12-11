@@ -186,7 +186,7 @@ export function etkDrawWires(operation: Row): string {
     return "";
   };
   // Провода по длинам: одна длина — одна группа в порядке операции; разные — от короткой к длинной, провода без длины —
-  // последней группой «по КД». У каждой длины хотя бы один провод; штуки — всей партии.
+  // последней группой «L: нет в карте». У каждой длины хотя бы один провод; штуки — всей партии.
   const all = list(f.wires), lengths = etkCutLengths(f), mixed = lengths.length > 1, longest = mixed ? lengths[lengths.length - 1].length : 0;
   const groups = mixed
     ? [...lengths.map(({ length, count }) => ({ length, count, wires: all.filter((w) => num(w.length) === length) })),
@@ -227,12 +227,12 @@ export function etkDrawWires(operation: Row): string {
     let label: string;
     if (!mixed) {
       const tolerance = etkTolerance(f.cutTolerance);
-      label = `L = ${ws[0].length ? `${str(ws[0].length)} мм` : "по КД"}${tolerance ? ` ${tolerance}` : ""}`;
+      label = ws[0].length ? `L = ${str(ws[0].length)} мм${tolerance ? ` ${tolerance}` : ""}` : "L: нет в карте";
     } else if (group.length) {
       const tolerance = cutToleranceFor(f, group.length);
       label = `L = ${lengthText(group.length)} мм${tolerance ? ` ${tolerance}` : ""} · ${lengthText(group.count)} шт.`;
     } else {
-      label = "L = по КД";
+      label = "L: нет в карте";
     }
     // Скобка длины на группу проводов: прямая линия с короткими засечками к проводам (не стрелки — это не высота); у
     // одного провода — только подпись.
@@ -474,11 +474,11 @@ function sideCaption(end: Row): string {
 /** Резка коаксиального кабеля: мерный отрезок с длиной и допуском, торец — вид с торца (рез 90°, слои не смяты). */
 function coaxCutSketch(operation: Row): string {
   const f = obj(operation.fields), cable = str(list(operation.components)[0]?.art);
-  const tolerance = etkTolerance(f.cutTolerance), length = mm(str(f.lengthKd).replace(/мм$/, "")) || "по КД";
+  const tolerance = etkTolerance(f.cutTolerance), length = mm(str(f.lengthKd).replace(/мм$/, ""));
   const cy = 46;
   const body = coaxJacket(40, 470, cy, cable) +
     [40, 470].map((x) => `<line x1="${x}" y1="${cy - 26}" x2="${x}" y2="${cy + 52}" stroke="#55666b" stroke-width=".7" data-role="extension"/>`).join("") +
-    dim(40, 470, cy + 46, `L = ${length}${tolerance ? ` ${tolerance}` : ""}`) +
+    dim(40, 470, cy + 46, length ? `L = ${length}${tolerance ? ` ${tolerance}` : ""}` : "L: нет в карте") +
     coaxFace(556, cy) + caption(556, cy + 46, "торец: рез 90°", "middle") + caption(556, cy + 62, "слои не смяты", "middle");
   return svg(640, cy + 74, body);
 }
@@ -486,12 +486,12 @@ function coaxCutSketch(operation: Row): string {
 /** Резка ТУТ: отрезок трубки с длиной, сколько отрезков на партию. */
 function coaxTutSketch(operation: Row): string {
   const f = obj(operation.fields), part = list(operation.components)[0] || {};
-  const length = mm(str(f.lengthKd).replace(/мм$/, "")) || "по КД", cy = 44;
+  const length = mm(str(f.lengthKd).replace(/мм$/, "")), cy = 44;
   const amount = str(part.norm) ? `на партию: ${str(part.norm)} ${str(part.unit).replace(/\.$/, "").toLowerCase()}` : "";
   const body = coaxSleeve(160, 440, cy, 30, "tube") +
     `<text x="300" y="${cy + 4}" text-anchor="middle" font-size="12" fill="#fff">${esc(str(part.art) || "ТУТ")}</text>` +
     [160, 440].map((x) => `<line x1="${x}" y1="${cy - 24}" x2="${x}" y2="${cy + 46}" stroke="#55666b" stroke-width=".7" data-role="extension"/>`).join("") +
-    dim(160, 440, cy + 40, `L = ${length}`) +
+    dim(160, 440, cy + 40, length ? `L = ${length}` : "L: нет в карте") +
     `<circle cx="540" cy="${cy}" r="22" fill="${CX.tube}"/><circle cx="540" cy="${cy}" r="16" fill="#fff" stroke="${CX.ink}" stroke-width=".6"/>` +
     caption(540, cy + 40, "сечение круглое", "middle") + (amount ? caption(300, cy + 66, amount, "middle") : "");
   return svg(640, cy + (amount ? 76 : 56), body);
@@ -543,7 +543,7 @@ function coaxEndSketch(operation: Row): string {
     body += coaxEndBase(end, x0, span, cy) +
       `<rect x="${g.x3 - 20}" y="${cy - 18}" width="60" height="36" rx="2" fill="${CX.metal}" stroke="${CX.metalEdge}"/>` +
       caption(20, cy + 44, "Опорная гильза HFM: установить и обжать после полной разделки") +
-      caption(20, cy + 66, "11WS001_A · Положение по КД · Высота обжима — не задано");
+      caption(20, cy + 66, "11WS001_A · положение и высота обжима: нет в карте");
     return svg(640, cy + 78, body);
   }
   if (type === "coaxPin" || type === "coaxPinCrimp") {
@@ -551,7 +551,7 @@ function coaxEndSketch(operation: Row): string {
       `<line x1="${xPin}" y1="${cy + 10}" x2="${xPin}" y2="${cy + 34}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
       `<line x1="${g.x1}" y1="${cy + 12}" x2="${g.x1}" y2="${cy + 34}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
       caption(x0 - 80, cy - 22, `Центральный контакт${contactKind(end) === "unknown" ? "" : ` (${contactName(end)})`}: ${crimp ? "обжать" : "припаять"} на жилу`) +
-      caption(g.x1 + 6, cy + 32, "зазор до диэлектрика — по КД");
+      caption(g.x1 + 6, cy + 32, g.ok ? "зазор до диэлектрика" : "зазор до диэлектрика: нет в карте");
     if (g.ok) body += caption(x0, cy + 56, `L1 = ${mm(end.l1)} · L2 = ${mm(end.l2)} · L3 = ${mm(end.l3)}`);
     return svg(640, cy + (g.ok ? 66 : 46), body);
   }
@@ -627,8 +627,8 @@ function coaxPartsSketch(operation: Row): string {
   }
   body += `<rect x="186" y="${cy - 21}" width="${tail + 120 - 186}" height="42" rx="6" fill="${CX.tube}" opacity=".92" stroke="${CX.ink}"/>` +
     `<text x="${(186 + tail + 120) / 2}" y="${cy + 4}" text-anchor="middle" font-size="12" fill="#fff">${esc(name)}</text>` +
-    dim(tail, tail + 120, cy - 30, "на оболочку — по КД") +
-    caption(20, 14, `Усадить: ${what}`, "start", 600, CX.ink) + caption(186, cy + 40, "заходит на корпус по КД; без складок и пузырей");
+    dim(tail, tail + 120, cy - 30, "на оболочку") +
+    caption(20, 14, `Усадить: ${what}`, "start", 600, CX.ink) + caption(186, cy + 40, "заходит на корпус; без складок и пузырей");
   return svg(640, cy + 50, body);
 }
 
@@ -776,11 +776,23 @@ export function etkDrawTubeCut(operation: Row): string {
   return svg(640, top + shown.length * rowH + (more > 0 ? 24 : 4), body);
 }
 
+/** Норма в подписи рисунка обжима: значение (с «расч.» у расчётной) или предупреждение «нет нормы» с подсказкой технологу. */
+function crimpNorm(x: number, y: number, label: string, value: string, calculated: boolean, color: string): string {
+  if (value) return `<text x="${x}" y="${y}" font-size="12" fill="${color}">${esc(label)}: ${esc(value)}${calculated ? " расч." : ""}</text>`;
+  return `<text x="${x}" y="${y}" font-size="12" fill="#b3261e">${esc(label)}: ⚠ нет нормы<title>Нет нормы обжима в справочнике терминалов для этого сечения</title></text>`;
+}
+
 /** Опрессовка: обжатый открытый контакт сбоку, высота обжима и отрыв из БД.ТЕР (etkDrawCrimp_). */
 export function etkDrawCrimp(operation: Row): string {
   const f = obj(operation.fields);
   if (!("crimpHeight" in f) || operation.type !== "prsTerm") return "";
   const cy = 84, tin = "url(#etkTin)", edge = "#17272b";
+  // Расчётная норма (запись обжима с пометкой «расчётная: …») — рядом со значением короткая пометка «расч.».
+  const entries = etkCrimpEnds(f);
+  // Пометка — только у того значения, которое показано: у записи с другой высотой (другое сечение) своя норма.
+  const same = (shown: unknown, own: unknown) => str(shown).trim() !== "" && str(shown).trim() === str(own).trim();
+  const calcHeight = !!str(f.crimpHeightNote).trim() || entries.some((entry) => entry.crimpHeightNote && same(f.crimpHeight, entry.crimpHeight));
+  const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote && same(f.pullForce, entry.pullForce));
   const ln = (x1: number, y1: number, x2: number, y2: number, extra = "") =>
     `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${edge}" stroke-width=".8"${extra}/>`;
   const P = (d: string, fill?: string | null, sw?: string) => `<path d="${d}" fill="${fill || "none"}" stroke="${edge}" stroke-width="${sw || ".8"}"/>`;
@@ -823,8 +835,8 @@ export function etkDrawCrimp(operation: Row): string {
     call(356, cy + 38, 350, cy + 3, "выход жил") +
     `<line x1="326" y1="${cy - 20}" x2="326" y2="${cy + 20}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
     `<line x1="326" y1="${cy - 9}" x2="326" y2="${cy + 12}" stroke="${edge}" marker-start="url(#etkA)" marker-end="url(#etkA)"/>` +
-    `<text x="300" y="${cy + 62}" font-size="12" fill="${edge}">Высота обжима по жиле: ${esc(f.crimpHeight ? `${str(f.crimpHeight)} мм` : "⚠ нет в БД.ТЕР")}</text>` +
-    `<text x="24" y="${cy + 62}" font-size="12" fill="${edge}">Отрыв: ${esc(f.pullForce ? `${str(f.pullForce)} Н` : "—")}</text>`;
+    crimpNorm(300, cy + 62, "Высота обжима по жиле", f.crimpHeight ? `${str(f.crimpHeight)} мм` : "", calcHeight, edge) +
+    crimpNorm(24, cy + 62, "Отрыв", f.pullForce ? `${str(f.pullForce)} Н` : "", calcPull, edge);
   return svg(560, cy + 72, body);
 }
 
@@ -871,25 +883,27 @@ export function etkDrawHousingOp(operation: Row): string {
     names[p] = core ? `${name}, ${core}` : name;
     byPin[p] = pinCoreColor(w, p) || name;
   }));
-  const warn = housingWarn(hs), W = 640, top = warn ? 46 : 30;
+  const warn = housingWarn(hs), W = 640, warnLines = warn.length > 110 ? wrapSvgText(warn, 110) : warn ? [warn] : [], top = warnLines.length > 1 ? 58 : warn ? 46 : 30;
   const pictureW = 150, faceArea = W - pictureW - 70;
   const round = hs.kind === "round" || hs.kind === "barrel";
   const s = round ? 22 : Math.max(16, Math.min(46, faceArea / connectorFaceUnits(hs) / 1.15));
   const g = etkHousingSvg(hs, 0, 0, s, byPin);
   const x0 = Math.max(24, (faceArea - g.w) / 2 + 12);
   let body = `<text x="20" y="16" font-size="11" fill="#5f7470">${housingCaption(hs)}</text>` +
-    (warn ? `<text x="20" y="32" font-size="10.5" fill="#b3261e">${esc(warn.length > 110 ? `${warn.slice(0, 109)}…` : warn)}</text>` : "") +
+    warnLines.map((line, at) => `<text x="20" y="${32 + at * 12}" font-size="10.5" fill="#b3261e">${esc(line)}</text>`).join("") +
     `<g transform="translate(${x0},${top + 6})">${g.body}</g>`;
   let right = 0;
+  // Строка серии · шаг · контакты не шире правой колонки (не обрезается краем рисунка): по словам в несколько строк.
+  const summaryLines = wrapSvgText(connectorSummary(hs), 30);
   const view = connectorTopView(hs, pictureW, 130, byPin);
   if (view) {
     const vy = top + 6;
     body += `<g transform="translate(${W - pictureW / 2 - 20 - view.w / 2},${vy})">${view.body}</g>` +
       `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 14}" text-anchor="middle" font-size="10" fill="#5f7470">вид сверху, провода снизу</text>` +
-      `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 27}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(connectorSummary(hs))}</text>`;
-    right = view.h + 40;
+      summaryLines.map((line, at) => `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 27 + at * 12}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(line)}</text>`).join("");
+    right = view.h + 28 + summaryLines.length * 12;
   } else {
-    body += `<text x="${W - pictureW / 2 - 20}" y="${top + 30}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(connectorSummary(hs))}</text>`;
+    body += summaryLines.map((line, at) => `<text x="${W - pictureW / 2 - 20}" y="${top + 30 + at * 12}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(line)}</text>`).join("");
   }
   let ly = top + Math.max(g.h + 6, right) + 22;
   const pins = Object.keys(byPin).map(Number).sort((a, b) => a - b);
@@ -900,7 +914,7 @@ export function etkDrawHousingOp(operation: Row): string {
     body += legend.body;
     ly += legend.h;
   } else {
-    body += `<text x="40" y="${ly}" font-size="11" fill="#b3261e">Распиновка в генераторе не задана — контакт каждого провода по КД:</text>`;
+    body += `<text x="40" y="${ly}" font-size="11" fill="#b3261e">Распиновки нет в карте — провода без контактов:</text>`;
     ly += 18;
     ws.slice(0, 12).forEach((w, i) => {
       const cx = 40 + (i % 2) * 300, cy = ly + Math.floor(i / 2) * 17;
@@ -1089,7 +1103,7 @@ export function etkDrawTwist(operation: Row): string {
   const yd = 30 + pairs.length * rowH - 16;
   body += `<line x1="${x0}" y1="${yd - 18}" x2="${x0}" y2="${yd + 4}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
     `<line x1="${x0 + per}" y1="${yd - 18}" x2="${x0 + per}" y2="${yd + 4}" stroke="#55666b" stroke-width=".7" data-role="extension"/>` +
-    dim(x0, x0 + per, yd, `шаг ${t.pitch ? `${str(t.pitch)} мм` : "по КД"}`);
+    dim(x0, x0 + per, yd, t.pitch ? `шаг ${str(t.pitch)} мм` : "шаг: нет в карте");
   return svg(W + 180, yd + 12, body);
 }
 
@@ -1169,9 +1183,9 @@ export function etkDrawHarness(topo: EtkTopologyData | null | undefined, pins: R
       ? [[hs.title, pitch].filter(Boolean).join(" · "), [connectorSummary(hs).split(" · ").filter((part) => part !== hs.title && part !== pitch).join(" · "), side].filter(Boolean).join(" · ")]
       : [side];
     body += `<text x="${p.x + bw / 2}" y="${ty + 4}" text-anchor="middle" font-size="12" font-weight="700" fill="#00554f">` +
-        `${esc(name.length > 26 ? `${name.slice(0, 25)}…` : name)}</text>` +
+        `${esc(name.length > 26 ? `${name.slice(0, 25)}…` : name)}${name.length > 26 ? `<title>${esc(name)}</title>` : ""}</text>` +
       lines.filter(Boolean).map((line, i) => `<text x="${p.x + bw / 2}" y="${ty + 18 + i * 12}" text-anchor="middle" font-size="10" fill="#5f7470">` +
-        `${esc(cut(line, 36))}</text>`).join("");
+        `${esc(cut(line, 36))}${line.length > 36 ? `<title>${esc(line)}</title>` : ""}</text>`).join("");
   });
   return svg(W, H, body);
 }
