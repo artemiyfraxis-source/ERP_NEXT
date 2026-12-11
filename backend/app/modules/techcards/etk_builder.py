@@ -532,8 +532,6 @@ SLEEVE_DEFECTS = {
                   "типоразмер или длина гофры; гофра сдвинута от положения по чертежу; трещины, надломы и заломы гофры; "
                   "острые кромки реза; повреждение изоляции проводов.",
 }
-SLEEVE_CUT_DEFECTS = ("Типовые дефекты (NG): косой рез (неперпендикулярный); заусенцы и надрывы на торце; сплющивание трубки "
-                      "(слипание стенок); несоответствие длины КД.")
 # A hot-air station / heat gun does not belong to a tube that is not shrunk.
 _HEAT_TOOL = re.compile(r"термофен|тепловой пистолет|горяч\w* воздух|паяльная станция", re.IGNORECASE)
 
@@ -3958,8 +3956,6 @@ def _typed_operation(
         _sleeve_tools(operation["card"]["tooling"], op)
         if op.get("type") == "insWrap":
             operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
-        elif _sleeve_kind(op) == "tube":
-            operation["card"]["defects"] = SLEEVE_CUT_DEFECTS
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
             operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))

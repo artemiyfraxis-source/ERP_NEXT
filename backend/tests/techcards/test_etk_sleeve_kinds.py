@@ -307,7 +307,7 @@ def test_the_cut_piece_is_an_input_of_the_put_on_op_not_of_the_first_op_of_the_b
 
 def test_the_defects_of_a_pvc_tube_are_its_own_not_the_heat_shrink_ones():
     document = build_etk(PVC_TUBED, CARDS)
-    for op in _ops(document):
+    for op in _ops(document)[1:]:  # the put-on ops; the cut keeps its card's list (STO 4.1 as the library has it)
         defects = op["card"]["defects"]
         assert not re.search(r"оплав|усадк|нагрев|термо|°", defects, re.IGNORECASE), defects
     on = _ops(document)[1]["card"]["defects"]
