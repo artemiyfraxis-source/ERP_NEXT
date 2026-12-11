@@ -155,6 +155,11 @@ describe("рисунок резки трубок и оплётки (рендер
     expect(widths[3] / widths[0]).toBeCloseTo(150 / 12, 0);
   });
 
+  it("название материала — полное, с цветом, как в карте", () => {
+    const svg = etkFigure(figTubeCut(), FIG_BATCH);
+    expect(words(svg)).toEqual(expect.arrayContaining(["ТУТ 3/1,5 белая", "ТУТ 6/2 прозрачная"]));
+  });
+
   it("тираж неизвестен — число на изделие, без умножения", () => {
     const svg = etkFigure(figTubeCut());
     expect(words(svg)).toContain("× 2 шт на изделие");
