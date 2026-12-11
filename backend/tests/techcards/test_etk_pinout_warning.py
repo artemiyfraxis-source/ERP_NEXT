@@ -60,3 +60,9 @@ def test_an_operation_the_generator_did_not_write_is_silent():
 
 def test_an_rj_plug_is_silent():
     assert pinout_warnings([SIGNAL, SIGNAL_2], code="INS_RJ_cat5") == []
+
+
+def test_an_awg_wire_named_by_section_in_mm2_is_judged_by_that_section_not_the_awg_number():
+    thin = {"name": "Провод в силиконе 30 AWG 0,055 мм² 2500 м (красный)", "qty": 1}
+    thin_2 = {"name": "Провод в силиконе 30 AWG 0,055 мм² 2500 м (черный)", "qty": 1}
+    assert len(pinout_warnings([thin, thin_2], art="GHR-04V-S")) == 1

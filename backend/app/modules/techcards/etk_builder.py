@@ -3313,8 +3313,13 @@ NO_PINOUT_WARNING = "нет распиновки"
 
 
 def _wire_section(name: object) -> Decimal | None:
-    """The cross-section, mm², from a wire's name («ПВАМ 1,5 белый» → 1.5, «Провод НВ4 0,2» → 0.2); None — none in the name."""
-    match = re.search(r"(?<![\w,.])(\d+(?:[.,]\d+)?)(?![\w,.])", str(name or ""))
+    """The cross-section, mm², from a wire's name: the number before «мм» («Провод … 30 AWG 0,055 мм² …» → 0.055), else the
+    first plain number («ПВАМ 1,5 белый» → 1.5, «Провод НВ4 0,2» → 0.2); a name with an AWG size and no «мм» — None."""
+    text = str(name or "")
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*мм", text)
+    if match is None and re.search(r"AWG", text, re.IGNORECASE):
+        return None
+    match = match or re.search(r"(?<![\w,.])(\d+(?:[.,]\d+)?)(?![\w,.])", text)
     return Decimal(match.group(1).replace(",", ".")) if match else None
 
 

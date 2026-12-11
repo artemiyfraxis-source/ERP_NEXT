@@ -50,3 +50,11 @@ it("is silent for a power pair of thick wires and for a single wire", () => {
   const one = updateWire(initState(single), 0, { qty: 1 });
   expect(makeGen(single, one).pinoutWarnings_()).toEqual([]);
 });
+
+it("judges an AWG wire by its mm² section, not by the AWG number", () => {
+  const awg: GenData = { ...D, components: [
+    { id: "w", type: "Провод", name: "Провод в силиконе 30 AWG 0,055 мм² (красный)", art: "AWG30 красный", qty: 0.35 },
+    { id: "k", type: "Провод", name: "Провод в силиконе 30 AWG 0,055 мм² (чёрный)", art: "AWG30 чёрный", qty: 0.35 },
+    ...COMPONENTS.slice(2)] };
+  expect(makeGen(awg, initState(awg)).pinoutWarnings_().length).toBeGreaterThan(0);
+});

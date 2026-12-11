@@ -3929,7 +3929,12 @@ export function makeGen(D: GenData, S: GenState) {
       const wires = active.filter((w) => routed.has(w.idx));
       if (wires.reduce((sum, w) => sum + endUnits_(ep, w), 0) <= 1) return [];
       // Силовая пара (один-два провода от 1,0 мм²): полярность — цветом провода, номеров гнёзд карта не ждёт (как на сервере).
-      const section = (w: WireEntry) => { const c = getCompById(w.compId); const m = /(?<![\p{L}\d_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\d_,.])/u.exec(c ? c.art || c.name || "" : ""); return m ? Number(m[1].replace(",", ".")) : null; };
+      const section = (w: WireEntry) => {
+        const c = getCompById(w.compId), text = c ? c.art || c.name || "" : "";
+        const mm = /(\d+(?:[.,]\d+)?)\s*мм/.exec(text);
+        const m = mm ?? (/AWG/i.test(text) ? null : /(?<![\p{L}\d_,.])(\d+(?:[.,]\d+)?)(?![\p{L}\d_,.])/u.exec(text));
+        return m ? Number(m[1].replace(",", ".")) : null;
+      };
       if (wires.length > 0 && wires.length <= 2 && wires.every((w) => (section(w) ?? 0) >= 1)) return [];
       const pinned = (w: WireEntry) => (topologyOn_() ? physicalPinsAt_(ep, w).some((p) => !isShieldPos_(w, p.end.unit))
         : corePinsOf_(ep, w.idx).some((p, k) => p != null && !isShieldPos_(w, k)));
