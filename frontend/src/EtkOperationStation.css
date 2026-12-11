@@ -19,6 +19,10 @@
 .etk-st-figure { display: grid; gap: 10px; min-width: 0; }
 .etk-st-figure .etk-zoom-figure svg { max-height: 560px; }
 .etk-st-figure .etk-sketch img { max-height: 320px; max-width: 100%; }
+/* Эскиз ПФ (у операции нет своего рисунка): на листе не шире карточки, крупно — в окне увеличения. */
+.etk-st-pfart { display: grid; gap: 6px; }
+.etk-st-pfart svg, .etk-st-pfart img { display: block; width: 100%; height: auto; }
+.etk-zoom-figure .etk-st-pfart > div { max-width: 960px; }
 .etk-st-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 14px; align-items: start; }
 
 .etk-st-box { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
@@ -67,10 +71,17 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-fold { border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .etk-st-fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 14px; cursor: pointer; font-weight: 600; font-size: 14px; }
 .etk-st-fold[open] > summary { border-bottom: 1px solid var(--sheet-line); }
+.etk-st-fold > summary { list-style: none; }
+.etk-st-fold > summary::-webkit-details-marker { display: none; }
+.etk-st-fold > summary::before { content: "▸"; width: 10px; color: var(--muted-foreground); font-weight: 400; }
+.etk-st-fold[open] > summary::before { content: "▾"; }
+.etk-st-fold > summary:focus-visible { outline: var(--focus-ring); outline-offset: 2px; border-radius: 12px; }
 .etk-st-fold > :not(summary) { margin: 10px 14px 12px; }
 .etk-st-take { font-weight: 400; color: var(--muted-foreground); overflow-wrap: anywhere; }
 .etk-st-take .tr-inv { margin-left: 4px; }
 .etk-st-take .etk-st-gap { margin-left: 4px; }
+.etk-st-fold.etk-safety { padding: 0; }
+.etk-st-fold.etk-safety > summary { padding: 8px 14px; }
 .etk-st-safety { white-space: pre-line; font-size: 13px; }
 .etk-st .etk-defects { margin: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .etk-st .etk-defects > summary { padding: 10px 14px; cursor: pointer; }
@@ -79,6 +90,3 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st .etk-defects[open] { padding-bottom: 12px; }
 
 @media (pointer: coarse) { .etk-st-fold > summary { min-height: 40px; align-items: center; } }
-.etk-st-pfart { display: grid; gap: 6px; }
-.etk-st-pfart svg, .etk-st-pfart img { display: block; width: 100%; height: auto; max-height: 560px; }
-.etk-st-pfart > div { max-width: 960px; }

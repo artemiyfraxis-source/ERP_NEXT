@@ -414,6 +414,8 @@ describe("лист «У станка» на демо-карте (TC-D3): что 
     expect(etkBenchText("по КД / ЭТК")).toBe("");
     expect(etkBenchText("Согласно КД; ГОСТ 23592-96")).toBe("ГОСТ 23592-96");
     expect(etkBenchText("IPC/WHMA-A-620F (Раздел 3)")).toBe("IPC/WHMA-A-620F (Раздел 3)");
+    // Допуск испытания на разрыв «Н» без числа (демо 708К.2, операция 6) — не норма.
+    expect(etkBenchText("Н")).toBe("");
     const op = cutOp();
     (op.card as { steps: Row[] }).steps = [{ number: "1", kind: "Контроль", text: "Осмотреть трубку.", tolerance: "по КД / ЭТК" }];
     expect(etkCheckRows(op)[0]).toMatchObject({ norm: "", reference: "по КД / ЭТК", measured: false });

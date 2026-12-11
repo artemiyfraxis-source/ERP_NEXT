@@ -92,9 +92,13 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
  *  смотреть, она не называет. Для «Полного по СТО» ссылка остаётся в `reference` как есть. */
 const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК))*\.?$/i;
 
-/** Текст нормы для листа «У станка»: части через «; » без пустых ссылок («по КД»); ничего не осталось — пусто. */
+/** Единица без числа («Н» в допуске испытания на разрыв): ни нормы, ни ссылки. */
+const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?C|°\s?С|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
+
+/** Текст нормы для листа «У станка»: части через «; » без пустых ссылок («по КД») и единиц без числа; ничего не
+ *  осталось — пусто. */
 export function etkBenchText(text: unknown): string {
-  return str(text).split(/;\s+/).map((part) => part.trim()).filter((part) => part && !VAGUE_REFERENCE.test(part)).join("; ");
+  return str(text).split(/;\s+/).map((part) => part.trim()).filter((part) => part && !VAGUE_REFERENCE.test(part) && !BARE_UNIT.test(part)).join("; ");
 }
 
 /** Шаг — измерение: «Контроль», в допуске которого есть величина, а не только ссылка на норму («IPC … (Раздел 3)»,
