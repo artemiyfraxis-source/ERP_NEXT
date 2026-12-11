@@ -838,6 +838,12 @@ export const SLEEVE_KINDS_: Record<SleeveKind, { cut: string; on: string; noun: 
 };
 /** Материал рукава в подписи после его слова: «Трубка ТВ-50 ПВХ 8мм…» → «ТВ-50 ПВХ 8мм…» (не «трубки ПВХ Трубка …»);
  *  оплётка — как есть. */
+/** «трубки ПВХ» / «трубку ПВХ» / «Трубка ПВХ» в подписи — «ПВХ» только когда материал сам его не называет
+ *  («Резка трубки ТВ-50 ПВХ 8мм…», не «трубки ПВХ ТВ-50 ПВХ…»; сервер так же правит уже выданные конфиги). */
+export const sleeveWord_ = (kind: SleeveKind, form: "cut" | "on" | "noun", arts: string[]) => {
+  const words = SLEEVE_KINDS_[kind], word = words[form === "cut" ? "gen" : form === "on" ? "acc" : "noun"];
+  return kind === "tube" && arts.length && arts.every((art) => /ПВХ/i.test(art)) ? word.replace(/\s*ПВХ$/, "") : word;
+};
 export const sleeveArt_ = (kind: SleeveKind, art: string) => (kind === "braid" ? art : art.replace(/^\s*(?:трубк[аи]|труб[аы]|гофр[аы])\s+/i, "") || art);
 export const WRAP_SLOTS_ = ["", "2", "3", "4"];
 const CRIMP_CUT_MIN_WIRES_ = 300;
@@ -3751,7 +3757,7 @@ export function makeGen(D: GenData, S: GenState) {
       const len = (slot.len || "").trim() || (segTotal ? String(segTotal) : "");
       return { type: "insWrap", opKey: "insWrap" + n, tmplHint: kind === "tape" ? "INS_WRAP" : SLEEVE_KINDS_[kind].on, cat: "Монтаж", wrapKind: kind,
         under: slot.kind === "under",
-        label: `Монтаж ${kind === "tape" ? "ленты" : SLEEVE_KINDS_[kind].gen} — ${kind === "tape" ? comp.art || comp.name : sleeveArt_(kind, comp.art || comp.name)}${len ? ", " + len + " мм" : ""}${fix ? ", " + fix : ""}`,
+        label: `Монтаж ${kind === "tape" ? "ленты" : sleeveWord_(kind, "cut", [comp.art || comp.name || ""])} — ${kind === "tape" ? comp.art || comp.name : sleeveArt_(kind, comp.art || comp.name)}${len ? ", " + len + " мм" : ""}${fix ? ", " + fix : ""}`,
         wrapArt: comp.art || comp.name || "", wrapName: comp.name || comp.art || "", wrapLen: len, ...(fix ? { wrapFix: fix } : {}) };
     };
     const wrapOps = (isComplex_() ? [0, 1, 2, 3] : [0]).map(mkWrap).filter((o): o is OpSpec => !!o);
@@ -4487,9 +4493,9 @@ export function makeGen(D: GenData, S: GenState) {
       const one = own.every((p) => p.art === own[0].art) ? own[0] : null;
       sources.push({ type: "cutTut", opKey: kind === "braid" ? "cutBraid" : kind === "tube" ? "cutPvcTube" : "cutCorrugated",
         tmplHint: kind === "braid" ? BRAID_CUT_CODE_ : words.cut, cat: "Резка", pf: BRAID, wrapKind: kind,
-        label: `Резка ${words.gen} ${own_.map((s) => sleeveArt_(kind, artOf(s.comp))).join(", ")} — ${braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, own_[0].len))}`).join(", ")}`,
+        label: `Резка ${sleeveWord_(kind, "cut", own_.map((s) => artOf(s.comp)))} ${own_.map((s) => sleeveArt_(kind, artOf(s.comp))).join(", ")} — ${braided.map((ep) => `${xTag(ep)} ${mm(braidLenOf_(ep, own_[0].len))}`).join(", ")}`,
         tutArt: one ? one.art : "", tutName: one ? one.name : "", tutCount: pieces.length, tutSegs: segsOf(own), tutParts: own });
-      pieces.forEach((p) => link(BRAID, p.to, `${words.noun} ${sleeveArt_(kind, p.art)} ${mm(p.len)}`, 1));
+      pieces.forEach((p) => link(BRAID, p.to, `${sleeveWord_(kind, "noun", [p.art])} ${sleeveArt_(kind, p.art)} ${mm(p.len)}`, 1));
     });
     // ── 1. Печать и резка маркировки ──
     const markCut = generic.find((o) => o.opKey === "cutMark");
@@ -4542,7 +4548,7 @@ export function makeGen(D: GenData, S: GenState) {
         const len = braidLenOf_(ep, slot.len);
         out.push({ type: "insWrap", opKey: `braid${side}${ord}${i ? i + 1 : ""}`, tmplHint: SLEEVE_KINDS_[slot.kind].on, cat: "Монтаж", wrapKind: slot.kind, wrapCut: true,
           wrapArt: artOf(slot.comp), wrapName: slot.comp.name || artOf(slot.comp), wrapLen: len, side, ord, branch: name,
-          label: `Надеть ${SLEEVE_KINDS_[slot.kind].acc} ${name} — ${sleeveArt_(slot.kind, artOf(slot.comp))}, ${mm(len)}` });
+          label: `Надеть ${sleeveWord_(slot.kind, "on", [artOf(slot.comp)])} ${name} — ${sleeveArt_(slot.kind, artOf(slot.comp))}, ${mm(len)}` });
       });
       const tube = shrink ? { art: artOf(shrink.comp), name: shrink.comp.name || artOf(shrink.comp), kind: tubeKind_(shrink.comp) } : null;
       if (tube) {

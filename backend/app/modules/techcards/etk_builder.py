@@ -406,22 +406,76 @@ def _braid_cut(op: Mapping[str, Any]) -> bool:
     return op.get("type") == "cutTut" and bool(_sleeve_kind(op))
 
 
+_PVC = re.compile(r"пвх", re.IGNORECASE)
+_PVC_TWICE = re.compile(r"\b(трубк[аиу]) ПВХ (?=\S.*ПВХ)", re.IGNORECASE)
+_CORRUGATED_TWICE = re.compile(r"\b(гофр[аыу])\s+гофр[аы]?\s+(?=\S)", re.IGNORECASE)
+
+
+def _once(text: str) -> str:
+    """«трубки ПВХ ТВ-50 ПВХ 8мм…» → «трубки ТВ-50 ПВХ 8мм…», «гофры Гофра ПП 16» → «гофры ПП 16»: the kind noun carries «ПВХ»
+    only when the material name does not say it itself (owner 11.12, the cards of 663К.2)."""
+    return _CORRUGATED_TWICE.sub(r"\1 ", _PVC_TWICE.sub(r"\1 ", text))
+
+
+def _tube_genitive(material: str) -> str:
+    """«трубки ПВХ» before a material, «трубки» when the material already says «ПВХ»."""
+    return "трубки" if _PVC.search(material) else "трубки ПВХ"
+
+
 def _sleeve_head(kind: str, material: str) -> str:
     """«Оплётка XP-3», «Трубка ПВХ ТВ-50 8,0 черная»; a tube / corrugated material already named by its noun («Трубка ТВ-50
-    ПВХ 8мм…», «Гофра ПП 16») is not prefixed twice. The braid wording is as before."""
+    ПВХ 8мм…», «Гофра ПП 16») is not prefixed twice, nor is «ПВХ» said twice. The braid wording is as before."""
     noun = SLEEVE_WORDS[kind][0]
     first = noun.split()[0].lower()[:5]
     if kind != "braid" and material.strip().lower().startswith(first):
         return material.strip()
+    if kind == "tube" and _PVC.search(material):
+        noun = "Трубка"
     return f"{noun} {material}".strip()
+
+
+def _sleeve_wording(config: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The config with «ПВХ» / «гофра» said once in the labels of the tube and corrugated ops and in the pieces the ПФ
+    scheme lists (cards issued before the generator said it once); a braid and a config without such ops — as they are."""
+    ops = config.get("ops")
+    if not isinstance(ops, list) or not any(isinstance(op, Mapping) and op.get("wrapKind") in {"tube", "corrugated"} for op in ops):
+        return config
+    fixed = [{**op, "label": _once(op["label"])} if isinstance(op, Mapping) and op.get("wrapKind") in {"tube", "corrugated"}
+             and isinstance(op.get("label"), str) else op for op in ops]
+    result = {**config, "ops": fixed}
+    route = config.get("route")
+    if isinstance(route, Mapping) and isinstance(route.get("edges"), list) and isinstance(route.get("blocks"), list):
+        sleeve = {str(block.get("key")) for block in route["blocks"] if isinstance(block, Mapping) and block.get("kit")
+                  and any(0 < position <= len(ops) and isinstance(ops[position - 1], Mapping)
+                          and ops[position - 1].get("wrapKind") in {"tube", "corrugated"}
+                          and ops[position - 1].get("type") == "cutTut"
+                          for position in block.get("ops") or [] if isinstance(position, int))}
+        edges = [{**edge, "item": _once(edge["item"])} if isinstance(edge, Mapping) and str(edge.get("from")) in sleeve
+                 and isinstance(edge.get("item"), str) else edge for edge in route["edges"]]
+        result["route"] = {**route, "edges": edges}
+    return result
 
 
 PVC_TUBE_NO_HEAT ="Трубку не нагревать: трубка ПВХ не термоусаживаемая, торцы не обрабатываются."
 
 
+def _sleeve_lengths(op: Mapping[str, Any]) -> list[Decimal]:
+    """The lengths (mm) of the pieces a sleeve op cuts or puts on, ascending; [] — the config gives none."""
+    found = {_decimal(part["len"]) for part in _tut_parts(op)}
+    found |= {_decimal(item.get("len")) for item in _list(op.get("tutSegs")) if isinstance(item, Mapping)}
+    found.add(_decimal(op.get("wrapLen")))
+    return sorted(length for length in found if length > 0)
+
+
+def _sleeve_length_text(lengths: Sequence[Decimal]) -> str:
+    """«L 300 мм» / «L 110 мм, 120 мм» — the numbers the card says instead of «по КД»."""
+    return f"L {', '.join(f'{_format(length)} мм' for length in lengths)}"
+
+
 def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """«Ход операции» of a PVC tube (its own set: the INS_TUT / CUT_TUT_long cards speak of heat-shrink tubes) and of a
-    corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card."""
+    corrugated tube put on without its own cut (the INS_гофра card does not cut). A braid keeps its card. The length the
+    config knows is said in the step with its tolerance (as the wire cuts do); «по КД» stays only without a number."""
     kind = _sleeve_kind(op)
     if kind == "corrugated" and op.get("type") == "insWrap" and not op.get("wrapCut"):
         cut = {"kind": "Операция", "text": "Отрезать гофру по длине участка по КД, рез — по впадине гофры, без острых кромок.",
@@ -429,37 +483,59 @@ def _sleeve_steps(op: Mapping[str, Any], steps: list[dict[str, Any]]) -> list[di
         return [{**step, "number": str(index)} for index, step in enumerate([cut, *steps], start=1)]
     if kind != "tube":
         return steps
+    lengths = _sleeve_lengths(op)
+    length = _sleeve_length_text(lengths) if lengths else ""
+    tolerance = _cut_tolerance(op, lengths) if lengths else ""
     if op.get("type") == "cutTut":
         work = [
             ("Операция", "Включить станок. Заправить трубку ПВХ с бобины без натяжения и перекручивания.", ""),
-            ("Операция", "Задать длину отрезка L по КД.", "по КД"),
+            ("Операция", f"Задать длину отрезка {length}." if lengths else "Задать длину отрезка L по КД.", tolerance or "по КД"),
             ("Операция", "Отрегулировать зазор подающих роликов так, чтобы стенки трубки не сплющивались.", ""),
             ("Операция", "Отрезать 2–3 пробных образца (тестовый рез).", ""),
             ("Контроль", "Проверить пробные образцы: рез ровный, перпендикулярный оси трубки; надрывы, продольные надрезы и "
                          "сплющивание просвета не допускаются.", "по КД"),
-            ("Контроль", "Проверить длину L пробных образцов линейкой, свыше 1000 мм — рулеткой.", "по КД"),
+            ("Контроль", (f"Проверить длину пробных образцов ({length}) линейкой, свыше 1000 мм — рулеткой." if lengths
+                          else "Проверить длину L пробных образцов линейкой, свыше 1000 мм — рулеткой."), tolerance or "по КД"),
             ("Операция", "Запустить автоматический цикл резки партии.", ""),
             ("Контроль", "Контролировать исполнителем длину и качество реза через каждые 100 отрезков и после регулировки станка.",
-             "по КД"),
+             tolerance or "по КД"),
             ("Операция", "Уложить отрезки в чистую тару без перегибов.", ""),
         ]
     else:
-        # «Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная» → «ТВ-50 ПВХ 8мм (кембрик) чёрная»: the step says «трубки ПВХ» itself.
+        # «Трубка ТВ-50 ПВХ 8мм (кембрик) чёрная» → «ТВ-50 ПВХ 8мм (кембрик) чёрная»: the step says «трубки» itself.
         material = re.sub(r"^\s*трубк[аи]\s+", "", str(op.get("wrapName") or op.get("wrapArt") or ""), flags=re.IGNORECASE).strip()
-        length = _decimal(op.get("wrapLen"))
-        piece = (f" {material}" if material else "") + (f", L {_format(length)} мм" if length > 0 else "")
+        noun = _tube_genitive(material)
+        piece = (f" {material}" if material else "") + (f", {length}" if lengths else "")
         work = [] if op.get("wrapCut") else [
-            ("Операция", f"Отрезать трубку ПВХ{piece} по КД ножницами, рез перпендикулярно оси трубки.", "по КД")]
+            ("Операция", f"Отрезать трубку ПВХ{piece}{'' if lengths else ' по КД'} ножницами, рез перпендикулярно оси трубки.",
+             tolerance or "по КД")]
         work += [
-            ("Операция", f"Надеть {'отрезок ' if op.get('wrapCut') else ''}трубки ПВХ{piece} на жгут со свободного конца, до "
-                         "монтажа второго конца, без перекрута и натяжения проводов.", "по КД"),
-            ("Операция", "Расположить трубку на жгуте по КД: положение и длину участка — рулеткой.", "по КД"),
+            ("Операция", f"Надеть {'отрезок ' if op.get('wrapCut') else ''}{noun}{piece} на жгут со свободного конца, до "
+                         "монтажа второго конца, без перекрута и натяжения проводов.", "" if lengths else "по КД"),
+            ("Операция", "Расположить трубку на жгуте по чертежу: положение и длину участка — рулеткой.", tolerance or "по КД"),
             ("Операция", PVC_TUBE_NO_HEAT, ""),
-            ("Контроль", "Контролировать: длина и положение трубки — по КД; трубка без надрывов, проколов и заломов; изоляция "
-                         "проводов не повреждена.", "по КД"),
+            ("Контроль", (f"Контролировать: длина трубки {length} — рулеткой; положение на жгуте — по чертежу; " if lengths
+                          else "Контролировать: длина и положение трубки — по КД; ")
+             + "трубка без надрывов, проколов и заломов; изоляция проводов не повреждена.", tolerance or "по КД"),
         ]
-    return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance}
-            for index, (kind_, text, tolerance) in enumerate(work, start=1)]
+    return [{"number": str(index), "kind": kind_, "text": text, "tolerance": tolerance_}
+            for index, (kind_, text, tolerance_) in enumerate(work, start=1)]
+
+
+# What can happen to a PVC / corrugated tube put on a harness (the INS_TUT card's list is heat-shrink's: melted jacket,
+# shrink temperature — none of it is done to these tubes).
+SLEEVE_DEFECTS = {
+    "tube": "Типовые дефекты (NG): пропуск операции (после монтажа разъёма трубку уже не надеть — переделка узла); не тот "
+            "типоразмер, цвет или длина трубки; трубка сдвинута от положения по чертежу; надрывы, проколы и заломы трубки; "
+            "повреждение изоляции проводов.",
+    "corrugated": "Типовые дефекты (NG): пропуск операции (после монтажа разъёма гофру уже не надеть — переделка узла); не тот "
+                  "типоразмер или длина гофры; гофра сдвинута от положения по чертежу; трещины, надломы и заломы гофры; "
+                  "острые кромки реза; повреждение изоляции проводов.",
+}
+SLEEVE_CUT_DEFECTS = ("Типовые дефекты (NG): косой рез (неперпендикулярный); заусенцы и надрывы на торце; сплющивание трубки "
+                      "(слипание стенок); несоответствие длины КД.")
+# A hot-air station / heat gun does not belong to a tube that is not shrunk.
+_HEAT_TOOL = re.compile(r"термофен|тепловой пистолет|горяч\w* воздух|паяльная станция", re.IGNORECASE)
 
 
 # XT90 family (XT90, XT90S, XT90E, XT90E1, XT90H… — the generator's `detectSolderConn_` sends them all to SDR_XT90; XT60 /
@@ -496,6 +572,12 @@ SLEEVE_TOOLS = (
 def _sleeve_tools(tooling: list[dict[str, Any]], op: Mapping[str, Any]) -> None:
     """The put-on of a PVC / corrugated tube measures with a tape (and cuts with scissors when it has no cut of its own);
     the INS_TUT card lists no tools."""
+    if any(_HEAT_TOOL.search(str(tool.get("name") or "")) for tool in tooling):
+        tooling[:] = [tool for tool in tooling if not _HEAT_TOOL.search(str(tool.get("name") or ""))]
+        counts: Counter[str] = Counter()
+        for tool in tooling:
+            counts[str(tool.get("section"))] += 1
+            tool["number"] = str(counts[str(tool.get("section"))])
     if op.get("type") != "insWrap":
         return
     needed = [SLEEVE_TOOLS[0]] + ([SLEEVE_TOOLS[1]] if _sleeve_kind(op) == "tube" and not op.get("wrapCut") else [])
@@ -3874,6 +3956,10 @@ def _typed_operation(
     if operation["card"] is not None and _sleeve_kind(op) in {"tube", "corrugated"}:
         operation["card"]["steps"] = _sleeve_steps(op, operation["card"]["steps"])
         _sleeve_tools(operation["card"]["tooling"], op)
+        if op.get("type") == "insWrap":
+            operation["card"]["defects"] = SLEEVE_DEFECTS[_sleeve_kind(op)]
+        elif _sleeve_kind(op) == "tube":
+            operation["card"]["defects"] = SLEEVE_CUT_DEFECTS
     if operation["card"] is not None and _kd_print(op) and (marks := _mark_items(op)):
         operation["card"]["steps"] = _with_mark_step(
             operation["card"]["steps"], "Маркировка по КД на трубке: " + "; ".join(_kd_print_text(item) for item in marks))
@@ -4898,10 +4984,34 @@ def _scheme_chain(
     def number(key: str) -> tuple[int, ...]:
         return tuple(int(part) for part in labels[key].split("."))
 
+    def sleeve_edge(edge: Any) -> bool:
+        """An edge that brings the cut pieces of a braid / PVC tube / corrugated tube (its source is that cut)."""
+        source = by_key[edge.source]
+        return source.kit and _braid_cut(operations[source.ops[-1] - 1])
+
+    def edge_rows(edge: Any) -> list[dict[str, str]]:
+        source = by_key[edge.source]
+        where = f"ПФ {labels[source.key]}"
+        items = [item for item in edge.item.split("; ") if item.strip()] if source.kit else []
+        if config.get("topologyVersion") == 1 and source.kit and not items:
+            cut = operations[source.ops[-1] - 1]
+            # Printed marks are already the batch per inscription; × per_unit would count every row again.
+            factor = Decimal(1) if _mark_print(cut) else edge.per_unit
+            return [{**_plain_row(row), "norm": _format(_decimal(row["norm"]) * factor), "source": where}
+                    for row in _kit_rows(cut, config, names[source.key])]
+        found = [] if items else [{**_row(names[source.key], _format(edge.per_unit * quantity)), "source": where}]
+        for item in items:
+            text, pieces = _edge_pieces(item)
+            found.append({**_row(text, _format(pieces * edge.per_unit * quantity)), "source": where})
+        return found
+
     links: dict[int, _ChainLink] = {}
     for block in route.blocks:
         incoming = sorted((edge for edge in route.edges if edge.target == block.key), key=lambda edge: number(edge.source))
         previous = ""
+        # The op that puts the branch's cut sleeve piece on (the first one with its own cut): where that piece is an input.
+        put_on = next((item for item in block.ops if operations[item - 1].get("type") == "insWrap"
+                       and _sleeve_kind(operations[item - 1]) and operations[item - 1].get("wrapCut")), None)
         for index, position in enumerate(block.ops):
             op = operations[position - 1]
             last = index == len(block.ops) - 1
@@ -4915,26 +5025,13 @@ def _scheme_chain(
             elif codes is not None and codes[position - 1].startswith("CUT_"):
                 semis = []
             else:
-                semis = []
-                for edge in incoming:
-                    source = by_key[edge.source]
-                    where = f"ПФ {labels[source.key]}"
-                    items = [item for item in edge.item.split("; ") if item.strip()] if source.kit else []
-                    if config.get("topologyVersion") == 1 and source.kit and not items:
-                        cut = operations[source.ops[-1] - 1]
-                        # Printed marks are already the batch per inscription; × per_unit would count every row again.
-                        factor = Decimal(1) if _mark_print(cut) else edge.per_unit
-                        semis.extend({**_plain_row(row), "norm": _format(_decimal(row["norm"]) * factor), "source": where}
-                                     for row in _kit_rows(cut, config, names[source.key]))
-                        continue
-                    if not items:
-                        semis.append({**_row(names[source.key], _format(edge.per_unit * quantity)), "source": where})
-                    for item in items:
-                        text, pieces = _edge_pieces(item)
-                        semis.append({**_row(text, _format(pieces * edge.per_unit * quantity)), "source": where})
+                semis = [row for edge in incoming for row in edge_rows(edge) if not sleeve_edge(edge) or put_on in {None, position}]
+            if index and position == put_on:
+                # The cut sleeve piece is an input of the op that puts it on, not of the first op of the branch.
+                semis = [*semis, *(row for edge in incoming if sleeve_edge(edge) for row in edge_rows(edge))]
             single = _single_name(config, result, is_last)
             rows =_kit_rows(op, config, result) if block.kit else [_row(single, count)]
-            taken = previous if index else "; ".join(row["name"] for row in semis)
+            taken = previous if index and position != put_on else "; ".join(row["name"] for row in semis)
             output = _chain_output(op, config, [operations[item - 1] for item in block.ops[:index + 1]]) if block.kit else None
             links[position] = _ChainLink(taken, result, single, is_last, semis, rows, output)
             previous = result
@@ -5369,6 +5466,7 @@ def build_etk(
     if config.get("mode") == MANUAL_MODE:
         return _build_manual(config, cards, operation_library_commit=operation_library_commit,
                              technology_source=technology_source)
+    config = _sleeve_wording(config)
     if config.get("topologyVersion") == 1:
         config = _ordered_physical_config(config)
     raw_operations = config.get("ops")

@@ -259,7 +259,9 @@ def test_the_first_operation_of_a_pf_takes_one_row_per_arrow_of_the_scheme():
     mount = op_by_key(document, "insTermA2")
     assert rows(mount) == [
         ("НВ4 0,12 белый, синий — 2 шт", "1000", "ПФ 1.1"), ("ТТК 8/2 — 1 шт", "500", "ПФ 1.6"),
-        ("Оплётка XP-3 110 мм — 1 шт", "500", "ПФ 1.7"), ("Маркировка «I3» — 1 шт", "500", "ПФ 1.8")]
+        ("Маркировка «I3» — 1 шт", "500", "ПФ 1.8")]
+    # The cut braid piece is an input of the op that puts it on (11.12), after the previous op's product.
+    assert rows(op_by_key(document, "braidA2")) == [("Пара свита", "500", "операция 16"), ("Оплётка XP-3 110 мм — 1 шт", "500", "ПФ 1.7")]
     assert all(row["unit"] == "Шт." for row in mount["semis"])
     assert mount["components"] == [{"art": "SMR-02V-B", "name": "SMR-02V-B", "norm": "500", "unit": "Шт."}]
     assert rows(op_by_key(document, "splice2")) == [
@@ -281,7 +283,8 @@ def test_inside_a_pf_each_operation_takes_the_previous_one_and_the_last_hands_on
                "ТТК усажена", "Ветвь X2 «I3», сторона А"]
     assert [rows(op, "result") for op in branch] == [[(name, "500", "")] for name in results]
     assert [rows(op) for op in branch[1:]] == [
-        [(name, "500", f"операция {op['position'] - 1:02d}")] for name, op in zip(results, branch[1:])]
+        [(name, "500", f"операция {op['position'] - 1:02d}")] + ([("Оплётка XP-3 110 мм — 1 шт", "500", "ПФ 1.7")] if op["opKey"] == "braidA2" else [])
+        for name, op in zip(results, branch[1:])]
     assert [row["name"] for row in op_by_key(document, "heatSpl2")["result"]] == ["Пайка С3, С4"]
     # Owner 17.10: solder first, then the tube on the finished splice, then shrink.
     assert [row["name"] for row in op_by_key(document, "splice2")["result"]] == ["Провода спаяны"]
