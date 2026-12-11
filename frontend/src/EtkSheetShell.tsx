@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { ProjectTechcard } from "./api";
 import { etkPfGroups, type EtkPfOperation } from "./etkRoute";
+import { etkLabelObject } from "./etkSheetModel";
 import { ETK_SHEET_MODES, useEtkSheetMode } from "./etkSheetMode";
 import { StatusChip } from "./StatusChip";
 import "./EtkSheet.css";
@@ -161,11 +162,14 @@ export function etkTocGroups<T extends { position?: number }>(route: Parameters<
   const groups = etkPfGroups(route, list as unknown as EtkPfOperation[]);
   if (!groups.length) return [{ key: "all", heading: "", items: list.map((_, index) => item(index)) }];
   const placed = new Set<number>();
-  const result = groups.map((group): EtkTocGroup => {
+  // Заголовки ПФ с одинаковой короткой частью («ПФ 1.1 · Резка + зачистка» ×4) сохраняют предмет полного названия («— X1»).
+  const shorts = groups.map((group) => etkPfShortName(group.name ?? ""));
+  const result = groups.map((group, at): EtkTocGroup => {
     const items = group.ops.filter((position) => position >= 1 && position <= list.length && !placed.has(position))
       .map((position) => { placed.add(position); return item(position - 1); });
     const full = `ПФ ${group.label}${group.name ? ` · ${group.name}` : ""}`.trim();
-    const heading = `ПФ ${group.label}${group.name ? ` · ${etkPfShortName(group.name)}` : ""}`.trim();
+    const object = group.name && shorts.filter((short) => short === shorts[at]).length > 1 ? etkLabelObject(group.name) : "";
+    const heading = `ПФ ${group.label}${group.name ? ` · ${shorts[at]}${object ? ` — ${object}` : ""}` : ""}`.trim();
     return { key: group.key, heading, headingFull: heading === full ? undefined : full, items };
   }).filter((group) => group.items.length);
   const rest = list.map((_, index) => index).filter((index) => !placed.has(index + 1));

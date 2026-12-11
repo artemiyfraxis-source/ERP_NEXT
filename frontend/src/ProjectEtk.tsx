@@ -50,7 +50,7 @@ import { TdIssuesPanel } from "./TdIssuesPanel";
 import { EtkPrintMenu, EtkModeSwitch, EtkSheetFooter, EtkSheetHead, EtkSheetRoot, EtkTabs, EtkToc, etkPanelProps, etkTocGroups, type EtkSheetTab, type EtkTabSpec } from "./EtkSheetShell";
 import { EtkSheetModeProvider, useEtkSheetMode } from "./etkSheetMode";
 import { EtkOperationStation, type EtkStationSlots } from "./EtkOperationStation";
-import { etkIsMeasured, etkOpShortLabel, etkSplitTolerance } from "./etkSheetModel";
+import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetModel";
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfList } from "./EtkPfList";
@@ -1070,7 +1070,8 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   };
   // Оглавление — короткая строка на операцию («Резка трубок ТУТ»); полная метка — в подсказке и в шапке операции.
   const fullTitle = grouped ? pfTitle : etkTitle;
-  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (item) => etkOpShortLabel(fullTitle(item)), undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
+  const shortTitles = etkOpShortLabels(list.map((item) => fullTitle(item)));
+  const toc = shell ? <EtkToc groups={etkTocGroups(route, list, (_item, at) => shortTitles[at], undefined, fullTitle)} selected={index} onPick={(at) => pick(at + 1)} /> : null;
   const view = <div className={task ? "etk-wrap etk-wrap-task" : shell ? "etk-wrap etk-wrap-shell" : grouped ? "etk-wrap etk-wrap-pf" : "etk-wrap"}>
     {toc}
     {!task && !grouped && !shell && <nav className="etk-nav-route" aria-label="Маршрут ЭТК">{list.map((item, position) =>
