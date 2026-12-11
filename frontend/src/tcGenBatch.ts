@@ -12,6 +12,7 @@ import {
   initState,
   KIT_NOT_IN_OPERATIONS_KEY_,
   makeGen,
+  NO_PINOUT_,
   opFromFields,
   terFromFields,
   wireDiaFromRecords,
@@ -85,6 +86,14 @@ export function generatorData(refs: Refs, bom: BatchBom): GenData {
   };
 }
 
+/** Нет распиновки (разъём с проводами без номеров гнёзд): сервер не выдаст карту с этим предупреждением — пакетная
+ *  генерация держит её в черновике. Пустая строка — держать нечего. */
+export function pinoutHold(warnings: string[]): string {
+  const found = warnings.filter((text) => text.startsWith(NO_PINOUT_));
+  const connectors = found.map((text) => text.slice(`${NO_PINOUT_} — разъём `.length).split(": ")[0]);
+  return found.length ? `${NO_PINOUT_} у разъёма ${connectors.join(", ")} — откройте в генераторе и задайте гнёзда` : "";
+}
+
 /** Форма, открытая на сборке и ни разу не тронутая: засев, залипание шаблонов, «Создать техкарты». Неверное число — ошибка,
  *  сборки нет; позиции состава вне операций — сборка черновиком с `hold` (не выдавать), список — в build_config, как у
  *  «Создать без них» формы. */
@@ -97,9 +106,10 @@ export function autoConfig(D: GenData): { config: Record<string, unknown> | null
   }
   const { cfg, error, warnings, unusedKit } = makeGen(D, S).validate();
   if (error) return { config: null, error, warnings: [] };
-  if (!unusedKit?.length) return { config: cfg, error: "", warnings };
+  const withoutPinout = pinoutHold(warnings);
+  if (!unusedKit?.length) return { config: cfg, error: "", warnings, ...(withoutPinout ? { hold: withoutPinout } : {}) };
   return { config: { ...cfg, [KIT_NOT_IN_OPERATIONS_KEY_]: unusedKit }, error: "", warnings,
-    hold: `Состав КБ не вошёл в операции: ${unusedKit.join("; ")}` };
+    hold: [`Состав КБ не вошёл в операции: ${unusedKit.join("; ")}`, withoutPinout].filter(Boolean).join(". ") };
 }
 
 export function runBatch(input: BatchInput): { items: BatchResult[] } {

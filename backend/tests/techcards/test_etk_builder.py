@@ -59,7 +59,9 @@ def test_builds_all_current_supplymap_kits_with_cards_results_and_times():
         assert len(document["operations"]) == len(expected)
         assert all(item["result"] and item["time"] for item in document["operations"])
         missing = sum(item["card"] is None for item in document["operations"])
-        assert len(document["warnings"]) == missing
+        # These kits come from configs saved before the pinout existed: «нет распиновки» (12.12) is the one more warning
+        # they carry, and it is checked in test_etk_pinout_warning.
+        assert len([text for text in document["warnings"] if "нет распиновки" not in text]) == missing
         # The splice of 708К.2 / 708К.5 hands on no countable quantity in its saved config: reported on the operation,
         # not defaulted (the document warnings stay equal to «Ручная сборка», which hands the batch on).
         unresolved = [item["code"] for item in document["operations"]
@@ -302,7 +304,7 @@ def test_a_former_side_template_id_resolves_by_the_operation_code_and_the_side_i
         ("ins-terminal-2-54-6-3-монтаж-терминалов", "INS_terminal_2,54-6,3 | Монтаж терминалов (В)"),
     ]
     # Only the missing time norms of this hand-made config are reported (no tOp on the mountings).
-    assert all(item["card"] for item in mounts) and legacy["warnings"] == [
+    assert all(item["card"] for item in mounts) and [text for text in legacy["warnings"] if "нет распиновки" not in text] == [
         "Операция 2 (INS_terminal_2,54-6,3): не задана норма времени", "Операция 3 (INS_terminal_2,54-6,3): не задана норма времени"]
     assert legacy["operations"] == current["operations"]
     # an unknown id whose code has no template stays unresolved, as before

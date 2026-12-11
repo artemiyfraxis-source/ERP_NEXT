@@ -3309,6 +3309,52 @@ def _terminal_warnings(op: Mapping[str, Any], position: int, code: str) -> list[
     return ([("; ".join(messages))] if messages else []) + calculated_messages
 
 
+NO_PINOUT_WARNING = "нет распиновки"
+
+
+def _wire_section(name: object) -> Decimal | None:
+    """The cross-section, mm², from a wire's name: the number before «мм» («Провод … 30 AWG 0,055 мм² …» → 0.055), else the
+    first plain number («ПВАМ 1,5 белый» → 1.5, «Провод НВ4 0,2» → 0.2); a name with an AWG size and no «мм» — None."""
+    text = str(name or "")
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*мм", text)
+    if match is None and re.search(r"AWG", text, re.IGNORECASE):
+        return None
+    match = match or re.search(r"(?<![\w,.])(\d+(?:[.,]\d+)?)(?![\w,.])", text)
+    return Decimal(match.group(1).replace(",", ".")) if match else None
+
+
+def _power_pair(wires: Sequence[Mapping[str, Any]]) -> bool:
+    """A power connector: one or two wire rows (plus and minus, told by the wire colour) of 1.0 mm² and more. Its card
+    marks the polarity by colour, not by cavity numbers, so no pinout is expected."""
+    sections = [_wire_section(wire.get("name")) for wire in wires]
+    return 0 < len(wires) <= 2 and all(section is not None and section >= 1 for section in sections)
+
+
+def _pinout_warnings(op: Mapping[str, Any], config: Mapping[str, Any], position: int, code: str) -> list[str]:
+    """12.12.2026 (project 663К.2: two cards issued with «Распиновки нет в карте»): the contacts of a multi-wire
+    connector go into numbered cavities, and an insert operation whose wires carry no cavity numbers — all or some —
+    leaves the assembler guessing. One warning per operation, the connector named as the card names it (the operation
+    label). Not warned: a single piece (the cavity is implied) and RJ plugs (the cable order is the pinout). Crimp
+    operations and solder-to-connector are not covered: a lug soldered to several wires cannot be told from a
+    multi-cavity connector without the reference."""
+    # `wireSources` is written by the generator on every connector operation (even with no pins): an operation without
+    # it is a hand-built or converted one, which never carried a pinout — nothing to say.
+    if op.get("type") != "insTerm" or code.strip().upper().startswith("INS_RJ") or not isinstance(op.get("wireSources"), list):
+        return []
+    wires = _wires(op, config)
+    if sum(_number(wire.get("qty"), Decimal(1)) for wire in wires) <= 1 or _power_pair(wires):
+        return []
+    pin_values = op.get("pins") if isinstance(op.get("pins"), list) else []
+    missing = [index for index in range(len(wires)) if index >= len(pin_values) or not _pins(pin_values[index])]
+    if not missing:
+        return []
+    endpoint = _endpoint(op)
+    art = str(endpoint.get("connArt") or endpoint.get("connName") or "").strip()
+    label = str(op.get("label") or "").strip() or f"разъём стороны {_side_label(op)}" + (f" ({art})" if art else "")
+    shown = code.strip() or str(op.get("type") or "")
+    return [f"Операция {position} ({shown}): {NO_PINOUT_WARNING} — {label}: провода без номеров гнёзд ({len(missing)} из {len(wires)})"]
+
+
 def _calculated_norm_warning(position: int, code: str, terminal: str, rows: Sequence[Mapping[str, Any]]) -> str:
     """The warning of a norm calculated outside the maker's table (owner 10.12.2026): which sections, from which
     section the height, where the pull-off force came from — no «не задано», the card has a value to check."""
@@ -3876,6 +3922,7 @@ def _typed_operation(
     if printer_labels and op.get("parts"):
         warnings.append(f"Операция {position}: лента из состава не расходуется — это расходник маркиратора ZCUT-RT660 (ОБ.102).")
     warnings.extend(_terminal_warnings(op, position, code))
+    warnings.extend(_pinout_warnings(op, config, position, code))
     replacements = _placeholder_map(op, config, previous, result, wire_data, fields)
     if op.get("type") == "coaxVswr":
         # The connect step of CTRL_VSWR_coax: the torque of this assembly's connectors, not the generic line.
