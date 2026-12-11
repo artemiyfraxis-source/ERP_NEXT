@@ -33,7 +33,7 @@ def run_changes(before: Kitset | None, after: Kitset) -> list[tuple[str, Decimal
     if before is None:
         return []
     changes = []
-    for assembly in after.assemblies:
+    for assembly in after.live_assemblies:
         old = before.assembly(assembly.index)
         if old is not None and old.run != assembly.run:
             changes.append((assembly.index, old.run, assembly.run))

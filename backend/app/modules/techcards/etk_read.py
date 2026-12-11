@@ -32,7 +32,7 @@ def _kb_key(value: object) -> str:
 
 def _kitset_lots(kitset: Kitset | None, item_index: str) -> tuple[EtkLot, ...]:
     wanted = _kb_key(item_index)
-    assembly = next((item for item in kitset.assemblies if _kb_key(item.index) == wanted), None) if kitset else None
+    assembly = next((item for item in kitset.live_assemblies if _kb_key(item.index) == wanted), None) if kitset else None
     if assembly is None:
         return ()
     return tuple(

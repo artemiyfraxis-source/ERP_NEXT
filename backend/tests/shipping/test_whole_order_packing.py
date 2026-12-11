@@ -203,3 +203,15 @@ def test_pick_keeps_acceptance_correction_seen_when_stock_is_locked(shipping_api
     with app.state.shipping_uow_factory() as uow:
         good = uow.goods.get(UUID(first["id"]))
         assert (good.accepted, good.shipped) == (Decimal("39"), Decimal("5"))
+
+
+def test_an_excluded_kb_is_not_a_pack_item(shipping_api):
+    from datetime import datetime
+    from app.workflows.shipping_packing import known_pack_items
+    with app.state.shipping_uow_factory() as uow:
+        card = _kitset(PROJECT, ("КБ1", 40), ("КБ2", 40))
+        SqlAlchemyKitsetRepository(uow.session).save(
+            card.excluded("КБ2", reason="Снята", who="Технолог", now=datetime(2026, 12, 10, 12)))
+        uow.commit()
+    with app.state.shipping_uow_factory() as uow:
+        assert known_pack_items(uow, PROJECT) == {"КБ1"}

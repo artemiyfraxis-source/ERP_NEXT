@@ -200,7 +200,7 @@ def project_drawings(request: Request, project: str, only: set[UUID] | None = No
     for drawing in drawings:
         by_index.setdefault(drawing.index.strip().upper(), []).append(drawing)
     assemblies = []
-    for assembly in sorted(kitset.assemblies, key=lambda item: _natural(item.index)):
+    for assembly in sorted(kitset.live_assemblies, key=lambda item: _natural(item.index)):
         files = sorted(by_index.get(assembly.index.strip().upper(), []), key=lambda item: (_natural(item.name), str(item.id)))
         assemblies.append((assembly.index, assembly.name, files))
     return kitset.project, assemblies

@@ -1889,3 +1889,68 @@ def test_finished_goods_accepted_while_saving_keep_the_run_from_falling_below_th
     card = client.get("/api/techcards/kitsets/708К.4").json()
     assert card["assemblies"][0]["run"] == "10"
     assert not [event for event in card["journal"] if event["text"].startswith("Тираж")]
+
+
+def _kb4_project(*, exclude: bool):
+    """663К.3 shape: КБ1..КБ4; КБ4 «снята с заказа» when asked."""
+    now = datetime(2026, 12, 10, 12, 0)
+    card = kitsets.Kitset(
+        project="663К.3", customer="Заказчик", calc_source="", updated_at=now, updated_by="Тест", created_at=now,
+        assemblies=tuple(kitsets.KitAssembly(index=f"КБ{n}", name=f"Жгут {n}", run=Decimal(2)) for n in range(1, 5)),
+    )
+    if exclude:
+        card = card.excluded("КБ4", reason="Заказчик отказался", who="Технолог", now=now)
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(card)
+        uow.commit()
+
+
+def test_card_marks_the_excluded_kb_and_keeps_its_assemblies(kitset_api):
+    client, _lot = kitset_api
+    _kb4_project(exclude=True)
+    card = client.get("/api/techcards/kitsets/663К.3").json()
+    assert [item["index"] for item in card["assemblies"]] == ["КБ1", "КБ2", "КБ3", "КБ4"]  # struck out, not dropped
+    assert {item["index"]: item["excluded"] for item in card["assemblies"]} == {
+        "КБ1": None, "КБ2": None, "КБ3": None,
+        "КБ4": {"who": "Технолог", "at": "2026-12-10T12:00:00", "reason": "Заказчик отказался"},
+    }
+
+
+def test_card_without_exclusion_has_null_everywhere_and_the_list_counts_all(kitset_api):
+    client, _lot = kitset_api
+    _kb4_project(exclude=False)
+    card = client.get("/api/techcards/kitsets/663К.3").json()
+    assert [item["excluded"] for item in card["assemblies"]] == [None] * 4
+    tile = next(item for item in client.get("/api/techcards/kitsets").json()["items"] if item["project"] == "663К.3")
+    assert (tile["assemblies"], tile["kbs"], tile["excluded_kbs"]) == (4, ["КБ1", "КБ2", "КБ3", "КБ4"], [])
+
+
+def test_list_counts_and_lines_skip_the_excluded_kb(kitset_api):
+    client, _lot = kitset_api
+    _kb4_project(exclude=True)
+    tile = next(item for item in client.get("/api/techcards/kitsets").json()["items"] if item["project"] == "663К.3")
+    assert (tile["assemblies"], tile["kbs"], tile["excluded_kbs"], tile["lines"]) == (3, ["КБ1", "КБ2", "КБ3"], ["КБ4"], 3)
+
+
+def test_issue_state_carries_the_exclusion_when_the_reader_returns_the_kb(kitset_api):
+    client, _lot = kitset_api
+    _kb4_project(exclude=True)
+    rows = client.get("/api/techcards/kitsets/663К.3/issue").json()["assemblies"]
+    # The reader may omit the excluded КБ (it does once the readers lane lands) - then no row carries the mark.
+    assert {row["index"] for row in rows} >= {"КБ1", "КБ2", "КБ3"}
+    assert all((row["excluded"] is not None) == (row["index"] == "КБ4") for row in rows)
+    assert all(row["excluded"]["reason"] == "Заказчик отказался" for row in rows if row["excluded"])
+
+
+def test_a_run_change_of_an_excluded_kb_is_not_journaled():
+    from app.workflows.run_journal import run_changes
+    now = datetime(2026, 12, 10, 12, 0)
+    before = kitsets.Kitset(
+        project="663К.3", customer="З", calc_source="", updated_at=now, updated_by="Т", created_at=now,
+        assemblies=tuple(kitsets.KitAssembly(index=f"КБ{n}", name="Ж", run=Decimal(2)) for n in (1, 2)),
+    )
+    after = kitsets.Kitset(**{**before.__dict__, "assemblies": tuple(
+        kitsets.KitAssembly(index=item.index, name="Ж", run=Decimal(5)) for item in before.assemblies)})
+    assert [change[0] for change in run_changes(before, after)] == ["КБ1", "КБ2"]
+    after = after.excluded("КБ2", reason="Снята", who="Т", now=now)
+    assert [change[0] for change in run_changes(before, after)] == ["КБ1"]
