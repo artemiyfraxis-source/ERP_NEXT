@@ -239,6 +239,10 @@ def exclude_kb(
         if problems:
             raise KbExclusionRefused(f"Нельзя снять {index} с заказа: " + "; ".join(problems) + ".")
         uow.kitsets.save(updated, expected_version=command.expected_version)
+        if uow.session.get_bind().dialect.name == "postgresql":
+            # Production foreign keys are DEFERRABLE INITIALLY DEFERRED (migrations/env.py): without this a row still
+            # referring to the goods row would fail only at COMMIT, past the refusal below, as a false 409.
+            uow.session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
         try:
             dropped = drop_kb(DropKbCommand(project=current.project, item_index=index, actor=command.actor,
                                             now=command.now), shipping)
