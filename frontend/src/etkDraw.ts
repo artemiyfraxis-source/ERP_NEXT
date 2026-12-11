@@ -789,8 +789,10 @@ export function etkDrawCrimp(operation: Row): string {
   const cy = 84, tin = "url(#etkTin)", edge = "#17272b";
   // Расчётная норма (запись обжима с пометкой «расчётная: …») — рядом со значением короткая пометка «расч.».
   const entries = etkCrimpEnds(f);
-  const calcHeight = !!str(f.crimpHeightNote).trim() || entries.some((entry) => entry.crimpHeightNote);
-  const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote);
+  // Пометка — только у того значения, которое показано: у записи с другой высотой (другое сечение) своя норма.
+  const same = (shown: unknown, own: unknown) => str(shown).trim() !== "" && str(shown).trim() === str(own).trim();
+  const calcHeight = !!str(f.crimpHeightNote).trim() || entries.some((entry) => entry.crimpHeightNote && same(f.crimpHeight, entry.crimpHeight));
+  const calcPull = !!str(f.pullForceNote).trim() || entries.some((entry) => entry.pullForceNote && same(f.pullForce, entry.pullForce));
   const ln = (x1: number, y1: number, x2: number, y2: number, extra = "") =>
     `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${edge}" stroke-width=".8"${extra}/>`;
   const P = (d: string, fill?: string | null, sw?: string) => `<path d="${d}" fill="${fill || "none"}" stroke="${edge}" stroke-width="${sw || ".8"}"/>`;

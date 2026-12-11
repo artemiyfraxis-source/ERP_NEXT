@@ -436,6 +436,13 @@ describe("etkDraw* sketches", () => {
     expect(calc).toContain("Отрыв: 30 Н<");
     expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "1,05", pullForce: "30" } })).not.toContain("расч.");
   });
+  it("does not mark the shown norm as calculated when the note belongs to another section's entry", () => {
+    const svg = etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "0,90", pullForce: "34,3", crimpEnds: [
+      { ends: ["A"], art: "X", section: "0,35", crimpHeight: "0,90", pullForce: "34,3" },
+      { ends: ["A"], art: "X", section: "0,5", crimpHeight: "0,99–1,10", pullForce: "63,7", crimpHeightNote: "расчётная: ближайшее сечение +10 %" }] } });
+    expect(svg).toContain("Высота обжима по жиле: 0,90 мм<");
+    expect(svg).not.toContain("расч.");
+  });
 
   it("writes «L: нет в карте» on the wire cut figure for wires without a length", () => {
     const svg = etkDrawWires({ type: "cutWire", fields: { wires: [{ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", qty: 2 }] } });
