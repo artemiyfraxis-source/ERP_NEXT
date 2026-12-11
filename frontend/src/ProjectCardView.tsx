@@ -225,7 +225,7 @@ export function KitsetCardView({ project, principal, canEdit, canRequest, back =
     catch (reason) { if (!gone(reason)) setError(message(reason, "Не удалось прочитать, где сейчас проект")); }
     if (seesShipping) shippingApi.itemAddressees(project).then((result) => setDelivery(result.items ?? [])).catch(() => setDelivery(null));
     if (canEdit) kitsetsApi.issueState(project)
-      .then((result) => setKitLeft((result.assemblies ?? []).filter((item) => !item.request && item.has_items).length))
+      .then((result) => setKitLeft((result.assemblies ?? []).filter((item) => !item.request && item.has_items && !item.nothing_to_pick).length))
       .catch(() => setKitLeft(null));
     setRefreshKey((key) => key + 1);
   }

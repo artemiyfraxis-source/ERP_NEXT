@@ -43,6 +43,7 @@ from app.workflows.folders_from_calc import (
     NO_ACCESS, NO_CALC, DriveError, FolderError, drive_reader_from_env, find_folder, save_folder,
 )
 from app.workflows import project_kitset as flow
+from app.workflows.kb_exclusion import exclusion_json
 from app.workflows import project_now as now_flow
 from app.workflows.finished_goods import read_delivered
 from app.workflows.project_deadlines import shop_calendar
@@ -368,10 +369,7 @@ def _kitset(request: Request, project: str) -> Kitset:
 
 def _excluded_json(kitset: Kitset, index: str) -> dict[str, str] | None:
     """«КБ снята с заказа»: who / when / why of the open exclusion of the КБ; None — the КБ is in the order."""
-    row = kitset.exclusion(index)
-    if row is None:
-        return None
-    return {"who": row.excluded_by, "at": row.excluded_at.isoformat(), "reason": row.reason}
+    return exclusion_json(kitset.exclusion(index))
 
 
 def _card(request: Request, kitset: Kitset) -> dict:
@@ -796,7 +794,9 @@ def issue_state(
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     kitset = _kitset(request, project)
-    rows = flow.kitset_issue_state(kitset, factory)
+    rows = flow.kitset_issue_state(
+        kitset, factory, reference_units=flow.material_units(flow.reference_records(references_factory(request))),
+    )
     # A КБ снятая с заказа may be absent from the rows (the reader omits it): then there is nothing to mark.
     return {"project": kitset.project, "assemblies": [
         {**row, "excluded": _excluded_json(kitset, str(row.get("index", "")))} for row in rows
@@ -816,10 +816,21 @@ def issue(
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     kitset = _kitset(request, project)
-    result = _run(lambda: flow.issue_from_kitset(
-        kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
-        indexes=payload.indexes,
-    ))
+    def send():
+        try:
+            return flow.issue_from_kitset(
+                kitset, payload.deadline, principal.actor, now, factory, references_uow=references_factory(request),
+                indexes=payload.indexes,
+            )
+        except flow.KbExcludedMeanwhile as error:
+            if error.created:  # the requests made before the stop keep their ГРН reserves in order
+                reserve_flow.resync_project(
+                    kitset.project, principal.actor, now, techcards_factory(request), factory,
+                    reference_units=flow.material_units(flow.reference_records(references_factory(request))),
+                )
+            raise
+
+    result = _run(send)
     # The kits took the КБ's ГРН reserves over; what a kit did not take goes back to the lot, never held twice.
     reserve_error = reserve_flow.resync_project(
         kitset.project, principal.actor, now, techcards_factory(request), factory,

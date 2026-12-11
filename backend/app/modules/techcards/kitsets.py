@@ -866,6 +866,40 @@ def is_printer_label_tape(component: KitComponent) -> bool:
     return bool(re.search(r"лент", text, re.I) and re.search(r"vell|vl-s641|этикет|маркиров", text, re.I))
 
 
+_SKIP_WORDS = {
+    "tolling": "давальческие",
+    "tape": "расходник маркиратора",
+    "zero": "с нулевой потребностью",
+}
+
+
+def _issue_skip_cause(
+    component: KitComponent, assembly: KitAssembly, reference_units: Mapping[str, str] | None,
+) -> str | None:
+    """Why a composition row never reaches a kit request (`issue_tasks`): customer-supplied material, the marking
+    printer's tape, a row without a name or with nothing to pick for the run. None — the row goes."""
+    if component.tolling:
+        return "tolling"
+    if is_printer_label_tape(component):
+        return "tape"
+    name = component.name.strip() or component.article.strip()
+    if not name or component.batch(assembly.run, unit=component_unit(component, reference_units)) <= 0:
+        return "zero"
+    return None
+
+
+def nothing_to_pick(assembly: KitAssembly, reference_units: Mapping[str, str] | None = None) -> str:
+    """The reason a КБ WITH composition cannot be sent for picking: every row drops out of `issue_tasks`. '' — there is
+    something to pick (or no composition at all: that is «нет состава», a different reason)."""
+    if not assembly.components:
+        return ""
+    causes = [_issue_skip_cause(component, assembly, reference_units) for component in assembly.components]
+    if any(cause is None for cause in causes):
+        return ""
+    present = [word for key, word in _SKIP_WORDS.items() if key in causes]
+    return "набирать нечего: все позиции — " + " или ".join(present)
+
+
 def issue_tasks(
     kitset: Kitset, available_lots: set[tuple[str, str]], *, reference_units: Mapping[str, str] | None = None,
 ) -> tuple[KitIssueTask, ...]:
@@ -879,13 +913,11 @@ def issue_tasks(
             continue
         items, waiting = [], []
         for component in assembly.components:
-            if component.tolling or is_printer_label_tape(component):
+            if _issue_skip_cause(component, assembly, reference_units) is not None:
                 continue
             name = component.name.strip() or component.article.strip()
             unit = component_unit(component, reference_units)
             need = component.batch(assembly.run, unit=unit)
-            if not name or need <= 0:
-                continue
             lot = component.lot
             items.append(KitIssueItem(name=name, article=component.article.strip(), need=need, lot=lot, unit=unit))
             if lot is None:

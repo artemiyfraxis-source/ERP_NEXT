@@ -23,7 +23,7 @@ from app.modules.techcards.infrastructure import SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.kitset_infrastructure import KitExclusionRow
 from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset
 from app.modules.warehouse.domain import StockLot
-from app.shared.clock import moscow_now
+from app.shared.clock import MOSCOW, moscow_now
 from app.shared.http_auth import Principal, authenticated_principal
 from app.shared.persistence import create_schema
 from app.workflows import kitset_reserve as reserve_flow
@@ -138,7 +138,7 @@ def test_exclusion_drops_the_goods_row_writes_the_journal_and_keeps_who_when_why
     assert answer.status_code == 200, answer.text
     body = answer.json()
     assert body["version"] == before + 1 and body["index"] == "КБ2" and body["goods"] is True
-    assert body["excluded"] == {"who": "Технолог", "at": NOW.isoformat(), "reason": "заказчик отказался"}
+    assert body["excluded"] == {"who": "Технолог", "at": NOW.replace(tzinfo=MOSCOW).isoformat(), "reason": "заказчик отказался"}
     assert body["journal"] == "КБ2 снята с заказа: заказчик отказался" and body["reserve_error"] == ""
     assert sorted(_goods()) == ["КБ1", "КБ3"]  # «Заказано» КБ2 ушло из готовой продукции
     [row] = _exclusions(sessions)
@@ -332,7 +332,7 @@ def test_exclusion_and_send_of_one_kb_never_both_commit(stand):
     seen_by_the_send = _stored()
     assert _exclude(client).status_code == 200
 
-    with pytest.raises(KbExcludedMeanwhile, match="КБ2 снята с заказа — верните её в заказ, чтобы отправить"):
+    with pytest.raises(KbExcludedMeanwhile, match="Заявки не созданы. Не отправлена КБ2: снята с заказа."):
         issue_from_kitset(seen_by_the_send, date(2026, 12, 20), ACTOR, NOW, app.state.fulfillment_uow_factory,
                           indexes=["КБ2"])
     with app.state.fulfillment_uow_factory() as uow:
@@ -373,3 +373,106 @@ def test_a_goods_row_held_by_a_row_the_check_does_not_read_is_movement_not_a_con
     assert refused.status_code == 422
     assert refused.json()["detail"] == "Нельзя снять КБ2 с заказа: в готовой продукции уже есть движение — снять КБ нельзя."
     assert _exclusions(sessions) == [] and "КБ2" in _goods() and _journal() == []
+
+
+# ── доработки после ревью (11.12.2026) ───────────────────────────────────────
+
+def test_the_exclusion_moment_is_aware_moscow_time_in_the_command_and_the_card(stand):
+    client, _sessions = stand
+
+    answer = _exclude(client)
+
+    assert answer.json()["excluded"]["at"] == "2026-12-10T10:00:00+03:00"
+    card = client.get(f"/api/techcards/kitsets/{PROJECT}").json()
+    assert {item["index"]: item["excluded"] and item["excluded"]["at"] for item in card["assemblies"]}["КБ2"] == (
+        "2026-12-10T10:00:00+03:00")
+
+
+def test_the_run_of_an_excluded_kb_cannot_be_changed_nor_previewed(stand):
+    client, _sessions = stand
+    assert _exclude(client).status_code == 200
+    stored = _stored()
+    body = {"index": "КБ2", "run": 9, "version": stored.version, "reason": "тест"}
+    text = "КБ2 снята с заказа — верните её в заказ, чтобы менять тираж."
+
+    saved = client.put(f"/api/techcards/kitsets/{PROJECT}/run", json=body)
+    preview = client.post(f"/api/techcards/kitsets/{PROJECT}/run/preview", json=body)
+
+    assert (saved.status_code, saved.json()["detail"]) == (422, text)
+    assert preview.status_code == 200 and preview.json()["refusals"] == [text]
+    assert _stored().assembly("КБ2").run == Decimal("4") and _stored().version == stored.version
+    assert not [event for event in _journal() if "Тираж" in event.text]
+    # a КБ still in the order changes as before
+    assert client.put(f"/api/techcards/kitsets/{PROJECT}/run", json={**body, "index": "КБ1"}).status_code == 200
+
+
+def test_refresh_from_calc_stores_the_run_of_an_excluded_kb_but_nothing_follows_it(stand):
+    from app.modules.techcards.kitsets import CalcKitset, write_from_calc
+    from app.workflows.run_journal import run_changes
+
+    client, _sessions = stand
+    assert _exclude(client).status_code == 200
+    current = _stored()
+    data = CalcKitset(project=PROJECT, customer="ООО Заказчик", calc_source="", assemblies=tuple(
+        replace(item, run=Decimal("9")) for item in current.assemblies))
+
+    refreshed = write_from_calc(data, current, who="Технолог", now=NOW)
+
+    assert refreshed.assembly("КБ2").run == Decimal("9")  # the calc is the source: stored as is
+    assert refreshed.exclusion("КБ2") is not None
+    assert [change[0] for change in run_changes(current, refreshed)] == ["КБ1", "КБ3"]  # no journal line for КБ2
+    assert {item.index for item in refreshed.live_assemblies} == {"КБ1", "КБ3"}  # no «Заказано», no reserve rows
+
+
+def _card_with_only_dropped_rows() -> Kitset:
+    drop = (
+        KitComponent(article="CUST-1", type="Разъём", name="Корпус заказчика", per_unit=Decimal("1"), tolling=True),
+        KitComponent(article="VL-S641", type="Лента", name="Лента этикеточная Vell", per_unit=Decimal("1")),
+    )
+    card = _card()
+    return replace(card, assemblies=(*card.assemblies[:1], replace(card.assemblies[1], components=drop), *card.assemblies[2:]))
+
+
+def test_a_kb_whose_rows_all_drop_out_of_the_request_is_not_sendable_and_says_why(stand):
+    client, _sessions = stand
+    card = _card_with_only_dropped_rows()
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(replace(card, version=_stored().version))
+        uow.commit()
+    reason = "набирать нечего: все позиции — давальческие или расходник маркиратора"
+
+    state = {row["index"]: row for row in client.get(f"/api/techcards/kitsets/{PROJECT}/issue").json()["assemblies"]}
+    refused = client.post(f"/api/techcards/kitsets/{PROJECT}/issue", json={"deadline": "2026-12-20", "indexes": ["КБ1", "КБ2"]})
+
+    assert (state["КБ1"]["nothing_to_pick"], state["КБ2"]["nothing_to_pick"]) == ("", reason)
+    assert state["КБ2"]["has_items"] is True
+    assert refused.status_code == 422 and refused.json()["detail"] == f"Не отправлено — КБ2: {reason}."
+    with app.state.fulfillment_uow_factory() as uow:
+        assert uow.fulfillment.list(limit=10) == []
+
+
+def test_only_the_causes_present_are_named():
+    from app.modules.techcards.kitsets import nothing_to_pick
+
+    tolling = KitComponent(article="C", type="Разъём", name="Корпус", per_unit=Decimal("1"), tolling=True)
+    live = KitComponent(article="L", type="Разъём", name="Корпус 2", per_unit=Decimal("1"))
+    assembly = _card().assemblies[0]
+
+    assert nothing_to_pick(replace(assembly, components=(tolling,))) == "набирать нечего: все позиции — давальческие"
+    assert nothing_to_pick(replace(assembly, components=(tolling, live))) == ""
+    assert nothing_to_pick(replace(assembly, components=())) == ""  # no composition: «нет состава», another reason
+    assert nothing_to_pick(replace(assembly, run=Decimal("0"))) == "набирать нечего: все позиции — с нулевой потребностью"
+
+
+def test_a_send_stopped_by_an_exclusion_names_what_was_created_and_what_was_not(stand):
+    client, _sessions = stand
+    seen = _stored()
+    assert _exclude(client, index="КБ3").status_code == 200
+
+    with pytest.raises(KbExcludedMeanwhile) as stopped:
+        issue_from_kitset(seen, date(2026, 12, 20), ACTOR, NOW, app.state.fulfillment_uow_factory,
+                          indexes=["КБ1", "КБ2", "КБ3"])
+
+    assert str(stopped.value) == "Созданы: REQ.26.0000001 (КБ1), REQ.26.0000002 (КБ2). Не отправлена КБ3: снята с заказа."
+    with app.state.fulfillment_uow_factory() as uow:
+        assert len(uow.fulfillment.list(limit=10)) == 2

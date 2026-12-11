@@ -6142,6 +6142,8 @@ export interface KitsetIssueAssembly {
   /** Тираж КБ, штук. */
   run?: string;
   has_items: boolean;
+  /** Состав есть, но каждая позиция выпадает из заявки (давальческие, расходник маркиратора): почему отправлять нечего. */
+  nothing_to_pick?: string;
   request: { id: string; no: string; status: string } | null;
 }
 

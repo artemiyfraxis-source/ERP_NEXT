@@ -14,7 +14,7 @@ from app.modules.techcards.kitsets import KitAssembly, KitComponent, Kitset, Kit
 from app.workflows import fulfillment_links, kitset_reserve, project_kitset, project_now
 from app.workflows.production_intake import IntakeFacts, intake_rows
 from app.workflows.production_intake_packing import read_packing_order
-from app.workflows.production_plan import excluded_indexes, project_kits
+from app.workflows.production_plan import excluded_indexes, plan_projects, project_kits
 from app.workflows.project_kitset import closed_kb_keys, excluded_kb_keys, kitset_facts, kitset_stages
 from app.workflows.techcards_all import Report, generation_scope
 from tests.factories import Actor
@@ -305,3 +305,44 @@ def test_workload_without_the_exclusion_lists_every_kb(production_api):  # noqa:
     _register()
 
     assert _workload_kbs(client) == ALL
+
+
+def test_a_project_with_only_the_card_of_an_excluded_kb_is_not_a_plan_row():
+    snapshots = [PlanProjectSnapshot(imported_at=NOW, project=PROJECT, customer="Заказчик"),
+                 PlanProjectSnapshot(imported_at=NOW, project="700К.1", customer="Другой")]
+    only_excluded = Kitset(**{**_kitset(excluded=True).__dict__, "assemblies": _kitset(excluded=True).assemblies[3:]})
+    cards = [SimpleNamespace(project=PROJECT, item_index="КБ4"), SimpleNamespace(project="700К.1", item_index="КБ1")]
+
+    assert set(plan_projects(snapshots, [only_excluded], cards, {})) == {"700К.1"}
+    assert set(plan_projects(snapshots, [_kitset(excluded=True)], cards, {})) == {PROJECT, "700К.1"}  # КБ1-3 live
+    assert set(plan_projects(snapshots, [_kitset(excluded=False)], cards, {})) == {PROJECT, "700К.1"}
+    assert set(plan_projects(snapshots, [], cards, {})) == {PROJECT, "700К.1"}  # no kitset: the card still counts
+
+
+def test_packing_positions_keep_goods_of_an_excluded_kb_with_accepted_quantity(production_api):  # noqa: F811
+    from sqlalchemy import update
+
+    from app.modules.shipping.infrastructure import FinishedGoodRow
+    from app.workflows.shipping_packing import known_pack_items, pack_item_details
+
+    _client, _operator = production_api
+    actor = Actor(name="Технолог", department="Технологи")
+    project_kitset.queue_kitset_shipping(_kitset(excluded=False), actor, NOW, app.state.shipping_uow_factory)
+    with app.state.shipping_uow_factory() as uow:
+        uow.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ4").values(accepted=Decimal("2")))
+        uow.commit()
+    with app.state.techcards_uow_factory() as uow:
+        uow.kitsets.save(_kitset(excluded=True))
+        uow.commit()
+
+    with app.state.shipping_uow_factory() as uow:
+        assert known_pack_items(uow, PROJECT) == ALL  # КБ4 stays: it has an accepted quantity to ship
+        assert pack_item_details(uow, PROJECT)["КБ4"]["unit"]
+        # the same project typed with Latin look-alike letters (К -> K) is the same key
+        assert known_pack_items(uow, "663K.3") == ALL
+    with app.state.shipping_uow_factory() as uow:
+        uow.session.execute(update(FinishedGoodRow).where(FinishedGoodRow.item_index == "КБ4").values(accepted=Decimal("0")))
+        uow.session.execute(FinishedGoodRow.__table__.delete().where(FinishedGoodRow.item_index == "КБ4"))
+        uow.commit()
+    with app.state.shipping_uow_factory() as uow:
+        assert known_pack_items(uow, PROJECT) == LIVE  # without goods the excluded КБ is not a packing position
