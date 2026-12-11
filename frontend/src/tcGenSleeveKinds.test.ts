@@ -1,9 +1,12 @@
 // @vitest-environment node
+// @ts-ignore — типы node в проекте не подключены, образец читается напрямую из репозитория
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { generatorData, refsFromRecords, type BatchBom, type BatchRefs } from "./tcGenBatch";
 import { initState, makeGen, sleeveKindOf_, type Comp, type GenData, type GenState, type OpSpec } from "./tcGenLogic";
 import { DSA, fullHarness } from "./tcGenRealHarness.fixture";
-import pvcSample from "../../backend/tests/techcards/generator_pvc_tube_config.json";
+// Read at run time, not imported: the image's tsc -b must not need this backend fixture (Dockerfile copies only listed ones).
+const pvcSample: unknown = JSON.parse(readFileSync(new URL("../../backend/tests/techcards/generator_pvc_tube_config.json", import.meta.url), "utf-8"));
 
 /*
  * Протокол 663К.2 от 09.12 (владелец 11.12): защитная трубка ПВХ «ТВ-50 8,0 черная» на жгут шла оплёткой — «Резка
