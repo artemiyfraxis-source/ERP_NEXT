@@ -5,7 +5,7 @@
 import { etkConfigOp } from "./etkPfArt";
 import { crimpText, etkCrimpEnds, etkCutEnds, etkCutLengths, etkLengthKdText, etkTolerance, ETK_NOT_SET, type EtkCrimpEnd } from "./etkDraw";
 import { etkPfPinRows, etkTitle, type EtkDocOperation } from "./etkDocOps";
-import { etkMarkPhase, etkMarkRows, etkToleranceIsReference, etkToleranceLines, etkToleranceParts, solderMode } from "./etkOperation";
+import { etkMarkPhase, etkMarkRows, etkToleranceLines, solderMode } from "./etkOperation";
 import { etkPfNeed, etkRouteLevels, etkRouteOf, opNumber } from "./etkRoute";
 import { formatQty, plural, unitLabel } from "./format";
 
@@ -39,40 +39,55 @@ function known(value: unknown): string {
 const RU_END: Record<string, string> = { A: "А", B: "В" };
 
 /** Шаг карты операции, как его хранит ЭТК (`card.steps`). */
-export type EtkStep = { number: string; kind: string; text: string; tolerance: string };
+export type EtkStep = {
+  number: string; kind: string; text: string; tolerance: string;
+  /** Только у собранного шага: пометка расчётной нормы в его тексте («расчётная: …») — экран выделяет её. */
+  note?: string;
+};
 
 /* ── Допуск и ссылка на норму ─────────────────────────────────────────────────────────────────────────────────── */
 
 export type EtkToleranceSplit = { tolerance: string; reference: string };
 
-/** Начало ссылки на норму в строке допуска: «ГОСТ …», «по КД», «IPC/WHMA-A-620F (Раздел 3)», «СТО …», «ТУ …», «ДИ …». */
-const REFERENCE_START = /(?:(?:^|(?<=[\s(]))(?:[Пп]о|[Сс]огласно)\s+|\(\s*)?(?:ГОСТ|(?<![\p{L}])(?:ОСТ|СТО|ТУ|КД|ДИ)(?![\p{L}])|IPC|WHMA|datasheet)/u;
+/** Куски ссылки на норму внутри строки допуска: обозначение стандарта с его номером («ГОСТ 23587-96», «IEC 60352-2»,
+ *  «IPC/WHMA-A-620F (Раздел 3)», «СТО ФРАК-001», «MIL-STD-202»), пункт, раздел, таблица, приложение, рисунок («п. 5.3»,
+ *  «Раздел 3, 4»), «по КД» / «по ДИ» / datasheet — с «по» / «согласно» перед ними. Цифры в них числом не считаются. */
+const REFERENCE_PARTS = [
+  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:ГОСТ(?:\s+Р)?|ОСТ|СТО|ТУ|РД|IEC|МЭК|ISO|DIN|EN|UL|SAE|MIL|IPC|WHMA)(?![\p{Ll}])(?:[\s/-]*[\p{Lu}\p{N}][\p{L}\p{N}./-]*)*(?:\s*\([^)]*\))?/gu,
+  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:пп?\.|прил\.|табл\.|рис\.|разд\.|[Рр]аздел[а-яё]*)\s*\d[\d.,\s–-]*/gu,
+  /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:КД|ДИ|datasheet)(?![\p{L}])/gu,
+];
 
-/** Допуск шага на число («0,85–0,95 мм», «± 10 °C», «Зазор: 0,5–1,5 мм») и ссылку на норму («ГОСТ 23587-96», «IPC/WHMA-A-620F
- *  (Раздел 5)») — для разных колонок «Допуск» и «Норма» (сейчас ГОСТ стоит в «Допуске»). Строка без числа — вся ссылка;
- *  части — через «; ». Числа нормализованы, как в etkToleranceLines («0,5 - 1,5» → «0,5–1,5»). */
+/** Настоящая величина: число с единицей, со знаком (±, ≥, ≤, <, >) или диапазон дробных чисел («0,68–0,73»). */
+const QUANTITY = /(?:[±≤≥<>]\s?\d)|\d(?:[.,]\d+)?\s*(?:мм|мкм|см|м|°\s?[CС]?|сек|с|мин|ч|%|Н|кгс|кг|г|А|мА|В|мВ|Ом|Гц|кГц|МГц|ГГц|дБ|об)(?![\p{L}])|\d+[.,]\d+\s*[–-]\s*\d+[.,]\d+/u;
+
+/** Допуск шага на число («0,85–0,95 мм», «± 10 °C», «Зазор: 0,5–1,5 мм», «не менее 34,3 Н») и ссылку на норму
+ *  («ГОСТ 23587-96», «IPC/WHMA-A-620F (Раздел 5)», «по п. 5.3») — для разных колонок «Допуск» и «Норма». Часть строки
+ *  (по переносу и «; ») разбирается отдельно: сначала из неё вынимаются куски ссылки, потом в остатке ищется величина;
+ *  её нет — вся часть ссылка. Числа нормализованы, как в etkToleranceLines («0,5 - 1,5» → «0,5–1,5»). */
 export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
   const tolerance: string[] = [], reference: string[] = [];
   str(text).replace(/^\s*допуск\s*:\s*/i, "").split(/\n|;\s+/).map((part) => part.trim()).filter((part) => part && part !== "-")
     .forEach((part) => {
-      const at = part.search(REFERENCE_START);
-      const left = at >= 0 ? part.slice(0, at).replace(/[\s,;(–—-]+$/, "").trim() : part;
-      if (!/\d/.test(left)) { reference.push(part); return; }
-      if (at >= 0) {
-        const ref = part.slice(at).replace(/^(?:[Пп]о|[Сс]огласно)\s+/, "").replace(/^\(\s*(.*?)\s*\)?$/, "$1").trim();
-        if (ref) reference.push(ref);
-      }
-      etkToleranceLines(left).forEach((line) => tolerance.push(line.label ? `${line.label}: ${line.value}` : line.value));
+      const found: string[] = [];
+      let rest = part;
+      REFERENCE_PARTS.forEach((pattern) => {
+        rest = rest.replace(pattern, (match) => { found.push(match.trim()); return " "; });
+      });
+      rest = rest.replace(/\(\s*\)/g, " ").replace(/\s{2,}/g, " ").replace(/^[\s,;:]+|[\s,;(–—-]+$/g, "").replace(/\s+(?:по|согласно)$/i, "").trim();
+      if (!QUANTITY.test(rest)) { reference.push(part); return; }
+      found.map((item) => item.replace(/^(?:[Пп]о|[Сс]огласно)\s+/, "").replace(/^\((.*)\)$/, "$1").trim()).filter(Boolean)
+        .forEach((item) => reference.push(item));
+      etkToleranceLines(rest).forEach((line) => tolerance.push(line.label ? `${line.label}: ${line.value}` : line.value));
     });
   return { tolerance: tolerance.join("; "), reference: reference.join("; ") };
 }
 
-/** Шаг — измерение: «Контроль» с числом в допуске, а не только ссылкой на норму («IPC … (Раздел 3)», «по КД»). */
+/** Шаг — измерение: «Контроль», в допуске которого есть величина, а не только ссылка на норму («IPC … (Раздел 3)»,
+ *  «по п. 5.3», «IEC 60352-2»). */
 export function etkIsMeasured(step: Partial<EtkStep> | Row | null | undefined): boolean {
   const own = obj(step);
-  if (str(own.kind).trim() !== "Контроль") return false;
-  const { tolerance } = etkSplitTolerance(own.tolerance);
-  return !!tolerance && !etkToleranceIsReference(tolerance) && etkToleranceParts(tolerance).some((part) => part.strong);
+  return str(own.kind).trim() === "Контроль" && !!etkSplitTolerance(own.tolerance).tolerance;
 }
 
 /* ── Числа операции ──────────────────────────────────────────────────────────────────────────────────────────── */
@@ -130,6 +145,74 @@ function pullText(value: string): string {
   return /[–;:/]/.test(value) ? `${value} Н` : `≥ ${value} Н`;
 }
 
+/** Длина как её держит карта: «3» → «3 мм», «3,2±0,2» → «3,2±0,2 мм»; уже с единицей — как есть. */
+const mmText = (value: string) => (/мм$/.test(value) ? value : `${value} мм`);
+/** Длина зачистки есть: число, диапазон или с допуском («3,2±0,2») — не только целое > 0. */
+const stripValue = (value: unknown) => { const text = known(value); return /\d/.test(text) ? text : ""; };
+/** Расчётная норма — со своей пометкой рядом со значением (владелец 10.12.2026), как в шапке ЭТК. */
+const withNote = (value: string, note?: string) => (note?.trim() ? `${value} (${note.trim()})` : value);
+
+/** Подписи записей обжима: сечение, без него — провод; одинаковые подписи у разных концов — с концом. */
+function entryLabels(entries: EtkCrimpEnd[]): string[] {
+  const base = entries.map((entry) => entry.section?.trim() || entry.wire?.trim() || "");
+  return entries.map((entry, index) => {
+    const clash = base.filter((item) => item === base[index]).length > 1;
+    return clash || !base[index] ? [base[index], endsWord(entry.ends)].filter(Boolean).join(", ") : base[index];
+  });
+}
+
+/** Норма и пометка расчётной нормы («расчётная: …»; нет — пусто). */
+export type EtkNorm = { text: string; note: string };
+
+/** Норма по записям обжима, как sideParam в etkDraw: у всех одна — одно значение; разная — «подпись: значение» через «; ». */
+function entryNorm(entries: EtkCrimpEnd[], pick: (entry: EtkCrimpEnd) => { value: string; note: string }): EtkNorm {
+  const labels = entryLabels(entries);
+  const rows = entries.map((entry, index) => ({ label: labels[index], ...pick(entry) })).filter((row) => row.value);
+  if (!rows.length) return { text: "", note: "" };
+  const shown = rows.map((row) => withNote(row.value, row.note));
+  if (new Set(shown).size === 1) return { text: shown[0], note: rows[0].note };
+  return {
+    text: rows.map((row, index) => `${row.label}: ${shown[index]}`).join("; "),
+    note: rows.filter((row) => row.note).map((row) => `${row.label}: ${row.note}`).join("; "),
+  };
+}
+
+type StripItem = { ends: string[]; labels: string[]; value: string };
+
+/** Зачистка концов `ends`: у каждой записи обжима своя (концы и сечения — как crimpDrafts), конец без записи — `fallback`;
+ *  одинаковые длины сливаются в одну строку, подпись сечения — только когда у конца несколько разных длин. */
+function stripItems(entries: EtkCrimpEnd[], ends: string[], fallback: (end: string) => unknown): StripItem[] {
+  const items: StripItem[] = [], covered = new Set<string>();
+  entries.filter((entry) => entry.ends.some((end) => ends.includes(end))).forEach((entry) => {
+    const value = stripValue(entry.strip);
+    if (!value) return;
+    const label = entry.section?.trim() || entry.wire?.trim() || "";
+    entry.ends.filter((end) => ends.includes(end)).forEach((end) => {
+      items.push({ ends: [end], labels: label ? [label] : [], value });
+      covered.add(end);
+    });
+  });
+  ends.filter((end) => !covered.has(end)).forEach((end) => {
+    const value = stripValue(fallback(end));
+    if (value) items.push({ ends: [end], labels: [], value });
+  });
+  const merged: StripItem[] = [];
+  items.forEach((item) => {
+    const twin = merged.find((group) => group.value === item.value);
+    if (!twin) { merged.push({ ends: [...item.ends], labels: [...item.labels], value: item.value }); return; }
+    item.ends.forEach((end) => { if (!twin.ends.includes(end)) twin.ends.push(end); });
+    item.labels.forEach((label) => { if (!twin.labels.includes(label)) twin.labels.push(label); });
+  });
+  return merged.map((group) => {
+    const shared = merged.some((other) => other !== group && other.ends.some((end) => group.ends.includes(end)));
+    return { ends: [...group.ends].sort(), labels: shared ? group.labels : [], value: group.value };
+  });
+}
+
+function stripLine(item: StripItem, purpose: string): string {
+  return `Зачистить ${endsWord(item.ends)}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} на ${mmText(item.value)}${purpose}`;
+}
+
 /* ── Короткие шаги ───────────────────────────────────────────────────────────────────────────────────────────── */
 
 /** Виды операций, у которых есть короткие шаги с числами; у остальных лист показывает шаги карты («остальные — текст карты»). */
@@ -154,15 +237,20 @@ export function etkOpKind(operation: Row): EtkStepKind | null {
   return null;
 }
 
-type Draft = { text: string; numeric: boolean };
+type Draft = { text: string; numeric: boolean; note?: string };
 
 function crimpDrafts(operation: Row, ends: string[]): Draft[] {
   return crimpEntries(operation, ends).filter((entry) => entry.ends.some((end) => ends.includes(end))).map((entry) => {
-    const height = known(entry.crimpHeight), applicator = known(entry.applicator);
-    const section = entry.section && entry.section !== entry.wire ? ` (${entry.section})` : "";
-    const parts = [applicator ? `аппликатор ${applicator}` : "", height ? `высота обжима ${height} мм` : ""].filter(Boolean);
+    const height = known(entry.crimpHeight), applicator = known(entry.applicator), note = entry.crimpHeightNote?.trim() ?? "";
+    // Сечение, без него — провод: две записи одного конца без подписи на станке не различить.
+    const label = entry.section?.trim() || entry.wire?.trim() || "";
+    const section = label ? ` (${label})` : "";
+    const parts = [applicator ? `аппликатор ${applicator}` : "", height ? `высота обжима ${withNote(`${height} мм`, note)}` : ""].filter(Boolean);
     const contact = entry.art ? ` контактом ${entry.art}${section}` : section;
-    return { text: `Обжать ${endsWord(entry.ends.filter((end) => ends.includes(end)))}${contact}${parts.length ? `: ${parts.join(", ")}` : ""}`, numeric: !!height };
+    return {
+      text: `Обжать ${endsWord(entry.ends.filter((end) => ends.includes(end)))}${contact}${parts.length ? `: ${parts.join(", ")}` : ""}`,
+      numeric: !!height, ...(height && note ? { note } : {}),
+    };
   });
 }
 
@@ -180,17 +268,16 @@ function cutDrafts(operation: Row): Draft[] {
   const length = cutLengthText(fields);
   if (length) out.push({ text: `Задать длину реза ${length}`, numeric: true });
   const ends = etkCutEnds(operation), entries = etkCrimpEnds(fields);
+  const crimped = (["a", "b"] as const).filter((key) => ends[key].kind === "crimp").map((key) => key.toUpperCase());
+  stripItems(entries, crimped, (end) => ends[end === "B" ? "b" : "a"].len)
+    .forEach((item) => out.push({ text: stripLine(item, " под контакт"), numeric: true }));
   (["a", "b"] as const).forEach((key) => {
     const end = ends[key], upper = key.toUpperCase();
-    if (end.kind === "none") return;
-    const own = end.kind === "crimp" ? entries.filter((entry) => entry.ends.includes(upper)).map((entry) => entry.strip?.trim()).find(Boolean) : "";
-    const value = known(own || end.len);
-    if (!(num(value) > 0)) return;
-    const purpose = end.kind === "crimp" ? " под контакт" : end.kind === "tin" ? " под лужение" : "";
-    out.push({ text: `Зачистить конец ${RU_END[upper]} на ${value} мм${purpose}`, numeric: true });
-    if (end.core !== undefined && known(end.core)) out.push({ text: `Зачистить жилы конца ${RU_END[upper]} на ${known(end.core)} мм`, numeric: true });
+    if (end.kind === "none" || end.kind === "crimp") return;
+    const value = stripValue(end.len), core = stripValue(end.core);
+    if (value) out.push({ text: stripLine({ ends: [upper], labels: [], value }, end.kind === "tin" ? " под лужение" : ""), numeric: true });
+    if (end.core !== undefined && core) out.push({ text: `Зачистить жилы конца ${RU_END[upper]} на ${mmText(core)}`, numeric: true });
   });
-  const crimped = (["a", "b"] as const).filter((key) => ends[key].kind === "crimp").map((key) => key.toUpperCase());
   out.push(...crimpDrafts(operation, crimped));
   const tinned = (["a", "b"] as const).filter((key) => ends[key].kind === "tin").map((key) => RU_END[key.toUpperCase()]);
   if (tinned.length) {
@@ -224,9 +311,9 @@ function crimpOpDrafts(operation: Row): Draft[] {
   const side = /B$/.test(type) || operation.side === "B" ? "B" : "A";
   const entries = etkCrimpEnds(fields);
   const ends = entries.length ? [...new Set(entries.flatMap((entry) => entry.ends))] : [side];
-  const out: Draft[] = [];
-  const strip = entries.map((entry) => known(entry.strip)).find(Boolean) || known(obj(fields.strip)[side === "A" ? "lenA" : "lenB"]);
-  if (strip) out.push({ text: `Зачистить ${endsWord(ends)} на ${strip} мм под контакт`, numeric: true });
+  const strip = obj(fields.strip);
+  const out: Draft[] = stripItems(entries, ends, (end) => strip[end === "B" ? "lenB" : "lenA"])
+    .map((item) => ({ text: stripLine(item, " под контакт"), numeric: true }));
   out.push(...crimpDrafts(operation, ends));
   return out;
 }
@@ -276,6 +363,8 @@ function markDrafts(operation: Row): Draft[] {
     if (!text) return [];
     const length = known(mark.length), qty = known(mark.qty), material = str(mark.material).trim();
     const target = str(mark.target).trim(), place = str(mark.place).trim();
+    // `qty` метки — на изделие у обычных (_mark_rows: batch = qty × partQty) и у коаксиальных (_coax_mark_rows: 1 на
+    // сборку или по кабелю сборки); на партию — `batch`.
     if (print) {
       const details = [qty ? `${qty} шт на изделие` : "", length ? `длина ${length} мм` : "", material].filter(Boolean).join(", ");
       return [{ text: `Напечатать «${text}»${details ? ` — ${details}` : ""}`, numeric: true }];
@@ -310,7 +399,9 @@ export function etkShortSteps(operation: Row): EtkShortSteps {
   const kind = etkOpKind(operation);
   const drafts = kind ? COMPOSERS[kind](operation) : [];
   if (!kind || !drafts.some((draft) => draft.numeric)) return { kind, composed: false, steps: cardSteps(operation) };
-  return { kind, composed: true, steps: drafts.map((draft, index) => ({ number: String(index + 1), kind: "Операция", text: draft.text, tolerance: "" })) };
+  return { kind, composed: true, steps: drafts.map((draft, index) => ({
+    number: String(index + 1), kind: "Операция", text: draft.text, tolerance: "", ...(draft.note ? { note: draft.note } : {}),
+  })) };
 }
 
 /* ── Проверки «что · чем · норма» ────────────────────────────────────────────────────────────────────────────── */
@@ -326,38 +417,41 @@ export type EtkCheckRow = {
   /** Ссылка на норму (ГОСТ, IPC, СТО…) — для «Полного по СТО». */
   reference: string;
   measured: boolean;
+  /** Пометка расчётной нормы («расчётная: …») — экран выделяет её как предупреждение; нет — пусто. */
+  note: string;
 };
 
-type Quantity = { test: RegExp; what: string; tool: RegExp | null; norm: (operation: Row) => string };
+type Quantity = { test: RegExp; what: string; tool: RegExp | null; norm: (operation: Row) => EtkNorm };
 
-function crimpHeightNorm(operation: Row): string {
-  const fields = obj(operation.fields);
-  const values = [...new Set(etkCrimpEnds(fields).map((entry) => known(entry.crimpHeight)).filter(Boolean))];
-  const value = values.length ? values.join("; ") : known(fields.crimpHeight);
-  return value ? `${value} мм` : "";
+const plain = (text: string): EtkNorm => ({ text, note: "" });
+
+function crimpHeightNorm(operation: Row): EtkNorm {
+  const fields = obj(operation.fields), entries = etkCrimpEnds(fields);
+  if (entries.length) {
+    return entryNorm(entries, (entry) => ({ value: known(entry.crimpHeight) ? `${known(entry.crimpHeight)} мм` : "", note: entry.crimpHeightNote?.trim() ?? "" }));
+  }
+  return plain(known(fields.crimpHeight) ? `${known(fields.crimpHeight)} мм` : "");
 }
 
-function pullNorm(operation: Row): string {
-  const fields = obj(operation.fields);
-  const values = [...new Set(etkCrimpEnds(fields).map((entry) => known(entry.pullForce)).filter(Boolean))];
-  return (values.length ? values : [known(fields.pullForce)].filter(Boolean)).map(pullText).join("; ");
+function pullNorm(operation: Row): EtkNorm {
+  const fields = obj(operation.fields), entries = etkCrimpEnds(fields);
+  if (entries.length) {
+    return entryNorm(entries, (entry) => ({ value: known(entry.pullForce) ? pullText(known(entry.pullForce)) : "", note: entry.pullForceNote?.trim() ?? "" }));
+  }
+  return plain(known(fields.pullForce) ? pullText(known(fields.pullForce)) : "");
 }
 
-function stripNorm(operation: Row): string {
-  const fields = obj(operation.fields), strip = obj(fields.strip), entries = etkCrimpEnds(fields);
-  return (["a", "b"] as const).flatMap((key) => {
-    const upper = key.toUpperCase();
-    const value = known(entries.filter((entry) => entry.ends.includes(upper)).map((entry) => entry.strip?.trim()).find(Boolean)
-      || (strip[key] ? str(key === "a" ? strip.lenA : strip.lenB) : ""));
-    return value ? [`${RU_END[upper]} ${value} мм`] : [];
-  }).join(", ");
+function stripNorm(operation: Row): EtkNorm {
+  const fields = obj(operation.fields), strip = obj(fields.strip);
+  const items = stripItems(etkCrimpEnds(fields), ["A", "B"], (end) => (strip[end === "B" ? "b" : "a"] ? strip[end === "B" ? "lenB" : "lenA"] : ""));
+  return plain(items.map((item) => `${item.ends.map((end) => RU_END[end] ?? end).join(" и ")}${item.labels.length ? ` (${item.labels.join(", ")})` : ""} ${mmText(item.value)}`).join(", "));
 }
 
 /** Что измеряют в шаге «Контроль» — по словам шага; норма — из полей операции, когда в допуске шага числа нет. */
 const QUANTITIES: Quantity[] = [
-  { test: /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел)/i, what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => cutLengthText(obj(operation.fields)) },
+  { test: /общ\S* длин|длин\S*\s+(?:реза|отрез|провод|кабел)/i, what: "Длина реза", tool: /линейк|рулетк/i, norm: (operation) => plain(cutLengthText(obj(operation.fields))) },
   { test: /длин\S*\s+зачистк|зачистк\S*\s+(?:измер|длин)/i, what: "Зачистка", tool: /штангенц/i, norm: stripNorm },
-  { test: /длин\S*\s+лужени/i, what: "Лужение", tool: /штангенц/i, norm: () => "" },
+  { test: /длин\S*\s+лужени/i, what: "Лужение", tool: /штангенц/i, norm: () => plain("") },
   { test: /высот\S*\s+(?:опрессовк|обжим|обжат)/i, what: "Высота обжима", tool: /микрометр/i, norm: crimpHeightNorm },
   { test: /разрыв|pull[\s-]*test|усили\S*\s+отрыв/i, what: "Отрыв", tool: /разрывн/i, norm: pullNorm },
 ];
@@ -393,8 +487,10 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
     const text = str(step.text).trim();
     const found = QUANTITIES.filter((quantity) => quantity.test.test(text));
     const split = etkSplitTolerance(step.tolerance);
-    const own = split.tolerance && etkToleranceParts(split.tolerance).some((part) => part.strong) ? split.tolerance : "";
-    const fromFields = own ? "" : found.map((quantity) => quantity.norm(operation)).filter(Boolean).join("; ");
+    const own = split.tolerance;
+    const norms = found.map((quantity) => quantity.norm(operation));
+    const note = norms.map((norm) => norm.note).filter(Boolean).join("; ");
+    const fromFields = own ? "" : norms.map((norm) => norm.text).filter(Boolean).join("; ");
     const wanted = [...TOOL_WORDS.filter(([word]) => word.test(text)).map(([, tool]) => tool), ...found.map((quantity) => quantity.tool)]
       .filter((pattern): pattern is RegExp => !!pattern);
     const tool = tools.filter((row) => wanted.some((pattern) => pattern.test(str(row.name)))).map(toolName).join("; ");
@@ -402,9 +498,11 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
       number: str(step.number),
       what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ") : checkTitle(text),
       tool,
-      norm: own || fromFields || split.reference,
+      // Число шага без пометки расчётной нормы получает её рядом (владелец 10.12.2026: пометка стоит везде у значения).
+      norm: own ? (note && !own.includes(note) ? `${own} (${note})` : own) : fromFields || split.reference,
       reference: split.reference,
       measured: etkIsMeasured(step) || !!fromFields,
+      note,
     };
   });
 }
@@ -488,7 +586,8 @@ export function etkHandoff(operation: Row, etk: Row | null | undefined): EtkHand
   const route = etkRouteOf(etk);
   const position = Math.round(num(operation.position));
   const block = route?.blocks.find((item) => item.ops.includes(position));
-  if (!route || !block || block.ops[block.ops.length - 1] !== position) return null;
+  // Последняя операция ПФ — с наибольшим номером в ЭТК, а не последняя в списке блока.
+  if (!route || !block || Math.max(...block.ops) !== position) return null;
   const levels = etkRouteLevels(route);
   const counted = list(operation.result).filter((row) => /^\d+(?:[.,]\d+)?$/.test(str(row.norm).trim()));
   const units = new Set(counted.map((row) => unitLabel(str(row.unit) || "шт")));
@@ -497,7 +596,10 @@ export function etkHandoff(operation: Row, etk: Row | null | undefined): EtkHand
     qty = Math.round(counted.reduce((sum, row) => sum + num(row.norm), 0) * 1000) / 1000;
     unit = [...units][0];
   } else {
-    const need = etkPfNeed(route, num(obj(etk?.kit).part_quantity) || 1).get(block.key) ?? 0;
+    // Тираж — как у сборщика (`_document_batch`): partQty конфигурации, иначе part_quantity комплекта; нет обоих — не
+    // выдумывается. etkPfNeed умножает его на «×N на изделие» стрелок до изделия.
+    const batch = num(obj(etk?.build_config).partQty) || num(obj(etk?.kit).part_quantity);
+    const need = batch > 0 ? etkPfNeed(route, batch).get(block.key) ?? 0 : 0;
     qty = need > 0 ? need : null;
   }
   const byKey = new Map(route.blocks.map((item) => [item.key, item]));
