@@ -59,7 +59,8 @@ function num(value: unknown): number {
 }
 
 function mm(value: unknown): string {
-  const s = str(value).trim();
+  // В карте число бывает с точкой («3.2»): на рисунке десятичный знак — запятая, как в таблицах листа.
+  const s = str(value).trim().replace(/(\d)\.(?=\d)/g, "$1,");
   return s ? (/[a-zа-я]/i.test(s) ? s : `${s} мм`) : "";
 }
 

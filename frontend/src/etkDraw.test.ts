@@ -633,3 +633,12 @@ describe("etkLengthKdText (обход 08.12, techcards1:TC-20)", () => {
     expect(etkLengthKdText("")).toBe("");
   });
 });
+
+describe("десятичный знак на рисунке резки", () => {
+  it("длина зачистки с точкой из карты («3.2») печатается с запятой", () => {
+    const svg = etkDrawWires({ type: "cutWireStrip", code: "CUT_WIRE+2strip", fields: { strip: { a: true, b: true, lenA: "2,5", lenB: "3.2" }, wires: [{ name: "НВ4 0,2 белый", length: "320", qty: 1 }] } });
+    expect(svg).toContain(">3,2 мм<");
+    expect(svg).toContain(">2,5 мм<");
+    expect(svg).not.toContain("3.2");
+  });
+});
