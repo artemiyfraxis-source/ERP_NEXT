@@ -41,7 +41,7 @@ export function f(n: number): string {
 /** Ширина текста по классам знаков (как в etkDraw `labelWidth`, в единицах 15 px): для подгонки плашек и колонок. */
 export function textWidth(value: string, size = 15): number {
   const unit = size / 15;
-  return [...value].reduce((sum, ch) => sum + (/[\s,.;:()\-–—]/.test(ch) ? 4.2 : /[A-ZА-ЯЁ]/.test(ch) ? 10.6 : /[0-9×±]/.test(ch) ? 8.6 : /[ilIl|1]/.test(ch) ? 5.2 : 8.8), 0) * unit;
+  return [...value].reduce((sum, ch) => sum + (/[\s,.;:()\-–—]/.test(ch) ? 4.2 : /[A-ZА-ЯЁ]/.test(ch) ? 10.6 : /[0-9×±]/.test(ch) ? 8.6 : /[ilIl|1]/.test(ch) ? 5.2 : 8.8), 0) * unit * 1.1;
 }
 
 export type ChipKind = "gap" | "warn" | "calc" | "ok";
