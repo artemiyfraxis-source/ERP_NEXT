@@ -170,3 +170,14 @@ describe("рисунок резки трубок и оплётки (рендер
     expect(svg).not.toContain('data-fig="tubecut"');
   });
 });
+
+describe("тот же рисунок — в печати листа операции", () => {
+  it("печать листа операции и окно увеличения получают тот же SVG, что экран", async () => {
+    const { etkStationDocumentHtml } = await import("./etkPrintStation");
+    const card = { id: "t", project: "P-1", item_index: "КБ1", product_name: "Жгут", revision: 1, status: "Выдана",
+      document: { kit: { part_quantity: "40" }, operations: [{ position: 1, ...figCut(), card: { name: "Резка", steps: [], tooling: [] } }, { position: 2, ...figTubeCut(), card: { name: "Резка трубок", steps: [], tooling: [] } }] } };
+    const html = etkStationDocumentHtml("ТК", card as never);
+    expect(html).toContain('data-fig="cut"');
+    expect(html).toContain("× 80 шт");
+  });
+});

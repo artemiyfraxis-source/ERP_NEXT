@@ -46,7 +46,7 @@ export function etkFigCut(operation: Row): string {
   const count = wires.length, mode = count <= 5 ? "full" : count <= 10 ? "mid" : "dense";
   const rowH = mode === "full" ? 76 : mode === "mid" ? 64 : 30, top = mode === "full" ? 86 : mode === "mid" ? 78 : 62;
   const x0 = 290, longest = Math.max(...wires.map((wire) => num(wire.length)), 1);
-  const room = mode === "dense" ? 520 : FIG_W - x0 - 76;
+  const room = mode === "dense" ? 430 : FIG_W - x0 - 76;
   const k = Math.min(1.4, room / longest), minLen = 90;
   const tolerance = etkTolerance(f0.cutTolerance);
   const stripped = ends.a.kind !== "none" || ends.b.kind !== "none";
@@ -55,7 +55,7 @@ export function etkFigCut(operation: Row): string {
   // Пробелы карты, общие для всей операции (допуск реза, длина зачистки конца), — плашками в шапке, а не на каждом проводе.
   const headGaps = [!tolerance && !mixed ? gapText("допуск реза") : "",
     ...(["a", "b"] as const).map((key) => (ends[key].kind === "strip" || ends[key].kind === "tin") && !ends[key].len ? gapText(`зачистка ${key === "a" ? "А" : "Б"}`) : "")].filter(Boolean);
-  let hx = 16 + textWidth(hint, 12) * 0.78 + 16;
+  let hx = FIG_W - 16 - headGaps.reduce((sum, label) => sum + chipWidth(label) + 8, -8);
   headGaps.forEach((label) => { body += chip(hx, 20, label); hx += chipWidth(label) + 8; });
   const endShape = (end: CutEnd, x: number, y: number, dir: 1 | -1) => {
     // dir: 1 — конец справа (торец в x), -1 — слева. Длина зоны 26.
@@ -76,7 +76,7 @@ export function etkFigCut(operation: Row): string {
     const len = length > 0 ? Math.max(length * k, minLen) : 160, xe = x0 + len;
     const usable = (end: CutEnd) => end.kind === "strip" || end.kind === "tin" || end.kind === "crimp";
     const qty = num(wire.qty) > 0 ? `${str(wire.qty).replace(".", ",")} шт на партию` : "";
-    if (mode === "dense") body += fitText(16, y + 5, `${name}${qty ? ` · ${qty}` : ""}`, 250, "l");
+    if (mode === "dense") body += fitText(16, y + 5, name, 244, "l");
     else {
       body += fitText(16, y - 2, name, 250, "l");
       if (qty) body += text(16, y + 16, qty, "m");
@@ -98,7 +98,7 @@ export function etkFigCut(operation: Row): string {
     });
     const tol = mixed ? cutToleranceFor(f0, length) : tolerance;
     if (mode === "dense") {
-      body += length > 0 ? text(xe + 44, y + 5, lenLabel(str(wire.length), tol), "dim", "start", `data-cut-length="${length}"`)
+      body += length > 0 ? text(xe + 44, y + 5, `${lenLabel(str(wire.length), tol)}${qty ? ` · ${qty.replace(" на партию", "")}` : ""}`, "dim", "start", `data-cut-length="${length}"`)
         : chip(xe + 40, y, gapText("длина"));
       return;
     }
@@ -144,9 +144,10 @@ function moreRows(view: CrimpView, x: number, y: number, lug: boolean): string {
   if (!view.more.length) return "";
   let out = text(x, y, "Другие сечения партии", "m");
   view.more.slice(0, 4).forEach((entry, at) => {
-    const parts = [entry.section ? `${entry.section} мм²` : entry.wire || "", !lug && entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм` : "",
-      entry.pullForce ? pullFigText(entry.pullForce) : ""].filter(Boolean);
-    out += text(x, y + 20 + at * 18, parts.join(" · "), "l");
+    const section = entry.section ? (/мм/.test(entry.section) ? entry.section : `${entry.section} мм²`) : entry.wire || "";
+    const parts = [section, lug ? "" : entry.crimpHeight ? `${crimpText(entry.crimpHeight)} мм` : "высота — нет в карте",
+      entry.pullForce ? pullFigText(entry.pullForce) : "отрыв — нет в карте"].filter(Boolean);
+    out += fitText(x, y + 20 + at * 18, parts.join(" · "), 900, "l");
   });
   return out;
 }
@@ -157,7 +158,7 @@ export function etkFigCrimp(operation: Row): string {
   const view = crimpView(operation);
   if (!view.wire && !view.art) return "";
   const color = etkWireColor(view.wire), showHeight = !!view.height || view.measuresHeight, showPull = !!view.pull || view.measuresPull;
-  let s = view.wire ? text(30, 96, withSection(view.wire, view.section), "l") : chip(30, 90, gapText("провод"));
+  let s = view.wire ? text(30, 84, withSection(view.wire, view.section), "l") : chip(30, 78, gapText("провод"));
   s += wireLine(40, 170, 302, 170, color, 22);
   s += `<rect x="298" y="163" width="56" height="14" fill="${COPPER}" stroke="#333"/>` + [166, 170, 174].map((y) => `<line x1="300" y1="${y}" x2="352" y2="${y}" stroke="#a9763f" stroke-width="1"/>`).join("");
   s += `<rect x="266" y="146" width="40" height="48" rx="4" fill="${METAL}" stroke="#333" stroke-width="1.5"/><rect x="312" y="150" width="34" height="40" rx="4" fill="${METAL}" stroke="#333" stroke-width="1.5"/>` +
@@ -168,7 +169,7 @@ export function etkFigCrimp(operation: Row): string {
   s += view.strip ? text(326, 286, `зачистка ${mm(crimpText(view.strip))}`, "dim", "middle", 'data-strip="1"') : chip(250, 292, gapText("зачистка"));
   s += view.art ? text(424, 228, view.art, "b", "middle") : chip(330, 222, gapText("артикул контакта"));
   s += text(424, 246, view.applicator && !view.applicator.includes("нет в карте") ? `аппликатор ${view.applicator}` : "аппликатор", "m", "middle");
-  if (!view.applicator || view.applicator.includes("нет в карте")) s += chip(424 - chipWidth(gapText("аппликатор")) / 2, 266, gapText("аппликатор"));
+  if (!view.applicator || view.applicator.includes("нет в карте")) s += chip(Math.max(372, 424 - chipWidth(gapText("аппликатор")) / 2), 270, gapText("аппликатор"));
   s += `<line x1="560" y1="40" x2="560" y2="320" stroke="#e2e4ea"/>`;
   if (showHeight) {
     s += text(700, 66, "Сечение обжима по жиле", "m", "middle");
@@ -187,7 +188,7 @@ export function etkFigCrimp(operation: Row): string {
       `<line x1="772" y1="259" x2="840" y2="259" stroke="${INK}" stroke-width="3" marker-end="url(#figA)"/>`;
     s += view.pull ? text(600, 302, pullFigText(view.pull), "xl", "start", 'data-pull="1"') + (view.calcPull ? chip(780, 296, "расч.", "calc") : "") : chip(600, 296, gapText("не менее"), "gap");
   }
-  s += moreRows(view, 600, 326, false);
+  s += moreRows(view, 30, 334, false);
   return figSvg(332 + (view.more.length ? 20 + Math.min(4, view.more.length) * 18 + 12 : 0), s, "crimp");
 }
 
@@ -266,7 +267,7 @@ export function etkFigHousing(operation: Row): string {
     // Гнездо неизвестно у k проводов — они занимают k из «свободных»: пусты на k меньше, и это сказано.
     const unknown = rows.filter((row) => row.pin == null), empty = free.length - unknown.length;
     const unknownText = unknown.length ? `, ${unknown.length === 1 ? "одно занято" : `занято ${unknown.length}:`} ${unknown.map((row) => row.name.split(/\s+/)[0]).join(", ")}` : "";
-    const label = unknown.length ? `${empty} гнёзд пусты${unknownText}` : free.length >= 5 ? `остальные ${free.length} гнёзд пусты` : `пусто: ${pinRanges(free)}`;
+    const label = unknown.length ? `${empty > 0 ? `${empty} гнёзд пусты` : "пустых гнёзд нет"}${unknownText}` : free.length >= 5 ? `остальные ${free.length} гнёзд пусты` : `пусто: ${pinRanges(free)}`;
     s += chip(24, y, label, "calc");
     y += 30;
   }
