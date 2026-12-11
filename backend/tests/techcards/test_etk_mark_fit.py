@@ -97,7 +97,9 @@ def test_the_put_on_without_marks_keeps_the_template_steps():
         if str(op.get("opKey", "")).startswith("onMark"):
             op.pop("marks", None)
     texts = [step["text"] for step in op_by_key(build(old), "onMarkA1")["card"]["steps"]]
-    assert any("Полуфабрикат" in text for text in texts) and not any(MARK_FIT_CHECK in text for text in texts)
+    # the template's put-on step, its input named by what the operation receives (etk_wording), not «Полуфабрикат 2»
+    assert any("из комплекта операции" in text for text in texts) and not any(MARK_FIT_CHECK in text for text in texts)
+    assert not any("Полуфабрикат" in text for text in texts)
 
 
 TEXTS = ["5", "I3", "C", "A6"]
