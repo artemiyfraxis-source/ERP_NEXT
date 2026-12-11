@@ -45,3 +45,16 @@ export function changesByOperation(changes: RevisionChange[]): { key: string; la
   }
   return [...groups.values()];
 }
+
+/** Что изменила ревизия, одной строкой для подвала листа: «изменена операция 8», «изменены операции 3, 8», «изменена схема ПФ».
+ *  `positionOf` по ключу операции даёт её номер в ЭТК; ключ без операции в документе пропускается. Нет списка изменений
+ *  (первый выпуск, старая ревизия без diff) — пустая строка: не выдумываем. */
+export function revisionSummary(diff: unknown, positionOf: (operationKey: string) => number | null): string {
+  const changes = revisionChanges(diff);
+  const positions = [...new Set(changes.filter((item) => item.operation_key).map((item) => positionOf(item.operation_key))
+    .filter((value): value is number => value !== null))].sort((a, b) => a - b);
+  const parts: string[] = [];
+  if (positions.length) parts.push(`${positions.length === 1 ? "изменена операция" : "изменены операции"} ${positions.join(", ")}`);
+  if (changes.some((item) => !item.operation_key && /схем/i.test(item.field || item.label))) parts.push("изменена схема ПФ");
+  return parts.join("; ");
+}
