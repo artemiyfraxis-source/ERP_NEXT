@@ -82,6 +82,11 @@ function paramsTable(operation: Row): PrintBlock[] {
       // По сечениям — строкой на сечение под подписью.
       // Экранная пометка «(по умолчанию)» в печати — «(типовое)»: служебного слова люди не видят.
       const shown = (value: string) => value.replaceAll("(по умолчанию)", "(типовое)");
+      // «Время» шапки — тем же читаемым временем, что и маршрут (на экране оно в секундах и дробных минутах).
+      if (!item[2] && item[0] === "Время") {
+        const times = object(operation.times);
+        return `Время: ${secondsText(text(times.operation_seconds)) || "—"} на шт. · подгот. ${secondsText(text(times.setup_seconds)) || "—"}`;
+      }
       return item[2] ? [`${item[0]}:`, ...item[2].map(([sub, value]) => `${sub} — ${shown(value)}`)].join("\n") : `${item[0]}: ${shown(item[1])}`;
     })) } }];
 }

@@ -307,7 +307,7 @@ export function HarnessRouteView({ project, index, canEdit, onOpenDrawing, clien
         onRemoveLink={canEdit ? confirmRemoveLink : undefined}
         onRemoveCard={canEdit ? confirmRemoveCard : undefined}
         onAutoLayout={canEdit ? () => change(autoLayout) : undefined}
-        tools={<span className="hr-sum">{nodes.length} {pluralRu(nodes.length, "карточка", "карточки", "карточек")} · {doc.edges.length} {pluralRu(doc.edges.length, "связь", "связи", "связей")} · {minutesText(total) || "—"}{read.complete ? "" : <span className="tone-warn"> · нет финала со всеми частями чертежа</span>}</span>} />
+        tools={<span className="hr-sum">{nodes.length} {pluralRu(nodes.length, "карточка", "карточки", "карточек")} · {doc.edges.length} {pluralRu(doc.edges.length, "связь", "связи", "связей")}{minutesText(total) && ` · ${minutesText(total)}`}{read.complete ? "" : <span className="tone-warn"> · нет финала со всеми частями чертежа</span>}</span>} />
       {preview ? <DraftPreview preview={preview} index={index} saving={filling === "save"} onSave={() => void saveDraft()} onClose={() => setPreview(null)} />
         : <CardPanel node={node} doc={doc} items={items} canEdit={canEdit} library={library} onClose={() => setSelected(null)}
           onChange={(edit) => change(edit)} onRemove={confirmRemoveCard} />}

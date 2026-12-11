@@ -300,6 +300,7 @@ it("prints readable operation and setup time, one value per column, and «—» 
   expect(timed).toMatch(/<td>48\u00a0с<\/td><td>3\u00a0мин\u00a020\u00a0с<\/td>/);
   expect(timed).toContain("<th>Время операции</th><th>Подготовка</th>");
   expect(timed).toContain("<td>10\u00a0ч\u00a017\u00a0мин</td>");
+  expect(timed).toContain("Время: 48 с на шт. · подгот. 3 мин 20 с");
   expect(timed).not.toMatch(/,\d+\u00a0?мин/);
   const empty = buildPrintDocumentHtml("ТК", etkPrintPages(techcard({ times: {}, time: [{ name: "Резка", norm: "" }] }), []));
   expect(empty).toMatch(/<td>—<\/td><td>—<\/td><\/tr>/);
