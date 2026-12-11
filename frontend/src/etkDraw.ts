@@ -848,7 +848,7 @@ function etkDrawLugCrimp(operation: Row): string {
     `<path d="M338,${cy - 8} L372,${cy - 8} L384,${cy - 12} L384,${cy + 12} L372,${cy + 8} L338,${cy + 8} z" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".8"/>` +
     `<rect x="384" y="${cy - 12}" width="64" height="24" rx="3" fill="url(#etkLugTin)" stroke="${edge}" stroke-width=".9"/>` +
     `<circle cx="424" cy="${cy}" r="6" fill="#fff" stroke="${edge}" stroke-width=".8"/>` +
-    call(90, 90, -9, "изоляция провода") + call(196, 196, -15, "манжета" + (cuff ? ` · ${cuff.name}` : "")) + call(266, 266, -17, "зона обжима") + call(416, 416, -12, "контактная часть") +
+    call(90, 90, -9, "изоляция провода") + call(166, 196, -15, "манжета" + (cuff ? ` · ${cuff.name}` : "")) + call(292, 266, -17, "зона обжима") + call(416, 416, -12, "контактная часть") +
     crimpNorm(24, cy + 44, "Отрыв", f.pullForce ? pullText(str(f.pullForce)) : "", calcPull, edge, showPull);
   return svg(560, cy + (showPull ? 54 : 30), body);
 }
