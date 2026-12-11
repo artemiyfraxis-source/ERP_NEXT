@@ -28,6 +28,7 @@ import { etkDocOperations, etkOpNote, etkPfPinRows, etkTitle, harnessPins, navSu
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { defectGroupCode, defectOperationCode } from "./etkDefectArt";
 import { DefectPicture, useStdFigures } from "./EtkStdFigure";
+import { equipmentLine } from "./etkStationData";
 import { ETK_TOOLING_SECTIONS, etkLabelResult, etkMarkPhase, etkMarkRows, etkTimeRows, etkToleranceLines, etkToleranceParts, parseDefects, solderMode, shrinkRequirementLines, toolingSections, type SolderMode } from "./etkOperation";
 import { countLabel, formatDateTime, formatDay, formatNumber, formatQty } from "./format";
 import { openPrintDocument } from "./print";
@@ -506,16 +507,19 @@ function stationSlots({ operation, number, batch, route, units, setupUnits }: {
   const resultMarks = installMarks ? [] : marks;
   const position = operation.position || number;
   const hasInput = Boolean(operation.components?.length || operation.semis?.length);
+  const hasTooling = Boolean(operation.card?.tooling?.length || units?.some((item) => item.etk_position === position)
+    || setupUnits?.some((item) => item.etk_position === position) || shrinkRequirementLines(raw).length || equipmentLine(raw).length);
   return {
     input: hasInput || installMarks ? <>
       {hasInput && <PickList semis={operation.semis} parts={operation.components} fields={raw.fields} semiFrom={etkSemiSource(route, position)} />}
       {installMarks && <MarksView marks={marks} batch={batch} caption="Места установки меток" />}
-    </> : <div className="empty">Комплектующих и полуфабрикатов на входе нет.</div>,
-    tooling: <>
+    </> : undefined,
+    // Нет ни строк оснастки, ни оборудования, ни режима усадки — блока «Оснастка» нет вовсе (ручные операции), а не пустой заголовок.
+    tooling: hasTooling ? <>
       <ShrinkPanel operation={raw} />
       <ToolingBySection tooling={operation.card?.tooling ?? []} fixed unit={units?.find((item) => item.etk_position === position)}
         poolUnits={setupUnits?.filter((item) => item.etk_position === position)} />
-    </>,
+    </> : undefined,
     defects: operation.card?.defects ? <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} /> : null,
     result: labelResult || resultMarks.length || operation.result?.length || operation.time?.length ? <>
       <ResultView label={String(raw.result_label || "") || "Результат"} result={labelResult ? [labelResult] : operation.result} time={etkTimeRows(raw)} figure={etkDrawTubeCut(raw)} />
