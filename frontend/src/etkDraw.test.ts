@@ -117,8 +117,8 @@ describe("etkParams (шапка: Сторона А | Общие | Сторона
     expect(byHand.sides.map((side) => [side.title, find(side.items)])).toEqual([["Сторона А", { "Разделка оболочки": "20 мм", "Зачистка жил": "3,5 мм" }]]);
     // Эскиз резки: у конца — оболочка и жилы.
     const svg = etkDrawWires({ type: "cutWireStrip", code: "CUT_COAX+2strip", fields: { strip, wires: [{ name: "UL2575 26AWG", length: "400" }] } });
-    expect(svg).toContain("A 20 мм, жилы 3,5 мм");
-    expect(svg).toContain("B 20 мм, жилы ?");
+    expect(svg).toContain(">20 мм, жилы 3,5 мм<");
+    expect(svg).toContain(">20 мм, жилы ?<");
   });
 
   it("USB core strip on its own operation: only the «Зачистка жил» line, no empty jacket line (owner 26.10)", () => {
@@ -232,9 +232,9 @@ describe("etkDrawWires — ends of the cut wire per automat combination", () => 
     });
     const svg = etkDrawWires(op);
     expect(new Set(marks(svg))).toEqual(new Set(["A:crimp", "B:tin"]));
-    expect(svg).toContain("A 1,2 мм");
-    expect(svg).toContain("B 3 мм");
-    expect(svg).not.toContain("B ?");
+    expect(svg).toContain(">1,2 мм<");
+    expect(svg).toContain(">3 мм<");
+    expect(svg).not.toContain(">?<");
     expect(svg).toContain("L = 104 мм ±3 мм");
     expect(svg).toContain("обжат терминал SSH-003T-P0.2-H");
     expect(svg).toContain(">лужение<");
@@ -247,7 +247,7 @@ describe("etkDrawWires — ends of the cut wire per automat combination", () => 
     expect(marks(etkDrawWires(bare))).toEqual(["A:crimp"]);
     const stripped = crimpTin({ strip: { a: true, b: true, lenA: "3,5", lenB: "5" } }, { code: "CUT_WIRE+1crimp" });
     expect(kinds(stripped)).toEqual(["crimp", "strip"]);
-    expect(etkDrawWires(stripped)).toContain("B 5 мм");
+    expect(etkDrawWires(stripped)).toContain(">5 мм<");
     expect(etkDrawWires(stripped)).not.toContain("лужение");
   });
 
@@ -290,18 +290,64 @@ describe("etkDrawWires — a cut batch of mixed lengths (owner 17.10, 713К.4 X5
     expect(dims(svg)).toEqual(["L = 180 мм ±3 мм · 3 шт.", "L = 200 мм ±3 мм · 1 шт."]);
     expect(svg).not.toContain("L = 180 мм ±3 мм<");
     expect(marks(svg)).toEqual(["A:strip", "B:crimp", "A:strip", "B:crimp", "A:strip", "B:crimp", "A:strip", "B:crimp"]);
-    const widths = [...svg.matchAll(/<rect x="[\d.]+" y="[\d.]+" width="([\d.]+)" height="12"/g)].map((m) => Number(m[1]));
+    const widths = [...svg.matchAll(/<rect x="[\d.]+" y="[\d.]+" width="([\d.]+)" height="8"/g)].map((m) => Number(m[1]));
     expect(widths).toHaveLength(4);
     expect(widths[0]).toBe(widths[2]);
     expect(widths[3]).toBeGreaterThan(widths[0]);
     expect(etkParams(op).common).toContainEqual(["Длина по КД", "180 мм ×3, 200 мм ×1"]);
   });
 
-  it("takes each length's own tolerance, counts wire qty and keeps every length on an 8-row sketch", () => {
+  it("takes each length's own tolerance, counts wire qty and draws every wire on its own compact row", () => {
     const many = [wire("ПВ3 красный", 600), ...Array.from({ length: 9 }, () => wire("ПВ3 черный", 150)), wire("ПВ3 синий", 300, 2)];
     const svg = etkDrawWires(batch(many, "150, 300 мм ±3 мм; 600 мм ±5 мм"));
     expect(dims(svg)).toEqual(["L = 150 мм ±3 мм · 9 шт.", "L = 300 мм ±3 мм · 2 шт.", "L = 600 мм ±5 мм · 1 шт."]);
-    expect(svg.match(/height="12"/g)).toHaveLength(8);
+    expect(svg.match(/height="8" rx="2.5"/g)).toHaveLength(11);
+    expect(svg).not.toContain("и ещё");
+  });
+
+  it("is compact: ten wires take about 24 units a row, text is at least 11 units, every wire is drawn", () => {
+    const ten = Array.from({ length: 10 }, (_, i) => wire(`НВ4 0,2 провод ${i}`, 160));
+    const svg = etkDrawWires(batch(ten));
+    const height = Number(svg.match(/viewBox="0 0 \d+ (\d+)"/)![1]);
+    expect(height).toBeLessThan(10 * 26 + 80);
+    expect([...svg.matchAll(/font-size="([\d.]+)"/g)].every((m) => Number(m[1]) >= 11)).toBe(true);
+    expect(svg.match(/height="8" rx="2.5"/g)).toHaveLength(10);
+    expect(svg).toContain(">5 мм<");
+    expect(svg).toContain(">2,5 мм<");
+  });
+
+  it("names the ends in the headers with Latin letters and keeps the letter out of the cells", () => {
+    const svg = etkDrawWires(batch([wire("НВ4 0,2 красный", 180)]));
+    expect(svg).toContain(">Конец A<");
+    expect(svg).toContain(">Конец B<");
+    expect(svg).not.toMatch(/>[AB] \d/);
+  });
+
+  it("a group of several wires gets a plain bracket without arrowheads, one wire gets only the label", () => {
+    const several = etkDrawWires(batch([wire("ПВ3 красный", 180), wire("ПВ3 черный", 180)]));
+    const bracket = several.match(/<path data-role="dimension"[^>]*>/)![0];
+    expect(bracket).not.toContain("marker");
+    expect(bracket).toMatch(/d="M607,[\d.]+ H612 V[\d.]+ H607"/);
+    const one = etkDrawWires(batch([wire("ПВ3 красный", 180)]));
+    expect(one).not.toContain('data-role="dimension"');
+    expect(one).toContain("L = 180 мм ±3 мм");
+  });
+
+  it("a long name stays whole and inside its column: no squeeze when it fits, a squeeze to the column when it does not", () => {
+    const fits = etkDrawWires(batch([wire("НВ-4 0,35 оранжевый", 180, 11)]));
+    expect(fits).toContain(">НВ-4 0,35 оранжевый × 11<");
+    expect(fits).not.toContain("textLength");
+    const long = "НВ-4 0,35 бело-коричневый × 12";
+    const svg = etkDrawWires(batch([wire("НВ-4 0,35 бело-коричневый", 180, 12)]));
+    expect(svg).toContain(`>${long}<`);
+    expect(svg).toMatch(/<text x="20"[^>]*textLength="150"[^>]*>НВ-4 0,35 бело-коричневый × 12</);
+    expect(etkDrawWires(batch([wire("НВ4 0,2 красный", 180)]))).not.toContain("textLength");
+  });
+
+  it("past the row limit says how many wires are not drawn", () => {
+    const svg = etkDrawWires(batch(Array.from({ length: 45 }, (_, i) => wire(`ПВ3 ${i}`, 100))));
+    expect(svg.match(/height="8" rx="2.5"/g)).toHaveLength(40);
+    expect(svg).toContain("и ещё 5 проводов");
   });
 
   it("one length stays one dimension in the operation's order", () => {
@@ -320,7 +366,7 @@ describe("etkDraw* sketches", () => {
       wires: [{ art: "ПВ3 <черный>", qty: 2, length: 300 }] } });
     expect(svg).toContain("<svg");
     expect(svg).toContain("L = 300 мм ±5 мм");
-    expect(svg).toContain("A 6 мм");
+    expect(svg).toContain(">6 мм<");
     expect(etkTolerance("(+/-)1мм")).toBe("±1 мм");
     expect(etkTolerance("±0.5")).toBe("±0,5 мм");
     expect(etkTolerance("+0,5/-1 мм")).toBe("+0,5/-1 мм");

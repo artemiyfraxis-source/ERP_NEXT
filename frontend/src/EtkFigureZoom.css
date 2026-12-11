@@ -1,0 +1,14 @@
+/* Рисунок ЭТК с увеличением (EtkFigureZoom.tsx): весь блок — кнопка; подсказка «Увеличить» видна при наведении и фокусе. */
+.etk-zoom { position: relative; display: block; width: 100%; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--card); color: inherit; font: inherit; text-align: left; cursor: zoom-in; }
+.etk-zoom:hover { border-color: var(--primary); }
+.etk-zoom:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.etk-zoom-figure { width: 100%; min-width: 0; padding: 6px 8px; }
+.etk-zoom-figure svg, .etk-zoom-big svg { display: block; width: 100%; height: auto; }
+.etk-zoom-hint { position: absolute; top: 6px; right: 8px; padding: 2px 8px; border-radius: 999px; background: var(--card); border: 1px solid var(--border); color: var(--muted-foreground); font-size: 12px; opacity: 0; transition: opacity .12s; pointer-events: none; }
+.etk-zoom:hover .etk-zoom-hint, .etk-zoom:focus-visible .etk-zoom-hint { opacity: 1; }
+@media (pointer: coarse) { .etk-zoom-hint { opacity: 1; } }
+.etk-zoom-window { padding: 14px 18px 18px; background: var(--card); }
+.etk-zoom-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.etk-zoom-head h2 { margin: 0; font-size: 16px; }
+.etk-zoom-big { width: 100%; min-width: 0; }
+.etk-zoom-big svg { max-height: calc(100vh - 140px); }
