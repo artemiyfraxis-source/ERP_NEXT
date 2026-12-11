@@ -891,15 +891,17 @@ export function etkDrawHousingOp(operation: Row): string {
     warnLines.map((line, at) => `<text x="20" y="${32 + at * 12}" font-size="10.5" fill="#b3261e">${esc(line)}</text>`).join("") +
     `<g transform="translate(${x0},${top + 6})">${g.body}</g>`;
   let right = 0;
+  // Строка серии · шаг · контакты не шире правой колонки (не обрезается краем рисунка): по словам в несколько строк.
+  const summaryLines = wrapSvgText(connectorSummary(hs), 30);
   const view = connectorTopView(hs, pictureW, 130, byPin);
   if (view) {
     const vy = top + 6;
     body += `<g transform="translate(${W - pictureW / 2 - 20 - view.w / 2},${vy})">${view.body}</g>` +
       `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 14}" text-anchor="middle" font-size="10" fill="#5f7470">вид сверху, провода снизу</text>` +
-      `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 27}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(connectorSummary(hs))}</text>`;
-    right = view.h + 40;
+      summaryLines.map((line, at) => `<text x="${W - pictureW / 2 - 20}" y="${vy + view.h + 27 + at * 12}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(line)}</text>`).join("");
+    right = view.h + 28 + summaryLines.length * 12;
   } else {
-    body += `<text x="${W - pictureW / 2 - 20}" y="${top + 30}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(connectorSummary(hs))}</text>`;
+    body += summaryLines.map((line, at) => `<text x="${W - pictureW / 2 - 20}" y="${top + 30 + at * 12}" text-anchor="middle" font-size="10" fill="#5f7470">${esc(line)}</text>`).join("");
   }
   let ly = top + Math.max(g.h + 6, right) + 22;
   const pins = Object.keys(byPin).map(Number).sort((a, b) => a - b);

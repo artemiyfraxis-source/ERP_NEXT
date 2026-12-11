@@ -449,6 +449,15 @@ describe("etkDraw* sketches", () => {
     expect(etkDrawTwist({ fields: { twist: { pairs, pitch: "25" } } })).toContain("шаг 25 мм");
   });
 
+  it("wraps the connector summary under the top view so it is not cut by the right edge", () => {
+    const small = { ...housing, title: "Connfly DS1071 (Dupont 2,54)", n: 3, cols: 3, grid: [[1, 2, 3]], pitch: 2.54, conf: "high" };
+    const svg = etkDrawPinout({ type: "insTerm", housing: small, fields: { wires: [{ art: "синий", pins: [1] }] } });
+    const lines = [...svg.matchAll(/<text x="545"[^>]*>([^<]*)<\/text>/g)].map((match) => match[1]);
+    expect(lines.join(" ")).toContain("Connfly DS1071 (Dupont 2,54) · 2,54 мм · 3 конт.");
+    expect(lines.length).toBeGreaterThan(2); // подпись «вид сверху…» и сводка в две строки и больше
+    expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(31);
+  });
+
   it("draws the pinout, the housing op and the twist", () => {
     expect(etkDrawPinout({ type: "prsTerm", connector: "XS1", fields: { pinout: true, wires: [{ art: "красный", pins: [2] }] } }))
       .toContain("конт. 2 — красный");
