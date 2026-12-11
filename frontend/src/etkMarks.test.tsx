@@ -4,6 +4,10 @@ import type { Principal, ProjectTechcard } from "./api";
 import { EtkSheet } from "./ProjectEtk";
 import { buildPrintDocumentHtml } from "./print";
 import { etkMarkLabelsPage, etkPrintPages } from "./etkPrint";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 const principal: Principal = { user: { id: "u", email: "t@x.ru", name: "Технолог", department: "" }, roles: [], permissions: {} };
 

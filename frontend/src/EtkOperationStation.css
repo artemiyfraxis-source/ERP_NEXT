@@ -1,0 +1,84 @@
+/* Лист ТК «У станка» (EtkOperationStation.tsx, макет TC-MOCK А.1/А.3): читается с 60–70 см. На 27" слева рисунок, числа
+   и присоединения, справа шаги, проверки и «Сдать»; уже ~1400 px — одна колонка в том же порядке. */
+.etk-st { container-type: inline-size; display: grid; gap: 14px; padding: 0; border: 0; background: none; font-size: 14px; }
+.etk-st-head { display: flex; align-items: flex-start; gap: 12px; }
+.etk-st-head .operation-number { flex: none; width: 34px; height: 34px; font-size: 16px; }
+.etk-st-title { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.etk-st-title h3 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.etk-st-sub { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
+.etk-st-sub b { color: var(--foreground); font-weight: 600; }
+.etk-st-sub .tr-edited { color: var(--tone-warn); }
+.etk-st-actions { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: flex-end; gap: 8px; }
+
+.etk-st-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; align-items: start; }
+.etk-st-main, .etk-st-side { display: grid; gap: 14px; min-width: 0; align-content: start; }
+@container (min-width: 1400px) {
+  .etk-st-body { grid-template-columns: minmax(0, 1.55fr) minmax(460px, 1fr); }
+}
+
+.etk-st-figure { display: grid; gap: 10px; min-width: 0; }
+.etk-st-figure .etk-zoom-figure svg { max-height: 560px; }
+.etk-st-figure .etk-sketch img { max-height: 320px; max-width: 100%; }
+.etk-st-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 14px; align-items: start; }
+
+.etk-st-box { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.etk-st-box h4 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.etk-st-count { margin-left: 6px; color: var(--muted-foreground); font-weight: 400; font-size: 13px; }
+
+.etk-st-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.etk-st-table th, .etk-st-table td { padding: 6px 10px; border-bottom: 1px solid var(--sheet-line); text-align: left; vertical-align: top; white-space: normal; overflow-wrap: anywhere; }
+.etk-st-table thead th { background: var(--table-head); color: var(--table-head-fg); font-size: var(--table-head-size); font-weight: 600; }
+.etk-st-table tbody th { font-size: 14px; font-weight: 400; color: var(--muted-foreground); }
+.etk-st-table .num { text-align: right; white-space: nowrap; }
+.etk-st-numbers .etk-st-value { font-weight: 600; }
+.etk-st-numbers:not(.etk-st-matrix) { table-layout: fixed; }
+.etk-st-numbers:not(.etk-st-matrix) thead th:first-child { width: 34%; }
+.etk-st-placed thead th:nth-child(2) { width: 24%; }
+.etk-st-matrix { margin-top: 10px; }
+.etk-st-matrix tbody th { color: var(--foreground); }
+
+/* Пробел карты — не значение: приглушённо-предупреждающим тоном, технологу закрыть. */
+.etk-st-gap { color: var(--tone-warn); font-weight: 400; font-style: italic; }
+.etk-st-typical { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--chip-warning-bg); color: var(--chip-warning-fg); font-size: 12px; font-weight: 600; }
+.etk-st-warn { color: var(--tone-danger); }
+/* Расчётная норма (пометка «расчётная: …» уже стоит в тексте значения): строка с предупреждающей полосой. */
+tr.etk-st-calc > *, li.etk-st-calc { background: var(--warn-soft); }
+tr.etk-st-calc > :first-child { box-shadow: inset 3px 0 0 var(--warn-border); }
+li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4px; }
+
+.etk-st-steps { display: grid; gap: 4px; margin: 0; padding-left: 28px; font-size: 16px; line-height: 1.45; }
+.etk-st-steps li { padding: 3px 6px; white-space: pre-line; }
+.etk-st-steps li::marker { color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
+.etk-st-tol { display: block; margin-top: 2px; font-size: 14px; color: var(--foreground); font-variant-numeric: tabular-nums; }
+.etk-st-ref { color: var(--muted-foreground); }
+
+.etk-st-checks { table-layout: fixed; }
+.etk-st-checks thead th:nth-child(1) { width: 40%; }
+.etk-st-checks thead th:nth-child(2) { width: 30%; }
+.etk-st-checks tbody th { color: var(--foreground); }
+.etk-st-checks .etk-st-norm { font-weight: 600; }
+.etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
+.etk-st-ctl { display: inline-block; margin-right: 8px; padding: 0 6px; border-radius: 4px; background: var(--chip-danger-bg); color: var(--ctl-text); font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; vertical-align: 1px; }
+
+.etk-st-hand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; padding: 10px 14px; border: 1px solid color-mix(in srgb, var(--primary) 35%, transparent); border-radius: 12px; background: color-mix(in srgb, var(--primary) 7%, var(--card)); font-size: 15px; font-weight: 600; }
+.etk-st-hand-label { color: var(--primary); }
+.etk-st-solder { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; font-size: 14px; }
+
+.etk-st-fold { border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.etk-st-fold > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 10px 14px; cursor: pointer; font-weight: 600; font-size: 14px; }
+.etk-st-fold[open] > summary { border-bottom: 1px solid var(--sheet-line); }
+.etk-st-fold > :not(summary) { margin: 10px 14px 12px; }
+.etk-st-take { font-weight: 400; color: var(--muted-foreground); overflow-wrap: anywhere; }
+.etk-st-take .tr-inv { margin-left: 4px; }
+.etk-st-take .etk-st-gap { margin-left: 4px; }
+.etk-st-safety { white-space: pre-line; font-size: 13px; }
+.etk-st .etk-defects { margin: 0; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+.etk-st .etk-defects > summary { padding: 10px 14px; cursor: pointer; }
+.etk-st .etk-defects > summary h4 { display: inline; margin: 0; font-size: 14px; font-weight: 600; }
+.etk-st .etk-defects > :not(summary) { margin-left: 14px; margin-right: 14px; }
+.etk-st .etk-defects[open] { padding-bottom: 12px; }
+
+@media (pointer: coarse) { .etk-st-fold > summary { min-height: 40px; align-items: center; } }
+.etk-st-pfart { display: grid; gap: 6px; }
+.etk-st-pfart svg, .etk-st-pfart img { display: block; width: 100%; height: auto; max-height: 560px; }
+.etk-st-pfart > div { max-width: 960px; }

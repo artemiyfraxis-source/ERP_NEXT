@@ -88,6 +88,15 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
   return { tolerance: tolerance.join("; "), reference: reference.join("; ") };
 }
 
+/** Ссылка, которая у станка ничего не говорит, — «по КД», «Согласно КД», «по КД / ЭТК», «по ДИ», «по шапке карты»: куда
+ *  смотреть, она не называет. Для «Полного по СТО» ссылка остаётся в `reference` как есть. */
+const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК))*\.?$/i;
+
+/** Текст нормы для листа «У станка»: части через «; » без пустых ссылок («по КД»); ничего не осталось — пусто. */
+export function etkBenchText(text: unknown): string {
+  return str(text).split(/;\s+/).map((part) => part.trim()).filter((part) => part && !VAGUE_REFERENCE.test(part)).join("; ");
+}
+
 /** Шаг — измерение: «Контроль», в допуске которого есть величина, а не только ссылка на норму («IPC … (Раздел 3)»,
  *  «по п. 5.3», «IEC 60352-2»). */
 export function etkIsMeasured(step: Partial<EtkStep> | Row | null | undefined): boolean {
@@ -104,9 +113,24 @@ function withTolerance(value: string, raw: unknown): string {
   return /^±\s?\d/.test(tolerance) && /мм$/.test(tolerance) ? `${value} ${tolerance}` : `${value} мм, допуск ${tolerance}`;
 }
 
-/** Длина реза одной строкой: «170 ±3 мм»; партия разной длины — «180 мм ×3, 200 мм ×1, допуск …»; длины нет — пусто. */
+/** Допуск каждой длины партии, когда сборка ЭТК пишет их разными («150, 300 мм ±3 мм; 600 мм ±5 мм», как cutToleranceFor
+ *  в etkDraw); допуск один на все длины или строка не разобрана — null. */
+function perLengthTolerances(fields: Row, lengths: number[]): string[] | null {
+  const parts = str(fields.cutTolerance).split(";").map((part) => part.trim().match(/^(\d+(?:[.,]\d+)?(?:,\s+\d+(?:[.,]\d+)?)*)\s*мм\s+(.+)$/));
+  if (parts.length < 2 || parts.some((part) => !part)) return null;
+  const own = lengths.map((length) => {
+    const found = parts.find((part) => part![1].split(/,\s+/).some((item) => num(item) === length));
+    return found ? etkTolerance(found[2]) : "";
+  });
+  return own.every((tolerance) => /^±\s?\d/.test(tolerance) && /мм$/.test(tolerance)) ? own : null;
+}
+
+/** Длина реза одной строкой: «170 ±3 мм»; партия разной длины — «180 мм ×3, 200 мм ×1, допуск …», у каждой длины свой
+ *  допуск — при ней («150 ±3 мм ×3, 440 ±4 мм ×7»), а не список длин второй раз; длины нет — пусто. */
 function cutLengthText(fields: Row): string {
   const lengths = etkCutLengths(fields);
+  const own = lengths.length > 1 ? perLengthTolerances(fields, lengths.map((item) => item.length)) : null;
+  if (own) return lengths.map(({ length, count }, index) => `${dec(length)} ${own[index]} ×${dec(count)}`).join(", ");
   if (lengths.length > 1) {
     const tolerance = etkTolerance(fields.cutTolerance);
     return `${lengths.map(({ length, count }) => `${dec(length)} мм ×${dec(count)}`).join(", ")}${tolerance ? `, допуск ${tolerance}` : ""}`;
@@ -481,7 +505,24 @@ function checkTitle(text: string): string {
     const title = head[1].trim().toLocaleLowerCase("ru-RU");
     return title[0].toLocaleUpperCase("ru-RU") + title.slice(1);
   }
-  return (text.match(/^.+?[.!?](?=\s|$)/)?.[0] ?? text).replace(/[.!]$/, "").trim();
+  return firstSentence(text).replace(/[.!]$/, "").trim();
+}
+
+/** Сокращения, после точки которых предложение не кончается: «п. 1.1.1», «рис. 3», «табл. 2», «см. ниже». */
+const ABBREVIATION = /(?:^|[\s(])(?:пп?|рис|табл|разд|прил|см|ст|т)$/i;
+
+/** Первое предложение: точка внутри скобок («(ГОСТ 23594-79, п. 1.1.1)») и после сокращения его не кончает. */
+function firstSentence(text: string): string {
+  let depth = 0;
+  for (let at = 0; at < text.length; at += 1) {
+    const ch = text[at];
+    if (ch === "(") depth += 1;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (!depth && /[.!?]/.test(ch) && (at + 1 === text.length || /\s/.test(text[at + 1])) && !ABBREVIATION.test(text.slice(0, at))) {
+      return text.slice(0, at + 1);
+    }
+  }
+  return text;
 }
 
 function toolName(tool: Row): string {
@@ -511,7 +552,8 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card)): E
       tool,
       // Число шага без пометки расчётной нормы получает её рядом (владелец 10.12.2026: пометка стоит везде у значения).
       // Пометка — к числу шага, только если это и есть расчётное значение своей величины (высота ↔ высота, отрыв ↔ отрыв).
-      norm: own ? norms.find((norm) => norm.note && norm.text === `${own} (${norm.note})`)?.text ?? own : fromFields || split.reference,
+      // Пустая ссылка («Согласно КД») нормой у станка не считается: норма пуста, ссылка — в `reference`.
+      norm: own ? norms.find((norm) => norm.note && norm.text === `${own} (${norm.note})`)?.text ?? own : fromFields || etkBenchText(split.reference),
       reference: split.reference,
       measured: etkIsMeasured(step) || !!fromFields,
       note,

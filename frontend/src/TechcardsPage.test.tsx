@@ -4,6 +4,10 @@ import { TechcardsPage } from "./TechcardsPage";
 import type { Principal, ProjectTechcard } from "./api";
 import { deadlineText, type TechcardRow } from "./techcardsListApi";
 import { capturePrintFrames } from "./testPrintFrames";
+import { etkSheetFullMode } from "./test/etkFullMode";
+
+// Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
+etkSheetFullMode();
 
 const engineer: Principal = {
   user: {

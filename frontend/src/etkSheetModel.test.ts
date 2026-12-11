@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import {
-  ETK_SHORT_STEP_KINDS, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkShortSteps, etkSplitTolerance,
+  ETK_SHORT_STEP_KINDS, etkBenchText, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkShortSteps, etkSplitTolerance,
 } from "./etkSheetModel";
 
 type Row = Record<string, unknown>;
@@ -406,5 +406,31 @@ describe("ревью #1391: числа листа не теряются и не 
     expect(texts({ type: "insMark", code: "PRINT_MARK_TUBE", card: { name: "Печать маркировки" },
       fields: { marks: [{ target: "Ветвь A6", text: "A6", qty: "2", batch: "80", length: "20" }] } }))
       .toEqual(["Напечатать «A6» — 2 шт на изделие, длина 20 мм"]);
+  });
+});
+
+describe("лист «У станка» на демо-карте (TC-D3): что читалось плохо", () => {
+  it("пустая ссылка «по КД» нормой проверки не становится; ссылка остаётся для «Полного по СТО»", () => {
+    expect(etkBenchText("по КД / ЭТК")).toBe("");
+    expect(etkBenchText("Согласно КД; ГОСТ 23592-96")).toBe("ГОСТ 23592-96");
+    expect(etkBenchText("IPC/WHMA-A-620F (Раздел 3)")).toBe("IPC/WHMA-A-620F (Раздел 3)");
+    const op = cutOp();
+    (op.card as { steps: Row[] }).steps = [{ number: "1", kind: "Контроль", text: "Осмотреть трубку.", tolerance: "по КД / ЭТК" }];
+    expect(etkCheckRows(op)[0]).toMatchObject({ norm: "", reference: "по КД / ЭТК", measured: false });
+  });
+
+  it("партия разной длины со своими допусками — допуск при каждой длине, длины не повторяются", () => {
+    const wires = [150, 150, 440, 1000].map((length) => ({ name: "ПВАМ 0,5 черный", art: "ПВАМ 0,5 черный", qty: 1, length }));
+    const op = cutOp({ code: "CUT_WIRE_auto", fields: { wires, lengthKd: "", cutTolerance: "150 мм ±3 мм; 440 мм ±4 мм; 1000 мм ±7 мм", strip: {} } });
+    expect(texts(op)).toContain("Задать длину реза 150 ±3 мм ×2, 440 ±4 мм ×1, 1000 ±7 мм ×1");
+    const shared = cutOp({ code: "CUT_WIRE_auto", fields: { wires, lengthKd: "", cutTolerance: "±3 мм", strip: {} } });
+    expect(texts(shared)).toContain("Задать длину реза 150 мм ×2, 440 мм ×1, 1000 мм ×1, допуск ±3 мм");
+  });
+
+  it("что проверяют — первое предложение целиком, точка «п. 1.1.1» в скобках его не обрывает", () => {
+    const op = cutOp();
+    (op.card as { steps: Row[] }).steps = [{ number: "4", kind: "Контроль",
+      text: "Проверить трубку визуально: надпись соответствует КД (ГОСТ 23594-79, п. 1.1.1) и читается. Изоляция не повреждена.", tolerance: "" }];
+    expect(etkCheckRows(op)[0].what).toBe("Проверить трубку визуально: надпись соответствует КД (ГОСТ 23594-79, п. 1.1.1) и читается");
   });
 });
