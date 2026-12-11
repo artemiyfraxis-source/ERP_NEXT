@@ -444,3 +444,52 @@ def test_the_worker_tick_does_nothing_until_the_owner_switches_it_on(base, monke
 
     monkeypatch.setenv("ETK_AUTO_REVISION", "1")
     assert etk_refresh.refresh_tick(base) == 1 and [item.revision for item in _revisions(base)] == [1, 2]
+
+
+# ── A new «нет распиновки» warning never revises an issued card by itself (coordinator 12.12.2026) ──
+PINOUT = "Операция 3 (INS_terminal_2.00): нет распиновки — Монтаж в разъём X5 «FAN» — SMP-02V-BC: провода без номеров гнёзд (2 из 2)"
+
+
+def _with_warning(monkeypatch, text: str) -> None:
+    real = etk_derive.build_etk
+
+    def build(*args, **kwargs):
+        built = real(*args, **kwargs)
+        return {**built, "warnings": [*built.get("warnings", []), text]}
+
+    monkeypatch.setattr(etk_derive, "build_etk", build)
+
+
+def test_a_new_pinout_warning_alone_leaves_an_issued_card_unchanged(base, monkeypatch):
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, PINOUT)
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised") == 0 and report.count("unchanged") == 1, report.text()
+    row = _row(base)
+    assert row.revision == 1 and PINOUT not in (row.document.get("warnings") or [])
+    assert len(_revisions(base)) == 1
+
+
+def test_a_pinout_warning_with_another_change_is_revised_and_carries_the_warning(base, monkeypatch):
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, PINOUT)
+    _set_depth(base, "0,9")
+
+    report = run_refresh(base, now=T1)
+
+    assert report.count("revised") == 1, report.text()
+    row = _row(base)
+    assert row.revision == 2 and PINOUT in row.document["warnings"]
+
+
+def test_any_other_new_warning_still_revises_the_card(base, monkeypatch):
+    _store(base, _derive(base))
+    _settle(base)
+    _with_warning(monkeypatch, WARNED)
+
+    assert run_refresh(base, now=T1, everything=True).count("revised") == 1
+

@@ -45,7 +45,7 @@ from sqlalchemy.orm.exc import StaleDataError
 from app.modules.references.infrastructure import SqlAlchemyReferencesUnitOfWork
 from app.modules.references.coax_vswr import STATUS_OK, assembly_loss_norm
 from app.modules.techcards import etk_derive
-from app.modules.techcards.etk_builder import EQUIPMENT_ID
+from app.modules.techcards.etk_builder import EQUIPMENT_ID, NO_PINOUT_WARNING
 from app.modules.techcards.etk_derive import BUILD_FAILED, MISSING_OPERATION, NO_INPUTS, ROUTE_NOT_APPLIED, TEMPLATE_CHANGED
 from app.modules.techcards.infrastructure import ProjectTechcardRow, RefreshRequestRow, SqlAlchemyTechcardsUnitOfWork
 from app.modules.techcards.project_cards import (
@@ -288,6 +288,10 @@ def evaluate(
     else:
         note = None if (card.review_note or "").startswith(NOTE_PREFIX) else card.review_note
     changes = etk_derive.document_diff(without_identity(card.document), without_identity(document), norm_loss=norm_loss_db)
+    if _only_new_pinout_warnings(card.document, document, changes):
+        # 12.12.2026 (coordinator): a new «нет распиновки» warning alone never issues a revision by itself — no bulk rewrite
+        # of issued cards, no ТД set. It shows on the next manual build, «Пересобрать» or issue.
+        changes = []
     renamed = False
     if rename_reason and not changes and not hard:
         changes = etk_derive.title_diff(without_identity(card.document), without_identity(document))
@@ -311,6 +315,21 @@ def evaluate(
         diff={"changes": changes, "reason": reason})
     return updated, revision, CardResult(
         card.id, label, "revised", tuple(changes), tuple(hard), updated.revision)
+
+
+def _only_new_pinout_warnings(old: Mapping[str, Any] | None, new: Mapping[str, Any], changes: list[dict[str, str]]) -> bool:
+    """The whole difference is the `warnings` list, and every added warning is the pinout one (`NO_PINOUT_WARNING`);
+    nothing was removed."""
+    if not changes or any(item["field"] != "Предупреждения сборки" for item in changes):
+        return False
+    before = [str(item) for item in (old or {}).get("warnings") or []]
+    after = [str(item) for item in new.get("warnings") or []]
+    added = list(after)
+    for item in before:
+        if item not in added:
+            return False
+        added.remove(item)
+    return bool(added) and all(NO_PINOUT_WARNING in item for item in added)
 
 
 def norm_loss_db(norm: Mapping[str, Any]) -> float | None:
