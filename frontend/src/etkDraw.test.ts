@@ -420,13 +420,28 @@ describe("etkDraw* sketches", () => {
   });
 
   it("draws the crimp only for prsTerm with the crimp height field", () => {
-    const missing = etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "" } });
+    const checks = { steps: [{ kind: "Контроль", text: "Измерить высоту обжима по жиле микрометром." }, { kind: "Контроль", text: "Испытание на разрыв: усилие отрыва не менее нормы." }] };
+    const missing = etkDrawCrimp({ type: "prsTerm", card: checks, fields: { crimpHeight: "", pullForce: "" } });
     expect(missing).toContain("Высота обжима по жиле: ⚠ нет нормы");
     expect(missing).toContain("Отрыв: ⚠ нет нормы");
     expect(missing).toContain("<title>Нет нормы обжима в справочнике терминалов для этого сечения</title>");
     expect(missing).not.toMatch(/БД\.|нет в БД|>Отрыв: —</);
     expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "", pullForce: "40" } })).toContain("Отрыв: ≥ 40 Н<");
     expect(etkDrawCrimp({ type: "prsTerm", fields: {} })).toBe("");
+  });
+
+  it("warns «нет нормы» only for a parameter the card measures; the unmeasured one is not drawn", () => {
+    // Предизолированный наконечник: в карте только усилие отрыва и осмотр, высоту не меряют.
+    const card = { steps: [{ kind: "Контроль", text: "Испытание на разрыв: усилие отрыва не менее нормы." }, { kind: "Контроль", text: "ВИЗУАЛЬНЫЙ КОНТРОЛЬ: оболочка не повреждена." }] };
+    const svg = etkDrawCrimp({ type: "prsTerm", card, fields: { crimpHeight: "", pullForce: "" } });
+    expect(svg).toContain("Отрыв: ⚠ нет нормы");
+    expect(svg).not.toContain("Высота обжима");
+    expect(svg).not.toContain('data-role="extension"');
+    const none = etkDrawCrimp({ type: "prsTerm", card: { steps: [{ kind: "Контроль", text: "Осмотр." }] }, fields: { crimpHeight: "", pullForce: "" } });
+    expect(none).not.toContain("нет нормы");
+    expect(none).not.toContain("Отрыв");
+    // Норма есть — подпись остаётся, меряют её или нет.
+    expect(etkDrawCrimp({ type: "prsTerm", fields: { crimpHeight: "0,9", pullForce: "" } })).toContain("Высота обжима по жиле: 0,9 мм");
   });
 
   it("marks a calculated crimp norm with «расч.» next to the value and leaves a table norm unmarked", () => {
@@ -463,6 +478,28 @@ describe("etkDraw* sketches", () => {
     expect(lines.join(" ")).toContain("Connfly DS1071 (Dupont 2,54) · 2,54 мм · 3 конт.");
     expect(lines.length).toBeGreaterThan(2); // подпись «вид сверху…» и сводка в две строки и больше
     expect(Math.max(...lines.map((line) => line.length))).toBeLessThanOrEqual(31);
+  });
+
+  it("wraps a long housing caption inside the figure and shifts the drawing down", () => {
+    const long = { ...housing, art: "SMP-04V-BC", title: "JST SM (розетка), серия с длинным названием для проверки переноса подписи", n: 4, cols: 4, grid: [[1, 2, 3, 4]], pitch: 2.5, conf: "high", body: null,
+      roof: { kind: "latch", at: "ends", src: "JST" }, mate: { lock: "catch" } } as unknown as EtkHousing;
+    const svg = etkDrawPinout({ type: "insTerm", housing: long, fields: { wires: [{ art: "синий", pins: [1] }] } });
+    const lines = [...svg.matchAll(/<text x="20" y="(?:16|28)" font-size="11" fill="#5f7470">([^<]*)</g)].map((hit) => hit[1]);
+    expect(lines.length).toBeGreaterThan(1);
+    lines.forEach((line) => expect(Array.from(line).length).toBeLessThanOrEqual(100));
+    expect(lines.join(" ")).toContain("вид со стороны проводов");
+    const short = etkDrawPinout({ type: "insTerm", housing, fields: { wires: [{ art: "синий", pins: [1] }] } });
+    expect(short.match(/<text x="20" y="28" font-size="11"/g) ?? []).toHaveLength(0);
+  });
+
+  it("names the housing cavities without a wire «пусто» in the legend, only when the cavity count is known", () => {
+    const four = { ...housing, n: 4, cols: 4, grid: [[1, 2, 3, 4]] };
+    const svg = etkDrawPinout({ type: "insTerm", housing: four, fields: { wires: [{ art: "синий", pins: [1, 3] }] } });
+    expect(svg).toContain("конт. 2 — пусто");
+    expect(svg).toContain("конт. 4 — пусто");
+    expect(svg).not.toContain("конт. 1 — пусто");
+    const unknown = etkDrawPinout({ type: "insTerm", housing: { ...housing, n: undefined }, fields: { wires: [{ art: "синий", pins: [1] }] } });
+    expect(unknown).not.toContain("пусто");
   });
 
   it("draws the pinout, the housing op and the twist", () => {
