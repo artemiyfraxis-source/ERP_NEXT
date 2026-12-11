@@ -314,3 +314,16 @@ def test_more_pages_than_one_job_takes_names_the_page_limit_not_copies():
     with pytest.raises(WarehouseValidationError, match="В одном задании не больше 100 страниц"):
         document_print.enqueue_all(None, machine_id="m", printer="p", parts=[(_pdf(*[A4] * 101), "t", "k", "f")],
                                    source="upload", copies=1, actor=None, now=datetime(2026, 12, 9), color=False)
+
+
+def test_an_excluded_kb_is_not_offered_for_printing(stand):
+    client, _sessions = stand
+    _attach("КБ1", "СБ.pdf", _pdf(A4))
+    gone = _attach("КБ2", "СБ2.pdf", _pdf(A4))
+    with app.state.techcards_uow_factory() as uow:
+        card = uow.kitsets.get(PROJECT)
+        uow.kitsets.save(card.excluded("КБ2", reason="Заказчик отказался", who="Технолог", now=NOW))
+        uow.commit()
+    data = client.get(URL).json()
+    assert [item["index"] for item in data["assemblies"]] == ["КБ1", "КБ10"]
+    assert _print(client, [gone]).status_code >= 400

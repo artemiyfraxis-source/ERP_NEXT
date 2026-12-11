@@ -216,8 +216,9 @@ def kitsets(
         rows.append({
             "project": kitset.project, "customer": kitset.customer, "calc_source": kitset.calc_source,
             "updated_at": kitset.updated_at, "updated_by": kitset.updated_by,
-            "assemblies": len(kitset.assemblies), "lines": kitset.lines,
-            "kbs": [assembly.index for assembly in kitset.assemblies],
+            "assemblies": len(kitset.live_assemblies), "lines": kitset.lines,
+            "kbs": [assembly.index for assembly in kitset.live_assemblies],
+            "excluded_kbs": [item.item_index for item in kitset.exclusions if item.active],
             "status": stage.status, "kb_stages": [_kb_stage(item) for item in stage.kits], "blocker": blocker,
             **markers.payload(),
             **extra[kitset.project].payload(),
@@ -365,6 +366,14 @@ def _kitset(request: Request, project: str) -> Kitset:
     return kitset
 
 
+def _excluded_json(kitset: Kitset, index: str) -> dict[str, str] | None:
+    """«КБ снята с заказа»: who / when / why of the open exclusion of the КБ; None — the КБ is in the order."""
+    row = kitset.exclusion(index)
+    if row is None:
+        return None
+    return {"who": row.excluded_by, "at": row.excluded_at.isoformat(), "reason": row.reason}
+
+
 def _card(request: Request, kitset: Kitset) -> dict:
     facts = _project_facts(request, kitset)
     stage, blocker = flow.kitset_stages([kitset], facts)[kitset.project]
@@ -399,6 +408,7 @@ def _card(request: Request, kitset: Kitset) -> dict:
         "assemblies": [{
             "index": assembly.index, "name": assembly.name, "run": _number(assembly.run),
             "run_manual": assembly.run_manual,
+            "excluded": _excluded_json(kitset, assembly.index),
             "item": item_id(kitset.project, assembly.index),
             "stage": _kb_stage(stage_of[assembly.index]) if assembly.index in stage_of else None,
             "techcard": cards.get(assembly.index),
@@ -786,7 +796,11 @@ def issue_state(
     if factory is None:
         raise HTTPException(status_code=503, detail="База ERP не настроена")
     kitset = _kitset(request, project)
-    return {"project": kitset.project, "assemblies": flow.kitset_issue_state(kitset, factory)}
+    rows = flow.kitset_issue_state(kitset, factory)
+    # A КБ снятая с заказа may be absent from the rows (the reader omits it): then there is nothing to mark.
+    return {"project": kitset.project, "assemblies": [
+        {**row, "excluded": _excluded_json(kitset, str(row.get("index", "")))} for row in rows
+    ]}
 
 
 @router.post("/{project}/issue")
@@ -866,7 +880,7 @@ def _stage_state(request: Request, kitset: Kitset, kb: str = "", value: str = ""
     return flow.load_project_stage_state(
         kitset.project, production=factory, techcards=techcards_factory(request),
         fulfillment=fulfillment_factory(request), shipping=shipping_factory(request),
-        item_indexes=[assembly.index for assembly in kitset.assemblies], kb=kb, value=value,
+        item_indexes=[assembly.index for assembly in kitset.live_assemblies], kb=kb, value=value,
     )
 
 
@@ -974,7 +988,7 @@ def change_status(
     kitset = _kitset(request, project)
     stage = payload.action == flow.PROJECT_STATUS and payload.value not in PROJECT_TERMINALS
     result = _run(lambda: flow.change_project_status(flow.ChangeProjectStatusCommand(
-        project=kitset.project, item_indexes=tuple(assembly.index for assembly in kitset.assemblies),
+        project=kitset.project, item_indexes=tuple(assembly.index for assembly in kitset.live_assemblies),
         action=payload.action, value=payload.value,
         text=(payload.reason or payload.text) if stage else payload.text, actor=principal.actor, now=now,
         preview_token=payload.preview_token if stage else "", field=payload.field,
