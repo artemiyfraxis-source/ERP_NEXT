@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "./fixtures/ds1071OpenEndKb2.json";
 import coaxFixture from "./__fixtures__/coaxSerialEtk.json";
 import {
-  ETK_SHORT_STEP_KINDS, etkBenchText, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkShortSteps, etkSplitTolerance,
+  ETK_SHORT_STEP_KINDS, etkBenchText, etkCheckRows, etkHandoff, etkIsMeasured, etkOpKind, etkOpLabel, etkOpShortLabel, etkShortSteps, etkSplitTolerance,
 } from "./etkSheetModel";
 
 type Row = Record<string, unknown>;
@@ -557,5 +557,19 @@ describe("числа резки (TC-D3, второй круг)", () => {
     expect(texts(pins(4)).some((text) => text.startsWith("Гнёзда:"))).toBe(true);
     expect(texts(pins(5)).some((text) => text.startsWith("Гнёзда:"))).toBe(false);
     expect(texts(pins(5))[0]).toMatch(/по таблице присоединений/);
+  });
+});
+
+describe("etkOpShortLabel — короткая строка оглавления", () => {
+  it("keeps action and object, drops the lists, quoted marks and dimensions", () => {
+    expect(etkOpShortLabel("Печать маркировки на трубке TP80E — «USB.PWR» Ø 6 × 15 мм, «FRX.663К.2.КБ7.{№}» Ø 6 × 30 мм")).toBe("Печать маркировки на трубке TP80E");
+    expect(etkOpShortLabel("Надеть ТТК X4 «A6» — ТТК 12/4")).toBe("Надеть ТТК X4");
+    expect(etkOpShortLabel("Резка трубки ТВ-50 ПВХ 8мм, 120 мм")).toBe("Резка трубки ТВ-50 ПВХ");
+    expect(etkOpShortLabel("Автомат резка + опрессовка · НВ4 0,5 красный, 320 мм · T-01 / лужение")).toBe("Автомат резка + опрессовка");
+  });
+  it("leaves a short label as it is and never returns an empty line", () => {
+    expect(etkOpShortLabel("Резка трубок ТУТ")).toBe("Резка трубок ТУТ");
+    expect(etkOpShortLabel("Монтаж терминалов в колодку X1")).toBe("Монтаж терминалов в колодку X1");
+    expect(etkOpShortLabel("«A6»")).toBe("«A6»");
   });
 });

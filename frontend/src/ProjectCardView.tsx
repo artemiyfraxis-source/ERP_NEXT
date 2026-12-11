@@ -24,6 +24,7 @@ import { DeadlineWindow } from "./ProjectEditWindows";
 import { ItemDeliveryWindow } from "./ProjectData";
 import { PendingLesson } from "./AssemblyDrafts";
 import { PageWindow } from "./PageWindow";
+import { EtkWindowHead } from "./EtkSheetShell";
 import { EtkSheet, GeneratorPane, useCardSetupUnits, useTechcard } from "./ProjectEtk";
 import { AutoTextarea } from "./AutoTextarea";
 import { formatDay, formatMoment } from "./format";
@@ -105,10 +106,7 @@ function TcTab({ assembly, principal, rebuild, changed, builtId }: { assembly: K
       onChange={onChange} /></div>
     {windowed && <PageWindow label={`Лист ТК ${card.project} · ${card.item_index}`} size="table" close={close}>
       <div className="panel tc-window">
-        {!editing && <header className="manual-stock-head tc-window-head">
-          <div className="tc-window-title"><h2>{`Лист ТК ${card.project} · ${card.item_index}`}</h2>{card.product_name && <span className="muted">{card.product_name}</span>}</div>
-          <div className="tc-window-acts"><StatusChip status={card.status} /><button type="button" className="tc-win-x" aria-label="Закрыть" title="Закрыть (Esc)" onClick={close}>×</button></div>
-        </header>}
+        {!editing && <EtkWindowHead card={card} close={close} />}
         <article className="project-etk tc-etk">
           <EtkSheet card={card} principal={principal} compactHead onRebuild={() => { dirty.current = false; setWindowed(false); rebuild(); }} setupUnits={setupUnits} onChange={onChange}
             onDirtyChange={(value) => { dirty.current = value; }} onEditingChange={setEditing} />
