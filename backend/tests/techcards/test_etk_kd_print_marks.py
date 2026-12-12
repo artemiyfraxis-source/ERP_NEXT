@@ -50,7 +50,7 @@ def test_kd_marks_print_on_tp80e_with_the_consumable_in_metres():
     assert [(mark["text"], mark["material"], mark["length"], mark["batch"]) for mark in cut["fields"]["marks"]] == [
         ("SA2.OUT", T32, "15", "500"), ("02.201", T6, "15", "500"), (SERIAL, T6, "30", "500")]
     steps = [step["text"] for step in cut["card"]["steps"]]
-    assert steps[0] == f"Маркировка по КД на трубке: «SA2.OUT» — {T32}, 15 мм; «02.201» — {T6}, 15 мм; «{SERIAL}» — {T6}, 30 мм"
+    assert steps[0] == f"Маркировка на трубке: «SA2.OUT» — {T32}, 15 мм; «02.201» — {T6}, 15 мм; «{SERIAL}» — {T6}, 30 мм"
     assert [step["number"] for step in cut["card"]["steps"]] == [str(i) for i in range(1, len(steps) + 1)]
 
 
