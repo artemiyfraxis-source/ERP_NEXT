@@ -57,7 +57,7 @@ import { etkIsMeasured, etkOpShortLabels, etkSplitTolerance } from "./etkSheetMo
 import { EtkFigureZoom } from "./EtkFigureZoom";
 import { CableArt } from "./RouteCanvas";
 import { EtkPfSchemeHost } from "./EtkPfSchemeHost";
-import { pfProgress, pfProgressSummary } from "./pfProgress";
+import { activeTasks, pfProgress, pfProgressSummary } from "./pfProgress";
 import type { PfBlockProgress } from "./PfScheme";
 import "./pfProgress.css";
 import { pfNumbers } from "./pfNumbering";
@@ -907,7 +907,7 @@ function EtkStripSizes({ card, operation, onSaved, onStart, onDirty }: { card: P
  *  «← →» по маршруту и правка операции (SUPPLYMAP renderEtk_).
  *  В задании монтажника (`task`) — только операция задания: без списка операций слева, без «← Назад / Далее» и
  *  полосы маршрута (владелец 13.10: «слева не должно быть следующих операций»). */
-function EtkView({ card, principal, taskIds, progress, canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
+function EtkView({ card, principal, taskIds, progress, progressTasks = [], canEdit, canSizes = false, canTemplate = false, onSaved, onRouteSaved, onAction, onDirty, onEditing, sketches, onSketches, sketchUrl, focus, task = false, bench = false, units, setupUnits, machineActions, machineError, allowMachineLoad = true, shell, onPrintSheet, headMenu }: {
   allowMachineLoad?: boolean;
   /** Лист с вкладками (не задание и не стол монтажника): «Операции» — оглавление и операция, «Схема ПФ» — схема; остальные вкладки ведёт `EtkSheet`. */
   shell?: {
@@ -925,6 +925,8 @@ function EtkView({ card, principal, taskIds, progress, canEdit, canSizes = false
   principal?: Principal; taskIds?: Record<string, string>;
   /** Ход производства по ключам блоков схемы (pfProgress); нет заданий — схема без хода. */
   progress?: Record<string, PfBlockProgress>;
+  /** Действующие задания, по которым считан ход, — их номера называет строка над схемой. */
+  progressTasks?: ProductionTask[];
   card: ProjectTechcard; canEdit: boolean; canTemplate?: boolean; onSaved: (updated: ProjectTechcard, template?: boolean) => void; onRouteSaved: (updated: ProjectTechcard) => void;
   /** Идёт правка операции: она на месте листа, остальное на листе скрыто. */
   onEditing?: (editing: boolean) => void;
@@ -1089,7 +1091,7 @@ function EtkView({ card, principal, taskIds, progress, canEdit, canSizes = false
     />;
 
   // Вкладка «Схема ПФ»: схема или правка ПФ — выбор в EtkPfSchemeHost.
-  const progressLine = route && progress ? pfProgressSummary(progress, route.blocks.length) : "";
+  const progressLine = route && progress && !task ? pfProgressSummary(progress, route.blocks.length, progressTasks) : "";
   const navigation = grouped && route ? <>{progressLine && <p className="pf-progress-line" aria-label="Ход производства">{progressLine}</p>}<EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
     title={pfTitle} opNote={etkOpNote} art={art} onOpenPf={principal ? setPfDoc : undefined}
     taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
@@ -1243,7 +1245,9 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     }).catch(() => undefined);
     return () => { live = false; };
   }, [seeTasks, card.project, card.item_index]);
-  const hasProgress = task ? Boolean(progressTask) : cardTasks.length > 0;
+  // Лист ТК — документ: ход только по действующим заданиям карточки; окно задания — именно это задание.
+  const current = useMemo(() => activeTasks(cardTasks), [cardTasks]);
+  const hasProgress = task ? Boolean(progressTask) : current.length > 0;
   useEffect(() => {
     if (!hasProgress) return;
     let live = true;
@@ -1253,8 +1257,8 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
     return () => { live = false; };
   }, [hasProgress]);
   const progress = useMemo(() => (!hasProgress ? undefined
-    : task ? pfProgress([progressTask as ProductionTask], { taskId: progressTask?.id, names }) : pfProgress(cardTasks, { names })),
-  [hasProgress, task, progressTask, cardTasks, names]);
+    : task ? pfProgress([progressTask as ProductionTask], { taskId: progressTask?.id, names }) : pfProgress(current, { names })),
+  [hasProgress, task, progressTask, current, names]);
   const canEdit = principal.permissions.techcards === "edit";
   // «ЭТК: правка размеров» also needs «Техкарты проектов» on view (backend techcards/api.py edit_project_etk_sizes).
   const canSizes = canEdit || (principal.permissions.etksizes === "edit" && principal.permissions.techcards === "view");
@@ -1438,7 +1442,7 @@ export function EtkSheet({ card, principal, title, focus, progressTask, task = f
       <EtkModeSwitch />
     </div>}
     </div>
-    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} progress={progress} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
+    <EtkView key={card.id} shell={shellOn ? { tab, setTab, prefix: tabsId, schemeTop: harness, footer: compactHead, onPosition: setPosition } : undefined} card={card} principal={task ? undefined : principal} taskIds={seeTasks ? taskIds : undefined} progress={progress} progressTasks={current} canEdit={canEdit} canSizes={canSizes} canTemplate={principal.permissions.erptctpl === "edit"} focus={focus} task={task} bench={bench} units={units} setupUnits={setupUnits} machineActions={machineActions} machineError={machineError} allowMachineLoad={allowMachineLoad} sketches={sketches} onSketches={sketchesChanged} sketchUrl={source.url} onPrintSheet={canPrint && list.length > 0 ? (position) => printSheets([position]) : undefined} headMenu={headTools}
       onAction={() => { setNotice(""); setError(""); }}
       onDirty={onDirtyChange ? onDirty : undefined}
       onEditing={editingChanged}

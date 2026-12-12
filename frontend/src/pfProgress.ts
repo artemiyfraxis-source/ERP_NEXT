@@ -2,10 +2,14 @@
 // кто и с какого дня. Считается по операциям заданий карточки (`stage_key` операции = ключ блока схемы), нового API нет.
 //
 // Правило для нескольких заданий одной карточки:
-//  • окно открыто из задания (`taskId`) — считается только это задание;
-//  • иначе (лист ТК) — все задания карточки, кроме отменённых; по блоку берутся его операции, которые ещё не
-//    выполнены, и штуки суммируются; все операции блока выполнены — блок «сделано» (штуки — сумма по ним).
+//  • окно открыто из задания (`taskId`) — считается только это задание (даже выполненное: о нём и спросили);
+//  • иначе (лист ТК — это документ, а не состояние прошлой работы) — только действующие задания карточки
+//    (`activeTasks`: статус «Запущено»); нет действующих — хода нет совсем. По блоку берутся его операции, которые
+//    ещё не выполнены, и штуки суммируются; все операции блока выполнены — блок «сделано» (штуки — сумма по ним).
 //  Отменённое задание не учитывается никогда.
+//
+// Статусы задания в API (`production/domain.py` `ProductionStatus`): «Запущено» — действующее; «Отменено» и
+// «Выполнено» — нет. Других значений сервер не отдаёт; незнакомый статус на листе ТК тоже не считается действующим.
 import type { ProductionOperation, ProductionTask } from "./api";
 import { formatDayMonth } from "./format";
 import type { PfBlockProgress } from "./PfScheme";
@@ -69,6 +73,11 @@ function whoOf(entries: ProductionOperation[], state: PfBlockProgress["state"], 
   return [text, from].filter(Boolean).join(" · ");
 }
 
+/** Действующие задания карточки для листа ТК: только «Запущено», без будущих заданий доски (`pending`). */
+export function activeTasks(tasks: readonly ProductionTask[]): ProductionTask[] {
+  return tasks.filter((task) => task && task.status === "Запущено" && !task.pending);
+}
+
 /** Состояние каждого блока, у которого есть операция в заданиях карточки; блока без задания в ответе нет. */
 export function pfProgress(tasks: readonly ProductionTask[], options: PfProgressOptions = {}): Record<string, PfBlockProgress> {
   const names = options.names ?? {};
@@ -99,13 +108,19 @@ export function pfProgress(tasks: readonly ProductionTask[], options: PfProgress
   return result;
 }
 
-/** «сделано 2 из 6 ПФ · в работе 1 · ждёт 3» — над схемой; пусто, пока ход известен не по всем блокам. */
-export function pfProgressSummary(progress: Readonly<Record<string, PfBlockProgress>>, blocks: number): string {
+/** «сделано 2 из 6 ПФ · в работе 1 · ждёт 3» — над схемой; пусто, пока ход известен не по всем блокам.
+ *  С `tasks` (действующие задания) строка называет их: «Задание ПЗ-0101: …», «Задания ПЗ-0101, ПЗ-0104 (всего 80 шт): …». */
+export function pfProgressSummary(progress: Readonly<Record<string, PfBlockProgress>>, blocks: number, tasks: readonly ProductionTask[] = []): string {
   const states = Object.values(progress);
   if (!blocks || states.length < blocks) return "";
   const count = (...wanted: Array<PfBlockProgress["state"]>) => states.filter((item) => wanted.includes(item.state)).length;
   const parts = [`сделано ${count("done")} из ${blocks} ПФ`];
   if (count("work")) parts.push(`в работе ${count("work")}`);
   if (count("wait", "none")) parts.push(`ждёт ${count("wait", "none")}`);
-  return parts.join(" · ");
+  const text = parts.join(" · ");
+  if (!tasks.length) return text;
+  const numbers = tasks.map((task) => task.number).join(", ");
+  if (tasks.length === 1) return `Задание ${numbers}: ${text}`;
+  const total = tasks.reduce((sum, task) => sum + toNumber(task.quantity), 0);
+  return `Задания ${numbers} (всего ${total} шт): ${text}`;
 }
