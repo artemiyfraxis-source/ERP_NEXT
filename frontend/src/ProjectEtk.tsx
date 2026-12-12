@@ -1016,7 +1016,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
   // Задание монтажника: схема ПФ под схемой Э4, сразу видна (владелец 20.10: «ему нужна схема ПФ и подсвечивание на том
   // этапе, где он»): его ПФ раскрыт и в рамке, его операции подсвечены; операции из схемы не открываются — только свои.
   const taskScheme = task && route ? <EtkRouteDiagram route={route} list={list} batch={parts} current={several[0] ?? index + 1}
-    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} /> : null;
+    marked={several.length ? several : [index + 1]} title={pfTitle} opNote={etkOpNote} art={art} zoomKey={card.id} /> : null;
   // Куда какой провод: разъёмы только операций этого ПФ (Василий 01.12: «не нашёл, в какой контакт идёт провод»).
   const pfOps = several.length ? several : route?.blocks.find((block) => block.ops.includes(index + 1))?.ops ?? [index + 1];
   const pinRows = task ? etkPfPinRows(pfOps.map((position) => list[position - 1]).filter(Boolean)) : [];

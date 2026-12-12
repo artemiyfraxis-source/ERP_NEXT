@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { PfScheme, pfMinutes, pfZoomStorageKey, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
+import { PfScheme, pfMinutes, pfSizesSame, pfZoomStorageKey, type PfBlockContext, type PfSchemeGeometry } from "./PfScheme";
 import { PF_FIXTURE_17, PF_FIXTURE_6, type PfFixture } from "./pfSchemeFixtures";
 
 /* Схема ПФ для чтения (TC-E T2, макеты TC-MOCK 01/02/05): выбор и подсветка, «Вписать», свёрнутые блоки большой
@@ -35,17 +35,17 @@ describe("PfScheme — reading the scheme", () => {
     const first = box(/^ПФ 1 /);
     expect(first).toHaveClass("kit");
     expect(within(first).getByText("1,2 мин")).toBeInTheDocument();
-    expect(first.querySelector(".pfs-bsub")).toHaveTextContent(/^комплект · ×\d+ на изделие$/);
+    expect(first.querySelector(".pfs-bsub")).toHaveTextContent("комплект · ×6 на ПФ 3");
     expect(within(first).getByRole("list", { name: "Операции ПФ 1" })).toHaveTextContent("01Резка и обжим 6 проводов");
     expect(box(/^ПФ 6 /)).toHaveClass("final");
     // Сводка как в макете: ПФ, операции, минуты на изделие (rolled_minutes изделия, как считает сервер) и на тираж.
     expect(container.querySelector(".pfs-sum")).toHaveTextContent(/^6 ПФ · 14 операций · 31 мин на изделие · 20 ч 44 мин на тираж$/);
     // Подписи на стрелках — что передаётся; стрелки комплекта пунктиром.
-    expect([...container.querySelectorAll(".pfs-label")].map((label) => label.textContent)).toEqual(expect.arrayContaining(["6 проводов", "трубки ТУТ", "метка A6", "оплётка"]));
+    expect([...container.querySelectorAll(".pfs-label")].map((label) => label.textContent)).toEqual(expect.arrayContaining(["6 проводов ×6", "трубки ТУТ", "метка A6", "оплётка"]));
     expect(container.querySelectorAll(".pfs-edge.kit").length).toBeGreaterThan(0);
     // Подписи есть — в легенде строка о них; «×6» у комплекта — значение самой схемы (стрелка «на изделие ×6»).
     expect(container.querySelector(".pfs-legend")).toHaveTextContent("подпись у стрелки — что передаётся");
-    expect(first.querySelector(".pfs-bsub")).toHaveTextContent("комплект · ×6 на изделие");
+    
     expect(box(/^ПФ 2 /).querySelector(".pfs-bsub")).toHaveTextContent(/^комплект$/);
     expect(box(/^ПФ 3 /).querySelector(".pfs-bsub")).toBeNull();
     // Боковой прокрутки и «‹ ›» больше нет.
@@ -106,9 +106,11 @@ describe("PfScheme — reading the scheme", () => {
     fireEvent.wheel(canvas, { deltaY: -200, clientX: 300, clientY: 200 });
     expect(Number(percent()!.replace(/\D/g, ""))).toBeGreaterThan(Number(fit!.replace(/\D/g, "")));
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
+    // Масштаб пишется в браузер после конца жеста (или при закрытии схемы), не на каждый шаг.
+    expect(window.localStorage.getItem(pfZoomStorageKey("card"))).toBeNull();
+    unmount();
     const stored = window.localStorage.getItem(pfZoomStorageKey("card"));
     expect(stored).not.toBeNull();
-    unmount();
     const again = render(scheme(PF_FIXTURE_6, { zoomKey: "card" }));
     expect(again.container.querySelector(".pfs-zoom-now")!.textContent).toBe(`${Math.round(Number(stored) * 100)} %`);
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
@@ -227,6 +229,37 @@ describe("PfScheme — pass-through API for the next TC-E tasks", () => {
     expect(shown).toEqual(["ПФ 3 · Сросток С1", "ПФ 4 · Ветвь A6", "ПФ 6 · Жгут ЖД-1"]);
     expect(within(box(/^ПФ 4 /)).getByText("ваше задание")).toBeInTheDocument();
     expect(within(box(/^ПФ 4 /)).queryByRole("button", { name: /^08/ })).toBeNull();
+  });
+});
+
+describe("zoom memory per card", () => {
+  it("two cards do not share the zoom; a card without a key remembers nothing", () => {
+    canvasSize(1300, 560);
+    const first = render(scheme(PF_FIXTURE_17, { zoomKey: "card-17:card" }));
+    const fit17 = first.container.querySelector(".pfs-zoom-now")!.textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
+    fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
+    const zoomed = first.container.querySelector(".pfs-zoom-now")!.textContent;
+    expect(zoomed).not.toBe(fit17);
+    first.unmount();
+    const other = render(scheme(PF_FIXTURE_6, { zoomKey: "card-6:card" }));
+    const fit6 = other.container.querySelector(".pfs-zoom-now")!.textContent;
+    other.unmount();
+    const plain = render(scheme(PF_FIXTURE_6));
+    expect(plain.container.querySelector(".pfs-zoom-now")!.textContent).toBe(fit6);
+    plain.unmount();
+    expect(render(scheme(PF_FIXTURE_17, { zoomKey: "card-17:card" })).container.querySelector(".pfs-zoom-now")!.textContent).toBe(zoomed);
+    expect(window.localStorage.getItem(pfZoomStorageKey("card-6:card"))).toBeNull();
+  });
+});
+
+describe("pfSizesSame", () => {
+  it("treats sub-pixel jitter as the same geometry, so the scheme does not re-measure forever", () => {
+    const a = new Map([["b1", { height: 120 }], ["b2", { height: 80 }]]);
+    expect(pfSizesSame(a, new Map([["b1", { height: 120.5 }], ["b2", { height: 80 }]]))).toBe(true);
+    expect(pfSizesSame(a, new Map([["b1", { height: 121.5 }], ["b2", { height: 80 }]]))).toBe(false);
+    expect(pfSizesSame(a, new Map([["b1", { height: 120 }]]))).toBe(false);
+    expect(pfSizesSame(a, new Map([["b1", { height: 120 }], ["b3", { height: 80 }]]))).toBe(false);
   });
 });
 

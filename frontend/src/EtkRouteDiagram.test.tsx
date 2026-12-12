@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute } from "./api";
 import { EtkRouteDiagram } from "./EtkRouteDiagram";
@@ -24,7 +24,7 @@ const list = [
 ];
 
 const diagram = (extra: Partial<Parameters<typeof EtkRouteDiagram<(typeof list)[number]>>[0]> = {}) => <EtkRouteDiagram route={route} list={list} batch={100} current={1}
-  onPick={() => undefined} title={(operation) => operation.title} art={() => null} {...extra} />;
+  onPick={() => undefined} title={(operation) => operation.title} art={() => null} zoomKey="c1" {...extra} />;
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
@@ -34,14 +34,15 @@ describe("EtkRouteDiagram zoom", () => {
     const first = render(diagram());
     fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
     expect(first.container.querySelector(".pfs-zoom-now")).toHaveTextContent("110 %");
-    expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBe("1.1");
     expect((first.container.querySelector(".pfs-world") as HTMLElement).style.transform).toContain("scale(1.1)");
     first.unmount();
+    // Ключ — карточка и вид; пишется после жеста или при закрытии схемы.
+    expect(window.localStorage.getItem("pf-scheme-zoom:c1:card")).toBe("1.1");
 
     const again = render(diagram());
     expect(again.container.querySelector(".pfs-zoom-now")).toHaveTextContent("110 %");
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
-    expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBeNull();
+    expect(window.localStorage.getItem("pf-scheme-zoom:c1:card")).toBeNull();
   });
 
   it("a crash inside the scheme keeps the ETK, forgets the stored zoom and can draw the scheme again", () => {
@@ -94,9 +95,9 @@ describe("EtkRouteDiagram keeps the old props", () => {
     expect(within(mine).getByText("ваше задание")).toBeInTheDocument();
     expect([...container.querySelectorAll(".pfs-op.on .pfs-ono")].map((item) => item.textContent)).toEqual(["02"]);
     expect(screen.queryByRole("button", { name: /^0[12]/ })).toBeNull();
-    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
-    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBe("0.9");
+    cleanup();
+    expect(window.localStorage.getItem("pf-scheme-zoom:c1:task")).toBe("0.9");
   });
 });
 

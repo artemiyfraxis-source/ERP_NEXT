@@ -153,6 +153,17 @@ describe("GenPfScheme", () => {
     expect(screen.getAllByRole("region").some((item) => /Жгут готов$/.test(item.getAttribute("aria-label") ?? ""))).toBe(true);
   });
 
+  // styles.css: «.tcgen .gen-pf-scheme > .pfs-scheme» снимает рамку схемы в «Итоге», «.gen-pf-window .pfs-scheme» — поля в окне;
+  // правила держатся на этих классах (ревью #1431: прежние «.etk-route» перестали совпадать).
+  it("puts the scheme as `.pfs-scheme` right inside `.gen-pf-scheme` and inside `.gen-pf-window`, with no zoom memory", () => {
+    const { container } = render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
+    expect(container.querySelector(".gen-pf-scheme > .pfs-scheme")).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
+    fireEvent.click(screen.getByRole("button", { name: "Во весь экран" }));
+    expect(document.querySelector(".gen-pf-window .pfs-scheme")).not.toBeNull();
+    expect(Object.keys(window.localStorage).filter((key) => key.startsWith("pf-scheme-zoom:"))).toEqual([]);
+  });
+
   it("opens the whole scheme in a window and sums it up as ПФ and operations", () => {
     render(<GenPfScheme preview={{ card: built(), loading: false, error: "" }} />);
     fireEvent.click(screen.getByRole("button", { name: "Во весь экран" }));

@@ -98,7 +98,8 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
   orientation?: PfOrientation | "auto";
   /** Свёрнутые блоки: всегда, никогда или когда полные не читаются (auto). */
   compact?: boolean | "auto";
-  /** Ключ, под которым браузер помнит масштаб. */
+  /** Ключ, под которым браузер помнит выбранный рукой масштаб — свой у каждой карточки и вида (`<id карточки>:card`);
+   *  нет — масштаб не помнится (генератор). По умолчанию схема вписана. */
   zoomKey?: string;
   /** Колесо без Ctrl меняет масштаб (по умолчанию да); нет — колесо листает страницу, масштаб — Ctrl + колесо. */
   wheelZoom?: boolean;
@@ -129,6 +130,16 @@ const INPUTS_SHOWN = 3;
 const FIT: PfFitOptions = { padX: 32, padTop: 24, padBottom: 48 };
 const FIT_PHONE: PfFitOptions = { padX: 12, padTop: 14, padBottom: 14 };
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+
+/** Пауза после последнего шага масштаба, мс: тогда он пишется в браузер. */
+export const PF_ZOOM_SAVE_DELAY = 400;
+
+/** Размеры блоков те же, если ни одна высота не сдвинулась на 1 px и больше: дробные доли от масштаба и шрифта не
+ *  заставляют схему перемериваться без конца (прежний etkGeoSame, обход 08.12 techcards1:TC-01 — React #185). */
+export function pfSizesSame(a: ReadonlyMap<string, { height: number }>, b: ReadonlyMap<string, { height: number }>): boolean {
+  if (a.size !== b.size) return false;
+  return [...b].every(([key, value]) => { const old = a.get(key); return Boolean(old) && Math.abs(old!.height - value.height) < 1; });
+}
 
 /** Ключ браузера для масштаба схемы. */
 export const pfZoomStorageKey = (key: string) => `pf-scheme-zoom:${key}`;
@@ -185,6 +196,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
   }, [controlled, props.onSelect]);
   const touch = useRef(false);
   const [zoom, setZoomState] = useState<Zoom>(() => ({ scale: zoomKey ? readPfZoom(zoomKey) : null, dx: 0, dy: 0 }));
+  const saving = useRef<{ key: string; value: number; timer: number } | null>(null);
   const [fullSizes, setFullSizes] = useState<Sizes>({ cls: "", map: new Map() });
   const [compactSizes, setCompactSizes] = useState<Sizes>({ cls: "", map: new Map() });
   const [autoHeight, setAutoHeight] = useState(0);
@@ -265,8 +277,18 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       const nextBaseY = (pads.padTop ?? 24) + (room.height - (pads.padTop ?? 24) - (pads.padBottom ?? 48) - layout.height * value) / 2;
       return { scale: value, dx: point.x - wx * value - nextBaseX, dy: point.y - wy * value - nextBaseY };
     });
-    if (zoomKey) writePfZoom(zoomKey, next == null ? null : clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX));
+    // В браузер — после конца жеста (пауза колеса), не на каждый шаг; «Вписать» забывает сразу.
+    if (!zoomKey) return;
+    if (saving.current) window.clearTimeout(saving.current.timer);
+    if (next == null) { saving.current = null; writePfZoom(zoomKey, null); return; }
+    const value = clamp(next, PF_ZOOM_MIN, PF_ZOOM_MAX), key = zoomKey;
+    saving.current = { key, value, timer: window.setTimeout(() => { writePfZoom(key, value); saving.current = null; }, PF_ZOOM_SAVE_DELAY) };
   }, [room.width, room.height, layout.width, layout.height, pads.padTop, pads.padBottom, zoomKey]);
+  // Закрыли схему посреди жеста — масштаб всё равно запомнится.
+  useEffect(() => () => {
+    const pending = saving.current;
+    if (pending) { window.clearTimeout(pending.timer); writePfZoom(pending.key, pending.value); }
+  }, []);
   const zoomBy = (direction: number) => setScale(Math.round((scale + direction * ZOOM_STEP) * 10) / 10);
 
   // Размеры блоков — с экрана (offsetHeight не зависит от масштаба): высота от названий, слотов и хода производства.
@@ -279,9 +301,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     });
     if (!map.size) return;
     const target = compact ? compactSizes : fullSizes;
-    const same = target.cls === scheme.cls && target.map.size === map.size
-      && [...map].every(([key, value]) => { const old = target.map.get(key); return old && Math.abs(old.height - value.height) < 1; });
-    if (same) return;
+    if (target.cls === scheme.cls && pfSizesSame(target.map, map)) return;
     (compact ? setCompactSizes : setFullSizes)({ cls: scheme.cls, map });
   });
 
@@ -400,7 +420,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const label = `ПФ ${node.number}`;
     const isMine = mine === node.key;
     const sub = [node.kit ? "комплект" : "", node.final ? "изделие" : ""].filter(Boolean);
-    const per = node.perProduct !== 1 && !node.final;
+    const per = Boolean(node.perText) && !node.final;
     const state = hot ? (linked(node.key) ? " near" : " dim") : "";
     const own = blockClassName?.(context);
     const time = pfMinutes(node.unitMinutes, node.unknownOperations);
@@ -424,11 +444,11 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
           }}>
           <span className="pfs-bno">{label}</span><span className="pfs-bname">{node.name}</span>
         </button>
-        {compact ? (per && !node.kit && <b className="pfs-bper">{times(node.perProduct)}</b>)
+        {compact ? (node.perProduct !== 1 && !node.final && !node.kit && <b className="pfs-bper" title={node.perText}>{times(node.perProduct)}</b>)
           : <span className="pfs-btime" title="Время на изделие">{time}</span>}
       </div>
       {!compact && (sub.length > 0 || per) && <div className="pfs-bsub">{sub.join(" · ")}{sub.length > 0 && per ? " · " : ""}
-        {per && <><b className="pfs-bper">{times(node.perProduct)}</b> на изделие</>}</div>}
+        {per && (node.perProduct !== 1 ? <><b className="pfs-bper">{times(node.perProduct)}</b>{node.perText.slice(times(node.perProduct).length)}</> : node.perText)}</div>}
       {!compact && progress?.[node.key] && progressView(progress[node.key])}
       {!compact && (renderOps ? renderOps(context)
         : context.operations.length > 0 && <ol className="pfs-bops" aria-label={`Операции ${label}`}>
@@ -479,8 +499,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       onClick={(event) => event.stopPropagation()}>
       <div className="pfs-pop-head"><h4><span className="pfs-bno">{label}</span> {node.name}</h4>
         <button type="button" className="pfs-pop-x" aria-label="Закрыть карточку ПФ" onClick={() => setPicked(null)}>×</button></div>
-      {(node.kit || node.final || node.perProduct !== 1) && <div className="pfs-pop-sub">
-        {[node.kit ? "комплект" : "", node.final ? "изделие" : "", node.perProduct !== 1 && !node.final ? `${times(node.perProduct)} на изделие` : ""].filter(Boolean).join(" · ")}</div>}
+      {(node.kit || node.final || node.perText) && <div className="pfs-pop-sub">
+        {[node.kit ? "комплект" : "", node.final ? "изделие" : "", !node.final ? node.perText : ""].filter(Boolean).join(" · ")}</div>}
       {shown.length > 0 && <div className="pfs-pop-ins" aria-label="Вход">
         {shown.map((input) => <span key={input.key} className="pfs-pop-in" title={input.title}>{input.text}</span>)}
         {ins.length > shown.length && <span className="pfs-pop-in more" title={ins.slice(INPUTS_SHOWN).map((input) => input.title).join("\n")}>ещё {ins.length - shown.length}</span>}
@@ -527,7 +547,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     return { blocks: route.blocks.length, operations, minutes, unknown };
   })();
   const anyKit = graph.nodes.some((node) => node.kit);
-  const anyPer = graph.nodes.some((node) => node.perProduct !== 1 && !node.final && !(compact && node.kit));
+  const anyPer = graph.nodes.some((node) => node.perText && !node.final && !(compact && node.kit)) || layout.edges.some((edge) => edge.label.includes("×"));
   const anyLabel = layout.edges.some((edge) => edge.label);
   const wide = room.width > 1100;
   const arrowId = `pfs-arrow-${uid}`, kitArrowId = `pfs-arrow-kit-${uid}`, hotArrowId = `pfs-arrow-on-${uid}`;
@@ -576,7 +596,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
       {orientation === "LR" && <div className="pfs-legend" aria-label="Обозначения">
         {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
         <span><i className="final" />изделие</span>
-        {anyPer && <span><b>×N</b> — штук в одно изделие</span>}
+        {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
         {anyLabel && <span>подпись у стрелки — что передаётся</span>}
       </div>}
       {orientation === "LR" && wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}

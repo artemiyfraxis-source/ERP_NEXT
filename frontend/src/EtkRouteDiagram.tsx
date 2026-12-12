@@ -41,13 +41,19 @@ type DiagramProps<T> = {
   heading?: boolean;
   /** Ход производства по ключу блока (TC-E T3a): на блоке «сделано / в работе / ждёт», «N / M шт», кто. */
   progress?: Readonly<Record<string, PfBlockProgress>>;
+  /** Чья схема (id карточки ЭТК): масштаб, выбранный рукой, помнится для неё и вида (лист / задание); нет — не помнится
+   *  (генератор). */
+  zoomKey?: string;
 };
 
 /** Забыть выбранный масштаб схемы (лист ТК и задание): после падения схемы масштаб, при котором она упала, не
  *  возвращается. Старые ключи (до TC-E) тоже. */
 export function clearEtkDiagramZoom() {
   try {
-    ["etk-dag-zoom:card", "etk-dag-zoom:task", pfZoomStorageKey("card"), pfZoomStorageKey("task")].forEach((key) => window.localStorage.removeItem(key));
+    const prefix = pfZoomStorageKey("");
+    const keys = Array.from({ length: window.localStorage.length }, (_, at) => window.localStorage.key(at) ?? "")
+      .filter((key) => key.startsWith(prefix) || key.startsWith("etk-dag-zoom:"));
+    keys.forEach((key) => window.localStorage.removeItem(key));
   } catch { /* приватное окно */ }
 }
 
@@ -78,7 +84,7 @@ export function EtkRouteDiagram<T extends EtkPfOperation & { position?: number }
   return <DiagramBoundary><RouteScheme {...props} /></DiagramBoundary>;
 }
 
-function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress }: DiagramProps<T>) {
+function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, list, batch, current, marked, onPick, title, opNote, onOpenPf, taskHref, art, actions, heading = true, progress, zoomKey }: DiagramProps<T>) {
   const active = route.blocks.find((block) => block.ops.includes(current))?.key;
   const task = !onPick;
   // Задание: только путь монтажника, пока не попросили «Вся схема».
@@ -91,7 +97,7 @@ function RouteScheme<T extends EtkPfOperation & { position?: number }>({ route, 
     {whole ? "Только мой путь" : `Вся схема · ещё ${hidden}`}</button> : null;
   return <PfScheme route={route} list={list} batch={batch} title={title} opNote={opNote} marked={marked ?? [current]} onPick={onPick}
     onOpenPf={onOpenPf} taskHref={taskHref} art={art} summary={heading} actions={toggle || actions ? <>{toggle}{actions}</> : undefined}
-    only={path} mine={task ? active : undefined} zoomKey={task ? "task" : "card"} wheelZoom={!task} progress={progress} />;
+    only={path} mine={task ? active : undefined} zoomKey={zoomKey ? `${zoomKey}:${task ? "task" : "card"}` : undefined} wheelZoom={!task} progress={progress} />;
 }
 
 /* ── Прежняя раскладка колонками (до TC-E): чистые функции остались для тестов etkRoute.test.tsx; схема ими больше не

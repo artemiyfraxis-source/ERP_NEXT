@@ -255,10 +255,11 @@ describe("ETK scheme of ПФ in the fitter's task", () => {
     fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
     expect(percent()).toBe("80 %");
     expect(world().style.transform).toContain("scale(0.8)");
-    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBe("0.8");
+    // Масштаб помнится для этой карточки и вида (id + задание) — после конца жеста.
+    await waitFor(() => expect(window.localStorage.getItem("pf-scheme-zoom:t:task")).toBe("0.8"));
     fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
     expect(percent()).toBe("100 %");
-    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBeNull();
+    expect(window.localStorage.getItem("pf-scheme-zoom:t:task")).toBeNull();
   });
 
   it("fits the height in 5 % steps, never smaller than the readable minimum and never enlarges", () => {
@@ -307,7 +308,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
     fireEvent.click(boxes[3]);
     expect(within(within(diagram).getByRole("group", { name: "Карточка ПФ 4" })).getByLabelText("Вход")).toHaveTextContent("ПФ 2 Резка ТУТ ×2 на изделиеПФ 3 Опрессовка");
     // Подпись у стрелки: «×N на изделие», где на штуку нужно больше одной.
-    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
+    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2"]);
     // Схема ПФ — на своей вкладке, не над операцией.
     expect(diagram.closest("[role=tabpanel]")?.getAttribute("aria-labelledby")).toMatch(/-tab-scheme$/);
   });
@@ -327,7 +328,7 @@ describe("ETK scheme of ПФ — the navigation", () => {
 
   it("labels a non-kit arrow by count, and highlights a hovered box's arrows while dimming the rest", async () => {
     const { container } = await renderSheet(branched);
-    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2 на изделие"]);
+    expect([...container.querySelectorAll(".pfs-label")].map((item) => item.textContent)).toEqual(["×2"]);
     fireEvent.mouseEnter(boxOf(/Резка провода/));
     // b1 → b3 горит; остальные стрелки и чужие блоки притушены.
     expect(container.querySelectorAll(".pfs-edge.on")).toHaveLength(1);

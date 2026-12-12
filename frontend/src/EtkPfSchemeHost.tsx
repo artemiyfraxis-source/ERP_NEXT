@@ -46,6 +46,6 @@ export function EtkPfSchemeHost<T extends EtkPfListOperation>({ card, route, lis
   if (editing) return <EtkPfList card={card} list={list} selected={Math.max(0, current - 1)} onSaved={onRouteSaved} onClose={() => setEditing(false)}
     onPick={onListPick} title={listTitle} sub={listSub} />;
   return <EtkRouteDiagram route={route} list={list} batch={batch} current={current} onPick={onPick} title={title} opNote={opNote} art={art}
-    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress}
+    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress} zoomKey={card.id}
     actions={canEdit ? <button type="button" className="secondary small" onClick={() => { onEditStart?.(); setEditing(true); }}>Править ПФ</button> : null} />;
 }
