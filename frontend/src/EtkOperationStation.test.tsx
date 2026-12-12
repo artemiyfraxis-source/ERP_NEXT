@@ -491,3 +491,21 @@ describe("печать листа операции", () => {
     expect(print).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("у станка: остаток требования проверки и присоединения по схеме", () => {
+  it("строка проверки величины хранит остальной текст шага под названием; подпись «контакт … во всех гнёздах» и «куда» из схемы", () => {
+    const insert = op("insTerm", { wires: [{ name: "ПВАМ 0,35 красный", art: "ПВАМ 0,35 красный", qty: 1, pins: [1] }, { name: "ПВАМ 0,35 черный", art: "ПВАМ 0,35 черный", qty: 1, pins: [2] }], pinout: true }, {
+      connector: "999-A", connector_article: "999-A", side: "A",
+      semis: [{ name: "Терминалы обжаты", source: "операция 1" }],
+    });
+    (insert.card as Row).steps = [{ number: "1", kind: "Контроль", text: "Проверить длину и положение трубки L. Трубка без надрывов и проколов; изоляция проводов не повреждена.", tolerance: "" }];
+    const document = {
+      operations: [{ position: 1, type: "prsTerm", components: [{ art: "T-100" }] }, insert],
+      topology: { nodes: [{ id: "999-A", conn: "999-A", side: "A" }, { id: "Сростки", conn: "Сростки", side: "" }], edges: [{ from: "999-A", to: "Сростки", wires: ["ПВАМ 0,35 красный", "ПВАМ 0,35 черный"] }] },
+    };
+    render(<EtkOperationStation operation={insert} allOps={[insert]} document={document} number={2} total={2} />);
+    expect(screen.getByText("Трубка без надрывов и проколов; изоляция проводов не повреждена")).toHaveClass("etk-st-rest");
+    expect(screen.getByText("во всех гнёздах", { exact: false })).toHaveTextContent("контакт T-100 во всех гнёздах");
+    expect(screen.getAllByText(/999-A:\d → Сростки/)).toHaveLength(2);
+  });
+});

@@ -27,6 +27,8 @@
 
 .etk-st-box { min-width: 0; padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
 .etk-st-box h4 { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
+.etk-st-contact { margin: -4px 0 8px; font-size: 13px; color: var(--muted-foreground); }
+.etk-st-contact b { color: var(--foreground); font-weight: 600; }
 .etk-st-count { margin-left: 6px; color: var(--muted-foreground); font-weight: 400; font-size: 13px; }
 
 .etk-st-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
@@ -63,7 +65,8 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
 .etk-st-checks tbody th { color: var(--foreground); }
 .etk-st-checks .etk-st-norm { font-weight: 600; }
 .etk-st-measure > th { box-shadow: inset 3px 0 0 var(--ctl-line); }
-.etk-st-kind { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.etk-st-kind, .etk-st-rest { display: block; margin-top: 2px; color: var(--muted-foreground); font-size: 12px; }
+.etk-st-rest { font-weight: 400; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .etk-st-card-steps { display: grid; gap: 4px; margin: 0; padding-left: 24px; font-size: 14px; line-height: 1.45; }
 .etk-st-card-steps li { white-space: pre-line; }
 .etk-st-figure:empty { display: none; }
@@ -120,7 +123,7 @@ li.etk-st-calc { box-shadow: inset 3px 0 0 var(--warn-border); border-radius: 4p
   .etk-st-steps { font-size: 16px; padding-left: 24px; }
   .etk-st-tol, .etk-st-safety, .etk-st-card-steps, .etk-st-solder, .etk-st-fold > summary { font-size: 15px; }
   .etk-st-hand { font-size: 16px; }
-  .etk-st-kind { font-size: 13px; }
+  .etk-st-kind, .etk-st-rest { font-size: 13px; }
   .etk-st-pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (pointer: coarse) {

@@ -225,12 +225,30 @@ describe("etkSplitTolerance / etkIsMeasured", () => {
   });
 });
 
+describe("etkCheckRows: остальное требование шага", () => {
+  const op = (text: string): Row => ({ ...cutOp(), card: { name: "Резка трубки", steps: [{ number: "1", kind: "Контроль", text, tolerance: "" }], tooling: [] } });
+
+  it("величина — заголовком строки, остальные предложения шага — под ней", () => {
+    const [row] = etkCheckRows(op("Проверить длину и положение трубки L. Трубка без надрывов, проколов и заломов; изоляция проводов не повреждена."), undefined, { wrapLen: "30" });
+    expect(row.what).toBe("Длина и положение");
+    expect(row.rest).toBe("Трубка без надрывов, проколов и заломов; изоляция проводов не повреждена");
+  });
+
+  it("шаг только про измерение — остатка нет", () => {
+    expect(etkCheckRows(op("Проверить длину и положение трубки L."), undefined, { wrapLen: "30" })[0].rest).toBe("");
+  });
+
+  it("шаг без величины — остаток пуст (весь текст уже в «Что проверить»)", () => {
+    expect(etkCheckRows(op("Осмотреть края отрезков. Рез должен быть ровным."))[0].rest).toBe("");
+  });
+});
+
 describe("etkCheckRows", () => {
   it("что · чем · норма: инструмент из карты операции, норма — число шага или изделия", () => {
     expect(etkCheckRows(cutOp())).toEqual([
-      { number: "2", what: "Длина реза", kind: "Инструментальный контроль", tool: "Линейка металлическая 300 мм", norm: "160 ±3 мм", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: true, note: "" },
-      { number: "3", what: "Высота обжима", kind: "", tool: "MK-1 — Микрометр для высоты обжима · СИ.999", norm: "0,85–0,95 мм", reference: "ГОСТ 99999-01", measured: true, note: "" },
-      { number: "4", what: "Осмотреть зачищенные концы", kind: "Визуальный контроль", tool: "", norm: "IPC/WHMA-A-620F (Раздел 3)", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: false, note: "" },
+      { number: "2", what: "Длина реза", kind: "Инструментальный контроль", tool: "Линейка металлическая 300 мм", norm: "160 ±3 мм", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: true, rest: "", note: "" },
+      { number: "3", what: "Высота обжима", kind: "", tool: "MK-1 — Микрометр для высоты обжима · СИ.999", norm: "0,85–0,95 мм", reference: "ГОСТ 99999-01", measured: true, rest: "", note: "" },
+      { number: "4", what: "Осмотреть зачищенные концы", kind: "Визуальный контроль", tool: "", norm: "IPC/WHMA-A-620F (Раздел 3)", reference: "IPC/WHMA-A-620F (Раздел 3)", measured: false, rest: "", note: "" },
     ]);
   });
 

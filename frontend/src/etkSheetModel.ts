@@ -581,6 +581,9 @@ export type EtkCheckRow = {
   /** Ссылка на норму (ГОСТ, IPC, СТО…) — для «Полного по СТО». */
   reference: string;
   measured: boolean;
+  /** Остальное требование шага, когда он говорит больше, чем измерение («трубка без надрывов, проколов и заломов; изоляция
+   *  проводов не повреждена»): строка с названием величины его не теряет. Пусто — шаг только про измерение. */
+  rest: string;
   /** Пометки расчётных норм величин шага («расчётная: …») данными — чтобы экран выделил предупреждение; нет — пусто.
    *  Когда показанная `norm` и есть расчётное значение, этот текст в ней уже стоит: второй раз его не печатать. */
   note: string;
@@ -736,6 +739,9 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card), ge
     const wanted = [...TOOL_WORDS.filter(([word]) => word.test(text)).map(([, tool]) => tool), ...found.map((quantity) => quantity.tool)]
       .filter((pattern): pattern is RegExp => !!pattern);
     const tool = tools.filter((row) => wanted.some((pattern) => pattern.test(str(row.name)))).map(toolName).join("; ");
+    // Предложения шага, которые не про измерение величины, остаются строкой под её названием.
+    const rest = found.length ? sentenceCase(sentences(head.body).filter((part) => part && !NORM_ONLY.test(part) && !QUANTITIES.some((quantity) => quantity.test(part)))
+      .join(" ").replace(/[.!]$/, "").trim()) : "";
     return {
       number: str(step.number),
       what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ")
@@ -748,6 +754,7 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card), ge
       norm: own ? norms.find((norm) => norm.note && norm.text === `${own} (${norm.note})`)?.text ?? own : fromFields || etkBenchText(split.reference),
       reference: split.reference,
       measured: etkIsMeasured(step) || !!fromFields,
+      rest,
       note,
     };
   });

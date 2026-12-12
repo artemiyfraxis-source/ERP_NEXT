@@ -6,9 +6,9 @@ import { etkCardSourceNote, type EtkCardSourceFields } from "./etkCardSource";
 import { EtkFold } from "./etkFold";
 import { etkConfigOp } from "./etkPfArt";
 import { etkFigBatch, etkFigContext } from "./etkFigContext";
-import { etkCheckRows, etkHandoff, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
+import { etkCheckRows, etkHandoff, etkOpKind, etkOpLabel, etkShortSteps, type EtkCheckRow, type EtkStep } from "./etkSheetModel";
 import {
-  ETK_GAP, equipmentLine, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
+  ETK_GAP, equipmentLine, etkContactArticle, etkOperationPf, list, obj, str, type Row, etkCheckNorm, etkPinLinks, etkSolderParts, etkStationPins, type StationPinRow, etkStationNumbers, etkStationTime, etkStepTolerance, takeLine,
   type NumberRow, type StationNumbers,
 } from "./etkStationData";
 import { SAFETY_HEAD } from "./TcCardEditForm";
@@ -69,11 +69,12 @@ function NumbersTable({ numbers }: { numbers: StationNumbers }) {
   </section>;
 }
 
-function PinsTable({ rows, link, title }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string }) {
+function PinsTable({ rows, link, title, contact = "" }: { rows: StationPinRow[]; link: (row: StationPinRow) => string; title: string; /** Артикул контакта, общий для всех гнёзд. */ contact?: string }) {
   const links = rows.map(link);
   const anyLink = links.some(Boolean);
   return <section className="etk-st-box">
     <h4>{title}</h4>
+    {contact && <p className="etk-st-contact">контакт <b>{contact}</b> во всех гнёздах</p>}
     <table className="etk-st-table etk-st-pins">
       <thead><tr><th scope="col" className="num">Гнездо</th><th scope="col">Цвет</th><th scope="col">Провод</th><th scope="col" className="num">Сечение, мм²</th>{anyLink && <th scope="col">Откуда → куда</th>}</tr></thead>
       <tbody>{rows.map((row, index) => {
@@ -120,7 +121,8 @@ function Checks({ rows }: { rows: EtkCheckRow[] }) {
         const norm = etkCheckNorm(row);
         return <tr key={`${row.number}:${index}`} className={[row.measured ? "etk-st-measure" : "", row.note ? "etk-st-calc" : ""].filter(Boolean).join(" ") || undefined}>
           <th scope="row">{row.measured && <span className="etk-st-ctl">Контроль</span>}{row.what}
-            {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}</th>
+            {row.kind && !row.measured && <small className="etk-st-kind">{row.kind}</small>}
+            {row.rest && <small className="etk-st-rest" title={row.rest}>{row.rest}</small>}</th>
           <td>{row.tool}</td>
           <td className={row.measured ? "etk-st-norm" : "etk-st-ref"}>{norm.gap ? <span className="etk-st-gap">{ETK_GAP}</span>
             : norm.warn ? <span className="etk-st-warn">{norm.text}</span> : norm.text}</td>
@@ -202,7 +204,8 @@ export function EtkOperationStation({ operation, allOps, document, number, total
         {(picture || slots.sketch) && <div className="etk-st-figure">{picture}{slots.sketch}</div>}
         {(numbers.rows.length > 0 || numbers.matrix || pins.length > 0) && <div className="etk-st-pair">
           {(numbers.rows.length > 0 || numbers.matrix) && <NumbersTable numbers={numbers} />}
-          {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation)} title={pinTitle} />}
+          {pins.length > 0 && <PinsTable rows={pins} link={etkPinLinks(document, operation, { topology: true })} title={pinTitle}
+            contact={etkOpKind(operation) === "insert" ? etkContactArticle(document, operation) : ""} />}
         </div>}
       </div>
       <div className="etk-st-side">

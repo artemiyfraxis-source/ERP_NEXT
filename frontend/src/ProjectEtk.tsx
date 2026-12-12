@@ -351,9 +351,10 @@ function EtkParamBlock({ params }: { params: EtkParams }) {
 const NOT_SET = /не задан/i;
 const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?[CС]|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
 
-/** Строка шага «Хода операции» полного листа: допуск — измеримая часть (число, ±, ≥/≤, диапазон, единица), основание —
- *  ссылка на норму (ГОСТ, IPC, СТО, п. …) отдельной колонкой. Контроль с измеряемой величиной — красная метка «Контроль»,
- *  проверка без числа — нейтральная «проверка». */
+/** Строка шага «Хода операции» полного листа (макет TC-MOCK 02): № · Тип · Описание · Допуск (число) · Норма (ссылка).
+ *  Тип — своей колонкой: «операция» словом или красная метка «КОНТРОЛЬ»; допуск — измеримая часть (число, ±, ≥/≤, диапазон,
+ *  единица), норма — ссылка (ГОСТ, IPC, СТО, п. …). Чего нет — «—». Контроль с измеряемой величиной — красная полоса слева,
+ *  проверка без числа — серая. */
 function StepRow({ step, index }: { step: EtkStep; index: number }) {
   const split = etkSplitTolerance(step.tolerance), warn = NOT_SET.test(step.tolerance || "");
   const control = String(step.kind || "").trim() === "Контроль";
@@ -361,14 +362,15 @@ function StepRow({ step, index }: { step: EtkStep; index: number }) {
   // Единица без числа («Н» у испытания на разрыв) — ни нормы, ни ссылки.
   const reference = warn && !split.tolerance ? "" : split.reference.split(/;\s+/).filter((part) => !BARE_UNIT.test(part)).join("; ");
   const lines = (text: string) => etkToleranceLines(text);
+  const kind = String(step.kind || "").trim();
   return <tr className={control ? (etkIsMeasured(step) ? "ctl" : "chk") : undefined}>
     <td className="num">{index + 1}</td>
-    <td className="etk-step-text">{control ? (etkIsMeasured(step) ? <span className="etk-step-mark">Контроль</span> : <span className="etk-step-mark neutral">проверка</span>)
-      : step.kind && step.kind !== "Операция" && <span className="etk-step-mark">{step.kind}</span>}{step.text}</td>
-    <td className={`etk-step-tol${warn ? " tone-danger" : ""}`}>{tolerance && <dl aria-label="Допуск">{lines(tolerance).map((line, index) => <div key={index}>
+    <td className="etk-step-kind">{control ? <span className="etk-step-mark">Контроль</span> : kind && kind !== "Операция" ? kind.toLocaleLowerCase("ru-RU") : "операция"}</td>
+    <td className="etk-step-text">{step.text}</td>
+    <td className={`etk-step-tol${warn ? " tone-danger" : ""}`}>{tolerance ? <dl aria-label="Допуск">{lines(tolerance).map((line, index) => <div key={index}>
       {line.label && <dt>{line.label}</dt>}<dd>{etkToleranceParts(line.value).map((part, at) => part.strong ? <b key={at}>{part.text}</b> : <Fragment key={at}>{part.text}</Fragment>)}</dd>
-    </div>)}</dl>}</td>
-    <td className="etk-step-ref">{reference && reference.split(/;\s+/).map((part, index) => <div key={index}>{part}</div>)}</td>
+    </div>)}</dl> : <span className="etk-step-none">—</span>}</td>
+    <td className="etk-step-ref">{reference ? reference.split(/;\s+/).map((part, index) => <div key={index}>{part}</div>) : <span className="etk-step-none">—</span>}</td>
   </tr>;
 }
 
@@ -464,12 +466,12 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
       <ToolingBySection tooling={tooling} fixed unit={units?.find((item) => item.etk_position === (operation.position || number))}
         poolUnits={setupUnits?.filter((item) => item.etk_position === (operation.position || number))} />
     </EtkSection>
-    {operation.card?.steps?.length ? <EtkSection label="Ход операции" number={next()}>
+    {operation.card?.steps?.length ? <EtkSection label="Ход операции" number={next()} hint={stepsHint(operation.card.steps)}>
       <table className="etk-steps" aria-label="Ход операции">
-        <thead><tr><th scope="col" className="num">№</th><th scope="col">Описание операции</th><th scope="col">Допуск</th><th scope="col">Основание</th></tr></thead>
+        <thead><tr><th scope="col" className="num">№</th><th scope="col">Тип</th><th scope="col">Описание</th><th scope="col">Допуск (число)</th><th scope="col">Норма (ссылка)</th></tr></thead>
         <tbody>{operation.card.steps.map((step, index) => <StepRow key={`${step.number}:${index}`} step={step} index={index} />)}</tbody>
       </table></EtkSection> : null}
-    {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} />}
+    {operation.card?.defects && <DefectsView text={operation.card.defects} code={defectOperationCode(operation.code || "", operation.type)} number={next()} table />}
     {(figure || sketch) && <EtkSection label="Эскиз" number={next()}>
       <div className="etk-fig-row">
         {figure && <div className="etk-fig" dangerouslySetInnerHTML={{ __html: figure }} />}
@@ -571,30 +573,49 @@ function SolderPanel({ mode }: { mode: SolderMode }) {
   </div>;
 }
 
+/** «— полный текст по СТО · 9 шагов, из них контроль 3» — подпись блока «Ход операции» в полном листе. */
+function stepsHint(steps: EtkStep[]): string {
+  const control = steps.filter((step) => String(step.kind || "").trim() === "Контроль").length;
+  return ` — полный текст по СТО · ${countLabel(steps.length, ["шаг", "шага", "шагов"])}${control ? `, из них контроль ${control}` : ""}`;
+}
+
 /** Блок ЭТК, который сворачивается щелчком по заголовку, как «Типовые дефекты» (владелец, 12.10: «не могу скрыть»).
  *  Закрыт по умолчанию, кроме «Оснастки» и «Хода операции» (владелец 16.10); выбор сотрудника помнится (etkFold.tsx);
  *  печать (etkPrint.ts) печатает все блоки. */
-function EtkSection({ label, number, children }: { label: string; number: number; children: ReactNode }) {
+function EtkSection({ label, number, hint, children }: { label: string; number: number; /** Пояснение в заголовке: «— полный текст по СТО · 9 шагов, из них контроль 3». */ hint?: string; children: ReactNode }) {
   const fold = useEtkFold(`sec:${label}`);
   return <section className="etk-sec" aria-label={label}>
     <details className="etk-fold" open={fold.open} onToggle={fold.onToggle}>
-      <summary><h4><span className="etk-sec-n">{number}</span>{label}</h4></summary>
+      <summary><h4><span className="etk-sec-n">{number}</span>{label}{hint && hint.split(" · ").map((part, at) => <span key={at} className={at ? "etk-sec-hint" : "etk-sec-title-more"}>{part}</span>)}</h4></summary>
       {children}
     </details>
   </section>;
 }
 
-/** Типовые дефекты карточками: на каждый дефект рисунок «Норма | Брак» из общей библиотеки (в Google — сплошной
- *  текст). Рисунок выбирается при показе по названию дефекта и коду операции. */
-export function DefectsView({ text, code, number, alwaysOpen = false }: { text: string; code: string; number?: number; alwaysOpen?: boolean }) {
+/** Типовые дефекты: на каждый дефект рисунок «Норма | Брак» из общей библиотеки (в Google — сплошной текст). Рисунок
+ *  выбирается при показе по названию дефекта и коду операции. `table` — «Полный по СТО» (макет TC-MOCK 02): блок открыт,
+ *  дефекты таблицей «Норма | Брак · Дефект · Признак». Карта хранит только текст шаблона («Название: признак»), поэтому
+ *  колонок «Причина» и «Класс» нет: придумывать их нельзя. */
+export function DefectsView({ text, code, number, alwaysOpen = false, table = false }: { text: string; code: string; number?: number; alwaysOpen?: boolean; table?: boolean }) {
   const parsed = parseDefects(text);
   const count = parsed.groups.reduce((sum, group) => sum + group.items.length, 0);
-  const fold = useEtkFold("sec:Типовые дефекты");
+  const fold = useEtkFold(table ? "sec:Типовые дефекты СТО" : "sec:Типовые дефекты");
+  const signs = parsed.groups.some((group) => group.items.some((item) => item.text));
   return <details className="etk-sec etk-defects etk-fold" open={alwaysOpen || fold.open} onToggle={fold.onToggle} aria-label="Типовые дефекты">
-    <summary><h4>{number !== undefined && <span className="etk-sec-n">{number}</span>}Типовые дефекты{count ? ` · ${count}` : ""}</h4></summary>
+    <summary><h4>{number !== undefined && <span className="etk-sec-n">{number}</span>}Типовые дефекты{table ? count ? <span className="etk-sec-hint">{count}</span> : null : count ? ` · ${count}` : ""}</h4></summary>
     {count ? <>
       {parsed.intro.length > 0 && <small className="etk-def-intro">{parsed.intro.join(" · ")}</small>}
-      {parsed.groups.map((group, index) => <div className="etk-def-group" key={`${group.title}:${index}`}>
+      {table ? <table className="etk-def-table" aria-label="Типовые дефекты">
+        <thead><tr><th scope="col">Норма | Брак</th><th scope="col">Дефект</th>{signs && <th scope="col">Признак</th>}</tr></thead>
+        <tbody>{parsed.groups.flatMap((group, index) => [
+          ...(group.title ? [<tr key={`g${index}`} className="etk-def-group-row"><td colSpan={signs ? 3 : 2}><b>{group.title}</b></td></tr>] : []),
+          ...group.items.map((item, position) => <tr key={`${index}:${item.name}:${position}`}>
+            <td className="etk-def-pic-cell"><DefectPicture className="etk-def-pic" name={item.name} note={item.text} code={defectGroupCode(code, group.title)} /></td>
+            <td className="etk-def-name">{item.name}</td>
+            {signs && <td>{item.text || <span className="etk-step-none">—</span>}</td>}
+          </tr>),
+        ])}</tbody>
+      </table> : parsed.groups.map((group, index) => <div className="etk-def-group" key={`${group.title}:${index}`}>
         {group.title && <div className="tr-sec-h">{group.title}</div>}
         <div className="etk-def-grid">{group.items.map((item, position) => <div className="etk-def" key={`${item.name}:${position}`}>
           <DefectPicture className="etk-def-pic" name={item.name} note={item.text} code={defectGroupCode(code, group.title)} />
