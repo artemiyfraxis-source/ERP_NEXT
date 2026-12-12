@@ -90,6 +90,8 @@ export interface PfSchemeProps<T extends PfSchemeOperation> {
   summary?: boolean;
   /** Кнопки справа в строке инструментов («Править ПФ», «Вся схема»). */
   actions?: ReactNode;
+  /** Слева в строке инструментов вместо итога (правка схемы, T4: «Правка схемы» и подсказка). */
+  lead?: ReactNode;
   /** Показать только эти блоки (номера — как во всей схеме). */
   only?: ReadonlySet<string>;
   /** Блок монтажника: метка «ваше задание». */
@@ -177,7 +179,7 @@ type Sizes = { cls: string; map: Map<string, { width: number; height: number }> 
 type Zoom = { scale: number | null; dx: number; dy: number };
 
 export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
-  const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, only, mine,
+  const { route, list, batch, title, opNote, marked, onPick, onOpenPf, taskHref, art, summary = true, actions, lead, only, mine,
     orientation: orientationProp = "auto", compact: compactProp = "auto", zoomKey, wheelZoom = true, progress,
     renderOps, blockFooter, blockClassName, overlay, onBlockClick } = props;
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, "");
@@ -554,7 +556,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
 
   return <section className={`pfs-scheme${orientation === "TB" ? " tb" : ""}`} aria-label="Схема полуфабрикатов" onKeyDown={onKeyDown}>
     <div className="pfs-tools">
-      {summary && <span className="pfs-sum"><b>{totals.blocks} ПФ</b> · {totals.operations} {pluralRu(totals.operations, "операция", "операции", "операций")}
+      {lead}
+      {summary && !lead && <span className="pfs-sum"><b>{totals.blocks} ПФ</b> · {totals.operations} {pluralRu(totals.operations, "операция", "операции", "операций")}
         {totals.minutes > 0 || totals.unknown ? <> · <b>{pfMinutes(totals.minutes, totals.unknown)}</b>{timeNotSet(totals.minutes, totals.unknown) ? "" : " на изделие"}
           {batch > 0 && !timeNotSet(totals.minutes, totals.unknown) && <> · {formatTimeTotal(totals.minutes * batch)} на тираж</>}</> : null}</span>}
       <span className="pfs-sp" />

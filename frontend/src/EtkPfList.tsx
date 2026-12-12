@@ -3,21 +3,28 @@ import { techcardsApi, failureText, type ProjectTechcard } from "./api";
 import { etkPfGroups, etkPfOutput, etkRouteOf, formatTimeTotal, opNumber, type EtkPfGroup, type EtkPfOperation, type EtkPfRow } from "./etkRoute";
 import { formatQty } from "./format";
 import { proposePf } from "./pfPropose";
-import { mergeBlocks, placeOp, routePayload, routeProblem, type Route, type RouteOp } from "./routeLogic";
+import { mergeBlocks, placeOp, routePayload, type Route } from "./routeLogic";
+import { ROUTE_PREFIX, routeRuleProblem, ruleContext } from "./routeRules";
 import "./EtkPfList.css";
 
 /* Правка ПФ ЭТК (владелец + Василий 13.10; с 17.10 — по кнопке «Править ПФ» в шапке схемы ПФ, список ПФ слева убран):
    ЭТК режется на полуфабрикаты, ПФ — блок схемы `document.route`. Технолог переносит операции между ПФ и внутри ПФ
    (перетаскиванием или кнопками), выделяет новый ПФ, объединяет ПФ и сохраняет — выданная ЭТК получает новую ревизию.
    Порядок операций внутри ПФ — порядок работы; номера операций ЭТК не меняются. «Предложить разбивку на ПФ» кладёт в
-   редактор разбивку по правилу генератора (сервер, pfPropose.ts) — без сохранения. */
+   редактор разбивку по правилу генератора (сервер, pfPropose.ts) — без сохранения. С TC-E T4 (12.12) основная правка —
+   на самой схеме (PfSchemeEdit.tsx); этот список — запасной путь для планшета («Списком»), правка переходит между ними
+   без потерь (`PfEditState`). */
 
 export type EtkPfListOperation = EtkPfOperation & { position?: number; type?: string; code?: string };
 
 /** Сколько комплектующих показать в ПФ до «ещё N». */
 const SHOWN_PARTS = 4;
 
-function editable(document: ProjectTechcard["document"]): Route | null {
+/** Правка ПФ, общая для схемы и списка: черновик, схема, от которой пошла правка (её названия ПФ живут, пока состав тот
+ *  же), и ключи ПФ, переименованных руками (их название уходит на сервер и при новом составе). */
+export interface PfEditState { draft: Route; base: Route | null; renamed: string[] }
+
+export function pfEditable(document: ProjectTechcard["document"]): Route | null {
   const route = etkRouteOf(document);
   if (!route) return null;
   return {
@@ -40,17 +47,35 @@ function samePositions(a: number[], b: number[]): boolean {
   return a.length === b.length && [...a].sort((x, y) => x - y).join(",") === [...b].sort((x, y) => x - y).join(",");
 }
 
-/** Тело сохранения: блок, чей состав поменялся, теряет старое название — сервер назовёт его по результату последней
- *  операции (название по продукту иначе осталось бы от прежнего состава). */
-export function pfPayload(route: Route, original: Route | null): Record<string, unknown> {
+/** Схема, как она уйдёт на сервер: блок, чей состав поменялся, теряет старое название — сервер назовёт его по результату
+ *  последней операции (название по продукту иначе осталось бы от прежнего состава); переименованный руками — своё. */
+export function pfSaveRoute(route: Route, original: Route | null, renamed: readonly string[] = []): Route {
   const before = new Map((original?.blocks ?? []).map((block) => [block.key, block.ops]));
-  return routePayload({
+  const own = new Set(renamed);
+  return {
     ...route,
-    blocks: route.blocks.map((block) => (before.has(block.key) && samePositions(before.get(block.key)!, block.ops) ? block : { ...block, name: "" })),
-  }, true);
+    blocks: route.blocks.map((block) => (own.has(block.key) || (before.has(block.key) && samePositions(before.get(block.key)!, block.ops)) ? block : { ...block, name: "" })),
+  };
 }
 
-export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, onPick, onSaved, onClose, title, sub }: {
+/** Тело сохранения (`PUT …/route`). */
+export function pfPayload(route: Route, original: Route | null, renamed: readonly string[] = []): Record<string, unknown> {
+  return routePayload(pfSaveRoute(route, original, renamed), true);
+}
+
+/** В правке есть что сохранять: схема на сервер ушла бы не та, что сохранена. */
+export function pfDirty(state: PfEditState, document: ProjectTechcard["document"]): boolean {
+  const saved = pfEditable(document);
+  return JSON.stringify(pfPayload(state.draft, state.base ?? saved, state.renamed)) !== JSON.stringify(saved ? routePayload(saved, true) : null);
+}
+
+/** Выйти из правки с изменениями — только спросив. */
+export function confirmDrop(): boolean {
+  return typeof window === "undefined" || typeof window.confirm !== "function"
+    || window.confirm("Выйти из правки схемы? Несохранённые изменения пропадут.");
+}
+
+export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, onPick, onSaved, onClose, title, sub, initial, onScheme, onDraft }: {
   card: ProjectTechcard;
   list: T[];
   /** Индекс открытой операции в `list`. */
@@ -62,31 +87,43 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
   /** Русское название операции и вторая строка (код карты, разъём, «правлена»). */
   title: (operation: T) => string;
   sub: (operation: T) => string;
+  /** Правка, начатая на схеме. */
+  initial?: PfEditState;
+  /** «На схеме» — правка уходит обратно на схему. */
+  onScheme?: (state: PfEditState) => void;
+  /** Каждая правка — наверх (хост помнит несохранённое). */
+  onDraft?: (state: PfEditState) => void;
 }) {
-  const [draft, setDraft] = useState<Route | null>(() => editable(card.document));
+  const [draft, setDraftState] = useState<Route | null>(() => initial?.draft ?? pfEditable(card.document));
   // Схема, от которой пошла правка: сохранённая или предложенная («Предложить разбивку на ПФ») — названия ПФ берутся
   // из неё, пока состав ПФ тот же.
-  const [base, setBase] = useState<Route | null>(null);
+  const [base, setBaseState] = useState<Route | null>(initial?.base ?? null);
+  const [renamed, setRenamed] = useState<string[]>(initial?.renamed ?? []);
+  const setDraft = (next: Route) => { setDraftState(next); onDraft?.({ draft: next, base, renamed }); };
+  const setBase = (next: Route) => { setDraftState(next); setBaseState(next); setRenamed([]); onDraft?.({ draft: next, base: next, renamed: [] }); };
   const [dragging, setDragging] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [info, setInfo] = useState("");
-  const saved = editable(card.document);
+  const saved = pfEditable(card.document);
   const route = draft ?? saved;
   if (!route) return null;
   const kit = (card.document?.kit && typeof card.document.kit === "object" ? card.document.kit : {}) as Record<string, unknown>;
   const batch = Number(String(kit.part_quantity ?? "").replace(",", ".")) || 1;
   const groups = etkPfGroups(route, list, batch);
-  const routeOps: RouteOp[] = list.map((operation, index) => ({
-    position: index + 1, key: String(index + 1), type: String(operation.type ?? ""), code: String(operation.code ?? ""),
-    label: title(operation), minutes: null,
-  }));
-  const problem = routeProblem(route, routeOps, String(kit.name ?? ""));
+  // Те же правила, что у сервера при «Сохранить ПФ» (routeRules.ts), — над тем, что уйдёт на сервер.
+  const problem = routeRuleProblem(pfSaveRoute(route, base ?? saved, renamed), ruleContext(card.document));
+  const state = (): PfEditState => ({ draft: route, base, renamed });
   const numberOf = (position: number) => opNumber(list[position - 1]?.position || position);
 
   function edit(next: Route) { setDraft(next); setError(""); setInfo(""); }
 
   function stop() { setError(""); setInfo(""); onClose(); }
+
+  function cancel() {
+    if (pfDirty(state(), card.document) && !confirmDrop()) return;
+    stop();
+  }
 
   async function propose() {
     if (busy) return;
@@ -96,7 +133,6 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
       if (proposal.same || !proposal.route.blocks.length) {
         setInfo("Разбивка уже по ПФ");
       } else {
-        setDraft(proposal.route);
         setBase(proposal.route);
         setInfo("Предложена разбивка по этапам генератора — проверьте и сохраните");
       }
@@ -121,7 +157,7 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
     if (!draft || busy || problem) return;
     setBusy(true); setError("");
     try {
-      const updated = await techcardsApi.saveRoute(card.id, card.version, pfPayload(draft, base ?? saved));
+      const updated = await techcardsApi.saveRoute(card.id, card.version, pfPayload(draft, base ?? saved, renamed));
       onSaved(updated);
       stop();
     } catch (reason) {
@@ -137,6 +173,7 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
       <small>количества и время — на партию ЭТК {batch} шт</small>
       <small>перетащите операцию в другой ПФ или на её место</small>
       <button type="button" className="secondary small" disabled={busy} onClick={() => void propose()}>Предложить разбивку на ПФ</button>
+      {onScheme && <button type="button" className="secondary small" disabled={busy} onClick={() => onScheme(state())}>На схеме</button>}
       {info && <span role="status">{info}</span>}
     </div>
     <div className="etk-pf-groups">
@@ -151,13 +188,13 @@ export function EtkPfList<T extends EtkPfListOperation>({ card, list, selected, 
         Перетащите сюда операцию — новый ПФ
       </div>
     </div>
-    {problem && <div className="warning-inline" role="status">Схема полуфабрикатов: {problem}</div>}
+    {problem && <div className="warning-inline" role="status">{ROUTE_PREFIX}: {problem}</div>}
     {error && <div className="error-banner" role="alert">{error}</div>}
     <div className="etk-pf-actions">
       <button type="button" className="primary small" disabled={busy || Boolean(problem)} onClick={() => void save()}>
         {card.status === "Выдана" ? `Сохранить ПФ · ревизия ${card.revision + 1}` : "Сохранить ПФ"}
       </button>
-      <button type="button" className="secondary small" disabled={busy} onClick={stop}>Отмена</button>
+      <button type="button" className="secondary small" disabled={busy} onClick={cancel}>Отмена</button>
     </div>
   </nav>;
 }

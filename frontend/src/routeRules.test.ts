@@ -1,3 +1,5 @@
+// @vitest-environment node
+// @ts-ignore — типы node в проекте не подключены (как в tcGenSleeveKinds.test.ts): исходники сервера читаются напрямую
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { placeOp, type Route, type RouteBlock } from "./routeLogic";

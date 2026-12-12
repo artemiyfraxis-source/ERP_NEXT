@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute, EtkRouteBlock, Principal, ProjectTechcard } from "./api";
 import { EtkSheet, focusOperations } from "./ProjectEtk";
 import { pfPayload } from "./EtkPfList";
+import { clearPfEditSessions } from "./EtkPfSchemeHost";
 import { etkCutCable } from "./etkPfArt";
 import { etkPfGroups } from "./etkRoute";
 import { mergeBlocks, placeOp, splitBlock, type Route } from "./routeLogic";
@@ -115,9 +116,9 @@ function mockFetch(saved?: (body: Record<string, unknown>) => void) {
   });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => { vi.restoreAllMocks(); clearPfEditSessions(); });
 
-/** Схема ПФ на экране и правка ПФ по «Править ПФ» в её шапке. */
+/** Схема ПФ на экране; правка списком — «Править схему», затем «Списком» (запасной путь для планшета, TC-E T4). */
 async function diagramOf() {
   // Схема — на вкладке «Схема ПФ» листа (у задания монтажника вкладок нет).
   const tab = screen.queryByRole("tab", { name: /^Схема ПФ/ });
@@ -126,7 +127,8 @@ async function diagramOf() {
 }
 
 async function openEditor() {
-  fireEvent.click(within(await diagramOf()).getByRole("button", { name: "Править ПФ" }));
+  fireEvent.click(within(await diagramOf()).getByRole("button", { name: "Править схему" }));
+  fireEvent.click(within(screen.getByRole("region", { name: "Правка схемы ПФ" })).getByRole("button", { name: "Списком" }));
   return screen.getByRole("navigation", { name: "Правка ПФ" });
 }
 
@@ -228,8 +230,9 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(saved.edges).toEqual([{ from: "cut", to: "crimp", per_unit: 1, item: "ПВ3 0,5 ×1" }, { from: "crimp", to: "mount", per_unit: 2 }]);
   });
 
-  it("blocks saving a scheme that breaks the rules and says why; «Отмена» returns to the scheme", async () => {
+  it("blocks saving a scheme that breaks the rules and says why; «Отмена» with changes asks, then returns to the scheme", async () => {
     mockFetch();
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     render(<EtkSheet card={techcard()} principal={editor} onChange={() => undefined} />);
     const nav = await openEditor();
     // Резка (ПФ-1) — в изделие: стрелка из изделия в «Провод с терминалом» замыкает схему.
@@ -237,14 +240,18 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(within(nav).getByRole("status")).toHaveTextContent("Схема полуфабрикатов:");
     expect(within(nav).getByRole("button", { name: /Сохранить ПФ/ })).toBeDisabled();
     fireEvent.click(within(nav).getByRole("button", { name: "Отмена" }));
+    // Не подтвердили — правка остаётся.
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("navigation", { name: "Правка ПФ" })).toBeInTheDocument();
+    fireEvent.click(within(nav).getByRole("button", { name: "Отмена" }));
     expect(screen.queryByRole("navigation", { name: "Правка ПФ" })).toBeNull();
     expect(within(await diagramOf()).getAllByRole("region")).toHaveLength(4);
   });
 
-  it("a viewer sees the scheme but not «Править ПФ»", async () => {
+  it("a viewer sees the scheme but not «Править схему»", async () => {
     mockFetch();
     render(<EtkSheet card={techcard()} principal={{ ...editor, permissions: {} }} onChange={() => undefined} />);
-    expect(within(await diagramOf()).queryByRole("button", { name: "Править ПФ" })).toBeNull();
+    expect(within(await diagramOf()).queryByRole("button", { name: "Править схему" })).toBeNull();
   });
 });
 
