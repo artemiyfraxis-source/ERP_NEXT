@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProductionOperation, ProductionTask } from "./api";
-import { pfProgress, pfProgressSummary, shortName } from "./pfProgress";
+import { activeTasks, pfProgress, pfProgressSummary, shortName } from "./pfProgress";
 
 const names = { a: "Смирнова Елена Петровна", b: "Волков Дмитрий", c: "Орлов Игорь" };
 
@@ -91,5 +91,36 @@ describe("shortName", () => {
   it("фамилия и инициал", () => {
     expect(shortName("Смирнова Елена Петровна")).toBe("Смирнова Е.");
     expect(shortName("Орлов")).toBe("Орлов");
+  });
+});
+
+describe("лист ТК — только действующие задания", () => {
+  const running = (id: string, quantity: number, state: ProductionOperation["state"] = "в работе") =>
+    task(id, [operation("x", { state, fact: { good: "5", defect: "0", processed: "5" } })], { number: `ПЗ-${id}`, quantity });
+
+  it("карточка только с выполненным заданием — хода нет совсем", () => {
+    const finished = task("1", [operation("x", { state: "выполнена" })], { status: "Выполнено" });
+    expect(activeTasks([finished])).toEqual([]);
+    expect(pfProgress(activeTasks([finished]))).toEqual({});
+  });
+
+  it("отменённое + выполненное + одно действующее — считается только действующее", () => {
+    const tasks = [task("1", [operation("x", { state: "выполнена" })], { status: "Выполнено" }),
+      task("2", [operation("x", { state: "в работе" })], { status: "Отменено" }), running("3", 40), task("4", [operation("x")], { pending: true })];
+    const active = activeTasks(tasks);
+    expect(active.map((item) => item.id)).toEqual(["3"]);
+    expect(pfProgress(active).x).toMatchObject({ state: "work", done: 5, total: 40 });
+    expect(pfProgressSummary({ x: { state: "work" } }, 1, active)).toBe("Задание ПЗ-3: сделано 0 из 1 ПФ · в работе 1");
+  });
+
+  it("два действующих — числа суммируются, оба номера названы", () => {
+    const active = activeTasks([running("0101", 40), running("0104", 40)]);
+    expect(pfProgress(active).x).toMatchObject({ done: 10, total: 80 });
+    expect(pfProgressSummary({ x: { state: "work" } }, 1, active)).toBe("Задания ПЗ-0101, ПЗ-0104 (всего 80 шт): сделано 0 из 1 ПФ · в работе 1");
+  });
+
+  it("окно задания: выполненное задание всё равно показывается", () => {
+    const finished = task("1", [operation("x", { state: "выполнена" })], { status: "Выполнено" });
+    expect(pfProgress([finished], { taskId: "1" }).x).toMatchObject({ state: "done", done: 40, total: 40 });
   });
 });
