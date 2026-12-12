@@ -5,7 +5,7 @@ import { EtkSheet } from "./ProjectEtk";
 import { COLUMN_MAX, COLUMN_MIN, GAP, OPEN_MIN, ZOOM_MIN, etkDiagramFit, etkDiagramWidths } from "./EtkRouteDiagram";
 import { buildPrintDocumentHtml } from "./print";
 import { etkPrintPages } from "./etkPrint";
-import { etkDiagramCrossings, etkOpRuns, etkPartSource, etkSourceLines, etkPfGroups, etkRouteBranches, etkRouteChips, etkRouteDiagram, etkRouteLevels, etkRouteOf, etkRouteSummary, etkSemiSource, pluralBlocks } from "./etkRoute";
+import { etkDiagramCrossings, etkOpRuns, etkPartSource, etkPfNeed, etkSourceLines, etkPfGroups, etkRouteBranches, etkRouteChips, etkRouteDiagram, etkRouteLevels, etkRouteOf, etkRouteSummary, etkSemiSource, pluralBlocks } from "./etkRoute";
 import { etkSheetFullMode } from "./test/etkFullMode";
 
 // Эти тесты проверяют карточку операции «Полного по СТО»; «У станка» — EtkOperationStation.test.tsx.
@@ -594,5 +594,54 @@ describe("etkPartSource", () => {
     expect(etkPartSource({ kit_request: "REQ.26.0000123, REQ.26.0000130" })).toBe("со склада по комплектации REQ.26.0000123, REQ.26.0000130");
     expect(etkPartSource({})).toBe("со склада по комплектации");
     expect(etkPartSource({ kit_request: " " })).toBe("со склада по комплектации");
+  });
+});
+
+
+// PF-QTY 12.12: «→ N шт» в списке ПФ — по тому же правилу, что запуск задания (сервер отдаёт per_product блока).
+describe("etkPfNeed — штук ПФ на партию", () => {
+  const served = (blocks: Array<[string, number | undefined, boolean?]>, edges: Array<[string, string, number?]>) => etkRouteOf({
+    route: {
+      source: "manual", final: blocks.find((item) => item[2])![0],
+      blocks: blocks.map(([key, per_product, final]) => ({
+        key, name: key, ops: [1], final: !!final, components: [], outputs: 1, inputs: 0, minutes: 0, unit_minutes: 0,
+        rolled_minutes: 0, rolled_ops: 1, ...(per_product != null ? { per_product } : {}),
+      })),
+      edges: edges.map(([from, to, per_unit]) => ({ from, to, per_unit: per_unit ?? 1 })),
+    },
+  })!;
+  const need = (route: ReturnType<typeof served>, batch: number) => Object.fromEntries(etkPfNeed(route, batch));
+
+  it("carried arrow (663К.2): the branch is 10 for a run of 10, not 20", () => {
+    const edges: Array<[string, string]> = [["cut", "x"], ["x", "spl"], ["x", "final"], ["spl", "final"]];
+    const withServer = served([["cut", 1], ["x", 1], ["spl", 1], ["final", 1, true]], edges);
+    expect(need(withServer, 10)).toEqual({ cut: 10, x: 10, spl: 10, final: 10 });
+    // Without the served number (old document, scheme on screen) the arrows are summed as before.
+    const old = served([["cut", undefined], ["x", undefined], ["spl", undefined], ["final", undefined, true]], edges);
+    expect(need(old, 10)).toEqual({ cut: 20, x: 20, spl: 10, final: 10 });
+  });
+
+  it("diamond without a carried arrow still sums", () => {
+    const edges: Array<[string, string]> = [["s", "a"], ["s", "b"], ["a", "final"], ["b", "final"]];
+    expect(need(served([["s", 2], ["a", 1], ["b", 1], ["final", 1, true]], edges), 10)).toEqual({ s: 20, a: 10, b: 10, final: 10 });
+    expect(need(served([["s", undefined], ["a", undefined], ["b", undefined], ["final", undefined, true]], edges), 10)).toEqual({ s: 20, a: 10, b: 10, final: 10 });
+  });
+
+  it("kit is one set per product; explicit ×2 multiplies", () => {
+    const kit = served([["k", 1], ["a", 1], ["b", 1], ["final", 1, true]], [["k", "a"], ["k", "b"], ["a", "final"], ["b", "final"]]);
+    expect(need(kit, 10).k).toBe(10);
+    const doubled = served([["a", 6], ["b", 3], ["final", 1, true]], [["a", "b", 2], ["b", "final", 3]]);
+    expect(need(doubled, 10)).toEqual({ a: 60, b: 30, final: 10 });
+  });
+
+  it("a snapped kit gives a whole «→ N шт» for a run of 500", () => {
+    const kit = served([["k", 1], ["a", 3], ["f", 1, true]], [["k", "a"], ["a", "f", 3]]);
+    expect(need(kit, 500)).toEqual({ k: 500, a: 1500, f: 500 });
+  });
+
+  it("reads per_product from the served document and drops a non-number", () => {
+    const route = served([["a", 2.5], ["final", 1, true]], [["a", "final"]]);
+    expect(route.blocks.map((block) => block.per_product)).toEqual([2.5, 1]);
+    expect(etkRouteOf({ route: { blocks: [{ key: "a", name: "a", ops: [1], final: true, per_product: "x" }], edges: [] } })!.blocks[0].per_product).toBeUndefined();
   });
 });
