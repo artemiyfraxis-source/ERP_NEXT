@@ -432,6 +432,8 @@ describe("сокращение подписи стрелки", () => {
     expect(pfLabelCandidates("Ветвь X5 «D», сторона А")).toEqual(["Ветвь X5 «D», сторона А", "Ветвь X5 «D»…"]);
     expect(pfLabelCandidates("Провод — 2 м, трубка — 1 шт")).toEqual(["Провод — 2 м, трубка — 1 шт", "Провод — 2 м, …", "Провод…"]);
     expect(pfLabelCandidates("оплётка")).toEqual(["оплётка"]);
+    // Число в названии («— 8 разъёмов») — не количество.
+    expect(pfLabelCandidates("Ветвь X1 «ПИТ», сторона А — 8 разъёмов")).toEqual(["Ветвь X1 «ПИТ», сторона А — 8 разъёмов", "Ветвь X1 «ПИТ»…"]);
     expect(pfLabelCandidates("")).toEqual([]);
   });
 

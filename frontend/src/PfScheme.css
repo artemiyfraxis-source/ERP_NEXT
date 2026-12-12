@@ -122,11 +122,12 @@ button.pfs-op:focus-visible { outline: 2px solid var(--primary); outline-offset:
 .pfs-legend b { color: var(--foreground); }
 .pfs-hint { margin-left: auto; }
 
-/* Лист ТК в окне: схема занимает всю вкладку «Схема ПФ» до подвала окна, но не ниже 60 % экрана (от 460 px): плашка
-   предупреждений и строка «Схема связей» её не сжимают — тогда листается вкладка. */
+/* Лист ТК в окне: схема занимает всю вкладку «Схема ПФ» до подвала окна, но не ниже 56 % экрана (от 430 px: при 768 по
+   высоте строка инструментов, окно и легенда помещаются целиком): плашка предупреждений и строка «Схема связей» её не
+   сжимают — тогда листается вкладка. */
 .etk-scheme-panel:not([hidden]):has(> .pfs-scheme) { display: flex; flex-direction: column; overflow: auto; }
 .etk-scheme-panel > .pfs-scheme { flex: 1 0 auto; margin: 0; }
-.etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(460px, 60vh); }
+.etk-scheme-panel > .pfs-scheme > .pfs-canvas { flex: 1 1 auto; height: auto; min-height: max(430px, 56vh); }
 
 @media (pointer: coarse) {
   .pfs-zoom button { min-width: 44px; min-height: 40px; }

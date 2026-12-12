@@ -494,6 +494,8 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
     const spots = [
       fit(bx + bw + 10, by - 8), fit(bx + bw + 10, by + bh - high + 8), fit(bx, by + bh + 10), fit(bx + bw - width, by + bh + 10),
       fit(bx - width - 10, by - 8), fit(bx - width - 10, by + bh - high + 8), fit(bx, by - high - 10), fit(bx + bw - width, by - high - 10),
+      // Рядом места нет (низкое окно, карточка с входами) — угол окна, где она не закрывает ни блок, ни его соседей.
+      fit(room.width - width - 8, room.height - high - 8), fit(room.width - width - 8, 8), fit(8, room.height - high - 8), fit(8, 8),
     ];
     const near = new Set(layout.edges.flatMap((edge) => (edge.from === node.key ? [edge.to] : edge.to === node.key ? [edge.from] : [])));
     const covered = (spot: { left: number; top: number }) => layout.blocks.reduce((sum, block) => {
@@ -610,7 +612,7 @@ export function PfScheme<T extends PfSchemeOperation>(props: PfSchemeProps<T>) {
         {anyKit && <span><i className="kit" />комплект — набор деталей на всё изделие</span>}
         <span><i className="final" />изделие</span>
         {anyPer && <span><b>×N</b> — штук на одну штуку следующего ПФ (изделия)</span>}
-        {anyLabel && <span>подпись у стрелки — что передаётся, полностью — в подсказке стрелки</span>}
+        {anyLabel && <span>подпись у стрелки — что передаётся (полностью — в подсказке)</span>}
       </div>
       {wide && <div className="pfs-hint">тяните фон — двигать · {wheelZoom ? "колесо" : "Ctrl + колесо"} — масштаб · щелчок по блоку — {compact ? "его операции" : "связи и карточка"}</div>}
     </div>}
