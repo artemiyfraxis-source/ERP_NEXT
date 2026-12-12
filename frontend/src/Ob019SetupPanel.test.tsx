@@ -8,14 +8,16 @@ vi.mock("./equipmentSetupApi", () => ({ equipmentSetupApi: { ob019Context: vi.fn
 
 const parameters = ([["length_mm", "Длина провода", "D32", false], ["strip_front_mm", "Зачистка начала", "D34", true], ["pull_front_mm", "Стягивание начала", "D36", true],
   ["strip_back_mm", "Зачистка конца", "D38", true], ["pull_back_mm", "Стягивание конца", "D40", true], ["diameter_mm", "Диаметр реза", "D42", true], ["knife_back_mm", "Отвод ножа", "D43", true]] as const)
-  .map(([key, label, register, in_recipe]) => ({ key, label, register, in_recipe, unit: "мм" }));
+  .map(([key, label, register, in_recipe]) => ({ key, label, register, in_recipe, unit: "мм" }))
+  .concat([{ key: "speed_feed", label: "Подача провода", register: "D100", in_recipe: true, unit: "" }, { key: "speed_cutter", label: "Нож", register: "D101", in_recipe: true, unit: "" }] as never[]);
 const context = (groups: Ob019Context["groups"] = []): Ob019Context => ({ machine: { id: "unit-019", inventory_number: "ОБ.019", site: "ЦАР" }, parameters,
   wires: [{ label: "ПВАМ 0,35", conductor_mm: "0.770", has_recipe: true }, { label: "МГТФ 0,12", conductor_mm: "0.390", has_recipe: false }], groups });
 const values: Record<string, string | null> = { length_mm: "250", strip_front_mm: "5.00", pull_front_mm: "5.00", strip_back_mm: "5.00", pull_back_mm: "5.00", diameter_mm: "0.80", knife_back_mm: "0.10" };
 const proposal: Ob019Proposal = {
   wire: "ПВАМ 0,35", etk: null, publish: { recipe_id: "recipe-1", expected_version: 1 },
   recipe: { recipe_id: "recipe-1", version: 1, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T12:00:00+03:00", source: "Владелец" },
-  values: parameters.map(item => ({ key: item.key, label: item.label, unit: "мм", register: item.register, value: values[item.key], source: item.key === "length_mm" ? "Задание" : "Рецепт, версия 1" })),
+  values: parameters.map(item => ({ key: item.key, label: item.label, unit: item.unit, register: item.register, value: values[item.key] ?? null,
+    source: item.key === "length_mm" ? "Задание" : item.key in values ? "Рецепт, версия 1" : "Нет данных" })),
 };
 const viewer = { actor_id: "slava", site: "ЦАР", can_assign: true, writable: true };
 
@@ -68,12 +70,13 @@ it("saves the actual values as the next version and works without live values", 
   vi.mocked(equipmentSetupApi.ob019Live).mockRejectedValue(new ApiError("Not Found", 404));
   vi.mocked(equipmentSetupApi.ob019SaveVersion).mockResolvedValue({ recipe_id: "recipe-1", version: 2, title: "ПВАМ 0,35 · ОБ.019", created_at: "2026-11-18T13:00:00+03:00" });
   await manualProposal();
-  expect(await screen.findByText(/Живые значения недоступны: станок ещё не подключён к ERP/)).toBeInTheDocument();
+  const strip = (await screen.findByText("Нет связи со станком")).closest(".ob019-link")!;
+  expect(strip).toHaveTextContent("Станок ещё не подключён к ERP");
   expect(screen.getByRole("button", { name: "Взять значения со станка" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Сохранить версию 2" }));
   await screen.findByText(/Версия 2 сохранена/);
   expect(vi.mocked(equipmentSetupApi.ob019SaveVersion).mock.calls[0][1]).toEqual({ recipe_id: "recipe-1", expected_version: 1, wire: "ПВАМ 0,35",
-    values: { strip_front_mm: "5", pull_front_mm: "5", strip_back_mm: "5", pull_back_mm: "5", diameter_mm: "0.8", knife_back_mm: "0.1" },
+    values: { strip_front_mm: "5", pull_front_mm: "5", strip_back_mm: "5", pull_back_mm: "5", diameter_mm: "0.8", knife_back_mm: "0.1", speed_feed: "", speed_cutter: "" },
     context: "вне проекта · 20 шт", etk_strip_front_mm: null, etk_strip_back_mm: null });
 });
 
@@ -95,4 +98,87 @@ it("by cutting job: the group and its length ask for the ETK-based proposal", as
   await screen.findByRole("table");
   expect(equipmentSetupApi.ob019Proposal).toHaveBeenCalledWith("unit-019", { group_id: "g1", length_mm: "120" });
   expect(screen.getByRole("option", { name: "ГР-0007 · 708К. · ПВАМ 0,35 · 120,00 мм · 15 шт" })).toBeInTheDocument();
+});
+
+const failedLive = () => vi.mocked(equipmentSetupApi.ob019Live).mockRejectedValue(new ApiError("Bad Gateway", 502));
+
+it("no link: a red strip says it once, the «В станке» column is gone, and the panel says it writes nothing to the machine", async () => {
+  failedLive();
+  await manualProposal();
+  const strip = (await screen.findByText("Нет связи со станком")).closest(".ob019-link")!;
+  expect(strip).toHaveAttribute("data-tone", "danger");
+  expect(within(strip as HTMLElement).getByText(/Панель ничего не пишет в станок/)).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: /В станке/ })).not.toBeInTheDocument();
+  expect(screen.queryByText(/Живые значения недоступны/)).not.toBeInTheDocument();
+  expect(screen.getByText("Нет связи со станком — брать нечего.")).toBeInTheDocument();
+});
+
+it("with a link: green strip with the machine state and the «В станке» column", async () => {
+  await manualProposal();
+  const strip = (await screen.findByText("На связи")).closest(".ob019-link")!;
+  expect(strip).toHaveAttribute("data-tone", "success");
+  expect(within(strip as HTMLElement).getByText("Готов")).toBeInTheDocument();
+  expect(screen.getByRole("columnheader", { name: /В станке/ })).toBeInTheDocument();
+});
+
+it("every parameter row carries its unit, the register is only a tooltip, speeds are collapsed until opened", async () => {
+  vi.mocked(equipmentSetupApi.ob019Live).mockResolvedValue({ link: { code: "ok", text: "На связи", tone: "ok" }, reported_at: "2026-11-18T12:00:05+03:00", age_seconds: 1,
+    live: { state: { text: "Готов", tone: "ok" }, wire: { diameter_mm: 0.9, speed_feed: 40 } as never } });
+  const table = await manualProposal();
+  expect(within(table).queryByRole("columnheader", { name: "Регистр" })).not.toBeInTheDocument();
+  expect(within(table).queryByText("D34")).not.toBeInTheDocument();
+  const length = within(table).getByRole("rowheader", { name: "Длина провода" });
+  expect(length).toHaveAttribute("title", "Регистр станка D32");
+  expect(within(length.closest("tr")!).getByText("мм")).toBeInTheDocument();
+  expect(within(table).queryByRole("rowheader", { name: "Подача провода" })).not.toBeInTheDocument();
+  const toggle = screen.getByRole("button", { name: /Скорости станка \(2\)/ });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveTextContent("в рецепте не заданы");
+  fireEvent.click(toggle);
+  const feed = within(table).getByRole("rowheader", { name: "Подача провода" }).closest("tr")!;
+  expect(within(feed).getByText("ед. 0–99")).toBeInTheDocument();
+  expect(within(feed).getByText("нет в рецепте")).toBeInTheDocument();
+  expect(await within(feed).findByText("40")).toBeInTheDocument();  // скорость — целое, без «40,00»
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+});
+
+it("a disabled «Сохранить версию» says why in words, listing what is missing", async () => {
+  vi.mocked(equipmentSetupApi.ob019Proposal).mockResolvedValue({ ...proposal, values: proposal.values.map(item => item.key === "knife_back_mm" ? { ...item, value: null, source: "Нет данных" } : item) });
+  await manualProposal();
+  expect(screen.getByRole("button", { name: "Сохранить версию 2" })).toBeDisabled();
+  expect(screen.getByText("Версию 2 нельзя сохранить: не заданы отвод ножа.")).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Отвод ножа, фактически"), { target: { value: "0,1" } });
+  expect(screen.getByText("введено, ещё не записано")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Сохранить версию 2" })).toBeEnabled();
+  expect(screen.queryByText(/нельзя сохранить/)).not.toBeInTheDocument();
+});
+
+it("typed and live stay distinct: the machine's value is its own cell, the typed one the field", async () => {
+  const table = await manualProposal();
+  const dia = within(table).getByRole("rowheader", { name: "Диаметр реза" }).closest("tr")!;
+  const live = within(dia).getByText("≠ 0,90");
+  expect(live.tagName).toBe("TD");
+  expect(within(dia).getByLabelText("Диаметр реза, фактически")).toHaveValue("0,80");
+});
+
+it("a failed journal write is marked on its row and keeps what was typed", async () => {
+  vi.mocked(equipmentSetupApi.ob019Correct).mockRejectedValue(new ApiError("Service Unavailable", 503));
+  const table = await manualProposal();
+  const input = screen.getByLabelText("Диаметр реза, фактически");
+  fireEvent.change(input, { target: { value: "0,78" } });
+  fireEvent.blur(input);
+  const dia = within(table).getByRole("rowheader", { name: "Диаметр реза" }).closest("tr")!;
+  await waitFor(() => expect(dia).toHaveClass("ob019-failed"));
+  expect(within(dia).getByText(/не записано в журнал/)).toBeInTheDocument();
+  expect(input).toHaveValue("0,78");
+  expect(input).toHaveAttribute("aria-invalid", "true");
+});
+
+it("a refused «Сохранить версию» shows the reason next to the button and loses nothing typed", async () => {
+  vi.mocked(equipmentSetupApi.ob019SaveVersion).mockRejectedValue(new ApiError("Conflict", 409));
+  await manualProposal();
+  fireEvent.click(screen.getByRole("button", { name: "Сохранить версию 2" }));
+  const alert = await screen.findByText(/Версия не сохранена: .*Введённые значения остались в таблице/);
+  expect(alert).toHaveAttribute("role", "alert");
+  expect(screen.getByLabelText("Диаметр реза, фактически")).toHaveValue("0,80");
 });

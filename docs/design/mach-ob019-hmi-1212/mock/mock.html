@@ -43,9 +43,9 @@ const cols = online ? 7 : 6;
 const speedRows = speeds.map(s => `<tr><th scope="row" data-help title="Регистр станка ${s[1]}"><span>${s[0]}</span></th><td class="unit">ед. 0–99</td><td class="num">—</td><td class="muted">нет в рецепте</td>${online?`<td class="num live-col">${[40,35,30,25,25,10,20,50,15][speeds.indexOf(s)]}</td>`:""}<td class="num"><input value="" aria-label="${s[0]}, фактически"></td><td class="muted">—</td></tr>`).join("");
 const link = !online
   ? `<div class="ob019-link" data-tone="danger" role="status"><h3 class="ob019-link-title">Нет связи со станком</h3><span class="ob019-link-state">Последний сигнал: 12.12 09:41</span><span class="ob019-link-time"></span>
-     <p class="ob019-link-note">Значения станка не показываются. Предложение и журнал правок работают. Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`
-  : `<div class="ob019-link" data-tone="success" role="status"><h3 class="ob019-link-title">На связи</h3><span class="ob019-link-state">${cfg.run?"Станок режет":"Станок готов"}</span><span class="ob019-link-time">сигнал 12.12 10:02:15</span>
-     <p class="ob019-link-note">${cfg.run?"Станок работает: значения станка меняются на ходу, берите их после остановки. ":""}Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`;
+     <p class="ob019-link-note">Значения станка не показываются; предложение и журнал правок работают. Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`
+  : `<div class="ob019-link" data-tone="success" role="status"><h3 class="ob019-link-title">На связи</h3><span class="ob019-link-state">${cfg.run?"Работает":"Готов"}</span><span class="ob019-link-time">сигнал 12.12 10:02:15</span>
+     <p class="ob019-link-note">${cfg.run?"Станок работает: его значения меняются на ходу, берите их после остановки. ":""}Панель ничего не пишет в станок — значения вводятся на его пульте.</p></div>`;
 const saveReason = cfg.fail ? `<p class="ob019-reason" role="alert">Версия не сохранена: рецепт уже изменён другим наладчиком. Введённые значения остались в таблице.</p>`
   : missing.length ? `<p class="ob019-reason">Версию 2 нельзя сохранить: не заданы ${missing.join(", ")}.</p>` : "";
 const takeReason = !online ? `<p class="ob019-reason">Нет связи со станком — брать нечего.</p>` : "";
