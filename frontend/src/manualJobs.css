@@ -16,6 +16,8 @@
   font-weight: 600; text-align: center; }
 .mj-summary { margin: 0 0 8px; color: var(--muted-foreground); font-size: 13px; font-variant-numeric: tabular-nums; }
 .mj-number, .mj-num { font-variant-numeric: tabular-nums slashed-zero; white-space: nowrap; }
+.data-table tr.mj-downtime.clickable { cursor: default; }
+.data-table tr.mj-downtime.clickable:hover td { background: transparent; }
 .mj-status { font-weight: 600; white-space: nowrap; }
 
 .mj-window { display: grid; gap: 16px; }

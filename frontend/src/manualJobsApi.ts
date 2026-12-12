@@ -80,7 +80,7 @@ export interface ManualJobsList {
   can_decide?: boolean;
   /** Сколько завершённых работ «Ждёт решения склада» — за любые даты. */
   waiting_count?: number;
-  /** Открытые простои станков (станка `equipment_id`, если он задан). */
+  /** Простои станков периода — открытые и законченные, новые первыми (станка `equipment_id`, если он задан). */
   downtimes?: MachineDowntime[];
 }
 
