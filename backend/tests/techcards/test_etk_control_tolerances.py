@@ -48,15 +48,15 @@ def test_connector_colour_check_names_colour_code_and_count():
     doc = _build(deepcopy(FRESH["КБ1"]))
     [colour, paint] = _controls(_op(doc, "MARK_CONN_PAINT"))
     assert colour["tolerance"] == "оранжевый (OG), 2 шт. на изделие"
-    assert paint["tolerance"] == "по КД / ЭТК"  # no data for «no paint on contacts» — the reference stays
+    assert paint["tolerance"] == ""  # no data for «no paint on contacts»: the bare reference says nothing (T4)
 
 
-def test_connector_colour_without_a_colour_keeps_the_reference():
+def test_connector_colour_without_a_colour_leaves_the_tolerance_empty():
     config = deepcopy(FRESH["КБ1"])
     for op in config["ops"]:
         if op["type"] == "coaxConnColor":
             op["connColor"] = {**op["connColor"], "color": ""}
-    assert [step["tolerance"] for step in _controls(_op(_build(config), "MARK_CONN_PAINT"))] == ["по КД / ЭТК"] * 2
+    assert [step["tolerance"] for step in _controls(_op(_build(config), "MARK_CONN_PAINT"))] == [""] * 2
 
 
 def test_tube_put_on_card_names_count_length_and_tube():

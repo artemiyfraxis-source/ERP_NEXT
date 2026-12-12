@@ -14,6 +14,7 @@ import pytest
 
 from app.modules.techcards.etk_builder import XT90_NO_VICE, _xt90_no_vice, build_etk
 from app.modules.techcards.operation_cards import parse_operation_library
+from app.modules.techcards.etk_wording import kd_plain
 from tests.techcards.test_etk_complex_segments import build, by_key, config, mount
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -273,14 +274,14 @@ def test_the_numbers_are_in_the_steps_of_the_cut_and_the_put_on():
                                      "трубка без надрывов, проколов и заломов")
     assert on[-1]["tolerance"] == "±3 мм" and on[0]["tolerance"] == ""
     assert not any("по КД" in step["text"] for step in on)
-    # A tolerance the technologist typed stays; without any length the step says «нет в карте», the tolerance «по КД».
+    # A tolerance the technologist typed stays; without any length the step says «нет в карте», the tolerance stays empty.
     bare = deepcopy(PVC_TUBED)
     for op in bare["ops"]:
         if op.get("opKey") == "braidA1":
             op.pop("wrapLen")
             op["label"] = "Надеть трубку ПВХ X1"
     blank = _ops(build_etk(bare, CARDS))[1]["card"]["steps"]
-    assert "длина трубки — нет в карте, положение — по чертежу" in blank[-1]["text"] and blank[-1]["tolerance"] == "по КД"
+    assert "длина трубки — нет в карте, положение — по чертежу" in blank[-1]["text"] and blank[-1]["tolerance"] == ""
 
 
 @pytest.mark.parametrize("config_name", ["tube", "braid"])
@@ -317,7 +318,7 @@ def test_the_defects_of_a_pvc_tube_are_its_own_not_the_heat_shrink_ones():
     cards = [replace(card, defects="4.5.8 Оплавление оболочки кабеля до экрана или жилы") if card.code == "INS_TUT" else card
              for card in CARDS]
     assert "Оплавление" not in _ops(build_etk(PVC_TUBED, cards))[1]["card"]["defects"]
-    assert _ops(build_etk(BRAIDED, CARDS))[1]["card"]["defects"] == next(c.defects for c in CARDS if c.code == "INS_BRAID")
+    assert _ops(build_etk(BRAIDED, CARDS))[1]["card"]["defects"] == kd_plain(next(c.defects for c in CARDS if c.code == "INS_BRAID"))
 
 
 def test_a_hot_air_station_is_not_in_the_tools_of_a_tube():
@@ -341,4 +342,4 @@ def test_braid_wording_is_unchanged_except_the_input_move():
     assert len(texts) == len(library) and not any("КД" in text for text in texts)
     assert [text for text in texts if text in library] == [text for text in library if "КД" not in text]
     assert any("длиной 120 мм" in text for text in texts) or not any("по длине участка" in text for text in library)
-    assert ops[1]["card"]["defects"] == next(card.defects for card in CARDS if card.code == "INS_BRAID")
+    assert ops[1]["card"]["defects"] == kd_plain(next(card.defects for card in CARDS if card.code == "INS_BRAID"))
