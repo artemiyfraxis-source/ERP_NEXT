@@ -243,11 +243,11 @@ it("shows the tolerances of the steps in a column of their own, a line per value
     [row.querySelector("dt")?.textContent, row.querySelector("dd")?.textContent, Array.from(row.querySelectorAll("b")).map((bold) => bold.textContent)]);
   expect(rows(0)).toEqual([["Сторона В", "2–3 мм", ["2–3 мм"]], ["Зазор", "0,5–1,5 мм", ["0,5–1,5 мм"]]]);
   expect(rows(1)).toEqual([[undefined, "± 10 °C", ["± 10 °C"]], ["Время", "≤ 2,0 сек", ["≤ 2,0 сек"]]]);
-  // Ссылка на стандарт — своей колонкой «Основание», в «Допуске» её нет; «-» — допуска нет.
+  // Ссылка на стандарт — своей колонкой «Норма (ссылка)», в «Допуске» её нет; «-» — допуска нет.
   expect(rows(2)).toEqual([]);
   expect(steps[2].querySelector(".etk-step-ref")).toHaveTextContent("IPC/WHMA-A-620F (Раздел 3)");
-  expect(steps[3].querySelector(".etk-step-tol")).toBeEmptyDOMElement();
-  expect(steps[3].querySelector(".etk-step-ref")).toBeEmptyDOMElement();
+  expect(steps[3].querySelector(".etk-step-tol")).toHaveTextContent(/^—$/);
+  expect(steps[3].querySelector(".etk-step-ref")).toHaveTextContent(/^—$/);
   await waitFor(() => expect(fetch).toHaveBeenCalled());
   const html = buildPrintDocumentHtml("ТК", etkPrintPages(card, []));
   expect(html).toContain("Сторона В: 2–3 мм\nЗазор: 0,5–1,5 мм");

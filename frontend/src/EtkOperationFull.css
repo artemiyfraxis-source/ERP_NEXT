@@ -1,5 +1,5 @@
 /* «Полный по СТО»: параметры операции на всю ширину карточки и «Ход операции» таблицей
-   «№ · Описание операции · Допуск · Основание». */
+   «№ · Тип · Описание · Допуск (число) · Норма (ссылка)» (макет TC-MOCK 02). */
 
 /* Параметры: группы рядом (сторона А | общие | сторона В | провода), подпись слева и значение сразу за ней;
    на узком экране группы встают друг под друга. */
@@ -29,13 +29,14 @@
 .etk-op .etk-steps td { padding: 6px 10px; vertical-align: top; border-bottom: 1px solid var(--border); }
 .etk-op .etk-steps .num { width: 2.5em; text-align: right; color: var(--muted-foreground); font-variant-numeric: tabular-nums; }
 .etk-op .etk-steps .etk-step-text { white-space: pre-line; }
-.etk-op .etk-steps th:nth-child(3), .etk-op .etk-steps td.etk-step-tol { width: 15%; min-width: 150px; }
-.etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-ref { width: 20%; min-width: 170px; }
-.etk-op .etk-steps tr.ctl td { background: var(--bg-red-1); }
+.etk-op .etk-steps th:nth-child(2), .etk-op .etk-steps td.etk-step-kind { width: 7.5em; white-space: nowrap; }
+.etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-tol { width: 15%; min-width: 150px; }
+.etk-op .etk-steps th:nth-child(5), .etk-op .etk-steps td.etk-step-ref { width: 20%; min-width: 170px; }
 .etk-op .etk-steps tr.ctl td:first-child { border-left: 3px solid var(--ln-red-3); }
 .etk-op .etk-steps tr.chk td:first-child { border-left: 3px solid var(--border); }
-.etk-step-mark { margin-right: 8px; color: var(--tone-danger); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
-.etk-step-mark.neutral { color: var(--muted-foreground); font-weight: 600; text-transform: none; letter-spacing: 0; font-size: 12px; }
+.etk-step-mark { display: inline-block; padding: 1px 7px; border-radius: 4px; background: var(--bg-red-5); color: var(--tone-danger); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.etk-step-none { color: var(--muted-foreground); }
+.etk-op .etk-steps td.etk-step-kind { color: var(--muted-foreground); }
 .etk-step-tol dl { margin: 0; display: grid; gap: 2px; }
 .etk-step-tol dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
 .etk-step-tol dt { color: var(--muted-foreground); }
@@ -44,5 +45,17 @@
 .etk-step-tol.tone-danger dd { color: var(--tone-danger); font-weight: 600; }
 .etk-step-ref { color: var(--muted-foreground); }
 @media (max-width: 900px) {
-  .etk-op .etk-steps th:nth-child(3), .etk-op .etk-steps td.etk-step-tol, .etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-ref { min-width: 0; width: auto; }
+  .etk-op .etk-steps th:nth-child(4), .etk-op .etk-steps td.etk-step-tol, .etk-op .etk-steps th:nth-child(5), .etk-op .etk-steps td.etk-step-ref { min-width: 0; width: auto; }
 }
+.etk-sec-title-more { margin-left: -4px; font-size: 13px; font-weight: 700; }
+.etk-sec-hint { font-size: 12px; font-weight: 400; color: var(--muted-foreground); }
+
+/* Типовые дефекты таблицей (макет TC-MOCK 02): рисунок «Норма | Брак», дефект, признак. */
+.etk-def-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.etk-def-table th { padding: 4px 10px; text-align: left; font-size: 12px; font-weight: 600; color: var(--muted-foreground); border-bottom: 1px solid var(--border); }
+.etk-def-table td { white-space: normal; padding: 6px 10px; vertical-align: top; border-bottom: 1px solid var(--border); }
+.etk-def-table td.etk-def-pic-cell { width: 1%; }
+.etk-def-table td.etk-def-name { font-weight: 700; width: 26%; }
+.etk-def-table tr.etk-def-group-row td { padding-top: 12px; border-bottom: 0; background: var(--panel-soft); }
+.etk-def-table .etk-def-pic { display: block; }
+.etk-def-table .etk-def-pic > svg { width: clamp(220px, 15vw, 340px); max-width: none; }

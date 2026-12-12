@@ -6,7 +6,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode, type 
    или закрыл не по умолчанию, запоминается в этом браузере для него (localStorage), одно на все операции и ЭТК. */
 
 /** Блоки, открытые, пока сотрудник их не закрыл. */
-const OPEN_BY_DEFAULT: ReadonlySet<string> = new Set(["sec:Оснастка", "sec:Ход операции"]);
+const OPEN_BY_DEFAULT: ReadonlySet<string> = new Set(["sec:Оснастка", "sec:Ход операции", "sec:Типовые дефекты СТО"]);
 
 const FoldUser = createContext("");
 

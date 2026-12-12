@@ -62,11 +62,13 @@ const REFERENCE_PARTS = [
   // Пункт, раздел и т. п. — с одним номером («5.3») или их списком через запятую («Раздел 3, 4, 5»).
   /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:пп?\.|прил\.|табл\.|рис\.|разд\.|[Рр]аздел[а-яё]*)\s*\d+(?:[.,]\d+)*(?:\s*,\s*\d+(?:\.\d+)*)*/gu,
   /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:КД|ДИ|datasheet)(?![\p{L}])/gu,
+  // «по чертежу», «по чертежу и документации изготовителя разъёма» (etk_wording, 12.12: заменило «по КД») — как «по КД».
+  /(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+чертежу(?:\s+(?:и|или)\s+документаци[яиюей]+\s+изготовителя(?:\s+\p{Ll}+)?)?(?![\p{L}])/gu,
   /(?:(?<![\p{L}])(?:[Пп]о|[Сс]огласно)\s+)?(?<![\p{L}])(?:(?:документаци[яиюей]+|руководств[уоаме]+)\s+изготовителя(?:\s+\p{Ll}+(?:\s+и\s+\p{Ll}+)?)?|документации\s+\p{Lu}[\p{L}\p{N}-]*)(?![\p{L}])/gu,
 ];
 
 /** «по документации изготовителя припоя» в графе «Норма» — с предлогом: без него остаётся обрывок «документации …». */
-const KEEP_PREPOSITION = /^(?:[Пп]о|[Сс]огласно)\s+(?:документации|руководству)\s/;
+const KEEP_PREPOSITION = /^(?:[Пп]о|[Сс]огласно)\s+(?:(?:документации|руководству)\s|чертежу)/;
 
 /** Величина: после того как куски ссылки вынуты, любая оставшаяся цифра («не более 2», «5 Вт», «0,5 Н·м», «2–3»);
  *  текст без цифр («без наплывов») — не величина. */
@@ -87,6 +89,8 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
       });
       rest = rest.replace(/\(\s*\)/g, " ").replace(/\s{2,}/g, " ").replace(/^[\s,;:]+|[\s,;(–—-]+$/g, "").replace(/\s+(?:по|согласно)$/i, "").trim();
       if (!QUANTITY.test(rest)) { reference.push(part); return; }
+      // «нахлёст — по чертежу, при отсутствии — не менее 5 мм»: слова вокруг ссылки на чертёж — не допуск, остаётся величина.
+      if (found.some((item) => /чертежу/.test(item))) rest = rest.split(/\s+[—–]\s+/).filter((piece) => QUANTITY.test(piece)).at(-1) ?? rest;
       found.map((item) => (KEEP_PREPOSITION.test(item) ? item : item.replace(/^(?:[Пп]о|[Сс]огласно)\s+/, "")).replace(/^\((.*)\)$/, "$1").trim()).filter(Boolean)
         .forEach((item) => reference.push(item));
       etkToleranceLines(rest).forEach((line) => tolerance.push(line.label ? `${line.label}: ${line.value}` : line.value));
@@ -96,7 +100,7 @@ export function etkSplitTolerance(text: unknown): EtkToleranceSplit {
 
 /** Ссылка, которая у станка ничего не говорит, — «по КД», «Согласно КД», «по КД / ЭТК», «по ДИ», «по шапке карты»: куда
  *  смотреть, она не называет. Для «Полного по СТО» ссылка остаётся в `reference` как есть. */
-const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты|документации изготовителя)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК|документации изготовителя))*\.?$/i;
+const VAGUE_REFERENCE = /^(?:(?:по|согласно)\s+)?(?:КД|ДИ|ЭТК|шапке карты|документации изготовителя|чертежу(?:\s+(?:и|или)\s+документации\s+изготовителя(?:\s+\p{Ll}+)?)?)(?:\s*(?:\/|,|или|и)\s*(?:КД|ДИ|ЭТК|документации изготовителя))*\.?$/iu;
 
 /** Единица без числа («Н» в допуске испытания на разрыв): ни нормы, ни ссылки. */
 const BARE_UNIT = /^(?:Н|кгс|мм|мкм|°\s?C|°\s?С|с|сек|мин|Ом|МОм|В|кВ|%)$/i;
@@ -577,6 +581,9 @@ export type EtkCheckRow = {
   /** Ссылка на норму (ГОСТ, IPC, СТО…) — для «Полного по СТО». */
   reference: string;
   measured: boolean;
+  /** Остальное требование шага, когда он говорит больше, чем измерение («трубка без надрывов, проколов и заломов; изоляция
+   *  проводов не повреждена»): строка с названием величины его не теряет. Пусто — шаг только про измерение. */
+  rest: string;
   /** Пометки расчётных норм величин шага («расчётная: …») данными — чтобы экран выделил предупреждение; нет — пусто.
    *  Когда показанная `norm` и есть расчётное значение, этот текст в ней уже стоит: второй раз его не печатать. */
   note: string;
@@ -732,6 +739,9 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card), ge
     const wanted = [...TOOL_WORDS.filter(([word]) => word.test(text)).map(([, tool]) => tool), ...found.map((quantity) => quantity.tool)]
       .filter((pattern): pattern is RegExp => !!pattern);
     const tool = tools.filter((row) => wanted.some((pattern) => pattern.test(str(row.name)))).map(toolName).join("; ");
+    // Предложения шага, которые не про измерение величины, остаются строкой под её названием.
+    const rest = found.length ? sentenceCase(sentences(head.body).filter((part) => part && !NORM_ONLY.test(part) && !QUANTITIES.some((quantity) => quantity.test(part)))
+      .join(" ").replace(/[.!]$/, "").trim()) : "";
     return {
       number: str(step.number),
       what: found.length ? found.map((quantity, index) => (index ? quantity.what.toLocaleLowerCase("ru-RU") : quantity.what)).join(", ")
@@ -744,6 +754,7 @@ export function etkCheckRows(operation: Row, card: Row = obj(operation.card), ge
       norm: own ? norms.find((norm) => norm.note && norm.text === `${own} (${norm.note})`)?.text ?? own : fromFields || etkBenchText(split.reference),
       reference: split.reference,
       measured: etkIsMeasured(step) || !!fromFields,
+      rest,
       note,
     };
   });

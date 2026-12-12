@@ -88,9 +88,9 @@ it("shows the sheet without service codes, in hours, with «Основание»
   expect(container).not.toHaveTextContent("47,67");
   // Ссылка на норму — в своей колонке «Основание», а не в колонке «Допуск».
   const steps = within(container.querySelector(".etk-steps") as HTMLElement);
-  expect(steps.getByRole("columnheader", { name: "Основание" })).toBeInTheDocument();
+  expect(steps.getByRole("columnheader", { name: "Норма (ссылка)" })).toBeInTheDocument();
   expect(container.querySelector(".etk-step-ref")).toHaveTextContent("ГОСТ Р 72182.2-2025");
-  expect(container.querySelector(".etk-step-tol")).toBeEmptyDOMElement();
+  expect(container.querySelector(".etk-step-tol")).toHaveTextContent(/^—$/);
   // плашка несёт непринятое, блок — только принятое
   expect(screen.getByText("Есть непринятые предупреждения: 1.").closest(".etk-open-warnings")).toHaveTextContent("Нет нормы обжима");
   const block = container.querySelector(".etk-warnings") as HTMLElement;

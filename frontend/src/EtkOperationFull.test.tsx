@@ -37,25 +37,42 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
-it("steps: «№ · Описание операции · Допуск · Основание», number and reference in their own cells, marks by measurement", async () => {
+it("steps: «№ · Тип · Описание · Допуск (число) · Норма (ссылка)», type in its own cell, «—» for an absent value, count line", async () => {
   render(<EtkSheet card={card({})} principal={principal} onChange={() => undefined} />);
   const table = await screen.findByRole("table", { name: "Ход операции" });
-  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["№", "Описание операции", "Допуск", "Основание"]);
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["№", "Тип", "Описание", "Допуск (число)", "Норма (ссылка)"]);
+  expect(screen.getByRole("heading", { level: 4, name: /Ход операции.*полный текст по СТО.*5\s+шагов, из них контроль 3/ })).toBeInTheDocument();
   const rows = Array.from(table.querySelectorAll("tbody > tr"));
+  expect(rows[0].querySelector(".etk-step-kind")).toHaveTextContent("операция");
+  expect(rows[0].querySelector(".etk-step-text")).toHaveTextContent("Зачистить провод.");
   expect(rows[0].querySelector(".etk-step-tol")).toHaveTextContent("0,85–0,95 мм");
   expect(rows[0].querySelector(".etk-step-tol")).not.toHaveTextContent("ГОСТ");
   expect(rows[0].querySelector(".etk-step-ref")).toHaveTextContent("ГОСТ 23587-96");
   expect(rows[0].querySelector(".etk-step-ref")).not.toHaveTextContent("0,85");
-  // Только ссылка — «Допуск» пуст.
-  expect(rows[2].querySelector(".etk-step-tol")).toBeEmptyDOMElement();
+  // Только ссылка — в «Допуске» «—».
+  expect(rows[2].querySelector(".etk-step-tol")).toHaveTextContent("—");
   expect(rows[2].querySelector(".etk-step-ref")).toHaveTextContent("IPC/WHMA-A-620F (Раздел 3)");
-  // Измеряемый контроль — красная метка «Контроль», проверка без числа — нейтральная «проверка».
-  expect(within(rows[1] as HTMLElement).getByText("Контроль")).not.toHaveClass("neutral");
-  expect(within(rows[2] as HTMLElement).getByText("проверка")).toHaveClass("neutral");
-  expect(within(rows[2] as HTMLElement).queryByText("Контроль")).toBeNull();
-  // Голая единица без числа — ни допуск, ни основание.
-  expect(rows[4].querySelector(".etk-step-ref")).toBeEmptyDOMElement();
-  expect(rows[4].querySelector(".etk-step-tol")).toBeEmptyDOMElement();
+  // Каждый шаг «Контроль» — красная метка в колонке «Тип»; полоса слева — у измеряемого красная, у проверки без числа серая.
+  expect(within(rows[1] as HTMLElement).getByText("Контроль")).toBeInTheDocument();
+  expect(within(rows[2] as HTMLElement).getByText("Контроль")).toBeInTheDocument();
+  expect(rows[1]).toHaveClass("ctl");
+  expect(rows[2]).toHaveClass("chk");
+  // Голая единица без числа — ни допуск, ни норма: «—».
+  expect(rows[4].querySelector(".etk-step-ref")).toHaveTextContent("—");
+  expect(rows[4].querySelector(".etk-step-tol")).toHaveTextContent("—");
+});
+
+it("typical defects: open block, table «Норма | Брак · Дефект · Признак», no invented columns", async () => {
+  const fixture = card({});
+  (fixture.document as { operations: Array<{ card: Record<string, unknown> }> }).operations[0].card.defects =
+    "1. Дефекты фиксации:\nНеполная посадка: Терминал не доведен до конца.\nОтсутствие проверки: Не пройден тест.";
+  render(<EtkSheet card={fixture} principal={principal} onChange={() => undefined} />);
+  const table = await screen.findByRole("table", { name: "Таблица типовых дефектов" });
+  expect(table.closest("details")).toHaveAttribute("open");
+  expect(within(table).getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual(["Норма | Брак", "Дефект", "Признак"]);
+  expect(within(table).queryByText(/Причина|Класс/)).toBeNull();
+  expect(within(table).getByText("Неполная посадка")).toBeInTheDocument();
+  expect(within(table).getByText("Терминал не доведен до конца.")).toBeInTheDocument();
 });
 
 it("parameter block: groups side by side, label and value, wires as a table; no service wording", async () => {
