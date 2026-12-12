@@ -425,11 +425,12 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
               if (value !== edge.per_unit) applyRoute(setPerUnit(state.draft, block.key, edge.to, value));
             }} /> на {perWhere(edge.to)}
         </label>)}
-        <span className="pfe-sp" />
+        <span className="pfe-tools">
         <button type="button" className="pfe-icon" aria-label={`Переименовать ${label(block.key)}`} title="Переименовать"
           onClick={(event) => openBlockMenu(block.key, "rename", event.currentTarget)}>✎</button>
         <button type="button" className="pfe-icon" aria-label={`Меню ${label(block.key)}`} aria-haspopup="menu" title="Переименовать, штук, комплект, разделить, объединить"
           onClick={(event) => openBlockMenu(block.key, "main", event.currentTarget)}>⋯</button>
+        </span>
       </div>
       <ol className="pfs-bops pfe-ops" aria-label={`Операции ${label(block.key)}`}>
         {raw.ops.map((position, at) => <li key={position} data-pfe-at={at}
@@ -455,7 +456,8 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
     const parts: ReactNode[] = [<span key="anchor" ref={anchor} className="pfe-anchor" aria-hidden="true" />];
     if (drag) {
       const operation = list[drag.position - 1];
-      parts.push(<div key="ghost" className={`pfe-ghost${drag.problem ? " bad" : ""}`} style={{ left: drag.x, top: drag.y }} aria-hidden="true">
+      // У правого края окна подпись — слева от руки.
+      parts.push(<div key="ghost" className={`pfe-ghost${drag.problem ? " bad" : ""}${drag.x > geometry.view.width - 280 ? " flip" : ""}`} style={{ left: drag.x, top: drag.y }} aria-hidden="true">
         ⠿ {opNumber(operation?.position || drag.position)} {operation ? title(operation) : ""}{drag.problem ? " ⦸" : ""}</div>);
       const from = label(drag.from);
       const alone = (state.draft.blocks.find((block) => block.key === drag.from)?.ops.length ?? 0) < 2;
@@ -470,10 +472,17 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
       if (drag.problem && drag.target) {
         const rect = drag.target.key ? geometry.rect(drag.target.key) : { x: drag.x - HINT_WIDTH / 2, y: drag.y - 16, width: HINT_WIDTH, height: 0 };
         if (rect) {
-          const above = rect.y - 96 > 4;
-          parts.push(<div key="hint" className="pfe-hint" role="alert" style={{ left: clamp(rect.x, 8, geometry.view.width - HINT_WIDTH - 8), width: HINT_WIDTH,
-            ...(above ? { bottom: geometry.view.height - rect.y + 8 } : { top: rect.y + rect.height + 8 }) }}>
-            <b>Сюда нельзя</b>{drag.problem}</div>);
+          // Над блоком-целью (макет 03); не помещается — под ним, сбоку или у верхнего края окна.
+          const { width: vw, height: vh } = geometry.view;
+          const need = 84;
+          const x = clamp(rect.x, 8, vw - HINT_WIDTH - 8);
+          const place = rect.y - 8 >= need ? { left: x, bottom: vh - rect.y + 8 }
+            : vh - rect.y - rect.height - 8 >= need ? { left: x, top: rect.y + rect.height + 8 }
+            : rect.x - 8 >= HINT_WIDTH + 8 ? { left: rect.x - HINT_WIDTH - 8, top: clamp(rect.y, 8, vh - need) }
+            : vw - rect.x - rect.width >= HINT_WIDTH + 16 ? { left: rect.x + rect.width + 8, top: clamp(rect.y, 8, vh - need) }
+            : { left: x, top: 8 };
+          parts.push(<div key="hint" className="pfe-hint" role="alert" style={{ ...place, width: HINT_WIDTH }}>
+            <b>Сюда нельзя</b><span>{drag.problem}</span></div>);
         }
       }
     }
@@ -512,10 +521,10 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
       renderOps={renderOps} blockClassName={blockClassName} overlay={overlay} />
     <div className="pfe-foot">
       <div className="pfe-foot-text">
-        {problem ? <span className="warning-inline" role="status">{ROUTE_PREFIX}: {problem}</span>
+        {problem ? <span className="warning-inline" role="status" title={`${ROUTE_PREFIX}: ${problem}`}>{ROUTE_PREFIX}: {problem}</span>
           : info ? <span role="status">{info}</span>
           : <span>{card.status === "Выдана" ? `Сохранение даст ревизию ${card.revision + 1}` : "Черновик ЭТК — сохранится без новой ревизии"}</span>}
-        {error && <span className="error-banner" role="alert">{error}</span>}
+        {error && <span className="error-banner" role="alert" title={error}>{error}</span>}
       </div>
       <button type="button" className="secondary" disabled={busy} onClick={cancel}>Отмена</button>
       <button type="button" className="primary" disabled={busy || Boolean(problem)} onClick={() => void save()}>Сохранить схему</button>

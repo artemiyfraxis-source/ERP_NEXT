@@ -6,8 +6,10 @@
 .etk-scheme-panel > .pfe { flex: 1 1 auto; min-height: 0; margin: 0; }
 .etk-scheme-panel > .pfe > .pfs-scheme { flex: 1 1 auto; min-height: 0; }
 .etk-scheme-panel > .pfe > .pfs-scheme > .pfs-canvas { flex: 1 1 0; height: auto; min-height: 320px; }
-/* «комплект · ×N на ПФ M» схемы для чтения — в строке правки блока, с полем штук. */
-.pfe .pfs-bsub { display: none; }
+/* «комплект · ×N на ПФ M» схемы для чтения — в строке правки блока, с полем штук; время блока — не на правке (макет 03):
+   на его месте в шапке — «✎» и «⋯». */
+.pfe .pfs-bsub, .pfe .pfs-btime { display: none; }
+.pfe .pfs-block:not(.pfs-compact) .pfs-bh { padding-right: 58px; }
 
 .pfe-lead { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
 .pfe-chip { padding: 2px 8px; border-radius: 6px; background: var(--warn-soft); color: var(--tone-warn); font-size: 12px; font-weight: 600; white-space: nowrap; }
@@ -16,7 +18,7 @@
 .pfe-count b { color: var(--foreground); }
 
 .pfe-brow { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: -2px; padding: 0 6px 4px 10px; color: var(--muted-foreground); font-size: 12px; cursor: default; }
-.pfe-sp { flex: 1; }
+.pfe-tools { position: absolute; top: 5px; right: 5px; display: flex; gap: 2px; }
 .pfe-per { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
 .pfe-per input { width: 44px; min-height: 0; padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--card); color: var(--foreground);
   font: inherit; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
@@ -34,16 +36,19 @@
 .pfe-ops li.pfe-after { box-shadow: inset 0 -2px 0 var(--primary); }
 
 /* Цель переноса: годится — бирюзовая рамка, нельзя — красная (подсказка над блоком). */
-.pfs-block.pfe-ok { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); }
-.pfs-block.pfe-bad { border-color: var(--tone-danger); box-shadow: 0 0 0 2px var(--tone-danger); }
+.pfe .pfs-block.pfe-ok { border-color: var(--primary); box-shadow: 0 0 0 2px var(--primary); }
+.pfe .pfs-block.pfe-bad { border-color: var(--tone-danger); box-shadow: 0 0 0 2px var(--tone-danger); }
 
 .pfe-anchor { position: absolute; left: 0; top: 0; width: 0; height: 0; }
 .pfe-ghost { position: absolute; z-index: 8; max-width: 320px; overflow: hidden; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--card);
   box-shadow: 0 4px 12px rgba(0, 0, 0, .14); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; transform: translate(10px, -50%); pointer-events: none; }
 .pfe-ghost.bad { border-color: var(--tone-danger); color: var(--tone-danger); }
+.pfe-ghost.flip { transform: translate(calc(-100% - 10px), -50%); }
 .pfe-hint { position: absolute; z-index: 7; box-sizing: border-box; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--tone-danger) 40%, var(--border)); border-radius: 8px;
   background: var(--danger-soft); color: var(--tone-danger); box-shadow: 0 4px 12px rgba(0, 0, 0, .1); font-size: 13px; line-height: 1.35; pointer-events: none; }
 .pfe-hint b { display: block; margin-bottom: 2px; }
+/* Длинные имена ПФ в тексте сервера: подсказка не закрывает схему — до пяти строк, весь текст — в подвале после отпускания. */
+.pfe-hint span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; line-clamp: 5; overflow: hidden; }
 .pfe-new { position: absolute; z-index: 3; box-sizing: border-box; display: grid; place-items: center; padding: 8px 12px; border: 2px dashed var(--chip-box); border-radius: 10px;
   background: color-mix(in srgb, var(--card) 85%, transparent); color: var(--muted-foreground); font-size: 12px; line-height: 1.35; text-align: center; pointer-events: auto; }
 .pfe-new.on { border-color: var(--primary); color: var(--foreground); }
@@ -75,7 +80,7 @@
 
 .pfe-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; border: 1px solid var(--border); border-top: 0; border-radius: 0 0 12px 12px; background: var(--card); font-size: 13px; }
 .pfe-foot-text { display: flex; flex: 1; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; color: var(--muted-foreground); }
-.pfe-foot-text .warning-inline, .pfe-foot-text .error-banner { margin: 0; }
+.pfe-foot-text .warning-inline, .pfe-foot-text .error-banner { min-width: 0; max-width: 100%; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (pointer: coarse) {
   .pfe-icon, .pfe-grip { min-width: 40px; min-height: 36px; }
