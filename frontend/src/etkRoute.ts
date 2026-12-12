@@ -63,6 +63,7 @@ export function etkRouteOf(document: Record<string, unknown> | null | undefined)
     unit_minutes: num(block.unit_minutes),
     rolled_minutes: num(block.rolled_minutes),
     rolled_ops: num(block.rolled_ops),
+    ...(num(block.per_product) > 0 ? { per_product: num(block.per_product) } : {}),
     ...(num(block.unknown_operations) > 0 ? { unknown_operations: num(block.unknown_operations) } : {}),
     ...(num(block.rolled_unknown_operations) > 0 ? { rolled_unknown_operations: num(block.rolled_unknown_operations) } : {}),
     ...(block.kit === true ? { kit: true } : {}),
@@ -476,7 +477,9 @@ export function etkPfGroups(route: PfRoute | null, operations: EtkPfOperation[],
 }
 
 /** Сколько штук каждый ПФ отдаёт на партию `batch` изделий: изделие — партия, источник — сумма по его стрелкам
- *  «штук на одну» потребителя. Нужна выходу ПФ, у результата которого нет нормы (типовая сборка пишет её только
+ *  «штук на одну» потребителя. Блок с `per_product` от сервера — партия × оно: так же считает запуск задания (стрелка,
+ *  что лишь несёт ту же штуку дальше, не удваивает; комплект — один на изделие). Без него (старый документ, схема на
+ *  экране до сохранения) — по стрелкам, как раньше. Нужна выходу ПФ, у результата которого нет нормы (типовая сборка пишет её только
  *  изделию), — как у 713К: «→ … 500 шт» у каждого ПФ. */
 export function etkPfNeed(route: Pick<EtkRoute, "blocks" | "edges">, batch: number): Map<string, number> {
   const need = new Map<string, number>();
@@ -485,6 +488,10 @@ export function etkPfNeed(route: Pick<EtkRoute, "blocks" | "edges">, batch: numb
     if (known != null) return known;
     const block = route.blocks.find((item) => item.key === key);
     if (!block || seen.has(key)) return 0;
+    if (block.per_product != null && block.per_product > 0) {
+      need.set(key, batch * block.per_product);
+      return need.get(key)!;
+    }
     const out = route.edges.filter((edge) => edge.from === key);
     const value = block.final && !out.length ? batch
       : out.reduce((sum, edge) => sum + visit(edge.to, new Set([...seen, key])) * (edge.per_unit > 0 ? edge.per_unit : 1), 0);

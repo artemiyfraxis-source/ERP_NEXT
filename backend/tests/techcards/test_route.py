@@ -332,7 +332,7 @@ def test_a_route_without_items_or_kits_keeps_its_old_shape_and_reads_back_byte_e
     document = build(kit("345К.2-КБ1"))
     old = document["route"]
     assert all(set(block) == {"key", "name", "ops", "final", "components", "outputs", "inputs", "minutes",
-                              "unit_minutes", "rolled_minutes", "rolled_ops", "label"} for block in old["blocks"])
+                              "unit_minutes", "rolled_minutes", "rolled_ops", "per_product", "label"} for block in old["blocks"])
     assert all(set(edge) == {"from", "to", "per_unit"} for edge in old["edges"])
     stored = deepcopy(old) | {"source": "manual"}
     document["route"] = stored
