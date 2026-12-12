@@ -321,3 +321,14 @@ it("комплект ТД называет оба СТО у совмещённо
   expect(out).toContain("СТО ФРАК-001-2026, ред. 4");
   expect(out).toContain("разд. 5.5");
 });
+
+it("карта эскизов комплекта ТД рисует трубку по данным самой карты — тем же рисунком, что экран «У станка» (контекст рисунка передаётся)", () => {
+  const base = model();
+  const wires = { type: "cutWireStrip", position: 1, code: "CUT_WIRE", title: "CUT_WIRE", fields: { wires: [{ art: "ПВС 0,5 красный", name: "ПВС 0,5 красный", length: "300", qty: 1 }] }, card: { name: "Резка", steps: [{ kind: "Операция", text: "Отрезать" }] } };
+  const put = { type: "insTut", position: 2, code: "INS_TUT", title: "INS_TUT", side: "под пайку", fields: { shrinkMaterials: [{ article: "ТУТ 3/1,5 белая", name: "ТУТ 3/1,5 белая" }] },
+    semis: [{ name: "ПВС 0,5 красный — 1 шт", norm: "700", unit: "Шт.", source: "ПФ 1.1" }, { name: "ТУТ 3/1,5 — 2 шт", norm: "1400", unit: "Шт.", source: "ПФ 1.2" }],
+    card: { name: "Монтаж", steps: [{ kind: "Операция", text: "Надеть трубку" }] } };
+  const kit = buildTdKitHtml({ ...base, card: { ...base.card, document: { kit: { part_quantity: "700" }, operations: [wires, put] } } } as TdPrintModel);
+  expect(kit).toContain('data-fig="tube"');
+  expect(kit).toContain("Надеть ТУТ 3/1,5 белая — 2 шт на провод");
+});

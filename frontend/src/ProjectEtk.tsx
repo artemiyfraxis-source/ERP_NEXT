@@ -37,6 +37,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { useCanPrint } from "./rights";
 import { MarkingPrintWindow } from "./MarkingPrintWindow";
 import { markingTaskSource } from "./markingApi";
+import { etkFigBatch, etkFigContext } from "./etkFigContext";
 import { SAFETY_HEAD, TcCardEditForm, type EditContext } from "./TcCardEditForm";
 import { canSee, hasFullAccess } from "./navigation";
 import { EtkFold, EtkFoldScope, useEtkFold } from "./etkFold";
@@ -412,8 +413,8 @@ function MarksView({ marks, batch, caption = "Метки по КД", summary = "
 /** Операция ЭТК в порядке, который задал производство (SUPPLYMAP renderEtk_, доведённый): безопасность (свёрнута) →
  *  1 вход: комплектующие и полуфабрикаты → 2 инструмент, оборудование, расходники + режим пайки (жало, температура) →
  *  3 ход операции → 4 типовые дефекты с пиктограммами → 5 эскиз → 6 результат и расчётное время. */
-function EtkOperationCard({ operation, number, total, batch = "", route = null, actions, sketch, units, setupUnits, showCode = true }: {
-  operation: EtkOperation; number: number; total: number; batch?: string; /** Код карты — технологу; в задании монтажника его нет. */ showCode?: boolean; route?: EtkRoute | null; actions?: ReactNode; sketch?: ReactNode;
+function EtkOperationCard({ operation, number, total, batch = "", route = null, actions, sketch, units, setupUnits, showCode = true, document = null }: {
+  operation: EtkOperation; /** Документ карты: рисунок операции берёт из него провода, трубки и метки. */ document?: Record<string, unknown> | null; number: number; total: number; batch?: string; /** Код карты — технологу; в задании монтажника его нет. */ showCode?: boolean; route?: EtkRoute | null; actions?: ReactNode; sketch?: ReactNode;
   /** Task view only: ready setups of concrete units by ETK position. */
   units?: EtkSetupUnit[];
   /** Card view only: all ready setups on open tasks (several per position), shown on the pool rows. */
@@ -424,7 +425,7 @@ function EtkOperationCard({ operation, number, total, batch = "", route = null, 
   const labelResult = etkLabelResult(raw, serial?.range);
   // Эскизы — SVG-строки etkDraw (как в печати); монтаж в разъём — торец серии с номерами контактов всегда, даже без
   // распиновки в генераторе (тогда под ним список проводов «по КД»). `sketch` — своя картинка технолога и кнопки.
-  const figure = etkFigure(raw);
+  const figure = etkFigure(raw, etkFigBatch(document), etkFigContext(document, raw, etkFigBatch(document)));
   const tooling = operation.card?.tooling ?? [];
   const solder = solderMode(raw);
   const safety = String(operation.card?.safety || "").replace(SAFETY_HEAD, "").trim();
@@ -544,7 +545,7 @@ function stationPfArt(card: ProjectTechcard, list: EtkOperation[], position: num
   const route = etkRouteOf(card.document);
   const operation = list[position - 1];
   const source = etkConfigOp(card.document);
-  if (!route || !operation || etkFigure(operation as Record<string, unknown>)) return null;
+  if (!route || !operation || etkFigure(operation as Record<string, unknown>, etkFigBatch(card.document), etkFigContext(card.document, operation as Record<string, unknown>, etkFigBatch(card.document)))) return null;
   const parts = Number(String(record(card.document?.kit).part_quantity ?? "").replace(",", ".")) || 1;
   const group = etkPfGroups(route, list, parts).find((entry) => entry.ops.includes(position));
   if (!group) return null;
@@ -706,9 +707,9 @@ export function ToolingBySection({ tooling, fixed = false, unit, poolUnits }: { 
 }
 
 /** Что в операции считает генератор (чипы параметров, вход, эскиз, результат) — в форме правки на своих местах, без правки. */
-function editContext(operation: EtkOperation, batch: string, sketchUrl: string): EditContext {
+function editContext(operation: EtkOperation, batch: string, sketchUrl: string, document: Record<string, unknown> | null = null): EditContext {
   const raw = operation as Record<string, unknown>;
-  const figure = etkFigure(raw);
+  const figure = etkFigure(raw, etkFigBatch(document), etkFigContext(document, raw, etkFigBatch(document)));
   const params = etkParams(raw);
   const labelResult = etkLabelResult(raw);
   const installMarks = etkMarkPhase(raw) === "install";
@@ -1014,7 +1015,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
               slots={{ ...stationSlots({ operation: item, number: item.position || position, batch, route, units, setupUnits }, serial),
                 sketch: itemSketch, print: onPrintSheet ? () => onPrintSheet(item.position || position) : undefined }} />
             : <EtkOperationCard operation={item} number={item.position || position} total={list.length} batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={false}
-              sketch={itemSketch} />;
+              sketch={itemSketch} document={card.document as Record<string, unknown> | null} />;
         })()}
       </details>;
     })}</div></>;
@@ -1043,7 +1044,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
         <input type="checkbox" checked={toTemplate} onChange={(event) => setToTemplate(event.target.checked)} /> Сохранить также в шаблон
       </label> : null}
       context={editContext(operation, String(record(card.document?.kit).part_quantity ?? ""),
-        uploaded ? sketchUrl(etkOperationKey(operation), uploaded.uploaded_at) : "")}
+        uploaded ? sketchUrl(etkOperationKey(operation), uploaded.uploaded_at) : "", card.document as Record<string, unknown> | null)}
       onCancel={() => { setEditing(false); setToTemplate(false); }}
       onSave={save}
       onDirtyChange={onDirty ? (dirty) => onDirty("operation", dirty) : undefined}
@@ -1091,7 +1092,7 @@ function EtkView({ card, principal, taskIds, canEdit, canSizes = false, canTempl
             print: onPrintSheet && !shell?.footer ? () => onPrintSheet(operation.position || index + 1) : undefined }} />
         : <EtkOperationCard operation={operation} number={operation.position || index + 1} total={list.length}
           batch={batch} route={route} units={units} setupUnits={setupUnits} showCode={!task}
-          actions={opActions} sketch={opSketch} />}
+          actions={opActions} sketch={opSketch} document={card.document as Record<string, unknown> | null} />}
       {!task && <div className="etk-nav">
         <button className="secondary small" disabled={!index} onClick={() => setSelected(index - 1)}>← Назад</button>
         <button className="secondary small" disabled={!next} onClick={() => setSelected(index + 1)}>Далее: {next ? etkTitle(next) : "—"} →</button>
