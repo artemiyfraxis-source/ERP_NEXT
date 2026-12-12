@@ -1,0 +1,37 @@
+/* Панель «Наладка ОБ.019»: полоса связи, таблица с единицами, группа скоростей, причины у кнопок. Макет: docs/design/mach-ob019-hmi-1212/mock. */
+.equipment-setup.ob019-setup .ob019-link { display: grid; grid-template-columns: auto 1fr auto; gap: 2px 16px; align-items: center; margin: 0 0 10px; padding: 10px 16px;
+  border: 1px solid var(--border); border-left: 6px solid var(--tone-neutral); border-radius: 10px; background: var(--card); }
+.ob019-link[data-tone="danger"] { border-color: color-mix(in srgb, var(--tone-danger) 45%, var(--border)); border-left-color: var(--tone-danger); background: var(--danger-soft); }
+.ob019-link[data-tone="warning"] { border-color: var(--warn-border); border-left-color: var(--tone-warn); background: var(--warn-soft); }
+.ob019-link[data-tone="success"] { border-left-color: var(--tone-ok); }
+.ob019-link-title { grid-row: 1; grid-column: 1; margin: 0; font-size: 20px; line-height: 28px; font-weight: 700; }
+.ob019-link[data-tone="danger"] .ob019-link-title { color: var(--tone-danger); }
+.ob019-link[data-tone="warning"] .ob019-link-title { color: var(--tone-warn); }
+.ob019-link-state { grid-row: 1; grid-column: 2; font-size: 16px; font-weight: 600; }
+.ob019-link-time { grid-row: 1; grid-column: 3; justify-self: end; font-size: 13px; color: var(--muted-foreground); white-space: nowrap; }
+.ob019-link-note { grid-row: 2; grid-column: 1 / -1; margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.equipment-setup.ob019-setup .ob019-bar { justify-content: flex-start; margin-bottom: 0; }
+.ob019-setup .ob019-table { table-layout: fixed; width: 100%; }
+.ob019-setup .ob019-table th, .ob019-setup .ob019-table td { height: 34px; padding-top: 2px; padding-bottom: 2px; }
+.ob019-setup .ob019-table td.num input { height: 26px; }
+.ob019-setup .ob019-table col.c-unit { width: 64px; } .ob019-setup .ob019-table col.c-num { width: 120px; } .ob019-setup .ob019-table col.c-src { width: 21%; }
+.ob019-setup .ob019-table col.c-live { width: 112px; } .ob019-setup .ob019-table col.c-log { width: 24%; }
+.equipment-setup.ob019-setup .ob019-pick { margin: 8px 0; }
+.equipment-setup.ob019-setup .ob019-source { margin: 4px 0 8px; }
+.ob019-setup .ob019-table .unit { width: 56px; color: var(--muted-foreground); white-space: nowrap; }
+.ob019-setup .ob019-table .live-col { color: var(--foreground); }
+.ob019-setup .ob019-table .live-col.stale { color: var(--muted-foreground); }
+.ob019-setup .ob019-table td.num input { width: 104px; }
+.ob019-setup .ob019-table tr.ob019-failed > * { background: var(--danger-soft); }
+.ob019-setup .ob019-table input.ob019-failed-input { border-color: var(--tone-danger); box-shadow: 0 0 0 1px var(--tone-danger); }
+.ob019-setup .ob019-table .tone-danger { color: var(--tone-danger); font-weight: 600; }
+.ob019-setup .ob019-table tr.ob019-group > td { padding: 0; height: auto; background: var(--accent); }
+.ob019-setup .ob019-group-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 8px; border: 0; background: none; font-weight: 600; text-align: left; color: var(--foreground); }
+.ob019-setup .ob019-group-toggle .muted { font-weight: 400; }
+.ob019-setup .ob019-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px 16px; margin: 12px 0 0; }
+.ob019-setup .ob019-action { display: flex; flex-direction: column; gap: 4px; max-width: 420px; }
+.ob019-setup .ob019-action button { min-height: 44px; padding: 0 18px; }
+.ob019-setup .ob019-reason { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.ob019-setup .ob019-reason[role="alert"] { color: var(--tone-danger); font-weight: 600; }
+.ob019-setup .ob019-table thead small { display: block; font-weight: 400; font-size: 11px; }
+.ob019-setup .ob019-table th[scope="row"] { cursor: help; }
