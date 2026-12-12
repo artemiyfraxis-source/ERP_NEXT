@@ -21,7 +21,7 @@ describe("final assembly: finished length, not the cut length (S3)", () => {
   });
 
   it("an explicit name conflict keeps the saved finished length and says so; missing length is marked, never replaced by the cut", () => {
-    expect(assemblyLength({ coax: { lengthBasis: "finished", finishedLength: "1200" } }, "Сборка 1250mm")).toMatchObject({ value: "1200", note: "в названии 1250 мм — сверить с КД", source: "finished" });
+    expect(assemblyLength({ coax: { lengthBasis: "finished", finishedLength: "1200" } }, "Сборка 1250mm")).toMatchObject({ value: "1200", note: "в названии 1250 мм — сверить с чертежом", source: "finished" });
     expect(assemblyLength({ coax: { lengthBasis: "finished", finishedLength: "" , cableLength: 1250 } }, "Сборка")).toMatchObject({ value: "", note: "" });
     expect(assemblyLength({ coax: { cableLength: 285 } }, "SMA-Male to SMA-Female RG316 275mm").value).toBe("275");
     expect(assemblyLength({ coax: { cableLength: 285 } }, "Сборка без длины").value).toBe("");
