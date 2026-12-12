@@ -49,24 +49,24 @@ function asDowntime(item: MachineDowntime): JournalRow {
 }
 
 const COLUMNS: DataColumn<JournalRow>[] = [
-  { key: "kind", title: "Вид", filter: true, width: 80, value: (row) => (row.kind === "downtime" ? "Простой" : "Работа") },
-  { key: "number", title: "№", width: 88, value: (row) => row.number, render: (row) => (row.number ? <b className="mj-number">{row.number}</b> : EMPTY) },
+  { key: "kind", title: "Вид", filter: true, width: 64, value: (row) => (row.kind === "downtime" ? "Простой" : "Работа") },
+  { key: "number", title: "№", width: 80, value: (row) => row.number, render: (row) => (row.number ? <b className="mj-number">{row.number}</b> : EMPTY) },
   { key: "machine", title: "Станок", filter: true, width: 80, value: (row) => row.inventory, render: (row) => <span title={row.machine}>{row.inventory}</span> },
-  { key: "started", title: "Начата", width: 96, value: (row) => row.started_at, render: (row) => <span className="mj-num">{formatServerMoment(row.started_at)}</span> },
-  { key: "finished", title: "Завершена", width: 96, value: (row) => row.finished_at ?? "", render: (row) => <span className="mj-num">{row.finished_at ? formatServerMoment(row.finished_at) : EMPTY}</span> },
-  { key: "duration", title: "Длительность", numeric: true, width: 104, value: (row) => row.seconds ?? 0, exportValue: (row) => (row.seconds === null ? "" : downtimeDuration(row.seconds)),
+  { key: "started", title: "Начата", width: 88, value: (row) => row.started_at, render: (row) => <span className="mj-num">{formatServerMoment(row.started_at)}</span> },
+  { key: "finished", title: "Завершена", width: 88, value: (row) => row.finished_at ?? "", render: (row) => <span className="mj-num">{row.finished_at ? formatServerMoment(row.finished_at) : EMPTY}</span> },
+  { key: "duration", title: "Длительность", numeric: true, width: 96, value: (row) => row.seconds ?? 0, exportValue: (row) => (row.seconds === null ? "" : downtimeDuration(row.seconds)),
     render: (row) => (row.seconds === null ? EMPTY : <span className="mj-num">{downtimeDuration(row.seconds)}</span>) },
-  { key: "status", title: "Состояние", filter: true, width: 96, value: (row) => row.status_text, render: (row) => <span className={`mj-status tone-${row.tone}`}>{row.status_text}</span> },
-  { key: "purpose", title: "Зачем", grow: true, wrap: true, value: (row) => row.purpose },
-  { key: "wire", title: "Провод", filter: true, width: 120, value: (row) => row.wire, render: (row) => dash(row.wire) },
-  { key: "contact", title: "Контакт", filter: true, width: 120, value: (row) => row.contact, render: (row) => dash(row.contact) },
+  { key: "status", title: "Состояние", filter: true, width: 88, value: (row) => row.status_text, render: (row) => <span className={`mj-status tone-${row.tone}`}>{row.status_text}</span> },
+  { key: "purpose", title: "Зачем", grow: true, wrap: true, minWidth: 140, value: (row) => row.purpose },
+  { key: "wire", title: "Провод", filter: true, width: 104, value: (row) => row.wire, render: (row) => dash(row.wire) },
+  { key: "contact", title: "Контакт", filter: true, hidden: true, width: 120, value: (row) => row.contact, render: (row) => dash(row.contact) },
   { key: "length", title: "Длина, мм", numeric: true, width: 80, value: (row) => row.length_mm ?? "", render: (row) => dash(row.length_mm) },
   { key: "planned", title: "План, шт", numeric: true, hidden: true, width: 80, value: (row) => row.quantity_planned ?? 0, render: (row) => dash(row.quantity_planned) },
   { key: "good", title: "Годные, шт", numeric: true, width: 84, value: (row) => row.good ?? 0, render: (row) => dash(row.good) },
   { key: "defect", title: "Брак, шт", numeric: true, width: 72, value: (row) => row.defect ?? 0, render: (row) => <span title={row.defect_reason || undefined}>{dash(row.defect)}</span> },
-  { key: "material", title: "Материал", filter: true, width: 156, value: (row) => row.material_text,
+  { key: "material", title: "Материал", filter: true, width: 128, value: (row) => row.material_text,
     render: (row) => (row.material_text ? <span className={row.material_tone !== "neutral" ? `tone-${row.material_tone}` : undefined} title={row.material_note || undefined}>{row.material_text}</span> : EMPTY) },
-  { key: "operator", title: "Кто", filter: true, width: 140, value: (row) => row.operator, render: (row) => <span title={row.kind === "downtime" && row.finished_by ? `Закончил: ${row.finished_by}` : undefined}>{dash(row.operator)}</span> },
+  { key: "operator", title: "Кто", filter: true, width: 96, value: (row) => row.operator, render: (row) => <span title={row.kind === "downtime" && row.finished_by ? `Закончил: ${row.finished_by}` : undefined}>{dash(row.operator)}</span> },
 ];
 
 export function WorkJournal({ equipmentId, period: initialPeriod, mode = "journal" }: WorkJournalProps = {}) {
