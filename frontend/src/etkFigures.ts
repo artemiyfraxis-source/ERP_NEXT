@@ -286,8 +286,10 @@ export function etkFigHousing(operation: Row): string {
   const round = hs.kind === "round" || hs.kind === "barrel";
   const sc = round ? 22 : Math.max(16, Math.min(46, faceArea / connectorFaceUnits(hs) / 1.15));
   const g = etkHousingSvg(hs, 0, 0, sc, byPin);
-  const connector = str(operation.connector).trim(), name = connector && !/^\d+$/.test(connector) ? `${connector} · ` : "";
-  const caption = `${name}${str(hs.art)} · ${connectorSummary(hs)} — со стороны монтажа, провода к вам`;
+  const connector = str(operation.connector).trim();
+  // Название разъёма в операции часто и есть артикул колодки («SMP-02V-BC») — в подписи он один раз, а не «SMP-02V-BC · SMP-02V-BC · …».
+  const heading = [connector && !/^\d+$/.test(connector) ? connector : "", str(hs.art).trim()].filter((part, at, all) => part && all.findIndex((other) => other.toLowerCase() === part.toLowerCase()) === at);
+  const caption = `${[...heading, connectorSummary(hs)].filter(Boolean).join(" · ")} — со стороны монтажа, провода к вам`;
   let s = fitText(16, 26, caption, FIG_W - 32, "m");
   const topView = housingTopView(hs, rows, connector && !/^\d+$/.test(connector) ? connector : str(hs.art));
   const warn = housingWarn(hs);

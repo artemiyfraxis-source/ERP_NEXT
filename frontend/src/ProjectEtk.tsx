@@ -1288,7 +1288,7 @@ export function EtkSheet({ card, principal, title, focus, task = false, bench = 
     if (!issued) return `Черновик от ${formatDay(card.updated_at)}, не выпущен`;
     const own = revisions.find((item) => item.revision === card.revision);
     const keys = new Map(list.map((item, at) => [etkOperationKey(item), item.position || at + 1]));
-    const changes = own ? revisionSummary(own.diff, (key) => keys.get(key) ?? null) : "";
+    const changes = own ? revisionSummary(own.diff, (key) => keys.get(key) ?? null, list.length) : "";
     return [`Ред. ${card.revision} от ${formatDay(own?.occurred_at || card.updated_at)}`, changes || (card.revision === 1 ? "выпуск" : "")].filter(Boolean).join(" · ");
   })();
   const footerActions = shellOn && compactHead ? <EtkSheetFooter info={footerInfo} title={revisionLine} hidden={editing}

@@ -499,3 +499,17 @@ describe("рукав на жгут по данным самой карты: бе
     expect(etkFigure(op, 0, { facts: { wrap: { kind: "", material: "", length: "", wires: [], connector: "" } } })).not.toContain('data-fig="wrap"');
   });
 });
+
+describe("подпись колодки на рисунке монтажа", () => {
+  const caption = (svg: string) => words(svg).find((w) => /со стороны монтажа/.test(w ?? "")) ?? "";
+  it("название разъёма, равное артикулу колодки, пишется один раз", () => {
+    const op = { ...figHousing(), connector: "DS1071-04F" };
+    const text = caption(etkFigure(op));
+    expect(text.startsWith("DS1071-04F · ")).toBe(true);
+    expect(text.match(/DS1071-04F/g)).toHaveLength(1);
+  });
+  it("название и артикул разные — оба, число-позиция вместо названия — только артикул", () => {
+    expect(caption(etkFigure(figHousing()))).toMatch(/^X1 · DS1071-04F · /);
+    expect(caption(etkFigure({ ...figHousing(), connector: "3" }))).toMatch(/^DS1071-04F · /);
+  });
+});
