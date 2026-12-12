@@ -46,15 +46,19 @@ export function changesByOperation(changes: RevisionChange[]): { key: string; la
   return [...groups.values()];
 }
 
-/** Что изменила ревизия, одной строкой для подвала листа: «изменена операция 8», «изменены операции 3, 8», «изменена схема ПФ».
+/** Что изменила ревизия, одной строкой для подвала листа: «изменена операция 8», «изменены операции 3, 8», «изменены все операции» (`total` — всего в карте),
+ *  «изменено операций: 9» (больше шести), «изменена схема ПФ».
  *  `positionOf` по ключу операции даёт её номер в ЭТК; ключ без операции в документе пропускается. Нет списка изменений
  *  (первый выпуск, старая ревизия без diff) — пустая строка: не выдумываем. */
-export function revisionSummary(diff: unknown, positionOf: (operationKey: string) => number | null): string {
+export function revisionSummary(diff: unknown, positionOf: (operationKey: string) => number | null, total = 0): string {
   const changes = revisionChanges(diff);
   const positions = [...new Set(changes.filter((item) => item.operation_key).map((item) => positionOf(item.operation_key))
     .filter((value): value is number => value !== null))].sort((a, b) => a - b);
   const parts: string[] = [];
-  if (positions.length) parts.push(`${positions.length === 1 ? "изменена операция" : "изменены операции"} ${positions.join(", ")}`);
+  // После массового перевыпуска «операции 1, 2, 3, … 23» не читается: все операции — словом, больше шести — числом.
+  if (positions.length > 1 && total > 0 && positions.length >= total) parts.push("изменены все операции");
+  else if (positions.length > 6) parts.push(`изменено операций: ${positions.length}`);
+  else if (positions.length) parts.push(`${positions.length === 1 ? "изменена операция" : "изменены операции"} ${positions.join(", ")}`);
   if (changes.some((item) => !item.operation_key && /схем/i.test(item.field || item.label))) parts.push("изменена схема ПФ");
   return parts.join("; ");
 }

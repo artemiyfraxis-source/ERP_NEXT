@@ -274,6 +274,17 @@ describe("оглавление и нижняя полоса окна", () => {
     expect(revisionSummary(null, at)).toBe("");
   });
 
+  it("revisionSummary after a mass re-issue says «все операции» / the count instead of a long list", () => {
+    const at = (key: string) => Number(key.slice(1));
+    const diff = (count: number) => ({ changes: Array.from({ length: count }, (_, i) => ({ operation_key: `k${i + 1}`, field: "x" })) });
+    expect(revisionSummary(diff(23), at, 23)).toBe("изменены все операции");
+    expect(revisionSummary(diff(2), at, 2)).toBe("изменены все операции");
+    expect(revisionSummary(diff(9), at, 23)).toBe("изменено операций: 9");
+    expect(revisionSummary(diff(6), at, 23)).toBe("изменены операции 1, 2, 3, 4, 5, 6");
+    expect(revisionSummary(diff(1), at, 1)).toBe("изменена операция 1");
+    expect(revisionSummary(diff(23), at)).toBe("изменено операций: 23");
+  });
+
   it("does not offer the picture upload at the machine, only in «Полный по СТО» and only to who edits the card", async () => {
     const editor = { ...principal(), permissions: { techcards: "edit" } } as Principal;
     const { rerender } = render(<EtkSheet card={techcard(true)} principal={editor} onChange={() => undefined} compactHead />);

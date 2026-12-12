@@ -3,6 +3,7 @@
 // увеличения, печати листа операции и печати комплекта — рисунок везде одинаков.
 import { etkConfigOp, pfBranch, type PfBranch } from "./etkPfArt";
 import { withCoreColors } from "./etkCoreColors";
+import { etkFigFacts } from "./etkFigFacts";
 import type { FigContext } from "./etkFigSplice";
 
 type Row = Record<string, unknown>;
@@ -25,7 +26,7 @@ export function etkFigBranch(document: Row | null | undefined, operation: Row, b
 }
 
 export function etkFigContext(document: Row | null | undefined, operation: Row, batch = 0): FigContext {
-  return { config: obj(document?.build_config), generator: etkConfigOp(document)(operation), branch: etkFigBranch(document, operation, batch) };
+  return { config: obj(document?.build_config), generator: etkConfigOp(document)(operation), branch: etkFigBranch(document, operation, batch), facts: etkFigFacts(document, operation, batch) };
 }
 
 /** Тираж для рисунков: как у сборщика карты (`_document_batch`) — `partQty` конфигурации, иначе `kit.part_quantity`; нет обоих — 0. */
