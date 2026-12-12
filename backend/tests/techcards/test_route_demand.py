@@ -1,20 +1,23 @@
-"""Сколько штук ПФ идёт на изделие по стрелкам схемы (PF-QTY, 12.12.2026): стрелка, которая только несёт ту же деталь
-дальше, в счёт не идёт; блок, все стрелки которого «1 на изделие», делится между потребителями одним комплектом;
-явное per_unit ≠ 1 и комплекты — как нарисованы."""
+"""Сколько штук ПФ идёт на изделие по стрелкам схемы (PF-QTY, 12.12.2026, правило после ревью #1434): из счёта уходит
+только стрелка, которая несёт ту же деталь дальше (per_unit 1, блок со входами и не комплект, обход из стрелок «1», та же
+позиция); всё остальное — как нарисовано, некомплектный блок с несколькими потребителями суммирует их. Доли комплекта —
+вниз, Σ доля × штук ≤ 1."""
 
 from decimal import Decimal
 
-from app.modules.techcards.domain.route_demand import carried_links, demand_links, one_set_blocks
+from app.modules.techcards.domain.route_demand import Arrow, Carried, carried_arrows, demand_links, set_shares
 
 D = Decimal
 
 
-def _links(*edges) -> list[tuple[str, str, Decimal]]:
-    return [(source, target, D(per_unit)) for source, target, *rest in edges for per_unit in [rest[0] if rest else 1]]
+def _arrows(*edges) -> list[Arrow]:
+    """(from, to[, per_unit[, item]])."""
+    return [Arrow(edge[0], edge[1], D(edge[2]) if len(edge) > 2 else D(1), edge[3] if len(edge) > 3 else "")
+            for edge in edges]
 
 
 def _per_product(links) -> dict[str, Decimal]:
-    """Штук ПФ на изделие — сумма по потребителям (`production.domain.unit_factors`) по нормализованным стрелкам."""
+    """Штук ПФ на изделие — точная сумма по потребителям (`production.domain.unit_factors`), без округления."""
     consumers: dict[str, list[tuple[str, Decimal]]] = {}
     keys = set()
     for source, target, per_unit in links:
@@ -31,122 +34,128 @@ def _per_product(links) -> dict[str, Decimal]:
     return {key: factor(key) for key in sorted(keys)}
 
 
-def _need(links, quantity: int) -> dict[str, int]:
-    """Нужное этапа при тираже — тираж × штук на изделие, целые с допуском долей (как задание)."""
-    return {key: int((value * quantity).quantize(D("0.0001")).to_integral_value()) for key, value in _per_product(links).items()}
+def _pairs(demand) -> set[tuple[str, str]]:
+    return {(source, target) for source, target, _ in demand.links}
 
 
-def test_a_branch_going_into_the_splice_and_on_into_the_assembly_is_one_piece_663k2():
-    """663К.2 КБ1, задание на 4: pf-A2 → pf-spl1 и транзитная pf-A2 → pf-final — та же ветвь; было 8, нужно 4."""
-    drawn = _links(("cut", "pf-A1"), ("cut", "pf-A2"), ("pf-A1", "pf-spl1"), ("pf-A2", "pf-spl1"),
-                   ("pf-spl1", "pf-final"), ("pf-A2", "pf-final"))
-    assert _need(drawn, 4)["pf-A2"] == 8  # прежний счёт
-    links = demand_links(drawn, {"cut"})
-
-    assert ("pf-A2", "pf-final") not in {(source, target) for source, target, _ in links}
-    assert _need(links, 4) == {"cut": 4, "pf-A1": 4, "pf-A2": 4, "pf-spl1": 4, "pf-final": 4}
-    # Ветвь-источник (без своих входов) стрелку не теряет, но делится одним комплектом: те же 4.
-    source = demand_links(_links(("pf-A1", "pf-spl1"), ("pf-A2", "pf-spl1"), ("pf-spl1", "pf-final"),
-                                 ("pf-A2", "pf-final")))
-    assert {(s, t): p for s, t, p in source if s == "pf-A2"} == {("pf-A2", "pf-spl1"): D("0.5"), ("pf-A2", "pf-final"): D("0.5")}
-    assert _need(source, 4)["pf-A2"] == 4
+BRANCH = "Ветвь X2 «USB.0V», сторона А"
 
 
-def test_a_splice_feeding_two_branches_is_made_once_per_product_demo_708k2():
-    """Демо 708К.2 КБ1: резка и трубки (комплекты) → сросток → X1, X2 → изделие; задание на 40 показывало «18 / 80»."""
-    drawn = _links(("cut", "s1"), ("tubes", "s1"), ("s1", "x1"), ("s1", "x2"), ("x1", "final"), ("x2", "final"))
-    assert _need(drawn, 40)["s1"] == 80  # прежний счёт
-    links = demand_links(drawn, {"cut", "tubes"})
+def test_a_branch_carried_into_the_splice_and_on_into_the_assembly_is_one_piece_663k2():
+    """663К.2 КБ1: pf-A2 → pf-spl1 и pf-A2 → pf-final с позицией «сама ветвь» — та же деталь; было 2 на изделие."""
+    arrows = _arrows(("cut", "pf-A1", 1, "провод 1"), ("cut", "pf-A2", 1, "провод 2"), ("pf-A1", "pf-final"),
+                     ("pf-A2", "pf-spl1", 1, BRANCH), ("pf-spl1", "pf-final"), ("pf-A2", "pf-final", 1, f"  {BRANCH.upper()} "))
+    demand = demand_links(arrows, {"cut"}, {"pf-A2": BRANCH})
 
-    assert links == _links(("cut", "s1"), ("tubes", "s1"), ("s1", "x1", "0.5"), ("s1", "x2", "0.5"), ("x1", "final"),
-                           ("x2", "final"))
-    assert set(_need(links, 40).values()) == {40}
-
-
-def test_marked_wires_split_between_three_connectors_are_one_set_708k5():
-    """708К.5 КБ1 (ручная схема): маркированные провода → три разъёма со своими списками проводов; A1 → B1 и
-    транзитная A1 → spl1 (через B1)."""
-    drawn = _links(("wiremark", "A1"), ("wiremark", "B1"), ("wiremark", "C1"), ("A1", "B1"), ("A1", "spl1"),
-                   ("B1", "spl1"), ("C1", "spl1"), ("spl1", "final"))
-    assert _need(drawn, 15)["wiremark"] == 60  # прежний счёт: 15 × (2 + 1 + 1)
-    links = demand_links(drawn)
-
-    assert ("A1", "spl1") not in {(source, target) for source, target, _ in links}
-    shares = [per_unit for source, _, per_unit in links if source == "wiremark"]
-    assert len(shares) == 3 and sum(shares, D(0)) == 1
-    assert set(_need(links, 15).values()) == {15}
-    # Без B1 → spl1 у A1 два потребителя — тоже один комплект: по половине.
-    split = demand_links(_links(("wiremark", "A1"), ("wiremark", "B1"), ("wiremark", "C1"), ("A1", "B1"), ("A1", "spl1"),
-                                ("B1", "final"), ("C1", "spl1"), ("spl1", "final")))
-    assert {(s, t): p for s, t, p in split if s == "A1"} == {("A1", "B1"): D("0.5"), ("A1", "spl1"): D("0.5")}
-    assert set(_need(split, 15).values()) == {15}
+    assert demand.carried == (Carried("pf-A2", "pf-spl1", "pf-final", f"  {BRANCH.upper()} "),)
+    assert ("pf-A2", "pf-final") not in _pairs(demand)
+    assert set(_per_product(demand.links).values()) == {1}
+    assert demand.summed == ()
 
 
-def test_a_chain_with_two_per_product_stays_as_drawn():
-    drawn = _links(("a", "b", 2), ("b", "c"))
-    assert demand_links(drawn) == drawn
-    assert _need(demand_links(drawn), 15) == {"a": 30, "b": 15, "c": 15}
-    # Транзитная стрелка в обход «2 на изделие» — та же деталь a, идущая через b: a — 2 на изделие, не 2 + 1.
-    carried = demand_links(_links(("x", "a"), ("a", "b", 2), ("b", "c"), ("a", "c")))
-    assert ("a", "c") not in {(source, target) for source, target, _ in carried}
-    assert _need(carried, 15)["a"] == 30
+def test_an_arrow_without_an_item_is_carried_along_coax_708k():
+    """708К. КБ11 (генератор, без позиций): A → crimpedB → B и A → B — сторона А идёт через обжим В."""
+    demand = demand_links(_arrows(("wires", "A"), ("tubes", "A"), ("A", "crimpedB"), ("A", "B"), ("crimpedB", "B"),
+                                  ("B", "final")))
+    assert demand.carried == (Carried("A", "crimpedB", "B"),)
+    assert set(_per_product(demand.links).values()) == {1}
 
 
-def test_a_kit_keeps_its_shares_and_its_arrows():
-    drawn = _links(("cut", "c1"), ("cut", "c2"), ("cut", "c3"), ("c1", "fin"), ("c2", "fin"), ("c3", "fin"))
-    links = demand_links(drawn, {"cut"})
-    assert [per_unit for source, _, per_unit in links if source == "cut"] == [D("0.333334"), D("0.333333"), D("0.333333")]
-    assert _need(links, 10)["cut"] == 10
-    # Стрелки комплекта не убираются, даже транзитные (у комплекта со входом — тоже).
-    fed = _links(("raw", "cut"), ("cut", "c1"), ("c1", "fin"), ("cut", "fin"))
-    assert carried_links(fed, {"cut"}) == fed
-    # Комплект с неравными потребителями — доли по штукам потребителя (2 и 1 на изделие): Σ доля × штук = 1.
-    unequal = demand_links(_links(("cut", "c1"), ("cut", "c2"), ("c1", "fin", 2), ("c2", "fin")), {"cut"})
-    assert _per_product(unequal)["cut"].quantize(D("0.0001")) == 1
+def test_an_item_equal_to_the_first_bypass_arrow_is_the_same_piece():
+    demand = demand_links(_arrows(("in", "u"), ("u", "w", 1, "жгут"), ("w", "v"), ("u", "v", 1, "Жгут")), names={"u": "Узел"})
+    assert ("u", "v") not in _pairs(demand)
+    kept = demand_links(_arrows(("in", "u"), ("u", "w", 1, "жгут"), ("w", "v"), ("u", "v", 1, "провод")), names={"u": "Узел"})
+    assert ("u", "v") in _pairs(kept) and kept.carried == ()
 
 
-def test_an_explicit_per_unit_other_than_one_keeps_the_block_as_drawn():
-    drawn = _links(("s", "x1", 2), ("s", "x2"), ("x1", "fin"), ("x2", "fin"))
-    assert one_set_blocks(drawn) == set()
-    assert demand_links(drawn) == drawn
-    assert _need(demand_links(drawn), 10)["s"] == 30
-    # Транзитная стрелка с явным «2» — не та же деталь: остаётся.
-    explicit = _links(("x", "a"), ("a", "b"), ("b", "c"), ("a", "c", 2))
-    assert carried_links(explicit) == explicit
+def test_marked_wires_with_different_lists_per_connector_are_never_dropped_708k5():
+    """708К.5 КБ1: маркированные провода → три разъёма со своими списками; A1 → B1 и A1 → spl1 — сам разъём A1."""
+    names = {"pf-wiremark": "Провода с маркировкой", "pf-A1": "Разъём X1 собран"}
+    arrows = _arrows(("pf-cut", "pf-wiremark", 1, "провода"), ("pf-wiremark", "pf-A1", 1, "красный 2, чёрный 8"),
+                     ("pf-wiremark", "pf-A2", 1, "красный 1, чёрный 1"), ("pf-wiremark", "pf-B1", 1, "красный 1"),
+                     ("pf-A1", "pf-B1", 1, "Разъём X1 собран"), ("pf-A1", "pf-spl1", 1, "Разъём X1 собран"),
+                     ("pf-A2", "pf-spl1"), ("pf-B1", "pf-spl1"), ("pf-spl1", "pf-final"))
+    demand = demand_links(arrows, {"pf-cut"}, names)
+
+    assert demand.carried == (Carried("pf-A1", "pf-B1", "pf-spl1", "Разъём X1 собран"),)
+    assert ("pf-wiremark", "pf-B1") in _pairs(demand)
+    factors = _per_product(demand.links)
+    # Провода — по комплекту на каждый разъём (сумма, как сегодня), но разъём A1 — один (было 2 → провода 4).
+    assert (factors["pf-wiremark"], factors["pf-A1"]) == (3, 1)
+    assert demand.summed == (("pf-wiremark", 3),)
+
+
+def test_a_splice_feeding_two_branches_still_sums_and_is_named_demo_708k2():
+    demand = demand_links(_arrows(("cut", "s1"), ("tubes", "s1"), ("s1", "x1"), ("s1", "x2"), ("x1", "final"),
+                                  ("x2", "final")), {"cut", "tubes"})
+    assert demand.carried == () and demand.summed == (("s1", 2),)
+    assert _per_product(demand.links)["s1"] == 2
+    assert [per_unit for source, _, per_unit in demand.links if source == "cut"] == [D("0.5")]
+
+
+def test_a_bypass_through_a_two_per_product_arrow_drops_nothing():
+    arrows = _arrows(("x", "a"), ("a", "b", 2), ("b", "c"), ("a", "c"))
+    demand = demand_links(arrows)
+    assert demand.carried == () and list(demand.links) == [(a.source, a.target, a.per_unit) for a in arrows]
+    assert _per_product(demand.links)["a"] == 3
+    # Само «2 на изделие» в обход не уходит.
+    explicit = _arrows(("x", "a"), ("a", "b"), ("b", "c"), ("a", "c", 2))
+    assert carried_arrows(explicit) == (explicit, [])
+
+
+def test_a_source_block_and_a_kit_keep_their_arrows():
+    source = _arrows(("a", "b"), ("b", "c"), ("a", "c"))
+    assert demand_links(source).carried == ()
+    fed_kit = _arrows(("raw", "cut"), ("cut", "c1"), ("c1", "fin"), ("cut", "fin"))
+    assert demand_links(fed_kit, {"cut"}).carried == ()
+
+
+def test_kit_shares_are_unchanged_for_equal_consumers():
+    demand = demand_links(_arrows(("cut", "c1"), ("cut", "c2"), ("cut", "c3"), ("c1", "fin"), ("c2", "fin"), ("c3", "fin")),
+                          {"cut"})
+    assert [per_unit for source, _, per_unit in demand.links if source == "cut"] == [D("0.333334"), D("0.333333"), D("0.333333")]
+    assert _per_product(demand.links)["cut"] == 1
+    assert demand.summed == ()
+
+
+def test_kit_shares_round_down_so_the_last_consumer_always_finds_enough():
+    """s → x1, x2, x3 → y →2 изделие: точная доля 1/6. Вверх (0,166667) три потребителя брали бы 10,00002 из 10."""
+    links = set_shares([("s", "x1", D(1)), ("s", "x2", D(1)), ("s", "x3", D(1)), ("x1", "y", D(1)), ("x2", "y", D(1)),
+                        ("x3", "y", D(1)), ("y", "final", D(2))], {"s"})
+    shares = [per_unit for source, _, per_unit in links if source == "s"]
+    assert shares == [D("0.166666")] * 3
+    assert _per_product(links)["s"] == D("0.999996") <= 1
+    # Неравные потребители (2 и 1 на изделие): 1/3 вниз — тоже не больше одного комплекта.
+    unequal = set_shares([("cut", "c1", D(1)), ("cut", "c2", D(1)), ("c1", "fin", D(2)), ("c2", "fin", D(1))], {"cut"})
+    assert _per_product(unequal)["cut"] == D("0.999999")
 
 
 def test_a_coax_chain_gives_the_run():
-    """Коаксиальная сборка (генератор, 796К.2): кабель → контакт А → контакт В → сторона А (+ трубки) → В → изделие."""
-    drawn = _links(("wires", "crimpedA"), ("crimpedA", "crimpedB"), ("crimpedB", "A"), ("tubes", "A"), ("A", "B"),
-                   ("B", "final"))
-    assert demand_links(drawn) == drawn
-    assert set(_need(demand_links(drawn), 15).values()) == {15}
-    short = _links(("wires", "A"), ("tubes", "A"), ("A", "final"))
-    assert set(_need(demand_links(short, {"wires", "tubes"}), 15).values()) == {15}
-    # Трубки «2 на изделие» — как нарисовано.
-    assert _need(demand_links(_links(("wires", "A"), ("tubes", "A", 2), ("A", "final"))), 15) == {
-        "A": 15, "final": 15, "tubes": 30, "wires": 15}
+    """Коаксиальная сборка (генератор, 796К.2): кабель → контакт А → контакт В → сторона А (+ трубки ×2) → В → изделие."""
+    arrows = _arrows(("wires", "crimpedA"), ("crimpedA", "crimpedB"), ("crimpedB", "A"), ("tubes", "A", 2), ("A", "B"),
+                     ("B", "final"))
+    demand = demand_links(arrows)
+    assert demand.carried == () and demand.summed == ()
+    assert _per_product(demand.links) == {"A": 1, "B": 1, "crimpedA": 1, "crimpedB": 1, "final": 1, "tubes": 2, "wires": 1}
 
 
 def test_bad_input_never_loops_and_keeps_every_way():
-    cyclic = _links(("r", "a"), ("a", "b"), ("b", "a"), ("a", "c"), ("c", "b"), ("b", "c"), ("c", "c"), ("b", "zz"))
-    links = demand_links(cyclic)
-    kept = {(source, target) for source, target, _ in links}
+    cyclic = _arrows(("r", "a"), ("a", "b"), ("b", "a"), ("a", "c"), ("c", "b"), ("b", "c"), ("c", "c"), ("b", "zz"))
+    demand = demand_links(cyclic)
+    kept = _pairs(demand)
 
     def reach(edges, start):
         seen, stack = {start}, [start]
         while stack:
+            key = stack.pop()
             for s, t in edges:
-                if s == stack[-1] and t not in seen:
+                if s == key and t not in seen:
                     seen.add(t)
                     stack.append(t)
-                    break
-            else:
-                stack.pop()
         return seen
 
-    every = {(source, target) for source, target, _ in cyclic}
+    every = {(arrow.source, arrow.target) for arrow in cyclic}
     for start in "rabc":
         assert reach(kept, start) == reach(every, start)
     assert ("c", "c") in kept  # петля — как нарисована
-    assert demand_links([]) == [] and demand_links(_links(("a", "b"))) == _links(("a", "b"))
+    assert demand_links([]).links == () and demand_links(_arrows(("a", "b"))).links == (("a", "b", D(1)),)

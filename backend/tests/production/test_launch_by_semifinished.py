@@ -158,15 +158,10 @@ def test_a_kit_semifinished_feeding_several_others_is_planned_once_per_product(c
     assert len(shares) == consumers and sum(shares, Decimal(0)) == 1
     assert task.unit_factors[cut.id] == 1 and task.operation_units(cut.id) == 10
     assert cut.norm_seconds == 10 * 10
-    # Без отметки «kit» блок, все стрелки которого «1 на изделие», — тоже один комплект на изделие (PF-QTY 12.12: до
-    # этого резка шла на каждого потребителя, 10 × N).
+    # Без отметки «kit» резка, как прежде, идёт на каждого потребителя.
     plain, _ = _kit_route(consumers, kit=False)
     again = _task(launch_operations(launch_route(_document(plain, ops)).steps, 10))
-    assert again.operation_units(again.operations[0].id) == 10
-    # Явное «2 на изделие» на одной стрелке — блок идёт, как нарисован: 2 + по одной остальным потребителям.
-    plain["edges"][0]["per_unit"] = 2
-    drawn = _task(launch_operations(launch_route(_document(plain, ops)).steps, 10))
-    assert drawn.operation_units(drawn.operations[0].id) == 10 * (consumers + 1)
+    assert again.operation_units(again.operations[0].id) == 10 * consumers
 
 
 def test_a_kit_share_follows_how_many_pieces_of_each_consumer_go_into_the_product():
