@@ -305,6 +305,8 @@ def _norm_line(norm: object) -> str:
 # (Russian label, how the text is read from an operation); the order is the order of the journal.
 _FIELDS: tuple[tuple[str, Callable[[Mapping[str, Any]], str]], ...] = (
     ("Результат", lambda op: _rows(op.get("result"))),
+    # The operation's own caption («маркировка по чертежу», the connector article): builder output the ETK header shows.
+    ("Подпись операции", lambda op: _text(op.get("connector"))),
     ("Принимает", lambda op: _rows(op.get("semis"))),
     ("Комплектующие", lambda op: _rows(op.get("components"))),
     ("Норма времени", lambda op: _rows(op.get("time"))),

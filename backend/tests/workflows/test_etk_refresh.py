@@ -542,3 +542,47 @@ def test_the_multicore_pinout_warning_alone_leaves_an_issued_card_unchanged(base
     assert report.count("revised") == 0, report.text()
     row = _row(base)
     assert row.revision == 1 and not any(text in (row.document.get("warnings") or []) for text in added)
+
+
+# ── The operation's own caption (`connector`) is compared: a builder change of it revises issued cards (12.12.2026) ──
+def _stale_caption(document: dict, warnings: list[str] | None = None) -> dict:
+    """The stored document as an older builder wrote it: one operation's `connector` reads «по КД»."""
+    stale = deepcopy(document)
+    stale["operations"][0]["connector"] = "маркировка по КД"
+    if warnings is not None:
+        stale["warnings"] = warnings
+    return stale
+
+
+def test_a_changed_operation_caption_alone_revises_an_issued_card(base):
+    built = _derive(base)
+    assert built["operations"][0]["connector"] != "маркировка по КД"
+    _store(base, _stale_caption(built))
+
+    report = run_refresh(base, now=T1, everything=True)
+
+    assert report.count("revised") == 1, report.text()
+    row = _row(base)
+    assert row.revision == 2 and row.document["operations"][0]["connector"] == built["operations"][0]["connector"]
+    fields = [item["field"] for item in _revisions(base)[-1].diff["changes"]]
+    assert fields == ["Подпись операции"]
+
+
+def test_a_changed_caption_beside_an_already_stored_pinout_warning_revises(base, monkeypatch):
+    _with_warning(monkeypatch, PINOUT)
+    built = _derive(base)
+    assert PINOUT in built["warnings"]
+    _store(base, _stale_caption(built))
+
+    assert run_refresh(base, now=T1, everything=True).count("revised") == 1
+    assert _row(base).revision == 2
+
+
+def test_a_changed_caption_beside_a_new_pinout_warning_revises(base, monkeypatch):
+    built = _derive(base)
+    _store(base, _stale_caption(built))
+    _with_warning(monkeypatch, PINOUT)
+
+    assert run_refresh(base, now=T1, everything=True).count("revised") == 1
+    row = _row(base)
+    assert row.revision == 2 and PINOUT in row.document["warnings"]

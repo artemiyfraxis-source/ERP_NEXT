@@ -132,7 +132,8 @@ def unexpected_changes(old, new, changes) -> list[dict]:
     """The refresh changes that are NOT the «Контроль КСВН» operation leaving (or, on rollback, coming back), the ПФ
     scheme losing (gaining) exactly that operation, the operation before it taking over (handing back) the finished
     product as its «Результат» / «Норма времени» row name, or the operation after it accepting (in «Принимает») the
-    product before the check instead of the checked one — quantities, units and times unchanged. Pure."""
+    product before the check instead of the checked one — quantities, units and times unchanged — or the number
+    caption of an operation that follows the check (it is its position, which shifts by one). Pure."""
     drop = _vswr_keys(old, new)
     same_route = _route(old, drop) == _route(new, drop)
     before, after = _ops(old), _ops(new)
@@ -149,8 +150,19 @@ def unexpected_changes(old, new, changes) -> list[dict]:
             isinstance(x, Mapping) and isinstance(y, Mapping) and (x.get("name") in products or y.get("name") in products)
             and {**x, "name": y.get("name")} == dict(y) for x, y in zip(rows_old, rows_new))
 
+    def renumbered(item) -> bool:
+        """«Подпись операции» of an operation without its own caption is its position number: it moves by one with the
+        removed (restored) check before it — nothing else about the caption may change."""
+        if item.get("field") != "Подпись операции":
+            return False
+        op_old, op_new = before.get(item.get("operation_key")), after.get(item.get("operation_key"))
+        return (op_old is not None and op_new is not None
+                and str(op_old.get("connector")) == str(op_old.get("position"))
+                and str(op_new.get("connector")) == str(op_new.get("position")))
+
     return [item for item in changes
             if not (item.get("field") == "Операция" and item.get("operation_key") in drop)
+            and not renumbered(item)
             and not (item.get("field") == "Схема ПФ" and same_route)
             and not handed_over(item)]
 
