@@ -1,7 +1,9 @@
-/** Схема ПФ выбранной КБ под Гантом: блоки со стрелками входов, кто/когда назначен, пунктир автоплана. */
-import type { DragEvent, KeyboardEvent } from "react";
+/** Схема ПФ выбранной КБ под Гантом: общая схема `PfScheme` (те же номера, раскладка и стрелки, что в ЭТК и задании);
+ *  планированию принадлежит содержимое блока — кто/когда назначен, пунктир автоплана, «На Ганте», перетаскивание на человека. */
+import { useMemo, type DragEvent } from "react";
 import { kbLabel } from "./format";
-import { momentText } from "./pfGraph";
+import { momentText, pfKits, pfSchemeInput, pfSources, type PfPlanOperation } from "./pfGraph";
+import { PfScheme, type PfBlockContext } from "./PfScheme";
 import type { GhostSlot, KbRef, PfCandidate, PfKey, PfNode } from "./resourceBoardTypes";
 import { DRAG_PF } from "./resourceBoardTypes";
 import "./resourceScheme.css";
@@ -24,13 +26,12 @@ export interface ResourceSchemeProps {
   canEdit: boolean;
 }
 
-const W = 196;
-const H = 96;
-const GX = 52;
-const GY = 12;
+const OPS_SHOWN = 4;
 
 const surname = (name: string) => name.trim().split(/\s+/)[0] || name;
-const hours = (seconds: number) => `${(seconds / 3600).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч`;
+const hours = (seconds: number) => seconds > 0 && seconds < 3600
+  ? `${Math.max(1, Math.round(seconds / 60))} мин`
+  : `${(seconds / 3600).toLocaleString("ru-RU", { maximumFractionDigits: 1 })} ч`;
 
 /** «08.12 09:00–12:30»; окно на несколько дней — с датой конца. */
 function windowText(start: number, finish: number) {
@@ -54,90 +55,103 @@ function statusOf(node: PfNode, ghost: GhostSlot | undefined): { text: string; k
 }
 
 export function ResourceScheme(props: ResourceSchemeProps) {
-  const { kb, nodes, ghosts, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, onAutoplan, autoplanBusy, canEdit } = props;
+  const { kb, nodes, ghosts, selected, onAutoplan, autoplanBusy, canEdit } = props;
   const title = kb ? `Схема ПФ · ${kbLabel(kb.task.project, kb.task.item)} · ${kb.task.run ?? kb.task.quantity} шт` : "Схема ПФ";
   if (!kb) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Выберите КБ справа</p></section>;
   if (!nodes.length) return <section className="rs panel" aria-label="Схема ПФ"><div className="rs-head"><h2>{title}</h2></div><p className="rs-empty">Нет ЭТК — схему не построить</p></section>;
 
-  const columns = new Map<number, PfNode[]>();
-  for (const node of nodes) columns.set(node.level, [...(columns.get(node.level) ?? []), node]);
-  const levels = [...columns.keys()].sort((left, right) => left - right);
-  const rows = Math.max(...[...columns.values()].map((list) => list.length));
-  const pos = new Map<PfKey, { x: number; y: number }>();
-  levels.forEach((level, column) => (columns.get(level) ?? []).forEach((node, row, list) => {
-    const offset = ((rows - list.length) * (H + GY)) / 2;
-    pos.set(node.key, { x: column * (W + GX), y: offset + row * (H + GY) });
-  }));
-  const width = levels.length * (W + GX) - GX;
-  const height = rows * (H + GY) - GY;
   const ghostOf = new Map(ghosts.map((item) => [item.key, item]));
   const free = nodes.filter((node) => node.state === "free" && !node.slots.length);
   const chosen = selected ? nodes.find((node) => node.key === selected) : undefined;
 
-  const arrows = nodes.flatMap((node) => node.inputs.map((input) => {
-    const from = pos.get(input);
-    const to = pos.get(node.key);
-    if (!from || !to) return null;
-    const x1 = from.x + W;
-    const y1 = from.y + H / 2;
-    const x2 = to.x;
-    const y2 = to.y + H / 2;
-    const mx = (x1 + x2) / 2;
-    return <path key={`${input}>${node.key}`} className="rs-arrow" d={`M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2 - 6},${y2}`} markerEnd="url(#rs-head)" />;
-  }));
-
-  function keys(event: KeyboardEvent) {
-    if (event.key === "Escape" && selected) { event.stopPropagation(); onSelect(null); }
-  }
-
-  return <section className="rs panel" aria-label="Схема ПФ" onKeyDown={keys}>
+  return <section className="rs panel" aria-label="Схема ПФ">
     <div className="rs-head">
       <h2>{title}</h2>
       <span className="rs-count">{nodes.length} ПФ · не назначено {free.length}</span>
       <span className="rs-sp" />
       {canEdit && <button type="button" className="secondary small" disabled={autoplanBusy || !free.length} onClick={onAutoplan}>{autoplanBusy ? "Считаю…" : "Автораспределить КБ"}</button>}
     </div>
-    <div className="rs-sug" aria-live="polite">
-      {chosen && canEdit
-        ? <>
-          <span>ПФ {chosen.position} · {hours(chosen.seconds)}. Кому быстрее всего:</span>
-          {candidates.map((item) => item.blocked
-            ? <button key={item.operatorId} type="button" className="rs-cand off" disabled title={item.blocked}>{surname(item.operatorName)} · {item.blocked}</button>
-            : <button key={item.operatorId} type="button" className="rs-cand" onClick={() => onPickCandidate(chosen.key, item)}>
-              <b>{surname(item.operatorName)}</b> старт {momentText(item.start)} · готово {momentText(item.finish)}
-            </button>)}
-          <button type="button" className="secondary small" onClick={() => onSelect(null)}>Сбросить</button>
-        </>
-        : <span className={free.length ? "" : "rs-ok"}>{free.length ? (canEdit ? "Нажмите свободный ПФ — подскажем, кому быстрее всего, или перетащите блок на человека в Ганте." : "") : "Все ПФ этой КБ назначены"}</span>}
-    </div>
-    <div className="rs-scroll">
-      <div className="rs-canvas" style={{ width, height }}>
-        <svg width={width} height={height} aria-hidden="true">
-          <defs><marker id="rs-head" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path className="rs-tip" d="M0,0 L8,4 L0,8 z" /></marker></defs>
-          {arrows}
-        </svg>
-        {nodes.map((node) => {
-          const at = pos.get(node.key)!;
-          const ghost = ghostOf.get(node.key);
-          const status = statusOf(node, ghost);
-          const isFree = node.state === "free" && !node.slots.length;
-          const picked = node.key === selected;
-          return <div key={node.key} className={`rs-block ${status.kind}${picked ? " sel" : ""}`} style={{ left: at.x, top: at.y, width: W, height: H }}
-            role="button" tabIndex={0} aria-pressed={isFree ? picked : undefined} data-key={node.key}
-            aria-label={`ПФ ${node.position} ${node.title}: ${status.text}`}
-            draggable={isFree && canEdit}
-            onDragStart={isFree && canEdit ? (event) => { event.dataTransfer?.setData(DRAG_PF, node.key); onDragStart(node.key, event); } : undefined}
-            onClick={() => { if (isFree) onSelect(node.key); }}
-            onKeyDown={(event) => { if (event.key === "Enter" && event.target === event.currentTarget && isFree) { event.preventDefault(); onSelect(node.key); } }}>
-            <div className="rs-top"><span className="rs-no">ПФ {node.position}</span>{node.final && <span className="rs-final">итог</span>}<span className="rs-h">{hours(node.seconds)}</span></div>
-            <div className="rs-name" title={node.title}>{node.title}</div>
-            <div className="rs-ops" title={node.ops}>{node.ops || "\u00a0"}</div>
-            <div className="rs-status" title={status.text}><span>{status.text}</span>
-              {node.slots.length > 0 && <button type="button" className="rs-show" onClick={(event) => { event.stopPropagation(); onShowOnGantt(node.key); }}>На Ганте</button>}
-            </div>
-          </div>;
-        })}
-      </div>
-    </div>
+    <PfSchemeBody {...props} ghostOf={ghostOf} free={free} chosen={chosen} />
   </section>;
+}
+
+type BodyProps = ResourceSchemeProps & { ghostOf: Map<PfKey, GhostSlot>; free: PfNode[]; chosen: PfNode | undefined };
+
+function PfSchemeBody(props: BodyProps) {
+  const { kb, nodes, ghostOf, selected, onSelect, onDragStart, candidates, onPickCandidate, onShowOnGantt, canEdit, free, chosen } = props;
+  const quantity = Number(kb?.task.run ?? kb?.task.quantity) || 0;
+  const shareKits = useMemo(() => (kb ? pfKits(kb.task) : new Set<PfKey>()), [kb]);
+  const kits = useMemo(() => new Set([...shareKits, ...pfSources(nodes)]), [shareKits, nodes]);
+  const input = useMemo(() => pfSchemeInput(nodes, quantity, kits), [nodes, quantity, kits]);
+  const byKey = useMemo(() => new Map(nodes.map((node) => [node.key, node])), [nodes]);
+  const freeKeys = useMemo(() => new Set(free.map((node) => node.key)), [free]);
+  const statusKind = (node: PfNode) => statusOf(node, ghostOf.get(node.key)).kind;
+
+  const dragProps = (key: PfKey) => {
+    if (!canEdit || !freeKeys.has(key)) return { draggable: false };
+    return {
+      draggable: true,
+      onDragStart: (event: DragEvent<HTMLElement>) => { event.dataTransfer?.setData(DRAG_PF, key); onDragStart(key, event); },
+    };
+  };
+
+  const suggestion = chosen && canEdit
+    ? <>
+      <span>ПФ {input.route.blocks.findIndex((block) => block.key === chosen.key) + 1} · {hours(chosen.seconds)}. Кому быстрее всего:</span>
+      {candidates.map((item) => item.blocked
+        ? <button key={item.operatorId} type="button" className="rs-cand off" disabled title={item.blocked}>{surname(item.operatorName)} · {item.blocked}</button>
+        : <button key={item.operatorId} type="button" className="rs-cand" onClick={() => onPickCandidate(chosen.key, item)}>
+          <b>{surname(item.operatorName)}</b> старт {momentText(item.start)} · готово {momentText(item.finish)}
+        </button>)}
+      <button type="button" className="secondary small" onClick={() => onSelect(null)}>Сбросить</button>
+    </>
+    : <span className={free.length ? "" : "rs-ok"}>{free.length ? (canEdit ? "Нажмите свободный ПФ — подскажем, кому быстрее всего, или перетащите блок на человека в Ганте." : "") : "Все ПФ этой КБ назначены"}</span>;
+
+  const ops = ({ key }: PfBlockContext<PfPlanOperation>) => {
+    const lines = (byKey.get(key)?.ops ?? "").split(" · ").filter(Boolean);
+    if (!lines.length) return null;
+    const shown = lines.slice(0, OPS_SHOWN);
+    return <ol className="pfs-bops rs-ops" aria-label="Операции ПФ">
+      {shown.map((line, index) => <li key={index}><span className="pfs-op"><span className="pfs-oname" title={line}>{line}</span></span></li>)}
+      {lines.length > shown.length && <li><span className="pfs-op"><span className="pfs-oname" title={lines.slice(OPS_SHOWN).join(" · ")}>ещё {lines.length - shown.length}</span></span></li>}
+    </ol>;
+  };
+
+  const footer = ({ key }: PfBlockContext<PfPlanOperation>) => {
+    const node = byKey.get(key);
+    if (!node) return null;
+    const status = statusOf(node, ghostOf.get(key));
+    const norm = <b className="rs-h" title="Норма на задание">{node.seconds ? hours(node.seconds) : "—"}</b>;
+    // Окно человека длинное — норма уходит во вторую строку к «На Ганте»; у блока без окна она в статусной строке.
+    return <div className="rs-foot">
+      <div className="rs-status" title={status.text}><span>{status.text}</span>{node.slots.length === 0 && norm}</div>
+      {node.slots.length > 0 && <div className="rs-status rs-second">{norm}<button type="button" className="rs-show" onClick={(event) => { event.stopPropagation(); onShowOnGantt(key); }}>На Ганте</button></div>}
+    </div>;
+  };
+
+  // Свёрнутый блок: одна строка — состояние (кто, «в работе», «сделано») и норма на задание; кому назначен — кнопка «На Ганте».
+  const compactFooter = ({ key }: PfBlockContext<PfPlanOperation>) => {
+    const node = byKey.get(key);
+    if (!node) return null;
+    const status = statusOf(node, ghostOf.get(key));
+    const names = [...new Set(node.slots.map((slot) => slot.operatorName))];
+    const who = names.length > 1 ? `${names.length} чел.` : names.length ? surname(names[0]) : "";
+    const text = who ? (node.state === "done" ? `сделано · ${who}` : node.state === "progress" ? `в работе · ${who}` : who) : status.text;
+    return <div className={`rs-cfoot rs-${status.kind}`}>
+      {node.slots.length > 0
+        ? <button type="button" className="rs-cshow" title={`${status.text} — показать на Ганте`} onClick={(event) => { event.stopPropagation(); onShowOnGantt(key); }}>{text}</button>
+        : <span className="rs-cstatus" title={status.text}>{text}</span>}
+      <b className="rs-h" title="Норма на задание">{node.seconds ? hours(node.seconds) : "—"}</b>
+    </div>;
+  };
+
+  return <div className="rs-body">
+    <PfScheme<PfPlanOperation>
+      route={input.route} list={input.list} batch={quantity} title={(operation) => operation.title} summary={false}
+      lead={<div className="rs-sug" aria-live="polite">{suggestion}</div>}
+      zoomKey={`plan:${kb?.task.techcard_id ?? kb?.task.id ?? ""}`}
+      selected={selected} onSelect={(key) => { if (key === null || freeKeys.has(key)) onSelect(key); }}
+      renderOps={ops} blockFooter={footer} compactFooter={compactFooter} card={false} kitLegend={shareKits.size > 0 ? undefined : false} blockProps={({ key }) => dragProps(key)}
+      blockClassName={({ key }) => { const node = byKey.get(key); return node ? `rs-${statusKind(node)}${freeKeys.has(key) ? " rs-pick" : ""}` : undefined; }} />
+  </div>;
 }

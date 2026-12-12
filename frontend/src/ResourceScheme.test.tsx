@@ -25,32 +25,33 @@ function props(over: Partial<ResourceSchemeProps> = {}): ResourceSchemeProps {
 it("renders blocks, arrows and states with the header", () => {
   const { container } = render(<ResourceScheme {...props()} />);
   expect(screen.getByRole("heading").textContent).toContain("12 шт");
-  expect(container.querySelectorAll(".rs-block")).toHaveLength(4);
-  expect(container.querySelectorAll(".rs-arrow")).toHaveLength(4);
-  expect(container.querySelector('[data-key="a"]')?.className).toContain("done");
-  expect(container.querySelector('[data-key="a"]')?.textContent).toContain("Иванов · 08.12 09:00–11:00 · сделано");
-  expect(container.querySelector('[data-key="b"]')?.className).toContain("progress");
-  expect(container.querySelector('[data-key="c"]')?.textContent).toContain("не назначен");
+  expect(container.querySelectorAll("[data-pf]")).toHaveLength(4);
+  expect(container.querySelectorAll(".pfs-edge:not(.pfs-edge-hit)")).toHaveLength(4);
+  expect(container.querySelector('[data-pf="a"]')?.className).toContain("rs-done");
+  expect(container.querySelector('[data-pf="a"]')?.textContent).toContain("Иванов · 08.12 09:00–11:00 · сделано");
+  expect(container.querySelector('[data-pf="b"]')?.className).toContain("rs-progress");
+  expect(container.querySelector('[data-pf="c"]')?.textContent).toContain("не назначен");
 });
 
 it("shows a ghost proposal on a free block", () => {
   const ghost: GhostSlot = { key: "c", taskId: "t1", techcardId: null, position: 3, isNew: false, operatorId: "p2", operatorName: "Петров П.", start: at("10:00"), finish: at("12:00"), quantity: null };
   const { container } = render(<ResourceScheme {...props({ ghosts: [ghost] })} />);
-  expect(container.querySelector('[data-key="c"]')?.className).toContain("ghost");
-  expect(container.querySelector('[data-key="c"]')?.textContent).toContain("→ Петров 08.12");
+  expect(container.querySelector('[data-pf="c"]')?.className).toContain("rs-ghost");
+  expect(container.querySelector('[data-pf="c"]')?.textContent).toContain("→ Петров 08.12");
 });
 
 it("selects a free block by click and Enter, clears it on Escape", () => {
   const p = props({ selected: "c" });
   const { container } = render(<ResourceScheme {...p} />);
-  const free = container.querySelector('[data-key="d"]') as HTMLElement;
+  const free = container.querySelector('[data-pf="d"]') as HTMLElement;
   fireEvent.click(free);
   expect(p.onSelect).toHaveBeenLastCalledWith("d");
-  fireEvent.keyDown(container.querySelector('[data-key="c"]') as HTMLElement, { key: "Enter" });
-  expect(p.onSelect).toHaveBeenLastCalledWith("c");
+  // Блок выбирается и кнопкой заголовка (клавиатура: Enter на ней даёт щелчок).
+  fireEvent.click(container.querySelector('[data-pf="d"] .pfs-btitle') as HTMLElement);
+  expect(p.onSelect).toHaveBeenLastCalledWith("d");
   fireEvent.keyDown(free, { key: "Escape" });
   expect(p.onSelect).toHaveBeenLastCalledWith(null);
-  fireEvent.click(container.querySelector('[data-key="a"]') as HTMLElement);
+  fireEvent.click(container.querySelector('[data-pf="a"]') as HTMLElement);
   expect(p.onSelect).not.toHaveBeenCalledWith("a");
 });
 
@@ -72,13 +73,17 @@ it("lists candidates for the selected block, picks one, greys the blocked", () =
 it("assigned block jumps to the Gantt, free block drags, autoplan button calls back", () => {
   const p = props();
   const { container } = render(<ResourceScheme {...p} />);
-  fireEvent.click(container.querySelector('[data-key="b"] .rs-show') as HTMLElement);
+  fireEvent.click(container.querySelector('[data-pf="b"] .rs-show') as HTMLElement);
   expect(p.onShowOnGantt).toHaveBeenCalledWith("b");
-  expect(container.querySelector('[data-key="b"]')?.getAttribute("draggable")).not.toBe("true");
-  const free = container.querySelector('[data-key="c"]') as HTMLElement;
+  expect(container.querySelector('[data-pf="b"]')?.getAttribute("draggable")).not.toBe("true");
+  const free = container.querySelector('[data-pf="c"]') as HTMLElement;
   expect(free.getAttribute("draggable")).toBe("true");
-  fireEvent.dragStart(free);
+  const setData = vi.fn();
+  fireEvent.dragStart(free, { dataTransfer: { setData } });
+  expect(setData).toHaveBeenCalledWith("application/x-erp-pf", "c");
   expect(p.onDragStart).toHaveBeenCalledWith("c", expect.anything());
+  fireEvent.dragStart(container.querySelector('[data-pf="b"]') as HTMLElement);
+  expect(p.onDragStart).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole("button", { name: "Автораспределить КБ" }));
   expect(p.onAutoplan).toHaveBeenCalled();
 });
@@ -86,7 +91,7 @@ it("assigned block jumps to the Gantt, free block drags, autoplan button calls b
 it("read-only mode hides autoplan and has no drag", () => {
   const { container } = render(<ResourceScheme {...props({ canEdit: false })} />);
   expect(screen.queryByRole("button", { name: "Автораспределить КБ" })).toBeNull();
-  expect(container.querySelector('[data-key="c"]')?.getAttribute("draggable")).not.toBe("true");
+  expect(container.querySelector('[data-pf="c"]')?.getAttribute("draggable")).not.toBe("true");
 });
 
 it("empty states", () => {
@@ -94,4 +99,25 @@ it("empty states", () => {
   expect(screen.getByText("Выберите КБ справа")).toBeTruthy();
   rerender(<ResourceScheme {...props({ nodes: [] })} />);
   expect(screen.getByText("Нет ЭТК — схему не построить")).toBeTruthy();
+});
+
+it("numbers blocks by order, shows minutes per product and hours per task", () => {
+  const { container } = render(<ResourceScheme {...props()} />);
+  expect(container.querySelector('[data-pf="d"]')?.textContent).toContain("ПФ 4");
+  // 7200 с на 12 шт = 10 мин на изделие; 2 ч на задание — в статусной строке.
+  expect(container.querySelector('[data-pf="c"] .pfs-btime')?.textContent).toBe("10 мин");
+  expect(container.querySelector('[data-pf="c"] .rs-status')?.textContent).toContain("2 ч");
+});
+
+it("does not select an assigned block", () => {
+  const p = props();
+  const { container } = render(<ResourceScheme {...p} />);
+  fireEvent.click(container.querySelector('[data-pf="b"] .pfs-btitle') as HTMLElement);
+  expect(p.onSelect).not.toHaveBeenCalledWith("b");
+});
+
+it("shows no block card for the selected block (the block itself carries everything)", () => {
+  const { container } = render(<ResourceScheme {...props({ selected: "c" })} />);
+  expect(container.querySelector(".pfs-pop")).toBeNull();
+  expect(container.querySelector('[data-pf="c"]')?.getAttribute("draggable")).toBe("true");
 });
