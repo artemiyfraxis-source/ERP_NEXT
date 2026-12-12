@@ -211,3 +211,53 @@ it("portion window: the blocked-lot error shows the GRN as a link to the warehou
   expect(alert).toHaveTextContent("Партия FRX.26.0000001 заблокирована: требуется решение ОТК");
   expect(within(alert).getByRole("link", { name: "FRX.26.0000001" })).toHaveAttribute("href", "?section=stock&q=FRX.26.0000001");
 });
+
+it("«Закрыть остаток»: the preview counts positions, not lines — a split position and an off-book remainder count once each", async () => {
+  // Обход 12.12, 713К.4 КБ1: SXH «есть, не заведено» 100 + ждёт 60, XHP «есть, не заведено» целиком (строки без партии), НВ4 на партии → 2 позиции без партии.
+  serve([kit("КБ1", "Выдана частично", { kb_quantity: 20, pieces_issued: 12, pieces_covered: 12, lines: [
+    line("sxh-off", { article: "SXH", name: "Клемма", requirement: "100", reserved: "0", issued: "96", lot: null }),
+    line("sxh-wait", { article: "SXH", name: "Клемма", requirement: "60", reserved: "0", issued: "0", lot: null }),
+    line("xhp", { article: "XHP", name: "Корпус", requirement: "40", reserved: "0", issued: "24", lot: null }),
+    line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "24", reserved: "9.6", issued: "14.4" }),
+  ] })]);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Закрыть остаток…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Закрыть остаток/ });
+  expect(within(dialog).getByRole("heading", { level: 2 })).toHaveTextContent("Закрыть остаток · 663К.1 · КБ1");
+  expect(within(dialog).getByText("Снимается потребность без партии: 2 позиции")).toBeInTheDocument();
+  expect(within(dialog).getByText("Вернётся в свободный остаток: 1 позиция")).toBeInTheDocument();
+});
+
+it("«Закрыть остаток»: after success the window keeps the original КБ and shows only what the server returned, in the past tense", async () => {
+  const open = kit("КБ1", "Выдана частично", { kb_quantity: 20, pieces_issued: 12, pieces_covered: 12, lines: [
+    line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "24", reserved: "9.6", issued: "14.4" }),
+  ] });
+  const requests = [open];
+  serve(requests);
+  render(<FulfillmentPage principal={principal("edit")} mode="all" />);
+  fireEvent.click(await screen.findByRole("button", { name: /Ещё действия/ }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Закрыть остаток…" }));
+  const dialog = await screen.findByRole("dialog", { name: /Закрыть остаток/ });
+  fireEvent.change(within(dialog).getByLabelText(/Причина/), { target: { value: "заказчик сократил партию" } });
+  // Сервер уменьшил КБ до выданного (12) и вернул резерв НВ4; список после перечитывания — уже закрытая заявка.
+  const closed = { ...open, status: "Готово", version: 4, kb_quantity: 12, pieces_left: 0,
+    lines: [line("nv4", { article: "НВ4", name: "Провод", unit: "м", requirement: "14.4", reserved: "0", issued: "14.4" })],
+    remainder_closed: { kb_quantity: 20, by: "Кладовщик", at: "2026-12-07T12:00:00+03:00", reason: "заказчик сократил партию" } };
+  // Одна позиция на двух партиях: окно и итог сервера говорят «1 позиция, 2 партии» (ревью #1444).
+  const message = "Больше не выдаём: выдано 12 из 20 шт, остаток закрыт. Резерв вернулся на склад: 1 позиция, 2 партии.";
+  failWith = json({ request: closed, message, released: [
+    { line_id: "nv4", lot_id: "lot-1", grn: "FRX.26.0000001", name: "Провод", unit: "м", quantity: "9.6" },
+    { line_id: "nv4b", lot_id: "lot-2", grn: "FRX.26.0000002", name: "Провод", unit: "м", quantity: "2" },
+  ] });
+  requests.splice(0, 1, closed);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Больше не выдавать" }));
+  expect(await within(dialog).findByRole("status")).toHaveTextContent(message);
+  await waitFor(() => expect(calls.filter((call) => /^\/api\/issues(\?starts=1)?$/.test(call.path)).length).toBeGreaterThan(1));
+  expect(within(dialog).getByText((_, node) => node?.textContent === "Выдано 12 из 20 шт" && node.tagName === "SPAN")).toBeInTheDocument();
+  expect(within(dialog).queryByText(/из 12 шт/)).not.toBeInTheDocument();
+  expect(within(dialog).getByText("20 шт")).toBeInTheDocument(); // «КБ1 · 20 шт» в шапке, не 12
+  expect(within(dialog).getByText("Вернулось в свободный остаток: 1 позиция, 2 партии")).toBeInTheDocument();
+  expect(within(within(dialog).getByRole("table", { name: "Вернулось на склад" })).getByText("9,6")).toBeInTheDocument();
+  expect(within(dialog).queryByText(/Вернётся|Резерва к возврату нет|Невыданный резерв вернётся/)).not.toBeInTheDocument();
+});

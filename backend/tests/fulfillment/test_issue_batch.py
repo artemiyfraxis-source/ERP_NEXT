@@ -125,7 +125,7 @@ def test_the_whole_order_is_issued_at_once_including_kits_not_sent_to_the_handou
     # КБ in natural order, whatever order the screen sent them in.
     assert [request["purpose"].split(" · ")[1] for request in body["requests"]] == ["КБ1", "КБ2", "КБ3"]
     assert {request["status"] for request in body["requests"]} == {"Готово"}
-    assert body["message"].startswith("Выдано: КБ1 (")
+    assert body["message"] == "Выдано: 33МФ.2 · КБ1, 33МФ.2 · КБ2, 33МФ.2 · КБ3. Списано со склада позиций: 4."
     assert "Списано со склада позиций: 4." in body["message"]
     by_kb = {request["purpose"].split(" · ")[1]: request for request in body["requests"]}
     # The kit that skipped «Отправить на выдачу» still gets its «Отправлена на выдачу» stamp and the offered place.
