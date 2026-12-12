@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { failureText, techcardsApi, type EtkRoute, type EtkRouteBlock, type ProjectTechcard } from "./api";
 import { confirmDrop, pfDirty, pfEditable, pfPayload, pfSaveRoute, type EtkPfListOperation, type PfEditState } from "./EtkPfList";
 import type { PfArt } from "./etkPfArt";
@@ -101,6 +101,8 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
   const [menu, setMenu] = useState<Menu | null>(null);
   const anchor = useRef<HTMLSpanElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  // Высота открытого меню — с экрана: длинное меню ставится так, чтобы целиком влезть в окно листа.
+  const [menuHigh, setMenuHigh] = useState(0);
   const compactRef = useRef(false);
   const pointer = useRef<{ id: number; position: number; from: string; sx: number; sy: number; started: boolean } | null>(null);
   const dragRef = useRef<Drag | null>(null);
@@ -279,6 +281,11 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
     };
     window.addEventListener("keydown", key, true);
     return () => window.removeEventListener("keydown", key, true);
+  });
+
+  useLayoutEffect(() => {
+    const high = menuRef.current?.offsetHeight ?? 0;
+    if (Math.abs(high - menuHigh) > 2) setMenuHigh(high);
   });
 
   function closeMenu() {
@@ -516,6 +523,15 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
     }
     if (menu && !drag) {
       let left = 8, top = 8;
+      // Меню — fixed, в координатах экрана: окно схемы (overflow: hidden) его не режет, длинное меню не листается внутри
+      // него. Границы — окно листа (PageWindow), нет окна — экран.
+      const origin = anchor.current?.getBoundingClientRect();
+      const frame = anchor.current?.closest(".page-window")?.getBoundingClientRect();
+      const bounds = {
+        left: Math.max(0, frame?.left ?? 0), top: Math.max(0, frame?.top ?? 0),
+        right: Math.min(window.innerWidth, frame && frame.width > 0 ? frame.right : window.innerWidth),
+        bottom: Math.min(window.innerHeight, frame && frame.height > 0 ? frame.bottom : window.innerHeight),
+      };
       if (menu.kind === "block") {
         const rect = geometry.rect(menu.key);
         if (rect) {
@@ -523,9 +539,12 @@ export function PfSchemeEdit<T extends Op>({ card, list, batch, title, opNote, a
           top = rect.y;
         }
       } else { left = menu.x; top = menu.y; if (left + MENU_WIDTH > geometry.view.width - 8) left = menu.x - MENU_WIDTH - 40; }
+      left += origin?.left ?? 0; top += origin?.top ?? 0;
+      const room = Math.max(120, bounds.bottom - bounds.top - 16);
       const body = menu.kind === "op" ? opMenuBody(menu.position, menu.page) : blockMenuBody(menu.key, menu.page);
       parts.push(<div key="menu" ref={menuRef} className="pfe-menu" role="menu" aria-label={menu.kind === "op" ? `Операция ${opLabel(menu.position)}` : `Меню ${label(menu.key)}`}
-        style={{ left: clamp(left, 8, geometry.view.width - MENU_WIDTH - 8), top: clamp(top, 8, geometry.view.height - 120), width: MENU_WIDTH }}
+        style={{ left: clamp(left, bounds.left + 8, bounds.right - MENU_WIDTH - 8), top: clamp(top, bounds.top + 8, bounds.bottom - 8 - Math.min(menuHigh, room)),
+          width: MENU_WIDTH, maxHeight: room }}
         onKeyDown={menuKeys} onPointerDown={(event) => event.stopPropagation()}>
         <button type="button" className="pfe-menu-x" aria-label="Закрыть меню" onClick={closeMenu}>×</button>
         {body}

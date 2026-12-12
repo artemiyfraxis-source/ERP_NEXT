@@ -1092,12 +1092,12 @@ function EtkView({ card, principal, taskIds, progress, progressTasks = [], canEd
 
   // Вкладка «Схема ПФ»: схема или правка ПФ — выбор в EtkPfSchemeHost.
   const progressLine = route && progress && !task ? pfProgressSummary(progress, route.blocks.length, progressTasks) : "";
-  const navigation = grouped && route ? <>{progressLine && <p className="pf-progress-line" aria-label="Ход производства">{progressLine}</p>}<EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
+  const navigation = grouped && route ? <EtkPfSchemeHost card={card} route={route} list={list} batch={parts} current={index + 1} onPick={pick}
     title={pfTitle} opNote={etkOpNote} art={art} onOpenPf={principal ? setPfDoc : undefined}
     taskHref={taskIds ? (key) => (taskIds[key] ? `?section=production&task=${encodeURIComponent(taskIds[key])}` : null) : undefined}
-    canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved} progress={progress}
+    canEdit={canEdit} onEditStart={onAction} onRouteSaved={onRouteSaved} progress={progress} headNote={progressLine}
     onDirty={onDirty ? (dirty) => onDirty("scheme", dirty) : undefined}
-    onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /></> : taskScheme;
+    onListPick={(position) => { setSelected(position); setEditing(false); shell?.setTab("ops"); }} listTitle={etkTitle} listSub={subOf} /> : taskScheme;
   // Правка размеров зачистки — в «Полном по СТО», не в шапке листа «У станка»: там только название, строка «операция N из M» и «Править операцию».
   const sizesShown = canSizes && !task && mode !== "station";
   const opActions = card.status === "Выдана" && ((canEdit && operation.card) || (sizesShown && hasStripSizes(operation))) ? <>

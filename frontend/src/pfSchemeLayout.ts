@@ -670,6 +670,8 @@ export interface PfFit {
   y: number;
   /** Схема целиком помещается при этом масштабе (не упёрлась в нижнюю границу). */
   fits: boolean;
+  /** Масштаб только по ширине окна (границы 0,3…1,4): запас, если по высоте приходится держать нижнюю границу читаемости. */
+  byWidth: number;
 }
 
 /** Поля окна вокруг схемы по умолчанию: легенда и подсказка — под окном, не поверх схемы. */
@@ -687,13 +689,15 @@ export function fitScale(world: { width: number; height: number }, view: { width
     x: (view.width - world.width * scale) / 2,
     y: padTop + (room.height - world.height * scale) / 2,
     fits: raw >= min,
+    byWidth: Math.min(max, Math.max(min, world.width > 0 ? room.width / world.width : max)),
   };
 }
 
 /* ── Схема целиком: граф → размеры → раскладка, свёрнутые блоки, когда полные не читаются ── */
 
-/** Ниже этого масштаба полные блоки (операции 13 px) не читаются — схема сворачивает блоки в строку. */
-export const PF_READABLE_SCALE = 0.6;
+/** Ниже этого масштаба полные блоки не читаются (операции 13 px при 0,72 — 9,4 px на экране; вид держится до 0,70 —
+ *  9,1 px) — схема сворачивает блоки в строку. Порог был 0,6 (7,8 px) — настоящие карточки при 1366 были мелкими. */
+export const PF_READABLE_SCALE = 0.72;
 
 export interface PfSchemeView {
   graph: PfSchemeGraph;
@@ -717,6 +721,9 @@ export interface PfSchemeViewOptions {
   /** Вид, выбранный в прошлый раз: держится, пока масштаб не ушёл от порога дальше PF_MODE_HYSTERESIS — окно, дрогнувшее
    *  на 1–2 px, не переключает полные / свёрнутые блоки и подколонки туда-обратно. */
   previous?: { compact: boolean; split: boolean };
+  /** Окно схемы стоит в листе, где видимая высота меньше самой схемы: по высоте масштаб не падает ниже PF_READABLE_SCALE
+   *  (вид выбирается по честному масштабу, нижняя граница — только на готовую схему; не влезла — вкладка листается). */
+  heightFloor?: boolean;
 }
 
 /** Запас вокруг порогов выбора вида: прежний вид держится до порога − запас, новый берётся от порога + запас (масштаб),
@@ -739,6 +746,17 @@ export function pfSchemeView(route: GraphRoute, view: { width: number; height: n
 
 /** То же для готового графа (экран показывает часть блоков — `only`). */
 export function pfSchemeChoose(graph: PfSchemeGraph, view: { width: number; height: number }, options: PfSchemeViewOptions = {}): PfSchemeView {
+  const chosen = pfSchemeMode(graph, view, options);
+  const { fit } = chosen;
+  if (!options.heightFloor || view.width <= 0 || fit.scale >= PF_READABLE_SCALE || fit.byWidth <= fit.scale) return chosen;
+  // Выше окна по высоте, но по ширине место есть: не мельче читаемого — схема выше окна, вкладка листается.
+  const max = options.fit?.max ?? 1.4;
+  const scale = Math.min(PF_READABLE_SCALE, fit.byWidth, max);
+  const padTop = options.fit?.padTop ?? PF_FIT_PADS.padTop;
+  return { ...chosen, fit: { ...fit, scale, x: (view.width - chosen.layout.width * scale) / 2, y: padTop, fits: false } };
+}
+
+function pfSchemeMode(graph: PfSchemeGraph, view: { width: number; height: number }, options: PfSchemeViewOptions): PfSchemeView {
   const orientation = options.orientation ?? "LR";
   const size = options.size ?? "wide";
   const sizesFor = (compact: boolean) => (typeof options.sizes === "function" ? options.sizes(compact) : compact ? undefined : options.sizes);
@@ -776,6 +794,8 @@ export function pfSchemeChoose(graph: PfSchemeGraph, view: { width: number; heig
   const better = (one: PfSchemeView, two: PfSchemeView) => {
     if (!two.layout.split) return one;
     const ratio = !previous ? 1.1 : was(two.compact, true) ? 1.07 : was(one.compact, false) ? 1.13 : 1.1;
+    // Одна колонка не влезает в видимую высоту на читаемом масштабе, а две подколонки крупнее — берём их.
+    if (!(one.fit.scale >= PF_READABLE_SCALE) && two.fit.scale > one.fit.scale * 1.02) return two;
     return two.fit.scale > one.fit.scale * ratio ? two : one;
   };
   if (options.compact === true) return better(best(true, false), best(true, true));

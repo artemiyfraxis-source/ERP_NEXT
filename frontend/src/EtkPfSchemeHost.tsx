@@ -89,10 +89,12 @@ export interface EtkPfSchemeHostProps<T extends EtkPfListOperation> {
   listSub: (operation: T) => string;
   /** Ход производства по ключу блока (T3a). */
   progress?: Readonly<Record<string, PfBlockProgress>>;
+  /** Итог хода («Задание ПЗ-0003: сделано 2 из 6 ПФ · …») — в шапке схемы, рядом с итогом «6 ПФ · 16 операций …». */
+  headNote?: string;
 }
 
 export function EtkPfSchemeHost<T extends EtkPfListOperation>({ card, route, list, batch, current, onPick, title, opNote, art, onOpenPf, taskHref,
-  canEdit, onEditStart, onRouteSaved, onDirty, onListPick, listTitle, listSub, progress }: EtkPfSchemeHostProps<T>) {
+  canEdit, onEditStart, onRouteSaved, onDirty, onListPick, listTitle, listSub, progress, headNote }: EtkPfSchemeHostProps<T>) {
   const memory = useFormDraft<Session>(`pf-scheme:${card.id}`);
   const [session, setSession] = useState<Session | null>(() => (canEdit ? memory.initial ?? null : null));
   const [resumed, setResumed] = useState<number | null>(() => (canEdit && memory.initial ? memory.initial.at : null));
@@ -169,6 +171,6 @@ export function EtkPfSchemeHost<T extends EtkPfListOperation>({ card, route, lis
     return <>{notices}{editor}</>;
   }
   return <EtkRouteDiagram route={route} list={list} batch={batch} current={current} onPick={onPick} title={title} opNote={opNote} art={art}
-    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress} zoomKey={card.id}
+    onOpenPf={onOpenPf} taskHref={taskHref} progress={progress} headNote={headNote} zoomKey={card.id}
     actions={canEdit ? <button type="button" className="secondary small" onClick={start}>Править схему</button> : null} />;
 }
