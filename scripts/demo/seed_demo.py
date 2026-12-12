@@ -422,6 +422,45 @@ def _branch_708(cfg):
                   {"from": "s1", "to": "x2"}, {"from": "x1", "to": "final"}, {"from": "x2", "to": "final"}]}
 
 
+def _simple_3(cfg):
+    """999К.2 КБ1 (demo, invented): 3 ПФ blocks — cut wires (kit) → terminal block → product. The shape of the
+    «simple product» mock of TC-E (docs/design/TC-MOCK route/01)."""
+    cfg["route"] = {"blocks": [
+        {"key": "cut", "name": "Нарезанные провода", "ops": [1, 2], "kit": True},
+        {"key": "x1", "name": "Колодка X1 собрана", "ops": [3, 4]},
+        {"key": "final", "ops": [5], "final": True}],
+        "edges": [{"from": "cut", "to": "x1", "item": "3 провода"}, {"from": "x1", "to": "final"}]}
+
+
+def _harness_17(cfg):
+    """999К.3 КБ1 (demo, invented): 17 ПФ blocks — kit → 8 branches → 4 splices → 2 trunks → harness → product
+    (TC-E mock route/05). The biggest fixture kit has 15 operations, so they are repeated up to 36 with their own
+    labels; the route puts every operation in exactly one block."""
+    base = cfg["ops"]
+    ops = [json.loads(json.dumps(base[i % len(base)])) for i in range(36)]
+    branches = ["A1", "A2", "A3", "A4", "B1", "B2", "B3", "B4"]
+    splices = ["С1", "С2", "С3", "С4"]
+    labels = ["Резка и обжим 22 проводов", "Резка трубок и оплётки", "Печать меток A1–B4"]
+    labels += [f"{what} {b}" for b in branches for what in ("Монтаж терминалов", "Метка")]
+    labels += [f"{what} {c}" for c in splices for what in ("Опрессовка гильзы", "Усадка ТУТ на")]
+    labels += ["Оплётка ствола A", "Усадка ТУТ на развилке A", "Оплётка ствола B", "Усадка ТУТ на развилке B",
+               "Соединение стволов", "Обмотка лентой", "Проверка цепей", "Маркировка изделия", "Упаковка"]
+    for op, label in zip(ops, labels):
+        op["label"] = label
+    cfg["ops"] = ops
+    blocks = [{"key": "kit", "name": "Провода, трубки, метки", "ops": [1, 2, 3], "kit": True}]
+    blocks += [{"key": f"b{i + 1}", "name": f"Ветвь {b}", "ops": [4 + i * 2, 5 + i * 2]} for i, b in enumerate(branches)]
+    blocks += [{"key": f"s{i + 1}", "name": f"Сросток {c}", "ops": [20 + i * 2, 21 + i * 2]} for i, c in enumerate(splices)]
+    blocks += [{"key": "ta", "name": "Ствол A", "ops": [28, 29]}, {"key": "tb", "name": "Ствол B", "ops": [30, 31]},
+               {"key": "h", "name": "Жгут собран", "ops": [32, 33]},
+               {"key": "final", "name": "Жгут ЖД-8", "ops": [34, 35, 36], "final": True}]
+    edges = [{"from": "kit", "to": f"b{i}"} for i in range(1, 9)]
+    edges += [{"from": f"b{i}", "to": f"s{(i + 1) // 2}"} for i in range(1, 9)]
+    edges += [{"from": "s1", "to": "ta"}, {"from": "s2", "to": "ta"}, {"from": "s3", "to": "tb"}, {"from": "s4", "to": "tb"},
+              {"from": "ta", "to": "h"}, {"from": "tb", "to": "h"}, {"from": "h", "to": "final"}]
+    cfg["route"] = {"blocks": blocks, "edges": edges}
+
+
 def _card(eng, project, index, name, kit_file, qty, *, issue, tweak=None):
     cfg = json.loads(json.dumps(FIX[kit_file]["payload"]["config"]))
     cfg.update(projectNo=project, assemblyIndex=index, assemblyName=name, partQty=qty)
@@ -448,7 +487,10 @@ def techcards():
     S["card1"] = _card(eng, "614К.1", "КБ1", "Жгут питания стойки", "kit-720К.1.2-КБ1.json", 100, issue=True)
     S["card2"] = _card(eng, "614К.1", "КБ2", "Жгут питания блока Molex 12P", "kit-720К.-КБ1.json", 40, issue=True)
     S["card3"] = _card(eng, "621К.2", "КБ1", "Кабель интерфейсный КСПВГ / DB-9", "kit-345К.2-КБ1.json", 25, issue=False)
-    _card(eng, "708К.2", "КБ1", "Кабель питания контроллера", "kit-708К.2-КБ1.json", 10, issue=True, tweak=_branch_708)
+    S["card708"] = _card(eng, "708К.2", "КБ1", "Кабель питания контроллера", "kit-708К.2-КБ1.json", 40, issue=True, tweak=_branch_708)
+    # TC-E: the same ETK on 3 and 17 ПФ blocks (invented products), to see the scheme at all three sizes.
+    S["card3pf"] = _card(eng, "999К.2", "КБ1", "Кабель К3, открытые концы (демо)", "kit-720К.-КБ1.json", 500, issue=True, tweak=_simple_3)
+    S["card17pf"] = _card(eng, "999К.3", "КБ1", "Жгут ЖД-8 (демо)", "kit-708К.2-КБ1.json", 24, issue=True, tweak=_harness_17)
     # Комплектации создаются из Google-расчёта; демо-комплектацию для генератора кладёт seed_kitset.py прямо в базу.
     r = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "seed_kitset.py")],
                        cwd=BACKEND, env=dict(os.environ, ERP_DATABASE_URL=DB_URL, PYTHONUTF8="1"),
@@ -457,6 +499,49 @@ def techcards():
 
 
 # ── 7. Production ───────────────────────────────────────────────────────────────────────────────────
+
+
+def _scheme_tasks(m, sm, vk, ops):
+    """Task on 708К.2 КБ1 (the 6-block card) in four ПФ states, for the scheme's production progress (TC-E):
+    ПФ 1–2 done (40 of 40), ПФ 3 in work (18 of 40, Смирнова), ПФ 4 waits for it (assigned to Волков), ПФ 5–6 not
+    assigned. Only the calls the rest of the seed uses: create, /share, work/start, work/submit."""
+    card = S.get("card708")
+    if not card:
+        return
+    made = m.ok("POST", "/api/production/tasks", "tasks", json={"techcard_id": card["id"], "quantity": 40, "deadline": D(15)})
+    if not made:
+        return
+    task = made["task"]
+    top = task["operations"]
+    if len(top) < 6:
+        print("  scheme tasks: the task has", len(top), "operations, expected 6 ПФ")
+        return
+
+    def share(index, who_name):
+        nonlocal task
+        fresh = next((t for t in (m.ok("GET", "/api/production/tasks") or {}).get("tasks", []) if t["id"] == task["id"]), task)
+        r = m.ok("POST", f"/api/production/tasks/{task['id']}/operations/{top[index]['id']}/share", "shares", json={
+            "version": fresh["version"], "operator_id": ops[who_name], "quantity": 40, "requested_start": None})
+        if r:
+            task = r["task"]
+        return r
+
+    def work(who, index, inputs, good):
+        st = who.ok("POST", f"/api/production/tasks/{task['id']}/operations/{top[index]['id']}/work/start", "work_sessions",
+                    json={"inputs": inputs, "materials": []})
+        if not st:
+            return None
+        done = who.ok("POST", f"/api/production/work/{st['session']['id']}/submit", "boxes",
+                      json={"good_quantity": str(good), "defect_quantity": "0"})
+        return done["box"] if done else None
+
+    boxes = []
+    for index, (who, name) in enumerate(((sm, "Смирнова Елена"), (vk, "Волков Дмитрий"))):
+        if share(index, name):
+            boxes.append(work(who, index, [], 40))
+    if len(boxes) == 2 and all(boxes) and share(2, "Смирнова Елена"):
+        work(sm, 2, [b["number"] for b in boxes], 18)
+    share(3, "Волков Дмитрий")
 
 
 @step("7. Production")
@@ -582,6 +667,7 @@ def production():
         {"project": "708К.2", "kind": "mark", "field": "kit_picked", "value": "да"},
     ):
         m.ok("POST", "/api/production/plan/events", "plan_events", json=ev)
+    _scheme_tasks(m, sm, vk, ops)
     S["task1"] = task
 
 
