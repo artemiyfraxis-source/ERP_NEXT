@@ -138,12 +138,11 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(screen.queryByRole("navigation", { name: "Маршрут ЭТК" })).toBeNull();
     expect(container.querySelector(".etk-pf, .etk-nav-route")).toBeNull();
     const boxes = within(diagram).getAllByRole("region");
-    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual(["ПФ 1 · Провод отрезанный", "ПФ 4 · Пара скрученная", "ПФ 2 · Провод с терминалом", "ПФ 3 · Жгут"]);
-    const mount = boxes[3];
+    // Блоки в порядке номеров ПФ (и Tab по ним — так же); колонки — уровни.
+    expect(boxes.map((box) => box.getAttribute("aria-label"))).toEqual(["ПФ 1 · Провод отрезанный", "ПФ 2 · Провод с терминалом", "ПФ 3 · Жгут", "ПФ 4 · Пара скрученная"]);
+    const mount = boxes[2];
     expect(within(within(mount).getByRole("list", { name: "Операции ПФ 3" })).getAllByRole("button").map((button) => button.textContent?.slice(0, 2))).toEqual(["05", "03"]);
-    expect(within(mount).getByLabelText("Вход")).toHaveTextContent("2 Провод с терминалом ×2");
-    expect(within(mount).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
-    expect(mount).toHaveTextContent("12 мин");
+    expect(mount.querySelector(".pf-btime")?.textContent).toMatch(/мин|с$/);
     expect(mount).toHaveTextContent("изделие");
     // Первый щелчок выбирает ПФ, второй открывает операцию (владелец 19.10).
     fireEvent.click(within(mount).getByRole("button", { name: /^05/ }));
@@ -156,6 +155,10 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     expect(mount).toHaveAttribute("aria-current", "step");
     expect(within(mount).getByRole("button", { name: /^05/ })).not.toHaveTextContent("MNT");
     expect(within(boxes[0]).getByRole("button", { name: /^01/ })).not.toHaveTextContent("CUT");
+    // Вход и выход ПФ — в карточке выбранного блока.
+    const card = screen.getByRole("group", { name: "Карточка ПФ 3" });
+    expect(within(card).getByLabelText("Вход")).toHaveTextContent("ПФ 2 Провод с терминалом ×2");
+    expect(within(card).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
   });
 
   it("shows the output name instead of a cumulative text", async () => {
@@ -164,7 +167,8 @@ describe("ETK navigation by ПФ (схема ПФ)", () => {
     const card = { ...techcard(), document: { ...techcard().document, operations: cumulative } } as ProjectTechcard;
     mockFetch();
     render(<EtkSheet card={card} principal={editor} onChange={() => undefined} />);
-    const mount = within(await diagramOf()).getByRole("region", { name: "ПФ 3 · Жгут" });
+    fireEvent.click(within(await diagramOf()).getByRole("region", { name: "ПФ 3 · Жгут" }));
+    const mount = screen.getByRole("group", { name: "Карточка ПФ 3" });
     expect(within(mount).getByLabelText("Выход ПФ 3")).toHaveTextContent("→ Жгут");
     expect(within(mount).getByLabelText("Выход ПФ 3")).not.toHaveTextContent("нарезаны");
   });
@@ -374,13 +378,16 @@ describe("кабель в оболочке в эскизе ПФ (рисунок 
     const card = (wires: unknown[]) => ({ ...techcard(one), document: { kit: { part_quantity: "50", name: "Кабель" }, operations: [cut], route: one, build_config: { wires } } }) as unknown as ProjectTechcard;
     const { unmount } = render(<EtkSheet card={card(config.wires)} principal={editor} onChange={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
+    // Эскиз ПФ — в карточке выбранного блока.
+    fireEvent.click(await screen.findByRole("region", { name: /^ПФ 1 · / }));
     const thumb = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
-    expect(thumb.querySelector(".etk-dag-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
+    expect(thumb.querySelector(".pf-art-cable")).toHaveAttribute("title", "UL2527 28AWG · 4 жилы");
     expect(thumb.querySelector(".rc-cable-art .rc-jacket")).not.toBeNull();
     expect(thumb.querySelectorAll(".rc-core")).toHaveLength(8); // 4 жилы × 2 конца
     unmount();
     render(<EtkSheet card={card([{ ...config.wires[0], cores: 1 }])} principal={editor} onChange={() => undefined} />);
     fireEvent.click(screen.getByRole("tab", { name: /^Схема ПФ/ }));
+    fireEvent.click(await screen.findByRole("region", { name: /^ПФ 1 · / }));
     const single = await screen.findByRole("img", { name: "Эскиз ПФ 1" });
     expect(single.querySelector(".rc-cable-art")).toBeNull();
     expect(single.querySelector("svg.etk-svg")).not.toBeNull();

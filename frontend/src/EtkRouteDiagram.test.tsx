@@ -1,11 +1,11 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EtkRoute } from "./api";
-import { EtkRouteDiagram, etkGeoSame } from "./EtkRouteDiagram";
+import { EtkRouteDiagram } from "./EtkRouteDiagram";
 import { etkPfComponentInputs, etkPfOutput } from "./etkRoute";
 
-/* Обход 08.12 (дорожка TC-PF): «+» в шапке «Схема ПФ» давал React #185 и пустую страницу, масштаб 1,1 держал её
-   упавшей после F5; блок ПФ мешал основу (вход на изделие, выход и время на партию), выход был первой строкой. */
+/* Обёртка над PfScheme со старыми props (TC-E T2): генератор и лист ТК не меняются. Обход 08.12 (дорожка TC-PF): «+» в
+   шапке «Схема ПФ» давал React #185 и пустую страницу, масштаб 1,1 держал её упавшей после F5. */
 
 const route = {
   source: "derived", final: "b2",
@@ -23,74 +23,94 @@ const list = [
   { position: 2, type: "insHousing", title: "Монтаж", time: [{ norm: "10" }], result: [{ name: "Жгут", norm: "100", unit: "шт" }] },
 ];
 
-const diagram = () => <EtkRouteDiagram route={route} list={list} batch={100} current={1} onPick={() => undefined}
-  title={(operation) => operation.title} art={() => null} />;
-
-/** Разметка без вёрстки jsdom: рамка схемы «min-width: 100%» от обёртки (её ширина — схема × масштаб) или своя
- *  min-width, если задана; блоки — от масштаба. Так jsdom повторяет петлю, которой падала схема при 110 %. */
-function fakeLayout() {
-  const width = (node: HTMLElement) => {
-    if (!node.classList.contains("etk-dag")) return 0;
-    const own = parseFloat(node.style.minWidth);
-    const parent = parseFloat((node.parentElement as HTMLElement | null)?.style.width ?? "");
-    return Math.max(1000, Number.isFinite(own) ? own : Number.isFinite(parent) ? parent : 0);
-  };
-  vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (this: HTMLElement) { return width(this); });
-  vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("etk-dag") ? 400 : 0; });
-  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(function (this: HTMLElement) { return this.classList.contains("etk-dag-scroll") ? 1200 : 0; });
-}
+const diagram = (extra: Partial<Parameters<typeof EtkRouteDiagram<(typeof list)[number]>>[0]> = {}) => <EtkRouteDiagram route={route} list={list} batch={100} current={1}
+  onPick={() => undefined} title={(operation) => operation.title} art={() => null} {...extra} />;
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => { vi.restoreAllMocks(); window.localStorage.clear(); });
 
 describe("EtkRouteDiagram zoom", () => {
-  it("«+» zooms to 110 % without an endless re-measure, and the stored 1.1 renders after a reload", () => {
-    fakeLayout();
+  it("«+» zooms to 110 %, the stored 1.1 renders after a reload and «Вписать» forgets it", () => {
     const first = render(diagram());
     fireEvent.click(screen.getByRole("button", { name: "Схема крупнее" }));
-    expect(screen.getByRole("button", { name: /Масштаб 110 %/ })).toBeInTheDocument();
-    expect(window.localStorage.getItem("etk-dag-zoom:card")).toBe("1.1");
-    // Рамка в масштабе — не шире видимой ширины (1200 / 1,1), а не 100 % обёртки, растущей с каждым замером.
-    expect(first.container.querySelector<HTMLElement>(".etk-dag")!.style.minWidth).toBe("1090px");
+    expect(first.container.querySelector(".pf-zoom-now")).toHaveTextContent("110 %");
+    expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBe("1.1");
+    expect((first.container.querySelector(".pf-world") as HTMLElement).style.transform).toContain("scale(1.1)");
     first.unmount();
 
-    render(diagram());
-    expect(screen.getByRole("button", { name: /Масштаб 110 %/ })).toBeInTheDocument();
-    expect(screen.getAllByRole("region").length + screen.getAllByLabelText(/^ПФ /).length).toBeGreaterThan(0);
+    const again = render(diagram());
+    expect(again.container.querySelector(".pf-zoom-now")).toHaveTextContent("110 %");
+    fireEvent.click(screen.getByRole("button", { name: "Вписать" }));
+    expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBeNull();
   });
 
   it("a crash inside the scheme keeps the ETK, forgets the stored zoom and can draw the scheme again", () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
+    window.localStorage.setItem("pf-scheme-zoom:card", "1.1");
     window.localStorage.setItem("etk-dag-zoom:card", "1.1");
     let broken = true;
     render(<EtkRouteDiagram route={route} list={list} batch={100} current={1} onPick={() => undefined}
       title={(operation) => { if (broken) throw new Error("boom"); return operation.title; }} art={() => null} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Схема ПФ не нарисовалась");
+    expect(window.localStorage.getItem("pf-scheme-zoom:card")).toBeNull();
     expect(window.localStorage.getItem("etk-dag-zoom:card")).toBeNull();
     broken = false;
     fireEvent.click(screen.getByRole("button", { name: "Показать схему снова" }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Схема крупнее" })).toBeInTheDocument();
   });
+});
 
-  it("treats sub-pixel jitter as the same geometry", () => {
-    const box = { x: 10, y: 20, w: 300, h: 120 };
-    expect(etkGeoSame({ boxes: { a: box }, w: 1000, h: 400 }, { boxes: { a: { ...box, h: 120.5 } }, w: 1000, h: 400 })).toBe(true);
-    expect(etkGeoSame({ boxes: { a: box }, w: 1000, h: 400 }, { boxes: { a: box }, w: 1100, h: 400 })).toBe(false);
-    expect(etkGeoSame({ boxes: {}, w: 1000, h: 400 }, { boxes: { a: box }, w: 1000, h: 400 })).toBe(false);
+describe("EtkRouteDiagram keeps the old props", () => {
+  it("draws the blocks, the summary and the actions; `heading={false}` leaves the summary to the host", () => {
+    const { container, rerender } = render(diagram({ actions: <button type="button">Во весь экран</button> }));
+    expect(container.querySelector(".pf-sum")).toHaveTextContent("2 ПФ · 2 операции · 0,4 мин на изделие · 35 мин на тираж");
+    expect(screen.getByRole("button", { name: "Во весь экран" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "ПФ 2 · Жгут" })).getByRole("list", { name: "Операции ПФ 2" })).toHaveTextContent("02Монтаж");
+    rerender(diagram({ heading: false }));
+    expect(container.querySelector(".pf-sum")).toBeNull();
+  });
+
+  it("opens operations through `onPick`, the ПФ document through `onOpenPf` and the task through `taskHref`; `opNote` is a muted note", () => {
+    const onPick = vi.fn(), onOpenPf = vi.fn();
+    render(diagram({ onPick, onOpenPf, taskHref: (key) => (key === "b1" ? "?section=production&task=t1" : null), opNote: (operation) => (operation.position === 2 ? "шаг 20 мм" : "") }));
+    // Блок открытой операции (current 1) открывает операции с первого щелчка.
+    fireEvent.click(within(screen.getByRole("region", { name: "ПФ 1 · Провода обжаты" })).getByRole("button", { name: /^01/ }));
+    expect(onPick).toHaveBeenLastCalledWith(1);
+    expect(screen.getByRole("button", { name: /^02/ }).querySelector(".pf-onote")).toHaveTextContent("шаг 20 мм");
+    fireEvent.click(screen.getByRole("region", { name: "ПФ 1 · Провода обжаты" }));
+    const card = screen.getByRole("group", { name: "Карточка ПФ 1" });
+    fireEvent.click(within(card).getByRole("button", { name: "Открыть ЭТК этого ПФ" }));
+    expect(onOpenPf).toHaveBeenCalledWith("b1");
+    expect(within(card).getByRole("link", { name: "Открыть задание" })).toHaveAttribute("href", "?section=production&task=t1");
+    fireEvent.click(screen.getByRole("region", { name: "ПФ 2 · Жгут" }));
+    expect(within(screen.getByRole("group", { name: "Карточка ПФ 2" })).queryByRole("link")).toBeNull();
+  });
+
+  it("in a fitter's task (no `onPick`): his ПФ is marked, his operations lit and not clickable, the wheel scrolls the page", () => {
+    const { container } = render(diagram({ onPick: undefined, current: 2, marked: [2] }));
+    const mine = screen.getByRole("region", { name: "ПФ 2 · Жгут" });
+    expect(mine).toHaveClass("mine");
+    expect(within(mine).getByText("ваше задание")).toBeInTheDocument();
+    expect([...container.querySelectorAll(".pf-op.on .pf-ono")].map((item) => item.textContent)).toEqual(["02"]);
+    expect(screen.queryByRole("button", { name: /^0[12]/ })).toBeNull();
+    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Схема мельче" }));
+    expect(window.localStorage.getItem("pf-scheme-zoom:task")).toBe("0.9");
   });
 });
 
-describe("ПФ block: one basis — the batch", () => {
-  it("inputs, output and time are per batch, the basis is written, several result rows are summed", () => {
+describe("ПФ card: one basis — the batch", () => {
+  it("inputs and output of the selected ПФ are per batch, several result rows are summed; the block shows minutes per product", () => {
     render(diagram());
-    expect(screen.getByText("в блоках — на партию ЭТК 100 шт")).toBeInTheDocument();
-    const pf = screen.getByLabelText("ПФ 1 · Провода обжаты");
-    const inputs = within(pf).getByLabelText("Вход");
+    const pf = screen.getByRole("region", { name: "ПФ 1 · Провода обжаты" });
+    expect(within(pf).getByText("0,3 мин")).toBeInTheDocument(); // 0,25 мин на изделие
+    fireEvent.click(pf);
+    const card = screen.getByRole("group", { name: "Карточка ПФ 1" });
+    const inputs = within(card).getByLabelText("Вход");
     expect(inputs).toHaveTextContent("Провод ПВАМ 1,5 белый — 184,8 м");
     expect(inputs).toHaveTextContent("Контакт Molex — 1 400 шт");
-    expect(within(pf).getByText(/25 мин/)).toHaveTextContent("25 мин на партию");
-    const out = within(pf).getByLabelText("Выход ПФ 1");
+    const out = within(card).getByLabelText("Выход ПФ 1");
     expect(out).toHaveTextContent("→ Провода обжаты");
     expect(out).toHaveTextContent("1 400 шт");
     expect(out).not.toHaveTextContent("и ещё");
